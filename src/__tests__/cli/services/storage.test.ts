@@ -23,6 +23,19 @@ const originalEnv = { ...process.env };
 // Mock the fs module
 vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
+// Over the mocked `fs` a lock and a rename say nothing; storage-concurrency.test.ts runs them for real.
+vi.mock('../../../shared/crossProcessLock', async () => {
+	const { mkdirSync, writeFileSync } = await import('fs');
+	const { dirname } = await import('path');
+	return {
+		withFileLockSync: (_path: string, fn: () => unknown) => fn(),
+		atomicWriteFileSync: (file: string, contents: string) => {
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, contents, 'utf-8');
+		},
+	};
+});
+
 // Mock the os module
 vi.mock('os', () => ({
 	platform: vi.fn(),
@@ -1459,6 +1472,18 @@ describe('storage service', () => {
 				}
 				return false;
 			});
+		});
+
+		it('reads the per-session files of a host that never ran the desktop (no migration marker)', () => {
+			const file = 'session-123.json';
+			vi.mocked(fs.existsSync).mockImplementation((filepath: fs.PathLike) => {
+				const pathStr = path.normalize(String(filepath));
+				return pathStr.endsWith(`${path.sep}history`) || pathStr.includes(file);
+			});
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				`${JSON.stringify(mockHistoryEntry({ id: 'e1', sessionId: 'session-123' }))}\n`
+			);
+			expect(readHistory(undefined, 'session-123').map((entry) => entry.id)).toEqual(['e1']);
 		});
 
 		describe('readHistory with per-session storage', () => {

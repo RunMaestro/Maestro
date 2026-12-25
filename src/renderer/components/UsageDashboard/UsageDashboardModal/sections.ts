@@ -1,4 +1,5 @@
 import type { UsageDashboardViewMode as ViewMode } from '../../../types';
+import { QUOTA_SOURCES, type QuotaSectionId } from '../quota/quotaSources';
 
 export const OVERVIEW_SECTIONS = [
 	'year-in-pixels',
@@ -34,6 +35,7 @@ export const TOKENS_SECTIONS = ['token-stats', 'resilience'] as const;
 export const ACTIVITY_SECTIONS = [
 	'prompt-cadence',
 	'delegation-trend',
+	'auto-drive',
 	'activity-heatmap',
 	'duration-trends',
 ] as const;
@@ -46,8 +48,9 @@ export const AUTORUN_SECTIONS = [
 ] as const;
 export const CUE_SECTIONS = ['cue-stats'] as const;
 export const SHORTCUTS_SECTIONS = ['keyboard-stats'] as const;
-export const ANTHROPIC_USAGE_SECTIONS = ['anthropic-usage'] as const;
-export const CODEX_USAGE_SECTIONS = ['codex-usage'] as const;
+export const PROVIDER_USAGE_SECTIONS: readonly QuotaSectionId[] = QUOTA_SOURCES.map(
+	(source) => source.sectionId
+);
 
 export type SectionId =
 	| (typeof OVERVIEW_SECTIONS)[number]
@@ -60,8 +63,7 @@ export type SectionId =
 	| (typeof CUE_SECTIONS)[number]
 	| (typeof SHORTCUTS_SECTIONS)[number]
 	| (typeof AUTORUN_SECTIONS)[number]
-	| (typeof ANTHROPIC_USAGE_SECTIONS)[number]
-	| (typeof CODEX_USAGE_SECTIONS)[number];
+	| QuotaSectionId;
 
 const SECTION_LABELS: Record<SectionId, string> = {
 	'year-in-pixels': 'Activity Strip',
@@ -70,6 +72,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'delegation-score': 'Delegation Score',
 	'prompt-cadence': 'Prompts',
 	'delegation-trend': 'Interactive vs Delegated Trend',
+	'auto-drive': 'Auto Drive',
 	'query-percentiles': 'Query Duration Percentiles',
 	'autorun-task-percentiles': 'Auto Run Agent Turn Duration Percentiles',
 	'agent-overview-cards': 'Agent Cards',
@@ -83,6 +86,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'worktree-analytics': 'Worktree Analytics',
 	'anthropic-usage': 'Anthropic Usage',
 	'codex-usage': 'OpenAI Usage',
+	'antigravity-usage': 'Antigravity Usage',
 	'agent-comparison': 'Provider Comparison Chart',
 	'provider-trends': 'Provider Trends Over Time',
 	'agent-usage': 'Agent Usage Chart',
@@ -124,10 +128,8 @@ export function getSectionsForViewMode(
 			return ACTIVITY_SECTIONS;
 		case 'autorun':
 			return AUTORUN_SECTIONS;
-		case 'anthropic-usage':
-			return ANTHROPIC_USAGE_SECTIONS;
-		case 'codex-usage':
-			return CODEX_USAGE_SECTIONS;
+		case 'provider-usage':
+			return PROVIDER_USAGE_SECTIONS;
 		// Panels that load for themselves have no fixed section list to walk:
 		// what they draw comes and goes with their own data.
 		case 'cue':

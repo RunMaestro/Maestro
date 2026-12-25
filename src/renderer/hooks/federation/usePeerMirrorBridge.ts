@@ -28,6 +28,7 @@ import {
 	flushHostedAutoRunActivity,
 	startHostedAgentSync,
 } from '../../services/hostedAgentSync';
+import { startHostedShellFollowing } from '../../services/hostedShellCommand';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import {
 	followFederationStationLinks,
@@ -87,6 +88,7 @@ export function usePeerMirrorBridge(): void {
 			announcesRunEnds: isLifecycleOwner,
 			readOnlyProjection: !isLifecycleOwner,
 		});
+		const stopShellFollowing = startHostedShellFollowing();
 
 		let loadSeq = 0;
 		let activeAuthoritativeSeq = 0;
@@ -185,6 +187,7 @@ export function usePeerMirrorBridge(): void {
 			offStationLinks();
 			stopStationSync?.();
 			stopHostedSync();
+			stopShellFollowing();
 			clearHostReportRequests();
 			flushHostedAutoRunActivity();
 			useFederationAutoStore.getState().reset();

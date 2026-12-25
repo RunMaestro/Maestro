@@ -56,8 +56,10 @@ import { queueItemHeld } from '../../../utils/queueHolds';
 import { refreshGitRefsAfterTerminalExit } from './helpers/exitGitRefresh';
 import {
 	runExitSynopsis,
+	exitConversationId,
 	shouldRunSynopsisOnExit,
 	turnDidMeaningfulWork,
+	turnSenderHost,
 	type SynopsisData,
 	type RunExitSynopsisDeps,
 } from './helpers/exitSynopsis';
@@ -66,6 +68,9 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { autoDriveFinishedTurn } from '../../../services/autoDrive';
+import { chatTurnStatsSource } from '../../../../shared/autoDrive';
+import { isUserTurnStart } from '../../../../shared/maestro-lib/agents/rules';
+import type { QueryEvent } from '../../../../shared/stats-types';
 import { checkFinishedTurnForDecline } from '../../../services/declinedStep';
 import { handBackDetachedTurn } from '../../../services/detachedTurn';
 import { summarizeFinishedDelegations } from '../../../services/delegationSummary';
@@ -82,6 +87,7 @@ import type {
 	UsageStats,
 } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
+import { sentFromFields } from '../../../services/thisComputer';
 
 export interface UseAgentExitListenerDeps {
 	getBatchStateRef: UseAgentListenersDeps['getBatchStateRef'];
@@ -264,6 +270,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				isRemote?: boolean;
 				/** Where the turn ran and what Auto chose, as frozen on the tab at send. */
 				modelStats?: TurnModelStatsFields;
+				/** Who the stats say started the turn. A message steered into it did not. */
+				statsSource: QueryEvent['source'];
 				/** The turn ended in an agent error (raised before this exit): it did not complete. */
 				endedOnError?: boolean;
 			} | null = null;
@@ -353,11 +361,12 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 					const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
 
-					const tabSessionId =
-						completed.tab?.agentSessionId ||
-						(completedProvider === currentSession.toolType
-							? currentSession.agentSessionId
-							: undefined);
+					// The agent's own id is the agent's provider's conversation: a turn of
+					// another provider never falls back to it.
+					const tabSessionId = exitConversationId(
+						completedProvider === currentSession.toolType ? currentSession : {},
+						completed.tab
+					);
 					// A detached turn's conversation is its own session, not the one the tab resumes.
 					const agentSessionId = completedTab?.turnDetached
 						? completedTab.turnDetached.agentSessionId
@@ -375,7 +384,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						groupName,
 						projectName,
 						duration,
-						agentSessionId: agentSessionId || undefined,
+						agentSessionId,
 						tabName,
 						usageStats: completed.tab?.usageStats ?? currentSession.usageStats,
 						prompt: lastUserLog?.text,
@@ -396,6 +405,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							runOn: completedTab?.turnRunOnSource,
 							auto: completedTab?.turnAuto,
 						}),
+						statsSource: chatTurnStatsSource([...logs].reverse().find(isUserTurnStart)),
 						// onAgentError lands before the exit and stamps the tab. An error from
 						// before this turn began (a stale stamp a queued send did not clear) is
 						// not this turn's outcome.
@@ -404,10 +414,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 					};
 
-					if (
-						shouldRunSynopsisOnExit(currentSession, completedTab) &&
-						(!completedTab?.turnDetached || agentSessionId)
-					) {
+					if (agentSessionId && shouldRunSynopsisOnExit(currentSession, completedTab)) {
 						synopsisDidWork = turnDidMeaningfulWork(
 							logs,
 							!!currentSession.pendingAICommandForSynopsis,
@@ -442,7 +449,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							sessionId: actualSessionId,
 							cwd: currentSession.cwd,
 							projectRoot: currentSession.projectRoot,
-							agentSessionId: agentSessionId!,
+							agentSessionId,
 							command: currentSession.pendingAICommandForSynopsis || 'Save to History',
 							groupName,
 							projectName,
@@ -450,6 +457,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							tabId: completedTab?.id,
 							lastSynopsisTime: completedTab?.lastSynopsisTime,
 							taskDuration: duration,
+							hostname: turnSenderHost(completedTab),
 							toolType: completedProvider,
 							sessionConfig: {
 								customPath: completed.agent.customPath,
@@ -520,6 +528,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									source: 'user',
 									text: nextItem.text,
 									images: nextItem.images,
+									...sentFromFields(nextItem.originHost),
 									...(nextItem.forceParallel && { forceParallel: true }),
 									...(nextItem.autoDrive && { autoDrive: true }),
 								};
@@ -838,7 +847,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					.recordQuery({
 						sessionId: sessionIdForStats,
 						agentType: toastData.agentType,
-						source: isAutoRunQuery ? 'auto' : 'user',
+						source: isAutoRunQuery ? 'auto' : toastData.statsSource,
 						startTime: toastData.startTime,
 						duration: toastData.duration,
 						projectPath: toastData.projectPath,

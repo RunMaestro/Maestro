@@ -16,6 +16,7 @@ import {
 	Globe,
 	BookOpen,
 	BarChart3,
+	Bot,
 	Music,
 	Command,
 	Zap,
@@ -35,20 +36,26 @@ import {
 	type LucideIcon,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
+import { useSessionStore } from '../../stores/sessionStore';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { newSketchBookInActiveAgent } from '../../services/sketchTabs';
 import { openUrl } from '../../utils/openUrl';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
+import { collectDraftMessages } from '../../services/draftMessages';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 
@@ -75,6 +82,8 @@ interface MenuRowProps {
 	trailing?: ReactNode;
 	/** Small marker drawn right after the label (a pending-work dot). */
 	badge?: ReactNode;
+	/** Count drawn on the icon's corner (`<CornerCountBadge>`). */
+	iconBadge?: ReactNode;
 	testId?: string;
 }
 
@@ -87,6 +96,7 @@ function MenuRow({
 	shortcut,
 	trailing,
 	badge,
+	iconBadge,
 	testId,
 }: MenuRowProps) {
 	const labelText = (
@@ -100,7 +110,10 @@ function MenuRow({
 			onClick={onSelect}
 			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 		>
-			<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
+			<span className="relative">
+				<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				{iconBadge}
+			</span>
 			<div className="flex-1">
 				{badge ? (
 					<div className="flex items-center gap-1.5">
@@ -158,6 +171,13 @@ export function HamburgerMenuContent({
 	const webLoginEnabled = useSettingsStore((s) => s.encoreFeatures.webLogin === true);
 	const crewActiveTaskCount = useCrewStore((s) => s.status?.activeTaskCount ?? 0);
 	const crewEngagedCount = useCrewStore((s) => s.status?.engagedPersonaCount ?? 0);
+	// The same drafts the Draft Messages review lists, so the row never opens an
+	// empty review and its count never disagrees with the review's header.
+	const ownsSession = useWindowContextOptional()?.ownsSession;
+	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
+	const draftCount = useSessionStore(
+		(s) => collectDraftMessages(scopeSessionsToOwningWindow(s.sessions, ownsSession)).length
+	);
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const openModal = useModalStore.getState().openModal;
 
@@ -408,14 +428,42 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.openNotificationCenter?.keys}
 				/>
 			)}
-			<MenuRow
-				theme={theme}
-				icon={PencilLine}
-				label="Draft Messages"
-				description="Review and send unsent drafts"
-				onSelect={select(() => openUiSurface({ surface: 'draft-messages' }))}
-				shortcut={shortcuts.sendAllDrafts?.keys}
-			/>
+			{waitingAgentModalCount > 0 && (
+				<MenuRow
+					theme={theme}
+					icon={Bot}
+					label="Agent Modals"
+					description="Reports and forms from your agents"
+					onSelect={select(() => openUiSurface({ surface: 'agent-modals' }))}
+					shortcut={shortcuts.agentModals?.keys}
+					iconBadge={
+						<CornerCountBadge
+							count={waitingAgentModalCount}
+							theme={theme}
+							ariaLabel={`${waitingAgentModalCount} waiting`}
+							data-testid="hamburger-agent-modal-count"
+						/>
+					}
+				/>
+			)}
+			{draftCount > 0 && (
+				<MenuRow
+					theme={theme}
+					icon={PencilLine}
+					label="Draft Messages"
+					description="Review and send unsent drafts"
+					onSelect={select(() => openUiSurface({ surface: 'draft-messages' }))}
+					shortcut={shortcuts.sendAllDrafts?.keys}
+					iconBadge={
+						<CornerCountBadge
+							count={draftCount}
+							theme={theme}
+							ariaLabel={`${draftCount} unsent ${draftCount === 1 ? 'draft' : 'drafts'}`}
+							data-testid="hamburger-draft-count"
+						/>
+					}
+				/>
+			)}
 			{!phone && (
 				<MenuRow
 					theme={theme}

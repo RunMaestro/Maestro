@@ -40,7 +40,11 @@ const mockStdin = {
 const mockStdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockStderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockKill = vi.fn();
+// A number on every host, unlike FAKE_CHILD_PID: this suite pretends to be Linux,
+// where a child without a pid never started and is sent no signal.
+const MOCK_CHILD_PID = 999_999_999;
 const mockChild = Object.assign(new EventEmitter(), {
+	pid: MOCK_CHILD_PID,
 	stdin: mockStdin,
 	stdout: mockStdout,
 	stderr: mockStderr,
@@ -862,7 +866,7 @@ describe('agent-spawner', () => {
 			'reports the actual %s process only after launch',
 			async (type) => {
 				const onProcessStarted = vi.fn();
-				Object.assign(mockChild, { pid: 45123 });
+				mockChild.pid = 45123;
 				try {
 					const pending = spawnAgent(type, '/project', 'prompt', undefined, { onProcessStarted });
 					expect(onProcessStarted).not.toHaveBeenCalled();
@@ -871,7 +875,7 @@ describe('agent-spawner', () => {
 					mockChild.emit('close', 0);
 					await pending;
 				} finally {
-					delete (mockChild as { pid?: number }).pid;
+					mockChild.pid = MOCK_CHILD_PID;
 				}
 			}
 		);
@@ -1392,6 +1396,18 @@ describe('agent-spawner', () => {
 			const args = resolveCliBatchModeArgs(getAgentDefinition('hermes'), true);
 			expect(args).toContain('-Q');
 			expect(args).not.toContain('--yolo');
+		});
+
+		it('standard permissions leave the approval bypass out', async () => {
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, { permissionMode: 'standard' }),
+				0,
+				CLAUDE_OK()
+			);
+			expect(spawnCall().args).not.toContain('--dangerously-skip-permissions');
+			const codex = getAgentDefinition('codex');
+			expect(resolveCliBatchModeArgs(codex, false, 'full')).toEqual(codex?.batchModeArgs);
+			expect(resolveCliBatchModeArgs(codex, false, 'standard')).toEqual([]);
 		});
 
 		it('should not include read-only args when readOnlyMode is false', async () => {
@@ -3934,6 +3950,30 @@ describe('agent-spawner', () => {
 			expect(args).toContain('--permission-mode');
 			expect(args).toContain('plan');
 			expect(args).not.toContain('--dangerously-skip-permissions');
+		});
+
+		it('sends the images of a turn to Claude on stdin, with the prompt', async () => {
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				images: ['data:image/png;base64,aGk='],
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			const { args } = spawnCall();
+			expect(args.join(' ')).toContain('--input-format stream-json');
+			const sent = String(vi.mocked(mockStdin.write).mock.calls[0][0]);
+			expect(sent).toContain('"hi"');
+			expect(sent).toContain('aGk=');
+		});
+
+		it('starts nothing when the provider cannot take the images of a turn', async () => {
+			const result = await spawnAgent('qwen3-coder', '/p', 'hi', undefined, {
+				images: ['data:image/png;base64,aGk='],
+			});
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('without images'),
+			});
+			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
 		it('Claude resumes existing agent session when agentSessionId is provided', async () => {

@@ -56,8 +56,9 @@
  *      it is: the same bytes as every earlier turn.
  *   2. Otherwise run the heuristics (`compressors.ts`).
  *   3. When the result is still at or above the model threshold, ask the
- *      `token-proxy` Local Models task to shorten it. The task is off by
- *      default; off, unavailable and timed out all leave the heuristic result.
+ *      `token-proxy` Local Models task to shorten it (by default the
+ *      Housekeeping model). Off, unavailable, too slow and cut off all leave the
+ *      heuristic result.
  *   4. Keep the block as sent unless the replacement (with its marker) is at
  *      least {@link MIN_SAVING_RATIO} smaller.
  *   5. Store the verdict, with the original when it was compressed, BEFORE the
@@ -135,8 +136,12 @@ export const MODEL_CHUNK_TOKENS = 1200;
 /** The reply budget for one piece: a third of what went in. */
 export const MODEL_CHUNK_MAX_TOKENS = 400;
 
-/** How long the model may take over one tool result, all pieces together. */
-export const MODEL_TIMEOUT_MS = 60 * 1000;
+/**
+ * How long the model may take over one tool result, all pieces together. The
+ * agent's request is held for all of it, so a model that is on pace to miss it
+ * is given up on after the piece that shows so ({@link summarizeToolResult}).
+ */
+export const MODEL_TIMEOUT_MS = 20 * 1000;
 
 const MARKER_PATTERN = /\[maestro-compressed sha256=([0-9a-f]{64}) original_tokens=(\d+)\]\s*$/;
 
@@ -860,7 +865,9 @@ function isOriginalRecovery(result: ToolResultDescriptor): boolean {
  * The text is read in pieces (a local model's context holds about one), each
  * shortened by itself, and the replies are joined in order. One piece that
  * fails abandons the whole text: a summary with a hole in it would say less
- * than the heuristic result it replaces, without saying so.
+ * than the heuristic result it replaces, without saying so. A reply that used
+ * its whole budget is such a hole: a model that copies instead of shortening
+ * stops there mid-line, and the rest of its piece is gone.
  */
 export async function summarizeToolResult(
 	text: string,
@@ -879,6 +886,7 @@ export async function summarizeToolResult(
 	});
 	const system = getPrompt('token-proxy-local');
 	const signal = AbortSignal.timeout(MODEL_TIMEOUT_MS);
+	const startedAt = Date.now();
 	const parts: string[] = [];
 
 	for (const chunk of chunks) {
@@ -913,7 +921,23 @@ export async function summarizeToolResult(
 					});
 					return { status: 'failed', code: 'empty-reply' };
 				}
+				if (verdict.tokensOut !== undefined && verdict.tokensOut >= MODEL_CHUNK_MAX_TOKENS) {
+					logger.warn('Token proxy summary dropped: a reply was cut off', LOG_CONTEXT, {
+						source: verdict.source,
+						tokensOut: verdict.tokensOut,
+					});
+					return { status: 'failed', code: 'reply-cut-off' };
+				}
 				parts.push(part);
+				const projectedMs = ((Date.now() - startedAt) / parts.length) * chunks.length;
+				if (parts.length < chunks.length && projectedMs > MODEL_TIMEOUT_MS) {
+					logger.warn('Token proxy summary dropped: the model is too slow for it', LOG_CONTEXT, {
+						source: verdict.source,
+						pieces: chunks.length,
+						projectedMs: Math.round(projectedMs),
+					});
+					return { status: 'failed', code: 'too-slow' };
+				}
 			}
 		}
 	}
@@ -999,6 +1023,20 @@ type BlockResolution =
 	| { status: 'store-failed' }
 	| { status: 'resolved'; verdict: CompressionVerdict; cached: boolean };
 
+/**
+ * A stored model summary from before cut-off replies were refused. Most of those
+ * lost the end of every piece with no note, so the block is decided again. This
+ * is the one exception to "a verdict never changes": the frozen bytes are wrong,
+ * and one rewrite of the provider's cached prefix costs less than the hole.
+ */
+function mayHoldCutReply(verdict: CompressionVerdict): boolean {
+	return (
+		verdict.outcome === 'compressed' &&
+		verdict.compressors.includes('model') &&
+		verdict.modelRepliesWhole !== true
+	);
+}
+
 /** Decide a block that has no verdict yet. */
 async function decideBlock(
 	text: string,
@@ -1054,6 +1092,7 @@ async function decideBlock(
 		text: replacement,
 		compressedTokens: estimateTokenCount(replacement),
 		compressors,
+		...(compressors.includes('model') ? { modelRepliesWhole: true as const } : {}),
 		...(context.recovery ? { recoveryScope: context.recovery.scope } : {}),
 	};
 }
@@ -1086,7 +1125,9 @@ async function resolveBlock(text: string, context: BlockContext): Promise<BlockR
 		} catch (error) {
 			return storeFailed(error, 'read', hash);
 		}
-		if (cached) return { status: 'resolved', verdict: cached, cached: true };
+		if (cached && !mayHoldCutReply(cached)) {
+			return { status: 'resolved', verdict: cached, cached: true };
+		}
 
 		const verdict = await decideBlock(text, hash, originalTokens, context);
 		try {

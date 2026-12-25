@@ -5,7 +5,7 @@
  * A time strip spans the top: when the matches happened, with a brush that
  * narrows everything below to a window. Under it, the O3 Facet rail layout:
  * filters on the left (each row cycles include, exclude, clear), results in the
- * middle (scope chips All / Messages / Tabs, cycled with Tab; in All the tab
+ * middle (scope chips All / Messages / Tabs, cycled with Cmd+Shift+[ / ]; in All the tab
  * hits are capped at three above the messages), and the selection on the
  * right. A message renders as the chat renders it, every hit marked and ticked
  * on its scrollbar the way the chat's Find bar marks them; a tab shows its
@@ -51,6 +51,7 @@ import {
 import { formatRelativeTime } from '../../utils/formatters';
 import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -210,7 +211,9 @@ function ActionsMenu({
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const position = useContextMenuPosition(menuRef, state.x, state.y);
-	useModalLayer(MODAL_PRIORITIES.RECALL_ACTIONS, 'Search actions', onClose);
+	useModalLayer(MODAL_PRIORITIES.RECALL_ACTIONS, 'Search actions', onClose, {
+		containerRef: menuRef,
+	});
 
 	const copy = useCallback(
 		async (text: string, detail: string) => {
@@ -584,12 +587,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		else onClose();
 	}, [query, onClose]);
 
-	const cycleScope = useCallback((step: 1 | -1) => {
-		setScope((prev) => {
-			const index = RECALL_SCOPES.indexOf(prev);
-			return RECALL_SCOPES[(index + step + RECALL_SCOPES.length) % RECALL_SCOPES.length];
-		});
-	}, []);
+	// Not Tab: that is how the keyboard reaches the chips, filters and buttons.
+	useBracketTabCycle({ enabled: true, values: RECALL_SCOPES, active: scope, onChange: setScope });
 
 	const onInputKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
@@ -606,16 +605,10 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 				setCaseSensitive((prev) => !prev);
 				return;
 			}
-			// Tab and Shift+Tab step through the scope chips; focus stays in the box.
-			if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-				e.preventDefault();
-				cycleScope(e.shiftKey ? -1 : 1);
-				return;
-			}
 			if (e.key === 'Enter') e.stopPropagation();
 			handleKeyDown(e);
 		},
-		[handleKeyDown, cycleScope]
+		[handleKeyDown]
 	);
 
 	const toggleFacet = useCallback((dimension: RecallFacetDimension, value: string) => {
@@ -847,10 +840,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										type="button"
 										role="tab"
 										aria-selected={active}
-										tabIndex={-1}
 										onMouseDown={(e) => e.preventDefault()}
 										onClick={() => setScope(value)}
-										title="Tab / Shift+Tab"
+										title={`${formatShortcutKeys(['Meta', 'Shift', '['])} / ${formatShortcutKeys(['Meta', 'Shift', ']'])}`}
 										className="px-2 py-0.5 rounded-full border"
 										style={{
 											borderColor: active ? theme.colors.accent : theme.colors.border,

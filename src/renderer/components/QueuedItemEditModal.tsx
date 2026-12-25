@@ -28,7 +28,10 @@ const LazyLightboxModal = createRetryableLazy<LightboxModalProps>(() =>
 );
 import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
-import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
+import {
+	shownModelEffort,
+	useAgentModelEffortOptions,
+} from '../hooks/agent/useAgentModelEffortOptions';
 import { captureQueuedTurnSettings, projectTabProvider } from '../utils/providerTabSessions';
 import { useAutoModelChoice } from '../hooks/agent/useAutoModelChoice';
 import { withAutoModelOption } from '../../shared/autoTurn';
@@ -168,6 +171,10 @@ export function QueuedItemEditModal({
 		discoveryContext,
 		session
 	);
+	const shownSettings = shownModelEffort(nativeAgent?.toolType, {
+		model: turnSettings.model ?? providerOptions.defaultModel,
+		effort: turnSettings.effort ?? providerOptions.defaultEffort,
+	});
 	const agentProgram = nativeAgent?.cyberAccessProgram;
 	const daybreak = useCodexDaybreak(
 		providerOptions.codexAccess,
@@ -415,8 +422,8 @@ export function QueuedItemEditModal({
 								theme={theme}
 								menuAlign="end"
 								provider={session?.toolType}
-								currentModel={turnSettings.model ?? providerOptions.defaultModel}
-								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
+								currentModel={shownSettings.model}
+								currentEffort={shownSettings.effort}
 								availableModels={modelOptions}
 								autoModelTitle={autoModel?.title}
 								daybreak={daybreak}

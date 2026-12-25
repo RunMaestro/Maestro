@@ -57,6 +57,7 @@ import {
 	setTerminalTabStartupCommand as setTerminalTabStartupCommandHelper,
 	getTerminalSessionId,
 } from '../utils/terminalTabHelpers';
+import { refuseStationTerminal } from '../services/stationTerminal';
 import {
 	useSessionStore,
 	getActiveSession,
@@ -837,7 +838,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 	// Terminal tab CRUD
 	createTerminalTab: (options?) => {
 		const session = getActiveSession();
-		if (!session) return;
+		if (!session || refuseStationTerminal(session)) return;
 		const tab = createTerminalTabHelper(options?.shell, options?.cwd, options?.name);
 		const updatedSession = addTerminalTabHelper(session, tab);
 		updateSessionWith(activeSessionId(), () => ({ ...updatedSession, inputMode: 'terminal' }));

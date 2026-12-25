@@ -18,6 +18,13 @@ vi.mock('../../../../main/federation/import-agent', () => ({
 		buildDesktopAgentImportDeps(enqueue, processTable),
 }));
 
+const answerAgentRunAsk = vi.fn(async () => ({ success: true }));
+vi.mock('../../../../main/federation/host-agent-runs', () => ({
+	answerAgentRunAsk: () => answerAgentRunAsk(),
+}));
+
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
+import { handleCrossAgentAsk } from '../../../../main/web-server/handlers/messageHandlers/commands';
 import { handleImportAgent } from '../../../../main/web-server/handlers/messageHandlers/sessions';
 import type {
 	MessageHandlerContext,
@@ -29,14 +36,18 @@ import type { TurnOverrides } from '../../../../shared/maestro-lib/client/types'
 let send: ReturnType<typeof vi.fn>;
 let enqueueCommand: ReturnType<typeof vi.fn>;
 
-function run(message: Record<string, unknown>, callbacks: Record<string, unknown> = {}): void {
+function run(
+	message: Record<string, unknown>,
+	callbacks: Record<string, unknown> = {},
+	client: Partial<WebClient> = { federationPeer: true }
+): void {
 	handleImportAgent(
 		{
 			send,
 			sendError: vi.fn(),
 			callbacks: { enqueueCommand, ...callbacks },
 		} as unknown as MessageHandlerContext,
-		{} as WebClient,
+		client as WebClient,
 		{ type: 'import_agent', requestId: 'r1', ...message } as WebClientMessage
 	);
 }
@@ -188,5 +199,61 @@ describe('handleImportAgent', () => {
 			error: 'Failed to import agent: disk full',
 			requestId: 'r1',
 		});
+	});
+
+	it('is refused for a browser and for a CLI an agent runs, and open to a person on the CLI', async () => {
+		importAgentIntoDesktop.mockResolvedValue({ ok: true, receipt: { agentId: 'a', queued: 0 } });
+		run(wire, {}, {});
+		const agentCli = { cli: true };
+		const isRunClient = vi
+			.spyOn(hostCallerRuns, 'isRunClient')
+			.mockImplementation((client) => client === agentCli);
+		try {
+			run(wire, {}, agentCli);
+			await flush();
+			expect(importAgentIntoDesktop).not.toHaveBeenCalled();
+			expect(send.mock.calls.map(([, frame]) => frame)).toEqual([
+				expect.objectContaining({ type: 'import_agent_result', success: false, requestId: 'r1' }),
+				expect.objectContaining({ type: 'import_agent_result', success: false, requestId: 'r1' }),
+			]);
+			run(wire, {}, { cli: true });
+			await flush();
+			expect(importAgentIntoDesktop).toHaveBeenCalledTimes(1);
+		} finally {
+			isRunClient.mockRestore();
+		}
+	});
+});
+
+describe('cross_agent_ask with an agent run', () => {
+	const ask = (client: Partial<WebClient>) =>
+		handleCrossAgentAsk(
+			{
+				send,
+				sendError: vi.fn(),
+				reportHandlerError: vi.fn(),
+				callbacks: { getSessions: () => [{ id: 'a' }], getSessionDetail: () => ({ id: 'a' }) },
+			} as unknown as MessageHandlerContext,
+			client as WebClient,
+			{
+				type: 'cross_agent_ask',
+				requestId: 'r1',
+				sessionId: 'a',
+				question: 'go',
+				agentRun: {},
+			} as unknown as WebClientMessage
+		);
+
+	it('is open to a paired Maestro only', async () => {
+		ask({});
+		await flush();
+		expect(answerAgentRunAsk).not.toHaveBeenCalled();
+		expect(send.mock.calls[0][1]).toMatchObject({
+			type: 'cross_agent_ask_result',
+			success: false,
+			requestId: 'r1',
+		});
+		ask({ federationPeer: true });
+		await vi.waitFor(() => expect(answerAgentRunAsk).toHaveBeenCalledTimes(1), { interval: 5 });
 	});
 });

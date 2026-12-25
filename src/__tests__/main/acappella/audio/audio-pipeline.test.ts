@@ -24,6 +24,7 @@ import {
 	AudioPipeline,
 	DEFAULT_PRE_ROLL_MS,
 	MAX_PRE_ROLL_MS,
+	WORD_CHECK_MS,
 	createAudioPipeline,
 	type AudioPipelineOptions,
 	type AudioPipelineSession,
@@ -847,7 +848,6 @@ describe('early look', () => {
 		h.push(silence(), PAUSE_FRAMES);
 
 		expect(onSpeechPause).not.toHaveBeenCalled();
-		expect(h.stt.peeks).toBe(0);
 	});
 
 	it('never asks about a recogniser that cannot peek', () => {
@@ -889,6 +889,105 @@ describe('early look', () => {
 		expect(captureException).toHaveBeenCalledTimes(1);
 		h.push(silence(), ENDPOINT_FRAMES - PAUSE_FRAMES);
 		expect(h.stt.flushes).toBe(1);
+	});
+});
+
+describe('sound with no words in it', () => {
+	const CHECK_FRAMES = Math.ceil(WORD_CHECK_MS / ACAPPELLA_AUDIO_FRAME_MS);
+
+	/** Let the pipeline act on a read that has settled. Microtasks only, no timers. */
+	async function settle(): Promise<void> {
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+	}
+
+	/** An open utterance whose recogniser answers each read with the next of `reads`. */
+	function hearing(reads: Array<string | null>) {
+		const onSpeechEnd = vi.fn();
+		const h = harness({ vad: { adaptiveNoiseFloor: false }, onSpeechEnd });
+		const peek = vi.fn(async () => reads.shift() ?? null);
+		h.stt.peek = peek;
+		h.session.state = 'listening';
+		h.pipeline.start();
+		const soundOn = async (checks: number) => {
+			for (let i = 0; i < checks; i++) {
+				h.push(tone(), CHECK_FRAMES);
+				await settle();
+			}
+		};
+		return { h, peek, onSpeechEnd, soundOn };
+	}
+
+	it('ends an utterance that never had a word', async () => {
+		const { h, onSpeechEnd, soundOn } = hearing([null]);
+		await soundOn(2);
+
+		expect(onSpeechEnd).toHaveBeenCalledWith('noise');
+		expect(h.stt.flushes).toBe(1);
+		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, noiseEndpoints: 1 });
+	});
+
+	it('ends an utterance that stopped gaining words, and not before', async () => {
+		const { h, onSpeechEnd, soundOn } = hearing(['open the', 'open the panel', 'open the panel']);
+		// The utterance opens a few frames in, so the first read comes in the second round.
+		await soundOn(3);
+		h.push(tone(), 10);
+		expect(onSpeechEnd).not.toHaveBeenCalled();
+
+		await soundOn(1);
+		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(onSpeechEnd).toHaveBeenCalledWith('noise');
+	});
+
+	it('leaves a recogniser that cannot peek to the detector', async () => {
+		const onSpeechEnd = vi.fn();
+		const h = harness({ vad: { adaptiveNoiseFloor: false }, onSpeechEnd });
+		h.session.state = 'listening';
+		h.pipeline.start();
+		h.push(tone(), CHECK_FRAMES * 3);
+		await settle();
+
+		expect(onSpeechEnd).not.toHaveBeenCalled();
+	});
+
+	it('does not ask while the last utterance is still being decoded', async () => {
+		const { h, peek, soundOn } = hearing([null]);
+		let finish!: () => void;
+		h.stt.flush = () => new Promise<void>((resolve) => (finish = resolve));
+		h.push(tone(), 10);
+		h.push(silence(), 40);
+
+		await soundOn(2);
+		expect(peek).not.toHaveBeenCalled();
+
+		finish();
+		await settle();
+		await soundOn(1);
+		expect(peek).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores a read that comes back after the utterance ended', async () => {
+		const { h, onSpeechEnd } = hearing([]);
+		let answer!: (words: string | null) => void;
+		h.stt.peek = () => new Promise((resolve) => (answer = resolve));
+		h.push(tone(), CHECK_FRAMES + 5);
+		h.push(silence(), 40);
+		h.push(tone(), 10);
+		answer(null);
+		await settle();
+
+		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(onSpeechEnd).toHaveBeenCalledWith('silence');
+	});
+
+	it('reports a failed read once and leaves the utterance open', async () => {
+		const { h, onSpeechEnd, soundOn } = hearing([]);
+		h.stt.peek = async () => {
+			throw new Error('decoder gone');
+		};
+		await soundOn(3);
+
+		expect(onSpeechEnd).not.toHaveBeenCalled();
+		expect(captureException).toHaveBeenCalledTimes(1);
 	});
 });
 

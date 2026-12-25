@@ -848,3 +848,13 @@ describe('engine log sinks (--log-format)', () => {
 		error.mockRestore();
 	});
 });
+
+describe('history rollup attribution', () => {
+	it('names the provider from the stored agents, so pruned runs keep their stream usage', async () => {
+		const attribution = await buildStandaloneCueEngineDeps().resolveRunAttribution?.([
+			{ sessionId: 'agent-1' },
+		]);
+		expect(attribution?.agentTypeBySession.get('agent-1')).toBe('claude-code');
+		expect(attribution?.tokensByProvider.size).toBe(0);
+	});
+});

@@ -43,6 +43,26 @@ describe('mirrorLogEntry', () => {
 		).toBeUndefined();
 	});
 
+	it('keeps a "Back from snooze" card, and draws none from a malformed one', () => {
+		const card = (snoozeReturn: unknown) =>
+			mirrorLogEntry(entry('z1', 'Back from snooze', { snoozeReturn } as never)).snoozeReturn;
+		const whole = { note: 'call', snoozedAt: 1, wakeAt: 2, resolution: 'woke' };
+		expect(card(whole)).toEqual(whole);
+		expect(card({ ...whole, resolution: 'other' })).toBeUndefined();
+		expect(card({ ...whole, wakeAt: 'soon' })).toBeUndefined();
+	});
+
+	it('keeps the computer a message was sent from, and nothing that is not a hostname', () => {
+		const sentFrom = (value: unknown) =>
+			mirrorLogEntry(entry('s1', 'hi', { source: 'user', sentFrom: value as string })).sentFrom;
+		expect(sentFrom('laptop.local')).toBe('laptop.local');
+		expect(sentFrom('bad\u0007host')).toBeUndefined();
+		expect(sentFrom(7)).toBeUndefined();
+		expect(mirrorQueuedItem(queued('q1', { originHost: 'laptop.local' })).originHost).toBe(
+			'laptop.local'
+		);
+	});
+
 	// Parity R51: what the agent did with a steer crosses the wire, so a steer run as its own turn
 	// (`queued`) is told from one folded into the running turn.
 	it('keeps what the agent did with a steered message (R51)', () => {

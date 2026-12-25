@@ -174,7 +174,8 @@ export type StatsTable =
 	| 'shortcut_usage'
 	| 'image_annotations'
 	| 'wizard_runs'
-	| 'resilience';
+	| 'resilience'
+	| 'auto_drive';
 
 /**
  * Aggregated stats for dashboard display
@@ -372,6 +373,38 @@ export interface ResilienceEvent {
 	resolvedAt: number;
 	/** Auto-retries dispatched during the outage. */
 	retries: number;
+}
+
+/**
+ * What became of one finished turn that Auto Drive looked at:
+ * - `sent`: it answered for the user.
+ * - `left`: its model read the reply and left it for the user.
+ * - `no-question`: the reply asked for nothing the instructions cover, so no
+ *   model read it.
+ * - `held`: the agent held the question for the user, so no model read it.
+ * - `limit`: it had sent its limit of messages in a row.
+ * - `superseded`: it had an answer, and the user got to the tab first.
+ * - `unavailable`: its model gave no decision.
+ */
+export type AutoDriveOutcome =
+	| 'sent'
+	| 'left'
+	| 'no-question'
+	| 'held'
+	| 'limit'
+	| 'superseded'
+	| 'unavailable';
+
+/** One finished turn Auto Drive looked at. No text of the turn is kept. */
+export interface AutoDriveEvent {
+	id: string;
+	/** Maestro agent (Session.id) whose turn it was. */
+	sessionId: string;
+	/** Provider id ('claude-code', 'codex', ...). */
+	agentType: string;
+	outcome: AutoDriveOutcome;
+	/** Epoch ms of the outcome. */
+	decidedAt: number;
 }
 
 /**
@@ -1030,4 +1063,4 @@ export interface UsageExportResult {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 25;
+export const STATS_DB_VERSION = 26;

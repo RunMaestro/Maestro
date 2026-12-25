@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { GraphLayoutMenu } from '../../../../renderer/components/ui/GraphLayoutMenu';
@@ -15,18 +15,21 @@ const options = [
 
 function LayoutPicker({ onChange = vi.fn(), onClose = vi.fn(), value = 'lobes' }) {
 	const [open, setOpen] = useState(false);
-	useModalLayer(MODAL_PRIORITIES.DELEGATION_GRAPH, 'Graph', onClose);
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.DELEGATION_GRAPH, 'Graph', onClose, { containerRef });
 	return (
-		<GraphLayoutMenu
-			theme={mockTheme}
-			value={value}
-			label={options.find((option) => option.value === value)?.label ?? 'Manual'}
-			options={options}
-			onChange={onChange}
-			open={open}
-			onOpenChange={setOpen}
-			priority={MODAL_PRIORITIES.DELEGATION_GRAPH + 1}
-		/>
+		<div ref={containerRef} tabIndex={-1}>
+			<GraphLayoutMenu
+				theme={mockTheme}
+				value={value}
+				label={options.find((option) => option.value === value)?.label ?? 'Manual'}
+				options={options}
+				onChange={onChange}
+				open={open}
+				onOpenChange={setOpen}
+				priority={MODAL_PRIORITIES.DELEGATION_GRAPH + 1}
+			/>
+		</div>
 	);
 }
 

@@ -643,6 +643,11 @@ export interface AgentConfigPanelProps extends Pick<
 	 * when it's absent there. Omit for local agents.
 	 */
 	sshRemoteId?: string;
+	/**
+	 * The agent's Federation host runs its turns. The token source then reads as that host resolves
+	 * it: a local agent's default, every source on offer. Everything else stays as over SSH.
+	 */
+	runsOnHost?: boolean;
 	// === Claude Code Batch Mode (claude-code agent only) ===
 	// When true, the spawner auto-switches between maestro-p (Time Limits) and
 	// `claude --print` (API Limits) based on the latest usage snapshot. Off by default.
@@ -731,6 +736,7 @@ export function AgentConfigPanel({
 	showBuiltInEnvVars = false,
 	isSshEnabled = false,
 	sshRemoteId,
+	runsOnHost = false,
 	// Left undefined when never configured (NOT coerced to false): getClaudeTokenMode
 	// reads that "unset" state to default an SSH agent to the TUI. An explicit
 	// false (user picked API) collapses to api as usual.
@@ -764,7 +770,9 @@ export function AgentConfigPanel({
 		isProbing: remoteMaestroPProbing,
 		refresh: refreshRemoteMaestroP,
 	} = useRemoteMaestroPAvailable(isSshEnabled ? sshRemoteId : undefined);
-	const remoteMaestroPMissing = isSshEnabled && remoteMaestroPAvailable === false;
+	// A host finds maestro-p in more places than the PATH the probe reads.
+	const turnsOverSsh = isSshEnabled && !runsOnHost;
+	const remoteMaestroPMissing = turnsOverSsh && remoteMaestroPAvailable === false;
 	// Detection runs where the agent runs: this computer for a local agent, the
 	// SSH remote (over SSH) for a remote or hosted one. The Path field and the
 	// Detect button read and act on that one answer in every mode.
@@ -787,7 +795,7 @@ export function AgentConfigPanel({
 	// interactive for remote, except when the remote has no maestro-p.
 	const claudeTokenMode = getClaudeTokenMode(
 		{ enableMaestroP, maestroPMode },
-		{ sshEnabled: isSshEnabled, sshMaestroPAvailable: remoteMaestroPAvailable }
+		{ sshEnabled: turnsOverSsh, sshMaestroPAvailable: remoteMaestroPAvailable }
 	);
 	// Every agent is offered the same three sources. A source that cannot run
 	// where this agent runs is refused with its reason when chosen: Dynamic reads
@@ -797,7 +805,7 @@ export function AgentConfigPanel({
 	// resolveClaudeSpawnMode, and says why; the stored preference is left
 	// untouched so disabling SSH restores it.
 	const claudeTokenModeRefusal = (mode: ClaudeTokenMode): string | null =>
-		isSshEnabled && mode === 'dynamic'
+		turnsOverSsh && mode === 'dynamic'
 			? CLAUDE_TOKEN_MODE_REFUSALS.dynamic
 			: remoteMaestroPMissing && mode === 'interactive'
 				? CLAUDE_TOKEN_MODE_REFUSALS.interactive
@@ -1317,7 +1325,7 @@ export function AgentConfigPanel({
 					<p className="text-xs opacity-50 mt-2">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
-						would take effect. Manage them under Usage Dashboard - OpenAI Usage.
+						would take effect. Manage them under Usage Dashboard - Provider Usage.
 					</p>
 				</div>
 			)}

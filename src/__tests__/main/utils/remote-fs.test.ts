@@ -63,6 +63,7 @@ import { execFileNoThrow } from '../../../main/utils/execFile';
 import { resolveSshPath } from '../../../main/utils/cliDetection';
 import { walkDirectorySize } from '../../../main/utils/directory-size-walk';
 import * as termination from '../../../shared/maestro-lib/control/termination';
+import { FAKE_CHILD_PID } from '../../helpers/mockChildProcess';
 
 // All transports are injected; even SSH discovery must stay off the real host.
 vi.mock('../../../main/utils/cliDetection', () => ({
@@ -4622,6 +4623,7 @@ describe('streaming tar folder transfers', () => {
 				(child as any).exitCode = null;
 				(child as any).signalCode = null;
 				(child as any).killed = false;
+				(child as any).pid = FAKE_CHILD_PID;
 				(child as any).kill = vi.fn((sig: string) => {
 					signals.push(sig);
 					// Node sets `child.killed = true` immediately on SIGTERM even if the child ignores it.
@@ -4691,6 +4693,7 @@ describe('streaming tar folder transfers', () => {
 				(child as any).exitCode = null;
 				(child as any).signalCode = null;
 				(child as any).killed = false;
+				(child as any).pid = FAKE_CHILD_PID;
 				(child as any).kill = vi.fn((sig: string) => {
 					signals.push(sig);
 					(child as any).killed = true;

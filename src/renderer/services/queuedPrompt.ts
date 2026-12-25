@@ -22,6 +22,7 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
  * an IPC listener) run outside React.
  */
 
+import { originHostFields } from './thisComputer';
 import type {
 	AITab,
 	LogEntry,
@@ -263,6 +264,8 @@ export interface QueuedPromptOptions {
 	 * the model. See `QueuedItem.detachedSession`.
 	 */
 	refusalExcerpt?: string;
+	/** No person typed it (`QueuedItem.automated`). */
+	automated?: boolean;
 	/**
 	 * The page text of the Design Mode chips expanded into `text`
 	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
@@ -303,6 +306,7 @@ export function buildQueuedMessageItem({
 	autoDrive,
 	refusalExcerpt,
 	designPickPageText,
+	automated,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
@@ -333,6 +337,7 @@ export function buildQueuedMessageItem({
 			readOnlyMode === true || tab.readOnlyMode === true || tab.permissionMode === 'readonly',
 		...(sketchRestricted === true && readOnlyMode === true ? { sketchRestricted: true } : {}),
 		turnSettings: turnSettings ?? captureQueuedTurnSettings(tab, session),
+		...originHostFields(),
 		...queuedMentionFields(mentionPlan),
 		...(mentionPlan && { crossAgentOnly: mentionPlan.suppressLocal }),
 		...(consultChain ? { consultChain } : {}),
@@ -344,6 +349,7 @@ export function buildQueuedMessageItem({
 			detachedSession: true,
 			refusalReask: true,
 		}),
+		...(automated && { automated: true }),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -415,6 +421,7 @@ export function enqueuePromptForTab(
 		| 'refusalExcerpt'
 		| 'readOnlyMode'
 		| 'sketchRestricted'
+		| 'automated'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -432,6 +439,7 @@ export function enqueuePromptForTab(
 		mentionRouting,
 		planMentions,
 		autoDrive,
+		automated,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -456,6 +464,7 @@ export function enqueuePromptForTab(
 		planMentions,
 		autoDrive,
 		refusalExcerpt: options.refusalExcerpt,
+		automated,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }

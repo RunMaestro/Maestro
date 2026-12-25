@@ -5,7 +5,8 @@
  */
 
 import { isSteerBubbleState } from '../../shared/chatSteering';
-import type { QueuedTurn } from '../../shared/maestro-lib/client/types';
+import { normalizeMessagePins } from '../../shared/messagePins';
+import { normalizeOriginHost, type QueuedTurn } from '../../shared/maestro-lib/client/types';
 import type { MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AITabRecord } from '../../shared/maestro-lib/store/records';
@@ -38,6 +39,41 @@ function mirrorAgentError(value: unknown): AgentError | undefined {
 	}
 	return value as AgentError;
 }
+
+type ShellCard = NonNullable<LogEntry['shellCommand']>;
+const SHELL_STATUSES: readonly ShellCard['status'][] = ['running', 'finished', 'cancelled'];
+
+/** A host entry's command card (`!command`), read off the wire. Anything else draws as its text. */
+function mirrorShellCard(value: unknown): ShellCard | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+	const card = value as Record<string, unknown>;
+	const status = SHELL_STATUSES.find((known) => known === card.status);
+	if (!status || typeof card.command !== 'string' || typeof card.cwd !== 'string') return undefined;
+	return {
+		command: card.command,
+		...(typeof card.request === 'string' && card.request ? { request: card.request } : {}),
+		cwd: card.cwd,
+		status,
+		...(typeof card.exitCode === 'number' ? { exitCode: card.exitCode } : {}),
+		...(typeof card.durationMs === 'number' ? { durationMs: card.durationMs } : {}),
+		...(card.truncated === true ? { truncated: true } : {}),
+	};
+}
+
+type SnoozeReturn = NonNullable<LogEntry['snoozeReturn']>;
+
+/**
+ * An entry's "Back from snooze" card, read off the wire. A move to the host carries the card this
+ * computer wrote, and the host's copy then stands in for it here.
+ */
+function mirrorSnoozeReturn(value: unknown): SnoozeReturn | undefined {
+	if (typeof value !== 'object' || value === null) return undefined;
+	const { note, snoozedAt, wakeAt, resolution } = value as Record<string, unknown>;
+	if (typeof snoozedAt !== 'number' || typeof wakeAt !== 'number') return undefined;
+	if (resolution !== 'woke' && resolution !== 'unsnoozed') return undefined;
+	return { ...(typeof note === 'string' ? { note } : {}), snoozedAt, wakeAt, resolution };
+}
+
 const TOOL_STATUSES = new Set(['running', 'completed', 'error', 'failed']);
 
 /** One host transcript entry as the renderer draws it. An unknown kind shows as a system line. */
@@ -53,6 +89,9 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	if (record.readOnly !== undefined) entry.readOnly = record.readOnly;
 	// A message the host's Auto Drive wrote wears the same header as a local one.
 	if (record.autoDrive === true) entry.autoDrive = true;
+	// Which computer sent it: everyone who shares the agent sees whose message it is.
+	const sentFrom = normalizeOriginHost(record.sentFrom);
+	if (sentFrom) entry.sentFrom = sentFrom;
 	// A message the host steered into its running turn wears the same header as a local one.
 	if (record.steered === true) entry.steered = true;
 	// What the agent did with it: a `queued` steer ran as a turn of its own, and is drawn so.
@@ -82,6 +121,10 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	// carries the provider's raw output.
 	const agentError = mirrorAgentError(record.agentError);
 	if (agentError) entry.agentError = agentError;
+	const shellCommand = mirrorShellCard(record.shellCommand);
+	if (shellCommand) entry.shellCommand = shellCommand;
+	const snoozeReturn = mirrorSnoozeReturn((record as { snoozeReturn?: unknown }).snoozeReturn);
+	if (snoozeReturn) entry.snoozeReturn = snoozeReturn;
 	const toolState = record.metadata?.toolState;
 	const parentToolUseId = record.metadata?.parentToolUseId;
 	if (toolState || parentToolUseId) {
@@ -198,6 +241,9 @@ export function mirrorTab(record: AITabRecord): AITab {
 		...(record.customEffort ? { customEffort: record.customEffort } : {}),
 		...(record.cyberAccessProgram ? { cyberAccessProgram: record.cyberAccessProgram } : {}),
 		...(usageStats ? { usageStats } : {}),
+		...(record.pinnedMessages !== undefined
+			? { pinnedMessages: normalizeMessagePins(record.pinnedMessages) }
+			: {}),
 	};
 }
 
@@ -216,6 +262,7 @@ export function mirrorQueuedItem(item: QueuedTurn): QueuedItem {
 		...(item.autoDrive ? { autoDrive: true } : {}),
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		...(item.images?.length ? { images: [...item.images] } : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 		// Images an older desktop host said were unchanged before this window held them (M28).
 		...(item.imagesKept && !item.images?.length ? { hostImagesPending: true } : {}),
 	};

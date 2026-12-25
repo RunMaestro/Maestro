@@ -843,7 +843,6 @@ export function MergeSessionModal({
 				<ContextTransferFooter
 					theme={theme}
 					regionLabel="Merge preview and options"
-					optionsLegend="Merge options"
 					sourceLabel={sourceTab?.name || (sourceTab ? getTabDisplayName(sourceTab) : 'Context')}
 					sourceTokens={sourceTokens}
 					targetPreview={
@@ -872,13 +871,14 @@ export function MergeSessionModal({
 							</>
 						) : undefined
 					}
-					groomContext={options.groomContext}
-					onGroomContextChange={(checked) =>
-						setOptions((prev) => ({ ...prev, groomContext: checked }))
-					}
-					groomDescriptionId="groom-context-desc"
-					showGroomedEstimate={Boolean(activeTarget) && options.groomContext}
-					estimatedGroomedTokens={estimatedGroomedTokens}
+					grooming={{
+						legend: 'Merge options',
+						enabled: options.groomContext,
+						onChange: (checked) => setOptions((prev) => ({ ...prev, groomContext: checked })),
+						descriptionId: 'groom-context-desc',
+						showEstimate: Boolean(activeTarget) && options.groomContext,
+						estimatedTokens: estimatedGroomedTokens,
+					}}
 					onCancel={onClose}
 					onConfirm={handleMerge}
 					confirmDisabled={!canMerge}

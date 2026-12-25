@@ -3315,7 +3315,7 @@ html[data-studio] [data-panel-footer] [data-new-agent-button] {
 }
 
 html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
-	grid-template-columns: minmax(0, 1fr) !important;
+	grid-template-columns: minmax(max-content, 1fr) !important;
 }
 
 /* Reserve reading room without making an agent name compete with its provider. */

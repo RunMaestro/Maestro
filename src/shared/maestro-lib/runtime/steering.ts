@@ -45,6 +45,8 @@ export interface SteerableItem extends QueueItem {
 	/** Agent-only text the message carries (`TurnInput.agentContext` / `agentNotes`). */
 	agentContext?: string;
 	agentNotes?: string;
+	/** The computer it was sent from (`TurnInput.originHost`). */
+	originHost?: string;
 }
 
 /** The turn running on a tab, as the steer judges it. */
@@ -362,6 +364,7 @@ export function createRuntimeSteering<T extends SteerableItem>(
 			steered: true,
 			steerState,
 			queuedItemId: item.id,
+			...(item.originHost ? { sentFrom: item.originHost } : {}),
 			...(item.readOnly ? { readOnly: true } : {}),
 		});
 	}

@@ -735,6 +735,8 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--callback-timeout <seconds>`    | Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch                                                                                                                                                                                                                                 | -       |
 | `--json`                          | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                                                                                                                                                                                    | -       |
 | `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
+| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --run-id, --background and --focus only.                                                                                           | -       |
+| `--run-id <id>`                   | With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.                                                                                                                                                                                                                            |
 
 ```bash
 maestro-cli dispatch <agent-id> "Run the tests"
@@ -1471,6 +1473,86 @@ Run gestures over one held-open connection: one per line on stdin (`scroll histo
 echo "scroll history down 10" | maestro-cli nav stream
 ```
 
+## `maestro-cli modal`
+
+Show the user a report or a form you built, and get the answer back (style guide: maestro-cli prompts get \_agent-modals)
+
+## `maestro-cli modal open [id]`
+
+Open a modal. The answer comes back on stdout with --wait, else as a message in your tab
+
+| Option                       | Description                                                                                                | Default |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <title>`            | The title, in the frame Maestro draws                                                                      | -       |
+| `--body <json>`              | The content, as a JSON array of blocks                                                                     | -       |
+| `--body-file <path>`         | Read the blocks from a file                                                                                | -       |
+| `--markdown <text>`          | The content, as Markdown                                                                                   | -       |
+| `--markdown-file <path>`     | Read the Markdown from a file                                                                              | -       |
+| `--html-file <path>`         | The content, as an HTML page (sandboxed, no network, themed style kit)                                     | -       |
+| `--data <json>`              | JSON the HTML page reads as maestro.data                                                                   | -       |
+| `--data-file <path>`         | Read that JSON from a file                                                                                 | -       |
+| `--size <size>`              | sm, md, lg, xl, or full (default: md)                                                                      | -       |
+| `--action <id:label[:tone]>` | A footer button: its id is the action you get back. Tone: primary, neutral, danger (repeatable, at most 5) | `[]`    |
+| `-a, --agent <id>`           | The agent it is from, for a call made outside an agent (an agent is always itself)                         | -       |
+| `--wait`                     | Wait for the answer and print it (exit 1 when dismissed, 5 on timeout)                                     | -       |
+| `--timeout <seconds>`        | With --wait: how long to wait. The modal stays open after it (default: no limit)                           | -       |
+| `--background`               | Announce it and let the user open it when ready, instead of coming up                                      | -       |
+| `--focus`                    | Bring it up by itself, once nothing else has the user's attention (default)                                | -       |
+| `--json`                     | Output as JSON (for scripting)                                                                             | -       |
+
+## `maestro-cli modal update <id>`
+
+Change an open modal in place. What the user has entered stays
+
+| Option                       | Description                                                                                                | Default |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <title>`            | A new title                                                                                                | -       |
+| `--body <json>`              | The content, as a JSON array of blocks                                                                     | -       |
+| `--body-file <path>`         | Read the blocks from a file                                                                                | -       |
+| `--markdown <text>`          | The content, as Markdown                                                                                   | -       |
+| `--markdown-file <path>`     | Read the Markdown from a file                                                                              | -       |
+| `--html-file <path>`         | The content, as an HTML page (sandboxed, no network, themed style kit)                                     | -       |
+| `--data <json>`              | JSON the HTML page reads as maestro.data                                                                   | -       |
+| `--data-file <path>`         | Read that JSON from a file                                                                                 | -       |
+| `--size <size>`              | sm, md, lg, xl, or full (default: md)                                                                      | -       |
+| `--action <id:label[:tone]>` | A footer button: its id is the action you get back. Tone: primary, neutral, danger (repeatable, at most 5) | `[]`    |
+| `--json`                     | Output as JSON (for scripting)                                                                             | -       |
+
+## `maestro-cli modal close <id>`
+
+Take a modal down without an answer
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli modal list`
+
+List the open modals
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli modal result <id>`
+
+Read how a modal ended, or that it is still open (kept for an hour)
+
+| Option                | Description                                       | Default |
+| --------------------- | ------------------------------------------------- | ------- |
+| `--wait`              | Wait for the answer first                         | -       |
+| `--timeout <seconds>` | With --wait: how long to wait (default: no limit) | -       |
+| `--json`              | Output as JSON (for scripting)                    | -       |
+
+## `maestro-cli modal inspect <id>`
+
+Save a PNG of a modal as the user sees it, and print what its page logged
+
+| Option                | Description                    | Default |
+| --------------------- | ------------------------------ | ------- |
+| `-o, --output <path>` | Where to save the PNG          | -       |
+| `--json`              | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli session`
 
 Inspect open desktop tabs and their conversation history
@@ -1735,6 +1817,26 @@ maestro-cli group-chat workflow <chat> --approve
 maestro-cli group-chat workflow <chat> --cancel
 ```
 
+## `maestro-cli group-chat stage <chat> [stage]`
+
+Show a workflow's stages in full (or one: its number, ID, or name), or change a stage that has not started
+
+| Option                      | Description                                                          | Default |
+| --------------------------- | -------------------------------------------------------------------- | ------- |
+| `--name <text>`             | Rename the stage                                                     | -       |
+| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | -       |
+| `--mode <mode>`             | How several agents work: serial or parallel                          | -       |
+| `--instruction <text>`      | What the agents do in the stage                                      | -       |
+| `--instruction-file <path>` | Read the instruction from a file                                     | -       |
+| `--expects <text>`          | What the stage hands to the next one (empty clears it)               | -       |
+| `--auto-run <agent>`        | Start this participant's Auto Run in the stage (replaces its agents) | -       |
+| `--auto-run-file <file>`    | With --auto-run: the document to run                                 | -       |
+| `--add`                     | Add a stage with the fields above (at the end, or --at)              | -       |
+| `--at <number>`             | With --add: the place of the new stage in the plan                   | -       |
+| `--move <number>`           | Move the stage to this place in the plan                             | -       |
+| `--remove`                  | Remove the stage                                                     | -       |
+| `--json`                    | Output as JSON (for scripting)                                       | -       |
+
 ## `maestro-cli group-chat add <chat> <agent>`
 
 Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID
@@ -1922,17 +2024,17 @@ maestro-cli close-browser <tab-id>
 
 Add an element or a region of a browser tab to the agent's message, as Design Mode does (tab: id from open-browser, or browser:N)
 
-| Option                 | Description                                                                          | Default |
-| ---------------------- | ------------------------------------------------------------------------------------ | ------- |
-| `-s, --selector <css>` | CSS selector of the element (the first match is used)                                | -       |
-| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px                                   | -       |
-| `--note <text>`        | Note added under the pick, as typed in the pick card                                 | -       |
-| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)                                         | -       |
-| `--ai-tab <tab-id>`    | AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab) | -       |
-| `--background`         | Add it without switching the view to the AI tab                                      | -       |
-| `--focus`              | Switch to the AI tab the pick lands in (default)                                     | -       |
-| `--queue`              | Queue it as its own message instead of a chip                                        | -       |
-| `--json`               | Output as JSON (for scripting)                                                       | -       |
+| Option                 | Description                                                                                              | Default |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
+| `-s, --selector <css>` | CSS selector of the element (the first match is used)                                                    | -       |
+| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px                                                       | -       |
+| `--note <text>`        | Note added under the pick, as typed in the pick card                                                     | -       |
+| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)                                                             | -       |
+| `--ai-tab <tab-id>`    | AI tab the pick goes to (exact or unique prefix, or new to open one; default: the agent's active AI tab) | -       |
+| `--background`         | Add it without switching the view to the AI tab                                                          | -       |
+| `--focus`              | Switch to the AI tab the pick lands in (default)                                                         | -       |
+| `--queue`              | Queue it as its own message instead of a chip                                                            | -       |
+| `--json`               | Output as JSON (for scripting)                                                                           | -       |
 
 ```bash
 maestro-cli browser-pick browser:1 --selector "main h1" --note "Make this larger"
@@ -2405,13 +2507,14 @@ maestro-cli diff-review clear --agent <agent-id>
 
 Send every current comment to the agent as one queued prompt
 
-| Option             | Description                                                        | Default |
-| ------------------ | ------------------------------------------------------------------ | ------- |
-| `-a, --agent <id>` | Agent to send the review to                                        | -       |
-| `--compose`        | Put the review in the agent's message box instead of sending it    | -       |
-| `--background`     | Deliver without switching the view (the default)                   | -       |
-| `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
-| `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+| Option             | Description                                                               | Default |
+| ------------------ | ------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to send the review to                                               | -       |
+| `--compose`        | Put the review in the agent's message box instead of sending it           | -       |
+| `--tab <tab-id>`   | AI tab that takes the review, by id or unique prefix (default: a new tab) | -       |
+| `--background`     | Deliver without switching the view (the default)                          | -       |
+| `--focus`          | Take the user to the agent, as the Send Review button does                | -       |
+| `--json`           | Output what was sent, what was left behind, and the prompt as JSON        | -       |
 
 ```bash
 maestro-cli diff-review send --agent <agent-id>
@@ -8615,7 +8718,7 @@ maestro-cli dataview eval <file> "LIST FROM #meeting" --json
 
 ## `maestro-cli dataview tasks`
 
-List the tasks in an agent's vault, filtered as in the Tasks modal
+List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)
 
 | Option               | Description                                                                             | Default |
 | -------------------- | --------------------------------------------------------------------------------------- | ------- |
@@ -10757,12 +10860,12 @@ maestro-cli stats-cue --range week --json
 
 ## `maestro-cli stats-plan-usage`
 
-Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account
+Show the last sampled plan usage per Anthropic (Claude), OpenAI (Codex), and Antigravity account
 
-| Option                  | Description                        | Default |
-| ----------------------- | ---------------------------------- | ------- |
-| `--provider <provider>` | Only one provider: claude or codex | -       |
-| `--json`                | Output the accounts as JSON        | -       |
+| Option                  | Description                                      | Default |
+| ----------------------- | ------------------------------------------------ | ------- |
+| `--provider <provider>` | Only one provider: claude, codex, or antigravity | -       |
+| `--json`                | Output the accounts as JSON                      | -       |
 
 ```bash
 maestro-cli stats-plan-usage --provider claude --json
@@ -10783,7 +10886,7 @@ maestro-cli stats-agents --range month --json
 
 ## `maestro-cli stats-activity`
 
-Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day
+Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and per day
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

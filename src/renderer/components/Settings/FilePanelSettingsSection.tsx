@@ -151,7 +151,7 @@ export function FilePanelSettingsSection({
 									className="px-2 py-1 rounded text-xs font-mono transition-colors"
 									style={{
 										backgroundColor: isActive ? theme.colors.accent : theme.colors.bgActivity,
-										color: isActive ? theme.colors.bgMain : theme.colors.textMain,
+										color: isActive ? theme.colors.accentForeground : theme.colors.textMain,
 										border: `1px solid ${isActive ? theme.colors.accent : theme.colors.border}`,
 									}}
 								>

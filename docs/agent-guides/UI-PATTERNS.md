@@ -84,7 +84,7 @@ Both share `BaseLayer` fields: `id`, `priority`, `blocksLowerLayers`, `capturesF
 
 Focus trap modes:
 
-- `strict` - Tab cycles within the layer (default for modals)
+- `strict` - Tab cycles within the layer (default for modals). `LayerStackProvider` does this, inside the element passed as `containerRef`, which the type requires. A control that calls `preventDefault()` on Tab keeps it
 - `lenient` - Layer captures keyboard events but focus can leave
 - `none` - No focus trapping
 
@@ -110,9 +110,10 @@ import { useModalLayer } from '../../hooks';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 
 function MyModal({ onClose }: { onClose: () => void }) {
-	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
 
-	return <div>...</div>;
+	return <div ref={containerRef}>...</div>;
 }
 ```
 
@@ -120,6 +121,7 @@ With options (dirty state, before-close confirmation):
 
 ```tsx
 useModalLayer(MODAL_PRIORITIES.EDITOR, 'Editor', onClose, {
+	containerRef,
 	isDirty: hasUnsavedChanges,
 	onBeforeClose: async () => {
 		return await confirmDiscard();
@@ -1177,7 +1179,7 @@ grid should copy:
 
 ### Surface-Local Chords (`useCommandKeyShortcut`)
 
-`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Anthropic Usage / OpenAI Usage panels (`useQuotaRefresh`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
+`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Provider Usage tab (`useQuotaRefreshAction`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
 
 Do NOT reach for it to add a global shortcut. Those belong in `constants/shortcuts.ts` and must be matched through `eventMatchesShortcutKeys` so the user can rebind them. And do NOT let a component claim a chord just because it is mounted: `refreshHotkey` defaults to false and the dashboard opts in only on the tab that renders the panel, because two mounted panels both answering Cmd+R would refresh whichever one registered last. When a surface advertises its chord in a tooltip, gate the hint on the same flag that claims it, and build the label with `formatShortcutKeys()` so it does not read `⌘R` on Windows.
 
@@ -1556,7 +1558,7 @@ House rule, no exceptions: a button, pill, tag, badge, or key cap never shows tw
 **When the label does not fit**, in this order:
 
 1. Shorten it. The `title` can carry the long form ("Achievements", not "View Achievements").
-2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row. An icon-only button needs an `aria-label`. `HistoryEntryFooter` is the reference.
+2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row (`useFittingStep()` for more than one stage). An icon-only button needs an `aria-label` and a `title`. Buttons that sit side by side change together: measure the row once, not each button. `HistoryEntryFooter` and the Left Bar footer (`SidebarActions`) are the references.
 3. Truncate text you do not control (agent, host, file, and model names) with `truncate`, `min-w-0`, and a `title`. In a flex button, put `truncate` on the text's own `<span>`; the button itself cannot draw the ellipsis.
 4. Let the row wrap whole pills (`flex-wrap`), or drop whole pills (`<FittingPillRow>`).
 
@@ -2044,11 +2046,15 @@ would scroll that same padding away and land a few pixels short.
 blockquote delegates to `<AlertCallout>`. `<Markdown>` wires both automatically
 (`alerts: true`); surfaces that assemble their own remark stack must push
 `remarkAlert` right after GFM and before `remark-breaks`, or the marker stays
-literal text. Labels, accents, and icon geometry live in
+literal text. Accents and icon geometry live in
 `components/Markdown/alertMeta.ts` so the React callout and the File Preview
 Fast tier (which emits HTML strings via `markdownFast/alertTagger.ts`) cannot
-drift. Both tiers match `ALERT_MARKER_RE`: text after the marker on the same line
-(`> [!WARNING] Revised on Friday`, the Obsidian form) replaces the default label.
+drift. Both tiers match with `parseAlertMarker()`, which accepts ANY label: a
+known type or alias gets its own style, and an unknown one (`[!money]`) gets the
+note style headed by its own name, as in Obsidian. Text after the marker on the
+same line (`> [!WARNING] Revised on Friday`) replaces the label. Callouts nest.
+To add a style, extend `ALERT_TYPES`; the compiler then asks for its icon and
+color.
 
 Separate engines, intentionally not part of `<Markdown>`: `MarkdownPreviewFast`
 (markdown-it, virtualized for 64KB+ files) and `MobileMarkdownRenderer` (web

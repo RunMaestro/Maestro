@@ -41,10 +41,10 @@ import {
 	MIN_AGY_SKILLS_VERSION,
 	parseAntigravitySkillList,
 	probeAntigravitySkills,
-	readAgyVersion,
 	probeAntigravitySkillsCached,
 	probeAntigravitySkillsRemoteCached,
 } from '../../../main/agents/antigravity-skills';
+import { readAgyVersion } from '../../../main/agents/antigravity-cli';
 
 /** The shape agy 1.5.24 prints for `-p /skills --output-format json` (one line). */
 const skillsResult = (skills: Array<Record<string, unknown>>) =>

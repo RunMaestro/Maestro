@@ -42,7 +42,13 @@ describe('maestro-cli under plain Node', () => {
 		expect(rel).not.toContain('cli/services/agent-spawner.ts');
 		expect(rel).not.toContain('cli/services/data-dir-option.ts');
 		expect(rel).not.toContain('main/utils/logger.ts');
-		expect(entryGraph.size).toBeLessThan(55);
+		// Budget, not a hard list: the 56th module is shared/throughputRate.ts, a
+		// leaf whose only value import (agentConstants) is already in the graph.
+		// `entry-meta` reaches it through the gauge's flag choices. On top of those, help
+		// needs its examples and verb metadata before any command loads, which is six more:
+		// command-examples, commands/reference, commands/system-one-verbs, exit-status,
+		// services/stdin and shared/logSources.
+		expect(entryGraph.size).toBeLessThanOrEqual(62);
 	});
 
 	it('walks a real command runtime graph (guards against a walker that silently finds nothing)', () => {

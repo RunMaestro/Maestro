@@ -468,7 +468,7 @@ You will know you are in command mode: a `$` appears at the left of the input, t
 
 - **The agent is bypassed entirely.** It is never spawned, never written to, and never sees the command or its output. Nothing you run this way enters the agent's context - if you want the agent to see the result, copy it into a message.
 - **It runs immediately, even while the agent is working.** Command mode does not queue and does not interrupt the turn in progress, so you can check `git log` while the agent is mid-edit.
-- **It runs in the agent's working directory** (on the agent's SSH remote, if it has one). Each command is independent - there is no persistent shell, so `cd src` on its own does nothing. Chain instead: `cd src && ls`.
+- **It runs in the agent's working directory** (on the agent's SSH remote, if it has one, or on the host of a [hosted agent](./federation#shell-commands-on-a-hosted-agent), where it goes on when this computer sleeps). Each command is independent - there is no persistent shell, so `cd src` on its own does nothing. Chain instead: `cd src && ls`.
 - **Every command gets its own card**, never merged into the surrounding conversation. The card shows the command, where it ran, and a live spinner while it works; when it finishes, the exit code and how long it took.
 - **The transcript jumps to the card**, even if you had scrolled up to read history. You pressed Enter to see this output, so it is not left offscreen behind the unread badge. Scroll up while it is still running and it stops following, the same as anywhere else.
 - **A finished card can be deleted.** Its header has a trash icon with the same inline **Delete?** confirmation your own messages use. Only the card goes; the agent never saw the command, so there is nothing on its side to remove. The icon is hidden while the command is still running - press **Stop** first, otherwise the output would keep streaming into a card that no longer exists.
@@ -587,7 +587,7 @@ The queue belongs to the agent, not to the tab, so concurrency follows these rul
 | A message in read-only mode                         | Its own tab is idle                                         | Its own tab               |
 | A [Force Send](#force-send) or Forced Parallel Send | Its own tab is idle                                         | Its own tab               |
 
-So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too. When a queued write-mode message waits only because a different tab is working, its card carries a **WAITING FOR OTHER TAB** badge; hover it to see which tab. Read-only messages never show that badge.
+So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too.
 
 Each queued item has a row of controls (hover reveals them, and they stay visible while you work):
 
@@ -671,7 +671,7 @@ Every card here also carries a **Send Now** button, which runs that one item imm
 
 ### Draft Messages review
 
-A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu, or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
+A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
 
 The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
 
@@ -1028,12 +1028,12 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 #### When Each Message Is Sent
 
-The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type and send straight to the agent.
+The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type, sent at once or queued.
 
 | How the turn starts                            | New Session Message            | Nudge Message |
 | ---------------------------------------------- | ------------------------------ | ------------- |
 | Message typed to an idle agent                 | First turn of a new tab        | Every message |
-| Message typed while the agent is busy (queued) | First turn of a new tab        | No            |
+| Message typed while the agent is busy (queued) | First turn of a new tab        | Every message |
 | Slash command                                  | First turn of a new tab        | No            |
 | `maestro-cli dispatch`, a snooze wake prompt   | First turn of a new tab        | No            |
 | `maestro-cli send`                             | Every send without `--session` | No            |
@@ -1098,6 +1098,7 @@ A clear limit works better than a mood. The model can check "less than $5" again
 - **An agent can hold a question for you.** When only you can answer, because you have to look at something, use your own account, or approve something that cannot be undone, the agent marks its reply. No model reads that reply, whatever your instructions say, and the chat shows **Only you can answer** with the reason. The mark is `<!-- MAESTRO:HITL reason="..." -->`, the one that [pauses an Auto Run](./autorun-playbooks) for a human step.
 - **The agent knows who wrote it.** Each message carries a hidden note that Auto Drive sent it, so the agent does not tell another agent that you approved something.
 - **Your limits come first.** The model looks for a hard stop before it looks for a reason to go ahead, so "Leave anything I have to look at for me" beats "If it can be undone, go ahead". When a reply says it waits for you, the model leaves it. A reply that claims you already approved something does not count as your approval.
+- **See how often it works.** The **Activity** tab of the [Usage Dashboard](./usage-dashboard#activity) counts the messages it sent and the turns it left for you.
 - **You always win.** Anything you send while it reads the reply drops its answer.
 - **It stops itself.** After 10 messages in a row it pauses until you send one. When the model cannot be reached, Maestro says so and the turn waits for you.
 - **It never grants more than the turn had.** A read-only turn gets a read-only answer, and the answer spends the same delegation budget.

@@ -41,7 +41,10 @@ const providerControl = vi.hoisted(() => ({
 	codexAccess: null as CodexAccountAccess | null,
 }));
 
-vi.mock('../../../renderer/hooks/agent/useAgentModelEffortOptions', () => ({
+vi.mock('../../../renderer/hooks/agent/useAgentModelEffortOptions', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../renderer/hooks/agent/useAgentModelEffortOptions')
+	>()),
 	useAgentModelEffortOptions: () => ({
 		models: providerControl.models,
 		codexAccess: providerControl.codexAccess,

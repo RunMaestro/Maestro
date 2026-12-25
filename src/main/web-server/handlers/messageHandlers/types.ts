@@ -287,7 +287,7 @@ export interface MessageHandlerCallbacks {
 			inputRequired?: boolean;
 		},
 		options?: { background?: boolean }
-	) => Promise<{ success: boolean; tabId?: string }>;
+	) => Promise<{ success: boolean; tabId?: string; error?: string }>;
 	writeTerminalTab: (
 		sessionId: string,
 		payload: { tabRef?: string; data: string }
@@ -329,6 +329,9 @@ export interface MessageHandlerCallbacks {
 		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 		entryId?: string,
+		/** The computer the person sent it from (`TurnInput.originHost`). */
+		originHost?: string,
+		/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 		hostedTurn?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
@@ -508,7 +511,8 @@ export interface MessageHandlerCallbacks {
 	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 	groupChatWorkflow?: (
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	) => Promise<GroupChatWorkflowActionResult>;
 	tabContextOp: TabContextOpCallback;
 	createGist: (
@@ -602,7 +606,9 @@ export interface MessageHandlerCallbacks {
 	/** External-pickup primitive used by `maestro-cli session list`. Surfaces every
 	 *  open AI tab across all desktop agents so consumers (Maestro-Discord, Cue)
 	 *  can address tabs by id without owning a persistent channel. */
-	listDesktopSessions: () => ReturnType<import('../../types').ListDesktopSessionsCallback> | null;
+	listDesktopSessions: (
+		options?: import('../../types').ListDesktopSessionsOptions
+	) => ReturnType<import('../../types').ListDesktopSessionsCallback> | null;
 	/** Read-only conversation history fetch used by `maestro-cli session show
 	 *  <tabId>`. Filters (`sinceMs`, `tail`) live alongside the read so we don't
 	 *  ship the full transcript over the wire on every poll. */

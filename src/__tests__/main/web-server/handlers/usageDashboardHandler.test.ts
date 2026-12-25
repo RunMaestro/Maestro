@@ -104,13 +104,13 @@ describe('Usage Dashboard bridge handlers', () => {
 	});
 
 	it('get_plan_usage, get_agent_count_stats and get_activity_stats answer with their reads', async () => {
-		reads.getPlanUsageReport.mockResolvedValue({ claude: [], codex: [] });
+		reads.getPlanUsageReport.mockResolvedValue({ claude: [], codex: [], antigravity: [] });
 		reads.getAgentCountStats.mockReturnValue({ liveAgents: 4 });
 		reads.getUsageActivityStats.mockReturnValue({ totals: {} });
 
 		expect(await send({ type: 'get_plan_usage' })).toMatchObject({
 			type: 'plan_usage',
-			data: { claude: [], codex: [] },
+			data: { claude: [], codex: [], antigravity: [] },
 		});
 		expect(await send({ type: 'get_agent_count_stats', range: 'year' })).toMatchObject({
 			type: 'agent_count_stats',

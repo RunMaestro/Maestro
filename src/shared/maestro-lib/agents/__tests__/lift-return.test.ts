@@ -293,6 +293,25 @@ describe('withReturnedFromHost', () => {
 		expect(tabs[1].logs).toEqual([{ text: 'y' }, { text: 'x' }]);
 	});
 
+	it("brings the host's pins home, cleared ones too, and keeps the local ones when the host never held any", () => {
+		const pin = (id: string) => ({ id, logId: 'l1', source: 'stdout', timestamp: 1, pinnedAt: 2 });
+		const back = (hostPins: unknown[] | undefined) => {
+			const record = {
+				...hostedAgent(),
+				aiTabs: [{ id: 'tab-1', pinnedMessages: [pin('mine')], logs: [log('l1')] }],
+			} as unknown as Record<string, unknown>;
+			const merged = withReturnedFromHost(record, {
+				tabs: [
+					{ id: 'tab-1', logs: [log('l1')], ...(hostPins ? { pinnedMessages: hostPins } : {}) },
+				],
+			});
+			return (merged.aiTabs as AITabRecord[])[0].pinnedMessages;
+		};
+		expect(back([pin('theirs')])).toEqual([pin('theirs')]);
+		expect(back([])).toEqual([]);
+		expect(back(undefined)).toEqual([pin('mine')]);
+	});
+
 	it('finishing a host copy keeps a local rename and star, and does not bring back a tab closed here since', () => {
 		const record = {
 			...hostedAgent(),
@@ -321,6 +340,23 @@ describe('withReturnedFromHost', () => {
 			...copyLeft(true),
 			homeTabIds: ['tab-1', 'tab-closed', 'tab-host-new'],
 		});
+	});
+
+	it('takes off the token source its lift wrote, so the SSH default applies again', () => {
+		const written = { enableMaestroP: true, maestroPMode: 'interactive' } as const;
+		const record = hostedAgent() as unknown as Record<string, unknown>;
+		const liftedTo = { ...(record.liftedTo as object), tokenSource: written };
+		const tabs = [{ id: 'tab-1', logs: [] }];
+		const merged = withReturnedFromHost({ ...record, ...written, liftedTo }, { tabs });
+		expect(merged).not.toHaveProperty('enableMaestroP');
+		expect(merged).not.toHaveProperty('maestroPMode');
+
+		// Changed while hosted: a choice, kept.
+		const changed = withReturnedFromHost(
+			{ ...record, enableMaestroP: false, maestroPMode: 'dynamic', liftedTo },
+			{ tabs }
+		);
+		expect(changed).toMatchObject({ enableMaestroP: false, maestroPMode: 'dynamic' });
 	});
 
 	it('keeps a local transcript the host has less of', () => {
@@ -362,6 +398,25 @@ describe('withReturnedFromHost', () => {
 			{ tabs: [{ id: 'tab-1', logs: [ask, finished] }] }
 		);
 		expect((back.aiTabs as AITabRecord[])[0].logs).toEqual([ask, finished]);
+	});
+
+	it('drops the copy of a reply it drew while the host streamed it, and keeps one the host never saved', () => {
+		const ask = { id: 'u1', timestamp: 1, source: 'user', text: 'go' };
+		const saved = { id: 'h1', timestamp: 2, source: 'stdout', text: 'DONE2', turnEnded: true };
+		const drawn = { id: 'l1', timestamp: 3, source: 'stdout', text: 'DONE2', hostLive: true };
+		const home = (local: unknown[], host: unknown[]) => {
+			const merged = withReturnedFromHost(
+				{ liftedTo: { peer: 'box', agentId: 'h', at: 1 }, aiTabs: [{ id: 'tab-1', logs: local }] },
+				{ tabs: [{ id: 'tab-1', logs: host } as AITabRecord] }
+			);
+			return (merged.aiTabs as AITabRecord[])[0].logs;
+		};
+		expect(home([ask, drawn], [ask, saved])).toEqual([ask, saved]);
+		const { hostLive: _hostLive, ...kept } = drawn;
+		expect(home([ask, drawn], [ask])).toEqual([ask, kept]);
+		// The same words in an older reply are not this reply.
+		const older = { id: 'h0', timestamp: 0, source: 'stdout', text: 'DONE2' };
+		expect(home([older, ask, drawn], [older, ask])).toEqual([older, ask, kept]);
 	});
 
 	it('when one side holds the other, keeps that side as it was (no reordering, no merge)', () => {
@@ -462,6 +517,54 @@ describe('runReturnFromHost', () => {
 		expect(d.release).toHaveBeenCalled();
 	});
 
+	describe("the host's History", () => {
+		const entry = (id: string, sessionId: string) => ({
+			id,
+			sessionId,
+			type: 'USER',
+			timestamp: 1,
+		});
+		const withHistory = (list: () => Promise<unknown>) => {
+			const agent = hostedAgent();
+			const client = { ...hostClient(), history: { list: vi.fn(list) } };
+			const d = deps(agent, client as unknown as ReturnType<typeof hostClient>);
+			const importHistory = vi.fn().mockResolvedValue(undefined);
+			d.value.importHistory = importHistory;
+			return { ...d, importHistory };
+		};
+
+		it("comes home under the agent's id here before the restore, without other Maestros' entries", async () => {
+			const d = withHistory(async () => ok([entry('e1', 'host-1'), entry('shared', 'other')]));
+			const result = await runReturnFromHost('agent-1', {}, d.value);
+			expect(d.importHistory).toHaveBeenCalledExactlyOnceWith('agent-1', [entry('e1', 'agent-1')]);
+			expect(d.importHistory.mock.invocationCallOrder[0]).toBeLessThan(
+				d.restore.mock.invocationCallOrder[0]
+			);
+			expect(result).toMatchObject({ hostCopyRemoved: true });
+			expect(result.notices).toBeUndefined();
+		});
+
+		it('that cannot be brought here keeps the host copy, marked for the next return', async () => {
+			const d = withHistory(async () => ok([entry('e1', 'host-1')]));
+			d.importHistory.mockRejectedValue(new Error('ENOSPC: no space left'));
+			const result = await runReturnFromHost('agent-1', {}, d.value);
+			expect(d.client.agents.remove).not.toHaveBeenCalled();
+			expect(d.restore).toHaveBeenCalledExactlyOnceWith(
+				'agent-1',
+				expect.objectContaining({ hostCopyLeft: copyLeft(true) })
+			);
+			expect(result.hostCopyRemoved).toBe(false);
+			expect(result.notices?.join(' ')).toMatch(/ENOSPC.*tries again at the next launch/);
+		});
+
+		it('of a host too old to serve it is named, and does not hold the return up', async () => {
+			const d = withHistory(async () => fail('unsupported', 'Unknown message.'));
+			const result = await runReturnFromHost('agent-1', {}, d.value);
+			expect(result.hostCopyRemoved).toBe(true);
+			expect(result.notices?.join(' ')).toContain('It stays on the host.');
+		});
+	});
+
 	it('names a host draft that a local draft kept out of its tab, so it is not dropped unseen (R2)', async () => {
 		const agent = hostedAgent({
 			aiTabs: [{ id: 'tab-1', name: 'Main', logs: [log('l1')], inputValue: 'mine' }],
@@ -507,6 +610,34 @@ describe('runReturnFromHost', () => {
 		expect(d.client.agents.remove).not.toHaveBeenCalled();
 		expect(result.hostCopyRemoved).toBe(false);
 		expect(result.notices?.[0]).toMatch(/keeps its copy/);
+	});
+
+	it("leaves another computer's copy and its queue alone when asked, and takes back its own", async () => {
+		const queue = ok([{ itemId: 'q1', tabId: 'tab-1', queuedAt: 1, text: 'next', paused: false }]);
+		const copy = (liftedFromAgentId?: string) =>
+			hostClient({ queue, agent: ok({ id: 'host-1', aiTabs: [], liftedFromAgentId }) });
+		const back = async (client: ReturnType<typeof hostClient>, added?: true) => {
+			const record = hostedAgent();
+			const pointer = { ...(record.liftedTo as object), ...(added ? { added } : {}) };
+			const d = deps(hostedAgent({ liftedTo: pointer } as Partial<AgentRecord>), client);
+			const result = await runReturnFromHost('agent-1', { keepOthersHostCopy: true }, d.value);
+			return { d, result };
+		};
+		for (const [client, added] of [
+			[copy('agent-elsewhere'), undefined],
+			[copy(), true],
+		] as const) {
+			const { d, result } = await back(client, added);
+			expect(client.agents.remove).not.toHaveBeenCalled();
+			expect(client.turns.queue.setPaused).not.toHaveBeenCalled();
+			expect(result.hostCopyRemoved).toBe(false);
+			// Not recorded either: a later return here must never remove it.
+			expect(d.restore.mock.calls[0][1]).not.toHaveProperty('hostCopyLeft');
+			expect(d.restore.mock.calls[0][1].queue ?? []).toEqual([]);
+		}
+		for (const client of [copy('agent-1'), copy()]) {
+			expect((await back(client)).result.hostCopyRemoved).toBe(true);
+		}
 	});
 
 	it('refuses an agent that is not hosted, or has no SSH remote, before dialing', async () => {
@@ -559,6 +690,80 @@ describe('runReturnFromHost', () => {
 		expect(client.agents.remove).not.toHaveBeenCalled();
 	});
 
+	describe('a !command on the host', () => {
+		const card = (status: string, text: string) => ({
+			...log('c1'),
+			source: 'stdout',
+			text,
+			shellCommand: { command: 'make', cwd: '/srv', status },
+		});
+		/** A host whose transcript holds a running card, and what it answers for that run. */
+		const hostWithCard = (run: unknown, later = card('running', 'half')) => {
+			const client = hostClient({ tabs: [{ id: 'tab-1', name: 'Main' }] });
+			client.tabs.transcript
+				.mockResolvedValue(ok([later]))
+				.mockResolvedValueOnce(ok([card('running', 'half')]));
+			const shellCommand = vi.fn().mockResolvedValue(run);
+			return { ...client, tabs: { ...client.tabs, shellCommand } };
+		};
+		const returnedCard = (d: ReturnType<typeof deps>) =>
+			(d.restore.mock.calls[0][1] as { tabs: AITabRecord[] }).tabs[0].logs?.[0];
+
+		it('refuses the return while the host runs it, since removing the copy would end it', async () => {
+			const client = hostWithCard(ok({ status: 'running', command: 'make' }));
+			const d = deps(hostedAgent(), client);
+			await expect(runReturnFromHost('agent-1', {}, d.value)).rejects.toMatchObject({
+				code: 'RETURN_BUSY',
+				message: expect.stringContaining('make, tab "Main"'),
+			});
+			expect(d.restore).not.toHaveBeenCalled();
+			expect(client.agents.remove).not.toHaveBeenCalled();
+		});
+
+		it('brings home the output of one that ended after its transcript was read', async () => {
+			const d = deps(
+				hostedAgent(),
+				hostWithCard(ok({ status: 'finished' }), card('finished', 'half, whole'))
+			);
+			await runReturnFromHost('agent-1', {}, d.value);
+			expect(returnedCard(d)).toMatchObject({
+				text: 'half, whole',
+				shellCommand: { status: 'finished' },
+			});
+		});
+
+		it.each([
+			['no longer runs it', ok({ status: 'interrupted' })],
+			['cannot run one', fail('unsupported')],
+		])('closes the card of a host that %s', async (_name, run) => {
+			const d = deps(hostedAgent(), hostWithCard(run));
+			await runReturnFromHost('agent-1', {}, d.value);
+			expect(returnedCard(d)).toMatchObject({
+				text: expect.stringContaining('half\nThe host stopped'),
+				shellCommand: { status: 'cancelled' },
+			});
+		});
+
+		it("takes the host's end of a card this machine saw running, and closes one it has no end for", () => {
+			const record = hostedAgent({
+				aiTabs: [
+					{ id: 'tab-1', logs: [card('running', 'ha'), log('mine', 2)] },
+					{ id: 'tab-old', logs: [card('running', 'ha')] },
+				] as AITabRecord[],
+			}) as unknown as Record<string, unknown>;
+			const merged = withReturnedFromHost(record, {
+				tabs: [{ id: 'tab-1', logs: [card('finished', 'half, whole')] }],
+			}).aiTabs as AITabRecord[];
+			expect(merged[0].logs).toMatchObject([
+				{ text: 'half, whole', shellCommand: { status: 'finished' } },
+				{ id: 'mine' },
+			]);
+			expect(merged[1].logs).toMatchObject([
+				{ text: expect.stringContaining('left its host'), shellCommand: { status: 'cancelled' } },
+			]);
+		});
+	});
+
 	it('names the busy tab and how long the host says its turn has run, so a stale report shows', async () => {
 		const now = 10 * 86_400_000;
 		const client = hostClient({
@@ -604,6 +809,7 @@ describe('runReturnFromHost', () => {
 			text: 'next',
 			paused: false,
 			readOnly: false,
+			originHost: 'laptop.local',
 		};
 		const held = {
 			itemId: 'q2',
@@ -733,6 +939,7 @@ describe('runReturnFromHost', () => {
 					tabId: 'tab-1',
 					type: 'message',
 					text: 'next',
+					originHost: 'laptop.local',
 				},
 				{
 					id: 'q2',
@@ -1699,6 +1906,43 @@ describe('runReturnFromHost', () => {
 			expect(client.turns.queue.setPaused.mock.calls).toEqual([['host-1', 'q1', true]]);
 			expect(client.agents.remove).not.toHaveBeenCalled();
 		});
+
+		// No answer from the window, and main's store (memory) reads home: only the file can say
+		// whether the agent survives a restart, and the host's copy goes on that answer.
+		it.each([
+			['the file does not have it', async () => [hostedAgent()], false],
+			[
+				'the file cannot be read in time',
+				async () => {
+					throw new Error('the disk did not answer in 10 seconds');
+				},
+				false,
+			],
+			[
+				'the file has it',
+				async () => [{ ...hostedAgent(), liftedTo: undefined } as AgentRecord],
+				true,
+			],
+		])(
+			'after a restore with no answer, trusts the disk and not memory: %s',
+			async (_case, readSavedAgents, home) => {
+				const client = hostClient({ queue: ok([item('q1')]) });
+				const d = deps(hostedAgent(), client);
+				let tried = false;
+				d.value.readAgents = () => [
+					tried ? ({ ...hostedAgent(), liftedTo: undefined } as AgentRecord) : hostedAgent(),
+				];
+				d.value.readSavedAgents = readSavedAgents;
+				d.restore.mockImplementationOnce(async () => {
+					tried = true;
+					throw new RestoreUnsettledError('The window did not answer in time');
+				});
+				const returned = runReturnFromHost('agent-1', {}, d.value);
+				if (home) await expect(returned).resolves.toMatchObject({ hostCopyRemoved: true });
+				else await expect(returned).rejects.toMatchObject({ code: 'RETURN_RESTORE_FAILED' });
+				expect(client.agents.remove).toHaveBeenCalledTimes(home ? 1 : 0);
+			}
+		);
 
 		// A save that failed (a full disk) is refused by the window, but main's store already took
 		// the new record before its flush failed, so it reads home. That must not count as landed:

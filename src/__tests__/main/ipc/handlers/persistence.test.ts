@@ -87,6 +87,7 @@ import {
 } from '../../../../main/storage/session-image-store';
 import {
 	registerPersistenceHandlers,
+	runInSessionsSaveQueue,
 	SESSION_LIFECYCLE_SYNC_CHANNEL,
 	setSessionLifecycleRecipientFilter,
 	PersistenceHandlerDependencies,
@@ -5587,6 +5588,41 @@ describe('persistence IPC handlers', () => {
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 		});
 
+		it('closes the command cards the last app left running, on the first load only', async () => {
+			const agent = (id: string, extra = {}) => ({
+				id,
+				toolType: 'claude-code',
+				aiTabs: [
+					{
+						id: 't1',
+						logs: [
+							{
+								id: 'c1',
+								source: 'stdout',
+								text: 'up',
+								timestamp: 1,
+								shellCommand: { command: 'npm test', cwd: '/', status: 'running' },
+							},
+						],
+					},
+				],
+				...extra,
+			});
+			const statuses = (sessions: any[]) =>
+				sessions.map((s) => s.aiTabs[0].logs[0].shellCommand.status);
+			// A hosted agent's command runs on its host, which goes on without this app.
+			const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+			mockSessionsStore.get.mockReturnValue([agent('here'), agent('hosted', { liftedTo })]);
+
+			const first = (await invoke('sessions:getAll')) as any[];
+			expect(statuses(first)).toEqual([expect.not.stringMatching('running'), 'running']);
+			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', first);
+
+			// A window that loads later must not end what runs now.
+			mockSessionsStore.get.mockReturnValue([agent('here')]);
+			expect(statuses((await invoke('sessions:getAll')) as any[])).toEqual(['running']);
+		});
+
 		it('leaves a legacy record with no tab order alone', async () => {
 			const legacy = { id: 'session-1', toolType: 'claude-code', aiTabs: [{ id: 'a', logs: [] }] };
 			mockSessionsStore.get.mockReturnValue([legacy]);
@@ -6743,6 +6779,29 @@ describe('persistence IPC handlers', () => {
 	});
 
 	describe('sessions:setMany', () => {
+		// A Federation lift added an agent while a save was between its read and its write: the save
+		// wrote the list it had read, and the agent the other computer had just given up was gone.
+		it('keeps an agent main adds while a save is in progress', async () => {
+			const stored = backSessionsStore([makeSession()]);
+			const saving = Promise.withResolvers<void>();
+			const goOn = Promise.withResolvers<void>();
+			backupSessionsBeforeWipeMock.mockImplementationOnce(() => {
+				saving.resolve();
+				return goOn.promise;
+			});
+			const save = invoke('sessions:setMany', [makeSession({ name: 'Renamed' })], []);
+			await saving.promise;
+			const added = runInSessionsSaveQueue(async () => {
+				stored.set([...stored.get(), makeSession({ id: 'imported' })]);
+			});
+			goOn.resolve();
+			await Promise.all([save, added]);
+			expect(stored.get().map((s) => [s.id, s.name])).toEqual([
+				['s1', 'Renamed'],
+				['imported', 'Session 1'],
+			]);
+		});
+
 		it.each(['sessions:setAll', 'sessions:setMany'])(
 			'%s cannot persist a new remote human queue claim',
 			async (channel) => {

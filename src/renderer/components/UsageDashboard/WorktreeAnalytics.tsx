@@ -11,14 +11,16 @@
  *      (`worktreeQueries` / `parentQueries`), so it stays exact after a
  *      worktree agent is deleted.
  *   3. By Branch - one row per live worktree agent with its query count and a
- *      7-day calendar sparkline, plus a "Deleted worktree agents" remainder row
- *      so the rows add up to the bar's worktree total.
+ *      7-day calendar sparkline, busiest first. Only the top
+ *      `TOP_BRANCH_COUNT` show until the user expands the list. The full list
+ *      ends with a "Deleted worktree agents" remainder row so the rows add up
+ *      to the bar's worktree total.
  *
  * The component is gated upstream so it only renders when at least one
  * worktree agent exists; it still degrades gracefully for empty data.
  */
 
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Layers, GitBranch } from 'lucide-react';
 import type { Theme, Session } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
@@ -26,6 +28,10 @@ import { formatNumber } from '../../../shared/formatters';
 import { Sparkline, StatCardGrid, type StatCardDatum } from '../widgets';
 import { isParentAgent, isWorktreeAgent } from './chartUtils';
 import { AGENT_SPARKLINE_DAYS, buildCalendarSparkline } from './agentOverviewUtils';
+import { ShowMoreButton } from './ShowMoreButton';
+
+/** By Branch rows shown before the user expands the list. */
+export const TOP_BRANCH_COUNT = 5;
 
 interface WorktreeAnalyticsProps {
 	/** All known sessions (terminal-only sessions are filtered out). */
@@ -122,6 +128,10 @@ export const WorktreeAnalytics = memo(function WorktreeAnalytics({
 			deletedWorktreeQueries: Math.max(0, (data.worktreeQueries ?? 0) - liveTotal),
 		};
 	}, [agentSessions, data.bySessionByDay, data.window, data.worktreeQueries]);
+
+	const [branchesExpanded, setBranchesExpanded] = useState(false);
+	const visibleBranches = branchesExpanded ? perBranch : perBranch.slice(0, TOP_BRANCH_COUNT);
+	const hiddenBranchCount = perBranch.length - visibleBranches.length;
 
 	return (
 		<div
@@ -245,7 +255,7 @@ export const WorktreeAnalytics = memo(function WorktreeAnalytics({
 					</div>
 				) : (
 					<div className="space-y-2" data-testid="worktree-branch-list">
-						{perBranch.map((entry, index) => {
+						{visibleBranches.map((entry, index) => {
 							const branch = entry.session.worktreeBranch || entry.session.name;
 							return (
 								<div
@@ -254,7 +264,9 @@ export const WorktreeAnalytics = memo(function WorktreeAnalytics({
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										border: `1px dashed ${theme.colors.success}66`,
-										animationDelay: `${(index + 2) * 60}ms`,
+										// Rows revealed by a click appear at once; a stagger over
+										// dozens of them would leave the last blank for seconds.
+										animationDelay: index < TOP_BRANCH_COUNT ? `${(index + 2) * 60}ms` : '0ms',
 									}}
 									data-testid="worktree-branch-row"
 									role="group"
@@ -302,7 +314,7 @@ export const WorktreeAnalytics = memo(function WorktreeAnalytics({
 								</div>
 							);
 						})}
-						{deletedWorktreeQueries > 0 && (
+						{hiddenBranchCount === 0 && deletedWorktreeQueries > 0 && (
 							<div
 								className="flex items-center gap-3 p-2 rounded"
 								style={{
@@ -337,6 +349,15 @@ export const WorktreeAnalytics = memo(function WorktreeAnalytics({
 							</div>
 						)}
 					</div>
+				)}
+				{perBranch.length > TOP_BRANCH_COUNT && (
+					<ShowMoreButton
+						hidden={hiddenBranchCount}
+						onShowMore={() => setBranchesExpanded(true)}
+						onCollapse={() => setBranchesExpanded(false)}
+						theme={theme}
+						testId="worktree-branch-show-more"
+					/>
 				)}
 			</div>
 		</div>

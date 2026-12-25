@@ -176,7 +176,7 @@ const MAESTRO_P_FAILURE_TEXT: Record<string, string> = {
 	timeout: 'Claude Code stopped producing output for too long, so Maestro ended the turn.',
 	// 4
 	ready_timeout:
-		'Claude Code did not finish starting up in time, so the prompt was never sent. This usually means the machine was busy (many agents, slow MCP servers or plugins). Send the message again.',
+		'Claude Code did not finish starting up in time, so the prompt was never sent. The machine may be busy (many agents, slow MCP servers or plugins), or Claude Code may be waiting on a startup prompt. Send the message again.',
 	// 5
 	first_byte_timeout:
 		'Claude Code started but never began the turn after the prompt was sent. A startup prompt may have swallowed it. Send the message again.',

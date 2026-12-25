@@ -11,7 +11,7 @@
  */
 import { waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { createMockSession } from '../../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Group } from '../../../../shared/types';
 import type { Session } from '../../../../renderer/types';
@@ -110,6 +110,7 @@ import {
 import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { spawnPtyForTab } from '../../../../renderer/services/terminalSpawn';
 import { notifyToast } from '../../../../renderer/stores/notificationStore';
+import { getRetryEntry, useRetryStore } from '../../../../renderer/stores/retryStore';
 import { resolveAutoRunDispatchTarget } from '../../../../renderer/services/autoRunDispatchTarget';
 import { spawnWorktreeAgentAndDispatch } from '../../../../renderer/utils/worktreeSpawn';
 import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
@@ -503,6 +504,27 @@ describe('useAppRemoteEventListeners - Browser and terminal tabs', () => {
 					clickAction: { kind: 'open-terminal', sessionId: 'session-1', tabRef: 'new-tab-id' },
 				})
 			);
+		});
+	});
+
+	describe('maestro:openTerminalTab for an agent on a paired station', () => {
+		it('opens no tab and answers with the reason', () => {
+			const sessions = [createMockSession({ id: 'session-1', ...pairedStationFields() })];
+			const { setSessions, setActiveSessionId } = setup(sessions);
+			dispatchRemoteEvent('maestro:openTerminalTab', {
+				sessionId: 'session-1',
+				config: {},
+				responseChannel: 'ch',
+			});
+			expect(terminalAck).toHaveBeenCalledWith(
+				'ch',
+				false,
+				undefined,
+				expect.stringContaining('station')
+			);
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(setActiveSessionId).not.toHaveBeenCalled();
+			expect(spawnPtyForTab).not.toHaveBeenCalled();
 		});
 	});
 
@@ -1476,6 +1498,40 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(updated.name).toBe(sessions[0].name);
 		});
 
+		it('keeps the env vars a conductor could not read when it sends an env map', async () => {
+			const sessions = [
+				createMockSession({
+					id: 'session-1',
+					customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' },
+				}),
+			];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' }, customEnvVarsKeep: ['HIDDEN'] });
+			await flush();
+
+			const [updated] = applyUpdate(setSessions, sessions);
+			expect(updated.customEnvVars).toEqual({ A: '2', HIDDEN: 'h', API_TOKEN: 'sk-1' });
+			expect(updated).not.toHaveProperty('customEnvVarsKeep');
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('replaces the whole env map without a keep list, and refuses a malformed one', async () => {
+			const sessions = [
+				createMockSession({ id: 'session-1', customEnvVars: { A: '1', API_TOKEN: 'sk-1' } }),
+			];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' }, customEnvVarsKeep: 'API_TOKEN' });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', expect.objectContaining({ success: false }));
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' } });
+			await flush();
+			expect(applyUpdate(setSessions, sessions)[0].customEnvVars).toEqual({ A: '2' });
+		});
+
 		it('rejects a patch containing nothing editable', async () => {
 			const sessions = [createMockSession({ id: 'session-1' })];
 			const { setSessions } = setup(sessions);
@@ -1893,6 +1949,103 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 				[]
 			);
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('ends the automatic retry of a message that moved to the host queue, and keeps any other', async () => {
+			const session = createMockSession({
+				id: 'agent',
+				executionQueue: [
+					{ id: 'q1', timestamp: 1, tabId: 'gone', type: 'message', text: 'moves' },
+					{ id: 'q2', timestamp: 2, tabId: 'stays', type: 'message', text: 'stays' },
+				] as any,
+				aiTabs: [createMockAITab({ id: 'gone' }), createMockAITab({ id: 'stays' })],
+			});
+			setup([session]);
+			const retry = (tabId: string, heldItemId: string) => ({
+				key: `agent:${tabId}`,
+				sessionId: 'agent',
+				tabId,
+				outageId: `o-${tabId}`,
+				status: 'waiting',
+				heldItemId,
+			});
+			useRetryStore.setState({
+				retries: { 'agent:gone': retry('gone', 'q1'), 'agent:stays': retry('stays', 'q2') } as any,
+			});
+
+			dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+			await flush();
+
+			expect(getRetryEntry('agent', 'gone')).toBeUndefined();
+			expect(getRetryEntry('agent', 'stays')).toBeDefined();
+			useRetryStore.setState({ retries: {} });
+		});
+
+		it('keeps the queue and its retry when the save fails, and says so', async () => {
+			const session = createMockSession({
+				id: 'agent',
+				executionQueue: [
+					{ id: 'q1', timestamp: 1, tabId: 't', type: 'message', text: 'moves' },
+				] as any,
+				aiTabs: [createMockAITab({ id: 't' })],
+			});
+			const { setSessions } = setup([session]);
+			const retry = { key: 'agent:t', sessionId: 'agent', tabId: 't', heldItemId: 'q1' };
+			useRetryStore.setState({ retries: { 'agent:t': { ...retry, status: 'waiting' } } as any });
+			for (const fail of [
+				() => setMany.mockResolvedValueOnce(false),
+				() => setMany.mockRejectedValueOnce(new Error('disk full')),
+			]) {
+				fail();
+				ack.mockClear();
+				dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+				await flush();
+				expect(ack).toHaveBeenCalledWith('ch', {
+					success: false,
+					error: expect.stringContaining('Could not save the agent'),
+				});
+			}
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(getRetryEntry('agent', 't')).toBeDefined();
+			useRetryStore.setState({ retries: {} });
+		});
+
+		it('takes nothing off the queue until the save is done', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			let saved: (ok: boolean) => void = () => {};
+			setMany.mockReturnValueOnce(new Promise<boolean>((resolve) => (saved = resolve)));
+			dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			saved(true);
+			await flush();
+			expect(applyUpdate(setSessions, [session])[0].liftedTo).toEqual(pointer);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('refuses a pointer that arrives after main stopped waiting for it', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			dispatchPatch(session.id, { liftedTo: pointer, liftBy: Date.now() - 1 });
+			await flush();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: expect.stringContaining('stopped waiting'),
+			});
+			expect(setMany).not.toHaveBeenCalled();
+			expect(setSessions).not.toHaveBeenCalled();
+		});
+
+		it('writes the token source the lift chose with the pointer', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			const tokenSource = { enableMaestroP: true, maestroPMode: 'interactive' };
+
+			dispatchPatch(session.id, { liftedTo: { ...pointer, tokenSource } });
+			await flush();
+
+			expect(applyUpdate(setSessions, [session])[0]).toMatchObject(tokenSource);
 		});
 
 		it('rejects a malformed pointer', async () => {

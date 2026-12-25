@@ -11,6 +11,7 @@
 import type Database from 'better-sqlite3';
 import {
 	localHourStart,
+	type TokenHourPeaks,
 	type TokenSpeedBucket,
 	type TokenSpeedSample,
 	type TokenSpeedSource,
@@ -88,6 +89,42 @@ export function getTokenSpeedSources(db: Database.Database, sinceMs = 0): TokenS
 		});
 	}
 	return [...byAgent].map(([agentType, buckets]) => ({ agentType, buckets }));
+}
+
+const HOUR_PEAKS_KEY = 'token_hour_peaks';
+
+/** The stored hour records; `observedAt` is when a scan last checked them (0 = never). */
+export interface StoredTokenHourPeaks extends TokenHourPeaks {
+	observedAt: number;
+}
+
+/** The busiest token hours on record (one `_meta` row), zeros before the first scan. */
+export function getTokenHourPeaks(db: Database.Database): StoredTokenHourPeaks {
+	const row = stmtCache.get(db, 'SELECT value FROM _meta WHERE key = ?').get(HOUR_PEAKS_KEY) as
+		| { value: string }
+		| undefined;
+	const none = { maxOutputTokensPerHour: 0, maxTokensPerHour: 0, observedAt: 0 };
+	return row ? { ...none, ...(JSON.parse(row.value) as Partial<StoredTokenHourPeaks>) } : none;
+}
+
+/**
+ * Raise the stored records to `peaks` where it is higher. They never go down:
+ * providers delete old transcripts, so a later scan can miss the record hour.
+ */
+export function raiseTokenHourPeaks(
+	db: Database.Database,
+	peaks: TokenHourPeaks,
+	at: number = Date.now()
+): void {
+	const stored = getTokenHourPeaks(db);
+	const raised: StoredTokenHourPeaks = {
+		maxOutputTokensPerHour: Math.max(stored.maxOutputTokensPerHour, peaks.maxOutputTokensPerHour),
+		maxTokensPerHour: Math.max(stored.maxTokensPerHour, peaks.maxTokensPerHour),
+		observedAt: at,
+	};
+	stmtCache
+		.get(db, 'INSERT OR REPLACE INTO _meta (key, value) VALUES (?, ?)')
+		.run(HOUR_PEAKS_KEY, JSON.stringify(raised));
 }
 
 /** Clear the statement cache (call when the database is closed). */

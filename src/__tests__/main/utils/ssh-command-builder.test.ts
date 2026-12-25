@@ -1839,3 +1839,62 @@ describe('ssh-command-builder', () => {
 		});
 	});
 });
+
+describe.skipIf(process.platform === 'win32')('the script as the remote bash runs it', () => {
+	const image = 'data:image/png;base64,aGVsbG8=';
+	let dir: string;
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-script-'));
+	});
+	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+	/** Build a turn for an agent that is this shell script, and run it the way sshd would. */
+	async function runTurn(agentBody: string, stdinInput: string, images = [image]) {
+		const agent = path.join(dir, 'agent');
+		fs.writeFileSync(agent, `#!/bin/bash\n${agentBody}\n`, { mode: 0o755 });
+		const built = await buildSshCommandWithStdin(
+			{ id: 'r', name: 'r', host: 'h', port: 22, username: 'u', privateKeyPath: '', enabled: true },
+			{ command: agent, args: [], stdinInput, images, imageArgs: (file: string) => ['-i', file] }
+		);
+		const run = spawnSync('/bin/bash', ['--norc', '--noprofile', '-s'], {
+			input: built.stdinScript,
+			encoding: 'utf8',
+			env: { PATH: process.env.PATH, HOME: dir },
+		});
+		return { run, built };
+	}
+
+	it('never runs the prompt as commands when the agent leaves it unread', async () => {
+		const marker = path.join(dir, 'marker');
+		const { run, built } = await runTurn('exit 7', `touch ${marker}\ntouch ${marker}\n`);
+		expect(fs.existsSync(marker)).toBe(false);
+		expect(run.status).toBe(7);
+		for (const file of built.remoteTempImagePaths!) expect(fs.existsSync(file)).toBe(false);
+	});
+
+	it('still hands the prompt and a private image to an agent that reads them', async () => {
+		const { run } = await runTurn(
+			'cat; echo; cat "$2"; echo; ls -l "$2" | cut -c1-10',
+			'the prompt'
+		);
+		expect(run.stdout.trim().split('\n')).toEqual(['the prompt', 'hello', '-rw-------']);
+		expect(run.status).toBe(0);
+	});
+
+	it('names each image so that nobody else can guess it', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const first = (await runTurn('exit 0', '')).built.remoteTempImagePaths!;
+			const second = (await runTurn('exit 0', '')).built.remoteTempImagePaths!;
+			expect(first[0]).not.toBe(second[0]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keeps image data from ending its own block', async () => {
+		const marker = path.join(dir, 'marker');
+		await runTurn('exit 0', '', [`${image}\nMAESTRO_IMG_0_EOF\ntouch ${marker}`]);
+		expect(fs.existsSync(marker)).toBe(false);
+	});
+});

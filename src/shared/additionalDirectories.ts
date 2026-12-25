@@ -75,6 +75,28 @@ export function normalizeAdditionalDirectories(
 	return normalized.length > 0 ? normalized : undefined;
 }
 
+/**
+ * The grants in an untrusted value (a record read from disk, a request from another machine): a row
+ * with no path is dropped, and a flag that is not `true` grants nothing. Undefined when none is left.
+ */
+export function readAdditionalDirectories(value: unknown): AdditionalDirectory[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const dirs = value.flatMap((entry): AdditionalDirectory[] => {
+		if (typeof entry !== 'object' || entry === null) return [];
+		const record = entry as Record<string, unknown>;
+		if (typeof record.path !== 'string' || !record.path) return [];
+		return [
+			{
+				path: record.path,
+				read: record.read === true,
+				write: record.write === true,
+				...(typeof record.description === 'string' ? { description: record.description } : {}),
+			},
+		];
+	});
+	return dirs.length > 0 ? dirs : undefined;
+}
+
 // ============================================================================
 // Building blocks for a provider's `additionalDirArgs` (see agents/definitions)
 // ============================================================================
@@ -111,7 +133,7 @@ export function repeatDirFlag(flag: string, dirs: AdditionalDirectory[]): string
 }
 
 /** Human-readable access label for one directory. */
-function accessLabel(dir: AdditionalDirectory): string {
+export function accessLabel(dir: AdditionalDirectory): string {
 	if (dir.read && dir.write) return 'Read + Write';
 	if (dir.read) return 'Read only';
 	if (dir.write) return 'Write only';

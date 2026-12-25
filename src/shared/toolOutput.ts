@@ -202,8 +202,8 @@ function compactTab(value: unknown): CompactedValue<unknown> {
 
 /**
  * Compact tool results and inputs, and normalize each stored transcript,
- * in live, snoozed, and closed AI tabs without changing the input. `compacted`
- * counts the entries and tabs changed. The generic return keeps the caller's
+ * in live, closed-but-queued, snoozed, and closed AI tabs without changing the
+ * input. `compacted` counts the entries and tabs changed. The generic return keeps the caller's
  * full session shape intact.
  */
 export function compactSessionToolOutputs<T>(session: T): { session: T; compacted: number } {
@@ -213,13 +213,16 @@ export function compactSessionToolOutputs<T>(session: T): { session: T; compacte
 	const legacyLogs = compactLogs(source.aiLogs);
 	compacted += legacyLogs.count;
 
-	const aiTabs = Array.isArray(source.aiTabs)
-		? source.aiTabs.map((tab) => {
-				const result = compactTab(tab);
-				compacted += result.count;
-				return result.value;
-			})
-		: source.aiTabs;
+	const compactTabs = (tabs: unknown): unknown =>
+		Array.isArray(tabs)
+			? tabs.map((tab) => {
+					const result = compactTab(tab);
+					compacted += result.count;
+					return result.value;
+				})
+			: tabs;
+	const aiTabs = compactTabs(source.aiTabs);
+	const orphanedThinkingTabs = compactTabs(source.orphanedThinkingTabs);
 	const snoozedTabs = Array.isArray(source.snoozedTabs)
 		? source.snoozedTabs.map((entry) => {
 				if (!entry || typeof entry !== 'object') return entry;
@@ -263,6 +266,7 @@ export function compactSessionToolOutputs<T>(session: T): { session: T; compacte
 					...source,
 					aiLogs: legacyLogs.value,
 					aiTabs,
+					...(orphanedThinkingTabs !== undefined && { orphanedThinkingTabs }),
 					snoozedTabs,
 					...(closedTabs !== undefined ? { unifiedClosedTabHistory: closedTabs } : {}),
 				} as T,

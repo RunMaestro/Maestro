@@ -70,6 +70,7 @@ import { createHistoryWriter, type HistoryWriter } from '../turns/history';
 import type { BackgroundTurns } from './background-turns';
 import type { DataDirVerdict } from './data-dir-lock';
 import { fail, ok } from './result';
+import type { AgentRunLedger } from './agent-run-ledger';
 import type { RuntimeSideQuestions } from './side-questions';
 import type { RuntimeTurnOptions } from './turns';
 
@@ -102,6 +103,8 @@ export interface RuntimeConsultsOptions {
 	 * consulting it (`RuntimeTurns.sideQuestions`). Absent: a side question is refused.
 	 */
 	sideQuestions?: Pick<RuntimeSideQuestions, 'ask'>;
+	/** Runs an unattended turn for another machine (`agentRun`). Absent: it is refused. */
+	agentRuns?: AgentRunLedger;
 }
 
 /**
@@ -122,6 +125,8 @@ export interface RuntimeConsults {
 	 * turn comes. The asker cannot see that queue, so its Stop must not miss what waits in it.
 	 */
 	cancelForRemoteAsker(sourceSessionId: string): number;
+	/** Stop the agent run this asker key names (`isAgentRunAskerKey`). */
+	cancelAgentRun(askerKey: string): number;
 	/** Consults running now. With the group chat rounds, the work `host stop` refuses to cut off. */
 	inFlight(): number;
 	/**
@@ -293,6 +298,20 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 				'rejected',
 				'This host does not answer side questions (/btw). Run it on a desktop host.'
 			);
+		}
+		if (input.agentRun) {
+			const runKey = parseWireAskerKey(input.askerKey);
+			if (!runKey) return fail(method, 'invalid', 'An agent run needs an asker key.');
+			if (!options.agentRuns) {
+				return fail(method, 'unsupported', 'This host does not run turns for another machine.');
+			}
+			return options.agentRuns.ask({
+				...input.agentRun,
+				runKey,
+				agentId: input.targetAgentId,
+				prompt: input.question,
+				...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+			});
 		}
 		const question = input.question.trim();
 		if (!question) return fail(method, 'invalid', 'The question is empty.');
@@ -562,9 +581,11 @@ export function createRuntimeConsults(options: RuntimeConsultsOptions): RuntimeC
 			}
 			return marked + service.cancelForSource(sourceSessionId);
 		},
-		inFlight: () => inFlight,
+		cancelAgentRun: (askerKey) => options.agentRuns?.cancel(askerKey) ?? 0,
+		inFlight: () => inFlight + (options.agentRuns?.inFlight() ?? 0),
 		dispose() {
 			disposed = true;
+			options.agentRuns?.dispose();
 			service.cancelAll();
 		},
 		settled: async () => {

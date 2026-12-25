@@ -248,7 +248,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 						data-testid="extensions-enable-subsystem"
 						onClick={enablePluginsSubsystem}
 						className="px-2.5 py-1.5 rounded-lg text-xs font-medium flex-shrink-0"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						Enable plugins
 					</button>
@@ -287,7 +287,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 									className="px-2.5 py-1 rounded-full text-xs font-medium transition-colors"
 									style={{
 										backgroundColor: active ? theme.colors.accent : theme.colors.bgActivity,
-										color: active ? theme.colors.bgMain : theme.colors.textDim,
+										color: active ? theme.colors.accentForeground : theme.colors.textDim,
 									}}
 								>
 									{filterLabel(cat)}

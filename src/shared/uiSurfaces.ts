@@ -34,10 +34,10 @@ export interface UiSurfaceTab {
 	id: string;
 	/** Label as it reads in the app. */
 	label: string;
+	/** Other `--tab` values that open it, such as the ids of tabs it replaced. */
+	aliases?: string[];
 	/** Encore Feature that must be on for this tab to exist. */
 	encore?: UiSurfaceEncoreFlag;
-	/** Retired or alternate ids that still resolve to this tab (a renamed tab keeps its old deep link). */
-	aliases?: string[];
 	/** Deep-linkable tabs inside this tab, passed as `--sub-tab`. */
 	subTabs?: UiSurfaceTab[];
 }
@@ -312,8 +312,11 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
-			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
-			{ id: 'codex-usage', label: 'OpenAI Usage' },
+			{
+				id: 'provider-usage',
+				label: 'Provider Usage',
+				aliases: ['anthropic-usage', 'antigravity-usage', 'codex-usage', 'openai-usage'],
+			},
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -679,6 +682,16 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'didYouKnow',
 		commandPalette: 'Did You Know?',
 		click: 'Did You Know? in the Left Bar hamburger menu',
+	},
+	{
+		id: 'agent-modals',
+		label: 'Agent Modals',
+		aliases: ['agent-modal', 'agent-reports'],
+		modal: 'agentModals',
+		description: 'The oldest report or form an agent opened that is waiting or set aside.',
+		shortcutId: 'agentModals',
+		commandPalette: 'Open Waiting Agent Modal',
+		click: 'its notice, or Agent Modals in the Left Bar hamburger menu while one waits',
 	},
 	{
 		id: 'auto-run-programme',

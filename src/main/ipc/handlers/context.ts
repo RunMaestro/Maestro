@@ -34,9 +34,11 @@ import {
 	readModelMap,
 	resolveSlotProvider,
 	resolveTaskProvider,
+	SESSION_PROVIDER_SLOT,
 } from '../../../shared/local-models/model-map';
 import { settingsReader } from '../../local-models/sources';
 import type { SessionSshRemoteConfig } from '../../../shared/processConfigTypes';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 
 const LOG_CONTEXT = '[ContextMerge]';
 
@@ -190,6 +192,16 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 					timeoutMs?: number;
 					/** The session agent's Claude token source (see GroomContextOptions). */
 					claudeTokenSource?: ClaudeTokenSourceFields;
+					/**
+					 * The agent record this turn belongs to. A hosted agent's turn runs on
+					 * its host, with its own provider and read-only.
+					 */
+					ownerAgentId?: string;
+					/**
+					 * Quick Chat's tab routing: a stateless helper, which runs from here for
+					 * a hosted agent too (`HOSTED_STATELESS_HELPERS`).
+					 */
+					quickChatRoute?: boolean;
 				}
 			): Promise<string> => {
 				// A cheap turn that may use tools is a context SUMMARY, so the model
@@ -206,6 +218,12 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				const processManager = requireDependency(getProcessManager, 'Process manager');
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
+				const ownerAgentId = options?.ownerAgentId;
+				const quickChatRoute = options?.quickChatRoute === true;
+				// The host runs the hosted agent's own provider, so a slot that names
+				// another provider on this machine does not apply to that turn.
+				const runsOnHost = !!ownerAgentId && !quickChatRoute && !!hostedTurnRunner(ownerAgentId);
+
 				// Resolve the agent. A summary follows the Model Map slot
 				// `tab-summary` is on (the Agent model by default); grooming,
 				// transfer and answer-only turns follow the Housekeeping slot. Either
@@ -213,9 +231,11 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				// model or an endpoint leaves the requested agent, since the summary
 				// already ran on it above and grooming and transfer need tools.
 				const read = settingsReader(settingsStore);
-				const utility = isSummary
-					? resolveTaskProvider(read, 'tab-summary', agentType)
-					: resolveSlotProvider(readModelMap(read).housekeeping, agentType);
+				const utility = runsOnHost
+					? resolveSlotProvider(SESSION_PROVIDER_SLOT, agentType)
+					: isSummary
+						? resolveTaskProvider(read, 'tab-summary', agentType)
+						: resolveSlotProvider(readModelMap(read).housekeeping, agentType);
 				const effectiveAgentType = utility.agentType;
 
 				// Look up agent-level config values for override resolution
@@ -290,6 +310,8 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						readOnlyMode: options?.readOnly,
 						disableTools: options?.disableTools,
 						timeoutMs: options?.timeoutMs,
+						ownerAgentId,
+						launchFeature: quickChatRoute ? 'quick-chat-route' : 'groom-context',
 					},
 					processManager,
 					agentDetector

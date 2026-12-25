@@ -347,7 +347,7 @@ describe('ModelUsageStats', () => {
 		it('publishes the footer line', async () => {
 			await renderLoaded(BUSY_MODEL_USAGE);
 
-			expect(useFooterSummaryStore.getState().summaries.models).toBe(
+			expect(useFooterSummaryStore.getState().summaries.models?.text).toBe(
 				'124 requests · 25% on this machine · 90 decisions · 3 failed'
 			);
 		});

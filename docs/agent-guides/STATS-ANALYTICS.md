@@ -41,22 +41,22 @@ Uses WAL (Write-Ahead Logging) journal mode for better concurrent access.
 
 Tracks individual AI query/response cycles:
 
-| Column            | Type             | Description                                                                     |
-| ----------------- | ---------------- | ------------------------------------------------------------------------------- |
-| `id`              | TEXT PK          | UUID                                                                            |
-| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                  |
-| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                 |
-| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run)                                                 |
-| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                             |
-| `duration`        | INTEGER NOT NULL | Duration in ms                                                                  |
-| `project_path`    | TEXT             | Normalized project path                                                         |
-| `tab_id`          | TEXT             | AI tab that issued the query                                                    |
-| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                   |
-| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                        |
-| `user_name`       | TEXT             | Web Login sender (v12)                                                          |
-| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22) |
-| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                 |
-| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                       |
+| Column            | Type             | Description                                                                                 |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------- |
+| `id`              | TEXT PK          | UUID                                                                                        |
+| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                              |
+| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                             |
+| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run, or a chat turn Auto Drive started: `chatTurnStatsSource()`) |
+| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                                         |
+| `duration`        | INTEGER NOT NULL | Duration in ms                                                                              |
+| `project_path`    | TEXT             | Normalized project path                                                                     |
+| `tab_id`          | TEXT             | AI tab that issued the query                                                                |
+| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                               |
+| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                                    |
+| `user_name`       | TEXT             | Web Login sender (v12)                                                                      |
+| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22)             |
+| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                             |
+| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                                   |
 
 `user_name` is the Web Login account that SENT the turn, and NULL means "nobody
 was signed in" - a turn typed at the desktop, which is every turn while Web
@@ -287,6 +287,24 @@ server's close handler.
   writer to compile. `proxy-requests-telemetry.test.ts` checks that a row which states everything
   fills every column of the real table.
 
+#### `auto_drive_events` (Migration v26)
+
+One row per finished turn Auto Drive looked at, written by the renderer's
+`services/autoDrive.ts` once the outcome is known. A turn is not recorded when
+Auto Drive is off or its model is Off. The Activity tab and
+`maestro-cli stats-activity` both total the rows with `summarizeAutoDriveEvents()`
+(`src/shared/autoDriveStats.ts`):
+
+| Column       | Type             | Description                                                                            |
+| ------------ | ---------------- | -------------------------------------------------------------------------------------- |
+| `id`         | TEXT PK          | UUID                                                                                   |
+| `session_id` | TEXT NOT NULL    | Maestro agent id                                                                       |
+| `agent_type` | TEXT NOT NULL    | Provider of the turn                                                                   |
+| `outcome`    | TEXT NOT NULL    | `sent`, `left`, `no-question`, `held`, `limit`, `superseded`, `unavailable` (no CHECK) |
+| `decided_at` | INTEGER NOT NULL | Time of the outcome (ms)                                                               |
+
+**Indexes**: `decided_at`
+
 #### `_migrations`
 
 Migration tracking table:
@@ -363,6 +381,8 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v22     | Rebuild `local_model_runs` (wider `source_type`, `agent_id`); add model source and `routed_tier` columns to `query_events` |
 | v23     | Add the provider's token counts (`provider_*_tokens`) to `proxy_requests`                                                  |
 | v24     | Add `effective_mode`, block counts and provider reportedness to `proxy_requests`                                           |
+| v25     | Add `activity_counters` table                                                                                              |
+| v26     | Add `auto_drive_events` table                                                                                              |
 
 To add a new migration:
 
@@ -577,6 +597,7 @@ duration forever.
 | `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                    |
 | `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`. |
 | `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                              |
+| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                    |
 | `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                       |
 | `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                     |
 | `stats:record-image-annotation` | Insert an image annotation save.                                        |
@@ -673,7 +694,7 @@ the blocks come from the panel's own fetch, not the shared aggregation.
 
 Every write broadcasts `stats:updated` with the `StatsTable` it touched as the
 event argument (`'query_events'`, `'auto_run'`, `'session_lifecycle'`,
-`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`), to
+`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`, `'auto_drive'`), to
 EVERY window (`BrowserWindow.getAllWindows()`, since any window can open the
 dashboard) and to web-desktop bridge clients.
 
@@ -824,10 +845,10 @@ tone drift across tabs within a release.
 
 The rule is **whoever owns the data writes the summary**:
 
-| Owner                                         | Tabs                                                               | How                                                        |
-| --------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                 | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
-| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, both quota tabs | `usePublishFooterSummary(tab, buildXSummary(...))`         |
+| Owner                                         | Tabs                                                                | How                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                  | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
+| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, `provider-usage` | `usePublishFooterSummary(tab, buildXSummary(...))`         |
 
 A published summary always beats the modal's fallback, because the panel knows
 about filter state and fetches the modal cannot see.
@@ -898,7 +919,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
+- **All-time peaks (busiest token hour, most delegated day):** `readTokenHourPeaks()` in `src/main/stats/token-hour-peaks.ts`, `delegationDayPeaks()` in `src/shared/delegation.ts`, joined by `leaderboardPeaks()` in `src/shared/leaderboardActivity.ts`
 - **Counting a delegation action:** `recordActivityCounter()` in `src/main/stats/record-activity.ts`, over `ACTIVITY_COUNTERS` in `src/shared/activityCounters.ts`
+- **Recording a finished turn as a query (one row of `query_events`):** `recordQueryEvent()` in `src/main/stats/record-query.ts`
 - **Token usage of projects on another computer:** `projectTokenUsage()`, `collectProjectBreakdowns()` in `src/main/stats/token-usage/project-breakdowns.ts`; `collectRemoteBreakdowns()` in `src/main/stats/token-usage/remote-breakdowns.ts`; wire in `src/shared/projectTokenUsage.ts`
 - **Lifetime usage totals (About's Global Statistics, `stats-lifetime`):** `getLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-usage-service.ts`, `summarizeLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-summary.ts`, `loadFirstUsedMs()` in `src/main/stats/lifetime-usage/first-used.ts`
 - **Leaderboard standing (About's standing strip, `leaderboard-standing`):** `readLeaderboardStanding()` in `src/main/leaderboard/standing.ts`; `locateLeaderboardStanding()`, `leaderboardStandingWindow()` in `src/shared/leaderboardStanding.ts`
@@ -915,6 +938,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a plan account on the Usage Dashboard after its agents leave:** `rememberQuotaAccounts()`, `pruneMissingQuotaAccounts()` in `src/main/stores/quotaAccountsStore.ts`; `partitionSnapshotsByAge()`, `SNAPSHOT_RETENTION_MS` in `src/main/stores/usageSnapshotRetention.ts`
 - **Codex rate-limit reset credits:** spend rules (`describeCreditSpend()`) in `src/shared/codexResetCredits.ts`, primitives in `src/main/agents/codex-reset-credits.ts`, state in `src/renderer/stores/codexResetCreditsStore.ts`, automation in `src/renderer/services/codexAutoReset.ts`
 - **Claude usage-limit reset grants:** spend rules (`describeClaudeGrantSpend()`, `nextClaudeGrantToSpend()`) in `src/shared/claudeResetGrants.ts`, primitives in `src/main/agents/claude-reset-grants.ts`, state in `src/renderer/stores/claudeResetGrantsStore.ts`
+- **Which plan quota an agent draws on (one-login providers included):** `resolveQuotaAccountKey()`, `soleAccountKey()` in `src/shared/providerProfiles.ts`; Antigravity's reading in `src/main/agents/antigravity-usage-sampler.ts`, `parseAntigravityUsage()` in `src/shared/antigravityUsage.ts`
 - **Re-sampling usage after a limit reset:** `createPostResetResampler()`, `peakOfPercents()` in `src/renderer/stores/postResetResample.ts`; `<ResetCreditsSection>` in `src/renderer/components/UsageDashboard/quota/ResetCreditsSection.tsx`
 - **A Claude account's plan usage without the TUI:** `fetchClaudeOAuthUsage()` in `src/main/agents/claude-oauth-usage.ts`, over `readClaudeOAuthCredentials()`, `claudeOAuthHeaders()` in `src/main/agents/claude-oauth.ts`
 
@@ -927,6 +951,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Usage Dashboard metric tile:** `<MetricCard>` in `src/renderer/components/UsageDashboard/SummaryCards.tsx`
 - **Color for the Nth chart series:** `getSeriesColor(index, theme, colorBlindMode?)` in `src/renderer/components/UsageDashboard/chartUtils.ts`
 - **Loading / error / empty states for a dashboard panel:** `useDashboardResource()`, `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`
+- **The bars of a `<DayBarTimeline>`:** `buildDayBars()` in `src/renderer/components/UsageDashboard/dayBars.ts`
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
+- **The providers with a readable plan quota (Provider Usage groups):** `QUOTA_SOURCES`, `useAvailableQuotaSources()`, `quotaSourceLabel()` in `src/renderer/components/UsageDashboard/quota/quotaSources.ts`
 - **Which tabs the Usage Dashboard offers right now:** `isUsageDashboardTabAvailable()`, `buildUsageDashboardTabs()`, `loadUsageDashboardTabData()` in `src/renderer/components/UsageDashboard/availableTabs.ts`

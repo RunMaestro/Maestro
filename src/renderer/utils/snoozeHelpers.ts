@@ -560,6 +560,9 @@ export function wakeSnoozedTab(
 			tabsPatch = {
 				aiTabs: insertAt(session.aiTabs || [], {
 					...entry.tab,
+					// Closed on another computer while it slept, a hosted agent's tab still comes back:
+					// unmarked, it is kept as this machine's own and goes on in the host at its next send.
+					hostSeenAt: undefined,
 					state: 'idle',
 					hasUnread: true,
 					logs: [...entry.tab.logs, buildSnoozeReturnLog(entry, resolution)],
@@ -1098,7 +1101,11 @@ export function wakeSnoozedTabGroup(
 	return {
 		session: {
 			...session,
-			aiTabs: [...(session.aiTabs || []), ...restored.ai],
+			// Unmarked, as a single tab wakes: one closed on another computer meanwhile still comes back.
+			aiTabs: [
+				...(session.aiTabs || []),
+				...restored.ai.map((tab) => ({ ...tab, hostSeenAt: undefined })),
+			],
 			filePreviewTabs: [...(session.filePreviewTabs || []), ...restored.file],
 			browserTabs: [...(session.browserTabs || []), ...restored.browser],
 			...(restored.sketch.length > 0

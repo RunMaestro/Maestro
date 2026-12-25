@@ -534,8 +534,14 @@ describe('groupChat IPC handlers', () => {
 	describe('groupChat:workflowAction', () => {
 		it('runs a known action through the shared desktop workflow function', async () => {
 			const result = await handlers.get('groupChat:workflowAction')!({} as any, 'gc-1', 'approve');
-			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('gc-1', 'approve');
+			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('gc-1', 'approve', undefined);
 			expect(result).toEqual({ ok: true, run: null });
+		});
+
+		it('passes a stage edit through', async () => {
+			const edit = { op: 'remove', stageId: 'a' };
+			await handlers.get('groupChat:workflowAction')!({} as any, 'gc-1', 'edit-stage', edit);
+			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('gc-1', 'edit-stage', edit);
 		});
 
 		it('refuses an unknown action', async () => {

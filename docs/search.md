@@ -34,7 +34,7 @@ It does not search hidden consult tabs (the conversations agents hold with each 
 
 ## Tabs and messages
 
-The chips above the results pick what to show: **All**, **Messages** or **Tabs**, each with its count. `Tab` and `Shift+Tab` in the search box step through them.
+The chips above the results pick what to show: **All**, **Messages** or **Tabs**, each with its count. `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]` on Windows and Linux) step through them. `Tab` moves on to the chips, the filters and the buttons.
 
 In **All**, at most three matching tabs sit above the messages, so a query that names many tabs never pushes the messages down. A **Show all N tabs** row under them switches to **Tabs**.
 
@@ -76,7 +76,7 @@ A very broad query is capped. Search then shows the 500 newest results, and the 
 | ------------------------------ | -------------------------------- |
 | `Up` / `Down`, `PgUp` / `PgDn` | Move through results             |
 | `Enter` or double-click        | Jump to the message or tab       |
-| `Tab` / `Shift+Tab`            | Step through All, Messages, Tabs |
+| `Cmd+Shift+[` / `Cmd+Shift+]`  | Step through All, Messages, Tabs |
 | `Cmd+Enter` or right-click     | Open the actions menu            |
 | `Opt+Cmd+R`                    | Toggle regular expressions       |
 | `Opt+Cmd+C`                    | Toggle match case                |

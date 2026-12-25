@@ -36,6 +36,8 @@ import { parseConsultChain } from '../../../../shared/consultBudget';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
+import { bridgeGuardViolation } from '../bridgePathGuard';
+import { savedAgentRemoteId } from '../remoteSpawnEnv';
 import {
 	validateCallbackRequest,
 	armDispatchCallback,
@@ -478,6 +480,16 @@ export function handleOpenFileTab(
 	// through path.resolve would glue it onto the agent's cwd.
 	const remoteMedia = isRemoteMediaUrl(filePath);
 	const resolved = remoteMedia ? filePath : path.resolve(path.resolve(session.cwd), filePath);
+	// The stores that hold credentials are the exception: the tab's content is
+	// readable over the bridge, so a browser may not open one here either.
+	const refusal =
+		client.cli === true || remoteMedia
+			? null
+			: bridgeGuardViolation('open_file_tab', [resolved, filePath, savedAgentRemoteId(sessionId)]);
+	if (refusal) {
+		sendErrorResult(refusal);
+		return;
+	}
 
 	invokeCallbackReply({
 		ctx,
@@ -893,6 +905,7 @@ export async function handleOpenTerminalTab(
 		formatReply: (result) => ({
 			success: result.success,
 			tabId: result.tabId,
+			...(result.error && { error: result.error }),
 			sessionId,
 			background,
 		}),

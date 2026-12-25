@@ -14,6 +14,7 @@
  * `electron` module so the test doesn't need a real Electron runtime.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AGENT_ENV_CHANNEL } from '../../../../shared/maestro-lib/client/bridge-frames';
 import fsp from 'node:fs/promises';
 import { ipcRenderer } from 'electron';
 
@@ -54,6 +55,7 @@ import {
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
 import { getActingUser } from '../../../../main/web-server/auth/acting-user';
 import {
 	__resetDesktopOnlyChannelsForTests,
@@ -475,6 +477,97 @@ describe('browser conversation operations through the bridge', () => {
 	});
 });
 
+describe('agent env for a Federation conductor', () => {
+	const raw = {
+		id: 'agent',
+		name: 'Agent',
+		toolType: 'claude-code',
+		customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work', API_TOKEN: 'sk-secret' },
+	};
+
+	it.each([
+		['a browser', {}, false],
+		['the CLI', { cliAuthenticated: true }, true],
+		['a peer', { federationPeer: true }, true],
+	])('answers the bootstrap of %s', async (_who, flags, readsEnv) => {
+		invokeHandlers.set('sessions:getBootstrap', async () => [raw]);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), ...flags },
+			{ type: 'bridge.invoke', requestId: 'r', channel: 'sessions:getBootstrap', args: [] },
+			send
+		);
+		const [record] = send.mock.calls[0][1].result as Record<string, unknown>[];
+		expect(record.name).toBe('Agent');
+		if (readsEnv) {
+			expect(record.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '~/.claude-work' });
+			expect(record.customEnvVarsWithheld).toEqual(['API_TOKEN']);
+		} else {
+			expect(record).not.toHaveProperty('customEnvVars');
+			expect(record).not.toHaveProperty('customEnvVarsWithheld');
+		}
+		expect(JSON.stringify(send.mock.calls)).not.toContain('sk-secret');
+	});
+
+	it('sends a live change to conductors in a frame of its own, never to a browser', () => {
+		const service = new BroadcastService();
+		const browser = { ...makeClient(), bridgeClient: true };
+		const conductor = { ...makeClient(), cliAuthenticated: true };
+		const peer = { ...makeClient(), federationPeer: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map<string, ReturnType<typeof makeClient>>([
+					['browser', browser],
+					['conductor', conductor],
+					['peer', peer],
+				])
+		);
+		const frames = (client: ReturnType<typeof makeClient>) =>
+			vi
+				.mocked(client.socket.send)
+				.mock.calls.map(
+					([frame]) => JSON.parse(frame as string) as { channel: string; args: unknown[] }
+				);
+		installWebContentsBridgeHook(service);
+		try {
+			broadcastBridgeEvent('sessions:lifecycleSync', [{ updated: [raw] }]);
+			expect(frames(browser).map((frame) => frame.channel)).toEqual(['sessions:lifecycleSync']);
+			expect(JSON.stringify(frames(browser))).not.toMatch(/customEnvVars|claude-work/);
+			for (const client of [conductor, peer]) {
+				expect(frames(client).map((frame) => frame.channel)).toEqual([
+					'sessions:lifecycleSync',
+					'sessions:agentEnv',
+				]);
+				expect(frames(client)[1].args).toEqual([
+					{
+						agents: [
+							{
+								id: 'agent',
+								customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work' },
+								customEnvVarsWithheld: ['API_TOKEN'],
+							},
+						],
+					},
+				]);
+				expect(JSON.stringify(frames(client))).not.toContain('sk-secret');
+			}
+			// A browser that reconnects is not replayed one either.
+			const replay = service.resumeBridgeClient(
+				service.bridgeEpoch,
+				0,
+				undefined,
+				false,
+				false,
+				true,
+				false
+			);
+			expect(JSON.stringify(replay)).not.toContain('agentEnv');
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+	});
+});
+
 describe('broadcastBridgeEvent', () => {
 	it('is a no-op when the hook is not installed', () => {
 		uninstallWebContentsBridgeHook();
@@ -536,7 +629,11 @@ describe('broadcastBridgeEvent', () => {
 
 			expect(legacyBrowser.socket.send).toHaveBeenCalledOnce();
 			expect(sparseBrowser.socket.send).toHaveBeenCalledOnce();
-			expect(cli.socket.send).toHaveBeenCalledOnce();
+			// A conductor gets the env report as a second frame, which no browser is sent.
+			expect(cli.socket.send).toHaveBeenCalledTimes(2);
+			const frames = (client: typeof cli) =>
+				vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(String(frame)));
+			expect(frames(cli).map((frame) => frame.channel)).toEqual([channel, AGENT_ENV_CHANNEL]);
 			const epoch = service.bridgeEpoch;
 			for (const { client, args, replay } of [
 				{
@@ -555,9 +652,9 @@ describe('broadcastBridgeEvent', () => {
 					replay: service.resumeBridgeClient(epoch, 0, undefined, true),
 				},
 			]) {
-				const frame = lastSend(client);
-				expect(frame).toMatchObject({ channel, args });
-				expect(replay?.map((message) => JSON.parse(message))).toEqual([frame]);
+				const sent = frames(client);
+				expect(sent[0]).toMatchObject({ channel, args });
+				expect(replay?.map((message) => JSON.parse(message))).toEqual(sent);
 			}
 		} finally {
 			uninstallWebContentsBridgeHook();
@@ -1761,6 +1858,65 @@ describe('bridge async path guard dispatch ordering', () => {
 			expect(sentLogs).toEqual([]);
 		} finally {
 			lstatSpy.mockRestore();
+		}
+	});
+});
+
+describe('bridge.invoke and bridge.send refuse the same calls', () => {
+	const override = { reposDirOverride: '/tmp/x' };
+	const cases = [
+		{
+			name: 'a Crew control call by an agent',
+			channel: 'crew:posture-set',
+			args: ['high'],
+			run: true,
+		},
+		{ name: 'a Crew folder override', channel: 'crew:settings-set', args: [override] },
+		{
+			name: 'a Crew folder override from the CLI',
+			channel: 'crew:settings-set',
+			args: [{ configDirOverride: '/tmp/x' }],
+			cli: true,
+		},
+		{
+			name: 'a Crew inference endpoint from a browser',
+			channel: 'crew:settings-set',
+			args: [{ localInference: { endpoint: 'http://127.0.0.1:1' } }],
+		},
+		{
+			name: 'a setting that is not writable',
+			channel: 'settings:set',
+			args: ['webAuthToken', 'x'],
+		},
+		{ name: 'a channel that is not offered', channel: 'updates:rollback', args: [] },
+		{
+			name: 'a new Storage Location, which copies the stores there',
+			channel: 'sync:setCustomPath',
+			args: ['/tmp/x'],
+		},
+		{ name: 'the default Storage Location', channel: 'sync:setCustomPath', args: [null] },
+	];
+
+	it.each(cases)('$name', async ({ channel, args, run, cli }) => {
+		const reached = vi.fn();
+		invokeHandlers.set(channel, reached);
+		sendListeners.set(channel, reached);
+		const isRunClient = vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(run === true);
+		try {
+			const client = { ...makeClient(), ...(cli || run ? { cli: true } : {}) };
+			await handleBridgeSend(client, { type: 'bridge.send', channel, args });
+			const responses: Array<Record<string, unknown>> = [];
+			await handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 'r', channel, args },
+				(_client, payload) => responses.push(payload as Record<string, unknown>)
+			);
+			expect(responses).toEqual([expect.objectContaining({ ok: false })]);
+			expect(reached).not.toHaveBeenCalled();
+		} finally {
+			isRunClient.mockRestore();
+			invokeHandlers.delete(channel);
+			sendListeners.delete(channel);
 		}
 	});
 });

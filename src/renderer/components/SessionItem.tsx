@@ -672,7 +672,7 @@ const SessionItemInner = memo(function SessionItemInner({
 								className="w-4 h-4 rounded flex items-center justify-center text-2xs font-bold shrink-0"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 								}}
 							>
 								{jumpNumber}

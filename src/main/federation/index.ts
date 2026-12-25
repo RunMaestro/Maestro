@@ -96,6 +96,8 @@ export interface FederationRuntimeDeps {
 	safeSend: SafeSendFn;
 	/** Whether an agent on this machine is hosted on `peerId` (`PeerMirrorServiceDeps.hostsAgents`). */
 	hostsAgents?: PeerMirrorServiceDeps['hostsAgents'];
+	/** Settings -> Environment on this machine (`PeerMirrorServiceDeps.readShellEnvVars`). */
+	readShellEnvVars?: PeerMirrorServiceDeps['readShellEnvVars'];
 	/** Test seam: build the service from these deps instead of the real forward and client. */
 	overrides?: Partial<PeerMirrorServiceDeps>;
 }
@@ -117,6 +119,7 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 		reset: () => deps.safeSend(FEDERATION_RESET_CHANNEL),
 		onError: (error, operation) => void captureException(error, { operation }),
 		...(deps.hostsAgents ? { hostsAgents: deps.hostsAgents } : {}),
+		...(deps.readShellEnvVars ? { readShellEnvVars: deps.readShellEnvVars } : {}),
 		...deps.overrides,
 	};
 }

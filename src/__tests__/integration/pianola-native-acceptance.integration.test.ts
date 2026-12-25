@@ -49,6 +49,15 @@ vi.mock('fs', async (importOriginal) => {
 		'unlinkSync',
 		'rmSync',
 	]);
+	// Calls on a handle, allowed only for a file this facade opened inside the sandbox.
+	const handles = new Set([
+		'fsyncSync',
+		'fdatasyncSync',
+		'writeSync',
+		'writeFileSync',
+		'closeSync',
+	]);
+	const opened = new Map<unknown, string>();
 	const guard = (raw: unknown, operation: string) => {
 		const file = typeof raw === 'string' ? paths.resolve(raw) : '';
 		if (!boundary.root || (file !== boundary.root && !file.startsWith(boundary.root + paths.sep))) {
@@ -64,7 +73,17 @@ vi.mock('fs', async (importOriginal) => {
 			const value = Reflect.get(target, key);
 			if (typeof value !== 'function') return value;
 			return (...args: unknown[]) => {
+				if (handles.has(String(key)) && opened.has(args[0])) {
+					boundary.writes.push(opened.get(args[0])!);
+					if (key === 'closeSync') opened.delete(args[0]);
+					return Reflect.apply(value, target, args);
+				}
 				guard(args[0], String(key));
+				if (key === 'openSync') {
+					const handle = Reflect.apply(value, target, args);
+					opened.set(handle, paths.resolve(String(args[0])));
+					return handle;
+				}
 				if (key === 'watch') return { on: vi.fn(), close: vi.fn() };
 				if (!reads.has(String(key)) && !writes.has(String(key)))
 					throw new Error(`Unclassified fixture I/O: ${String(key)}`);
@@ -166,6 +185,11 @@ import { createPianolaLifecycle } from '../../main/pianola/pianola-lifecycle';
 import { registerPianolaHandlers } from '../../main/ipc/handlers/pianola';
 import { registerSessionCallbacks } from '../../main/web-server/callbacks/sessionCallbacks';
 import { resolvePianolaDecision } from '../../main/pianola/pianola-decisions';
+import { nativeCurrentTurns } from '../../main/pianola/current-turn';
+import { pianolaNewTabSpawns } from '../../main/pianola/pianola-new-tab-dispatch';
+import { AgentRunCaptureService } from '../../main/agent-run/capture-service';
+import type { AgentRun } from '../../shared/agent-run';
+import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
 import {
 	handlePianolaDecisionResolve,
 	handlePianolaScopeReply,
@@ -178,6 +202,7 @@ import { handleNotifyToast } from '../../main/web-server/handlers/messageHandler
 import { pianolaWatchScope } from '../../cli/commands/pianola-scope-watch';
 import * as mainStore from '../../main/pianola/pianola-store-main';
 import { createPianolaFsStore } from '../../shared/pianola/fs-store';
+import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
 import {
 	PIANOLA_DECISIONS_FILENAME,
 	PIANOLA_SUGGESTIONS_FILENAME,
@@ -232,6 +257,24 @@ class AcceptanceFixture {
 	receipt: 'accepted' | 'unknown' | 'rejected' = 'accepted';
 	beforeAdmission?: () => void;
 	sequence = 0;
+	readonly runs = new Map<string, AgentRun>();
+	/** The dispatch each chat's next spawn delivers, if a decision was sent there. */
+	readonly dispatches = new Map<string, string | undefined>();
+	/** Patch sequence of each tab's transcript, as the owning renderer counts it. */
+	readonly patches = new Map<string, number>();
+	/** The window load each tab's transcript comes from, once it was reloaded. */
+	readonly windows = new Map<string, string>();
+	// The real capture service over an in-memory run store
+	readonly runCapture = new AgentRunCaptureService({
+		getAgentRun: (id) => this.runs.get(id),
+		upsertAgentRun: (run) => {
+			this.runs.set(run.id, run);
+			return run;
+		},
+		appendAgentRunEvent: (event) => event,
+		findActiveRunBySession: (id) =>
+			[...this.runs.values()].find((run) => run.sessionId === id && run.status === 'running'),
+	});
 	readonly nativeSender = {
 		id: 1,
 		mainFrame: {},
@@ -296,7 +339,8 @@ class AcceptanceFixture {
 			background,
 			consultChain,
 			mentionRouting,
-			requireReceipt
+			requireReceipt,
+			dispatchId
 		) => {
 			this.assertDestination(agentId, tabId);
 			expect({ mode, force, background, consultChain, mentionRouting, requireReceipt }).toEqual({
@@ -323,8 +367,12 @@ class AcceptanceFixture {
 				?.tabs.find((tab) => tab.tabId === record!.tabId);
 			expect(saved?.unresolvedIntent).toMatchObject({ decisionId: record!.id, admitted: true });
 			this.sends.push({ agentId, tabId: tabId!, text, decisionId: record!.id });
+			this.dispatches.set(`${agentId}-ai-${tabId}`, dispatchId);
 			if (this.receipt === 'unknown') throw new Error('Fixture receipt lost after admission');
-			return this.receipt !== 'rejected';
+			if (this.receipt === 'rejected') return { accepted: false };
+			// The manager reads its ask at once. Tests start the watched agent's own reply turn.
+			if (agentId === MANAGER) this.startTurn(tabId!, text);
+			return { accepted: true };
 		};
 		this.callbacks.notifyToast = async (notice) => {
 			this.notices.push(notice);
@@ -341,23 +389,33 @@ class AcceptanceFixture {
 			settingsStore: this.settingsStore,
 			supervisor: this.lifecycle.supervisor,
 			getAppWindows: () => [this.nativeWindow],
-			// Transport adapter mirrors WebServer's single forwarding method. Real
+			// Transport adapter mirrors WebServer's two forwarding methods. Real
 			// IPC binds the human actor; real resolution performs all admission.
 			getWebServer: () =>
 				({
 					resolvePianolaHumanDecision: (payload: unknown, actorId: string, principal?: 'owner') =>
 						resolvePianolaDecision(this.callbacks, payload, { kind: 'human', actorId, principal }),
+					getPianolaScopeSnapshot: () =>
+						pianolaScopeSnapshotFromDesktop({
+							success: true,
+							...this.callbacks.listDesktopSessions!(),
+						}),
 				}) as WebServer,
 		} as unknown as Parameters<typeof registerPianolaHandlers>[0]);
 		this.lifecycle.supervisor.start();
 		this.lifecycle.relearnScheduler.start();
 	}
+	/** Every chat this fixture had, for releasing replies a test never delivered. */
+	readonly chats: Array<[agentId: string, tabId: string]> = [];
 	stop() {
 		this.lifecycle.relearnScheduler.stop();
 		this.lifecycle.supervisor.stopAll();
 	}
 	restart() {
 		this.stop();
+		// Replies held for a spawn live in memory only
+		for (const chat of this.chats) pianolaNewTabSpawns.cancelHold(...chat);
+		this.dispatches.clear();
 		this.startLifecycle();
 	}
 	assertDestination(agentId: string, tabId: unknown) {
@@ -452,17 +510,81 @@ class AcceptanceFixture {
 	}
 	tab(agentId = AGENT, tabId = TAB, createdAt = 1) {
 		const owner = this.sessions.find((session) => session.id === agentId)!;
-		const tab = createMockAITab({ id: tabId, createdAt, logs: [] });
+		const tab = createMockAITab({ id: tabId, createdAt, logs: [], agentSessionId: null });
 		owner.aiTabs.push(tab);
 		owner.activeTabId = tabId;
+		this.chats.push([agentId, tabId]);
+		this.commit(tabId, [], { snapshot: true, runtime: { state: 'idle' } });
 		return tab;
+	}
+	/** Reload the window that owns a tab. Its turn is unproven until the next message is sent. */
+	reloadWindow(tabId: string) {
+		this.windows.set(tabId, `fixture-window-${++this.sequence}`);
+		this.patches.delete(tabId);
+		this.commit(tabId, this.getTab(tabId).logs, { snapshot: true });
+	}
+	/** Report a tab's transcript to the native observer, as its owning window does. */
+	commit(tabId: string, upserts: unknown[], rest: Partial<SessionTranscriptPatch> = {}) {
+		const owner = this.sessions.find((agent) => agent.aiTabs.some((tab) => tab.id === tabId))!;
+		const tab = this.getTab(tabId);
+		const sequence = (this.patches.get(tabId) ?? 0) + 1;
+		this.patches.set(tabId, sequence);
+		nativeCurrentTurns.commit({
+			sessionId: owner.id,
+			tabId,
+			field: 'logs',
+			upserts,
+			removedIds: [],
+			orderIds: tab.logs.map((entry) => entry.id),
+			observation: {
+				sourceGeneration: this.windows.get(tabId) ?? 'fixture-window',
+				sequence,
+				createdAt: tab.createdAt,
+				provider: owner.toolType,
+				emptyCreation: sequence === 1 && !this.windows.has(tabId),
+			},
+			...rest,
+		} as SessionTranscriptPatch);
+		return { owner, tab };
+	}
+	/**
+	 * Send a user's message as the desktop does: commit its row, pass the final spawn
+	 * check, then bind the new run to that row.
+	 */
+	startTurn(tabId: string, text: string) {
+		const entry = this.append(tabId, text, 'user');
+		const { owner, tab } = this.commit(tabId, [entry]);
+		const processId = `${owner.id}-ai-${tabId}`;
+		const dispatchId = this.dispatches.get(processId);
+		this.dispatches.delete(processId);
+		pianolaNewTabSpawns.claim(processId, dispatchId, undefined, entry.id)();
+		nativeCurrentTurns.spawning(processId);
+		const run = this.runCapture.captureSpawn({
+			sessionId: processId,
+			transcriptBoundaryId: entry.id,
+			toolType: owner.toolType,
+			cwd: owner.cwd,
+			nativeTabSession: { agentId: owner.id, tabId, createdAt: tab.createdAt },
+		})!;
+		nativeCurrentTurns.begin(run, entry.id);
+		pianolaNewTabSpawns.captured(processId, run.id, dispatchId);
+		pianolaNewTabSpawns.started(processId, run.id, dispatchId);
+		return entry;
 	}
 	getTab(tabId = TAB) {
 		return this.sessions.flatMap((agent) => agent.aiTabs).find((tab) => tab.id === tabId)!;
 	}
-	log(tabId: string, text: string, source: 'ai' | 'user' | 'tool' = 'ai') {
+	append(tabId: string, text: string, source: 'ai' | 'user' | 'tool') {
 		const entry = { id: `fixture-message-${++this.sequence}`, timestamp: Date.now(), source, text };
 		this.getTab(tabId).logs.push(entry);
+		return entry;
+	}
+	log(tabId: string, text: string, source: 'ai' | 'user' | 'tool' = 'ai') {
+		if (source === 'user') return this.startTurn(tabId, text);
+		// An agent speaks only inside a turn, so an empty chat gets its opening message first
+		if (!this.getTab(tabId).logs.length) this.startTurn(tabId, 'Inspect the fixture project.');
+		const entry = this.append(tabId, text, source);
+		this.commit(tabId, [entry]);
 		return entry;
 	}
 	async select(overrides: Partial<PianolaSupervisedTarget> = {}) {
@@ -482,6 +604,15 @@ class AcceptanceFixture {
 			},
 			...overrides,
 		});
+	}
+	/**
+	 * Register a second scope over the same selection. The app keeps one scope per
+	 * selection now, but a registry written before that can still hold two.
+	 */
+	writeOverlap(createdAt: number) {
+		const targets = mainStore.readSupervisorTargets();
+		const scope = targets.find((target) => target.id === SCOPE)!;
+		mainStore.writeSupervisorTargets([...targets, { ...scope, id: OVERLAP, createdAt }]);
 	}
 	async pump(label: string) {
 		vi.setSystemTime(Date.now() + 10);
@@ -606,6 +737,7 @@ beforeEach(async () => {
 		pianolaLearningIdentity: { desktopOwnerIsChris: true },
 	};
 	vi.stubEnv('MAESTRO_USER_DATA', boundary.root);
+	nativeCurrentTurns.setEnabled(true);
 	vi.spyOn(console, 'log').mockImplementation(() => {});
 	fixture = new AcceptanceFixture();
 	fixture.agent();
@@ -642,6 +774,8 @@ afterEach(async (context) => {
 			});
 			if (boundary.root) nativeFs.rmSync(boundary.root, { recursive: true, force: true });
 			boundary.root = '';
+			nativeCurrentTurns.setEnabled(false);
+			for (const address of fixture?.chats ?? []) pianolaNewTabSpawns.cancelHold(...address);
 			boundary.request = undefined;
 			boundary.spawn = undefined;
 			vi.unstubAllEnvs();
@@ -714,12 +848,17 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 				.readDecisions()
 				.some((record) => record.classification.evidence.messageId === stale.id)
 		).toBe(false);
+		// A tab under a paused watch is listed, but the scope does not act on it
 		expect(
-			mainStore
-				.readScopeCheckpoint(SCOPE)!
-				.tabs.map((tab) => tab.tabId)
-				.sort()
-		).toEqual([TAB, 'fixture-child-tab', 'fixture-explicit-tab'].sort());
+			Object.fromEntries(
+				mainStore.readScopeCheckpoint(SCOPE)!.tabs.map((tab) => [tab.tabId, tab.status])
+			)
+		).toEqual({
+			[TAB]: 'active',
+			'fixture-child-tab': 'active',
+			'fixture-explicit-tab': 'active',
+			'fixture-parked-tab': 'suspended',
+		});
 		fixture.tab(AGENT, 'fixture-future-tab', Date.now() + 1);
 		const fresh = fixture.log('fixture-future-tab', ASK);
 		fixture.log(TAB, 'A new inspection task.', 'user');
@@ -1009,8 +1148,12 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 		await fixture.pump('rejection baseline');
 		fixture.receipt = 'rejected';
 		fixture.log(TAB, ASK);
-		for (let attempt = 0; attempt < 5; attempt++) await fixture.pump('definitive rejection');
-		expect(fixture.sends).toHaveLength(3);
+		for (let attempt = 1; attempt <= 5; attempt++) {
+			await fixture.pump('definitive rejection');
+			await fixture.pump('no retry before the scope interval');
+			expect(fixture.sends).toHaveLength(Math.min(attempt, 3));
+			vi.setSystemTime(Date.now() + 5000);
+		}
 		expect(fixture.sends.every((send) => send.agentId === AGENT && send.tabId === TAB)).toBe(true);
 		expect(mainStore.readScopeCheckpoint(SCOPE)?.tabs[0].state.pendingRetry).toBeNull();
 		expect(fixture.notices).toHaveLength(1);
@@ -1061,16 +1204,24 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 		expect(fixture.sends).toHaveLength(1);
 	});
 	it('overlaps have one answer owner and a stream can finish on its enrollment message ID', async () => {
+		// Still streaming when the scope is set up: history, never answered
 		fixture.busy.add(`${AGENT}-ai-${TAB}`);
-		const stream = fixture.log(TAB, ASK);
+		fixture.log(TAB, ASK);
 		await fixture.rule();
 		await fixture.select();
 		await fixture.select({ id: OVERLAP, createdAt: 2 });
+		expect(mainStore.readSupervisorTargets().map((target) => target.id)).toEqual([SCOPE]);
+		fixture.writeOverlap(2);
+		await fixture.ipc('supervisor-set-enabled', OVERLAP, true);
+		await fixture.pump('baseline');
+		fixture.tab(AGENT, 'fixture-stream-tab', Date.now() + 1);
+		fixture.busy.add(`${AGENT}-ai-fixture-stream-tab`);
+		const stream = fixture.log('fixture-stream-tab', ASK);
 		await fixture.pump('stream enrollment');
 		expect(fixture.sends).toEqual([]);
 		fixture.busy.clear();
 		await fixture.pump('same ID and text, stream finished');
-		expect(fixture.sends).toHaveLength(1);
+		expect(fixture.sends.map((send) => send.tabId)).toEqual(['fixture-stream-tab']);
 		expect(fixture.decision(stream.id).lifecycle?.guard.scopeId).toBe(SCOPE);
 		await fixture.pump('overlap dedup');
 		expect(fixture.sends).toHaveLength(1);
@@ -1123,9 +1274,9 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 
 describe('R03 current native coverage status', () => {
 	it('exposes first-enrollment missing cursor alongside a healthy chat and restores with a baseline', async () => {
-		fixture.tab(AGENT, 'fixture-healthy-tab');
-		fixture.getTab().logs = undefined as never;
 		await fixture.select();
+		fixture.tab(AGENT, 'fixture-unread-tab', Date.now() + 1);
+		fixture.reloadWindow('fixture-unread-tab');
 		await fixture.pump('first enrollment without cursor');
 		const status = await fixture.ipc<PianolaSupervisorSnapshot>('supervisor-list');
 		expect(status.checkpoints[0].coverage).toMatchObject({
@@ -1136,7 +1287,7 @@ describe('R03 current native coverage status', () => {
 			tabs: expect.arrayContaining([
 				expect.objectContaining({
 					agentId: AGENT,
-					tabId: TAB,
+					tabId: 'fixture-unread-tab',
 					status: 'blocked',
 					error: 'Transcript cursor unavailable',
 					nextActor: 'operator',
@@ -1144,18 +1295,19 @@ describe('R03 current native coverage status', () => {
 				}),
 				expect.objectContaining({
 					agentId: AGENT,
-					tabId: 'fixture-healthy-tab',
+					tabId: TAB,
 					status: 'covered',
 					ownerScopeId: SCOPE,
 				}),
 			]),
 		});
-		fixture.getTab().logs = [];
-		fixture.log(TAB, 'Should I name it count or total?');
+		fixture.log('fixture-unread-tab', 'Should I name it count or total?');
 		await fixture.pump('restored cursor baselines accumulated history');
 		const restored = await fixture.ipc<PianolaSupervisorSnapshot>('supervisor-list');
 		expect(restored.checkpoints[0].coverage).toMatchObject({ status: 'covered', fresh: true });
-		expect(restored.checkpoints[0].coverage!.tabs.find((t) => t.tabId === TAB)).toMatchObject({
+		expect(
+			restored.checkpoints[0].coverage!.tabs.find((t) => t.tabId === 'fixture-unread-tab')
+		).toMatchObject({
 			status: 'covered',
 			nextActor: 'worker',
 		});
@@ -1180,7 +1332,7 @@ describe('R03 current native coverage status', () => {
 						excludedAgentIds: [],
 					},
 				});
-			if (kind === 'overlap') await fixture.select({ id: OVERLAP, createdAt: 0 });
+			if (kind === 'overlap') fixture.writeOverlap(0);
 			if (kind === 'legacy-pause')
 				mainStore.writeSupervisorTargets([
 					...mainStore.readSupervisorTargets(),
@@ -1224,6 +1376,8 @@ describe('R03 current native coverage status', () => {
 		await fixture.select();
 		await fixture.pump('covered census');
 		const saved = mainStore.readScopeCheckpoint(SCOPE)!;
+		const file = path.join(boundary.root, `maestro-pianola-scope-${SCOPE}.json`);
+		const intact = fs.readFileSync(file, 'utf8');
 		if (kind === 'aged') vi.setSystemTime(Date.now() + 30_001);
 		if (kind === 'future') vi.setSystemTime(Date.now() - 1);
 		if (kind === 'old-schema') {
@@ -1240,8 +1394,7 @@ describe('R03 current native coverage status', () => {
 			fixture.restart();
 		}
 		if (kind === 'stopped') fixture.lifecycle.supervisor.stopAll();
-		if (kind === 'corrupt')
-			fs.writeFileSync(path.join(boundary.root, `maestro-pianola-scope-${SCOPE}.json`), '{broken');
+		if (kind === 'corrupt') fs.writeFileSync(file, '{broken');
 		const status = (await fixture.ipc<PianolaSupervisorSnapshot>('supervisor-list')).checkpoints[0];
 		expect(status.coverage!.status).toBe(
 			['stopped', 'corrupt', 'unarmed', 'census-error'].includes(kind) ? 'blocked' : 'stale'
@@ -1251,7 +1404,9 @@ describe('R03 current native coverage status', () => {
 		expect(status.coverage!.tabs.every((t) => t.ownerScopeId === null)).toBe(true);
 		if (kind === 'corrupt') {
 			// Restore before the fixture's final evidence capture; corrupt status is the assertion above.
-			mainStore.writeScopeCheckpoint(saved);
+			// The store refuses to write over a corrupt checkpoint, so put the file back.
+			expect(() => mainStore.writeScopeCheckpoint(saved)).toThrow(/checkpoint JSON/i);
+			fs.writeFileSync(file, intact);
 			expect(status.error).toMatch(/checkpoint JSON/i);
 		}
 		if (kind === 'census-error') expect(status.coverage!.reason).toBe('fixture census unavailable');
@@ -1263,7 +1418,7 @@ describe('R03 current native coverage status', () => {
 		await fixture.select();
 		await fixture.pump('initial census');
 		fixture.sessions.find((s) => s.id === AGENT)!.aiTabs = [fixture.getTab()];
-		fixture.getTab().logs = undefined as never;
+		fixture.reloadWindow(TAB);
 		await fixture.pump('closed and failed tabs');
 		const paused = await fixture.ipc<PianolaSupervisorSnapshot>(
 			'supervisor-set-enabled',
@@ -1422,27 +1577,36 @@ describe('R03 explicit desktop resolution admission', () => {
 		}
 	);
 
-	it('RF02 retries an incomplete census on the normal interval and stops on cancellation', async () => {
+	it('RF02 retries an incomplete census on the recovery interval and stops on cancellation', async () => {
 		await fixture.select();
 		const request = boundary.request!;
 		let censusCalls = 0;
+		let failing = true;
 		boundary.request = async (message, resultType) => {
-			if (message.type === 'list_desktop_sessions' && ++censusCalls === 1)
-				return { success: false };
+			if (message.type === 'list_desktop_sessions') {
+				censusCalls++;
+				if (failing) return { success: false };
+			}
 			return request(message, resultType);
 		};
 		const worker = pianolaWatchScope(SCOPE, {});
 		await vi.advanceTimersByTimeAsync(0);
 		expect(censusCalls).toBe(1);
 		expect(cliStore.readPianolaScopeCheckpoint(SCOPE)?.lastCycleError?.reason).toContain('census');
-		await vi.advanceTimersByTimeAsync(4999);
-		expect(censusCalls).toBe(1);
-		await vi.advanceTimersByTimeAsync(1);
+		// The worker's own startup asks for one more look; after that it waits
+		await vi.advanceTimersByTimeAsync(50);
 		expect(censusCalls).toBe(2);
+		await vi.advanceTimersByTimeAsync(19_999);
+		expect(censusCalls).toBe(2);
+		failing = false;
+		await vi.advanceTimersByTimeAsync(1);
+		expect(censusCalls).toBeGreaterThan(2);
+		expect(cliStore.readPianolaScopeCheckpoint(SCOPE)?.lastCycleError).toBeUndefined();
 		process.emit('SIGTERM');
 		await worker;
-		await vi.advanceTimersByTimeAsync(5000);
-		expect(censusCalls).toBe(2);
+		const stoppedAt = censusCalls;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(censusCalls).toBe(stoppedAt);
 	});
 
 	it('RF02 propagates an incomplete census in once mode', async () => {
@@ -1825,14 +1989,28 @@ describe('R08 durable learning through native review and filesystem APIs', () =>
 			try {
 				mainStore.appendDecision(original);
 				expect(listener).not.toHaveBeenCalled();
+				// A write must name the revision it read; a new record has none
+				corrected.mutationRevision = mainStore
+					.readDecisions()
+					.find((record) => record.id === corrected.id)?.mutationRevision;
+				if (newRecordId) {
+					// One scope can hold a single record for an ask; another scope can add its own
+					expect(() => mainStore.appendDecision(corrected)).toThrow('already claimed this ask');
+					corrected.lifecycle!.guard.scopeId = OVERLAP;
+				}
 				mainStore.appendDecision(corrected);
 				expect(listener).toHaveBeenCalledTimes(1);
 				mainStore.appendDecision({
 					...corrected,
 					id: 'fixture-correction-replay',
+					mutationRevision: undefined,
 					lifecycle: {
 						...corrected.lifecycle!,
-						guard: { ...corrected.lifecycle!.guard, decisionId: 'fixture-correction-replay' },
+						guard: {
+							...corrected.lifecycle!.guard,
+							decisionId: 'fixture-correction-replay',
+							scopeId: '33333333-3333-4333-8333-333333333333',
+						},
 					},
 				});
 				expect(listener).toHaveBeenCalledTimes(1);

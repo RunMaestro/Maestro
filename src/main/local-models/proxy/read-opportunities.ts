@@ -329,6 +329,20 @@ function resultText(
 	return text === undefined ? { reason: 'non-text-content' } : { text };
 }
 
+/**
+ * Whether `context_management` can take a tool result away from the model. An
+ * edit that clears only thinking blocks cannot, and Claude Code asks for one on
+ * its ordinary requests. Anything else, or any shape not known here, may.
+ */
+function mayDropToolResults(body: string, management: JsonSpan): boolean {
+	const edits = memberOf(management, 'edits');
+	if (management.kind !== 'object' || management.members.length !== 1) return true;
+	if (edits?.kind !== 'array') return true;
+	return !edits.items.every((edit) =>
+		stringValue(body, memberOf(edit, 'type'))?.startsWith('clear_thinking_')
+	);
+}
+
 /** Why the request's history cannot show what the model retains, or `null`. */
 function historyLimit(
 	kind: TokenProxyRequestKind,
@@ -342,7 +356,10 @@ function historyLimit(
 	if (kind === 'openai-responses' && (present('previous_response_id') || present('conversation'))) {
 		return 'incremental-history';
 	}
-	return present('context_management') ? 'managed-context' : null;
+	const management = memberOf(root, 'context_management');
+	return management && !isNullSpan(body, management) && mayDropToolResults(body, management)
+		? 'managed-context'
+		: null;
 }
 
 /**

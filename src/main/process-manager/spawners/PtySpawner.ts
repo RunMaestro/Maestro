@@ -16,6 +16,7 @@ import { escapeArgsForShell, isPowerShellShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 import { createRemoteShellPidReader } from '../utils/remoteShellPid';
+import { sshRemoteLabel } from '../../../shared/sshConnection';
 
 let cachedPtyModule: typeof PtyModule | null = null;
 
@@ -318,8 +319,22 @@ export class PtySpawner {
 				const currentProcess = this.processes.get(sessionId);
 				if (currentProcess && currentProcess !== managedProcess) return;
 				if (currentProcess === managedProcess) this.processes.delete(sessionId);
-				this.emitter.emit('exit', sessionId, exitCode, signal);
+				if (terminalSshRemote && managedProcess.remoteShellPid === undefined) {
+					// The host never answered, refused the sign-in, or has no such folder.
+					this.emitter.emit('exit', sessionId, exitCode, signal, undefined, true);
+				} else {
+					this.emitter.emit('exit', sessionId, exitCode, signal);
+				}
 			});
+
+			// ssh prints nothing while it dials, which can take many seconds.
+			if (terminalSshRemote) {
+				this.emitter.emit(
+					'data',
+					sessionId,
+					`\r\x1b[2K\x1b[2mConnecting to ${sshRemoteLabel(terminalSshRemote)}...\x1b[0m\r\n`
+				);
+			}
 
 			logger.debug('[ProcessManager] PTY process created', 'ProcessManager', {
 				sessionId,

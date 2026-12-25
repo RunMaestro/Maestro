@@ -24,6 +24,9 @@ import {
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../utils/sessionHelpers';
 import { spawnWorktreeAgentAndDispatch } from '../utils/worktreeSpawn';
+import { moveAgentToHost, notifyMovedToHost } from './agentLift';
+import { hostedTargetOf } from './hostedTurns';
+import { actOnMirroredAgentQuietly } from './peerMirror';
 
 export type AutoRunDispatchTarget =
 	| { ok: true; sessionId: string }
@@ -33,9 +36,11 @@ export type AutoRunDispatchTarget =
 			 * `target-missing` and `target-busy` are about an `existing-open`
 			 * target and are NOT announced here: the Go button falls back or asks
 			 * the user to retry, while a scheduled run fails and is kept, so the
-			 * wording is the caller's. `spawn-failed` has already raised its toast.
+			 * wording is the caller's. `spawn-failed` and `host-failed` (the worktree
+			 * agent is there, but its host would not take it) have already raised
+			 * their toast.
 			 */
-			reason: 'target-missing' | 'target-busy' | 'spawn-failed';
+			reason: 'target-missing' | 'target-busy' | 'spawn-failed' | 'host-failed';
 			message: string;
 	  };
 
@@ -43,9 +48,74 @@ function isInFlight(session: Session): boolean {
 	return session.state === 'busy' || session.state === 'connecting';
 }
 
+const currentSession = (id: string): Session | undefined =>
+	selectSessionById(id)(useSessionStore.getState());
+
+/**
+ * Make sure a worktree agent of a hosted agent runs on that host too, with the documents of the
+ * agent that launched the run. Returns why it cannot (already shown as a toast), or undefined.
+ *
+ * The worktree agent is built over the SSH remote, like any worktree agent, and moved to the host
+ * the way Move to Host moves one. Its documents are in the launching agent's folder, outside the
+ * worktree, and a move leaves such a folder behind, so the host is told it here.
+ */
+async function hostWorktreeAgent(
+	sessionId: string,
+	launchingSession: Session,
+	config: BatchRunConfig
+): Promise<string | undefined> {
+	const failed = (message: string): string => {
+		notifyToast({
+			color: 'red',
+			title: 'Auto Run not started',
+			message,
+			project: launchingSession.name,
+			sessionId,
+			flashWhenToastsOff: true,
+		});
+		return message;
+	};
+	const name = currentSession(sessionId)?.name ?? 'The worktree agent';
+	if (!hostedTargetOf(currentSession(sessionId))) {
+		const moved = await moveAgentToHost(sessionId, false);
+		if (!moved.ok) {
+			return failed(
+				`"${name}" could not move to the host of "${launchingSession.name}": ${moved.error} Move it to the host (right-click it), then run again.`
+			);
+		}
+		notifyMovedToHost(moved.result, { popup: false });
+		const { withheld } = moved.result.plan.env;
+		if (withheld.length > 0) {
+			notifyToast({
+				color: 'yellow',
+				title: `"${name}" runs without some variables`,
+				message: `Secret variables stay on this computer: ${withheld.join(', ')}. Set them on the agent if the run needs them.`,
+				sessionId,
+			});
+		}
+	}
+	const agent = currentSession(sessionId);
+	const target = hostedTargetOf(agent);
+	if (!agent || !target) return failed(`"${name}" did not reach its host. Try again.`);
+	const folder = launchingSession.autoRunFolderPath;
+	// A worktree agent that has a folder of its own keeps it: the host refuses the run and says so.
+	const inheritsFolder = !!folder && agent.autoRunFolderPath === folder;
+	if (config.goalConfig || !inheritsFolder || target.agent?.autoRunFolderPath === folder) {
+		return undefined;
+	}
+	const answer = await actOnMirroredAgentQuietly(target.address ?? target.peerId, target.agentId, {
+		kind: 'update-agent',
+		patch: { autoRunFolderPath: folder },
+	});
+	return 'error' in answer
+		? failed(`The host of "${name}" could not open the Auto Run folder ${folder}. ${answer.error}`)
+		: undefined;
+}
+
 /**
  * Resolve `config.worktreeTarget` to the agent the run should execute in,
- * creating the worktree and its agent when the target asks for that.
+ * creating the worktree and its agent when the target asks for that. The run of
+ * a hosted agent stays on its host: a worktree agent opened for it moves there first.
  *
  * `launchingSession` is the agent the run was launched FROM - the one whose
  * Auto Run folder holds the documents. With no worktree target it is also
@@ -107,6 +177,10 @@ export async function resolveAutoRunDispatchTarget(
 				prTargetBranch: target.baseBranch || 'main',
 			};
 		}
+		if (hostedTargetOf(targetSession)) {
+			const problem = await hostWorktreeAgent(targetSession.id, launchingSession, config);
+			if (problem) return { ok: false, reason: 'host-failed', message: problem };
+		}
 		return { ok: true, sessionId: targetSession.id };
 	}
 
@@ -124,6 +198,10 @@ export async function resolveAutoRunDispatchTarget(
 		// A null return has already explained itself in a toast.
 		if (!sessionId) {
 			return { ok: false, reason: 'spawn-failed', message: 'Failed to spawn worktree agent' };
+		}
+		if (hostedTargetOf(launchingSession) || hostedTargetOf(parentForSpawn)) {
+			const problem = await hostWorktreeAgent(sessionId, launchingSession, config);
+			if (problem) return { ok: false, reason: 'host-failed', message: problem };
 		}
 		return { ok: true, sessionId };
 	} catch (err) {

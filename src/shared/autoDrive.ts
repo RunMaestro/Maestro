@@ -24,6 +24,7 @@ import {
 	type LocalModelAssignment,
 } from './local-models/tasks';
 import type { ConsultChain } from './consultBudget';
+import type { QueryEvent } from './stats-types';
 import { clipMiddle } from './stringUtils';
 
 /** The Local Models task an agent's Auto Drive runs on when it names no model. */
@@ -255,7 +256,12 @@ export const AUTO_DRIVE_REPLY_SCHEMA: Record<string, unknown> = {
 /** What a model decided about one finished turn. */
 export type AutoDriveVerdict =
 	| { action: 'send'; message: string; reason: string }
-	| { action: 'stop'; reason: string };
+	| {
+			action: 'stop';
+			reason: string;
+			/** Sorted out before any model read it: the reply asks for nothing the instructions cover. */
+			filtered?: true;
+	  };
 
 /**
  * Read a model's answer, or `null` when it is not one. Only an explicit `true`
@@ -290,6 +296,17 @@ export type AutoDriveResult =
 // ---------------------------------------------------------------------------
 // The limit on consecutive messages
 // ---------------------------------------------------------------------------
+
+/**
+ * How the stats file a chat turn (`QueryEvent.source`), from the message that started it. A
+ * turn Auto Drive started is delegated work: nobody typed it. This is the record only. The
+ * launch still says `user` (`querySource.ts`), because the turn runs like any other chat turn.
+ */
+export function chatTurnStatsSource(
+	request: { autoDrive?: boolean } | null | undefined
+): QueryEvent['source'] {
+	return request?.autoDrive ? 'auto' : 'user';
+}
 
 /** The parts of a transcript entry the count reads. */
 interface AutoDriveCountedEntry {

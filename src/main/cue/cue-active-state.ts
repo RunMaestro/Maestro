@@ -1,13 +1,12 @@
 /**
  * Cue active-state module.
  *
- * Holds a single boolean flag that the Cue subsystem consults before doing
- * any expensive background work (file walks, HTTP polls, dispatch). The
- * renderer flips it via `cue:setActive` IPC on visibility change so we
- * don't burn CPU running scanners while the app is hidden.
+ * Holds one boolean: whether the app window is visible. The renderer flips it
+ * via `cue:setActive` IPC on visibility change.
  *
- * Follows the visibility-aware pattern documented in
- * CLAUDE-PERFORMANCE.md§"Visibility-Aware Operations".
+ * No trigger source is gated on it. Cue is unattended automation, and a file
+ * change or poll skipped while the window is hidden is a lost trigger (#1164).
+ * Use it only for work that can be redone in full once the window is back.
  *
  * The flag defaults to `true` so subsystems that haven't been wired through
  * the IPC bridge yet (e.g. CLI, tests, headless agents) keep their current

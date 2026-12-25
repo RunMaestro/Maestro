@@ -29,6 +29,7 @@ import {
 	resolveAgentAccountKey,
 	resolveAgentBillingCredential,
 	resolveAgentProfile,
+	resolveQuotaAccountKey,
 } from '../../shared/providerProfiles';
 
 const HOME = '/Users/me';
@@ -522,5 +523,33 @@ describe('Grok account profiles', () => {
 				remote
 			)
 		).toMatchObject({ accountKey: path.posix.join('~', '.grok-work'), sshRemoteId: 'r1' });
+	});
+});
+
+describe('resolveQuotaAccountKey', () => {
+	const AGY_KEY = '/Users/me/.gemini/antigravity-cli';
+
+	it('puts every Antigravity agent on the one login of this computer', () => {
+		expect(resolveQuotaAccountKey('antigravity', {}, HOME)).toBe(AGY_KEY);
+		expect(resolveQuotaAccountKey('antigravity', {}, undefined)).toBeNull();
+	});
+
+	it('leaves out an Antigravity agent that bills a gateway, but not one with a fallback key', () => {
+		expect(
+			resolveQuotaAccountKey(
+				'antigravity',
+				{ GOOGLE_GEMINI_BASE_URL: 'https://gw.example.com' },
+				HOME
+			)
+		).toBeNull();
+		// agy may never use GEMINI_API_KEY, so the key does not prove who pays.
+		expect(resolveQuotaAccountKey('antigravity', { GEMINI_API_KEY: 'k' }, HOME)).toBe(AGY_KEY);
+	});
+
+	it('follows the account dir for a multi-account provider, unless a key pays', () => {
+		expect(resolveQuotaAccountKey('codex', { CODEX_HOME: '/Users/me/.codex-work' }, HOME)).toBe(
+			'/Users/me/.codex-work'
+		);
+		expect(resolveQuotaAccountKey('codex', { OPENAI_API_KEY: 'sk-proj-abcd' }, HOME)).toBeNull();
 	});
 });

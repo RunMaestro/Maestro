@@ -60,7 +60,8 @@ import path from 'path';
 import type Store from 'electron-store';
 
 import { logger } from '../utils/logger';
-import { captureException } from '../utils/sentry';
+import { captureException, captureMessage } from '../utils/sentry';
+import { createAwakeClock } from '../../shared/awakeClock';
 import { isPidAlive } from '../process-manager/utils/childProcessInfo';
 import {
 	createMemoizedArrayEncoder,
@@ -89,7 +90,9 @@ function tempPathFor(filePath: string): string {
 async function writeFileAtomic(
 	filePath: string,
 	chunks: Uint8Array[],
-	shouldCommit: () => boolean
+	shouldCommit: () => boolean,
+	/** Runs in the same tick as the rename, so no other write can commit in between. */
+	onCommit: () => void
 ): Promise<boolean> {
 	const tmpPath = tempPathFor(filePath);
 	try {
@@ -109,6 +112,7 @@ async function writeFileAtomic(
 		// before this block (and invalidate it) or after it (and overwrite it), but
 		// an older async snapshot can never rename over the shutdown snapshot.
 		fs.renameSync(tmpPath, filePath);
+		onCommit();
 		return true;
 	} catch (err) {
 		await fsp.unlink(tmpPath).catch(() => {
@@ -215,6 +219,28 @@ const WRITE_RETRY_MS = 5_000;
 
 /** Filesystem errors that a later retry can plausibly recover from. */
 const RECOVERABLE_WRITE_CODES = new Set(['ENOSPC', 'ENFILE', 'EMFILE', 'EBUSY', 'EAGAIN']);
+
+/**
+ * How long (awake time) later writes wait for the one in flight. Without a limit, a write whose
+ * promise never settles (a dead network mount, a thread pool full of stuck calls) ended all saving
+ * for the rest of the run, with nothing in the log.
+ */
+export const WRITE_STALL_MS = 30_000;
+
+/**
+ * Stalled writes that may still be in flight at once. Each one can hold a thread of the pool every
+ * async file call shares, so past this no new one starts until one of them settles.
+ */
+export const MAX_STALLED_WRITES = 2;
+
+/** A write that did not finish in `WRITE_STALL_MS`: the newest document is not on disk. */
+export class StoreWriteStalledError extends Error {
+	readonly code = 'ESTALLED';
+	constructor(filePath: string) {
+		super(`${path.basename(filePath)} could not be saved: the disk did not finish a write in time`);
+		this.name = 'StoreWriteStalledError';
+	}
+}
 
 export interface DeferredWriteStore<T extends Record<string, any>> {
 	/** The wrapped store. Same instance - `get`/`set` are patched in place. */
@@ -381,8 +407,72 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		return encode(document);
 	}
 
+	/** Writes past `WRITE_STALL_MS` whose promise has still not settled. */
+	let stalledWrites = 0;
+
+	/**
+	 * One atomic write of `data` (revision `revision`), no longer waited for after `WRITE_STALL_MS`.
+	 * Moving on is safe: a write commits with a synchronous rename, and only while its revision is
+	 * newer than the one on disk. So one that comes back late never replaces a newer document, and
+	 * on a disk that is slow and not dead it still lands what it holds.
+	 */
+	async function writeSnapshot(
+		data: Uint8Array[],
+		revision: number,
+		digest: Buffer
+	): Promise<'settled' | 'stalled'> {
+		const startedAt = Date.now();
+		const attempt = writeFileAtomic(
+			store.path,
+			data,
+			() => revision > durableRevision,
+			() => {
+				durableRevision = revision;
+				committedDigest = digest;
+			}
+		);
+		const clock = createAwakeClock();
+		try {
+			return await Promise.race([
+				attempt.then(() => 'settled' as const),
+				new Promise<'stalled'>((resolve) => {
+					clock.setTimeout(() => {
+						stalledWrites += 1;
+						const settled = (outcome: string) => () => {
+							stalledWrites -= 1;
+							logger.warn(
+								`A stalled write of ${store.path} ${outcome} after ${Date.now() - startedAt} ms`,
+								'Sessions'
+							);
+						};
+						attempt.then(settled('came back'), settled('failed'));
+						logger.error(
+							`A write of ${store.path} has not finished after ${WRITE_STALL_MS} ms; writing again`,
+							'Sessions',
+							{ stalledWrites }
+						);
+						void captureMessage('Deferred store write stalled', 'error', {
+							store: path.basename(store.path),
+							stalledWrites,
+							bytes: data.reduce((sum, chunk) => sum + chunk.byteLength, 0),
+						});
+						resolve('stalled');
+					}, WRITE_STALL_MS);
+				}),
+			]);
+		} finally {
+			clock.stop();
+		}
+	}
+
 	/** Log a failed write and schedule a retry when the errno may recover. */
 	function handleWriteError(err: unknown): void {
+		if (err instanceof StoreWriteStalledError) {
+			// Reported when it stalled. The document stays dirty, so keep trying.
+			logger.warn(`${err.message}, retrying`, 'Sessions');
+			scheduleWrite(WRITE_RETRY_MS);
+			return;
+		}
 		const code = (err as NodeJS.ErrnoException)?.code;
 		if (code && RECOVERABLE_WRITE_CODES.has(code)) {
 			// Transient - the disk is full or fds are exhausted. Keep the document
@@ -411,6 +501,8 @@ export function deferStoreWrites<T extends Record<string, any>>(
 				const snapshotRevision = documentRevision;
 				let data: Uint8Array[];
 				try {
+					// Too many stalled writes still hold a thread: another would only join them.
+					if (stalledWrites >= MAX_STALLED_WRITES) throw new StoreWriteStalledError(store.path);
 					data = serialize();
 				} catch (err) {
 					handleWriteError(err);
@@ -423,15 +515,8 @@ export function deferStoreWrites<T extends Record<string, any>>(
 				}
 
 				try {
-					const committed = await writeFileAtomic(
-						store.path,
-						data,
-						() => snapshotRevision > durableRevision
-					);
-					if (committed) {
-						durableRevision = snapshotRevision;
-						committedDigest = digest;
-					}
+					// After a stall the next pass writes the newest document to a temp file of its own.
+					await writeSnapshot(data, snapshotRevision, digest);
 				} catch (err) {
 					handleWriteError(err);
 					throw err;

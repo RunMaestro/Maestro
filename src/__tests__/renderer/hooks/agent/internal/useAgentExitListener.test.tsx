@@ -13,7 +13,7 @@ import { registerContextCompactionSpawner } from '../../../../../renderer/servic
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useNotificationStore } from '../../../../../renderer/stores/notificationStore';
 import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchReducer';
-import type { BatchRunState } from '../../../../../renderer/types';
+import type { AITab, BatchRunState } from '../../../../../renderer/types';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 
@@ -465,6 +465,29 @@ describe('useAgentExitListener', () => {
 			expect(row).not.toHaveProperty('runOnEndpoint');
 		});
 
+		it('files a turn by who started it, not by who steered it', async () => {
+			const said = (id: string, extra = {}) => ({
+				id,
+				timestamp: 1,
+				source: 'user',
+				text: 'Go on.',
+				...extra,
+			});
+			const reply = { id: 'r', timestamp: 2, source: 'stdout', text: 'Done.' };
+			const driven = said('d', { autoDrive: true });
+
+			const rows = [];
+			for (const logs of [
+				[said('p'), reply, driven, reply],
+				[driven, said('s', { steered: true }), reply],
+				[driven, reply, said('p'), reply],
+			]) {
+				(window as any).maestro.stats.recordQuery.mockClear();
+				rows.push((await recordedRow({ logs })).source);
+			}
+			expect(rows).toEqual(['auto', 'auto', 'user']);
+		});
+
 		it('records no tier for an Auto turn no router decided', async () => {
 			const off = await recordedRow({
 				turnAuto: {
@@ -762,6 +785,9 @@ describe('useAgentExitListener', () => {
 		runModelOverride?: string;
 		turnProvider?: string;
 		turnModel?: string;
+		tabConversation?: string | null;
+		/** Conversations the tab holds with providers other than the agent's. */
+		providerSessions?: AITab['providerSessions'];
 	}) {
 		const tab = createMockAITab({
 			id: 'tab-1',
@@ -769,7 +795,8 @@ describe('useAgentExitListener', () => {
 			turnModel: opts.turnModel,
 			state: 'busy',
 			thinkingStartTime: 0,
-			agentSessionId: 'asid-1',
+			agentSessionId: opts.tabConversation === undefined ? 'asid-1' : opts.tabConversation,
+			providerSessions: opts.providerSessions,
 			// Auto Run tabs opt into the exit-path synopsis via saveToHistory.
 			saveToHistory: true,
 			// Thinking on -> tool logs are recorded, so the activity gate trusts the
@@ -787,6 +814,8 @@ describe('useAgentExitListener', () => {
 			state: 'busy',
 			toolType: 'codex',
 			customModel: opts.sessionCustomModel,
+			// What another tab of this agent reported last.
+			agentSessionId: 'asid-other-tab',
 		});
 		useSessionStore.setState({ sessions: [session] } as any);
 
@@ -848,6 +877,25 @@ describe('useAgentExitListener', () => {
 		const sessionConfig = spawn.mock.calls[0][5];
 		expect(sessionConfig.customModel).toBe('run-opus');
 	});
+
+	it.each([
+		{ tabConversation: 'asid-1', resumed: ['asid-1'] },
+		{ tabConversation: null, resumed: [] },
+	])(
+		'resumes only the finished tab own conversation (tab: $tabConversation)',
+		async ({ tabConversation, resumed }) => {
+			const { deps, spawn } = setupSynopsisRun({ tabConversation });
+
+			renderHook(() => useAgentExitListener(deps));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((r) => setTimeout(r, 0));
+			});
+
+			// 3rd arg is the conversation the synopsis resumes.
+			expect(spawn.mock.calls.map((call) => call[2])).toEqual(resumed);
+		}
+	);
 
 	it('falls back to the session model when the run has no model override', async () => {
 		const { deps, spawn } = setupSynopsisRun({
@@ -917,6 +965,7 @@ describe('useAgentExitListener', () => {
 			sessionCustomModel: 'gpt-6.1-sol',
 			turnProvider: 'claude-code',
 			turnModel: 'opus',
+			providerSessions: { 'claude-code': { agentSessionId: 'asid-claude' } },
 		});
 		renderHook(() => useAgentExitListener(deps));
 		await act(async () => {
@@ -924,6 +973,7 @@ describe('useAgentExitListener', () => {
 			await new Promise((r) => setTimeout(r, 0));
 		});
 		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(spawn.mock.calls[0][2]).toBe('asid-claude');
 		expect(spawn.mock.calls[0]).toContain('claude-code');
 		expect(spawn.mock.calls[0][5].customModel).toBe('opus');
 	});

@@ -24,9 +24,10 @@ import { isWorkbenchNativeHarness } from '../../../../../shared/ompWorkbench';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import { hasRunnableQueueItem } from '../../../../utils/executionQueue';
 import { isSessionIdLabel } from '../../../../utils/tabHelpers';
-import type { ToolType, Session, LogEntry } from '../../../../types';
+import type { AITab, ToolType, Session, LogEntry } from '../../../../types';
 import type { UseAgentListenersDeps } from '../types';
 import type { RightPanelHandle } from '../../../../components/RightPanel';
+import { thisComputerName } from '../../../../services/thisComputer';
 
 export interface SynopsisData {
 	sessionId: string;
@@ -40,6 +41,8 @@ export interface SynopsisData {
 	tabId?: string;
 	lastSynopsisTime?: number;
 	taskDuration?: number;
+	/** The computer another person sent the turn from (`turnSenderHost()`): the entry's `hostname`. */
+	hostname?: string;
 	toolType?: ToolType;
 	sessionConfig?: {
 		customPath?: string;
@@ -181,6 +184,7 @@ export async function runExitSynopsis(
 			projectPath: synopsisData.cwd,
 			sessionName: synopsisData.tabName,
 			elapsedTimeMs: synopsisData.taskDuration,
+			...(synopsisData.hostname ? { hostname: synopsisData.hostname } : {}),
 		});
 
 		persistTabNameAfterSynopsis(synopsisData);
@@ -241,7 +245,7 @@ function persistTabNameAfterSynopsis(synopsisData: SynopsisData): void {
  * Pure eligibility check used by callers BEFORE invoking `runExitSynopsis`.
  *
  * The completed tab must have no queued work of its own, there must be an
- * `agentSessionId` (either on the completed tab or on the session), AND either
+ * conversation to resume (`exitConversationId()`), AND either
  * the tab opted in via `saveToHistory` OR a `pendingAICommandForSynopsis` is set.
  *
  * Only the completed tab's queue items defer the synopsis. The queue is
@@ -279,10 +283,24 @@ export function shouldRunSynopsisOnExit(
 	// synopsis started now would be a second writer on that session when it
 	// lands. The synopsis runs after the continuation's turn instead.
 	if (tabQueue.some((item) => item.awaitingConsult)) return false;
-	const hasAgentSessionId = !!(completedTab?.agentSessionId || session.agentSessionId);
-	if (!hasAgentSessionId) return false;
+	if (!exitConversationId(session, completedTab)) return false;
 	const optedIn = !!(turnSavesToHistory(completedTab) || session.pendingAICommandForSynopsis);
 	return optedIn;
+}
+
+/**
+ * The provider conversation the turn that just exited belongs to.
+ *
+ * A known tab answers for itself, even with "none": its first turn failed before the provider
+ * named a conversation. The agent-level id is whichever tab reported last, so falling back to it
+ * wrote the failed tab's synopsis into another tab's conversation. It answers only when no tab
+ * is known.
+ */
+export function exitConversationId(
+	session: { agentSessionId?: Session['agentSessionId'] },
+	completedTab: { agentSessionId?: AITab['agentSessionId'] } | undefined
+): string | undefined {
+	return (completedTab ? completedTab.agentSessionId : session.agentSessionId) || undefined;
 }
 
 /**
@@ -306,6 +324,20 @@ export function turnSavesToHistory(
 		break;
 	}
 	return tab?.saveToHistory === true;
+}
+
+/**
+ * The computer the turn that just finished on `tab` was sent from, when that is not this one: a
+ * History entry with no `hostname` reads as written here.
+ */
+export function turnSenderHost(
+	tab: { logs?: ReadonlyArray<Pick<LogEntry, 'source' | 'sentFrom'>> } | undefined
+): string | undefined {
+	const logs = tab?.logs ?? [];
+	let at = logs.length - 1;
+	while (at >= 0 && logs[at].source !== 'user') at--;
+	const sentFrom = logs[at]?.sentFrom;
+	return sentFrom === thisComputerName() ? undefined : sentFrom;
 }
 
 // The activity gate lives in shared code so a headless Federation host applies the same rule to

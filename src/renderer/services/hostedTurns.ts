@@ -12,7 +12,7 @@ import type { ClosedTabTarget } from '../../shared/closedTabCommands';
  * - `openHostedTab()`, `closeHostedTab()`, `renameHostedTab()`, `starHostedTab()`: the strip.
  * - `startHostedConversation()`: a new tab this machine built (Fork, Summarize & Continue).
  * - `updateHostedTab()`: a tab setting the host must hold before a turn starts (thinking).
- * - `settleHostedWizardTab()`: a wizard that ran here hands its tab name and session to the host.
+ * - `settleHostedWizardTab()`: a wizard kept in this window hands its tab name and session to the host.
  * - `startHostedAutoRun()`, `controlHostedAutoRun()`: the Auto Run panel's Run, Stop, and pause
  *   choices. The host runs the loop; its progress draws here as this record's run
  *   (`hostedAgentSync.ts`).
@@ -57,6 +57,7 @@ import {
 import type { AITab, LogEntry, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
 import { mirrorTab } from '../utils/peerMirrorView';
 import type { HostTabEdit } from '../utils/hostedSession';
+import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
 import { appendBlockToDraft } from '../utils/quoteSelection';
 import { closeTab, focusAiTabInSession, insertAiTabAtUnifiedIndex } from '../utils/tabHelpers';
 import { generateId } from '../utils/ids';
@@ -89,6 +90,7 @@ import {
 	watchHostedHistoryCommand,
 	watchHostedTurnSynopsis,
 } from './historyEntryToast';
+import { sentFromFields } from './thisComputer';
 
 export interface HostedTarget {
 	peerId: string;
@@ -400,7 +402,7 @@ interface OwedHostTabClose {
 const closeWhenListed = new Map<string, OwedHostTabClose>();
 
 /** Whether a refused action may still have been done by the host (its answer was lost). */
-function mayHaveBeenDone(answer: MirroredActionAnswer | null): boolean {
+export function mayHaveBeenDone(answer: MirroredActionAnswer | null): boolean {
 	if (!answer || answer.ok || answer.notSent) return false;
 	return (
 		answer.unknown === true ||
@@ -416,6 +418,12 @@ function mayHaveBeenDone(answer: MirroredActionAnswer | null): boolean {
  * that tab (`sendHostedTurn()`), never into yet another one.
  */
 const copyHostTabs = new Map<string, string>();
+/**
+ * The provider session a tab made on the host from here has to resume, by host tab key, until the
+ * host took it: a past conversation reopened here (`resumesOnHost()`). Nothing is sent to the tab
+ * before that, since a turn that ran first would start a new conversation without a word.
+ */
+const owedHostSessions = new Map<string, string>();
 /** When making a pending tab last failed: the link-back path waits a while. */
 const pendingTabFailedAt = new Map<string, number>();
 /** How long the link-back path waits after a failed try before it asks the host again. */
@@ -452,7 +460,10 @@ export function createPendingHostTab(
 		peerLabel: session.liftedTo?.peer,
 	};
 	awaitingHostAnswer.add(key);
-	const created = callMirroredAgentAction(target.tabPeer, target.agentId, action).then((answer) => {
+	// Owed from the request on: the host can list the tab before it answers.
+	if (asked?.agentSessionId) owedHostSessions.set(key, asked.agentSessionId);
+	const made = callMirroredAgentAction(target.tabPeer, target.agentId, action);
+	const created = made.then(async (answer) => {
 		awaitingHostAnswer.delete(key);
 		const result = opts.quiet
 			? answer?.ok
@@ -502,6 +513,11 @@ export function createPendingHostTab(
 		const local = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs.find(
 			(candidate) => candidate.id === (adopted ?? tabId)
 		);
+		const owed = owedHostSessions.get(key);
+		if (owed && hostTabId !== tabId) {
+			owedHostSessions.delete(key);
+			owedHostSessions.set(hostTabKey(target, hostTabId), owed);
+		}
 		void actOnMirroredAgent(target.tabPeer, target.agentId, {
 			kind: 'update-tab',
 			tabId: hostTabId,
@@ -516,6 +532,11 @@ export function createPendingHostTab(
 		// A name given here while it waited goes too: the host's update takes the name from there.
 		const name = local?.name || asked?.name;
 		if (name) void renameMirrorTab(target.tabPeer, target.agentId, hostTabId, name);
+		// A reopened conversation keeps its star. Its pins follow once the host lists the tab
+		// (`offerLocalPins()`).
+		if (asked?.starred) sendHostTabEdit(target, hostTabId, 'starred', true);
+		// Quiet: a refusal is said by the send that needs it, which asks again (`hostTabForInput()`).
+		if (owed) await handOverHostSession(target, hostTabId, { quiet: true });
 		return hostTabId;
 	});
 	pendingTabCreations.set(key, created);
@@ -524,6 +545,38 @@ export function createPendingHostTab(
 	};
 	created.then(settle, settle);
 	return created;
+}
+
+/**
+ * Tell the host which provider session its tab resumes, when it was not told yet. True when nothing
+ * is owed any more. A refusal shows as a red toast unless `quiet`.
+ */
+async function handOverHostSession(
+	target: HostedTarget,
+	hostTabId: string,
+	opts: { quiet?: boolean } = {}
+): Promise<boolean> {
+	const key = hostTabKey(target, hostTabId);
+	const agentSessionId = owedHostSessions.get(key);
+	if (!agentSessionId) return true;
+	const action = { kind: 'update-tab', tabId: hostTabId, patch: { agentSessionId } } as const;
+	const answer = await callMirroredAgentAction(target.tabPeer, target.agentId, action);
+	if (!opts.quiet) settleMirroredAnswer(action, answer);
+	if (!answer?.ok) return false;
+	if (owedHostSessions.get(key) === agentSessionId) owedHostSessions.delete(key);
+	return true;
+}
+
+/**
+ * What a past conversation reopened as a tab of `session` holds besides its content. On a hosted
+ * agent the tab waits to be made on the host (`createPendingHostTab()`), under the same id and with
+ * the provider session it resumes, so the conversation goes on there and every computer connected
+ * to the host shows it. Nothing for an agent that runs from here.
+ */
+export function resumesOnHost(
+	session: Pick<Session, 'liftedTo' | 'sessionSshRemoteConfig'>
+): Pick<AITab, 'pendingHostTab'> {
+	return hostedTargetOf(session) ? { pendingHostTab: true } : {};
 }
 
 /**
@@ -644,6 +697,13 @@ export function pruneHostedTabBooks(sessions: readonly Session[]): void {
 	for (const key of [...pendingTabFailedAt.keys()]) {
 		if (!tabs.has(key)) pendingTabFailedAt.delete(key);
 	}
+	// The host's tab for a copy may not be listed yet: its session is still owed.
+	const copies = [...copyHostTabs.values()];
+	for (const key of [...owedHostSessions.keys()]) {
+		if (tabs.has(key) || copies.some((id) => key.endsWith(`/${id}`))) continue;
+		owedHostSessions.delete(key);
+	}
+	for (const key of [...offeredPins]) if (!tabs.has(key)) offeredPins.delete(key);
 	for (const [key, owed] of closeWhenListed) {
 		const { target, rowId, peerLabel } = owed;
 		const peer = target.tabPeer && peersByRemote.get(target.tabPeer.remoteId);
@@ -816,7 +876,8 @@ function drawSentBubble(
 	sessionId: string,
 	tabId: string,
 	text: string,
-	images: readonly string[]
+	images: readonly string[],
+	originHost: string | undefined
 ): string {
 	const bubble: LogEntry = {
 		id: generateId(),
@@ -824,6 +885,7 @@ function drawSentBubble(
 		source: 'user',
 		text,
 		...(images.length > 0 ? { images: [...images] } : {}),
+		...sentFromFields(originHost),
 		sentToHost: true,
 	};
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, bubble] }));
@@ -840,8 +902,82 @@ function eraseSentBubble(sessionId: string, tabId: string, bubbleId: string): vo
 }
 
 /**
- * Send what the person typed to the host. A tab the host does not have (a conversation kept from
- * before the move) cannot resume there, so the message opens a new host tab. The host's receipt
+ * The host tab that takes a message or a command typed in `tabId`, opened there first when the tab
+ * is not on the host yet: a tab made while the host was away, or a past conversation, which the host
+ * resumes from its provider session. A copy with no session to resume goes on in a new tab, and a
+ * toast says so. Null when no tab could be opened or told its session, which its own toast says.
+ * `localTabId` is this machine's tab the input came from.
+ */
+export async function hostTabForInput(
+	session: Session,
+	target: HostedTarget,
+	tabId: string | undefined,
+	tab = session.aiTabs.find((candidate) => candidate.id === tabId)
+): Promise<{ hostTabId: string; localTabId: string | undefined } | null> {
+	let hostTabId = tabId;
+	// The id of this machine's tab the input came from: the pending tab's own, or the host's once
+	// this record's tab took it (an older host, nothing keyed on the tab). Its merged context is
+	// read and spent there (CodeRabbit on #2161).
+	let localTabId = tabId;
+	const key = tabId ? hostTabKey(target, tabId) : undefined;
+	const onHost = isHostTab(target, tabId);
+	// A conversation with a provider session the host does not have a tab for (one kept from before
+	// the move, or reopened while hosted agents were off): this tab is made there and resumes it.
+	const resumes =
+		!!tab?.agentSessionId && !tab.pendingHostTab && !onHost && !!key && !copyHostTabs.has(key);
+	if (resumes && tabId) {
+		updateAiTab(session.id, tabId, (current) => ({ ...current, pendingHostTab: true }));
+	}
+	if (
+		tabId &&
+		((!onHost && (tab?.pendingHostTab || resumes)) ||
+			// Listed by the host already, but not told yet which conversation it resumes.
+			(key && owedHostSessions.has(key) && pendingTabCreations.has(key)))
+	) {
+		// A tab opened here while the host was not connected: made on the host now, under its id.
+		hostTabId = (await createPendingHostTab(session.id, tabId)) ?? undefined;
+		if (!hostTabId) return null;
+		const tabsNow = selectSessionById(session.id)(useSessionStore.getState())?.aiTabs ?? [];
+		if (!tabsNow.some((candidate) => candidate.id === tabId)) localTabId = hostTabId;
+		if (hostTabId !== tabId && !hostTabAdopted(session.id, hostTabId)) {
+			// An older host gave it its own id while this tab holds a kept message: a copy here.
+			notifyToast({
+				flashWhenToastsOff: true,
+				color: 'theme',
+				title: 'Sent in a new tab',
+				message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
+			});
+		}
+	}
+	// The copy of a pending tab an older host made under its own id (the link-back path made it):
+	// its message goes into that host tab, as the first send would have.
+	const madeForCopy = tabId ? copyHostTabs.get(hostTabKey(target, tabId)) : undefined;
+	if (!isHostTab(target, hostTabId) && madeForCopy && isHostTab(target, madeForCopy)) {
+		hostTabId = madeForCopy;
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'theme',
+			title: 'Sent in a new tab',
+			message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
+		});
+	}
+	if (!isHostTab(target, hostTabId)) {
+		hostTabId = (await openHostedTab(session)) ?? undefined;
+		if (!hostTabId) return null;
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'theme',
+			title: 'Sent in a new tab',
+			message: `That conversation is the copy kept from before the move, so it continues in a new tab on ${target.peerId}.`,
+		});
+	}
+	if (!hostTabId || !(await handOverHostSession(target, hostTabId))) return null;
+	return { hostTabId, localTabId };
+}
+
+/**
+ * Send what the person typed to the host. A tab the host does not have is made there first
+ * (`hostTabForInput()`). The host's receipt
  * when it took the message (ran, queued, or held), null when it did not; the caller clears the
  * composer on a receipt. A `queued` receipt names the host's queue item (what a steer acts on).
  * `opts.held` is Queue Held: the host queues the message paused, even on an idle tab.
@@ -875,6 +1011,8 @@ export async function sendHostedTurn(
 		agentNotes?: string;
 		/** The transcript entry the message already is (`QueuedItem.hostEntryId`): drawn once. */
 		entryId?: string;
+		/** The computer that sent it, when this one only passes it on (`QueuedItem.originHost`). */
+		originHost?: string;
 	} = {}
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
@@ -914,49 +1052,13 @@ export async function sendHostedTurn(
 	// Tab creation and context handoff can wait for the host. Keep the whole send on
 	// the owning SSH remote even if its peer label is reused during either wait.
 	const peer = target.tabPeer;
-	let hostTabId = tabId;
-	// The id of this machine's tab the message came from: the pending tab's own, or the host's once
-	// this record's tab took it (an older host, nothing keyed on the tab). Its merged context is
-	// read and spent there (CodeRabbit on #2161).
-	let localTabId = tabId;
-	if (tab?.pendingHostTab && tabId && !isHostTab(target, tabId)) {
-		// A tab opened here while the host was not connected: made on the host now, under its id.
-		hostTabId = (await createPendingHostTab(session.id, tabId)) ?? undefined;
-		if (!hostTabId) return null;
-		const tabsNow = selectSessionById(session.id)(useSessionStore.getState())?.aiTabs ?? [];
-		if (!tabsNow.some((candidate) => candidate.id === tabId)) localTabId = hostTabId;
-		if (hostTabId !== tabId && !hostTabAdopted(session.id, hostTabId)) {
-			// An older host gave it its own id while this tab holds a kept message: a copy here.
-			notifyToast({
-				flashWhenToastsOff: true,
-				color: 'theme',
-				title: 'Sent in a new tab',
-				message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
-			});
-		}
-	}
-	// The copy of a pending tab an older host made under its own id (the link-back path made it):
-	// its message goes into that host tab, as the first send would have.
-	const madeForCopy = tabId ? copyHostTabs.get(hostTabKey(target, tabId)) : undefined;
-	if (!isHostTab(target, hostTabId) && madeForCopy && isHostTab(target, madeForCopy)) {
-		hostTabId = madeForCopy;
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'theme',
-			title: 'Sent in a new tab',
-			message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
-		});
-	}
-	if (!isHostTab(target, hostTabId)) {
-		hostTabId = (await openHostedTab(session)) ?? undefined;
-		if (!hostTabId) return null;
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'theme',
-			title: 'Sent in a new tab',
-			message: `That conversation is the copy kept from before the move, so it continues in a new tab on ${target.peerId}.`,
-		});
-	}
+	// Not awaited for a tab the host has: the message is drawn in the same tick it was sent.
+	const placed =
+		tabId && isHostTab(target, tabId) && !owedHostSessions.has(hostTabKey(target, tabId))
+			? { hostTabId: tabId, localTabId: tabId }
+			: await hostTabForInput(session, target, tabId, tab);
+	if (!placed) return null;
+	const { hostTabId, localTabId } = placed;
 	// The message drawn now, as a local send draws it before the agent answers (`drawSentBubble()`).
 	// Not a slash command: the host may run or expand it under an entry of its own, and a bubble no
 	// host entry replaces would stay drawn twice.
@@ -964,7 +1066,7 @@ export async function sendHostedTurn(
 	const sentBubbleId =
 		opts.entryId || opts.held || text.trimStart().startsWith('/')
 			? undefined
-			: drawSentBubble(session.id, hostTabId as string, text, images);
+			: drawSentBubble(session.id, hostTabId as string, text, images, opts.originHost);
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.
@@ -1002,6 +1104,7 @@ export async function sendHostedTurn(
 			...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
 			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
+			...(opts.originHost ? { originHost: opts.originHost } : {}),
 		},
 		opts.onHostUnavailable
 	);
@@ -1080,6 +1183,9 @@ export function openingHostTabIds(target: HostedTarget, now = Date.now()): Set<s
 		const tabId = key.slice(prefix.length);
 		if (listed.has(tabId) || now - openedAt > OPENING_HOST_TAB_MAX_MS) {
 			openingHostTabs.delete(key);
+			// The host's list says from here on whether it has the tab (closed on another computer, a
+			// woken copy of it here is no host tab).
+			if (listed.has(tabId)) openedHostTabs.delete(key);
 		} else {
 			opening.add(tabId);
 		}
@@ -1198,12 +1304,16 @@ interface PendingHostTabField<T> {
 interface PendingHostTabEdit {
 	name?: PendingHostTabField<string>;
 	starred?: PendingHostTabField<boolean>;
+	pinnedMessages?: PendingHostTabField<MessagePin[]>;
 }
 
 type HostTabEditField = keyof PendingHostTabEdit;
+type HostTabEditValue = string | boolean | MessagePin[];
+
+const HOST_TAB_EDIT_FIELDS: readonly HostTabEditField[] = ['name', 'starred', 'pinnedMessages'];
 
 /**
- * Name and star edits sent to a host that it has not reported back yet. A
+ * Name, star and pin edits sent to a host that it has not reported back yet. A
  * local tab draws its own edit at once; a hosted tab's next sync drew the host's older value until
  * the host's update landed, so a new name or star blinked back for a frame, each blink a commit of
  * the whole window (L36). A field is kept until the host reports its value after taking its own
@@ -1223,10 +1333,16 @@ const sameHostName = (a: string | null | undefined, b: string | null | undefined
 
 function hostReportsField(
 	field: HostTabEditField,
-	value: string | boolean,
-	host: Pick<AITabRecord, 'name' | 'starred'> | undefined
+	value: HostTabEditValue,
+	host: Pick<AITabRecord, HostTabEditField> | undefined
 ): boolean {
 	if (!host) return false;
+	if (field === 'pinnedMessages') {
+		return (
+			host.pinnedMessages !== undefined &&
+			sameMessagePins(normalizeMessagePins(host.pinnedMessages), value as MessagePin[])
+		);
+	}
 	return field === 'name'
 		? sameHostName(host.name, value as string)
 		: (host.starred === true) === value;
@@ -1244,11 +1360,11 @@ export function hostTabEditsOf(target: HostedTarget): Map<string, HostTabEdit> {
 		const tabId = key.slice(prefix.length);
 		const host = target.agent?.aiTabs?.find((tab) => tab.id === tabId);
 		const left: PendingHostTabEdit = { ...pending };
-		for (const field of ['name', 'starred'] as const) {
+		for (const field of HOST_TAB_EDIT_FIELDS) {
 			const entry = left[field];
 			if (entry?.answered && hostReportsField(field, entry.value, host)) delete left[field];
 		}
-		if (!left.name && !left.starred) {
+		if (Object.keys(left).length === 0) {
 			pendingHostTabEdits.delete(key);
 			continue;
 		}
@@ -1256,6 +1372,7 @@ export function hostTabEditsOf(target: HostedTarget): Map<string, HostTabEdit> {
 		edits.set(tabId, {
 			...(left.name ? { name: left.name.value } : {}),
 			...(left.starred ? { starred: left.starred.value } : {}),
+			...(left.pinnedMessages ? { pinnedMessages: left.pinnedMessages.value } : {}),
 		});
 	}
 	return edits;
@@ -1265,7 +1382,7 @@ export function hostTabEditsOf(target: HostedTarget): Map<string, HostTabEdit> {
 function holdHostTabField(
 	key: string,
 	field: HostTabEditField,
-	value: string | boolean,
+	value: HostTabEditValue,
 	answered: boolean
 ): number {
 	const token = ++lastHostTabEditToken;
@@ -1289,7 +1406,7 @@ function settleHostTabField(
 	const left: PendingHostTabEdit = { ...pending };
 	if (change === 'drop') delete left[field];
 	else Object.assign(left, { [field]: { ...entry, answered: true } });
-	if (!left.name && !left.starred) pendingHostTabEdits.delete(key);
+	if (Object.keys(left).length === 0) pendingHostTabEdits.delete(key);
 	else pendingHostTabEdits.set(key, left);
 	// The host may already report it, or its own value is drawn again: wake the sync.
 	usePeerMirrorStore.setState({});
@@ -1306,23 +1423,65 @@ function hostTookTabField(key: string, field: HostTabEditField, token: number): 
 	endHostTabFieldWait(key, field, token);
 }
 
-/** Send a tab's name or star to its host, and draw it as edited until the host reports it. */
+/**
+ * Send a tab's name, star or pins to its host, and draw them as edited until the host reports them.
+ * Pins sent to a host too old to keep them (`message-pins`) stay on this machine, and nothing is
+ * said: they work here as they did before. `quiet`: no red toast on any other refusal either.
+ */
 function sendHostTabEdit(
 	target: HostedTarget,
 	tabId: string,
 	field: HostTabEditField,
-	value: string | boolean
+	value: HostTabEditValue,
+	opts: { quiet?: boolean } = {}
 ): void {
 	const key = hostTabKey(target, tabId);
 	const token = holdHostTabField(key, field, value, false);
 	const action: PeerAgentAction =
 		field === 'name'
 			? { kind: 'rename-tab', tabId, name: value as string }
-			: { kind: 'star-tab', tabId, starred: value === true };
-	void actOnMirroredAgent(target.tabPeer, target.agentId, action).then((result) => {
-		if (result === null) settleHostTabField(key, field, token, 'drop');
-		else hostTookTabField(key, field, token);
+			: field === 'starred'
+				? { kind: 'star-tab', tabId, starred: value === true }
+				: { kind: 'update-tab', tabId, patch: { pinnedMessages: value as MessagePin[] } };
+	void callMirroredAgentAction(target.tabPeer, target.agentId, action).then((answer) => {
+		// Held for this run, so a list the old host's own user keeps does not replace this one.
+		if (field === 'pinnedMessages' && answer?.ok === false && answer.code === 'unsupported') return;
+		if (!opts.quiet) settleMirroredAnswer(action, answer);
+		if (answer?.ok) hostTookTabField(key, field, token);
+		else settleHostTabField(key, field, token, 'drop');
 	});
+}
+
+/** Give a host tab the pins this machine's tab has now, for every computer connected to the host. */
+export function pinHostedTab(
+	session: Pick<Session, 'liftedTo' | 'sessionSshRemoteConfig'>,
+	tabId: string,
+	pins: MessagePin[]
+): void {
+	const target = hostedTargetOf(session);
+	if (target && isHostTab(target, tabId)) sendHostTabEdit(target, tabId, 'pinnedMessages', pins);
+}
+
+/** Tabs whose local pins were offered to the host since it was last connected, by host tab key. */
+const offeredPins = new Set<string>();
+
+/**
+ * Give the host the pins of every tab it holds no pins for: pins made before the host could keep
+ * them, or brought back with a reopened conversation. Offered once per connection (`reconnected`
+ * starts over), and quietly: refused, they stay here.
+ */
+export function offerLocalPins(session: Session, reconnected: boolean): void {
+	const target = hostedTargetOf(session);
+	if (!target?.agent) return;
+	for (const tab of session.aiTabs) {
+		if (!tab.pinnedMessages?.length) continue;
+		const key = hostTabKey(target, tab.id);
+		if (reconnected) offeredPins.delete(key);
+		const host = target.agent.aiTabs?.find((candidate) => candidate.id === tab.id);
+		if (!host || host.pinnedMessages !== undefined || offeredPins.has(key)) continue;
+		offeredPins.add(key);
+		sendHostTabEdit(target, tab.id, 'pinnedMessages', tab.pinnedMessages, { quiet: true });
+	}
 }
 
 /** Rename a host tab too. An empty name clears it. */
@@ -1436,8 +1595,9 @@ export class HostedAutoRunNotStartedError extends Error {
  * reads on the host's machine over SSH), prompt, loop, model, and effort. True when the host took it;
  * a refusal shows as a toast. A no-op (false) for an agent that is not hosted.
  *
- * Also carried: the task selection mode and the run's auto-resume fields. A worktree run does not
- * come here: `resolveAutoRunDispatchTarget()` hands it to the worktree's own agent first.
+ * Also carried: the task selection mode and the run's auto-resume fields. A worktree run comes here
+ * as the worktree agent's run (`resolveAutoRunDispatchTarget()`). The host opens no pull request at
+ * its end, so a run that asked for one says so.
  */
 export async function startHostedAutoRun(
 	session: Pick<Session, 'name' | 'liftedTo' | 'autoRunFolderPath'>,
@@ -1459,7 +1619,9 @@ export async function startHostedAutoRun(
 				...(config.effort ? { effort: config.effort } : {}),
 			},
 		});
-		return result?.kind === 'goal-run';
+		if (result?.kind !== 'goal-run') return false;
+		warnNoPullRequest(session, config);
+		return true;
 	}
 	// The documents were listed from `folderPath`, the folder the panel reads on the host's machine
 	// over SSH, so each is named by its full path under it. The host's own folder is only a fallback:
@@ -1488,7 +1650,20 @@ export async function startHostedAutoRun(
 			...autoResumeFields(config),
 		},
 	});
-	return result?.kind === 'auto-run';
+	if (result?.kind !== 'auto-run') return false;
+	warnNoPullRequest(session, config);
+	return true;
+}
+
+/** The run was asked to open a pull request, which a run on a host does not do. */
+function warnNoPullRequest(session: Pick<Session, 'name'>, config: BatchRunConfig): void {
+	if (!config.worktree?.createPROnCompletion) return;
+	notifyToast({
+		color: 'yellow',
+		title: 'No pull request will be opened',
+		message: `"${session.name}" runs on its host, which opens no pull request when the run ends. Create it from the worktree agent's git menu (branch ${config.worktree.branchName}) once the run is done.`,
+		flashWhenToastsOff: true,
+	});
 }
 
 /**

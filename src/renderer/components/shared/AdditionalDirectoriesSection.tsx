@@ -73,7 +73,7 @@ export function PermissionSquare({
 			style={{
 				borderColor: active ? theme.colors.accent : theme.colors.border,
 				backgroundColor: active ? theme.colors.accent : 'transparent',
-				color: active ? theme.colors.bgMain : theme.colors.textDim,
+				color: active ? theme.colors.accentForeground : theme.colors.textDim,
 				['--tw-ring-color' as any]: theme.colors.accent,
 			}}
 		>

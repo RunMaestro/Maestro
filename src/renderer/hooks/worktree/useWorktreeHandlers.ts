@@ -31,7 +31,17 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { gitService } from '../../services/git';
 import { notifyToast } from '../../stores/notificationStore';
-import { buildWorktreeSession, recordWorktreeAgentsCreated } from '../../utils/worktreeSession';
+import {
+	buildWorktreeSession,
+	getWorktreeSshRemoteId as getSshRemoteId,
+	recordWorktreeAgentsCreated,
+} from '../../utils/worktreeSession';
+import { killAgentAiProcesses } from '../../services/process';
+import { checkWorktreeRemoval, worktreeDeletionBlocker } from '../../services/worktreeRemoval';
+import {
+	describeWorktreeRemovalRisks,
+	worktreeRemovalNeedsForce,
+} from '../../../shared/worktreeRemoval';
 import { isPathAtOrUnderRoot } from '../../../shared/worktreePaths';
 import {
 	isRecentlyCreatedWorktreePath,
@@ -49,6 +59,11 @@ import { generateId } from '../../utils/ids';
 // ============================================================================
 // Dependencies
 // ============================================================================
+
+export interface DeleteWorktreeOnDiskOptions {
+	/** The person chose to destroy uncommitted work. Without it, such work stops the deletion. */
+	force?: boolean;
+}
 
 export interface UseWorktreeHandlersDeps {
 	rightPanelRef?: React.RefObject<RightPanelHandle | null>;
@@ -97,7 +112,7 @@ export interface WorktreeHandlersReturn {
 	handleCreateWorktree: (branchName: string, baseBranch?: string) => Promise<void>;
 	handleCloseDeleteWorktreeModal: () => void;
 	handleConfirmDeleteWorktree: () => Promise<void>;
-	handleConfirmAndDeleteWorktreeOnDisk: () => Promise<void>;
+	handleConfirmAndDeleteWorktreeOnDisk: (options?: DeleteWorktreeOnDiskOptions) => Promise<void>;
 	handlePRCreated: (prDetails: PRDetails) => Promise<void>;
 	refreshWorktreeState: () => Promise<void>;
 }
@@ -105,20 +120,6 @@ export interface WorktreeHandlersReturn {
 // ============================================================================
 // Private helpers
 // ============================================================================
-
-/** Extract SSH remote ID, optionally inheriting a worktree parent's comparison target. */
-function getSshRemoteId(session: Session, inheritParent = false): string | undefined {
-	// Runtime SSH fields describe the last spawn and can survive a config change.
-	// An explicit local config must also prevent inheritance from the parent.
-	const config = session.sessionSshRemoteConfig;
-	if (config) return config.enabled ? config.remoteId || undefined : undefined;
-	const remoteId = session.sshRemoteId || undefined;
-	if (remoteId || !inheritParent || !session.parentSessionId) return remoteId;
-	const parent = useSessionStore.getState().sessions.find((s) => s.id === session.parentSessionId);
-	// Generated children copy the parent's config. A child without one remains
-	// local when its parent is later configured for SSH; only legacy state inherits.
-	return parent && !parent.sessionSshRemoteConfig ? getSshRemoteId(parent) : undefined;
-}
 
 /** Reopen only this parent's child on the same host, even when another root path matches. */
 function findOwnedWorktreeSession(parentSession: Session, path: string): Session | undefined {
@@ -1128,32 +1129,48 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
 	}, []);
 
-	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(async () => {
-		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
-		if (!deleteWtSession) return;
-		// Offboarding runs while the worktree is still on disk, so it can tear down
-		// what lives there.
-		await offboardBeforeRemoval(deleteWtSession.id);
-		// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
-		try {
-			await window.maestro.process.kill(`${deleteWtSession.id}-ai`);
-		} catch {
-			// Best-effort process cleanup
-		}
-		try {
-			await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
-		} catch {
-			// Best-effort process cleanup
-		}
-		// Remove the session AND delete the worktree from disk
-		const result = await window.maestro.git.removeWorktree(deleteWtSession.cwd, true);
-		if (!result.success) {
-			throw new Error(result.error || 'Failed to remove worktree');
-		}
-		useSessionStore
-			.getState()
-			.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
-	}, []);
+	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(
+		async ({ force = false }: DeleteWorktreeOnDiskOptions = {}) => {
+			const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
+			if (!deleteWtSession) return;
+			const blocker = worktreeDeletionBlocker(deleteWtSession);
+			if (blocker) throw new Error(blocker);
+			if (!force) {
+				// Ask before stopping anything: a refusal must leave the agent running.
+				const status = await checkWorktreeRemoval(deleteWtSession);
+				if (worktreeRemovalNeedsForce(status)) {
+					throw new Error(describeWorktreeRemovalRisks(status).join(' '));
+				}
+			}
+			// Offboarding runs while the worktree is still on disk, so it can tear down
+			// what lives there.
+			await offboardBeforeRemoval(deleteWtSession.id);
+			// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
+			try {
+				await killAgentAiProcesses(deleteWtSession.id);
+			} catch {
+				// Best-effort process cleanup
+			}
+			try {
+				await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
+			} catch {
+				// Best-effort process cleanup
+			}
+			// Remove the session AND delete the worktree from disk
+			const result = await window.maestro.git.removeWorktree(
+				deleteWtSession.cwd,
+				force,
+				getSshRemoteId(deleteWtSession, true)
+			);
+			if (!result.success) {
+				throw new Error(result.error || 'Failed to remove worktree');
+			}
+			useSessionStore
+				.getState()
+				.setSessions((prev) => prev.filter((s) => s.id !== deleteWtSession.id));
+		},
+		[]
+	);
 
 	const handlePRCreated = useCallback(
 		async (prDetails: PRDetails) => {

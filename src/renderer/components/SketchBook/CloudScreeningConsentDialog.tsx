@@ -77,6 +77,7 @@ export function CloudScreeningConsentDialog({
 	const [error, setError] = React.useState<string | null>(null);
 	const [note, setNote] = React.useState<string | null>(null);
 	const mounted = React.useRef(true);
+	const dialogRef = React.useRef<HTMLDivElement>(null);
 	const keepLocalRef = React.useRef<HTMLButtonElement>(null);
 
 	React.useEffect(() => {
@@ -89,7 +90,8 @@ export function CloudScreeningConsentDialog({
 	useModalLayer(
 		MODAL_PRIORITIES.SKETCH_CLOUD_SCREENING_CONSENT,
 		CLOUD_SCREENING_DIALOG_TITLE,
-		onClose
+		onClose,
+		{ containerRef: dialogRef }
 	);
 	// The safe answer takes the focus, so Enter never allows by accident.
 	useFocusOnMount(keepLocalRef);
@@ -163,6 +165,7 @@ export function CloudScreeningConsentDialog({
 			style={{ backgroundColor: 'rgba(0,0,0,0.6)', zIndex: CLOUD_SCREENING_Z_INDEX }}
 		>
 			<div
+				ref={dialogRef}
 				role="dialog"
 				aria-modal="true"
 				aria-label={CLOUD_SCREENING_DIALOG_TITLE}

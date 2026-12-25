@@ -23,6 +23,7 @@ import {
 	updateSessionWith,
 } from '../../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { getRetryEntry, settleRetryOnHost } from '../../stores/retryStore';
 import {
 	archiveConversation,
 	switchSessionProviderInline,
@@ -36,6 +37,7 @@ import {
 } from '../../utils/sessionHelpers';
 import { isTranslationFallback } from '../../../shared/maestro-lib/translation/types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
+import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
 import { parseTierTargetsEdit } from '../../../shared/modelTiers';
 import {
@@ -77,6 +79,7 @@ import {
 	addTerminalTab as addTerminalTabHelper,
 	resolveTerminalTab,
 	getTerminalTabDisplayName,
+	terminalTabComputer,
 	getTerminalSessionId,
 } from '../../utils/terminalTabHelpers';
 import type { AdditionalDirectory, Session, ToolType, Group, BatchRunConfig } from '../../types';
@@ -93,6 +96,7 @@ import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { seedableGroup, seedRemoteCreate } from '../../services/groupSeededCreate';
 import type { GroupDefaultsCreateFields } from '../../../shared/groupAgentDefaults';
+import { stationTerminalRefusal } from '../../services/stationTerminal';
 import { flushSessionPersistenceNow } from '../../services/sessionPersistenceFlush';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
 import { requestDocumentChatPanel } from '../../services/documentChatPanel';
@@ -134,8 +138,14 @@ import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { applyRemoteGroupSettings } from '../../services/groupSettingsRemote';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	AGENT_RUN_SETTINGS,
+	runSettingsProblem,
+} from '../../../shared/maestro-lib/agents/run-settings';
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { setTabThinkingMode } from '../../services/tabThinkingMode';
+import { setTabPins } from '../../services/messagePins';
+import { normalizeMessagePins } from '../../../shared/messagePins';
 import { hostedTargetOf, starHostedTab, updateHostedTab } from '../../services/hostedTurns';
 import {
 	isStationPointer,
@@ -193,6 +203,19 @@ async function persistSessionBestEffort(
 		}
 	} catch (persistErr) {
 		logger.error(`[Remote] Failed to persist ${label}:`, undefined, persistErr);
+	}
+}
+
+/**
+ * Save an agent whose other copy is given up once this one is on disk (a move to a host, or back).
+ * Answers why it did not reach the disk, or undefined when it did.
+ */
+async function saveAgentOrReason(session: Session): Promise<string | undefined> {
+	try {
+		const saved = await window.maestro.sessions.setMany([session as any], []);
+		return saved === false ? 'the write did not reach the disk' : undefined;
+	} catch (persistErr) {
+		return errorMessage(persistErr);
 	}
 }
 
@@ -375,10 +398,10 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'maestroPPath',
 	'codexTransport',
 	'harnessControlMode',
-	// Codex Daybreak program; value checked in the handler.
-	'cyberAccessProgram',
 	'bookmarked',
 	'sessionKind',
+	// Values checked in the handler (`runSettingsProblem()`).
+	...AGENT_RUN_SETTINGS,
 ]);
 
 const VALID_MIGRATION_ACTIONS = new Set(['plan', 'apply', 'status', 'recover', 'rollback']);
@@ -739,15 +762,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			responseChannel?: string;
 			background?: boolean;
 		}) => {
-			const ack = (success: boolean, tabId?: string) => {
-				if (responseChannel) {
-					window.maestro.process.sendRemoteOpenTerminalTabResponse(responseChannel, success, tabId);
-				}
-			};
 			const session = findSession(sessionId);
-			if (!session) {
-				logger.error('[Remote] Session not found for openTerminalTab:', undefined, sessionId);
-				ack(false);
+			const refusal = session && stationTerminalRefusal(session);
+			if (!session || refusal) {
+				if (!session)
+					logger.error('[Remote] Session not found for openTerminalTab:', undefined, sessionId);
+				if (responseChannel) {
+					window.maestro.process.sendRemoteOpenTerminalTabResponse(
+						responseChannel,
+						false,
+						undefined,
+						refusal || undefined
+					);
+				}
 				return;
 			}
 			if (!background) switchActiveSession(sessionId, 'open-terminal');
@@ -771,8 +798,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				void spawnPtyForTab({
 					session: sessionForSpawn,
 					tab,
-					onPid: (tabId, pid) => {
-						createTabPidChangeHandler(sessionId)(tabId, pid);
+					onPid: (tabId, pid, computer) => {
+						createTabPidChangeHandler(sessionId)(tabId, pid, computer);
 						if (config?.inputRequired) {
 							const currentSession = selectSessionById(sessionId)(useSessionStore.getState());
 							const currentIndex =
@@ -802,7 +829,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				});
 			}
 
-			ack(true, tab.id);
+			if (responseChannel) {
+				window.maestro.process.sendRemoteOpenTerminalTabResponse(responseChannel, true, tab.id);
+			}
 		},
 
 		'maestro:writeTerminalTab': async ({
@@ -906,6 +935,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					state: tab.state,
 					active: session.activeTerminalTabId === tab.id,
 					startupCommand: tab.startupCommand ?? null,
+					computer: terminalTabComputer(tab) ?? null,
 				}))
 			);
 			window.maestro.process.sendRemoteListTerminalTabsResponse(responseChannel, tabs);
@@ -1904,11 +1934,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// 2. Federation lift
 			if ('liftedTo' in patchObj) {
 				const pointer = readLiftedTo(patchObj.liftedTo);
+				const liftBy = typeof patchObj.liftBy === 'number' ? patchObj.liftBy : undefined;
 				const refusal = !pointer
 					? "Invalid value for field 'liftedTo'"
 					: readLiftedTo(session.liftedTo)
 						? 'Agent was already lifted'
-						: liftBusyReason(session);
+						: liftBy !== undefined && Date.now() > liftBy
+							? 'The move reached this window after Maestro stopped waiting for it'
+							: liftBusyReason(session);
 				if (refusal || !pointer) {
 					reply.fail(refusal ?? "Invalid value for field 'liftedTo'");
 					return;
@@ -1920,12 +1953,25 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				);
 				const applyLift = (s: Session): Session => ({
 					...s,
+					...pointer.tokenSource,
 					liftedTo: pointer,
 					hostedOptOut: undefined,
 					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
 				});
+				// Saved before anything leaves the queue: a refusal here removes the host's copy, so the
+				// messages must still be on this side.
+				const saveError = await saveAgentOrReason(applyLift(session));
+				if (saveError !== undefined) {
+					reply.fail(`Could not save the agent: ${saveError}`);
+					return;
+				}
+				// A moved message kept for an automatic retry waits in the host's queue now: the retry here
+				// ends, or it would send its own copy as well.
+				for (const tab of session.aiTabs) {
+					const heldItemId = getRetryEntry(sessionId, tab.id)?.heldItemId;
+					if (heldItemId && moved.has(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+				}
 				updateSessionWith(sessionId, applyLift);
-				await persistSessionBestEffort(applyLift(session), 'lift pointer');
 				reply.ok();
 				return;
 			}
@@ -1948,16 +1994,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						s as unknown as Record<string, unknown>,
 						returned
 					) as unknown as Session;
-				let saveError: string | undefined;
-				try {
-					if (
-						(await window.maestro.sessions.setMany([applyReturn(session) as any], [])) === false
-					) {
-						saveError = 'the write did not reach the disk';
-					}
-				} catch (persistErr) {
-					saveError = errorMessage(persistErr);
-				}
+				const saveError = await saveAgentOrReason(applyReturn(session));
 				if (saveError !== undefined) {
 					reply.fail(`Could not save the agent: ${saveError}`);
 					return;
@@ -2020,7 +2057,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 								? typeof value === 'string'
 								: kind === 'cyber'
 									? session.toolType === 'codex' && isCodexCyberAccessProgram(value)
-									: asThinkingMode(value) !== undefined;
+									: kind === 'pins'
+										? Array.isArray(value)
+										: asThinkingMode(value) !== undefined;
 					if (!valid) {
 						reply.fail(`Invalid value for tab field '${key}'`);
 						return;
@@ -2066,6 +2105,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const thinking =
 					'showThinking' in tabPatch ? (asThinkingMode(tabPatch.showThinking) ?? 'off') : undefined;
 				delete tabPatch.showThinking;
+				const pins =
+					'pinnedMessages' in tabPatch ? normalizeMessagePins(tabPatch.pinnedMessages) : undefined;
+				delete tabPatch.pinnedMessages;
 
 				const applyTabPatch = (s: Session): Session => ({
 					...s,
@@ -2080,6 +2122,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 				if (Object.keys(tabPatch).length > 0) updateSessionWith(sessionId, applyTabPatch);
 				if (thinking !== undefined) setTabThinkingMode(sessionId, targetTabId, thinking);
+				if (pins) setTabPins(sessionId, targetTabId, pins);
 				if (typeof tabPatch.starred === 'boolean') {
 					starHostedTab(session, targetTabId, tabPatch.starred);
 				}
@@ -2113,6 +2156,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				archivedOp = patchObj.archived;
 			}
 
+			const runProblem = runSettingsProblem(patchObj, session.toolType);
+			if (runProblem) {
+				reply.fail(runProblem);
+				return;
+			}
 			const updated: Partial<Session> = {};
 			for (const key of Object.keys(patchObj)) {
 				if (!EDITABLE_SESSION_CONFIG_KEYS.has(key)) continue;
@@ -2124,18 +2172,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				if (key === 'harnessControlMode' && value !== null && !isHarnessControlMode(value)) {
 					reply.fail(`Invalid value for field '${key}'`);
 					return;
-				}
-				// Daybreak is a Codex flag, and an unknown program would make Codex
-				// refuse every turn, so reject rather than persist either.
-				if (key === 'cyberAccessProgram' && value !== null) {
-					if (session.toolType !== 'codex') {
-						reply.fail('Cyber access program only applies to Codex agents');
-						return;
-					}
-					if (!isCodexCyberAccessProgram(value)) {
-						reply.fail(`Invalid cyber access program '${String(value)}'`);
-						return;
-					}
 				}
 				if (key === 'harnessControlMode' && value === 'current') {
 					updated.harnessControlMode = undefined;
@@ -2421,6 +2457,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				updated.contextWindowSource = undefined;
 			}
 
+			// A conductor writes env without having seen the secret vars; they are kept against the
+			// record as it is when the patch is applied.
+			const keepEnv = patchObj.customEnvVarsKeep;
+			if (keepEnv !== undefined && !isEnvKeepList(keepEnv)) {
+				reply.fail("Invalid value for field 'customEnvVarsKeep'");
+				return;
+			}
+			const writtenEnv = updated.customEnvVars;
+
 			if (Object.keys(updated).length === 0 && archivedOp === undefined) {
 				reply.fail('No editable config fields in patch');
 				return;
@@ -2430,6 +2475,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const previousValues: Partial<Session> = {};
 				let committedSession: Session | undefined;
 				updateSessionWith(sessionId, (s) => {
+					if (keepEnv && 'customEnvVars' in updated) {
+						updated.customEnvVars =
+							withKeptEnvVars(writtenEnv, s.customEnvVars, keepEnv) ?? undefined;
+					}
 					for (const key of Object.keys(updated) as Array<keyof Session>) {
 						(previousValues as Record<string, unknown>)[key] = s[key];
 					}

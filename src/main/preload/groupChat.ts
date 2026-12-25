@@ -13,6 +13,7 @@ import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
+	GroupChatWorkflowStageEdit,
 	GroupChatWorkflowRun,
 } from '../../shared/group-chat-workflow-types';
 import type { GroupChat, ModeratorConfig } from '../../shared/group-chat-types';
@@ -156,12 +157,14 @@ export function createGroupChatApi() {
 		getModeratorSessionId: (id: string) =>
 			ipcRenderer.invoke('groupChat:getModeratorSessionId', id),
 
-		// Staged workflow runs: read the run, approve its plan, cancel it, or dismiss a finished one
+		// Staged workflow runs: read the run, approve its plan, cancel it, dismiss a
+		// finished one, or change a stage that has not started (`edit-stage` with its edit)
 		workflowAction: (
 			id: string,
-			action: GroupChatWorkflowAction
+			action: GroupChatWorkflowAction,
+			edit?: GroupChatWorkflowStageEdit
 		): Promise<GroupChatWorkflowActionResult> =>
-			ipcRenderer.invoke('groupChat:workflowAction', id, action),
+			ipcRenderer.invoke('groupChat:workflowAction', id, action, edit),
 
 		// Participants
 		addParticipant: (id: string, name: string, agentId: string, cwd?: string) =>

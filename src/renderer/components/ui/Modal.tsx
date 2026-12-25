@@ -42,6 +42,7 @@ import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
 import { getStatusForeground } from '../../../shared/colorContrast';
 import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
+import { trapTabKey } from '../../utils/focusTrap';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
@@ -180,7 +181,7 @@ export interface ModalProps {
 	/** Whether to show the close button in header. Defaults to true */
 	showCloseButton?: boolean;
 	/** Additional options for useModalLayer hook */
-	layerOptions?: Omit<UseModalLayerOptions, 'onEscape'>;
+	layerOptions?: Partial<UseModalLayerOptions>;
 	/** Ref to the element that should receive initial focus */
 	initialFocusRef?: React.RefObject<HTMLElement>;
 	/** Test ID for the modal container */
@@ -378,6 +379,7 @@ export function Modal({
 	// app's shortcuts or trapping focus would make the rest of Maestro go dead
 	// while the window is merely open.
 	useModalLayer(priority, title, onEscape ?? onClose, {
+		containerRef,
 		...layerOptions,
 		enabled: (layerOptions?.enabled ?? true) && !hidden,
 		...(isFloating
@@ -467,27 +469,7 @@ export function Modal({
 				onKeyDown?.(e);
 				if (e.defaultPrevented) return;
 				if (e.key === 'Tab' && !isFloating && !hidden && containerRef.current) {
-					const focusables = Array.from(
-						containerRef.current.querySelectorAll<HTMLElement>(
-							'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-						)
-					).filter((el) => el.offsetParent !== null);
-					if (focusables.length === 0) {
-						e.preventDefault();
-						return;
-					}
-					const first = focusables[0];
-					const last = focusables[focusables.length - 1];
-					const active = document.activeElement;
-					if (e.shiftKey) {
-						if (active === first || !containerRef.current.contains(active)) {
-							e.preventDefault();
-							last.focus();
-						}
-					} else if (active === last || !containerRef.current.contains(active)) {
-						e.preventDefault();
-						first.focus();
-					}
+					trapTabKey(e, containerRef.current);
 				}
 			}}
 			data-testid={testId}

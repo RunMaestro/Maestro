@@ -104,6 +104,7 @@ describe('evaluateAutoDrive', () => {
 		await expect(evaluateAutoDrive({ ...REQUEST, turn }, deps())).resolves.toEqual({
 			action: 'stop',
 			reason: expect.stringMatching(/asks for nothing/),
+			filtered: true,
 		});
 		expect(runLocalTask).not.toHaveBeenCalled();
 

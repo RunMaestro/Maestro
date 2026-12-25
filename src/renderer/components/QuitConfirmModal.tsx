@@ -108,7 +108,9 @@ export function QuitConfirmModal({
 			priority={MODAL_PRIORITIES.QUIT_CONFIRM}
 			onClose={onCancel}
 			width={480}
-			zIndex={10000}
+			// Above every dialog whose layer it outranks (errors, sign-in, Cue policy):
+			// it holds the keyboard, so it must also be the one on screen.
+			zIndex={10010}
 			ariaLabelledBy="quit-confirm-title"
 			ariaDescribedBy="quit-confirm-description"
 			initialFocusRef={cancelButtonRef}

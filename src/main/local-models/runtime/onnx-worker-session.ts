@@ -42,9 +42,13 @@ export class OnnxWorkerSession implements OnnxSession {
 		number,
 		{ resolve: (response: OnnxWorkerResponse) => void; reject: (error: Error) => void }
 	>();
+	/** Requests the worker has not answered, including ones already rejected here. */
+	private readonly unanswered = new Set<number>();
+	private onIdle: (() => void) | null = null;
 
 	constructor(private readonly worker: Worker) {
 		worker.on('message', (response: OnnxWorkerResponse) => {
+			this.answered(response.id);
 			const request = this.pending.get(response.id);
 			if (!request) return;
 			this.pending.delete(response.id);
@@ -52,7 +56,11 @@ export class OnnxWorkerSession implements OnnxSession {
 			else request.resolve(response);
 		});
 		worker.on('error', (error) => this.fail(error));
-		worker.on('exit', (code) => this.fail(new Error(`ONNX worker exited (code ${code}).`)));
+		worker.on('exit', (code) => {
+			this.fail(new Error(`ONNX worker exited (code ${code}).`));
+			this.unanswered.clear();
+			this.onIdle?.();
+		});
 		// A resident but idle encoder must not keep the app alive.
 		worker.unref();
 	}
@@ -90,9 +98,27 @@ export class OnnxWorkerSession implements OnnxSession {
 		return response.outputs;
 	}
 
+	/**
+	 * Callers are rejected at once, but the worker ends only when it is idle.
+	 * Terminating it during native inference makes the runtime throw a C++
+	 * exception nothing can catch, which aborts the whole app.
+	 */
 	async release(): Promise<void> {
 		this.fail(new Error('ONNX worker session was released.'));
+		if (this.unanswered.size > 0) {
+			await new Promise<void>((resolve) => {
+				const previous = this.onIdle;
+				this.onIdle = () => {
+					previous?.();
+					resolve();
+				};
+			});
+		}
 		await this.worker.terminate();
+	}
+
+	private answered(id: number): void {
+		if (this.unanswered.delete(id) && this.unanswered.size === 0) this.onIdle?.();
 	}
 
 	private request(
@@ -104,10 +130,12 @@ export class OnnxWorkerSession implements OnnxSession {
 		const id = this.nextId++;
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
+			this.unanswered.add(id);
 			try {
 				this.worker.postMessage({ ...request, id });
 			} catch (error) {
 				this.pending.delete(id);
+				this.answered(id);
 				reject(error);
 			}
 		});

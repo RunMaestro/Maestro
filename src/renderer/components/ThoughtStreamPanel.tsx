@@ -232,7 +232,10 @@ function highlightQuery(text: string, query: string, theme: Theme) {
 		if (at === -1) break;
 		if (at > from) parts.push(text.slice(from, at));
 		parts.push(
-			<mark key={at} style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}>
+			<mark
+				key={at}
+				style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+			>
 				{text.slice(at, at + needle.length)}
 			</mark>
 		);
@@ -899,7 +902,10 @@ export function ThoughtStreamPanel({ theme }: ThoughtStreamPanelProps) {
 									onClick={sendSteeringNote}
 									disabled={!steerDraft.trim()}
 									className="flex items-center gap-1 px-2 py-1 rounded text-2xs font-medium transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-									style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
 									data-testid="thought-stream-steer-send"
 								>
 									<SendHorizonal className="w-3 h-3" />

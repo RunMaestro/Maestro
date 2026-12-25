@@ -1,7 +1,7 @@
 /**
  * GhostIconButton - Icon-only button with hover background
  *
- * Encapsulates the common "p-X rounded hover:bg-white/10 transition-colors" pattern
+ * Encapsulates the common "p-X rounded hover:bg-[var(--bg-hover-wash)] transition-colors" pattern
  * used throughout the app for toolbar-style icon buttons.
  *
  * The button is a centering flex container, and must stay one. Without it the
@@ -126,7 +126,7 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 				aria-pressed={pressed}
 				tabIndex={tabIndex}
 				data-testid={testId}
-				className={`inline-flex items-center justify-center ${padding} rounded hover:bg-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
+				className={`inline-flex items-center justify-center ${padding} rounded hover:bg-[var(--bg-hover-wash)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${className}`.trim()}
 				style={{ color, ...style }}
 			>
 				{children}

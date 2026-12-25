@@ -407,6 +407,7 @@ describe('every registered action has a handler', () => {
 		'dictate',
 		'toggleChatRawText',
 		'curtains',
+		'agentModals',
 	];
 
 	it('registers each unbound id with empty keys', () => {

@@ -41,9 +41,11 @@ import {
 } from '../../utils/ipcHandler';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
+import { takeShellRunEnv } from '../../utils/shell-run-env';
 import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
+import { sshRemoteLabel } from '../../../shared/sshConnection';
 import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
@@ -64,6 +66,7 @@ import {
 import {
 	isPairedStationRemoteId,
 	isPairedStationSession,
+	isProcessOfAgent,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../../shared/executionTarget';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
@@ -84,6 +87,7 @@ import {
 	resolveHarnessInteractionResponse,
 } from '../../harness-control/integration';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
+import { displayHostName } from '../../../shared/hostName';
 
 const LOG_CONTEXT = '[ProcessManager]';
 
@@ -157,6 +161,26 @@ async function settleTerminalPid(
 }
 
 // AgentConfigsData imported from stores/types
+
+/**
+ * Name the computer a started terminal's shell is on. Read from the live terminal, never from the
+ * request: an attached one stays where it was started, whatever its agent is configured for now.
+ * `requested` covers a shell that is gone already, which must not be named after this computer.
+ */
+function withTerminalComputer(
+	processManager: ProcessManager,
+	sessionId: string,
+	result: SpawnResult,
+	requested?: SshRemoteConfig
+): SpawnResult {
+	if (!result.success) return result;
+	const live = processManager.get(sessionId);
+	const remote = live ? live.terminalSshRemote : requested;
+	return {
+		...result,
+		computer: remote ? sshRemoteLabel(remote) : displayHostName(os.hostname()),
+	};
+}
 
 /**
  * Dependencies required for process handler registration
@@ -319,6 +343,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	installHostedLaunchGuard({
 		sessions: () => deps.sessionsStore.get('sessions', []),
 		hostedEnabled: () => readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING],
+		runTurn: async (turn) =>
+			(await import('../../utils/hosted-agent-turn')).runHostedAgentTurn(turn),
 	});
 
 	// Wire the Claude Code permission relay: surface requests to the renderer
@@ -386,7 +412,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			(session) =>
 				!!session &&
 				typeof session.id === 'string' &&
-				(processSessionId === session.id || processSessionId.startsWith(`${session.id}-`)) &&
+				isProcessOfAgent(processSessionId, session.id) &&
 				isPairedStationSession(session)
 		);
 	};
@@ -1177,7 +1203,12 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							const settled = await settleTerminalPid(processManager, terminalSessionId, result);
 							settledSuccessfully = settled.success;
 							invalidateActiveProcessesCache();
-							return settled;
+							return withTerminalComputer(
+								processManager,
+								terminalSessionId,
+								settled,
+								sshResult.config
+							);
 						} finally {
 							pending?.release();
 							if (!settledSuccessfully) dispose?.();
@@ -1214,7 +1245,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					})
 				);
 				invalidateActiveProcessesCache();
-				return settled;
+				return withTerminalComputer(processManager, config.sessionId, settled);
 			}
 		)
 	);
@@ -1237,6 +1268,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					remoteId: string | null;
 					workingDirOverride?: string;
 				};
+				/** The run another computer asked for, whose variables wait in `shell-run-env.ts`. */
+				runId?: string;
 			}) => {
 				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
 					logger.warn('Refusing runCommand for paired Zero-SSH station session', LOG_CONTEXT, {
@@ -1255,7 +1288,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				const shell = config.shell || resolveConfiguredShell(settingsStore);
 
 				// Get shell env vars for passing to runCommand
-				const shellEnvVars = settingsStore.get('shellEnvVars', {}) as Record<string, string>;
+				const shellEnvVars = {
+					...(settingsStore.get('shellEnvVars', {}) as Record<string, string>),
+					...takeShellRunEnv(config.runId),
+				};
 
 				// ========================================================================
 				// SSH Remote Execution: Resolve SSH config if provided

@@ -4,6 +4,7 @@ import { readDialogSelection, readDialogShape } from '../../maestro-p/dialog-sha
 import { builtInHarnessRule } from '../../shared/harness-rules/builtInRules';
 
 const LSP = builtInHarnessRule('lsp-recommendation').shape;
+const RESUME = builtInHarnessRule('resume-full-session').shape;
 
 // Claude 2.1.351 on its 200-column screen: the dialog keeps a 110-column main
 // area and a pane of file changes sits to its right.
@@ -63,5 +64,33 @@ describe('readDialogShape beside the file-changes pane', () => {
 		const rows = [...DIALOG.slice(1), '  some later reply'];
 		expect(readDialogShape(rows.join('\n'), LSP).kind).toBe('none');
 		expect(readDialogShape([...DIALOG, '  some later reply'].join('\n'), LSP).kind).toBe('none');
+	});
+});
+
+describe('the "Resume full session" dialog of claude 2.1.358', () => {
+	const rows = (selected: number) => [
+		'─'.repeat(MAIN_WIDTH),
+		'  This session is 2h 40m old and 340.9k tokens.',
+		'',
+		'  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+		'',
+		...[
+			'1. Resume from summary (instant, recommended)',
+			'2. Resume full session as-is',
+			"3. Don't ask again",
+		].map((option, i) => `  ${i === selected ? '❯' : ' '} ${option}`),
+		'',
+		'  enter to confirm · esc to cancel',
+	];
+
+	it('reads the selector as on the target only for "as-is"', () => {
+		const selection = (selected: number) => readDialogSelection(rows(selected).join('\n'), RESUME);
+		expect(readDialogShape(rows(0).join('\n'), RESUME).kind).toBe('shown');
+		expect([0, 1, 2].map(selection)).toEqual(['other', 'target', 'other']);
+	});
+
+	it('refuses a quote of it above the input editor', () => {
+		const screen = [...rows(0), '─'.repeat(MAIN_WIDTH), '❯ '].join('\n');
+		expect(readDialogShape(screen, RESUME).kind).toBe('none');
 	});
 });

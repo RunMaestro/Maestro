@@ -377,6 +377,8 @@ export interface SpawnResult {
 	error?: string;
 	/** True when the existing terminal was reused; startup commands must not run again. */
 	attached?: boolean;
+	/** The computer a terminal tab's shell is on, by name (`process:spawnTerminalTab`). */
+	computer?: string;
 }
 
 export interface CommandResult {
@@ -400,8 +402,15 @@ export interface ProcessManagerEvents {
 	stderr: (sessionId: string, data: string) => void;
 	/** `signal` is set only when the process was terminated by a signal
 	 *  (WIFSIGNALED). node-pty reports those with `code` 0, so the code alone
-	 *  cannot distinguish a clean exit from a kill. */
-	exit: (sessionId: string, code: number, signal?: number, settlement?: TurnSettlement) => void;
+	 *  cannot distinguish a clean exit from a kill. `neverStarted` is true only for
+	 *  an SSH terminal that ended before its remote shell started. */
+	exit: (
+		sessionId: string,
+		code: number,
+		signal?: number,
+		settlement?: TurnSettlement,
+		neverStarted?: boolean
+	) => void;
 	spawn: (config: ProcessConfig) => void;
 	'codex-transport': (sessionId: string, transport: CodexTransport) => void;
 	'command-exit': (sessionId: string, code: number) => void;

@@ -1588,10 +1588,13 @@ things the stream leaves out are read from agy's own conversation store,
   emitted through `ParsedEvent.reasoningText`. agy writes a summary only for longer thinking.
 - **Command exit codes.** Every tool step settles `DONE`; a failed `run_command` is only
   visible in the result text stored for the model (field 140 → 2 → 1, "The command exited
-  with code N"). Edits take their diff from the same field.
+  with code N"; from agy 1.6 "Command exited with code N", under a "Duration: 20s" line when
+  the command was slow). agy 1.6 also streams that text as `tool_info.output`, so the exit code
+  is known without the store. Edits take their diff from the same field; agy 1.6 stores one
+  line there ("Made 1 replacement in ..."), not a diff.
 
 The store is optional: an SSH-remote agy keeps it on the remote host, and a missing or
-unreadable store just means no thinking text and no exit codes.
+unreadable store just means no thinking text and, before agy 1.6, no exit codes.
 
 **Usage:** each model step reports its own usage once, on `DONE`. `result.usage` equals their
 sum only on a conversation's first turn: once a turn is resumed (`--conversation`, argv or

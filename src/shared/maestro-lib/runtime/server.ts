@@ -100,8 +100,11 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const { runtime } = options;
 	const epoch = crypto.randomUUID();
 	// Every agent record the host sends carries its live tab state, in replies and in pushes alike.
-	const handle = createRequestHandler(runtime, { liveTabs: runtime.liveTabs });
-	const frameState = createFrameState(runtime.liveTabs);
+	const handle = createRequestHandler(runtime, {
+		liveTabs: runtime.liveTabs,
+		retryingTabs: runtime.retryingTabs,
+	});
+	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;
@@ -113,7 +116,13 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 
 	server.on('upgrade', (request, socket, head) => {
 		if (request.headers.origin !== undefined) return refuse(socket, '403 Forbidden');
-		const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+		let pathname: string;
+		try {
+			pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+		} catch {
+			// A target such as `//a:b`. Thrown from here it would end the host.
+			return refuse(socket, '400 Bad Request');
+		}
 		const header = request.headers[CLI_SECRET_HEADER];
 		const secret = Array.isArray(header) ? header[0] : header;
 		if (!sameSecret(expectedPath, pathname) || !sameSecret(options.cliSecret, secret)) {

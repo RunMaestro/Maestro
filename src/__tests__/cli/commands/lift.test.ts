@@ -20,6 +20,7 @@ import { getSyncDir } from '../../../cli/services/storage';
 import { createSessionImageStore } from '../../../shared/maestro-lib/store/session-images';
 import { ExitCode } from '../../../cli/exit-codes';
 import { PeerResolveError, type PeerConnection } from '../../../cli/services/peer-resolver';
+import { DESKTOP_NO_ANSWER as NO_ANSWER } from '../../../cli/services/session-command';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -42,6 +43,7 @@ function sshAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 		id: 'agent-1',
 		name: 'Docs',
 		toolType: 'claude-code',
+		enableMaestroP: false,
 		cwd: '/Users/me/placeholder',
 		state: 'idle',
 		sessionSshRemoteConfig: {
@@ -68,11 +70,18 @@ function fakeConnection(
 ) {
 	const importAgent = vi.fn().mockResolvedValue(importResult);
 	const remove = vi.fn().mockResolvedValue({ ok: true, value: undefined });
+	const update = vi.fn().mockResolvedValue({ ok: true, value: { applied: [] } });
 	const release = vi.fn().mockResolvedValue(undefined);
 	const connection = {
 		peer: 'build-box',
 		remote,
-		client: { agents: { import: importAgent, remove } },
+		client: {
+			agents: { import: importAgent, remove, update },
+			connection: {
+				host: () => ({ kind: 'desktop', label: 'desktop' }),
+				capabilities: async () => ({ ok: true, value: ['import-durable'] }),
+			},
+		},
 		release,
 	} as unknown as PeerConnection;
 	return { connection, importAgent, remove, release };
@@ -91,6 +100,7 @@ function depsWith(
 			return agent.id;
 		},
 		providerEnvVars: () => undefined,
+		remoteMaestroPAvailable: async () => undefined,
 		cliBusy: () => ({ busy: false }),
 		localStoreOwner: () => 'desktop',
 		connect: vi.fn().mockResolvedValue(connection.connection),
@@ -297,6 +307,19 @@ describe('lift', () => {
 		expect(lastJson()).toMatchObject({ success: true });
 	});
 
+	it.each([
+		['the window gave no answer', () => Promise.resolve({ success: false, error: NO_ANSWER })],
+		['the link dropped', () => Promise.reject(new Error('Connection closed'))],
+	])('keeps the host copy when %s', async (_name, answer) => {
+		const { deps, remove } = depsWith(sshAgent(), {
+			setPointerInDesktop: vi.fn().mockImplementation(answer),
+		});
+		await lift('agent-1', { json: true }, deps);
+		expect(remove).not.toHaveBeenCalled();
+		expect(deps.setPointerOnDisk).not.toHaveBeenCalled();
+		expect(lastJson()).toMatchObject({ success: false, code: 'LIFT_POINTER_UNSETTLED' });
+	});
+
 	it('removes the host copy again when the desktop refuses the pointer', async () => {
 		const { deps, remove } = depsWith(sshAgent(), {
 			setPointerInDesktop: vi.fn().mockResolvedValue({ success: false, error: 'busy now' }),
@@ -415,5 +438,15 @@ describe('withLiftPointer', () => {
 		const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW };
 		const lifted = withLiftPointer({ id: 'agent-1', hostedOptOut: true }, pointer, []);
 		expect(lifted).toEqual({ id: 'agent-1', liftedTo: pointer });
+	});
+
+	it('writes the token source the lift chose onto the local copy too', () => {
+		const tokenSource = { enableMaestroP: true, maestroPMode: 'interactive' } as const;
+		const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW, tokenSource };
+		expect(withLiftPointer({ id: 'agent-1' }, pointer, [])).toEqual({
+			id: 'agent-1',
+			...tokenSource,
+			liftedTo: pointer,
+		});
 	});
 });

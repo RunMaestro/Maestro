@@ -30,7 +30,10 @@ import {
 	type DataviewGuest,
 } from '../../../renderer/dataview-sandbox/guestRuntime';
 import { compileInlineScript } from '../../../renderer/dataview-sandbox/inlineScript';
-import { renderMarkdown } from '../../../renderer/dataview-sandbox/markdownDom';
+import {
+	renderCompactMarkdown,
+	renderMarkdown,
+} from '../../../renderer/dataview-sandbox/markdownDom';
 import { OBSIDIAN_API_UNAVAILABLE } from '../../../renderer/dataview-sandbox/dvApi';
 import { fixtureSnapshot, fixtureText, snapshotPayload } from '../../helpers/dataviewFixtureVault';
 import { dataviewGuestRealm, type DataviewGuestRealm } from '../../helpers/dataviewGuestRealm';
@@ -587,6 +590,56 @@ describe('runs', () => {
 		}
 	});
 
+	it('keeps the checked state of a done task in the cached HTML', async () => {
+		const { block } = await harness.run(
+			'dv.taskList(dv.pages().file.tasks.where((t) => t.completed), false);'
+		);
+		const copy = document.createElement('div');
+		copy.innerHTML = block.innerHTML;
+		const boxes = copy.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+		expect(boxes.length).toBeGreaterThan(0);
+		expect(Array.from(boxes).every((box) => box.checked && !box.disabled)).toBe(true);
+	});
+
+	it('draws task items in dv.paragraph as disabled boxes that never toggle, live or painted', async () => {
+		const { block } = await harness.run(
+			"dv.paragraph('Missing:\\n- [ ] [[Rami Example]] #task\\n- [x] done');"
+		);
+		const fresh = createHarness();
+		try {
+			await fresh.guest.receive({
+				type: 'paint',
+				runId: 'paint-1',
+				blockId: 'block-1',
+				html: block.innerHTML,
+			});
+			// A real task around the markdown items must not be toggled through them.
+			const wrapper = document.createElement('li');
+			wrapper.setAttribute('data-dataview-task-path', 'Notes/Standup.md');
+			wrapper.setAttribute('data-dataview-task-line', '9');
+			const container = fresh.root.querySelector('[data-dataview-painted]')!;
+			wrapper.append(...container.childNodes);
+			container.append(wrapper);
+
+			for (const root of [block, fresh.root]) {
+				const items = root.querySelectorAll('ul.contains-task-list > li.task-list-item');
+				expect(texts(items)).toEqual(['Rami Example #task', 'done']);
+				expect(items[0].querySelector('a.internal-link')).not.toBeNull();
+				const boxes = root.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox');
+				expect(Array.from(boxes, (box) => [box.checked, box.disabled])).toEqual([
+					[false, true],
+					[true, true],
+				]);
+				for (const box of boxes) click(box);
+			}
+			for (const { sent } of [harness, fresh]) {
+				expect(sent.some((message) => message.type === 'toggle.task')).toBe(false);
+			}
+		} finally {
+			fresh.root.remove();
+		}
+	});
+
 	it('drops host messages the protocol refuses', async () => {
 		await harness.guest.receive({ type: 'open.link', kind: 'file', path: 'x.md', newTab: false });
 		await harness.guest.receive({
@@ -696,6 +749,62 @@ describe('the markdown step', () => {
 		expect(container.querySelectorAll('td')[1].style.textAlign).toBe('right');
 		expect(container.querySelector('pre > code')!.textContent).toBe('<b>x</b>\n');
 		expect(container.querySelector('b')).toBeNull();
+	});
+
+	/** Each list item: its own marker state (null for a plain item) and whether its box is disabled. */
+	function boxStates(container: HTMLElement): (string | null)[] {
+		return Array.from(container.querySelectorAll('li'), (item) => {
+			const box = item.querySelector<HTMLInputElement>(
+				':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]'
+			);
+			if (!box) return null;
+			expect(box.disabled).toBe(true);
+			expect(item.classList.contains('task-list-item')).toBe(true);
+			expect(item.classList.contains('is-checked')).toBe(box.checked);
+			expect(item.parentElement!.classList.contains('contains-task-list')).toBe(true);
+			return box.checked ? 'checked' : 'open';
+		});
+	}
+
+	it.each([
+		['tight bullets', '- [ ] a\n- [x] b\n- [X] c', ['open', 'checked', 'checked']],
+		['an ordered list', '1. [ ] a\n2. [x] b', ['open', 'checked']],
+		['a loose list', '- [ ] a\n\n- [x] b', ['open', 'checked']],
+		['nested items', '- [ ] a\n  - [x] b\n  - c', ['open', 'checked', null]],
+		['a list with plain items', '- [ ] a\n- b', ['open', null]],
+	])('draws task markers as disabled checkboxes: %s', (_name, markdown, expected) => {
+		const container = render(markdown);
+		expect(boxStates(container)).toEqual(expected);
+		expect(container.textContent).not.toMatch(/\[[ xX]\]/);
+	});
+
+	it('leaves a task marker as text outside the start of a list item', () => {
+		const container = render(
+			[
+				'[ ] paragraph',
+				'',
+				'- see [ ] here',
+				'- `[ ]` code',
+				'- \\[ ] escaped',
+				'- [x]tight',
+				'',
+				'```',
+				'- [ ] fenced',
+				'```',
+			].join('\n')
+		);
+		expect(container.querySelector('input, .contains-task-list, .task-list-item')).toBeNull();
+		expect(container.textContent!.match(/\[[ x]\]/g)).toHaveLength(6);
+	});
+
+	it('renders compact markdown: a lone paragraph inline, a task list as a list', () => {
+		const container = document.createElement('div');
+		const line = renderCompactMarkdown(container, 'one *two*', links);
+		expect(line.innerHTML).toBe('one <em>two</em>');
+		expect(renderCompactMarkdown(container, '[ ] cell', links).innerHTML).toBe('[ ] cell');
+		const list = renderCompactMarkdown(container, '- [x] **done**', links);
+		expect(boxStates(list)).toEqual(['checked']);
+		expect(list.querySelector('ul.contains-task-list strong')!.textContent).toBe('done');
 	});
 
 	it('turns wiki links, embeds, relative links, and URLs into link targets, and drops other schemes', () => {

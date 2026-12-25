@@ -13,8 +13,11 @@ import {
 	liftedAgentRef,
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
+	liftedTokenSource,
 	peerAgentRef,
 	readLiftedTo,
+	turnsRunOverSsh,
+	withoutLiftedTokenSource,
 } from '../lift-pointer';
 
 const pointer = { peer: 'build-box', agentId: 'host-1', at: 1700000000000 };
@@ -145,5 +148,48 @@ describe('hostedTurnEnv', () => {
 	it('is the one marker both hosts stamp, and the refusal reads it', () => {
 		expect(hostedTurnEnv()).toEqual({ MAESTRO_HOSTED_TURN: '1' });
 		expect(hostedTurnTargetRefusal('laptop-agent', hostedTurnEnv())).toBeDefined();
+	});
+});
+
+describe('the token source a lift writes', () => {
+	const tui = { enableMaestroP: true, maestroPMode: 'interactive' } as const;
+	const api = { enableMaestroP: false, maestroPMode: 'dynamic' } as const;
+
+	it('is what an unset Claude agent ran over SSH, and nothing for any other agent', () => {
+		expect(liftedTokenSource({ toolType: 'claude-code' })).toEqual(tui);
+		expect(liftedTokenSource({ toolType: 'claude-code' }, true)).toEqual(tui);
+		expect(liftedTokenSource({ toolType: 'claude-code' }, false)).toEqual(api);
+		expect(liftedTokenSource({ toolType: 'codex' })).toBeUndefined();
+		expect(liftedTokenSource({ toolType: 'claude-code', enableMaestroP: false })).toBeUndefined();
+	});
+
+	it('is read back from a stored pointer, and dropped when malformed', () => {
+		expect(readLiftedTo({ ...pointer, tokenSource: tui })).toEqual({
+			...pointer,
+			tokenSource: tui,
+		});
+		expect(readLiftedTo({ ...pointer, tokenSource: { enableMaestroP: true } })).toEqual(pointer);
+	});
+
+	it('comes off again on the way home, unless it was changed since', () => {
+		const liftedTo = { ...pointer, tokenSource: tui };
+		expect(withoutLiftedTokenSource({ id: 'a', ...tui, liftedTo })).toEqual({ id: 'a', liftedTo });
+		const changed = { id: 'a', ...api, liftedTo };
+		expect(withoutLiftedTokenSource(changed)).toEqual(changed);
+		const chosen = { id: 'a', ...tui, liftedTo: pointer };
+		expect(withoutLiftedTokenSource(chosen)).toEqual(chosen);
+	});
+});
+
+describe('turnsRunOverSsh', () => {
+	const ssh = { sessionSshRemoteConfig: { enabled: true } };
+
+	it.each([
+		['a plain SSH agent', ssh, true, true],
+		['a hosted agent', { ...ssh, liftedTo: pointer }, true, false],
+		['a hosted agent while hosting is off', { ...ssh, liftedTo: pointer }, false, true],
+		['a local agent', {}, true, false],
+	])('%s', (_label, agent, hostingOn, expected) => {
+		expect(turnsRunOverSsh(agent, hostingOn)).toBe(expected);
 	});
 });

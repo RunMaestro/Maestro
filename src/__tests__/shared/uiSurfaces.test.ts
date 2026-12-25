@@ -391,6 +391,13 @@ describe('uiSurfaceRefusal', () => {
 		expect(uiSurfaceRefusal(dashboard, cueTab, { ...flags, maestroCue: true })).toBeNull();
 	});
 
+	it('opens Provider Usage for the per-provider tab ids it replaced', () => {
+		const dashboard = resolveUiSurface('usage-dashboard')!;
+		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
+			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
+		}
+	});
+
 	it('never refuses an ungated surface', () => {
 		expect(uiSurfaceRefusal(resolveUiSurface('about')!, null, {})).toBeNull();
 	});

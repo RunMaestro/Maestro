@@ -534,6 +534,16 @@ It does not apply while **Wait for me to say send** is on, since then only the s
 
 Said at the end of a longer sentence ("write the email and send it"), or with nothing waiting, they are ordinary words. So is "send it" after words that leave a sentence hanging ("after you write the email,"): there it finishes the sentence.
 
+### Talking in a noisy room
+
+Maestro listens for your voice over the room, not for silence. While you talk, it treats these as background, so the sentence still ends when you stop:
+
+- A steady noise, such as a fan or an air conditioner, even one that starts while you are talking.
+- Sound well below your own voice, such as a television or someone else across the room.
+- Any other sound that goes on with no new words in it, such as typing or dishes. With a transcription model on this computer, the sentence ends within about 5 seconds of your last word.
+
+A voice nearly as loud as yours is still heard as speech. Move closer to the microphone, use a headset, or switch to **Push-to-talk**, where letting go of the button ends the sentence whatever the room is doing.
+
 ### How fast a command runs
 
 Normally Maestro decides you have finished speaking after 0.7 seconds of silence, then reads the whole sentence. With **Run commands the moment they end** on, it takes an early look after a 0.25 second pause: if the words so far are a complete Operator command that is safe to run at once and cannot turn into a longer one, the sentence ends there and the command runs. You do not say "go" or wait out the silence.
@@ -553,7 +563,7 @@ Everything else waits for the normal silence:
 
 The cost is that a pause of about a quarter second right after a command runs that command: "next tab ... is slow to render" switches tabs, then sends "is slow to render" as its own request. Turn the setting off if you pause like that often (`maestro-cli settings set acappella.controls.earlyCommands false`). A count said after the pause still counts: "next tab ... twice" moves one more tab when "twice" comes within 3 seconds.
 
-`maestro-cli voice latency` and **Turn latency** show how the last turn's sentence ended (**at a pause** or **on silence**) and how long the early look took to read it.
+`maestro-cli voice latency` and **Turn latency** show how the last turn's sentence ended (**at a pause**, **on silence**, or **over background noise**) and how long the early look took to read it.
 
 The same panel has the **send phrase** field. "go maestro" is the only phrase that ships, because it is not something you say by accident; everyday phrases such as "send it" or "go ahead" end ordinary sentences and would send a request early. Type your own phrase, or several separated by commas, and press `Enter`. Unlike the wait this is the stored setting, the same list as **Send phrases** in **Voice Controls**, so it stays after the HUD closes. A phrase is heard only at the end of a sentence and is removed before the request is sent. Empty the field to send on the pause alone.
 

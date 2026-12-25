@@ -148,4 +148,16 @@ describe('tool output compaction', () => {
 		expect(closed[1]).toBe(terminal);
 		expect(session.unifiedClosedTabHistory[0].tab.logs[0].metadata.toolState.output).toBe(output);
 	});
+
+	it('compacts a closed tab kept for its queued messages', () => {
+		const output = 'x'.repeat(MAX_PERSISTED_TOOL_OUTPUT_CHARS + 100);
+		const result = compactSessionToolOutputs({
+			aiTabs: [],
+			orphanedThinkingTabs: [{ id: 'tab-1', logs: [{ metadata: { toolState: { output } } }] }],
+		});
+		expect(result.compacted).toBe(1);
+		expect(result.session.orphanedThinkingTabs[0].logs[0].metadata.toolState.output).toContain(
+			'[tool output truncated'
+		);
+	});
 });

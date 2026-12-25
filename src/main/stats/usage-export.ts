@@ -33,6 +33,7 @@ import {
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import type {
+	AutoDriveEvent,
 	AutoRunSession,
 	AutoRunTask,
 	MultiWindowUsage,
@@ -69,6 +70,8 @@ import {
 	formatCueHistoryRetention,
 	resolveCueHistoryRetentionDays,
 } from '../../shared/cue/retention';
+import { cueStatsStartNote } from '../../shared/cue/stats-since';
+import { toLocalYmd } from '../../shared/localDay';
 
 const LOG_CONTEXT = '[UsageExport]';
 
@@ -83,6 +86,7 @@ export type UsageExportStatsSource = Pick<
 	| 'getAutoRunSessions'
 	| 'getSessionLifecycleEvents'
 	| 'getResilienceEvents'
+	| 'getAutoDriveEvents'
 	| 'getWizardRuns'
 	| 'getShortcutUsageByDay'
 	| 'getMultiWindowUsage'
@@ -130,6 +134,7 @@ export interface UsageExportBundle {
 	autoRunTasks: UsageExportLabeled<AutoRunTask>[];
 	sessionLifecycle: UsageExportLabeled<SessionLifecycleEvent>[];
 	resilienceEvents: UsageExportLabeled<ResilienceEvent>[];
+	autoDriveEvents: UsageExportLabeled<AutoDriveEvent>[];
 	wizardRuns: UsageExportLabeled<WizardRun>[];
 	shortcutUsageByDay: ShortcutUsageDay[];
 	multiWindowUsage: MultiWindowUsage;
@@ -221,6 +226,7 @@ export function buildUsageExport(input: UsageExportInput): UsageExportBundle {
 		autoRunTasks: getAutoRunTasksSince(db.database, input.sinceMs).map(label),
 		sessionLifecycle: db.getSessionLifecycleEvents(range).map(label),
 		resilienceEvents: db.getResilienceEvents(range).map(label),
+		autoDriveEvents: db.getAutoDriveEvents(range).map(label),
 		wizardRuns: db.getWizardRuns(range).map(label),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		multiWindowUsage: db.getMultiWindowUsage(range),
@@ -241,6 +247,7 @@ export function countUsageExportRows(bundle: UsageExportBundle): Record<string, 
 		'auto-run-tasks': bundle.autoRunTasks.length,
 		'session-lifecycle': bundle.sessionLifecycle.length,
 		'resilience-events': bundle.resilienceEvents.length,
+		'auto-drive-events': bundle.autoDriveEvents.length,
 		'wizard-runs': bundle.wizardRuns.length,
 		'shortcut-usage-by-day': bundle.shortcutUsageByDay.length,
 		'delegation-totals': DELEGATION_SOURCES.length,
@@ -371,6 +378,15 @@ const RESILIENCE_COLUMNS: readonly (keyof UsageExportLabeled<ResilienceEvent>)[]
 	'startedAt',
 	'resolvedAt',
 	'retries',
+	...AGENT_LABEL_COLUMNS,
+];
+
+const AUTO_DRIVE_COLUMNS: readonly (keyof UsageExportLabeled<AutoDriveEvent>)[] = [
+	'id',
+	'sessionId',
+	'agentType',
+	'outcome',
+	'decidedAt',
 	...AGENT_LABEL_COLUMNS,
 ];
 
@@ -675,6 +691,10 @@ export function usageExportToCsvFiles(bundle: UsageExportBundle): UsageExportFil
 			name: 'resilience-events.csv',
 			content: rowsToCsv(bundle.resilienceEvents, RESILIENCE_COLUMNS),
 		},
+		{
+			name: 'auto-drive-events.csv',
+			content: rowsToCsv(bundle.autoDriveEvents, AUTO_DRIVE_COLUMNS),
+		},
 		{ name: 'wizard-runs.csv', content: rowsToCsv(bundle.wizardRuns, WIZARD_RUN_COLUMNS) },
 		{
 			name: 'shortcut-usage-by-day.csv',
@@ -825,7 +845,7 @@ export interface UsageExportRequest {
 	appVersion: string;
 }
 
-/** True when a range reaches further back than Cue keeps its run history. */
+/** True when a range reaches further back than Cue keeps its individual runs. */
 export function rangeExceedsCueRetention(range: StatsTimeRange, retentionDays: number): boolean {
 	return range === 'all' || STATS_RANGE_DAYS[range] > retentionDays;
 }
@@ -867,9 +887,14 @@ export async function exportUsageData(request: UsageExportRequest): Promise<Usag
 		);
 		if (rangeExceedsCueRetention(range, retentionDays)) {
 			notes.push(
-				`Cue keeps ${formatCueHistoryRetention(retentionDays)} of run history, so older Cue runs are not included.`
+				`Cue keeps ${formatCueHistoryRetention(retentionDays)} of individual runs, so older runs and chains are not listed. Cue totals include them.`
 			);
 		}
+		const startNote = cueStatsStartNote(
+			range === 'all' ? null : toLocalYmd(sinceMs),
+			cueStats?.statsSince
+		);
+		if (startNote) notes.push(`${startNote}. Earlier Cue runs are not in any total.`);
 	}
 
 	let tokenUsage: TokenUsageAggregate | null = null;

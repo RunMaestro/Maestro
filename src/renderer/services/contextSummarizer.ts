@@ -216,6 +216,7 @@ export class ContextSummarizationService {
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,
+					ownerAgentId: request.sourceSessionId,
 					cheapTurn: true,
 				}
 			);
@@ -300,6 +301,7 @@ export class ContextSummarizationService {
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,
+					ownerAgentId: request.sourceSessionId,
 					cheapTurn: true,
 				}
 			);
@@ -345,6 +347,7 @@ export class ContextSummarizationService {
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,
+					ownerAgentId: request.sourceSessionId,
 					cheapTurn: true,
 				}
 			);

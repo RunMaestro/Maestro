@@ -188,6 +188,23 @@ export function parseAgentErrorEffortRejection(
 	return null;
 }
 
+/** Every provider's effort levels, weakest first. */
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+/**
+ * The level the model accepts that is nearest to the refused one, or `undefined` when the
+ * refusal does not list any. For a retry that must name a level: leaving the effort out
+ * inherits the agent's or the provider's setting, which can be the refused value again.
+ */
+export function closestSupportedEffort(rejection: EffortRejection): string | undefined {
+	const refused = EFFORT_ORDER.indexOf(rejection.value);
+	if (refused < 0) return undefined;
+	const distance = (level: string) => Math.abs(EFFORT_ORDER.indexOf(level) - refused);
+	return rejection.supported
+		.filter((level) => EFFORT_ORDER.includes(level))
+		.sort((a, b) => distance(a) - distance(b))[0];
+}
+
 const rejections = new Map<string, EffortRejection>();
 
 function rejectionKey(provider: string, value: string, model?: string): string {

@@ -19,10 +19,11 @@ import type { SessionInfo } from '../../shared/types';
 import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import type { CueTurnLaunch } from '../../shared/cue/turn-settings';
+import { parseRunOnTarget } from '../../shared/local-models/run-on';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
-import { buildSpawnSpec } from './cue-spawn-builder';
-import { checkHostedAgentLaunch } from '../utils/hosted-launch-guard';
+import { buildSpawnSpec, resolveCueSpawnPermissionMode } from './cue-spawn-builder';
+import { hostedTurnRunner } from '../utils/hosted-launch-guard';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import {
 	runProcess,
@@ -298,9 +299,75 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		launchConfig = { ...config, ...late };
 	}
 
-	// 4. Build spawn spec (agent args, SSH wrapping, etc.). A hosted agent's run from here is
-	// reported: its turns belong to its host.
-	checkHostedAgentLaunch(session.id, 'cue-run');
+	const reportTranscript = (
+		result: CueRunResult,
+		rawStdout: string,
+		sshRemoteId?: string | null
+	): void => {
+		if (!config.onRunTranscript) return;
+		try {
+			config.onRunTranscript({
+				agentId: session.id,
+				toolType: config.toolType,
+				prompt: substitutedPrompt,
+				rawStdout,
+				cwd: config.projectRoot,
+				startTime: Date.parse(startedAt),
+				exitCode: result.exitCode,
+				durationMs: result.durationMs,
+				status: result.status,
+				providerSessionId: result.providerSessionId ?? null,
+				...(sshRemoteId ? { sshRemoteId } : {}),
+			});
+		} catch {
+			// An observer of a run must not be able to fail it.
+		}
+	};
+
+	// A hosted agent runs on its host, whatever SSH remote its record keeps. The host builds the
+	// agent's own system prompt and environment; this machine keeps the run and its record.
+	const runOnHost = hostedTurnRunner(session.id);
+	if (runOnHost) {
+		const permission = await resolveCueSpawnPermissionMode(launchConfig);
+		if (!permission.ok) {
+			onLog('error', permission.message);
+			return failedResult(permission.message);
+		}
+		onLog(
+			'cue',
+			`[CUE] Executing run ${runId}: "${subscription.name}" on the agent's host (${event.type})`
+		);
+		// A model source is one of this machine's, which the host cannot reach (`runOn` in
+		// `CONDUCTOR_ONLY_SETTINGS`), so its model name means nothing there either.
+		const target = parseRunOnTarget(launchConfig.runOn ?? { type: 'provider' });
+		const onOwnSource = !target.ok || target.target.type !== 'provider';
+		const outcome = await runOnHost({
+			prompt: finalPrompt,
+			permissionMode: permission.mode,
+			querySource: 'cue',
+			...(launchConfig.customModel && !onOwnSource ? { model: launchConfig.customModel } : {}),
+			...(launchConfig.customEffort ? { effort: launchConfig.customEffort } : {}),
+			timeoutMs,
+			signal: config.signal,
+		});
+		const ran = outcome.status === 'completed' ? outcome : undefined;
+		const error = 'error' in outcome ? outcome.error : '';
+		if (error) onLog('error', `[CUE] Run ${runId}: ${error}`);
+		const hosted: CueRunResult = {
+			...failedResult(error),
+			status: outcome.status,
+			executionStarted: outcome.status === 'completed' || outcome.started,
+			stdout: ran?.answer ?? '',
+			exitCode: ran ? 0 : null,
+			providerSessionId: ran?.agentSessionId ?? null,
+			usage: ran?.usage,
+		};
+		// The host answers with the clean text, so that is the raw text too.
+		if (hosted.executionStarted) reportTranscript(hosted, hosted.stdout);
+		return hosted;
+	}
+
+	// 4. Build spawn spec (agent args, SSH wrapping, etc.)
 	const buildResult = await buildSpawnSpec(launchConfig, finalPrompt);
 	// A successful build hands its proofs to this executor before any cancellation
 	// return or setup callback can run. Prompt artifacts stay with the process sink.
@@ -406,27 +473,11 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	};
 
 	// After the result is built, so nothing the observer does is in its timing.
-	if (config.onRunTranscript) {
-		try {
-			config.onRunTranscript({
-				agentId: session.id,
-				toolType: config.toolType,
-				prompt: substitutedPrompt,
-				rawStdout,
-				cwd: config.projectRoot,
-				startTime: Date.parse(startedAt),
-				exitCode: processResult.exitCode,
-				durationMs: result.durationMs,
-				status: processResult.status,
-				providerSessionId: processResult.providerSessionId,
-				...(sshActuallyUsed && config.sshRemoteConfig?.remoteId
-					? { sshRemoteId: config.sshRemoteConfig.remoteId }
-					: {}),
-			});
-		} catch {
-			// An observer of a run must not be able to fail it.
-		}
-	}
+	reportTranscript(
+		result,
+		rawStdout,
+		sshActuallyUsed ? config.sshRemoteConfig?.remoteId : undefined
+	);
 
 	return result;
 }

@@ -11,12 +11,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	MIRROR_ACT_RECONNECT_WAIT_MS,
 	MIRROR_IDLE_REDIAL_MAX_MS,
+	MIRROR_ACT_PROBE_COOLDOWN_MS,
 	MIRROR_TURN_COALESCE_MS,
 	MIRROR_UNANNOUNCED_HISTORY_TTL_MS,
 	MIRROR_HISTORY_PUSH_MERGE_MS,
 	PeerMirrorService,
 	type PeerMirrorServiceDeps,
 } from '../../../main/federation/peer-mirror-service';
+import { holdShellRunEnv } from '../../../main/utils/shell-run-env';
 import type { MirrorEvent, MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 import {
@@ -265,6 +267,23 @@ describe('PeerMirrorService', () => {
 			expect.objectContaining({ peerId: 'b', connection: 'connected', agentCount: 1 }),
 		]);
 		expect(h.deps.acquireForward).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'off' }));
+	});
+
+	it('says whether the host keeps the run settings, and asks again when it comes back', async () => {
+		const a = fakeHost('a');
+		const capabilities = vi.fn(async () => ({ ok: true, value: ['agent-run-settings'] }));
+		(a.client.connection as unknown as { capabilities: unknown }).capabilities = capabilities;
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		expect(h.service.peers()[0].takesRunSettings).toBe(true);
+
+		// It came back as an older build: its missing settings must not read as cleared ones.
+		capabilities.mockResolvedValue({ ok: true, value: [] });
+		a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+		expect(h.service.peers()[0].takesRunSettings).toBeUndefined();
+		await settle();
+		expect(h.service.peers()[0].takesRunSettings).toBeUndefined();
 	});
 
 	it('answers isRemoteConnected only while the peer on that remote is connected', async () => {
@@ -1294,6 +1313,45 @@ describe('PeerMirrorService', () => {
 			return { turns, tabs };
 		}
 
+		it("gives a !command the variables it gets over SSH, and nothing to the run's reads", async () => {
+			const a = fakeHost('a');
+			const shellCommand = vi.fn(async () => ({
+				ok: true,
+				value: { runId: 'r1', tabId: 't1', command: 'make', cwd: '/', status: 'running' },
+			}));
+			Object.assign(a.client.tabs, { shellCommand });
+			const h = harness(
+				[remoteOf('a', { remoteEnv: { A: 'remote', B: 'remote' } })],
+				{ a },
+				{ readShellEnvVars: () => ({ B: 'settings', C: 'settings' }) }
+			);
+			h.service.start();
+			await settle();
+			const run = { kind: 'chat-shell', tabId: 't1', runId: 'r1' } as const;
+			await h.service.act('a', 'a-a1', {
+				...run,
+				action: 'run',
+				command: 'make',
+				env: { C: 'sender' },
+			});
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.objectContaining({ env: { A: 'remote', B: 'settings', C: 'sender' } })
+			);
+			// Sent here by another computer: its variables never went through a window.
+			holdShellRunEnv('r2', { C: 'other computer' });
+			await h.service.act('a', 'a-a1', { ...run, runId: 'r2', action: 'run', command: 'make' });
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.objectContaining({ env: { A: 'remote', B: 'settings', C: 'other computer' } })
+			);
+			await h.service.act('a', 'a-a1', { ...run, action: 'read' });
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.not.objectContaining({ env: expect.anything() })
+			);
+		});
+
 		it('keeps send and Stop usable across stations with different host capabilities', async () => {
 			const older = fakeHost('older');
 			const newer = fakeHost('newer');
@@ -1724,6 +1782,64 @@ describe('PeerMirrorService', () => {
 				await h.service.stop();
 				expect(cleared).toHaveLength(1);
 			});
+		});
+
+		it('finds a host that started late when an action needs it, and never hammers a dead one', async () => {
+			let now = 1000;
+			const down = fakeHost('a', { manualReady: true });
+			const hosts = { a: down };
+			const h = harness([remoteOf('a')], hosts, { reprobeIntervalMs: 0, now: () => now });
+			h.service.start();
+			await settle();
+			down.fail(new SshForwardError('host-down', 'No host is running.'));
+			await settle();
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+
+			// A burst of actions on a host still down shares one probe, and the next waits out the cooldown.
+			const newTab = { kind: 'new-tab' } as const;
+			const refused = await Promise.all([
+				h.service.act('a', 'a-a1', newTab),
+				h.service.act('a', 'a-a1', newTab),
+			]);
+			expect(refused).toEqual([
+				expect.objectContaining({ ok: false, notSent: true, code: 'host-unavailable' }),
+				expect.objectContaining({ ok: false, notSent: true, code: 'host-unavailable' }),
+			]);
+			await h.service.act('a', 'a-a1', newTab);
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(2);
+
+			// The host starts: the first action after the cooldown reaches it, with its agents loaded.
+			hosts.a = fakeHost('a');
+			now += MIRROR_ACT_PROBE_COOLDOWN_MS;
+			expect(await h.service.act('a', 'ghost', newTab)).toEqual({
+				ok: false,
+				error: 'Peer "a" has no agent ghost.',
+			});
+			expect(h.deps.acquireForward).toHaveBeenCalledTimes(3);
+			expect(h.service.peers()[0].connection).toBe('connected');
+		});
+
+		it('bounds how long an action waits for that probe', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				const down = fakeHost('a', { manualReady: true });
+				const hosts = { a: down };
+				const h = harness([remoteOf('a')], hosts, { reprobeIntervalMs: 0 });
+				h.service.start();
+				await settle();
+				down.fail(new SshForwardError('host-down', 'No host is running.'));
+				await settle();
+				hosts.a = fakeHost('a', { manualReady: true });
+				let answer: unknown;
+				void h.service.act('a', 'a-a1', { kind: 'new-tab' }).then((value) => (answer = value));
+				await settle();
+				expect(answer).toBeUndefined();
+				vi.advanceTimersByTime(MIRROR_ACT_RECONNECT_WAIT_MS);
+				await settle();
+				expect(answer).toMatchObject({ ok: false, notSent: true });
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('runs an exclusive task after the dials queued before it, never beside one', async () => {

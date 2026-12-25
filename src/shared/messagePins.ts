@@ -6,7 +6,8 @@
  * the closed-tab stack carries it, and it is mirrored to the provider
  * session's origin record, so reopening the conversation from History or the
  * sessions browser brings it back too. Forking a tab or sending it to another
- * agent does not copy it.
+ * agent does not copy it. A hosted agent's pins are shared: its host keeps them on the tab, so
+ * every computer connected to the host shows them (`TabPatch.pinnedMessages`).
  *
  * Only two kinds of entry can be pinned: the person's own messages (`user`)
  * and agent replies (`stdout`). Tool calls, thinking, errors and system
@@ -201,6 +202,17 @@ export function findPinForRow(
 		if (resolved.id === row.id) return pins.find((pin) => pin.id === pinId) ?? null;
 	}
 	return null;
+}
+
+/** Whether two pin lists show the same: only a pin's label changes after it is made. */
+export function sameMessagePins(a: readonly MessagePin[], b: readonly MessagePin[]): boolean {
+	return (
+		a === b ||
+		(a.length === b.length &&
+			a.every(
+				(pin, i) => pin.id === b[i].id && pin.logId === b[i].logId && pin.label === b[i].label
+			))
+	);
 }
 
 /** Pins in transcript order (oldest message first). */

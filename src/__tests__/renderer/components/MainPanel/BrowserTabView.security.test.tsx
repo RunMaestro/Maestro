@@ -210,7 +210,7 @@ describe('BrowserTabView security and privacy invariants', () => {
 	});
 
 	it('the page cannot start a Design Mode pick via console-message', async () => {
-		const onDesignPick = vi.fn().mockResolvedValue(true);
+		const onDesignPick = vi.fn().mockResolvedValue('ai-1');
 		render(
 			<StatefulBrowserTabView
 				initialTab={mockTab}

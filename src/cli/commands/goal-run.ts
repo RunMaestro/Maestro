@@ -17,6 +17,7 @@ import {
 	UnsupportedCommandError,
 	CommandTimeoutError,
 } from '../services/maestro-client';
+import { shellEscape } from '../../shared/maestro-lib/launch/shell-escape';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
@@ -331,7 +332,12 @@ export async function goalRun(
 			return;
 		}
 
-		await requireRunnableAgent(agent, { wait: false, useJson, busyWaitHint: false });
+		await requireRunnableAgent(agent, {
+			wait: false,
+			useJson,
+			busyWaitHint: false,
+			hostCommand: `maestro-cli goal-run ${agent.id} ${shellEscape(trimmedGoal)} --visible`,
+		});
 
 		const goalConfig = buildGoalConfig(trimmedGoal, options, useJson);
 

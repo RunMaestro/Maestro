@@ -12,7 +12,9 @@
  *    A copy of the SAME agent that an earlier Move Back left on this host (`leftOnHost`) is read
  *    first: its tabs merge into what moves, and the import replaces it (`replacesAgentId`), so the
  *    move is not refused for the name that copy holds and nothing said there is lost.
- * 3. `import_agent` on the host, then the local pointer. The two writes cannot be one
+ * 3. `import_agent` on the host, then the local pointer. The host must be one that has the agent on
+ *    disk before it answers (`importRefusal()`): the pointer gives up the local copy on that answer.
+ *    The two writes cannot be one
  *    transaction: when the pointer cannot be set, the host's copy is removed again, so the agent
  *    never has two owners.
  *
@@ -25,12 +27,18 @@ import type { SshRemoteConfig } from '../../types';
 import { federationOffMessage, peerIdFor } from '../client/peer-connection';
 import { isFederationRemote } from '../../federationRemote';
 import { LIFT_HOST_TOO_OLD } from '../../federationCommands';
-import type { ClientError, MaestroClient } from '../client/types';
+import type { ClientError, ClientResult, HostCapability, MaestroClient } from '../client/types';
 import type { AgentRecord } from '../store/records';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
 import type { LiftPlan, LiftPlanSummary } from './lift-plan';
-import { peerAgentRef, runningTurnWhere, type LiftedToPointer } from './lift-pointer';
+import {
+	liftedTokenSource,
+	peerAgentRef,
+	readLiftedTo,
+	runningTurnWhere,
+	type LiftedToPointer,
+} from './lift-pointer';
 import {
 	containingTranscript,
 	readLeftOnHost,
@@ -39,6 +47,7 @@ import {
 	type TranscriptSide,
 } from './lift-return-record';
 import { buildLiftPeerIdMap, liftFollowUpPatch } from './lift-settings-sync';
+import { runSettingsIn, withoutRunSettings } from './run-settings';
 import type { AITabRecord } from '../store/records';
 import { sessionImageContentSha256 } from '../store/session-images';
 import { truncateAtWordBoundary } from '../../formatters';
@@ -58,6 +67,18 @@ export class LiftRunError extends Error {
 		super(message);
 		this.name = 'LiftRunError';
 		this.code = code;
+	}
+}
+
+/**
+ * Thrown by `LiftRunDeps.setPointer` when it cannot tell whether the pointer was saved (the window
+ * did not answer, and may still save it). The saved pointer takes the moved messages off this
+ * machine's queue, so the host's copy may then be the only place they are.
+ */
+export class LiftUnsettledError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'LiftUnsettledError';
 	}
 }
 
@@ -86,6 +107,11 @@ export interface LiftRunDeps {
 	providerEnvVars(provider: string): Record<string, string> | undefined;
 	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
 	globalEnvVars?(): Record<string, string> | undefined;
+	/**
+	 * Whether `remote` has a maestro-p an SSH turn could run, undefined when that is not known. Asked
+	 * only for a Claude agent with no token source chosen, whose SSH turns depended on it.
+	 */
+	remoteMaestroPAvailable?(remote: SshRemoteConfig): Promise<boolean | undefined>;
 	/** Why the agent is busy where its record cannot show it (a CLI run, a live process). */
 	busyReason(agentId: string): string | undefined;
 	/** A refusal of the caller's own, checked last before the host is reached. */
@@ -94,8 +120,16 @@ export interface LiftRunDeps {
 	connect(remote: SshRemoteConfig, peer: string): Promise<LiftHostConnection>;
 	/** A failed host call as the error to throw. Default: `LIFT_HOST_FAILED` naming the peer. */
 	hostCallError?(peer: string, error: Pick<ClientError, 'code' | 'message'>): Error;
-	/** Make the local agent a pointer and take the moved queue items off its queue. Throws on failure. */
+	/**
+	 * Make the local agent a pointer and take the moved queue items off its queue. Throws on failure,
+	 * and `LiftUnsettledError` when it cannot tell whether that was saved.
+	 */
 	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	/**
+	 * The agent records on disk, with every pending save written first. Only this can show that an
+	 * unsettled pointer was NOT saved. Without it, one that `readAgents()` does not show stays unsettled.
+	 */
+	readSavedAgents?(): Promise<AgentRecord[]>;
 	now?(): number;
 }
 
@@ -175,7 +209,11 @@ export function formatLiftPlan(summary: LiftPlanSummary, dryRun: boolean): strin
 						? `Auto Run folder ${stay.ref}`
 						: stay.kind === 'transcript-image'
 							? `Images of tab ${stay.ref}`
-							: `Queue item ${stay.ref}`;
+							: stay.kind === 'parked-env'
+								? `Switched-off env var ${stay.ref}`
+								: stay.kind === 'run-setting'
+									? stay.ref
+									: `Queue item ${stay.ref}`;
 		lines.push(`  ${what}: ${stay.reason}`);
 	}
 	return lines.join('\n');
@@ -207,6 +245,26 @@ async function rollBack(connection: LiftHostConnection, hostAgentId: string): Pr
 	if (removed.ok) return `The host's copy was removed again, so the agent stays here, unchanged.`;
 	const ref = peerAgentRef(connection.peer, hostAgentId);
 	return `The host's copy (${ref}) could not be removed: ${removed.error.message} Once the host answers, run: maestro-cli remove-agent ${ref}`;
+}
+
+/**
+ * Whether the pointer to `hostAgentId` was saved although `setPointer` could not tell. Undefined when
+ * the disk cannot say, and then the host keeps its copy: two owners can be sorted out, lost messages
+ * cannot.
+ */
+async function pointerSaved(
+	deps: LiftRunDeps,
+	agentId: string,
+	hostAgentId: string
+): Promise<boolean | undefined> {
+	try {
+		const records = deps.readSavedAgents ? await deps.readSavedAgents() : deps.readAgents();
+		const record = records.find((candidate) => candidate.id === agentId);
+		if (readLiftedTo(record?.liftedTo)?.agentId === hostAgentId) return true;
+		return record && deps.readSavedAgents ? false : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The host copy an earlier Move Back left behind, read for a lift that replaces it. */
@@ -488,14 +546,37 @@ function hasHeldQueuedMessage(agent: AgentRecord): boolean {
 	);
 }
 
+/** What the host says it can do. A client with no capabilities call reads as an older build. */
+type AskedCapabilities = ClientResult<HostCapability[]>;
+
 /**
- * Whether the host keeps a moved held message held (`import-held`). A host that cannot say (an
- * older build, a failed ask, a client with no capabilities call) is taken not to: a held message
- * is never run by mistake.
+ * Why this host must not be handed the agent, or undefined. A desktop host without `import-durable`
+ * answers an import from memory: the pointer would then give up this machine's copy for one that a
+ * restart of that app can lose. A headless host has always written the agent before it answered,
+ * so an older one is fine.
  */
-async function hostKeepsHeldMessages(connection: LiftHostConnection): Promise<boolean> {
-	const asked = await connection.client.connection?.capabilities?.();
-	return asked?.ok === true && asked.value.includes('import-held');
+function importRefusal(
+	connection: LiftHostConnection,
+	asked: AskedCapabilities
+): Pick<ClientError, 'code' | 'message'> | undefined {
+	if (connection.client.connection?.host?.()?.kind === 'headless') return undefined;
+	// The host did not answer: that is a link problem, not an old build.
+	if (!asked.ok) return asked.error;
+	if (asked.value.includes('import-durable')) return undefined;
+	return {
+		code: 'unsupported',
+		message: `Update Maestro on the host. The Maestro running there is an older build that can accept a moved agent without saving it to its disk. Update Maestro.app on ${connection.peer} and relaunch it, then move again.`,
+	};
+}
+
+/**
+ * An import with no answer may still have landed on the host. The agent stays here either way; the
+ * message says what to look for, so the next move is not refused for a name nobody recognizes.
+ */
+function maybeImported(name: string, code: ClientError['code']): string {
+	return code === 'timeout' || code === 'host-lost'
+		? ` The agent stays here. If "${name}" now shows on that host too, remove it there before you move again.`
+		: '';
 }
 
 /**
@@ -548,6 +629,8 @@ export async function runLift(
 
 	const peer = peerIdFor(remote, remotes);
 	let hostKeepsHeld = true;
+	let hostTakesRunSettings = true;
+	let hostIsHeadless = false;
 	const planFor = (record: AgentRecord) =>
 		planAgentLift({
 			agent: record,
@@ -557,23 +640,42 @@ export async function runLift(
 			globalEnvVars: deps.globalEnvVars?.(),
 			withEnv: options.withEnv === true,
 			hostKeepsHeld,
+			hostTakesRunSettings,
+			hostIsHeadless,
 		});
 
 	const connection = await deps.connect(remote, peer);
 	try {
 		const hostError = deps.hostCallError ?? defaultHostCallError;
+		let asked: Promise<AskedCapabilities> | undefined;
+		const askCapabilities = () =>
+			(asked ??=
+				connection.client.connection?.capabilities?.() ?? Promise.resolve({ ok: true, value: [] }));
 		const stale = await readStaleHostCopy(agent, connection, remote.id, hostError);
 		// The record the plan is built from: a stale host copy's tabs merged in can carry a held
 		// message this machine's record does not (R63 c).
 		const planned = stale ? stale.merged : agent;
 		// A held message moves held only to a host that keeps it held; an older one would run it at
-		// once, so it stays here, held, and the plan says so (R57).
-		if (hasHeldQueuedMessage(planned)) hostKeepsHeld = await hostKeepsHeldMessages(connection);
+		// once, so it stays here, held, and the plan says so (R57). So it does when the host cannot say.
+		if (hasHeldQueuedMessage(planned)) {
+			const said = await askCapabilities();
+			hostKeepsHeld = said.ok && said.value.includes('import-held');
+		}
+		hostIsHeadless = connection.client.connection?.host?.()?.kind === 'headless';
+		// An older host drops these settings and says it took them, so they are not sent and the plan
+		// names them. Asked only when the agent sets one.
+		if (runSettingsIn(liftFollowUpPatch(planned) ?? {}).length > 0) {
+			const said = await askCapabilities();
+			hostTakesRunSettings = said.ok && said.value.includes('agent-run-settings');
+		}
 		const plan = stale
 			? withReplacement(planFor(planned), stale.ref, stale.pointer.agentId, stale.tabMerge)
 			: planFor(planned);
 		onPlan(plan);
 		if (options.dryRun) return { plan: plan.summary, dryRun: true };
+
+		const notDurable = importRefusal(connection, await askCapabilities());
+		if (notDurable) throw hostError(connection.peer, notDurable);
 
 		// The queue moves as it was planned: a message held, resumed, or removed since the plan was
 		// read would move in its old state (a held one running on the host). Read it again just
@@ -581,21 +683,31 @@ export async function runLift(
 		const queueChanged = movedQueueChange(planned, deps.readAgents(), plan.movedQueueItemIds);
 		if (queueChanged) throw new LiftRunError('LIFT_QUEUE_CHANGED', queueChanged);
 
+		// Asked before anything moves: the probe is an SSH call that can take a while.
+		const tokenSource = liftedTokenSource(agent)
+			? liftedTokenSource(agent, await deps.remoteMaestroPAvailable?.(remote))
+			: undefined;
+
 		const imported = await connection.client.agents.import(plan.input);
 		if (!imported.ok) {
 			const error =
 				imported.error.code === 'unsupported'
 					? { ...imported.error, message: importUnsupportedMessage(connection.peer) }
-					: imported.error;
+					: {
+							...imported.error,
+							message: imported.error.message + maybeImported(agent.name, imported.error.code),
+						};
 			throw hostError(connection.peer, error);
 		}
 		const { agentId: hostAgentId, queued } = imported.value;
 		const notices = [...(imported.value.notices ?? [])];
 		// The settings an import cannot carry go right after it, so the hosted copy starts whole
-		// and the first settings sync finds nothing to ask about. A refusal here does not undo the
-		// lift: the agent moved, and the sync shows what still differs. Peer rows are rewritten to
-		// the host's ids: an agent lifted there earlier, or one the host holds. A row for an agent
-		// anywhere else stays on this machine, shown as not honored by the host.
+		// and the first settings sync finds nothing to ask about. A refusal or a timeout here does
+		// not undo the lift: the host has the agent on disk (`import-durable`), its moved messages may
+		// already run there, and the update may have landed without its answer. Taking the copy away
+		// would risk work to save a setting, which the settings sync shows and repairs. Peer rows are
+		// rewritten to the host's ids: an agent lifted there earlier, or one the host holds. A row for
+		// an agent anywhere else stays on this machine, shown as not honored by the host.
 		// The host's agent list is read only for an agent with rows to rewrite.
 		const hostAgents =
 			Array.isArray(agent.peerAgents) && agent.peerAgents.length > 0
@@ -606,8 +718,9 @@ export async function runLift(
 			connection.peer,
 			hostAgents?.ok ? hostAgents.value.map((hostAgent) => hostAgent.id) : []
 		);
-		const followUp = liftFollowUpPatch(agent, peerIds);
-		if (followUp) {
+		const settings = liftFollowUpPatch({ ...agent, ...tokenSource }, peerIds) ?? {};
+		const followUp = hostTakesRunSettings ? settings : withoutRunSettings(settings);
+		if (Object.keys(followUp).length > 0) {
 			const updated = await connection.client.agents.update(hostAgentId, followUp);
 			if (!updated.ok) {
 				notices.push(`Some settings did not reach the host: ${updated.error.message}`);
@@ -617,22 +730,36 @@ export async function runLift(
 			peer: connection.peer,
 			agentId: hostAgentId,
 			at: (deps.now ?? Date.now)(),
+			...(tokenSource ? { tokenSource } : {}),
 		};
 
 		try {
 			await deps.setPointer(agent.id, pointer, plan.movedQueueItemIds);
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
-			// gone: removing the new one would lose them. It stays, and the error says where.
-			const kept = peerAgentRef(connection.peer, hostAgentId);
-			const undo = stale
-				? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
-				: await rollBack(connection, hostAgentId);
-			throw new LiftRunError(
-				'LIFT_POINTER_FAILED',
-				`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
-			);
+			const saved =
+				error instanceof LiftUnsettledError
+					? await pointerSaved(deps, agent.id, hostAgentId)
+					: false;
+			if (saved !== true) {
+				// The reason may be a whole sentence of its own (a busy agent's); it is joined to more below.
+				const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+				const kept = peerAgentRef(connection.peer, hostAgentId);
+				if (saved === undefined) {
+					throw new LiftRunError(
+						'LIFT_POINTER_UNSETTLED',
+						`Could not tell whether "${agent.name}" was marked as moved: ${message}. The host's copy (${kept}) is kept, with the messages that moved. If the agent still runs from this machine, remove that copy: maestro-cli remove-agent ${kept}`
+					);
+				}
+				// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
+				// gone: removing the new one would lose them. It stays, and the error says where.
+				const undo = stale
+					? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
+					: await rollBack(connection, hostAgentId);
+				throw new LiftRunError(
+					'LIFT_POINTER_FAILED',
+					`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
+				);
+			}
 		}
 
 		return {

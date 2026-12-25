@@ -19,6 +19,15 @@
 			"option": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?(?:Yes,?\\s*I\\s*trust\\s*this\\s*(?:folder|repository)|No,?\\s*exit)[\\s│]*$",
 			"target": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?Yes,?\\s*I\\s*trust\\s*this\\s*(?:folder|repository)[\\s│]*$",
 			"note": "Claude 2.1.353 heads the folder-trust dialog with a one-line question, and names the folder a repository when it is inside a git checkout. Maestro always trusts the folder an agent works in."
+		},
+		{
+			"id": "resume-full-session-as-is",
+			"kind": "select-dialog",
+			"heading": "^[\\s│]*This\\s+session\\s+is\\s+\\S.*\\s+old\\s+and\\s+\\S+\\s+tokens",
+			"option": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?(?:Resume\\s+from\\s+summary|Resume\\s+full\\s+session\\s+as-is|Don['’]?t\\s+ask\\s+again)(?:\\s*\\([^)]*\\))?[\\s│]*$",
+			"target": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?Resume\\s+full\\s+session\\s+as-is(?:\\s*\\([^)]*\\))?[\\s│]*$",
+			"flags": "i",
+			"note": "Claude asks this when a large conversation is resumed after a long idle (seen on 2.1.358). Its default compacts the conversation. `claude -p --resume` sends it whole, so Maestro does too. Never \"Don't ask again\", which changes the user's own Claude Code."
 		}
 	]
 }

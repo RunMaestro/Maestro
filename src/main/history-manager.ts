@@ -34,6 +34,7 @@ import {
 	MAX_ENTRIES_PER_SESSION,
 	resolveHistoryEntryLimit,
 	parseHistoryJsonl,
+	missingHistoryEntries,
 	serializeHistoryEntryLine,
 	trimHistoryEntriesToLimit,
 	MigrationMarker,
@@ -869,6 +870,27 @@ export class HistoryManager {
 			beforeWrite?.();
 
 			await this.maybeRotate(sessionId, limit);
+		});
+	}
+
+	/**
+	 * Append the entries of `entries` this session's history has no id of, in one write: the History
+	 * a hosted agent brings home. Observers are not told: nothing new happened. Throws on failure,
+	 * so the caller can leave the source in place.
+	 */
+	async importEntries(sessionId: string, entries: readonly HistoryEntry[]): Promise<void> {
+		await this.waitForInitialization();
+		await this.writeQueue.enqueue(sessionId, async () => {
+			await this.ensureJsonlFile(sessionId);
+			const missing = missingHistoryEntries(await this.readEntriesInFileOrder(sessionId), entries);
+			if (missing.length === 0) return;
+			await fsp.appendFile(
+				this.getSessionFilePath(sessionId),
+				missing.map(serializeHistoryEntryLine).join(''),
+				'utf-8'
+			);
+			this.invalidateSessionCache(sessionId);
+			await this.maybeRotate(sessionId, this.resolveMaxEntries());
 		});
 	}
 

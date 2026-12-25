@@ -50,6 +50,8 @@ import {
 	WakeFrontEnd,
 	loadWakeFrontEndModels,
 	releaseWakeFrontEndModels,
+	type OnnxRuntime,
+	type WakeFrontEndModels,
 } from './wake-front-end';
 
 const LOG_CONTEXT = 'ACappella';
@@ -499,6 +501,14 @@ export function createWakeDetector(options: WakeDetectorOptions): WakeDetector {
 const MAX_PENDING_HOPS = 25;
 
 /**
+ * Wait before the graphs are opened again after inference failed, doubling to
+ * the maximum while it keeps failing. A dead worker never answers again, so
+ * without a reopen the wake word would stay deaf until hands-free was toggled.
+ */
+const REOPEN_DELAY_MS = 2_000;
+const MAX_REOPEN_DELAY_MS = 5 * 60_000;
+
+/**
  * What decides whether a window is a phrase. Two kinds exist and the scorer
  * does not care which it holds: a pretrained openWakeWord graph, or the matcher
  * built from a user's own recordings.
@@ -527,13 +537,25 @@ interface WakeClassifier {
  * cannot fire on another phrase's model.
  */
 export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
-	const models = await loadWakeFrontEndModels();
-	if (!models) return null;
-	const { ort } = models;
-	const stream = new WakeFrontEnd(models);
+	const opened = await loadWakeFrontEndModels();
+	if (!opened) return null;
+	/** Null after a failure, until the graphs are open again. */
+	let front: { models: WakeFrontEndModels; stream: WakeFrontEnd } | null = {
+		models: opened,
+		stream: new WakeFrontEnd(opened),
+	};
+	let disposed = false;
+	let reopenAt = 0;
+	let reopenDelay = REOPEN_DELAY_MS;
+	let failureReported = false;
 
 	/** Keyed by what the classifier was built from, so two phrase ids sharing a phrase share one. */
 	const classifiers = new Map<string, WakeClassifier | null>();
+	/**
+	 * The same classifiers by phrase text as given. Every hop looks its phrase up,
+	 * and building the normalized key above each time cost 0.6 ms of main thread.
+	 */
+	const resolved = new Map<string, WakeClassifier | null>();
 	/** The scores from the last completed classifier window, per phrase. */
 	let latest: Record<string, number> = {};
 	/**
@@ -544,7 +566,10 @@ export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
 	const pending: Array<{ hop: Float32Array; phrases: readonly WakePhrase[] }> = [];
 	let draining = false;
 
-	async function classifierFor(phrase: WakePhrase): Promise<WakeClassifier | null> {
+	async function classifierFor(
+		ort: OnnxRuntime,
+		phrase: WakePhrase
+	): Promise<WakeClassifier | null> {
 		const enrolledKey = `enrolled:${wakePhraseKey(phrase.phrase)}`;
 		if (!classifiers.has(enrolledKey)) {
 			const model = await loadEnrolledWakeModel(phrase.phrase);
@@ -578,6 +603,10 @@ export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
 		let classifier: WakeClassifier | null = null;
 		try {
 			const session = await ort.InferenceSession.create(path, ALWAYS_ON_ONNX_SESSION_OPTIONS);
+			if (disposed) {
+				await session.release?.();
+				return null;
+			}
 			classifier = {
 				async score(window, width) {
 					const out = await session.run({
@@ -602,17 +631,60 @@ export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
 	}
 
 	async function advance(hop: Float32Array, phrases: readonly WakePhrase[]): Promise<void> {
+		if (!front) {
+			if (Date.now() < reopenAt) return;
+			const models = await loadWakeFrontEndModels();
+			if (!models) throw new Error('the wake word models could not be opened again');
+			if (disposed) return releaseWakeFrontEndModels(models);
+			front = { models, stream: new WakeFrontEnd(models) };
+		}
+		const { models, stream } = front;
 		const window = await stream.push(hop);
 		if (!window) return;
 		const width = window.length / WAKE_CLASSIFIER_WINDOW;
 
 		const next: Record<string, number> = {};
 		for (const phrase of phrases) {
-			const classifier = await classifierFor(phrase);
+			let classifier = resolved.get(phrase.phrase);
+			if (classifier === undefined) {
+				classifier = await classifierFor(models.ort, phrase);
+				if (disposed) return;
+				resolved.set(phrase.phrase, classifier);
+			}
 			if (!classifier) continue;
 			next[phrase.id] = await classifier.score(window, width);
 		}
 		latest = next;
+		reopenDelay = REOPEN_DELAY_MS;
+	}
+
+	/** Free every graph and worker, and forget the scores they produced. */
+	async function closeGraphs(): Promise<void> {
+		const closing = front;
+		const releasing = [...classifiers.values()];
+		front = null;
+		classifiers.clear();
+		resolved.clear();
+		// A score left here would be read again on every hop, and fire again.
+		latest = {};
+		if (closing) await releaseWakeFrontEndModels(closing.models);
+		for (const classifier of releasing) await classifier?.release?.();
+	}
+
+	async function handleFailure(err: Error): Promise<void> {
+		// Disposing ends the workers under a hop in flight; that is not a failure.
+		if (disposed) return;
+		logger.warn(
+			`Wake inference failed; opening the models again in ${Math.round(reopenDelay / 1000)}s: ${err.message}`,
+			LOG_CONTEXT
+		);
+		if (!failureReported) {
+			failureReported = true;
+			void captureException(err, { context: 'acappella.wakeScorer.inference' });
+		}
+		reopenAt = Date.now() + reopenDelay;
+		reopenDelay = Math.min(reopenDelay * 2, MAX_REOPEN_DELAY_MS);
+		await closeGraphs();
 	}
 
 	async function drain(): Promise<void> {
@@ -623,8 +695,7 @@ export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
 				try {
 					await advance(hop, phrases);
 				} catch (err) {
-					logger.warn(`Wake inference failed: ${(err as Error).message}`, LOG_CONTEXT);
-					stream.reset();
+					await handleFailure(err as Error);
 				}
 			}
 		} finally {
@@ -643,23 +714,21 @@ export async function createOnnxWakeScorer(): Promise<WakePhraseScorer | null> {
 		 * inside an audio callback would make the microphone path wait on the CPU.
 		 */
 		score(hop, phrases) {
+			if (disposed) return {};
 			if (pending.length >= MAX_PENDING_HOPS) {
 				// The CPU is not keeping up. Start the stream over rather than score a
 				// window stitched from two different moments.
 				pending.length = 0;
-				stream.reset();
+				front?.stream.reset();
 			}
 			pending.push({ hop: Float32Array.from(hop), phrases });
 			if (!draining) void drain();
 			return latest;
 		},
 		async dispose() {
-			latest = {};
+			disposed = true;
 			pending.length = 0;
-			stream.reset();
-			await releaseWakeFrontEndModels(models);
-			for (const classifier of classifiers.values()) await classifier?.release?.();
-			classifiers.clear();
+			await closeGraphs();
 		},
 	};
 }

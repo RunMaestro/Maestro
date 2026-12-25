@@ -109,7 +109,12 @@ export function reconcilePianolaDecision(
 			now
 		);
 	const askIndex = messages.findIndex((message) => message.id === life.guard.messageId);
-	if (askIndex < 0) return record;
+	// A native read covers one turn, and a reply opens the next: once the tab is
+	// past the turn that asked, everything in the read came after the question.
+	const askedIn = life.guard.nativeQuestion ? undefined : life.guard.cursor?.native?.turnId;
+	const readTurn = tab.cursor?.native?.turnId;
+	const turnPassed = !!askedIn && !!readTurn && readTurn !== askedIn;
+	if (askIndex < 0 && !turnPassed) return record;
 	const after = messages.slice(askIndex + 1);
 	const reply = after.find((message) => message.role === 'user');
 	const advanced = after.some((message) => message.role === 'assistant');

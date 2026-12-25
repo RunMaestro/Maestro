@@ -173,6 +173,8 @@ export function useSymphony(): UseSymphonyReturn {
 			setError(null);
 
 			const response = await window.maestro.symphony.getRegistry(force);
+			// The handler answers a failure, it does not reject.
+			if (!response.success) throw new Error(response.error || 'Failed to fetch registry');
 			if (response.registry) {
 				setRegistry(response.registry as SymphonyRegistry);
 			}
@@ -301,6 +303,7 @@ export function useSymphony(): UseSymphonyReturn {
 		try {
 			// Fetch issues with runmaestro.ai label from GitHub API
 			const response = await window.maestro.symphony.getIssues(repo.slug);
+			if (!response.success) throw new Error(response.error || 'Failed to fetch issues');
 			if (response.issues) {
 				setRepoIssues(response.issues as SymphonyIssue[]);
 			}

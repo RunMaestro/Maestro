@@ -10,7 +10,7 @@ export interface UseAutoRunKeyboardParams {
 	handleUndo: () => void;
 	handleRedo: () => void;
 	isDirty: boolean;
-	handleSave: () => Promise<void>;
+	handleSave: () => Promise<boolean>;
 	isLocked: boolean;
 	toggleMode: () => void;
 	openSearch: () => void;
@@ -97,9 +97,7 @@ export function useAutoRunKeyboard(params: UseAutoRunKeyboardParams) {
 			e.preventDefault();
 			e.stopPropagation();
 			if (isDirty) {
-				handleSave().catch(() => {
-					// Save errors are logged by handleSave; nothing to do here
-				});
+				void handleSave();
 			}
 			return true;
 		}

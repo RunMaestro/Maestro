@@ -57,6 +57,7 @@ import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
 import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
+import { withShellCardsClosed } from '../../../shared/chatShellCommands';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
 	keepHostFileTabBaseline,
@@ -487,6 +488,19 @@ export interface PersistenceHandlers {
 
 let unsubscribeBridgeConnectedClients: (() => void) | null = null;
 
+/** The one queue every sessions save goes through; `registerPersistenceHandlers()` renews it. */
+let sessionsSaveQueue = createKeyedWriteQueue();
+
+/**
+ * Run `task` alone among the sessions saves (`sessions:setMany`, `setAll`, queue receipts). A save
+ * reads the store, awaits, and then writes the whole list, so a main-process write that lands
+ * between the two is erased. A write that adds or removes an agent from outside this module goes
+ * through here. Never await a renderer inside `task`: the renderer's own save waits behind it.
+ */
+export function runInSessionsSaveQueue<T>(task: () => Promise<T>): Promise<T> {
+	return sessionsSaveQueue.enqueue('sessions', task);
+}
+
 /**
  * Register all persistence-related IPC handlers.
  */
@@ -503,6 +517,7 @@ export function registerPersistenceHandlers(
 		onSessionsPersisted,
 	} = deps;
 	const sessionWriteQueue = createKeyedWriteQueue();
+	sessionsSaveQueue = sessionWriteQueue;
 	const queueWrite =
 		<TArgs extends unknown[], TResult>(handler: (...args: TArgs) => Promise<TResult>) =>
 		(...args: TArgs): Promise<TResult> =>
@@ -1346,10 +1361,13 @@ export function registerPersistenceHandlers(
 			// Agents written by a path that skipped the renderer's persistence prep
 			// carry their whole file-tree scan (45 MB across one user's agents).
 			let fileTreeCount = 0;
-			const repairOrphans = !orphanRepairDone;
+			// A `!command` ends with the app that ran it, so a card stored as running is closed on the
+			// first read of a launch. A hosted agent's card is its host's to close.
+			let shellCardCount = 0;
+			const firstRead = !orphanRepairDone;
 			orphanRepairDone = true;
 			const compacted = relocated.map((session) => {
-				const { session: repaired, dropped } = repairOrphans
+				const { session: repaired, dropped } = firstRead
 					? dropOrphanedTabs(session)
 					: { session, dropped: 0 };
 				orphanedTabCount += dropped;
@@ -1358,14 +1376,21 @@ export function registerPersistenceHandlers(
 				const result = compactSessionToolOutputs(normalized);
 				toolOutputCount += result.compacted;
 				if (holdsFileTreeCache(result.session)) fileTreeCount++;
-				return withoutFileTreeCache(result.session);
+				const compact = withoutFileTreeCache(result.session);
+				const tabs = compact.aiTabs;
+				if (!firstRead || !Array.isArray(tabs) || readLiftedTo(compact.liftedTo)) return compact;
+				const aiTabs = withShellCardsClosed(tabs);
+				if (aiTabs === tabs) return compact;
+				shellCardCount++;
+				return { ...compact, aiTabs };
 			});
 			if (
 				imageCount > 0 ||
 				toolOutputCount > 0 ||
 				closedTabCount > 0 ||
 				orphanedTabCount > 0 ||
-				fileTreeCount > 0
+				fileTreeCount > 0 ||
+				shellCardCount > 0
 			) {
 				sessionsHealed = true;
 				writeSessionsToStore(compacted);
@@ -1396,6 +1421,12 @@ export function registerPersistenceHandlers(
 				if (fileTreeCount > 0) {
 					logger.info(
 						`Dropped the stored file-tree scan of ${fileTreeCount} agent(s) from maestro-sessions.json`,
+						'Sessions'
+					);
+				}
+				if (shellCardCount > 0) {
+					logger.info(
+						`Closed the command cards ${shellCardCount} agent(s) had running when the app stopped`,
 						'Sessions'
 					);
 				}
@@ -2087,7 +2118,8 @@ export function registerPersistenceHandlers(
 					// Recoverable filesystem errors - the renderer still holds its
 					// changes and saves them again. Log warn and return false so
 					// the renderer's flush path can mark the write as unconfirmed.
-					if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE') {
+					// ESTALLED: the disk did not finish a write (already logged and reported there).
+					if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE' || code === 'ESTALLED') {
 						logger.warn(`Failed to persist sessions (setMany): ${code}`, 'Sessions');
 						return false;
 					}

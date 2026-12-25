@@ -49,15 +49,15 @@ function seedRun(id: string, createdAt: number, status: 'completed' | 'failed', 
  * Run `read`, capture the SQL it prepares, and return SQLite's plan for it on
  * the same connection. Reads the real query, so the test cannot drift from it.
  */
-function planOf(read: () => void): string {
+async function planOf(read: () => unknown, params: number[] = [0]): Promise<string> {
 	const prepare = vi.spyOn(Database.prototype, 'prepare');
-	read();
+	await read();
 	const call = prepare.mock.calls.findIndex(([sql]) => /FROM cue_events/.test(String(sql)));
 	expect(call).toBeGreaterThanOrEqual(0);
 	const sql = String(prepare.mock.calls[call][0]);
 	const db = prepare.mock.contexts[call] as InstanceType<typeof Database>;
 	prepare.mockRestore();
-	const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0) as Array<{ detail: string }>;
+	const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>;
 	return rows.map((r) => r.detail).join('\n');
 }
 
@@ -86,7 +86,7 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		]);
 	});
 
-	it('returns every finished run overlapping the window as a busy interval', () => {
+	it('returns every finished run overlapping the window as a busy interval', async () => {
 		seedRun('long-ago', BASE_MS - 3 * 24 * 60 * 60_000, 'completed', 1_000);
 		seedRun('reaches-in', BASE_MS - 5_000, 'completed', 10_000);
 		seedRun('ended-before', BASE_MS - 10_000, 'completed', 5_000);
@@ -101,20 +101,43 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 			status: 'running',
 		});
 
-		const intervals = getCueRunIntervals(BASE_MS).sort((a, b) => a.startMs - b.startMs);
+		const intervals = (await getCueRunIntervals(BASE_MS)).sort((a, b) => a.startMs - b.startMs);
 		expect(intervals).toEqual([
 			{ agentKey: 'agent-1', startMs: BASE_MS - 5_000, endMs: BASE_MS + 5_000 },
 			{ agentKey: 'agent-1', startMs: BASE_MS + 20_000, endMs: BASE_MS + 70_000 },
 		]);
 	});
 
-	it('reads the totals from the covering index, never the table rows', () => {
-		const plan = planOf(() => getCueRunTotals(0));
+	it('returns each run once when the window spans many slices, without holding the thread', async () => {
+		const HOUR = 60 * 60_000;
+		// Slices start a day before the window and are six hours long, so these sit
+		// on a slice edge, just before one, and days apart.
+		const starts = [0, 6 * HOUR - 1, 6 * HOUR, 60 * HOUR].map((offset) => BASE_MS + offset);
+		starts.forEach((start, index) => seedRun(`run-${index}`, start, 'completed', 1_000));
+		vi.setSystemTime(BASE_MS + 72 * HOUR);
+
+		let otherWorkRan = false;
+		setImmediate(() => {
+			otherWorkRan = true;
+		});
+		const intervals = await getCueRunIntervals(BASE_MS);
+
+		expect(intervals.map((run) => run.startMs)).toEqual(starts);
+		expect(otherWorkRan).toBe(true);
+	});
+
+	it('reads the totals from the covering index, never the table rows', async () => {
+		const plan = await planOf(() => getCueRunTotals(0));
 		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_totals');
 	});
 
-	it('reads the per-day totals from the covering index too', () => {
-		const plan = planOf(() => getCueRunTotalsByDay(0));
+	it('reads the busy intervals from their covering index', async () => {
+		const plan = await planOf(() => getCueRunIntervals(BASE_MS), [0, 0, 0]);
+		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_intervals');
+	});
+
+	it('reads the per-day totals from the covering index too', async () => {
+		const plan = await planOf(() => getCueRunTotalsByDay(0));
 		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_totals');
 	});
 });

@@ -8,7 +8,9 @@ import {
 	createMockFileTab as createBaseMockFileTab,
 	setupSessionWithTabs,
 } from '../../helpers/mockTab';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 
 // ============================================================================
 // Test Helpers
@@ -1189,6 +1191,32 @@ function setupSessionWithTerminalTabs(terminalTabs: TerminalTab[]): string {
 
 	return sessionId;
 }
+
+describe('createTerminalTab', () => {
+	it('opens no dead tab for an agent on a paired station, and names the host even with toasts off', () => {
+		const sessionId = setupSessionWithTerminalTabs([]);
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((session) => ({
+				...session,
+				inputMode: 'ai' as const,
+				...pairedStationFields('paired:st1', 'st1'),
+			})),
+		}));
+		usePeerMirrorStore.setState({
+			peers: { st1: { peerId: 'st1', remoteId: 'paired:st1', name: 'Studio' } },
+		} as never);
+		const { config } = useNotificationStore.getState();
+		useNotificationStore.setState({ toasts: [], config: { ...config, defaultDuration: -1 } });
+
+		useTabStore.getState().createTerminalTab();
+
+		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId)!;
+		expect(session.terminalTabs).toEqual([]);
+		expect(session.inputMode).toBe('ai');
+		expect(useNotificationStore.getState().toasts.at(-1)?.message).toContain('Studio');
+		useNotificationStore.setState({ toasts: [], config });
+	});
+});
 
 describe('closeTerminalTab', () => {
 	beforeEach(() => {

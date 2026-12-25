@@ -102,6 +102,7 @@ describe('A1.8: a Cue run in a local, SSH, or hosted agent History panel', () =>
 		// The host serves the same JSONL History of the agent, and no Cue run.
 		setPeerMirrorServiceForTests({
 			history: vi.fn(async () => [userEntry]),
+			peers: () => [],
 		} as unknown as PeerMirrorService);
 		sessions = [];
 		const readSessions = () => sessions;

@@ -20,6 +20,7 @@
  * handler, which never fired on this non-focusable backdrop.
  */
 
+import { useRef } from 'react';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { PanelContribution } from '../../../shared/plugins/contributions';
@@ -34,7 +35,8 @@ interface PluginPanelHostProps {
 }
 
 export function PluginPanelHost({ theme, panel, onClose }: PluginPanelHostProps) {
-	useModalLayer(pluginPanelPriority(0), panel.title, onClose);
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(pluginPanelPriority(0), panel.title, onClose, { containerRef: cardRef });
 
 	const isFull = panel.size === 'full';
 
@@ -46,6 +48,7 @@ export function PluginPanelHost({ theme, panel, onClose }: PluginPanelHostProps)
 			role="presentation"
 		>
 			<div
+				ref={cardRef}
 				className={`rounded-xl border flex flex-col overflow-hidden ${
 					isFull ? 'absolute inset-4' : 'w-[720px] max-w-[94vw] h-[560px] max-h-[88vh]'
 				}`}

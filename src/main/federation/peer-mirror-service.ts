@@ -22,9 +22,10 @@
  *   and the lease restarts the forward; the service only records what they report. A remote that
  *   answered with no host (`not-installed`, `host-down`) or could not be reached is probed once,
  *   then again only after a wake, a change to the stored remotes, a reconnect, a host setup
- *   (`setupHostFromDesktop`), or the slow re-probe (`MIRROR_REPROBE_INTERVAL_MS`). A peer that
- *   should have answered and did not (`connect-failed`, `forward-failed`, `lost`) is first tried
- *   a few more times on a short backoff (`MIRROR_RETRY_DELAYS_MS`), in the same queue.
+ *   (`setupHostFromDesktop`), an action on one of its agents (at most once per
+ *   `MIRROR_ACT_PROBE_COOLDOWN_MS`), or the slow re-probe (`MIRROR_REPROBE_INTERVAL_MS`). A peer
+ *   that should have answered and did not (`connect-failed`, `forward-failed`, `lost`) is first
+ *   tried a few more times on a short backoff (`MIRROR_RETRY_DELAYS_MS`), in the same queue.
  *
  * Federation is opportunistic: every enabled SSH remote that has not opted out is probed, and only
  * the ones that run a host count as peers (`isPeerFederated()`). The mirror holds each host's whole
@@ -59,6 +60,7 @@ import {
 	setAgentQueue,
 	withReadQueueImages,
 	setPeerConnection,
+	setPeerTakesRunSettings,
 	summarizePeer,
 	type MirrorContext,
 	type MirrorEvent,
@@ -92,6 +94,7 @@ import type { HistoryEntry } from '../../shared/types';
 import type { SshRemoteConfig } from '../../shared/types';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../shared/projectTokenUsage';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../shared/streamFlushInterval';
+import { takeShellRunEnv } from '../utils/shell-run-env';
 import type { PairedStationConfig } from './paired-stations-store';
 import { formatPairedConnectError } from './paired-transport';
 
@@ -107,10 +110,15 @@ export const MIRROR_TRANSCRIPT_CACHE_SIZE = 20;
 export const MIRROR_TRANSCRIPT_DEFAULT_TAIL = 500;
 /**
  * How long an action waits for a peer that is reconnecting right now (the host came back, the
- * client has not attached yet) before it is refused. A peer that is down, or whose discovery found
- * no host, is refused at once.
+ * client has not attached yet), or for a remote with no host to be probed again, before it is
+ * refused.
  */
 export const MIRROR_ACT_RECONNECT_WAIT_MS = 10_000;
+/**
+ * How long after a probe an action made found no host the next action is refused without another:
+ * a burst of sends or automatic retries never dials a dead host once each.
+ */
+export const MIRROR_ACT_PROBE_COOLDOWN_MS = 30_000;
 /**
  * How often a remote that answered with no host is probed again, so a host started there some
  * other way (a service manager, `remote-host start`, a reboot) shows up without a click.
@@ -182,6 +190,8 @@ export interface PeerMirrorServiceDeps {
 	 * stays down (`MIRROR_IDLE_REDIAL_MAX_MS`). Absent: every host redials at the forward's own pace.
 	 */
 	hostsAgents?(peerId: string, remoteId: string): boolean;
+	/** Settings -> Environment on this machine: a `!command` on an SSH remote's host gets them. */
+	readShellEnvVars?(): Record<string, string>;
 }
 
 /** What `snapshot()` answers: every peer with its agents, live turns, and monotonic watermarks. */
@@ -244,6 +254,8 @@ interface PeerEntry {
 	queueVersions: Map<string, number>;
 	/** Actions waiting for a reconnect in progress; called when the connection settles or the entry drops. */
 	linkWaiters: Set<() => void>;
+	/** When a probe an action asked for last ended with no host (`probeForAction()`). */
+	actionProbeFailedAt?: number;
 	/**
 	 * The host said it wrote an agent's History (`history.changed`) since the connection came up, so
 	 * it says every write: its History reads are kept until it does. Unset for an older host.
@@ -742,8 +754,9 @@ export class PeerMirrorService {
 	 * agent's or a tab's settings, through the
 	 * same `runPeerAgentAction()` the CLI's `peer:agent` verbs run. Never queued: a peer that is
 	 * reconnecting right now is asked to try at once and waited for, up to
-	 * `MIRROR_ACT_RECONNECT_WAIT_MS`; any other peer that is not connected answers an error at once
-	 * (`notSent`), and nothing is held for a later reconnect. The host's
+	 * `MIRROR_ACT_RECONNECT_WAIT_MS`; a remote whose last probe found no host is probed again within
+	 * the same bound, since its host may have started meanwhile. Any other peer that is not connected
+	 * answers an error at once (`notSent`), and nothing is held for a later reconnect. The host's
 	 * own events then update the mirror (a new tab, a rename, the turn's stream).
 	 */
 	async act(
@@ -769,10 +782,7 @@ export class PeerMirrorService {
 		// A send (or any act, an auto-retry too) on a peer whose forward waits out a backoff: dial now
 		// and start the wait over, as Check Now does, and wait for that dial as for a reconnect in
 		// progress (bounded by `MIRROR_ACT_RECONNECT_WAIT_MS`), never failing ahead of it.
-		if (this.redialNow(entry)) {
-			this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
-		}
-		const failure = await this.awaitReconnect(entry);
+		const failure = await this.settleLink(entry);
 		const client = entry.connection?.client;
 		if (entry.dropped || !client || entry.state.connection !== 'connected') {
 			return {
@@ -796,7 +806,7 @@ export class PeerMirrorService {
 				error: `Agent "${agent.name || agentId}" on peer "${peerId}" is a remote pointer and cannot be driven across another Federation hop.`,
 			};
 		}
-		const result = await runPeerAgentAction(client, agent, action, {
+		const result = await runPeerAgentAction(client, agent, this.withShellEnv(entry, action), {
 			originHost: this.deps.originHost ?? os.hostname(),
 		});
 		if (!result.ok) {
@@ -809,6 +819,23 @@ export class PeerMirrorService {
 			};
 		}
 		return { ok: true, result: result.value };
+	}
+
+	/**
+	 * A `!command` with the variables the same command over SSH gets: the remote's own, then
+	 * Settings -> Environment, then what the sender added. Read here because a browser window is
+	 * never told their values, the sender's included when another computer sent the command here
+	 * (`shell-run-env.ts`). A paired station is no SSH remote, and gets the sender's alone.
+	 */
+	private withShellEnv(entry: PeerEntry, action: PeerAgentAction): PeerAgentAction {
+		if (action.kind !== 'chat-shell' || action.action !== 'run') return action;
+		const remote = this.deps.readRemotes().find(({ id }) => id === entry.state.remoteId);
+		const env = {
+			...(remote ? { ...remote.remoteEnv, ...this.deps.readShellEnvVars?.() } : {}),
+			...takeShellRunEnv(action.runId),
+			...action.env,
+		};
+		return Object.keys(env).length > 0 ? { ...action, env } : action;
 	}
 
 	/**
@@ -938,10 +965,7 @@ export class PeerMirrorService {
 		} catch (error) {
 			return { ok: false, error: error instanceof Error ? error.message : String(error) };
 		}
-		if (this.redialNow(entry)) {
-			this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
-		}
-		const failure = await this.awaitReconnect(entry);
+		const failure = await this.settleLink(entry);
 		const client = entry.connection?.client;
 		if (entry.dropped || !client || entry.state.connection !== 'connected') {
 			return { ok: false, error: notConnectedMessage(entry.state, outcome, failure) };
@@ -1150,6 +1174,49 @@ export class PeerMirrorService {
 			this.scheduleReprobe();
 		}, interval);
 		this.reprobeTimer.unref?.();
+	}
+
+	/**
+	 * Give an action its best chance at a connected peer, within `MIRROR_ACT_RECONNECT_WAIT_MS`: dial
+	 * now a forward that waits out a backoff, probe again a remote that had no host, or wait for the
+	 * connect in progress. Returns the reason a reconnect tried here failed, if one did.
+	 */
+	private async settleLink(entry: PeerEntry): Promise<string | undefined> {
+		if (await this.probeForAction(entry)) return undefined;
+		if (this.redialNow(entry)) {
+			this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
+		}
+		return this.awaitReconnect(entry);
+	}
+
+	/**
+	 * Probe a remote that has no connection (its last probe found no host, or could not reach it),
+	 * for an action that needs it now rather than at the next slow re-probe. It takes its turn in the
+	 * one dial queue; a probe that ends with no host holds the next one off for
+	 * `MIRROR_ACT_PROBE_COOLDOWN_MS`. False when there was nothing to probe.
+	 */
+	private async probeForAction(entry: PeerEntry): Promise<boolean> {
+		const { connection } = entry.state;
+		if (entry.connection || entry.dropped || this.stopped) return false;
+		if (connection === 'pairing-revoked' || isLinkInProgress(connection)) return false;
+		const failedAt = entry.actionProbeFailedAt;
+		if (failedAt !== undefined && this.ctx.now() - failedAt < MIRROR_ACT_PROBE_COOLDOWN_MS) {
+			return false;
+		}
+		const probe = this.enqueueForEntry(entry, () => this.reload(entry)).then(() => {
+			entry.actionProbeFailedAt = entry.connection ? undefined : this.ctx.now();
+		});
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const bound = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, MIRROR_ACT_RECONNECT_WAIT_MS);
+			timer.unref?.();
+		});
+		try {
+			await Promise.race([probe, bound]);
+		} finally {
+			clearTimeout(timer);
+		}
+		return true;
 	}
 
 	/**
@@ -1369,8 +1436,28 @@ export class PeerMirrorService {
 		this.applyRedialPace(entry);
 		// The client reports `host.connected` from inside `connect()`; make sure the state says so.
 		this.commit(entry, setPeerConnection(entry.state, 'connected'));
+		this.learnCapabilities(entry);
 		// The snapshot that came with the attach carries no queues: read what waits.
 		await this.refreshQueues(entry);
+	}
+
+	/**
+	 * Ask the attached host what it can do, for the windows' settings sync. No answer leaves what is
+	 * known: the sync then leaves those settings alone, and the next attach asks again.
+	 */
+	private learnCapabilities(entry: PeerEntry): void {
+		const client = entry.connection?.client;
+		client?.connection
+			.capabilities?.()
+			.then((said) => {
+				if (!said.ok || entry.dropped || this.stopped || entry.connection?.client !== client)
+					return;
+				this.commit(
+					entry,
+					setPeerTakesRunSettings(entry.state, said.value.includes('agent-run-settings'))
+				);
+			})
+			.catch((error) => this.deps.onError?.(error, 'federation:capabilities'));
 	}
 
 	/** Reconnect when needed, then replace the whole agent list and mark every tab stale. */
@@ -1510,6 +1597,8 @@ export class PeerMirrorService {
 				this.commit(entry, endUnconfirmedAutoRuns(entry.state));
 			});
 		}
+		// The client attached again by itself: the host may have come back as another build.
+		if (event.type === 'host.connected' && entry.connection) this.learnCapabilities(entry);
 		// A resync after a connection that could not resume: the queues may have moved meanwhile.
 		// The first attach reads them itself, once `connect()` holds the client.
 		if (event.type === 'snapshot' && entry.connection) {

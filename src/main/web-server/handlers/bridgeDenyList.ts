@@ -4,16 +4,22 @@
  * Host lifecycle, security administration, native client UI, trusted renderer
  * request/reply channels and credential management are deliberately absent.
  */
+import { conductorEnvReport } from '../../../shared/agentEnvironment';
+import { canonicalJson } from '../../../shared/canonicalJson';
+
 const METHODS: Record<string, string> = {
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
 		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
-		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
+		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
-	// Read-only: what a bug report says about the host (version, commit, OS).
-	app: 'getDiagnostics',
+	antigravity: 'usage:refresh-all',
+	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
+	// A browser client draws an agent's modal and answers it like any window.
+	agentModals: 'list respond',
+	app: 'getDiagnostics getHostName',
 	attachments: 'delete getPath list load save',
 	// Removing a queued Auto Drive message lets go of the callback that waits for it.
 	// The reply filter is read and rewritten from the browser's Edit Agent too.
@@ -66,12 +72,12 @@ const METHODS: Record<string, string> = {
 	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
 	// windowRequest) stay desktop + CLI only.
 	federation:
-		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRemovalStatus worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
@@ -121,7 +127,7 @@ const METHODS: Record<string, string> = {
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-indexing-state get-model-usage get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
+		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-indexing-state get-model-usage get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
@@ -137,6 +143,7 @@ const METHODS: Record<string, string> = {
 const EVENTS: Record<string, string> = {
 	agent: 'authExpired error',
 	agentRun: 'eventAppended updated',
+	agentModals: 'changed',
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',
@@ -305,4 +312,43 @@ export function sanitizeRemoteResult(channel: string, result: unknown): unknown 
 		return sanitizeRemoteConfiguration(result);
 	}
 	return result;
+}
+
+type EnvHolder = { id?: unknown; customEnvVars?: unknown };
+
+/**
+ * A sanitized agent list for a Federation conductor: each record gets its env report back, read
+ * from the raw record at the same place. Only for a client that proved the CLI secret or a peer
+ * grant, which can already run code here. A browser never gets it.
+ */
+export function withConductorEnv(raw: unknown, sanitized: unknown): unknown {
+	if (!Array.isArray(raw) || !Array.isArray(sanitized)) return sanitized;
+	return sanitized.map((record: unknown, index) =>
+		record && typeof record === 'object'
+			? { ...record, ...conductorEnvReport((raw[index] as EnvHolder).customEnvVars) }
+			: record
+	);
+}
+
+/**
+ * The arguments of the `AGENT_ENV_CHANNEL` frame that goes to conductors beside a
+ * `sessions:lifecycleSync` payload: the env report of each agent it adds, and of each it updates
+ * with another env than before. Undefined when there is nothing to tell.
+ */
+export function conductorEnvArgs(lifecyclePayload: unknown): unknown[] | undefined {
+	const list = (value: unknown) => (Array.isArray(value) ? (value as EnvHolder[]) : []);
+	const { added, updated, baselines } = (lifecyclePayload ?? {}) as Record<string, unknown>;
+	const before = new Map(list(baselines).map((record) => [record.id, record]));
+	const changed = list(updated).filter((record) => {
+		const prior = before.get(record.id);
+		return (
+			!prior ||
+			canonicalJson(prior.customEnvVars ?? null) !== canonicalJson(record.customEnvVars ?? null)
+		);
+	});
+	const agents = [...list(added), ...changed].map((record) => ({
+		id: record.id,
+		...conductorEnvReport(record.customEnvVars),
+	}));
+	return agents.length > 0 ? [{ agents }] : undefined;
 }

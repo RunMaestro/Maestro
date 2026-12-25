@@ -164,6 +164,13 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	 * a tab on an agent the human is not looking at has nothing to explain.
 	 */
 	snooze: false,
+	/**
+	 * maestro-cli modal open - NEW verb, so it has no "today" to keep.
+	 *
+	 * The modal comes up because an agent opens one to be read or answered now.
+	 * `--background` announces it with a notice the user opens when ready.
+	 */
+	'modal-open': false,
 	/** maestro-cli snooze dismiss - raises the "Snooze dismissed" toast today. */
 	'snooze-dismiss': false,
 	/**

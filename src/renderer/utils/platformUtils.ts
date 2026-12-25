@@ -56,6 +56,16 @@ export function isMacOSKeyboard(): boolean {
 }
 
 /**
+ * Whether the page is drawn by WebKit: desktop Safari, and every browser on iOS
+ * (Chrome and Firefox there are WebKit too). This is the CLIENT's engine, not the
+ * host platform above, so it has to come from the user agent. Electron, Chrome,
+ * Edge and Android all carry a `Chrome/` token as well.
+ */
+export function isWebKitEngine(userAgent: string = navigator.userAgent): boolean {
+	return userAgent.includes('AppleWebKit/') && !userAgent.includes('Chrome/');
+}
+
+/**
  * The platform's name for its file manager, for use inside a sentence.
  *   darwin (and other/unknown) → "Finder"
  *   win32               → "Explorer"

@@ -331,20 +331,21 @@ The Document Graph is especially useful for:
 
 ## Keyboard Shortcut Summary
 
-| Action                    | macOS            | Windows/Linux     |
-| ------------------------- | ---------------- | ----------------- |
-| Open from File Preview    | Toolbar button   | Toolbar button    |
-| Re-open last graph        | Via `Cmd+K` menu | Via `Ctrl+K` menu |
-| Go to File (fuzzy finder) | `Cmd+G`          | `Ctrl+G`          |
-| Navigate nodes            | `Arrow Keys`     | `Arrow Keys`      |
-| Preview document in-graph | `Enter`          | `Enter`           |
-| Recenter on node          | `Space`          | `Space`           |
-| Open document in preview  | `O`              | `O`               |
-| Cycle layout              | `L`              | `L`               |
-| Widen neighbor depth      | `D`              | `D`               |
-| Cycle preview length      | `P`              | `P`               |
-| Fit graph on screen       | `F`              | `F`               |
-| Switch scroll zoom/pan    | `S`              | `S`               |
-| Adjust node spacing       | `+` / `-`        | `+` / `-`         |
-| Focus search              | `Cmd+F`          | `Ctrl+F`          |
-| Close graph               | `Esc`            | `Esc`             |
+| Action                    | macOS                    | Windows/Linux              |
+| ------------------------- | ------------------------ | -------------------------- |
+| Open from File Preview    | Toolbar button           | Toolbar button             |
+| Re-open last graph        | Via `Cmd+K` menu         | Via `Ctrl+K` menu          |
+| Go to File (fuzzy finder) | `Cmd+G`                  | `Ctrl+G`                   |
+| Navigate nodes            | `Arrow Keys`             | `Arrow Keys`               |
+| Preview document in-graph | `Enter`                  | `Enter`                    |
+| Preview back / forward    | `Cmd+Left` / `Cmd+Right` | `Ctrl+Left` / `Ctrl+Right` |
+| Recenter on node          | `Space`                  | `Space`                    |
+| Open document in preview  | `O`                      | `O`                        |
+| Cycle layout              | `L`                      | `L`                        |
+| Widen neighbor depth      | `D`                      | `D`                        |
+| Cycle preview length      | `P`                      | `P`                        |
+| Fit graph on screen       | `F`                      | `F`                        |
+| Switch scroll zoom/pan    | `S`                      | `S`                        |
+| Adjust node spacing       | `+` / `-`                | `+` / `-`                  |
+| Focus search              | `Cmd+F`                  | `Ctrl+F`                   |
+| Close graph               | `Esc`                    | `Esc`                      |

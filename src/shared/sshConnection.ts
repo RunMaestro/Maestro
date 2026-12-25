@@ -198,6 +198,11 @@ export function sshFailedBeforeSession(stderr: string): boolean {
 		.some((line) => SSH_PRE_SESSION_LINES.some((pattern) => pattern.test(line)));
 }
 
+/** What to call a remote: the name the user gave it, or its host. */
+export function sshRemoteLabel(remote: Pick<SshRemoteConfig, 'name' | 'host'>): string {
+	return remote.name?.trim() || remote.host;
+}
+
 /**
  * The message for an ssh run that never reached the host, naming the remote so
  * the user knows which link is down: `Unable to connect to "pedtome" over SSH.
@@ -207,7 +212,7 @@ export function describeSshUnreachable(
 	remote: Pick<SshRemoteConfig, 'name' | 'host'>,
 	stderr: string
 ): string {
-	const label = remote.name?.trim() || remote.host;
+	const label = sshRemoteLabel(remote);
 	const detail = describeSshConnectionError(stderr)
 		?.split('\n')
 		.map((line) => line.trim())

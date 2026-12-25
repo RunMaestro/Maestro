@@ -68,13 +68,14 @@ import {
 	selectSessionById,
 	consumePendingProviderHandoff,
 	peekPendingProviderHandoff,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
-	takePendingMergedContext,
 	takePendingProviderHandoff,
 	mapSessionTab,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
+import { takeTurnPrompt } from '../services/turnPrompt';
 // Agent Resilience: snapshot dispatched prompts for auto-retry. Import cycle
 // with retryStore is safe - both sides only touch each other inside runtime
 // callbacks, never at module-eval time.
@@ -122,6 +123,7 @@ import {
 	getQueuedCommandSpawnSelection,
 } from '../services/queuedPrompt';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
+import { sentFromFields } from '../services/thisComputer';
 
 // ============================================================================
 // Store Types
@@ -776,6 +778,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
 		let commandSynopsisWritten = false;
 		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		let claimedMergedContext: string | undefined;
 		let managedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 		const plainQueueKey =
 			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
@@ -877,10 +880,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				// `agentContext` is agent-only text the transcript never shows (a
 				// released consult hold carries the replies verbatim in it), and
 				// `agentNotes` (a Federation sender's `@mention` notes) goes behind.
-				// Both are laid out as a host lays them (`withTurnAgentText()`).
+				// `takeTurnPrompt()` lays every layer, as on a direct send.
 				// A queued message that is the tab's FIRST turn opens a new provider
 				// session, so it carries the New Session Message like a typed one does.
 				// A message queued behind a running turn resumes, and gets nothing.
+				// A managed prompt stays the exact text the host journal holds, so it
+				// carries neither the nudge nor the read-only instruction.
 				let effectivePrompt: string;
 				if (managedQueue) {
 					const baseManagedPrompt = prependNewSessionMessageOnFirstTurn(
@@ -904,22 +909,19 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						null
 					);
 				} else {
-					const mergedPrompt = takePendingMergedContext(
+					const handoffResult = takeTurnPrompt({
 						sessionId,
-						targetTab.id,
-						prependNewSessionMessageOnFirstTurn(
-							withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
-							session.newSessionMessage,
-							tabAgentSessionId
-						)
-					);
-					const handoffResult = takePendingProviderHandoff(
-						sessionId,
-						targetTab.id,
-						session.toolType,
-						mergedPrompt
-					);
+						tabId: targetTab.id,
+						toolType: session.toolType,
+						text: messagePrompt,
+						agentContext: item.agentContext,
+						nudgeMessage: item.automated ? undefined : session.nudgeMessage,
+						newSessionMessage: session.newSessionMessage,
+						agentSessionId: tabAgentSessionId,
+						readOnly: isReadOnly,
+					});
 					claimedProviderHandoff = handoffResult.claimed;
+					claimedMergedContext = handoffResult.mergedContext;
 					effectivePrompt = appendAgentNotes(
 						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),
 						turnAgentNotes(item)
@@ -959,6 +961,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 				if (deps.isCancelled?.()) {
 					restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+					restorePendingMergedContext(sessionId, targetTab.id, claimedMergedContext);
 					updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
 					return false;
 				}
@@ -1128,6 +1131,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							text: nativeText,
 							aiCommand: { command: item.command, description: 'Grok native command' },
 							queuedItemId: item.id,
+							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
 						targetTab.id
@@ -1240,6 +1244,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							// this entry is written before the spawn, so a spawn that throws
 							// has to be able to take it back out again.
 							queuedItemId: item.id,
+							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
 						targetTab.id
@@ -1359,6 +1364,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			}
 
 			restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+			restorePendingMergedContext(sessionId, targetTab.id, claimedMergedContext, error);
 
 			// This is the ONE owner of dispatch-failure recovery. It used to only do
 			// the bookkeeping half (idle the tab, write an error frame) and leave the

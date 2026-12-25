@@ -24,6 +24,9 @@ import { hasCapability } from '../../shared/maestro-lib/providers/capabilities';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
+	GroupChatWorkflowStage,
+	GroupChatWorkflowStageEdit,
+	GroupChatWorkflowStageFields,
 } from '../../shared/group-chat-workflow-types';
 import type { CliJsonOption as JsonOption } from '../types';
 
@@ -71,6 +74,23 @@ interface WorkflowOptions extends JsonOption {
 	cancel?: boolean;
 	dismiss?: boolean;
 }
+
+interface StageOptions extends JsonOption {
+	add?: boolean;
+	remove?: boolean;
+	move?: string;
+	at?: string;
+	name?: string;
+	agent?: string[];
+	mode?: string;
+	instruction?: string;
+	instructionFile?: string;
+	expects?: string;
+	autoRun?: string;
+	autoRunFile?: string;
+}
+
+type WorkflowReply = BridgeReply & { run?: GroupChatWorkflowRun | null };
 
 type BridgeReply = { type: string; success?: boolean; error?: string; message?: string };
 
@@ -511,7 +531,7 @@ export async function groupChatWorkflow(chatRef: string, options: WorkflowOption
 	const action: GroupChatWorkflowAction = requested[0] ?? 'show';
 	const { chatId, reply } = await runChatAction(options, () =>
 		withResolvedChat(chatRef, (client, id) =>
-			client.sendCommand<BridgeReply & { run?: GroupChatWorkflowRun | null }>(
+			client.sendCommand<WorkflowReply>(
 				{ type: 'group_chat_workflow', chatId: id, action },
 				'group_chat_workflow_result'
 			)
@@ -527,6 +547,147 @@ export async function groupChatWorkflow(chatRef: string, options: WorkflowOption
 		if (action === 'cancel') console.log(`Cancelled the workflow in ${chatId}`);
 		if (action === 'dismiss') console.log(`Dismissed the workflow banner in ${chatId}`);
 		console.log(formatWorkflowRun(run));
+	}
+}
+
+/** A stage in full, as the terminal reads it. */
+function formatWorkflowStage(run: GroupChatWorkflowRun, stage: GroupChatWorkflowStage): string {
+	const summary = run.handoffs.find((handoff) => handoff.stageId === stage.id)?.summary;
+	return [
+		`${run.plan.stages.indexOf(stage) + 1}. ${stage.name} [${run.stageStatuses[stage.id] ?? 'pending'}] (id: ${stage.id})`,
+		stage.autoRun
+			? `Auto Run: @${stage.autoRun.participantName}${stage.autoRun.filename ? ` (${stage.autoRun.filename})` : ''}`
+			: `Agents: ${stage.agents.map((agent) => `@${agent}`).join(', ')} (${stage.mode})`,
+		`Instruction: ${stage.instruction}`,
+		...(stage.expects ? [`Expected output: ${stage.expects}`] : []),
+		...(summary ? [`Result: ${summary}`] : []),
+	].join('\n');
+}
+
+/** Resolve a stage reference: its number in the plan (from 1), its ID, or its exact name. */
+export function resolveStageRef(ref: string, run: GroupChatWorkflowRun): GroupChatWorkflowStage {
+	const { stages } = run.plan;
+	const byId = stages.find((stage) => stage.id === ref);
+	const byNumber = /^\d+$/.test(ref) ? stages[Number(ref) - 1] : undefined;
+	const byName = stages.filter((stage) => stage.name.toLowerCase() === ref.toLowerCase());
+	const found = byId ?? byNumber ?? (byName.length === 1 ? byName[0] : undefined);
+	if (!found) throw new Error(`No stage matches '${ref}'. This plan has ${stages.length} stages.`);
+	return found;
+}
+
+/** A stage position the user typed (from 1) as an index. */
+function stagePosition(value: string, flag: string, json?: boolean): number {
+	if (!/^[1-9]\d*$/.test(value)) failPlain(`${flag} takes a stage number, from 1`, json);
+	return Number(value) - 1;
+}
+
+/** The stage fields the flags name. An empty --expects clears it. */
+function stageFields(options: StageOptions): Partial<GroupChatWorkflowStageFields> {
+	const { json, name, agent, mode, autoRun } = options;
+	if (options.instruction !== undefined && options.instructionFile !== undefined) {
+		failPlain('Pass --instruction or --instruction-file, not both', json);
+	}
+	if (agent?.length && autoRun !== undefined) {
+		failPlain('A stage takes --agent or --auto-run, not both', json);
+	}
+	if (options.autoRunFile !== undefined && autoRun === undefined) {
+		failPlain('--auto-run-file needs --auto-run <agent>', json);
+	}
+	if (mode !== undefined && mode !== 'serial' && mode !== 'parallel') {
+		failPlain('--mode must be serial or parallel', json);
+	}
+	const instruction = readMessage(options.instruction, options.instructionFile, json);
+	return {
+		...(name === undefined ? {} : { name }),
+		...(agent?.length ? { agents: agent, autoRun: null } : {}),
+		...(mode === undefined ? {} : { mode: mode as GroupChatWorkflowStage['mode'] }),
+		...(instruction === undefined ? {} : { instruction }),
+		...(options.expects === undefined ? {} : { expects: options.expects.trim() || null }),
+		...(autoRun === undefined
+			? {}
+			: {
+					agents: [],
+					autoRun: {
+						participantName: autoRun,
+						...(options.autoRunFile ? { filename: options.autoRunFile } : {}),
+					},
+				}),
+	};
+}
+
+/**
+ * Read a workflow stage, or change one that has not started: the Stage Strip's stage list.
+ * Field flags edit the stage, --add writes a new one, --remove and --move act on it.
+ */
+export async function groupChatStage(
+	chatRef: string,
+	stageRef: string | undefined,
+	options: StageOptions
+): Promise<void> {
+	const { json } = options;
+	const fields = stageFields(options);
+	const hasFields = Object.keys(fields).length > 0;
+	const verbs = [options.add, options.remove, options.move !== undefined].filter(Boolean).length;
+	if (verbs > 1) failPlain('Pass only one of --add, --remove, or --move', json);
+	if (hasFields && (options.remove || options.move !== undefined)) {
+		failPlain('Edit the stage in one command, and move or remove it in another', json);
+	}
+	if (options.add && stageRef !== undefined) {
+		failPlain('--add takes no stage; use --at <number> to place it', json);
+	}
+	if (!options.add && options.at !== undefined) failPlain('--at goes with --add', json);
+	if (!options.add && stageRef === undefined && (verbs > 0 || hasFields)) {
+		failPlain('Say which stage: its number, ID, or name', json);
+	}
+	const at = options.at === undefined ? undefined : stagePosition(options.at, '--at', json);
+	const to = options.move === undefined ? undefined : stagePosition(options.move, '--move', json);
+
+	const { chatId, reply } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, async (client, id) => {
+			const send = (action: GroupChatWorkflowAction, edit?: GroupChatWorkflowStageEdit) =>
+				client.sendCommand<WorkflowReply>(
+					{ type: 'group_chat_workflow', chatId: id, action, ...(edit ? { edit } : {}) },
+					'group_chat_workflow_result'
+				);
+			const shown = await send('show');
+			const run = shown.run;
+			if (!run) return { ...shown, run: null, stage: undefined };
+			const { runId } = run.plan;
+			if (options.add) {
+				const edited = await send('edit-stage', { op: 'add', runId, stage: fields, index: at });
+				const known = new Set(run.plan.stages.map((stage) => stage.id));
+				return { ...edited, stage: edited.run?.plan.stages.find((stage) => !known.has(stage.id)) };
+			}
+			if (stageRef === undefined) return { ...shown, stage: undefined };
+			const stage = resolveStageRef(stageRef, run);
+			const stageId = stage.id;
+			const edit: GroupChatWorkflowStageEdit | null = options.remove
+				? { op: 'remove', runId, stageId }
+				: to !== undefined
+					? { op: 'move', runId, stageId, index: to }
+					: hasFields
+						? { op: 'update', runId, stageId, changes: fields }
+						: null;
+			if (!edit) return { ...shown, stage };
+			const edited = await send('edit-stage', edit);
+			return { ...edited, stage: edited.run?.plan.stages.find((s) => s.id === stageId) };
+		})
+	);
+	const run = reply.run ?? null;
+	const error =
+		bridgeError(reply) ??
+		(reply.success ? undefined : reply.error || 'Stage edit refused') ??
+		(run ? undefined : 'This chat has no workflow plan.');
+	if (error) failChat(error, { chatId, run }, json);
+	if (!run) return;
+	if (json) {
+		console.log(JSON.stringify({ success: true, chatId, stage: reply.stage ?? null, run }));
+	} else if (reply.stage) {
+		console.log(formatWorkflowStage(run, reply.stage));
+	} else if (options.remove) {
+		console.log(formatWorkflowRun(run));
+	} else {
+		console.log(run.plan.stages.map((stage) => formatWorkflowStage(run, stage)).join('\n\n'));
 	}
 }
 

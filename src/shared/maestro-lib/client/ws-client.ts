@@ -43,6 +43,7 @@ import {
 	checkAgentImportInput,
 	MAX_AGENT_NAME_LENGTH,
 } from '../agents/rules';
+import { AGENT_RUN_SETTINGS_UNSUPPORTED, runSettingsIn } from '../agents/run-settings';
 import { createEventBus } from './event-bus';
 import { getAgentDisplayName } from '../../agentMetadata';
 import {
@@ -115,11 +116,13 @@ import {
 	type ExplicitHostEndpoint,
 } from './discovery';
 import {
+	AGENT_ENV_CHANNEL,
 	CUSTOM_COMMANDS_STORE_KEY,
 	THEME_STORE_KEY,
 	changedWebSettingKeys,
 	classifyFailure,
 	isUnsupportedInvokeError,
+	parseAgentEnvFrame,
 	parseBatchFrame,
 	parseProcessFrame,
 	parseTranscriptChangedFrame,
@@ -129,6 +132,13 @@ import {
 	type ProcessFrame,
 	type ProcessTarget,
 } from './bridge-frames';
+import {
+	parseChatShellRun,
+	type ChatShellCommandRequest,
+	type ChatShellErrorCode,
+	type ChatShellRun,
+} from '../../chatShellCommands';
+import { clampAgentRunTimeout, parseWireRunUsage, parseWireShellResult } from './agent-run';
 import { ClientMirror, type ProjectedAgent, type ProjectedTab } from './mirror';
 import type {
 	AgentCreateInput,
@@ -191,6 +201,29 @@ const MIN_CONSULT_TIMEOUT_MS = 10_000;
 const MAX_CONSULT_TIMEOUT_MS = 3_600_000;
 /** Extra wait on the socket so the HOST's timeout, which names the agent that went quiet, is the one that fires. */
 const CONSULT_WAIT_GRACE_MS = 15_000;
+const SHELL_COMMAND_UNSUPPORTED =
+	'This host is too old to run a shell command for another machine. Update Maestro on it.';
+
+/** What a host's refusal of a chat shell command means to a client. */
+const SHELL_FAILURE_CODES: Readonly<Record<ChatShellErrorCode, ClientErrorCode>> = {
+	SESSION_NOT_FOUND: 'not-found',
+	TAB_NOT_FOUND: 'not-found',
+	RUN_NOT_FOUND: 'not-found',
+	DISPATCH_REFUSED: 'rejected',
+	NO_ANSWER: 'timeout',
+};
+
+/**
+ * How a host may say an agent run failed; anything else reads as `failed`. The connection codes are
+ * left out: they mean the answer was lost, and only this client can say that.
+ */
+const AGENT_RUN_FAILURE_CODES = [
+	'timeout',
+	'rejected',
+	'not-found',
+	'invalid',
+	'unsupported',
+] as const;
 const DEFAULT_RECONNECT_INITIAL_MS = 500;
 const DEFAULT_RECONNECT_MAX_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -257,6 +290,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 		const args = asString(item.commandArgs);
 		const turnSettings = parseQueuedTurnSettings(item.turnSettings);
 		const images = parseQueuedTurnImages(item.images);
+		const originHost = normalizeOriginHost(item.originHost);
 		return {
 			itemId: asString(item.id) ?? '',
 			tabId: asString(item.tabId) ?? '',
@@ -277,6 +311,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 			...(item.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof item.saveToHistory === 'boolean' ? { saveToHistory: item.saveToHistory } : {}),
 			...(item.autoDrive === true ? { autoDrive: true as const } : {}),
+			...(originHost ? { originHost } : {}),
 		};
 	});
 }
@@ -377,6 +412,7 @@ function importTabWireFields(tab: AgentImportTab): Record<string, unknown> {
 	const optional: Array<[string, unknown]> = [
 		['name', tab.name],
 		['starred', tab.starred],
+		['pinnedMessages', tab.pinnedMessages],
 		['agentSessionId', tab.agentSessionId],
 		['createdAt', tab.createdAt],
 		['saveToHistory', tab.saveToHistory],
@@ -584,6 +620,8 @@ class WsMaestroClient implements MaestroClient {
 			this.tabsUpdate(agentId, tabId, patch),
 		deleteMessage: (agentId: string, tabId: string, messageId: string) =>
 			this.tabsDeleteMessage(agentId, tabId, messageId),
+		shellCommand: (agentId: string, request: Omit<ChatShellCommandRequest, 'sessionId'>) =>
+			this.tabsShellCommand(agentId, request),
 		transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 			this.tabsTranscript(agentId, tabId, options),
 	};
@@ -657,8 +695,8 @@ class WsMaestroClient implements MaestroClient {
 		steer: (chatId: string, request: GroupChatSteerRequest) =>
 			this.groupChatsSteer(chatId, request),
 		stop: (chatId: string) => this.groupChatsStop(chatId),
-		workflow: (chatId: string, action: GroupChatWorkflowAction) =>
-			this.groupChatsWorkflow(chatId, action),
+		workflow: (chatId: string, action: GroupChatWorkflowAction, edit?: unknown) =>
+			this.groupChatsWorkflow(chatId, action, edit),
 		rename: (chatId: string, name: string) => this.groupChatsRename(chatId, name),
 		remove: (chatId: string) => this.groupChatsRemove(chatId),
 	};
@@ -1438,7 +1476,7 @@ class WsMaestroClient implements MaestroClient {
 					...(Array.isArray(payload.updated) ? (payload.updated as unknown[]) : []),
 				];
 				for (const agent of agentsOf({ sessions: records })) {
-					this.emitAll(this.mirror.upsert(this.withRunningTurns(agent)));
+					this.emitAll(this.mirror.upsert(this.withReportedEnv(this.withRunningTurns(agent))));
 				}
 				if (Array.isArray(payload.removedIds)) {
 					for (const id of payload.removedIds) {
@@ -1447,6 +1485,11 @@ class WsMaestroClient implements MaestroClient {
 				}
 				return;
 			}
+			case AGENT_ENV_CHANNEL:
+				for (const { id, customEnvVars, customEnvVarsWithheld } of parseAgentEnvFrame(args)) {
+					this.emitAll(this.mirror.patchAgent(id, { customEnvVars, customEnvVarsWithheld }));
+				}
+				return;
 			case 'settings:externalChange':
 				this.emit({ type: 'settings.changed', keys: 'unknown' });
 				return;
@@ -1574,6 +1617,21 @@ class WsMaestroClient implements MaestroClient {
 			return { ...tab, state: 'busy' as const };
 		});
 		return changed ? { ...agent, aiTabs } : agent;
+	}
+
+	/**
+	 * A desktop host's live record is broadcast to every client, browsers included, so it carries no
+	 * env. It says nothing about env: keep what the host reported for this agent before. A full read
+	 * is not folded through here, since the host's own answer there is the newest report.
+	 */
+	private withReportedEnv(agent: AgentRecord): AgentRecord {
+		const known = this.mirror.getAgent(agent.id);
+		if (agent.customEnvVarsWithheld || !known?.customEnvVarsWithheld) return agent;
+		return {
+			...agent,
+			customEnvVars: known.customEnvVars,
+			customEnvVarsWithheld: known.customEnvVarsWithheld,
+		};
 	}
 
 	private handleProcessFrame(agentId: string, tabId: string, frame: ProcessFrame): void {
@@ -2057,6 +2115,14 @@ class WsMaestroClient implements MaestroClient {
 		if (patch.autoRunFolderPath !== undefined && !patch.autoRunFolderPath.trim()) {
 			return this.fail(method, 'invalid', 'The Auto Run folder cannot be empty.');
 		}
+		if (runSettingsIn(patch).length > 0) {
+			// An older host drops these and answers that it applied them.
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('agent-run-settings')) {
+				return this.fail(method, 'unsupported', AGENT_RUN_SETTINGS_UNSUPPORTED);
+			}
+		}
 
 		const applied: AgentPatchField[] = [];
 		const config = buildAgentConfigPatch(patch);
@@ -2299,6 +2365,33 @@ class WsMaestroClient implements MaestroClient {
 		);
 	}
 
+	private async tabsShellCommand(
+		agentId: string,
+		request: Omit<ChatShellCommandRequest, 'sessionId'>
+	): Promise<ClientResult<ChatShellRun>> {
+		const method: ClientMethod = 'tabs.shellCommand';
+		// An older desktop knows the message but not the run's id: a lost answer would then leave a
+		// command nobody could name, so nothing is sent.
+		const capabilities = await this.hostCapabilities(method);
+		if (!capabilities.ok) return capabilities;
+		if (!capabilities.value.includes('shell-command')) {
+			return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+		}
+		const sent = await this.send(
+			method,
+			{ type: 'chat_shell_command', ...request, sessionId: agentId },
+			'chat_shell_command_result'
+		);
+		if (!sent.ok) return sent;
+		const run = parseChatShellRun(sent.value.run);
+		if (sent.value.success === true && run) return ok(run);
+		return this.fail(
+			method,
+			SHELL_FAILURE_CODES[sent.value.code as ChatShellErrorCode] ?? 'failed',
+			asString(sent.value.error) ?? 'The host did not say what became of the command.'
+		);
+	}
+
 	private async tabsUpdate(
 		agentId: string,
 		tabId: string,
@@ -2306,6 +2399,14 @@ class WsMaestroClient implements MaestroClient {
 	): Promise<ClientResult<void>> {
 		const tabPatch = buildTabConfigPatch(patch);
 		if (Object.keys(tabPatch).length === 0) return ok(undefined);
+		if (patch.pinnedMessages !== undefined) {
+			// An older host drops the field, or refuses the patch as empty: said here in one code.
+			const capabilities = await this.hostCapabilities('tabs.update');
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('message-pins')) {
+				return this.fail('tabs.update', 'unsupported', 'This host does not keep pinned messages.');
+			}
+		}
 
 		return this.sendCheckedVoid(
 			'tabs.update',
@@ -2787,15 +2888,18 @@ class WsMaestroClient implements MaestroClient {
 		agentId: string,
 		options: HistoryListOptions = {}
 	): Promise<ClientResult<HistoryEntry[]>> {
+		const wait = options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {};
 		if (this.desktopHost()) {
 			// The project folder lets the host merge the shared History other Maestros wrote there,
 			// as the desktop's own History panel does for a local agent.
 			const agent = this.mirror.getAgent(agentId);
 			const projectPath = agent?.projectRoot || agent?.cwd || undefined;
-			const read = await this.invoke<unknown>('history.list', 'history:getAll', [
-				projectPath,
-				agentId,
-			]);
+			const read = await this.invoke<unknown>(
+				'history.list',
+				'history:getAll',
+				[projectPath, agentId],
+				wait
+			);
 			if (!read.ok) return read;
 			const entries = historyEntriesFrom(read.value);
 			return ok(options.limit !== undefined ? entries.slice(0, options.limit) : entries);
@@ -2808,7 +2912,8 @@ class WsMaestroClient implements MaestroClient {
 				...(options.limit !== undefined ? { limit: options.limit } : {}),
 			},
 			'get_history_result',
-			(reply) => ok(historyEntriesFrom(reply.entries))
+			(reply) => ok(historyEntriesFrom(reply.entries)),
+			wait
 		);
 	}
 
@@ -3235,12 +3340,13 @@ class WsMaestroClient implements MaestroClient {
 
 	private async groupChatsWorkflow(
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	): Promise<ClientResult<GroupChatWorkflowRun | null>> {
 		const method: ClientMethod = 'groupChats.workflow';
 		const sent = await this.send(
 			method,
-			{ type: 'group_chat_workflow', chatId, action },
+			{ type: 'group_chat_workflow', chatId, action, ...(edit === undefined ? {} : { edit }) },
 			'group_chat_workflow_result'
 		);
 		if (!sent.ok) return sent;
@@ -3284,10 +3390,34 @@ class WsMaestroClient implements MaestroClient {
 		if (input.fromAgentId && input.fromAgentId === input.targetAgentId) {
 			return this.fail(method, 'invalid', 'An agent cannot consult itself.');
 		}
-		const timeoutMs = Math.min(
-			Math.max(input.timeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS, MIN_CONSULT_TIMEOUT_MS),
-			MAX_CONSULT_TIMEOUT_MS
-		);
+		if (input.agentRun) {
+			// An older host drops the field and would answer a read-only consult: ask it nothing.
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('agent-run')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to run a turn for another machine. Update Maestro on it.'
+				);
+			}
+			if (input.agentRun.images?.length && !capabilities.value.includes('agent-run-images')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to take images with this turn. Update Maestro on it, or send the message without them.'
+				);
+			}
+			if (input.agentRun.shell && !capabilities.value.includes('shell-command')) {
+				return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+			}
+		}
+		const timeoutMs = input.agentRun
+			? clampAgentRunTimeout(input.timeoutMs, input.agentRun.shell !== undefined)
+			: Math.min(
+					Math.max(input.timeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS, MIN_CONSULT_TIMEOUT_MS),
+					MAX_CONSULT_TIMEOUT_MS
+				);
 		const sent = await this.send(
 			method,
 			{
@@ -3305,6 +3435,7 @@ class WsMaestroClient implements MaestroClient {
 				...(input.handoffAnswer !== undefined ? { handoffAnswer: input.handoffAnswer } : {}),
 				...(input.sideQuestion === true ? { sideQuestion: true } : {}),
 				...(input.targetTabId ? { targetTabId: input.targetTabId } : {}),
+				...(input.agentRun ? { agentRun: input.agentRun } : {}),
 			},
 			'cross_agent_ask_result',
 			{ timeoutMs: timeoutMs + CONSULT_WAIT_GRACE_MS }
@@ -3312,7 +3443,25 @@ class WsMaestroClient implements MaestroClient {
 		if (!sent.ok) return sent;
 		const reply = sent.value;
 		const agentName = asString(reply.targetAgentName);
-		if (reply.success === true) return ok({ answer: asString(reply.answer) ?? '', agentName });
+		if (reply.success === true) {
+			const agentSessionId = asString(reply.agentSessionId);
+			const usage = parseWireRunUsage(reply.usage);
+			const shell = parseWireShellResult(reply.shell);
+			if (input.agentRun?.shell && !shell) {
+				return this.fail(method, 'failed', 'The host did not say how the command ended.');
+			}
+			return ok({
+				answer: asString(reply.answer) ?? '',
+				agentName,
+				...(agentSessionId ? { agentSessionId } : {}),
+				...(usage ? { usage } : {}),
+				...(shell ? { shell } : {}),
+			});
+		}
+		if (input.agentRun) {
+			const code = AGENT_RUN_FAILURE_CODES.find((known) => known === reply.errorCode) ?? 'failed';
+			return this.fail(method, code, asString(reply.error) ?? 'The run failed.');
+		}
 		const who = agentName ?? 'the agent';
 		if (reply.canceled === true) {
 			return this.fail(method, 'rejected', `The consult with ${who} was stopped.`);

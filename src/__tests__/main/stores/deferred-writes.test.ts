@@ -23,7 +23,15 @@ import os from 'os';
 import path from 'path';
 import type Store from 'electron-store';
 
+const captureMessage = vi.fn();
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+	captureMessage: (...args: unknown[]) => captureMessage(...args),
+}));
+
 import {
+	MAX_STALLED_WRITES,
+	WRITE_STALL_MS,
 	deferStoreWrites,
 	serializeWithMemoizedArray,
 	sweepOrphanTempFiles,
@@ -408,6 +416,65 @@ describe('deferStoreWrites', () => {
 
 		expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
 		expect(writer.hasPendingWrite()).toBe(false);
+	});
+
+	describe('a write that never settles', () => {
+		const originalWriteFile = fsp.writeFile.bind(fsp);
+		/** The next `count` async writes hang until released; the rest go through. */
+		function hangWrites(count: number): Array<() => void> {
+			const releases: Array<() => void> = [];
+			const spy = vi.spyOn(fsp, 'writeFile');
+			for (let i = 0; i < count; i++) {
+				spy.mockImplementationOnce(async (...args) => {
+					await new Promise<void>((resolve) => releases.push(resolve));
+					return originalWriteFile(...args);
+				});
+			}
+			return releases;
+		}
+
+		beforeEach(() => {
+			captureMessage.mockReset();
+			vi.useFakeTimers();
+		});
+		afterEach(() => void vi.useRealTimers());
+
+		it('is reported, and the newest document is written without it', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(1);
+			writer.store.set('sessions', [{ id: 'old' }]);
+			const flush = writer.flushAsync();
+			await vi.advanceTimersByTimeAsync(300);
+			writer.store.set('sessions', [{ id: 'new' }]);
+			expect(captureMessage).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(WRITE_STALL_MS);
+			await flush;
+			expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
+			expect(captureMessage).toHaveBeenCalledTimes(1);
+
+			// The stuck write comes back: it must not put the older document over the newer one.
+			releases[0]();
+			await vi.waitFor(() => expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']));
+			expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
+		});
+
+		it('fails the save past the limit instead of hanging, and still lands when the disk returns', async () => {
+			const writer = deferStoreWrites(makeStore({ sessions: [] }), 'sessions');
+			const releases = hangWrites(MAX_STALLED_WRITES);
+			writer.store.set('sessions', [{ id: 'a' }]);
+			const flush = writer.flushAsync().then(
+				() => 'saved',
+				(error: { code?: string }) => error.code
+			);
+			await vi.advanceTimersByTimeAsync(300 + MAX_STALLED_WRITES * (WRITE_STALL_MS + 100));
+			expect(await flush).toBe('ESTALLED');
+			expect(writer.hasPendingWrite()).toBe(true);
+			// Slow, not dead: the write that comes back is newer than the file, so it lands.
+			for (const release of releases) release();
+			await vi.waitFor(() => expect(readFile()).toEqual({ sessions: [{ id: 'a' }] }));
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(writer.hasPendingWrite()).toBe(false);
+		});
 	});
 
 	it('reflects writes in subsequent reads before they reach disk', () => {

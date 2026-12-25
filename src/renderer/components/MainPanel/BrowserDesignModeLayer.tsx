@@ -50,11 +50,12 @@
  * crumbs, so the move back onto the page to click it does not undo the walk
  * (see `selectAncestor`).
  *
- * The card's "To" dropdown (`targets`, shown when the agent has more than one
- * AI tab) picks the AI tab the pick goes to, filterable by name. It starts on
- * the agent's composer target, and a choice holds for every pick until the
- * layer unmounts, so "Add and Pick Another" and Queue keep sending to it. A
- * chosen tab that closes falls back to the default.
+ * The card's "To" dropdown (`targets`) picks the AI tab the pick goes to,
+ * filterable by name. It starts on New Tab, or on the active tab while picks
+ * wait unsent in its composer. The tab a pick landed in, chosen or new, takes
+ * every pick after it until the layer unmounts, so "Add and Pick Another" and
+ * Queue build on one conversation instead of opening a tab each. A chosen tab
+ * that closes falls back to the default.
  *
  * Queue (`onQueue`) is for the user who lines up many fixes while the agent
  * works: the pick goes to the agent's execution queue as a message of its own,
@@ -122,19 +123,20 @@ export interface BrowserDesignModeLayerProps {
 	 * Hand a pick (an element, or a region the user dragged out) to the agent.
 	 * `keepPicking` keeps the user picking here; otherwise the caller shows the
 	 * message, which takes the tab off screen (Design Mode stays on and re-arms
-	 * when the tab is shown again). `targetTabId` is the AI tab chosen in the
-	 * card's "To" dropdown, or undefined for the agent's default. Resolves false
-	 * when nothing was delivered (the card stays open).
+	 * when the tab is shown again). `targetTabId` is what the card's "To"
+	 * dropdown shows (an AI tab, or `NEW_AI_TAB`), or undefined without
+	 * `targets`. Resolves the id of the AI tab the pick landed in, or null when
+	 * nothing was delivered (the card stays open).
 	 */
 	onDeliver: (
 		capture: DesignPickCapture,
 		note: string,
 		keepPicking: boolean,
 		targetTabId?: string
-	) => Promise<boolean>;
+	) => Promise<string | null>;
 	/**
 	 * Queue a pick as its own message and stay in Design Mode. `targetTabId` as
-	 * for `onDeliver`. Resolves the name of the tab it was queued on, or null
+	 * for `onDeliver`. Resolves the tab it was queued on, or null
 	 * when nothing was queued (the card stays open). Leave it out where the host
 	 * cannot queue.
 	 */
@@ -142,10 +144,10 @@ export interface BrowserDesignModeLayerProps {
 		capture: DesignPickCapture,
 		note: string,
 		targetTabId?: string
-	) => Promise<{ tabName: string } | null>;
+	) => Promise<{ aiTabId: string; tabName: string } | null>;
 	/**
-	 * The agent's AI tabs for the card's "To" dropdown, and the one a pick goes
-	 * to by default. Left out, or with one tab, the card has no dropdown.
+	 * The agent's AI tabs for the card's "To" dropdown, and where a pick goes by
+	 * default. Left out, the card has no dropdown.
 	 */
 	targets?: DesignPickTargets;
 }
@@ -492,15 +494,14 @@ export function BrowserDesignModeLayer({
 	// pick time, so its frozen outline is scaled right even when no hover
 	// outline preceded it.
 	const [card, setCard] = useState<{ capture: DesignPickCapture; scale: number } | null>(null);
-	// The AI tab chosen in the card's "To" dropdown; null follows the default.
-	// A choice whose tab has since closed (or been hidden) is dropped, never
-	// swapped for another tab.
+	// The card's "To" choice: what the user picked, then the tab the last pick
+	// landed in; null follows the default. A choice whose tab has since closed (or
+	// been hidden) falls back to the default, which the dropdown shows.
 	const [chosenTabId, setChosenTabId] = useState<string | null>(null);
-	const targetTabs = targets?.tabs ?? [];
-	const chosenTarget =
-		chosenTabId && targetTabs.some((tab) => tab.id === chosenTabId) ? chosenTabId : undefined;
-	const shownTargetId = chosenTarget ?? targets?.defaultTabId ?? null;
-	const targetOptions = aiTabTargetOptions(targetTabs, targets?.defaultTabId);
+	const targetOptions = targets ? aiTabTargetOptions(targets.tabs, targets.activeTabId) : [];
+	const targetTabId = targetOptions.some((option) => option.value === chosenTabId)
+		? (chosenTabId ?? undefined)
+		: targets?.defaultTabId;
 	// A ref, not the `picking` state: a click and an Enter in the same tick must
 	// not both start a pick.
 	const pickingRef = useRef(false);
@@ -1107,8 +1108,9 @@ export function BrowserDesignModeLayer({
 	const deliver = useCallback(
 		(keepPicking: boolean) =>
 			handOff(async (capture) => {
-				const ok = await onDeliver(capture, note, keepPicking, chosenTarget);
-				if (!ok || !mountedRef.current) return;
+				const aiTabId = await onDeliver(capture, note, keepPicking, targetTabId);
+				if (!aiTabId || !mountedRef.current) return;
+				setChosenTabId(aiTabId);
 				if (keepPicking) {
 					closeCard();
 					return;
@@ -1118,20 +1120,22 @@ export function BrowserDesignModeLayer({
 				// taking it back here would race the composer's focus request.
 				dropCard();
 			}),
-		[handOff, note, onDeliver, chosenTarget, closeCard, dropCard]
+		[handOff, note, onDeliver, targetTabId, closeCard, dropCard]
 	);
 
 	const queue = useCallback(async () => {
 		if (!onQueue) return;
 		await handOff(async (capture) => {
-			const queued = await onQueue(capture, note, chosenTarget);
+			const queued = await onQueue(capture, note, targetTabId);
 			if (!queued) return; // The card stays open; the host already said why.
 			// The pick is queued whether or not the layer is still mounted, so the
 			// user is told either way.
 			notifyCenterFlash({ message: `Queued for ${queued.tabName}`, color: 'green' });
-			if (mountedRef.current) closeCard();
+			if (!mountedRef.current) return;
+			setChosenTabId(queued.aiTabId);
+			closeCard();
 		});
-	}, [handOff, note, onQueue, chosenTarget, closeCard]);
+	}, [handOff, note, onQueue, targetTabId, closeCard]);
 
 	const handleLayerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
 		if (card) {
@@ -1565,12 +1569,12 @@ export function BrowserDesignModeLayer({
 						data-testid="browser-tab-design-mode-note"
 					/>
 					<div className="flex flex-wrap items-center justify-end gap-2">
-						{targetOptions.length > 1 ? (
+						{targets ? (
 							<div className="mr-auto min-w-0 max-w-[14rem] flex">
 								<FilterableSelect
 									theme={theme}
 									options={targetOptions}
-									value={shownTargetId}
+									value={targetTabId ?? null}
 									onChange={setChosenTabId}
 									prefix="To"
 									emptyLabel="Choose a tab"

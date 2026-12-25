@@ -232,6 +232,8 @@ export async function loadResumableSession(
 			{
 				offset: 0,
 				limit: TRANSCRIPT_RESUME_READ_LIMIT,
+				// The tab keeps only text and images (transcriptMessagesToLogEntries).
+				omitToolUse: true,
 				...(options.ownerAgentId === undefined ? {} : { ownerAgentId: options.ownerAgentId }),
 				...(toolType === 'grok' && binding
 					? { nativeSessionBinding: structuredClone(binding) }

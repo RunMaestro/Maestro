@@ -24,7 +24,7 @@ export interface ProjectedTab {
 	state?: 'idle' | 'busy';
 	/** A headless host's live turn start (`withLiveTabState`). */
 	thinkingStartTime?: number;
-	/** A desktop host's own retry holds the tab's failed turn (`AITabRecord.retryPending`). */
+	/** The host's own retry holds the tab's failed turn (`AITabRecord.retryPending`). */
 	retryPending?: boolean;
 	/** Entry ids a delete removed from the tab (`AITabRecord.deletedEntryIds`). */
 	deletedEntryIds?: string[];

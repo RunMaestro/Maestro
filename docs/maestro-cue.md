@@ -165,6 +165,8 @@ The Pipeline Graph tab visualizes your Cue subscriptions as a node graph - trigg
 
 Each pipeline is color-coded and labeled. Trigger nodes show the event type and configuration (glob patterns, schedule times, etc.), while agent nodes show the provider type. Pipelines from all agents are displayed together so you can see cross-agent relationships at a glance.
 
+A connection is marked **Paused** when its subscription is switched off (`enabled: false`), and **Auto Run** when it starts an Auto Run instead of sending a prompt. Hover over the Auto Run mark to see its documents. The graph shows both but does not edit them.
+
 In the **All Pipelines** view, pipelines are grouped by the agent that owns them, with a labeled box around each agent's group. A pipeline can involve several agents but sits in only one place on the map: its home is the agent whose `cue.yaml` declares it (or, for an unsaved pipeline, its first agent).
 
 ### Picking What to Show

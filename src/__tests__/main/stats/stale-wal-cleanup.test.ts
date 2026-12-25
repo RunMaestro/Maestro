@@ -1,11 +1,10 @@
 /**
- * Regression tests for stale WAL/SHM sidecar cleanup (MAESTRO-TX).
+ * Regression tests for removing the stale WAL/SHM sidecars of a BACKUP (MAESTRO-TX).
  *
- * `removeStaleWalFiles` runs before the database is opened so a leftover WAL
- * from a crashed run can't trigger a false corruption verdict. It is
- * best-effort: SQLite recovers from a live WAL on its own, so a failed unlink
- * must not fail startup and must not page us. EBUSY is the normal Windows
- * result when a second instance still holds the database open.
+ * Recovery removes them before it validates a backup, so a leftover cannot fail a
+ * good one. It is best-effort: a failed unlink must not stop the recovery, and must
+ * not page us when another process holds the file (EBUSY, the normal Windows
+ * result). The live database keeps its WAL: see `wal-replay.test.ts`.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -42,7 +41,7 @@ vi.mock('fs', async () =>
 		unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
 		statSync: vi.fn(() => ({ size: 1024 })),
 		readFileSync: vi.fn(() => String(Date.now())),
-		readdirSync: vi.fn(() => [] as string[]),
+		readdirSync: vi.fn(() => ['stats.db.daily.2026-01-02']),
 	})
 );
 
@@ -65,36 +64,44 @@ function errnoError(code: string): NodeJS.ErrnoException {
 	return Object.assign(new Error(`${code}: sidecar unlink failed`), { code });
 }
 
-describe('stale WAL/SHM sidecar cleanup', () => {
+const CORRUPT = Object.assign(new Error('database disk image is malformed'), {
+	code: 'SQLITE_CORRUPT',
+});
+
+/** Start on a damaged database, with a backup whose sidecars fail to unlink with `code`. */
+function recoverWithSidecarError(code: string): StatsDB {
+	mockDb.pragma.mockImplementationOnce(() => {
+		throw CORRUPT;
+	});
+	mockFsUnlinkSync.mockImplementation((file: unknown) => {
+		if (/daily.*-(wal|shm)$/.test(String(file))) throw errnoError(code);
+	});
+	const db = new StatsDB();
+	db.initialize();
+	return db;
+}
+
+const reportedCodes = () =>
+	mockCaptureException.mock.calls.map(([error]) => (error as NodeJS.ErrnoException).code);
+
+describe('stale WAL/SHM sidecars of a backup', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockFsExistsSync.mockReturnValue(true);
-		mockDb.pragma.mockReturnValue([{ quick_check: 'ok' }] as never);
+		mockDb.pragma.mockReturnValue([{ integrity_check: 'ok' }] as never);
 	});
 
 	it.each(['EBUSY', 'EPERM', 'EACCES', 'EROFS', 'ENOENT'])(
 		'does not report %s to Sentry - the sidecar is held or protected, not corrupt',
 		(code) => {
-			mockFsUnlinkSync.mockImplementation(() => {
-				throw errnoError(code);
-			});
-
-			const db = new StatsDB();
-			expect(() => db.initialize()).not.toThrow();
-
-			expect(mockCaptureException).not.toHaveBeenCalled();
+			expect(recoverWithSidecarError(code).isReady()).toBe(true);
+			expect(mockFsUnlinkSync.mock.calls.some(([f]) => /daily.*-wal$/.test(String(f)))).toBe(true);
+			expect(reportedCodes()).toEqual(['SQLITE_CORRUPT']);
 		}
 	);
 
 	it('still reports an unexpected sidecar failure to Sentry', () => {
-		mockFsUnlinkSync.mockImplementation(() => {
-			throw errnoError('EIO');
-		});
-
-		const db = new StatsDB();
-		db.initialize();
-
-		expect(mockCaptureException).toHaveBeenCalledTimes(1);
-		expect(mockCaptureException.mock.calls[0][0]).toMatchObject({ code: 'EIO' });
+		recoverWithSidecarError('EIO');
+		expect(reportedCodes()).toEqual(['SQLITE_CORRUPT', 'EIO']);
 	});
 });

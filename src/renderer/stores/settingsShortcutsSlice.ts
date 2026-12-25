@@ -161,6 +161,12 @@ const SHORTCUT_DEFAULT_REMAPS: Record<string, { fromKeys: string[][]; toKeys: st
 		],
 		toKeys: ['Alt', 'Meta', 'f'],
 	},
+	// Tasks shipped on Opt+Cmd+K, which New Sketch Book also claims, so some builds
+	// left it unbound. `[]` is listed for the reason given above.
+	taskBrowser: {
+		fromKeys: [['Alt', 'Meta', 'k'], []],
+		toKeys: ['Alt', 'Meta', 'x'],
+	},
 	tileTerminalBelow: {
 		fromKeys: [[], ['Meta', 'Shift', 'j']],
 		toKeys: ['Control', 'Meta', 'j'],

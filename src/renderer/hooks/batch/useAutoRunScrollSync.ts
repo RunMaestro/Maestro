@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import type { MarkdownEditorHandle } from '../../components/FilePreview/markdownEditor';
+import { updateSessionWith } from '../../stores/sessionStore';
 
 export interface UseAutoRunScrollSyncParams {
+	/** The agent whose document is shown. The editor position is recorded on this agent. */
+	sessionId: string;
+	selectedFile: string | null;
 	mode: 'edit' | 'preview';
 	setMode: (mode: 'edit' | 'preview') => void;
 	editorRef: RefObject<MarkdownEditorHandle | null>;
@@ -28,6 +32,8 @@ export interface UseAutoRunScrollSyncReturn {
 }
 
 export function useAutoRunScrollSync({
+	sessionId,
+	selectedFile,
 	mode,
 	setMode,
 	editorRef,
@@ -41,8 +47,59 @@ export function useAutoRunScrollSync({
 	onStateChange,
 }: UseAutoRunScrollSyncParams): UseAutoRunScrollSyncReturn {
 	const previewScrollPosRef = useRef(initialPreviewScrollPos);
+	// Where the editor is, or was when it was last open. The preview replaces the
+	// editor, so asking the editor itself there would answer 0.
 	const editScrollPosRef = useRef(initialEditScrollPos);
+	const cursorPosRef = useRef(initialCursorPosition);
 	const previewScrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const readEditorPosition = useCallback(() => {
+		if (!editorRef.current) return;
+		cursorPosRef.current = editorRef.current.getCaret();
+		editScrollPosRef.current = editorRef.current.getScrollTop();
+	}, [editorRef]);
+
+	// An update that takes the editor away has done so before any effect of this
+	// hook runs, so read the position while that update is still rendering.
+	const shownRef = useRef({ sessionId, selectedFile, mode });
+	const shown = shownRef.current;
+	if (shown.sessionId !== sessionId || shown.selectedFile !== selectedFile || shown.mode !== mode) {
+		readEditorPosition();
+		shownRef.current = { sessionId, selectedFile, mode };
+	}
+
+	// Record the editor position when this document leaves the screen (another
+	// panel tab, another agent). It goes to the agent it was read from, never to
+	// "the active agent": on an agent switch that is already the next one.
+	const ownerRef = useRef(sessionId);
+	useLayoutEffect(() => {
+		if (ownerRef.current !== sessionId) {
+			ownerRef.current = sessionId;
+			cursorPosRef.current = initialCursorPosition;
+			editScrollPosRef.current = initialEditScrollPos;
+			previewScrollPosRef.current = initialPreviewScrollPos;
+		}
+		return () => {
+			// A pending preview report would land on whichever agent is active by then
+			if (previewScrollDebounceRef.current) clearTimeout(previewScrollDebounceRef.current);
+
+			readEditorPosition();
+			const autoRunCursorPosition = cursorPosRef.current;
+			const autoRunEditScrollPos = editScrollPosRef.current;
+			// The next document of the same agent starts from its top
+			cursorPosRef.current = 0;
+			editScrollPosRef.current = 0;
+
+			updateSessionWith(sessionId, (session) =>
+				// The record may already name the next document, which this is not a position in
+				(session.autoRunSelectedFile ?? null) !== selectedFile ||
+				((session.autoRunCursorPosition ?? 0) === autoRunCursorPosition &&
+					(session.autoRunEditScrollPos ?? 0) === autoRunEditScrollPos)
+					? session
+					: { ...session, autoRunCursorPosition, autoRunEditScrollPos }
+			);
+		};
+	}, [sessionId, selectedFile]);
 
 	// Switch mode with scroll position synchronization
 	const switchMode = useCallback(
@@ -71,6 +128,7 @@ export function useAutoRunScrollSync({
 					previewRef.current.scrollTop = newScrollTop;
 					previewScrollPosRef.current = newScrollTop;
 				} else if (newMode === 'edit' && editorRef.current) {
+					editorRef.current.setSelection(cursorPosRef.current, cursorPosRef.current);
 					editorRef.current.setScrollPercent(scrollPercent);
 					editScrollPosRef.current = editorRef.current.getScrollTop();
 				}
@@ -78,8 +136,8 @@ export function useAutoRunScrollSync({
 				if (onStateChange) {
 					onStateChange({
 						mode: newMode,
-						cursorPosition: editorRef.current?.getCaret() || 0,
-						editScrollPos: editorRef.current?.getScrollTop() || 0,
+						cursorPosition: cursorPosRef.current,
+						editScrollPos: editScrollPosRef.current,
 						previewScrollPos: previewRef.current?.scrollTop || 0,
 					});
 				}
@@ -108,8 +166,8 @@ export function useAutoRunScrollSync({
 				if (onStateChange && previewRef.current) {
 					onStateChange({
 						mode,
-						cursorPosition: editorRef.current?.getCaret() || 0,
-						editScrollPos: editorRef.current?.getScrollTop() || 0,
+						cursorPosition: cursorPosRef.current,
+						editScrollPos: editScrollPosRef.current,
 						previewScrollPos: previewRef.current.scrollTop,
 					});
 				}
@@ -117,35 +175,22 @@ export function useAutoRunScrollSync({
 		}
 	}, [mode, onStateChange]);
 
-	// Cleanup debounce timer on unmount
-	useEffect(() => {
-		return () => {
-			if (previewScrollDebounceRef.current) {
-				clearTimeout(previewScrollDebounceRef.current);
-			}
-		};
-	}, []);
-
-	// Restore cursor and scroll positions when component mounts
-	// Each restore is independently guarded by its own condition
+	// Restore cursor and scroll positions when the panel opens or changes agent
 	useEffect(() => {
 		// CodeMirror measures its content after mount, so a scrollTop written in
 		// the same frame lands on an unmeasured (height 0) scroller and is lost.
 		// One frame later the doc has height and the offset sticks.
-		requestAnimationFrame(() => {
+		const frame = requestAnimationFrame(() => {
 			if (editorRef.current) {
-				if (initialCursorPosition > 0) {
-					editorRef.current.setSelection(initialCursorPosition, initialCursorPosition);
-				}
-				if (initialEditScrollPos > 0) {
-					editorRef.current.setScrollTop(initialEditScrollPos);
-				}
+				editorRef.current.setSelection(cursorPosRef.current, cursorPosRef.current);
+				editorRef.current.setScrollTop(editScrollPosRef.current);
 			}
-			if (previewRef.current && initialPreviewScrollPos > 0) {
-				previewRef.current.scrollTop = initialPreviewScrollPos;
+			if (previewRef.current) {
+				previewRef.current.scrollTop = previewScrollPosRef.current;
 			}
 		});
-	}, []);
+		return () => cancelAnimationFrame(frame);
+	}, [sessionId]);
 
 	// Restore scroll position after content changes cause ReactMarkdown to rebuild DOM
 	// useLayoutEffect runs synchronously after DOM mutations but before paint

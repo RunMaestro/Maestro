@@ -96,9 +96,10 @@ export function createBrowserTabRemoteApi() {
 		sendRemoteOpenTerminalTabResponse: (
 			responseChannel: string,
 			success: boolean,
-			tabId?: string
+			tabId?: string,
+			error?: string
 		): void => {
-			ipcRenderer.send(responseChannel, { success, tabId });
+			ipcRenderer.send(responseChannel, { success, tabId, ...(error && { error }) });
 		},
 
 		/**

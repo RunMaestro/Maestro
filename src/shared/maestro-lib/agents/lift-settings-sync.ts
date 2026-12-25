@@ -25,7 +25,9 @@
  * remote (`liftRemoteCwd()`), a playbook folder only inside it (`liftedAutoRunFolder()`), and env
  * vars the person set on the agent. A secret env var crosses only when the host already holds it
  * (a lift `--with-env` sent it); one the lift withheld stays here. A host env var this agent never
- * set (a provider-level default the lift folded in) is never pulled or removed. Not synced: the
+ * set (a provider-level default the lift folded in) is never pulled or removed. A desktop host
+ * names its secret vars without their values, and an older one reports no env at all: nothing is
+ * decided about a var that cannot be read. Not synced: the
  * Left Bar group (each machine has its own groups), the SSH settings (the host agent runs there),
  * and the maestro-p binary path (a path on this machine).
  *
@@ -37,8 +39,19 @@
  * Pure: no I/O, no clock. The caller runs the actions, applies the pull, and keeps the baseline.
  */
 
-import { isSecretEnvKey, isBlankEnvKey, isBlankEnvValue } from '../../agentEnvironment';
+import {
+	isBlankEnvKey,
+	isBlankEnvValue,
+	isEnvKeepList,
+	isSecretEnvKey,
+} from '../../agentEnvironment';
+import {
+	accessLabel,
+	normalizeAdditionalDirectories,
+	readAdditionalDirectories,
+} from '../../additionalDirectories';
 import { canonicalJson } from '../../canonicalJson';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 import { isCodexTransport } from '../../codexTransport';
 import {
 	normalizePeerAgents,
@@ -47,14 +60,21 @@ import {
 	PEER_GRANT_FIELDS,
 	type PeerGrantField,
 } from '../../peerAgents';
-import type { PeerAccess, PeerAgent } from '../../types';
+import type { AdditionalDirectory, PeerAccess, PeerAgent } from '../../types';
 import type { PeerAgentAction } from '../client/peer-actions';
-import type { AgentPatch, AgentPatchField, TabPatch, TurnOverrides } from '../client/types';
+import type {
+	AgentPatch,
+	AgentPatchField,
+	HostKind,
+	TabPatch,
+	TurnOverrides,
+} from '../client/types';
 import { isHarnessControlMode } from '../providers/native-control';
 import { visibleAiTabsOf } from '../store/read-stores';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import { readLiftedTo } from './lift-pointer';
 import { liftedAutoRunFolder, liftRemoteCwd } from './lift-plan';
+import { AGENT_RUN_SETTINGS, isAgentRunSetting } from './run-settings';
 
 /** A setting's value, normalized so "unset" has one spelling on both sides. */
 export type SyncValue = string | number | boolean | undefined;
@@ -107,6 +127,13 @@ export interface LiftSyncInput {
 	baseline?: LiftSyncBaseline;
 	awaiting?: Readonly<Record<string, LiftSyncEcho>>;
 	resolutions?: Readonly<Record<string, LiftSyncResolution>>;
+	/** The host's record says nothing about env (`hostEnvUnknown()`): env vars are left alone. */
+	envUnknown?: boolean;
+	/**
+	 * The host stores the run settings (`agent-run-settings`). Without it they are left alone: such
+	 * a host's record lacks them because it never kept them, not because someone cleared them.
+	 */
+	hostTakesRunSettings?: boolean;
 	now: number;
 }
 
@@ -149,8 +176,44 @@ function flag(value: unknown): true | undefined {
 	return value === true ? true : undefined;
 }
 
+function off(value: unknown): false | undefined {
+	return value === false ? false : undefined;
+}
+
 function bool(value: unknown): boolean | undefined {
 	return typeof value === 'boolean' ? value : undefined;
+}
+
+const ADDITIONAL_DIRECTORIES = 'additionalDirectories';
+
+/**
+ * The directory grants as one value: a `SyncValue` is a scalar, and a list is compared whole. The
+ * text is the same for equal lists, whatever order a record keeps its keys in.
+ */
+function encodeDirectories(value: unknown): string | undefined {
+	const dirs = normalizeAdditionalDirectories(readAdditionalDirectories(value));
+	return dirs ? canonicalJson(dirs) : undefined;
+}
+
+function decodeDirectories(value: SyncValue): AdditionalDirectory[] | undefined {
+	if (typeof value !== 'string') return undefined;
+	try {
+		return readAdditionalDirectories(JSON.parse(value));
+	} catch {
+		return undefined;
+	}
+}
+
+/** A field's value as a person reads it, or undefined when it is not set. */
+export function liftSyncValueText(id: string, value: SyncValue | null): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value === 'boolean') return value ? 'On' : 'Off';
+	if (id !== ADDITIONAL_DIRECTORIES) return String(value);
+	return decodeDirectories(value)
+		?.map(
+			(dir) => `${dir.path} (${accessLabel(dir)})${dir.description ? `: ${dir.description}` : ''}`
+		)
+		.join('\n');
 }
 
 interface AgentFieldSpec {
@@ -396,6 +459,35 @@ const AGENT_FIELDS: readonly AgentFieldSpec[] = [
 	peerGrantSpec('worktreePeerAccess', 'Worktree peer grant'),
 	peerGrantSpec('allPeerAccess', 'All-agents peer grant'),
 	nullable('peerDescription', 'peerDescription', 'How peers see this agent', str, true),
+	{
+		key: ADDITIONAL_DIRECTORIES,
+		field: 'additionalDirectories',
+		label: 'Additional directories',
+		read: (record) => encodeDirectories(record.additionalDirectories),
+		toPatch: (value) => ({ additionalDirectories: decodeDirectories(value) ?? null }),
+	},
+	// Agent Resilience is on unless it was switched off (`resilienceEnabled()`), so on reads as unset.
+	nullable(
+		'retryOnAvailabilityErrors',
+		'retryOnAvailabilityErrors',
+		'Agent Resilience: outages',
+		off
+	),
+	nullable('retryOnTokenExhaustion', 'retryOnTokenExhaustion', 'Agent Resilience: quota', off),
+	nullable('codexAutoResetOnExhaustion', 'codexAutoResetOnExhaustion', 'Codex auto reset', flag),
+	{
+		key: 'cyberAccessProgram',
+		field: 'cyberAccessProgram',
+		label: 'Cyber access program',
+		// A host refuses one on any other provider, and with it the whole update.
+		read: (record) =>
+			record.toolType === 'codex' && isCodexCyberAccessProgram(record.cyberAccessProgram)
+				? record.cyberAccessProgram
+				: undefined,
+		toPatch: (value) => ({
+			cyberAccessProgram: isCodexCyberAccessProgram(value) ? value : null,
+		}),
+	},
 ];
 
 const AGENT_FIELD_BY_KEY = new Map(AGENT_FIELDS.map((spec) => [spec.key, spec]));
@@ -487,6 +579,23 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 		scope: 'machine',
 		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
 	},
+	additionalDirectories: {
+		scope: 'shared',
+		why: 'What the provider on the host may reach; the host leaves out a directory it does not have.',
+	},
+	retryOnAvailabilityErrors: {
+		scope: 'shared',
+		why: 'The host runs the turn, so the host sends it again after an outage.',
+	},
+	retryOnTokenExhaustion: {
+		scope: 'shared',
+		why: 'The host runs the turn, so the host sends it again when the quota is back.',
+	},
+	codexAutoResetOnExhaustion: {
+		scope: 'shared',
+		why: "It spends the reset credits of the host's Codex account; only a desktop host does that.",
+	},
+	cyberAccessProgram: { scope: 'shared', why: 'The agent default; a tab override is personal.' },
 };
 
 /**
@@ -517,6 +626,10 @@ export const TAB_PATCH_FEDERATION: Readonly<Record<keyof TabPatch, FederationSet
 		scope: 'shared',
 		why: "Context the conversation's next turn carries (a merge), whoever sends it.",
 	},
+	pinnedMessages: {
+		scope: 'shared',
+		why: 'Marks on the one conversation, like its star; the tab on the host keeps them.',
+	},
 };
 
 /**
@@ -539,13 +652,8 @@ export const TURN_OVERRIDE_FIELDS: Readonly<
  * by adding the field to `AgentPatch`, the host, and `AGENT_PATCH_FEDERATION`.
  */
 export const HOSTED_SETTINGS_NOT_YET_SYNCED = {
-	additionalDirectories: 'Extra directories the provider may read; no host field yet.',
-	retryOnAvailabilityErrors: 'Agent Resilience retry on 529 and outages; no host field yet.',
-	retryOnTokenExhaustion: 'Agent Resilience retry on quota; no host field yet.',
-	cyberAccessProgram:
-		"The agent's own Codex Cyber Access Program; a tab's choice does travel, with each message.",
-	codexAutoResetOnExhaustion: "Spends this machine's Codex reset credits; no host field yet.",
-	customEnvVarsDisabled: 'Env vars parked with the eye button; the host keeps only live ones.',
+	customEnvVarsDisabled:
+		'Env vars parked with the eye button. No turn reads one, and a value may be a secret, so it stays here; the lift plan names them.',
 	tierTargets:
 		"Where a low, medium or high task launches; a tier can name this machine's Local Models sources, and the host has no field yet.",
 } as const satisfies Readonly<Record<string, string>>;
@@ -726,6 +834,7 @@ const IMPORT_GAP_KEYS: ReadonlySet<string> = new Set([
 	'peerAgents',
 	...PEER_GRANT_FIELDS,
 	'peerDescription',
+	...AGENT_RUN_SETTINGS,
 ]);
 
 /**
@@ -784,6 +893,29 @@ function envOf(record: AgentRecord): Record<string, string> {
 		env[key] = value;
 	}
 	return env;
+}
+
+/** The env var names the host says it holds and does not show, or undefined when it reported none. */
+function envWithheldBy(host: AgentRecord): string[] | undefined {
+	const names: unknown = host.customEnvVarsWithheld;
+	return isEnvKeepList(names) ? names : undefined;
+}
+
+/**
+ * Whether a host's record says nothing about the agent's env. A headless host sends its records
+ * whole, so "no env" there is an answer. A desktop host strips env from what it sends unless it
+ * reports it (`customEnvVarsWithheld`), so without that report, and from a host whose kind is not
+ * known, an empty env must not be read as one.
+ */
+export function hostEnvUnknown(hostKind: HostKind | undefined, host: AgentRecord): boolean {
+	if (envWithheldBy(host)) return false;
+	return hostKind !== 'headless' && hostKind !== 'in-process';
+}
+
+/** Whether `id` is an env var whose value on the host cannot be read, so nothing settles it. */
+export function isUnreadHostEnv(id: string, host: AgentRecord, envUnknown: boolean): boolean {
+	if (!id.startsWith(ENV_PREFIX)) return false;
+	return envUnknown || envWithheldBy(host)?.includes(id.slice(ENV_PREFIX.length)) === true;
 }
 
 export function fromStored(value: StoredSyncValue | undefined): SyncValue {
@@ -858,6 +990,17 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	const pushed: LiftSyncPlan['pushed'] = {};
 	const pull: LiftSyncPull = { agent: {}, env: {}, tabs: {} };
 	const conflicts: LiftSyncConflict[] = [];
+	/** Fields never compared before whose missing value is known to be "unset", not a difference. */
+	const added = new Set<string>();
+	/**
+	 * A field followed only since a later build, on an agent synced before: whichever side has no
+	 * value never had one, so the other side's is sent or taken instead of asked about.
+	 */
+	const meetNewField = (id: string, l: SyncValue, r: SyncValue) => {
+		if (!prior || id in prior.values || (l !== undefined && r !== undefined)) return;
+		added.add(id);
+		values[id] = null;
+	};
 	let pulls = false;
 
 	/**
@@ -876,7 +1019,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 			values[id] = toStored(l);
 			return { decision: 'same', value: l };
 		}
-		const known = prior !== undefined && id in prior.values;
+		const known = prior !== undefined && (id in prior.values || added.has(id));
 		if (resolution) {
 			if (resolution.take === 'host') {
 				values[id] = toStored(r);
@@ -889,7 +1032,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 				pulls = true;
 				return { decision: 'pull', value: r };
 			}
-			if (known) values[id] = prior.values[id];
+			if (known) values[id] = prior.values[id] ?? null;
 			else delete values[id];
 			pushed[id] = { local: chosen, host: r };
 			if (chosen !== l) {
@@ -941,8 +1084,10 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	const agentIds: string[] = [];
 	const fieldIds: Partial<Record<AgentPatchField, string[]>> = {};
 	for (const spec of AGENT_FIELDS) {
+		if (isAgentRunSetting(spec.key) && !input.hostTakesRunSettings) continue;
 		const l = spec.read(local, input.peerIds);
 		const r = spec.read(host);
+		if (isAgentRunSetting(spec.key)) meetNewField(spec.key, l, r);
 		const { decision, value } = decide(
 			spec.key,
 			l,
@@ -965,12 +1110,25 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	// -- env vars, one field per name ----------------------------------------
 	const localEnv = envOf(local);
 	const hostEnv = envOf(host);
-	const scope = new Set([...Object.keys(localEnv), ...(prior?.envKeys ?? [])]);
+	const withheld = envWithheldBy(host);
+	const followed = new Set(prior?.envKeys ?? []);
+	const scope = new Set([...Object.keys(localEnv), ...followed]);
 	const envKeys: string[] = [];
 	const envChanges: Record<string, string | undefined> = {};
 	for (const key of [...scope].sort()) {
+		if (input.envUnknown === true || withheld?.includes(key)) {
+			// Nothing to compare with: what was followed stays followed. A name found here before the
+			// first comparison is followed too, so it is not taken for one added later.
+			if (!prior || followed.has(key)) envKeys.push(key);
+			continue;
+		}
 		if (isSecretEnvKey(key) && !(key in hostEnv)) continue;
 		const id = envId(key);
+		// A var added here since the last sync, which the host has never had: sent, not asked about.
+		if (prior && !followed.has(key) && !(id in prior.values) && !(key in hostEnv)) {
+			added.add(id);
+			values[id] = null;
+		}
 		const { decision, value } = decide(id, localEnv[key], hostEnv[key], () => true, false);
 		let after: SyncValue = localEnv[key];
 		if (decision === 'push') {
@@ -988,7 +1146,8 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	}
 	const envChangeKeys = Object.keys(envChanges);
 	if (envChangeKeys.length > 0) {
-		// The patch replaces the host's whole map, so what this agent does not follow is kept.
+		// The patch replaces the host's whole map, so what this agent does not follow is kept, and
+		// the host is told to keep what it did not show.
 		const next: Record<string, string> = {};
 		const raw = host.customEnvVars;
 		if (raw && typeof raw === 'object') {
@@ -1001,7 +1160,11 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 			if (value === undefined) delete next[key];
 			else next[key] = value;
 		}
-		agentPatch = { ...agentPatch, env: Object.keys(next).length > 0 ? next : null };
+		agentPatch = {
+			...agentPatch,
+			env: Object.keys(next).length > 0 ? next : null,
+			...(withheld ? { envKeep: withheld } : {}),
+		};
 		const ids = envChangeKeys.map(envId);
 		agentIds.push(...ids);
 		fieldIds.env = ids;
@@ -1083,6 +1246,10 @@ export function applyLiftSyncPull<T extends AgentRecord>(
 				next.sessionSshRemoteConfig = { ...ssh, workingDirOverride: value };
 				continue;
 			}
+		}
+		if (key === ADDITIONAL_DIRECTORIES) {
+			setOrDelete(next, key, decodeDirectories(value as SyncValue));
+			continue;
 		}
 		setOrDelete(next, key, value);
 	}

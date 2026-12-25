@@ -23,13 +23,13 @@
 
 import { OPENWAKEWORD_BASE_ID } from '../../../shared/local-models/model-catalog';
 import { modelFilePath } from '../../local-models/model-store';
+import { loadOnnxWorkerRuntime } from '../../local-models/runtime/onnx-worker-session';
 import {
 	ALWAYS_ON_ONNX_SESSION_OPTIONS,
 	type OnnxSessionOptions,
 } from '../../local-models/runtime/onnx-types';
 import { logger } from '../../utils/logger';
 import { WAKE_WORD_PROVIDER_ID } from '../models/capability-gate';
-import { loadVoiceRuntime } from '../providers/local/runtime';
 import {
 	EMBEDDING_WINDOW_MEL_FRAMES,
 	MEL_FRAMES_PER_HOP,
@@ -100,6 +100,10 @@ export interface WakeFrontEndModels {
 /**
  * Load the runtime and both graphs, or null when either is missing.
  *
+ * Each graph runs in its own worker thread. The runtime's promise API infers
+ * synchronously, so on the main thread these graphs took a fifth of its busy
+ * time for as long as hands-free was on.
+ *
  * Missing is the ordinary state of a machine that has not opted into
  * hands-free. The capability gate is where that becomes a sentence the user can
  * act on, so this says so in the log and returns nothing.
@@ -107,13 +111,14 @@ export interface WakeFrontEndModels {
 export async function loadWakeFrontEndModels(): Promise<WakeFrontEndModels | null> {
 	let ort: OnnxRuntime;
 	try {
-		ort = await loadVoiceRuntime<OnnxRuntime>('onnx', WAKE_WORD_PROVIDER_ID);
+		ort = (await loadOnnxWorkerRuntime(WAKE_WORD_PROVIDER_ID)) as OnnxRuntime;
 	} catch (err) {
 		logger.info(`Wake word runtime unavailable: ${(err as Error).message}`, LOG_CONTEXT);
 		return null;
 	}
+	let mel: OnnxSession | null = null;
 	try {
-		const mel = await ort.InferenceSession.create(
+		mel = await ort.InferenceSession.create(
 			modelFilePath(OPENWAKEWORD_BASE_ID, 'melspectrogram.onnx'),
 			ALWAYS_ON_ONNX_SESSION_OPTIONS
 		);
@@ -124,6 +129,8 @@ export async function loadWakeFrontEndModels(): Promise<WakeFrontEndModels | nul
 		return { ort, mel, embedding };
 	} catch (err) {
 		logger.info(`Wake word models unavailable: ${(err as Error).message}`, LOG_CONTEXT);
+		// The first graph may already hold a worker thread.
+		await mel?.release?.();
 		return null;
 	}
 }

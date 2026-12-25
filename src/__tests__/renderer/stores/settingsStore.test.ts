@@ -3423,6 +3423,19 @@ describe('settingsStore', () => {
 			expect(shortcuts.jumpToBottom.keys).toEqual(['Meta', 'Shift', 'j']);
 		});
 
+		it.each([
+			['the old Opt+Cmd+K default', ['Alt', 'Meta', 'k']],
+			['an inherited unbound default', []],
+		])('moves Tasks to Opt+Cmd+X from %s', async (_from, keys) => {
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				shortcuts: { taskBrowser: { id: 'taskBrowser', label: 'Tasks', keys } },
+			});
+
+			await loadAllSettings();
+
+			expect(useSettingsStore.getState().shortcuts.taskBrowser.keys).toEqual(['Alt', 'Meta', 'x']);
+		});
+
 		it('leaves a user-customized New Group Chat binding alone', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				shortcuts: {

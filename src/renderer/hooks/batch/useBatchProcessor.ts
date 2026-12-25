@@ -333,7 +333,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun, endFailedRun } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -397,6 +397,7 @@ export function useBatchProcessor({
 		onComplete,
 		onPRResult,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Goal-Driven Auto Run orchestrator. Shares the same lifecycle dependency
@@ -420,6 +421,7 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Single public entry point. The presence of `config.goalConfig` selects goal

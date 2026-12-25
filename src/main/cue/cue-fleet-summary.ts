@@ -186,7 +186,7 @@ export function getCueFleetSummary(
 	// `runsOn` includes fan-out targets, so a deleted or switched-off
 	// subscription still drops out. Open streaks only (a closed one is a
 	// subscription whose newest run worked), at the alert threshold or under
-	// it: Flows and Needs Attention both read this one list.
+	// it: the flows and Needs Attention both read this one list.
 	const openStreaks = streaks.filter(
 		(streak) =>
 			streak.consecutiveFailures > 0 &&
@@ -235,8 +235,8 @@ export function getCueFleetSummary(
 		streaks: openStreaks,
 		nextFireAt: nextFireOf,
 	});
-	// Needs Attention reads Flows' rows (orphans) and the same streaks, then
-	// hands its verdict back to the rows: one answer for both panels.
+	// Needs Attention reads the flows' orphan rows and the same streaks, then
+	// hands its verdict back to the rows: one answer for the Dashboard and the CLI.
 	const attention = deriveCueAttention({
 		nowMs,
 		fleetSubs,

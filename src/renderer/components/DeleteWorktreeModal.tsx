@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { Theme, Session } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -9,13 +9,19 @@ import {
 	getStatusForeground,
 	transparentize,
 } from '../../shared/colorContrast';
+import {
+	describeWorktreeRemovalRisks,
+	worktreeRemovalNeedsForce,
+	type WorktreeRemovalStatus,
+} from '../../shared/worktreeRemoval';
+import { checkWorktreeRemoval, worktreeDeletionBlocker } from '../services/worktreeRemoval';
 
 interface DeleteWorktreeModalProps {
 	theme: Theme;
 	session: Session;
 	onClose: () => void;
 	onConfirm: () => void;
-	onConfirmAndDelete: () => Promise<void>;
+	onConfirmAndDelete: (options: { force: boolean }) => Promise<void>;
 }
 
 /**
@@ -25,6 +31,9 @@ interface DeleteWorktreeModalProps {
  * - Cancel: Close without action
  * - Confirm: Remove the sub-agent but keep the worktree directory on disk
  * - Confirm and Delete on Disk: Remove the sub-agent AND delete the worktree directory
+ *
+ * The folder is checked when the dialog opens. Work the deletion would destroy is
+ * listed, and the person must tick the box under it before the folder can go.
  */
 export function DeleteWorktreeModal({
 	theme,
@@ -36,6 +45,25 @@ export function DeleteWorktreeModal({
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
 	const [isDeleting, setIsDeleting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [status, setStatus] = useState<WorktreeRemovalStatus | null>(null);
+	const [removalRefused, setRemovalRefused] = useState(false);
+	const [deleteAnyway, setDeleteAnyway] = useState(false);
+	const blocker = worktreeDeletionBlocker(session);
+	const risks = status ? describeWorktreeRemovalRisks(status) : [];
+	const needsForce = removalRefused || (status !== null && worktreeRemovalNeedsForce(status));
+	const canDelete = !blocker && status !== null && (!needsForce || deleteAnyway);
+
+	useEffect(() => {
+		if (blocker) return;
+		let stale = false;
+		void checkWorktreeRemoval(session).then((result) => {
+			if (!stale) setStatus(result);
+		});
+		return () => {
+			stale = true;
+		};
+		// One check per opened dialog: the agent's record changes on every streamed chunk.
+	}, [session.id, blocker]);
 	const errorFg = getStatusForeground(theme.colors, 'error');
 	const softErrorBg = transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6);
 	const softErrorFg = contrastForegroundOn(softErrorBg, theme.colors);
@@ -46,13 +74,17 @@ export function DeleteWorktreeModal({
 	};
 
 	const handleConfirmAndDelete = async () => {
+		if (!canDelete) return;
 		setIsDeleting(true);
 		setError(null);
 		try {
-			await onConfirmAndDelete();
+			await onConfirmAndDelete({ force: needsForce });
 			onClose();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Failed to delete worktree');
+			// Work that appeared after the check, or a folder git will not remove.
+			setRemovalRefused(true);
+			setDeleteAnyway(false);
 			setIsDeleting(false);
 		}
 	};
@@ -124,13 +156,14 @@ export function DeleteWorktreeModal({
 							<button
 								type="button"
 								onClick={handleConfirmAndDelete}
+								disabled={!canDelete}
 								onKeyDown={(e) => {
 									if (e.key === 'Enter') {
 										e.stopPropagation();
 										handleConfirmAndDelete();
 									}
 								}}
-								className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap"
+								className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 								style={{
 									backgroundColor: theme.colors.error,
 									color: errorFg,
@@ -150,7 +183,7 @@ export function DeleteWorktreeModal({
 				>
 					<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.error }} />
 				</div>
-				<div className="space-y-3">
+				<div className="min-w-0 flex-1 space-y-3">
 					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
 						Delete worktree session "<span className="font-semibold">{session.name}</span>"?
 					</p>
@@ -176,10 +209,45 @@ export function DeleteWorktreeModal({
 							{session.cwd}
 						</p>
 					)}
+					{!blocker && status === null && (
+						<p
+							className="text-xs flex items-center gap-1.5"
+							style={{ color: theme.colors.textDim }}
+						>
+							<Spinner size={12} />
+							Checking for uncommitted work...
+						</p>
+					)}
+					{(blocker || risks.length > 0) && (
+						<div
+							role="status"
+							className="text-xs space-y-1 px-2 py-1.5 rounded border select-text"
+							style={{
+								borderColor: needsForce ? theme.colors.error : theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+						>
+							{blocker ? <p>{blocker}</p> : risks.map((risk) => <p key={risk}>{risk}</p>)}
+						</div>
+					)}
 					{error && (
 						<p className="text-xs" style={{ color: theme.colors.error }}>
 							{error}
 						</p>
+					)}
+					{!blocker && needsForce && (
+						<label
+							className="flex items-center gap-2 text-xs cursor-pointer"
+							style={{ color: theme.colors.textMain }}
+						>
+							<input
+								type="checkbox"
+								checked={deleteAnyway}
+								disabled={isDeleting}
+								onChange={(e) => setDeleteAnyway(e.target.checked)}
+							/>
+							Delete the folder anyway
+						</label>
 					)}
 				</div>
 			</div>

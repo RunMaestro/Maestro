@@ -460,6 +460,33 @@ export async function withPeerAgent<T>(
 	}
 }
 
+/** What a hosted agent's host answered a read with, or why it could not be asked. */
+export type HostedRead<T> = { peer: string; value: T } | { peer: string; error: string };
+
+/**
+ * Read a local id's data from the host its agent runs on. Undefined, at once, for an agent that
+ * runs from here; an unreachable host is an `error` for the caller to name beside the older data
+ * this machine has.
+ */
+export function readFromHost<T>(
+	agent: { liftedTo?: unknown },
+	read: (resolved: ResolvedPeerAgent) => Promise<T>
+): Promise<HostedRead<T>> | undefined {
+	let target: PeerTarget | undefined;
+	try {
+		target = liftedPeerTarget(agent);
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return Promise.resolve({ peer: error.peer ?? 'host', error: error.message });
+	}
+	if (!target) return undefined;
+	const { peer } = target;
+	return withPeerAgent(target, read).then(
+		(value) => ({ peer, value }),
+		(error) => ({ peer, error: error instanceof Error ? error.message : String(error) })
+	);
+}
+
 /**
  * The host tab a `--tab` (or a tab argument) names on a peer's agent: an exact id, a unique
  * prefix, or `active` (the agent's active tab). Throws a message that names the problem.

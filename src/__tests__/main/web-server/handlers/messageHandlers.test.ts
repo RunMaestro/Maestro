@@ -844,6 +844,24 @@ describe('WebSocketMessageHandler', () => {
 		handler.setCallbacks(callbacks);
 	});
 
+	const lastReply = (target: WebClient = client): Record<string, any> => {
+		const calls = vi.mocked(target.socket.send).mock.calls;
+		return JSON.parse(String(calls[calls.length - 1][0]));
+	};
+
+	const sendAndAwaitReply = async (
+		message: Record<string, unknown>,
+		target: WebClient = client
+	) => {
+		const before = vi.mocked(target.socket.send).mock.calls.length;
+		handler.handleMessage(target, message as WebClientMessage);
+		await vi.waitFor(
+			() => expect(vi.mocked(target.socket.send).mock.calls.length).toBeGreaterThan(before),
+			{ interval: 5 }
+		);
+		return lastReply(target);
+	};
+
 	it.each(['station', 'hosted', 'local'] as const)(
 		'answers the bridge removal request for a %s row',
 		async (kind) => {
@@ -2840,25 +2858,8 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Open Browser Tab (Web → Desktop)', () => {
-		const lastReply = (target: WebClient = client): Record<string, any> => {
-			const calls = vi.mocked(target.socket.send).mock.calls;
-			return JSON.parse(String(calls[calls.length - 1][0]));
-		};
-
 		const sendSync = (message: Record<string, unknown>, target: WebClient = client) => {
 			handler.handleMessage(target, message as WebClientMessage);
-			return lastReply(target);
-		};
-
-		const sendAndAwaitReply = async (
-			message: Record<string, unknown>,
-			target: WebClient = client
-		) => {
-			const before = vi.mocked(target.socket.send).mock.calls.length;
-			handler.handleMessage(target, message as WebClientMessage);
-			await vi.waitFor(() =>
-				expect(vi.mocked(target.socket.send).mock.calls.length).toBeGreaterThan(before)
-			);
 			return lastReply(target);
 		};
 
@@ -4124,7 +4125,19 @@ describe('WebSocketMessageHandler', () => {
 						requestId: 'req-w1',
 					});
 				});
-				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve', undefined);
+			});
+
+			it('passes a stage edit through', async () => {
+				const edit = { op: 'remove', stageId: 'a' };
+				await sendAndAwaitReply({
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'edit-stage',
+					edit,
+					requestId: 'req-w4',
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'edit-stage', edit);
 			});
 
 			it('answers a refusal as a result with its reason', async () => {
@@ -5088,7 +5101,7 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
-		it('forwards the hosted-turn mark after the agent-text slot, filling the empty slots', async () => {
+		it('forwards the hosted-turn mark in the last slot, filling the empty slots', async () => {
 			handler.handleMessage(client, {
 				type: 'enqueue_command',
 				sessionId: 'session-1',
@@ -5108,6 +5121,7 @@ describe('WebSocketMessageHandler', () => {
 					undefined,
 					true,
 					false,
+					undefined,
 					undefined,
 					undefined,
 					undefined,
@@ -5149,6 +5163,26 @@ describe('WebSocketMessageHandler', () => {
 					{ agentContext: 'Replies:\nBackend: the cache is fine.' }
 				);
 			});
+		});
+
+		it('forwards the computer a message was sent from, and drops one that is not a hostname', async () => {
+			const send = (command: string, originHost: unknown) =>
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command,
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					originHost,
+				});
+			send('Mine', ' laptop.local ');
+			send('Other', 'bad\u0007host');
+
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(2));
+			const [named, unnamed] = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(named[14]).toBe('laptop.local');
+			expect(unnamed[14]).toBeUndefined();
 		});
 
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
@@ -5436,15 +5470,24 @@ describe('WebSocketMessageHandler', () => {
 		);
 
 		it('names what it does beyond the base protocol, as the headless host does (M16)', async () => {
-			handler.handleMessage(client, { type: 'host_capabilities', requestId: 'r1' });
-			await vi.waitFor(() =>
-				expect(lastSend()).toMatchObject({
-					type: 'host_capabilities_result',
-					requestId: 'r1',
-					success: true,
-					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen', 'auto-drive-mark'],
-				})
-			);
+			const response = await sendAndAwaitReply({ type: 'host_capabilities', requestId: 'r1' });
+			expect(response).toMatchObject({
+				type: 'host_capabilities_result',
+				requestId: 'r1',
+				success: true,
+				capabilities: [
+					'turn-agent-text',
+					'import-held',
+					'import-durable',
+					'scoped-tab-reopen',
+					'auto-drive-mark',
+					'agent-run',
+					'agent-run-images',
+					'shell-command',
+					'message-pins',
+					'agent-run-settings',
+				],
+			});
 		});
 
 		it('forwards sessionId/command/tab/background to the callback and replies with queue info', async () => {
@@ -8298,6 +8341,14 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.requestId).toBe('req-1');
 		});
 
+		it('passes the tab a poller waits for to the callback', () => {
+			(callbacks.listDesktopSessions as any).mockReturnValue([]);
+			handler.handleMessage(client, { type: 'list_desktop_sessions', awaitTabId: 'tab-new' });
+			expect(callbacks.listDesktopSessions).toHaveBeenLastCalledWith({ awaitTabId: 'tab-new' });
+			handler.handleMessage(client, { type: 'list_desktop_sessions' });
+			expect(callbacks.listDesktopSessions).toHaveBeenLastCalledWith(undefined);
+		});
+
 		it('preserves the versioned native owner census and its original host capture time', () => {
 			const snapshot = {
 				supervisionVersion: 1,
@@ -8372,14 +8423,6 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Get Session History (CLI → Desktop)', () => {
-		const sendAndAwaitReply = async (message: Record<string, unknown>) => {
-			const sent = vi.mocked(client.socket.send).mock.calls;
-			const before = sent.length;
-			handler.handleMessage(client, message as WebClientMessage);
-			await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), { interval: 5 });
-			return JSON.parse(sent[sent.length - 1][0] as string);
-		};
-
 		const mockHistory = {
 			tabId: 'tab-1',
 			sessionId: 'tab-1',

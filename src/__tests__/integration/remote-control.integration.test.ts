@@ -9,18 +9,31 @@
  * 2. Desktop → Web: Responses/state changes from desktop are broadcast to web clients
  * 3. Round-trip: Full cycle of command → processing → broadcast
  *
- * Run with: RUN_INTEGRATION_TESTS=true npm run test:integration -- --testNamePattern="Remote Control"
+ * Run with: npm run test:integration -- --testNamePattern="Remote Control"
  *
  * @vitest-environment node
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import WebSocket from 'ws';
 import { WebServer } from '../../main/web-server';
+import { WebUserStore, setWebUserStoreForTests } from '../../main/web-server/auth/web-user-store';
 import type { Theme, ThemeId } from '../../shared/theme-types';
 
-// Skip if not running integration tests
-const runTests = process.env.RUN_INTEGRATION_TESTS === 'true';
+// The server keeps paired devices in the app's data folder; give it an empty one.
+const isolated = vi.hoisted(() => ({ directory: '' }));
+vi.mock('electron', () => ({
+	app: { getPath: () => isolated.directory, getVersion: () => '0.0.0-test' },
+}));
+
+// start() installs the IPC-bridge fanout, which needs Electron.
+vi.mock('../../main/web-server/handlers/bridgeHandlers', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../main/web-server/handlers/bridgeHandlers')>()),
+	installWebContentsBridgeHook: vi.fn(),
+}));
 
 // Mock the logger to prevent noise in test output
 vi.mock('../../main/utils/logger', () => ({
@@ -94,11 +107,19 @@ const TEST_TABS: TestTab[] = [
 	},
 ];
 
-describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
+/** `background`: a web client's own action moves the desktop's view. */
+const IN_VIEW = false;
+/** The rest of a plain send: no tab, not forced, no images, in view, no mention routing. */
+const PLAIN_SEND = [undefined, false, undefined, IN_VIEW, undefined];
+
+describe('Remote Control Integration Tests', () => {
 	let server: WebServer;
 	let wsUrl: string;
 
 	beforeEach(async () => {
+		isolated.directory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-control-'));
+		vi.stubEnv('MAESTRO_USER_DATA', isolated.directory);
+		setWebUserStoreForTests(new WebUserStore(path.join(isolated.directory, 'web-users.json')));
 		// Create fresh server with random port
 		server = new WebServer(0);
 
@@ -136,6 +157,9 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 	afterEach(async () => {
 		await server.stop();
+		setWebUserStoreForTests(null);
+		vi.unstubAllEnvs();
+		rmSync(isolated.directory, { recursive: true, force: true });
 	});
 
 	/**
@@ -230,7 +254,8 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 			expect(desktopCallback).toHaveBeenCalledWith(
 				'session-1',
 				'Hello from the web interface!',
-				'ai'
+				'ai',
+				...PLAIN_SEND
 			);
 
 			// Verify web received confirmation
@@ -281,7 +306,12 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 			const response = await responsePromise;
 
-			expect(desktopCallback).toHaveBeenCalledWith('session-1', 'ls -la', 'terminal');
+			expect(desktopCallback).toHaveBeenCalledWith(
+				'session-1',
+				'ls -la',
+				'terminal',
+				...PLAIN_SEND
+			);
 			expect(response.success).toBe(true);
 
 			client.close();
@@ -432,7 +462,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 			const response = await responsePromise;
 
-			expect(desktopCallback).toHaveBeenCalledWith('session-1');
+			expect(desktopCallback).toHaveBeenCalledWith('session-1', IN_VIEW);
 			expect(response.success).toBe(true);
 
 			client.close();
@@ -489,7 +519,11 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Web → Desktop: Mode Switching', () => {
 		it('should notify desktop when web switches to terminal mode', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.registerCallbacks({ switchMode: desktopCallback });
+			const startTerminal = vi.fn().mockResolvedValue({ success: true, pid: 1 });
+			server.registerCallbacks({
+				switchMode: desktopCallback,
+				spawnTerminalForWeb: startTerminal,
+			});
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -504,7 +538,9 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 			const response = await responsePromise;
 
-			expect(desktopCallback).toHaveBeenCalledWith('session-1', 'terminal');
+			expect(desktopCallback).toHaveBeenCalledWith('session-1', 'terminal', IN_VIEW);
+			// The switch counts only when the web client also has a terminal to type in
+			expect(startTerminal).toHaveBeenCalledWith('session-1', { cwd: '/test/project' });
 			expect(response.success).toBe(true);
 
 			client.close();
@@ -527,7 +563,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 			const response = await responsePromise;
 
-			expect(desktopCallback).toHaveBeenCalledWith('session-1', 'ai');
+			expect(desktopCallback).toHaveBeenCalledWith('session-1', 'ai', IN_VIEW);
 			expect(response.success).toBe(true);
 
 			client.close();

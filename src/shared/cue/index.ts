@@ -2,6 +2,7 @@ export * from './contracts';
 export * from './cue-summary';
 export * from './gate';
 export * from './injection-screen';
+export * from './editor-carried-fields';
 export * from './failure-streak';
 export * from './foreign-subscriptions';
 export * from './policy-contracts';

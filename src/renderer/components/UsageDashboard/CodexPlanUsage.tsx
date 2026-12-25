@@ -1,5 +1,5 @@
 /**
- * CodexPlanUsage - the OpenAI Usage tab: ChatGPT/Codex plan quota per account.
+ * CodexPlanUsage - the OpenAI group of the Provider Usage tab: ChatGPT/Codex plan quota per account.
  *
  * One row per `CODEX_HOME` account, with a bar for the session window, the
  * weekly window, and any extra named limit the endpoint reports. The panel is
@@ -141,10 +141,8 @@ const CodexAvailableCredits = memo(function CodexAvailableCredits({
 
 const CODEX_PLAN_CONFIG: PlanUsageConfig<CodexUsageSnapshot> = {
 	providerId: 'codex',
-	footerTab: 'codex-usage',
 	testIdPrefix: 'codex-plan',
 	providerLabel: 'Codex',
-	heading: 'Codex Plan Usage',
 	accountDirPrefix: '.codex',
 	useSnapshots: () => useCodexUsageStore((s) => s.snapshots),
 	useBusy: () => useCodexUsageStore((s) => s.refreshing || s.sampling),

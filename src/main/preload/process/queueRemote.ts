@@ -38,6 +38,8 @@ export function createQueueRemoteApi() {
 				agentText?: TurnAgentText,
 				/** The id a Federation sender named for the message's entry (`TurnInput.entryId`). */
 				entryId?: string,
+				/** The computer the person sent it from (`TurnInput.originHost`). */
+				originHost?: string,
 				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 				hostedTurn?: boolean
 			) => void
@@ -60,6 +62,7 @@ export function createQueueRemoteApi() {
 					turnOverrides,
 					agentText,
 					entryId,
+					originHost,
 					hostedTurn
 				) => {
 					try {
@@ -77,9 +80,11 @@ export function createQueueRemoteApi() {
 							dispatchCallback,
 							control,
 						];
-						if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
-						if (agentText || entryId || hostedTurn) args.push(agentText);
-						if (entryId || hostedTurn) args.push(entryId);
+						if (turnOverrides || agentText || entryId || originHost || hostedTurn)
+							args.push(turnOverrides);
+						if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
+						if (entryId || originHost || hostedTurn) args.push(entryId);
+						if (originHost || hostedTurn) args.push(originHost);
 						if (hostedTurn) args.push(true);
 						callback(...args);
 					} catch (error) {

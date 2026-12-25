@@ -20,6 +20,7 @@ import type {
 	StatsAggregation,
 	StatsTimeRange,
 	StatsTable,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	UsageExportFormat,
@@ -123,6 +124,8 @@ export function createStatsApi() {
 		recordImageAnnotation: invoke<[createdAt: number], string | null>('record-image-annotation'),
 		recordResilience: invoke<[event: ResilienceEvent], string | null>('record-resilience'),
 		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
+		recordAutoDrive: invoke<[event: AutoDriveEvent], string | null>('record-auto-drive'),
+		getAutoDrive: invoke<[range: StatsTimeRange], AutoDriveEvent[]>('get-auto-drive'),
 		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
 		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),
 		recordSessionCreated: invoke<[event: SessionCreatedEvent], string | null>(

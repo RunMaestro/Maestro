@@ -2,7 +2,7 @@
  * SourceDistributionChart ("Query Source")
  *
  * Donut showing where the range's AI work came from: Interactive (a prompt you
- * typed), Auto Run, and Cue (when the Cue Encore Feature is on).
+ * typed), Auto Run/Drive, and Cue (when the Cue Encore Feature is on).
  *
  * Queries and Time read the per-source split the main process merges from the
  * stats DB and the Cue DB (`DelegationTotals`), the same numbers the summary
@@ -15,7 +15,7 @@
 import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
-import type { DelegationTotals } from '../../../shared/delegation';
+import { AUTO_SLICE_LABEL, type DelegationTotals } from '../../../shared/delegation';
 import type { CueStatsSourceTotals } from '../../../shared/cue-stats-types';
 import {
 	MetricModeToggle,
@@ -28,6 +28,7 @@ import { useTokenSeries } from './TokenSeriesContext';
 import { ChartLoadingOverlay } from './ChartLoadingOverlay';
 import { DistributionDonut, type DonutSliceDatum } from './DistributionDonut';
 import { ChartCard } from './primitives';
+import { DONUT_HEADER_INSET } from './chartUtils';
 import { delegationColors } from './delegationColors';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 
@@ -57,10 +58,10 @@ interface SourceDistributionChartProps {
 	/** Input + output tokens across Cue runs in range, for Tokens mode. */
 	cueTokens?: number | null;
 	/**
-	 * Set when the range reaches further back than Cue keeps its run history: the
-	 * Cue slice then only covers the last N days, and the chart says so.
+	 * Set when the range starts before Cue statistics do (`cueStatsStartNote()`):
+	 * the Cue slice then covers only part of the range, and the chart says so.
 	 */
-	cueRetentionDays?: number | null;
+	cueStatsNote?: string | null;
 }
 
 export const SourceDistributionChart = memo(function SourceDistributionChart({
@@ -70,7 +71,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 	delegation = null,
 	includeCue = false,
 	cueTokens = null,
-	cueRetentionDays = null,
+	cueStatsNote = null,
 }: SourceDistributionChartProps) {
 	const stored = usePersistedChoice(METRIC_STORAGE_KEY, METRIC_MODES, 'count');
 	const modes = useMemo<ChartMetricMode[]>(
@@ -113,7 +114,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 		const v = values();
 		const result: DonutSliceDatum[] = [
 			{ key: 'interactive', label: 'Interactive', value: v.interactive, color: colors.interactive },
-			{ key: 'auto', label: 'Auto Run', value: v.auto, color: colors.autoRun },
+			{ key: 'auto', label: AUTO_SLICE_LABEL, value: v.auto, color: colors.autoRun },
 		];
 		if (includeCue) result.push({ key: 'cue', label: 'Cue', value: v.cue, color: colors.cue });
 		return result;
@@ -137,28 +138,32 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 			title="Query Source"
 			headerClassName="flex flex-wrap items-center justify-between gap-2 mb-4"
 			headerRight={
-				<MetricModeToggle
-					mode={metricMode}
-					onChange={stored.setValue}
-					theme={theme}
-					modes={modes}
-					labels={OVERVIEW_METRIC_LABELS}
-					tokensLoading={tokensLoading}
-				/>
+				// Lines the toggle's right edge up with the centered donut + legend block.
+				<div style={{ marginRight: DONUT_HEADER_INSET }}>
+					<MetricModeToggle
+						mode={metricMode}
+						onChange={stored.setValue}
+						theme={theme}
+						modes={modes}
+						labels={OVERVIEW_METRIC_LABELS}
+						tokensLoading={tokensLoading}
+					/>
+				</div>
 			}
 			role="figure"
 			ariaLabel={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${
-				includeCue ? 'Interactive, Auto Run, and Cue' : 'Interactive and Auto Run'
+				includeCue
+					? `Interactive, ${AUTO_SLICE_LABEL}, and Cue`
+					: `Interactive and ${AUTO_SLICE_LABEL}`
 			}.`}
 			footer={
-				includeCue && cueRetentionDays != null ? (
+				includeCue && cueStatsNote ? (
 					<p
 						className="mt-3 text-2xs"
 						style={{ color: theme.colors.textDim }}
-						data-testid="source-cue-retention"
+						data-testid="source-cue-stats-note"
 					>
-						Cue keeps {cueRetentionDays} days of run history, so the Cue slice covers only the last{' '}
-						{cueRetentionDays} days of this range.
+						{cueStatsNote}, so the Cue slice covers only part of this range.
 					</p>
 				) : undefined
 			}

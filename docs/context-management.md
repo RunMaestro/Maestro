@@ -248,12 +248,12 @@ It lists the instruction files, skills, memory and MCP servers it found for the 
 
 ## Merging Sessions
 
-Combine context from multiple sessions or tabs into one:
+Bring the conversation of the tab you are on into another tab:
 
 1. **Hover over** a tab → **"Context: Merge Into"**, or use **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Context: Merge Into"
-2. Search for or select the target session/tab from the modal
+2. Search for or select the tab that receives the context
 3. Review the merge preview showing estimated token count
-4. Optionally enable **Clean context** to remove duplicates and reduce size
+4. Leave **Clean context** on to have the AI remove duplicates and reduce size first, or turn it off to merge the conversation as it is
 5. Click **"Merge Into"**
 
 ![Merge Modal](./screenshots/tab-merge.png)
@@ -265,19 +265,20 @@ The modal shows:
 - **Token estimate** - Shows source size and estimated size after cleaning
 - **Agent grouping** - Tabs organized by agent with tab counts
 
-The merged context creates a new tab in the target session with conversation history from both sources. Use this to consolidate related conversations or bring context from an older session into a current one.
+The context goes into the tab you picked. No new tab is created. Maestro opens that tab, adds a "Context merged from ..." line to it, and sends its agent the context with a short message that asks it to review the context and say when it is ready. The tab you merged from stays open and unchanged.
 
 **What gets merged:**
 
-- Full conversation history (user messages and AI responses)
-- Token estimates are shown before merge to help you stay within context limits
+- With **Clean context** on, the version the AI cleaned up
+- With it off, your messages, the AI responses, and the tool calls. Long tool results are cut short
+- Images are counted, not carried over. The agent is told how many were left out
+- If the conversation is too long for the receiving agent's context window, the oldest entries are left out and the agent is told so
 
 **Tips:**
 
-- You can merge tabs within the same session or across different sessions
-- Large merges (100k+ tokens) will show a warning but still proceed
-- Self-merge (same tab to itself) is prevented
-- Enable "Clean context" for large merges to reduce token count
+- You can merge tabs of the same agent or of different agents
+- Compare the estimated merged size with the receiving agent's context window before you merge. A large merge is trimmed, not refused
+- A tab cannot be merged into itself, and an empty tab has nothing to merge
 
 ## Sending to Another Agent
 
@@ -285,7 +286,7 @@ Transfer your context to a different AI agent:
 
 1. **Hover over** a tab → **"Context: Send to Agent"**, or use **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Context: Send to Agent"
 2. Search for or select the target agent from the list
-3. Review the token estimate and cleaning options
+3. Review the token estimate
 4. Click **"Send to Session"**
 
 The agent you are sending from is in the list too, tagged **This agent**. Pick it to open the context in a new tab of the same agent.
@@ -298,17 +299,9 @@ The modal shows:
 
 - **Searchable agent list** with status indicators (Idle, Busy, etc.)
 - **Agent paths** to distinguish between agents with similar names
-- **Token estimate** - Shows source size and estimated size after cleaning
-- **Clean context option** - Remove duplicates and reduce size before transfer
+- **Token estimate** - Shows the size of the conversation you are sending
 
-**Context Cleaning:**
-When transferring between agents, the context can be automatically cleaned to:
-
-- Remove duplicate messages and verbose output
-- Condense while preserving key information
-- Optimize token usage for the target session
-
-Cleaning is enabled by default but can be disabled for verbatim transfers.
+The user messages and AI responses are sent word for word. Nothing is cleaned or summarized. To shrink a long conversation, run **Compact & Continue** on it first.
 
 **Use Cases:**
 

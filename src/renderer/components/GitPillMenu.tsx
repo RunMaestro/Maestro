@@ -158,7 +158,9 @@ export const GitPillMenu = memo(function GitPillMenu({
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef);
 
 	// Escape closes the menu before any modal underneath it.
-	useModalLayer(MODAL_PRIORITIES.GIT_PILL_MENU, 'Git Pill Menu', onClose);
+	useModalLayer(MODAL_PRIORITIES.GIT_PILL_MENU, 'Git Pill Menu', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside([menuRef, anchorRef], onClose, true, { delay: true, eventType: 'click' });
 
 	const iconStyle = { color: theme.colors.textDim };

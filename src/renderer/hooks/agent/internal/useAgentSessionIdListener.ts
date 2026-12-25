@@ -254,7 +254,7 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 								s.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
 							if (!targetTab) {
 								logger.info(
-									'[onSessionId] Tab was closed, storing session ID at session level only:',
+									'[onSessionId] Tab was closed, storing session ID on its closed copy:',
 									undefined,
 									{
 										tabId: tabId.substring(0, 8),

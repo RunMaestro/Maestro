@@ -1599,6 +1599,7 @@ function MaestroConsoleInner() {
 		setActiveSessionId,
 		defaultSaveToHistory,
 		defaultShowThinking,
+		themeRef,
 		customAICommandsRef,
 		speckitCommandsRef,
 		openspecCommandsRef,

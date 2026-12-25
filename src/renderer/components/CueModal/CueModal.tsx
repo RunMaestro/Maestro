@@ -176,7 +176,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const auditSearchQueryRef = useRef(auditSearchQuery);
 	auditSearchQueryRef.current = auditSearchQuery;
 
-	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, () => {
+	const handleLayerEscape = () => {
 		// The help guide registers its own layer above this one (CUE_HELP), so
 		// Escape while the guide is open is handled there - it never reaches here.
 		// If Activity Log or Safety Audit search is focused with text, clear it
@@ -208,6 +208,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			return;
 		}
 		onCloseRef.current();
+	};
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, handleLayerEscape, {
+		containerRef: cardRef,
 	});
 
 	// Read initial tab from modal data (e.g., when navigating from YAML editor)
@@ -580,6 +584,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		resizeKey: 'cue',
 		defaultSize: { width: 1200, height: 760 },
 		minSize: { width: 760, height: 520 },
+		externalRef: cardRef,
 	});
 
 	return (

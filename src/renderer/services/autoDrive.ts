@@ -14,6 +14,8 @@
  *
  * The user always wins: anything that touched the tab while the model was
  * reading (a message, a queued item, a changed setting) drops the answer.
+ *
+ * Every turn looked at leaves one outcome in the stats database, without its text.
  */
 
 import {
@@ -28,10 +30,13 @@ import {
 } from '../../shared/autoDrive';
 import { findHeldQuestion, type HitlGate } from '../../shared/autorunMarkers';
 import { ipcErrorMessage } from '../../shared/serializeError';
+import type { AutoDriveOutcome } from '../../shared/stats-types';
+import { resolveTurnProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { AITab, LogEntry, Session } from '../types';
 import { helperTurnLaunch } from '../utils/helperTurnLaunch';
+import { generateId } from '../utils/ids';
 import { isAnswerEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { getTabDisplayName } from '../utils/tabHelpers';
@@ -115,10 +120,31 @@ function heldForUser({ tab, request }: DrivableTurn): HitlGate | null {
 	return null;
 }
 
+/** Count the turn for the Usage Dashboard's Activity tab. */
+function recordOutcome({ session, tab }: DrivableTurn, outcome: AutoDriveOutcome): void {
+	window.maestro.stats
+		.recordAutoDrive({
+			id: generateId(),
+			sessionId: session.id,
+			agentType: resolveTurnProvider(tab, session),
+			outcome,
+			decidedAt: Date.now(),
+		})
+		.catch((error) => logger.warn('Turn not counted', LOG_CONTEXT, error));
+}
+
 /** Decide a finished turn and send the answer. Never throws: the caller does not wait. */
 export async function autoDriveFinishedTurn(sessionId: string, tabId: string): Promise<void> {
 	const ended = readDrivableTurn(sessionId, tabId);
 	if (!ended) return;
+	const outcome = await driveTurn(ended);
+	if (outcome) recordOutcome(ended, outcome);
+}
+
+/** What became of the turn, or `null` when Auto Drive's model is Off and it never looked. */
+async function driveTurn(ended: DrivableTurn): Promise<AutoDriveOutcome | null> {
+	const sessionId = ended.session.id;
+	const tabId = ended.tab.id;
 	const held = heldForUser(ended);
 	if (held) {
 		logger.info('Question held for the user', LOG_CONTEXT, {
@@ -126,7 +152,7 @@ export async function autoDriveFinishedTurn(sessionId: string, tabId: string): P
 			tabId,
 			reason: held.reason,
 		});
-		return;
+		return 'held';
 	}
 	if (countConsecutiveAutoDrives(ended.tab.logs) >= AUTO_DRIVE_MAX_CONSECUTIVE) {
 		notifyAutoDrive(
@@ -134,7 +160,7 @@ export async function autoDriveFinishedTurn(sessionId: string, tabId: string): P
 			`${AUTO_DRIVE_LABEL} paused`,
 			`It sent ${AUTO_DRIVE_MAX_CONSECUTIVE} messages in a row. Send one yourself to let it continue.`
 		);
-		return;
+		return 'limit';
 	}
 
 	let result: AutoDriveResult;
@@ -146,13 +172,15 @@ export async function autoDriveFinishedTurn(sessionId: string, tabId: string): P
 	}
 
 	if (result.action === 'unavailable') {
-		if (shownProblems.get(sessionId) === result.reason) return;
-		shownProblems.set(sessionId, result.reason);
-		notifyAutoDrive(ended, `${AUTO_DRIVE_LABEL} could not read the reply`, result.reason);
-		return;
+		if (shownProblems.get(sessionId) !== result.reason) {
+			shownProblems.set(sessionId, result.reason);
+			notifyAutoDrive(ended, `${AUTO_DRIVE_LABEL} could not read the reply`, result.reason);
+		}
+		return 'unavailable';
 	}
 	shownProblems.delete(sessionId);
-	if (result.action !== 'send') return;
+	if (result.action === 'off') return null;
+	if (result.action === 'stop') return result.filtered ? 'no-question' : 'left';
 
 	const now = readDrivableTurn(sessionId, tabId);
 	const untouched =
@@ -172,5 +200,7 @@ export async function autoDriveFinishedTurn(sessionId: string, tabId: string): P
 			planMentions: false,
 			autoDrive: true,
 		});
-	if (!queued) window.maestro.autoDrive.release(sessionId, tabId);
+	if (queued) return 'sent';
+	window.maestro.autoDrive.release(sessionId, tabId);
+	return 'superseded';
 }

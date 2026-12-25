@@ -203,7 +203,11 @@ export function buildPianolaHandoffPrompt(
 	if (request.turnContext)
 		lines.push(
 			'Complete current turn (including earlier intent):',
-			...request.turnContext.map((message) => `[${message.role}] ${message.content}`)
+			...request.turnContext.flatMap(({ role, content, structured }) =>
+				structured && structured !== '{}'
+					? [`[${role}] ${content}`, structured]
+					: [`[${role}] ${content}`]
+			)
 		);
 	if (options && options.length > 0) lines.push(`Options offered: ${options.join(' | ')}`);
 	lines.push('--- END UNTRUSTED AGENT CONTENT ---');

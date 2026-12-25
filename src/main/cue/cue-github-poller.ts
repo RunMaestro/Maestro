@@ -315,9 +315,8 @@ export interface CueGitHubPollerConfig {
 	onReady?: (handle: { pollNow: () => void; getRepo: () => string | null }) => void;
 	/**
 	 * Optional gate: when this returns `false`, doPoll skips the HTTP fetch
-	 * to gh CLI. The 24h prune timer keeps running (cheap). Used by the
-	 * visibility-aware pause; see CLAUDE-PERFORMANCE.md§"Visibility-Aware
-	 * Operations". Defaults to always-active when omitted.
+	 * to gh CLI. The 24h prune timer keeps running (cheap). The GitHub
+	 * trigger source does not pass it. Defaults to always-active when omitted.
 	 */
 	isActive?: () => boolean;
 	/** Whether SusFactor truncation alignment is active (defaults to false). */

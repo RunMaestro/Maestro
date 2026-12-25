@@ -41,6 +41,7 @@ import {
 	type UsageExportInput,
 	type UsageExportStatsSource,
 } from '../../../main/stats/usage-export';
+import { toLocalYmd } from '../../../shared/localDay';
 import type { CueEventRecord } from '../../../main/cue/cue-db';
 import type { StatsAggregation } from '../../../shared/stats-types';
 import type { TokenUsageAggregate, TokenUsageGroup } from '../../../shared/tokenUsage';
@@ -91,6 +92,7 @@ function fakeDb(): UsageExportStatsSource {
 		} as unknown as UsageExportStatsSource['database'],
 		getSessionLifecycleEvents: vi.fn(() => []),
 		getResilienceEvents: vi.fn(() => []),
+		getAutoDriveEvents: vi.fn(() => []),
 		getWizardRuns: vi.fn(() => [
 			{
 				id: 'w-1',
@@ -351,6 +353,7 @@ describe('usageExportToCsvFiles', () => {
 			'auto-run-tasks.csv',
 			'session-lifecycle.csv',
 			'resilience-events.csv',
+			'auto-drive-events.csv',
 			'wizard-runs.csv',
 			'shortcut-usage-by-day.csv',
 			'multi-window-usage.csv',
@@ -567,9 +570,25 @@ describe('exportUsageData', () => {
 			});
 		expect((await run('week')).notes).toEqual([]);
 		expect((await run('month')).notes).toEqual([
-			'Cue keeps 14 days of run history, so older Cue runs are not included.',
+			'Cue keeps 14 days of individual runs, so older runs and chains are not listed. Cue totals include them.',
 		]);
 		expect((await run('month', 30)).notes).toEqual([]);
+	});
+
+	it('notes where Cue statistics start when the range starts before them', async () => {
+		mockGetCueStats.mockResolvedValue({ ...cueStats, statsSince: toLocalYmd(Date.now()) });
+		const run = async (range: 'week' | 'all') =>
+			(
+				await exportUsageData({
+					range,
+					format: 'json',
+					filePath: '/tmp/usage.json',
+					settingsStore: settings({ cueHistoryRetentionDays: 14 }),
+					appVersion: '9.9.9',
+				})
+			).notes.filter((note) => note.startsWith('Cue stats start'));
+		expect(await run('week')).toHaveLength(1);
+		expect(await run('all')).toEqual([]);
 	});
 
 	it('still exports when the token scan or the Cue aggregate fails, and says so', async () => {

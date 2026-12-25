@@ -74,7 +74,11 @@ export async function evaluateAutoDrive(
 		filter: own ? 'own' : 'built-in only',
 	});
 	if (!sorted.send) {
-		return { action: 'stop', reason: 'The reply asks for nothing these instructions cover.' };
+		return {
+			action: 'stop',
+			reason: 'The reply asks for nothing these instructions cover.',
+			filtered: true,
+		};
 	}
 
 	const answer = await answerHelperTask(

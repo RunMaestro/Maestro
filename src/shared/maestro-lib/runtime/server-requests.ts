@@ -17,7 +17,10 @@ import { inspectTabProvider } from '../../desktopTabs';
 import { parseConsultChain } from '../../consultBudget';
 import { PEER_GRANT_FIELDS } from '../../peerAgents';
 import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../groupChatSteering';
-import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
+import {
+	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
+	isGroupChatWorkflowAction,
+} from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -25,6 +28,8 @@ import {
 	parseWireHandoffAnswer,
 	parseWireTranscript,
 } from '../../crossAgentTypes';
+import { parseChatShellCommandRequest } from '../../chatShellCommands';
+import { parseWireAgentRun } from '../client/agent-run';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
 import {
@@ -32,6 +37,7 @@ import {
 	MESSAGE_DELETE_RESULT,
 	parseMessageDeleteRequest,
 } from '../../messageDeletion';
+import { normalizeMessagePins } from '../../messagePins';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
 import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type { RunOnTarget } from '../../local-models/run-on';
@@ -61,11 +67,13 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
 } from './server-frames';
 import { isHarnessControlMode } from '../providers/native-control';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+import { AGENT_RUN_SETTINGS } from '../agents/run-settings';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -126,6 +134,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('customPath', 'customPath');
 	take('customArgs', 'customArgs');
 	take('customEnvVars', 'env');
+	if ('customEnvVars' in config) take('customEnvVarsKeep', 'envKeep');
 	take('nudgeMessage', 'nudgeMessage');
 	take('newSessionMessage', 'newSessionMessage');
 	take('bookmarked', 'bookmarked');
@@ -140,6 +149,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	for (const field of PEER_GRANT_FIELDS) take(field, field);
 	take('peerDescription', 'peerDescription');
 	take('sessionKind', 'sessionKind');
+	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
 
@@ -158,6 +168,7 @@ export function tabPatchFromConfig(config: Record<string, unknown>): TabPatch {
 	take('enterToSend', 'enterToSend');
 	take('agentSessionId', 'agentSessionId');
 	take('pendingMergedContext', 'mergedContext');
+	take('pinnedMessages', 'pinnedMessages');
 	return patch as TabPatch;
 }
 
@@ -420,6 +431,9 @@ function importTabFromWire(entry: unknown): AgentImportTab | undefined {
 			? { name: tab.name as string | null }
 			: {}),
 		...(bool(tab.starred) !== undefined ? { starred: bool(tab.starred) } : {}),
+		...(Array.isArray(tab.pinnedMessages)
+			? { pinnedMessages: normalizeMessagePins(tab.pinnedMessages) }
+			: {}),
 		...(str(tab.agentSessionId) ? { agentSessionId: str(tab.agentSessionId) } : {}),
 		...(num(tab.createdAt) !== undefined ? { createdAt: num(tab.createdAt) } : {}),
 		...(bool(tab.saveToHistory) !== undefined ? { saveToHistory: bool(tab.saveToHistory) } : {}),
@@ -448,6 +462,7 @@ function importQueueItemFromWire(entry: unknown): AgentImportQueuedMessage | und
 		...(images ? { images } : {}),
 		...(item.held === true ? { held: true } : {}),
 		...(overrides ? { overrides } : {}),
+		...originHostOf(item),
 	};
 }
 
@@ -579,6 +594,8 @@ export type RequestHandler = (message: Request) => Promise<Frame | undefined>;
 export interface RequestHandlerOptions {
 	/** The runtime's live tab state, laid over every agent record a reply carries. */
 	liveTabs?: LiveTabsLookup;
+	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
+	retryingTabs?: RetryingTabsLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -587,9 +604,9 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs } = options;
+	const { liveTabs, retryingTabs } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id))
+		? (agent) => withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id))
 		: (agent) => agent;
 
 	return async (message) => {
@@ -781,6 +798,24 @@ export function createRequestHandler(
 					await client.tabs.deleteMessage(agentId, tabId, messageId),
 					(value) => ({ sessionId: agentId, tabId, removedIds: value.removedIds })
 				);
+			}
+
+			// Command mode (`!`): a hosted agent's, and `maestro-cli dispatch --shell` / `shell`.
+			case 'chat_shell_command': {
+				const type = 'chat_shell_command_result';
+				const parsed = parseChatShellCommandRequest(message);
+				if (!parsed.ok) return refusal(type, parsed.error);
+				if (!client.tabs.shellCommand) {
+					return refusal(type, 'This host cannot run a shell command.');
+				}
+				const { sessionId: agentId, ...request } = parsed.request;
+				const answered = await client.tabs.shellCommand(agentId, request);
+				if (answered.ok) return { type, success: true, run: answered.value };
+				const missing = request.action === 'run' ? 'TAB_NOT_FOUND' : 'RUN_NOT_FOUND';
+				const code = { 'not-found': missing, rejected: 'DISPATCH_REFUSED' }[
+					answered.error.code as string
+				];
+				return refusal(type, errorText(answered), code ? { code } : {});
 			}
 
 			// -- turns ------------------------------------------------------
@@ -1179,14 +1214,11 @@ export function createRequestHandler(
 			case 'group_chat_workflow': {
 				const action = message.action ?? 'show';
 				if (!isGroupChatWorkflowAction(action)) {
-					return refusal(
-						'group_chat_workflow_result',
-						'action must be show, approve, cancel, or dismiss'
-					);
+					return refusal('group_chat_workflow_result', GROUP_CHAT_WORKFLOW_ACTION_ERROR);
 				}
 				return outcome(
 					'group_chat_workflow_result',
-					await client.groupChats.workflow(str(message.chatId) ?? '', action),
+					await client.groupChats.workflow(str(message.chatId) ?? '', action, message.edit),
 					(run) => ({ run, action })
 				);
 			}
@@ -1199,6 +1231,8 @@ export function createRequestHandler(
 				const fromAgentName = parseWireAgentName(message.fromAgentName);
 				const handoffAnswer = parseWireHandoffAnswer(message.handoffAnswer);
 				const askerKey = parseWireAskerKey(message.askerKey);
+				const agentRun = parseWireAgentRun(message.agentRun);
+				if (agentRun && !agentRun.ok) return refusal('cross_agent_ask_result', agentRun.error);
 				const result = await client.consults.ask({
 					targetAgentId: sessionId(message),
 					...(parseConsultChain(message.consultChain)
@@ -1215,13 +1249,18 @@ export function createRequestHandler(
 					...(handoffAnswer !== undefined ? { handoffAnswer } : {}),
 					...(message.sideQuestion === true ? { sideQuestion: true } : {}),
 					...(str(message.targetTabId) ? { targetTabId: str(message.targetTabId) } : {}),
+					...(agentRun ? { agentRun: agentRun.request } : {}),
 				});
 				if (result.ok) {
+					const { agentName, agentSessionId, usage, shell } = result.value;
 					return {
 						type: 'cross_agent_ask_result',
 						success: true,
 						answer: result.value.answer,
-						...(result.value.agentName ? { targetAgentName: result.value.agentName } : {}),
+						...(agentName ? { targetAgentName: agentName } : {}),
+						...(agentSessionId ? { agentSessionId } : {}),
+						...(usage ? { usage } : {}),
+						...(shell ? { shell } : {}),
 					};
 				}
 				// A consult the caller's Stop ended is not the target failing to answer.
@@ -1231,6 +1270,7 @@ export function createRequestHandler(
 					type: 'cross_agent_ask_result',
 					success: false,
 					error: errorText(result),
+					...(agentRun ? { errorCode: result.error.code } : {}),
 					...(stopped ? { canceled: true } : {}),
 				};
 			}

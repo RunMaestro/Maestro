@@ -96,6 +96,21 @@ describe('run', () => {
 		expect(processId().startsWith(buildShellRunSessionId('s1', ''))).toBe(true);
 	});
 
+	it('answers a run it already has instead of starting it twice (a lost first answer)', async () => {
+		const sent = { runId: 'named', originHost: 'laptop' };
+		// The second can come while the first is on its way, or for a card that landed in another tab.
+		const [first, second] = await Promise.all([start(sent), start(sent)]);
+		expect([first.runId, second.runId]).toEqual(['named', 'named']);
+		expect(await start({ ...sent, tabId: 't2' })).toMatchObject({ tabId: 't1', status: 'running' });
+		// Main adds the variables the sender sent, by this id.
+		expect(runCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: 'named' }));
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toMatchObject([
+			{ id: 'named', sentFrom: 'laptop' },
+		]);
+		emit('\u001b[32mone');
+		expect((await ok({ runId: 'named', rawFrom: 5 })).raw).toBe('one');
+	});
+
 	it('leaves the view and the scroll position alone in the background', async () => {
 		await start();
 		expect(jumpToAgent).not.toHaveBeenCalled();

@@ -59,6 +59,31 @@ const hostedRow = (aiTabs = [createMockAITab({ id: 't1', logs: [local('old')] })
 		state: 'idle',
 	});
 
+describe('a command card in mergeHostedLogs', () => {
+	const card = (status: 'running' | 'finished' | 'cancelled', text: string) => ({
+		id: 'c1',
+		timestamp: 2,
+		source: 'stdout' as const,
+		text,
+		shellCommand: { command: 'make', cwd: '/srv', status },
+	});
+
+	it('keeps output read ahead of the stored card, then takes the card the host ended', () => {
+		const running = [card('running', 'one\ntwo\n')];
+		expect(mergeHostedLogs(running, [card('running', '')], undefined)).toBe(running);
+		// Same words, other status: the card still has to change.
+		const ended = mergeHostedLogs(running, [card('finished', 'one\ntwo\n')], undefined);
+		expect(ended[0].shellCommand?.status).toBe('finished');
+		// A read from before the end does not reopen it.
+		expect(mergeHostedLogs(ended, [card('running', '')], undefined)).toBe(ended);
+	});
+
+	it("is not the agent's answer: the message before it is not marked delivered", () => {
+		const merged = mergeHostedLogs([], [record('u1'), card('finished', 'ok')], undefined);
+		expect(merged[0].delivered).toBeFalsy();
+	});
+});
+
 describe('mergeHostedLogs', () => {
 	// Parity R8: a local turn appends to one entry and leaves the others' identity alone, so only
 	// that row renders again. A hosted turn's pass builds new objects for the live tail (and the

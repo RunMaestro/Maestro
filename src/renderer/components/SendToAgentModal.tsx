@@ -2,14 +2,13 @@
  * SendToAgentModal - Modal for sending session context to another Maestro session
  *
  * Allows users to transfer context from the current session/tab into a new tab of
- * any Maestro session, including the source agent itself. The context can be groomed to remove agent-specific artifacts
- * before transfer.
+ * any Maestro session, including the source agent itself. The conversation is
+ * sent verbatim: a transfer never grooms or summarizes it.
  *
  * Features:
  * - Session selection list with availability status (idle, busy)
  * - Fuzzy search for session names
  * - Real-time token estimation
- * - Option for AI-powered context grooming
  * - Busy targets queue the context; with Forced Parallel Execution on, a
  *   "Force Send to Agent" action spawns it alongside the running turn
  * - Keyboard navigation with arrow keys, Enter, Escape
@@ -59,8 +58,6 @@ export interface SessionOption {
  * Send options that can be configured by the user
  */
 export interface SendToAgentOptions {
-	/** Use AI to groom/deduplicate context before sending */
-	groomContext: boolean;
 	/** Target session ID to send context to */
 	targetSessionId: string;
 	/** Whether to create a new session (default: true) */
@@ -139,9 +136,6 @@ export function SendToAgentModal({
 
 	// Selected target session
 	const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-
-	// Send options
-	const [groomContext, setGroomContext] = useState(true);
 
 	// Force Send to a busy agent is gated on the same setting as the queue's Force Send
 	const forcedParallelEnabled = useSettingsStore((s) => s.forcedParallelExecution);
@@ -289,7 +283,6 @@ export function SendToAgentModal({
 			setIsSending(true);
 			try {
 				await onSend(targetSessionId, {
-					groomContext,
 					targetSessionId,
 					...(forceSend && { forceSend: true }),
 				});
@@ -300,7 +293,7 @@ export function SendToAgentModal({
 				setIsSending(false);
 			}
 		},
-		[groomContext, onSend, onClose]
+		[onSend, onClose]
 	);
 
 	const handleSend = useCallback(() => {
@@ -372,12 +365,6 @@ export function SendToAgentModal({
 	const selectedSession = useMemo(() => {
 		return sessionOptions.find((s) => s.id === selectedSessionId);
 	}, [sessionOptions, selectedSessionId]);
-
-	// Estimate groomed tokens (rough 25-30% reduction)
-	const estimatedGroomedTokens = useMemo(() => {
-		if (!groomContext) return sourceTokens;
-		return Math.round(sourceTokens * 0.73);
-	}, [sourceTokens, groomContext]);
 
 	// Determine if send is possible
 	const canSend = useMemo(() => {
@@ -552,7 +539,6 @@ export function SendToAgentModal({
 				<ContextTransferFooter
 					theme={theme}
 					regionLabel="Transfer preview and options"
-					optionsLegend="Transfer options"
 					sourceLabel={sourceTab ? getTabDisplayName(sourceTab) : 'Unknown'}
 					sourceTokens={sourceTokens}
 					targetPreview={
@@ -580,11 +566,6 @@ export function SendToAgentModal({
 							)}
 						</>
 					}
-					groomContext={groomContext}
-					onGroomContextChange={setGroomContext}
-					groomDescriptionId="groom-context-send-desc"
-					showGroomedEstimate={groomContext}
-					estimatedGroomedTokens={estimatedGroomedTokens}
 					onCancel={onClose}
 					extraActions={
 						targetIsBusy && forcedParallelEnabled ? (

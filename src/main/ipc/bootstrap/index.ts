@@ -168,6 +168,20 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
 		getSelfInstanceId: () => getOrCreateHostInstanceId(deps.bootstrapStore),
 		getWebServer: deps.getWebServer,
+		getCueEngine: () => {
+			const { isEncoreFeatureEnabled } =
+				require('../../../shared/encoreFeatureDefaults') as typeof import('../../../shared/encoreFeatureDefaults');
+			return isEncoreFeatureEnabled(deps.settingsStore, 'maestroCue') ? deps.getCueEngine() : null;
+		},
+		recordQuery: (event) => {
+			const { isStatsCollectionEnabled } =
+				require('../../stats/utils') as typeof import('../../stats/utils');
+			if (!isStatsCollectionEnabled(deps.settingsStore)) return;
+			const { getStatsDB } = require('../../stats') as typeof import('../../stats');
+			const { recordQueryEvent } =
+				require('../../stats/record-query') as typeof import('../../stats/record-query');
+			recordQueryEvent(getStatsDB(), event);
+		},
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
@@ -186,6 +200,12 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	const { registerCurtainsHandlers } =
 		require('../handlers/curtains') as typeof import('../handlers/curtains');
 	registerCurtainsHandlers();
+
+	// Agent modals - reports and forms from `maestro-cli modal`. See
+	// src/main/agent-modals/controller.ts.
+	const { registerAgentModalHandlers } =
+		require('../handlers/agentModals') as typeof import('../handlers/agentModals');
+	registerAgentModalHandlers({ agentName: getAgentName });
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.

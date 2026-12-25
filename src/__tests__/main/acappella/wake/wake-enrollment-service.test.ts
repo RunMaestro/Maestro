@@ -162,11 +162,16 @@ describe('recording the phrase', () => {
 				{ hz: 0, ms: 900 },
 			])
 		);
-		// Five seconds without a pause: a sentence.
+		// Five seconds without a pause: a sentence. It dips between syllables, as
+		// speech does; the detector takes a level that never dips for room noise.
+		const syllable = [
+			{ hz: TONES.mid, ms: 190 },
+			{ hz: 0, ms: 60 },
+		];
 		hear(
 			melody([
 				{ hz: 0, ms: 400 },
-				{ hz: TONES.mid, ms: 5000 },
+				...Array.from({ length: 20 }, () => syllable).flat(),
 				{ hz: 0, ms: 900 },
 			])
 		);

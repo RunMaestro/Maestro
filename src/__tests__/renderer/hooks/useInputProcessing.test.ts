@@ -2697,6 +2697,51 @@ describe('useInputProcessing', () => {
 			expect(live.aiTabs[0].logs.some((log) => log.text?.includes(expectedLog))).toBe(true);
 		});
 
+		describe('merged context of a send that does not start', () => {
+			const send = async (activeSession: Session, inputValue: string) => {
+				await runInput({ activeSession, inputValue });
+				await act(async () => {
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+				return useSessionStore.getState().sessions[0];
+			};
+			const withContext = () => {
+				const session = createMockSession({ state: 'idle' });
+				return {
+					...session,
+					aiTabs: [{ ...session.aiTabs[0], pendingMergedContext: 'Merged history' }],
+				};
+			};
+
+			it('stays on the tab, and the retry sends it once', async () => {
+				const spawn = vi.mocked(window.maestro.process.spawn);
+				spawn.mockRejectedValueOnce(new Error('ENOENT: claude'));
+
+				const failed = await send(withContext(), 'go on');
+				expect(failed.aiTabs[0].pendingMergedContext).toBe('Merged history');
+
+				const retried = await send(failed, 'go on');
+				expect(retried.aiTabs[0].pendingMergedContext).toBeUndefined();
+				expect(spawn).toHaveBeenCalledTimes(2);
+				expect(spawn.mock.calls[1][0].prompt?.split('Merged history')).toHaveLength(2);
+			});
+
+			it('is not kept when the host may have run the turn', async () => {
+				vi.mocked(window.maestro.process.spawn).mockRejectedValueOnce(
+					new BridgeTransportError(
+						'connection lost before acknowledgement of process:spawn.',
+						'BRIDGE_SUBMISSION_UNCERTAIN',
+						'unknown',
+						'process:spawn'
+					)
+				);
+
+				const live = await send(withContext(), 'go on');
+				expect(live.aiTabs[0].pendingMergedContext).toBeUndefined();
+			});
+		});
+
 		describe('a send the bridge refused while reconnecting (#2306)', () => {
 			const reconnectingError = () =>
 				new BridgeTransportError(

@@ -97,6 +97,17 @@ function mergedSessionIdentity(source: Session): Partial<Session> {
 }
 
 /**
+ * An agent as a merge header names it. Provider and working directory let the
+ * receiver read relative paths and tool evidence correctly. No account
+ * identifiers are included.
+ */
+function describeMergeSource(session: Session): string {
+	return `${getSessionDisplayName(session)}; ${getAgentDisplayName(
+		session.toolType
+	)}; working directory ${session.cwd || session.projectRoot}`;
+}
+
+/**
  * Request to merge two sessions/tabs
  */
 export interface MergeSessionRequest {
@@ -732,9 +743,27 @@ export function useMergeSessionWithSessions(
 							mergedLogs,
 							groupId: sourceSession.groupId,
 						});
-						const newSession: Session = {
+						const mergedAgent: Session = {
 							...createdSession,
 							...mergedSessionIdentity(sourceSession),
+						};
+						// The transcript shows the merged history, but the new agent's
+						// provider session is empty. The next message carries it to the model.
+						const newSession: Session = {
+							...mergedAgent,
+							aiTabs: mergedAgent.aiTabs.map((tab) => ({
+								...tab,
+								pendingMergedContext: buildInjectedContext(mergedLogs, {
+									header: `Context merged from two conversations (${describeMergeSource(
+										sourceSession
+									)}) and (${describeMergeSource(targetSession)}):`,
+									// Either side's Grok text gets the Grok secret redaction.
+									sourceAgentType:
+										targetSession.toolType === 'grok' ? 'grok' : sourceSession.toolType,
+									target: mergedAgent,
+									targetTab: tab,
+								}),
+							})),
 						};
 
 						// Add new session to state
@@ -801,15 +830,10 @@ export function useMergeSessionWithSessions(
 					const logsToInject = injectGroomed ? result.mergedLogs! : (sourceTab?.logs ?? []);
 					const injectTargetTab = targetSession.aiTabs.find((t) => t.id === result.targetTabId);
 					const sourceName = getSessionDisplayName(sourceSession);
-					// Provider and working directory let the target read relative paths
-					// and tool evidence correctly. No account identifiers are included.
-					const header = `Additional context from another agent (${sourceName}; ${getAgentDisplayName(
-						sourceSession.toolType
-					)}; working directory ${sourceSession.cwd || sourceSession.projectRoot}):`;
 					// Order, tools vs prose, notices, reasoning visibility, images and
 					// the budget are the shared builder's job, not an inline map.
 					const formattedMergedContext = buildInjectedContext(logsToInject, {
-						header,
+						header: `Additional context from another agent (${describeMergeSource(sourceSession)}):`,
 						sourceAgentType: sourceSession.toolType,
 						target: targetSession,
 						targetTab: injectTargetTab,

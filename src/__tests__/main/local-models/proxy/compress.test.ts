@@ -45,6 +45,7 @@ import {
 	formatCompressionMarker,
 	MODEL_CHUNK_MAX_TOKENS,
 	MODEL_MAX_INPUT_TOKENS,
+	MODEL_TIMEOUT_MS,
 	parseCompressionMarker,
 	requestProfile,
 	summarizeToolResult,
@@ -2240,7 +2241,7 @@ describe('compressRequestBody: determinism', () => {
 			const hash = contentHash(LOG);
 			const prefix = path.join(tempRoot.dir, hash.slice(0, 2), hash);
 			const text = 'old compressor output\r\n{"id":9007199254740993,"label":"東京"}\n';
-			const record = ` {"version":1,"hash":"${hash}","outcome":"${outcome}","originalTokens":${LOG_TOKENS},"createdAt":1760000000000${outcome === 'compressed' ? ',"compressedTokens":20,"compressors":["model"]' : ''}}\n`;
+			const record = ` {"version":1,"hash":"${hash}","outcome":"${outcome}","originalTokens":${LOG_TOKENS},"createdAt":1760000000000${outcome === 'compressed' ? ',"compressedTokens":20,"compressors":["logs"]' : ''}}\n`;
 			const files = [
 				['.json', record],
 				...(outcome === 'compressed'
@@ -2671,6 +2672,41 @@ describe('compressRequestBody: the model tier', () => {
 		expect((await newCache().read(contentHash(SOURCE_FILE)))?.modelFailure).toBe(
 			'model-not-installed'
 		);
+	});
+
+	it('decides a stored summary again when its replies may have been cut off', async () => {
+		const cache = newCache();
+		await cache.write(
+			{
+				hash: contentHash(SOURCE_FILE),
+				outcome: 'compressed',
+				originalTokens: Math.ceil(SOURCE_FILE.length / 4),
+				createdAt: 1,
+				text: 'a summary with a hole',
+				compressedTokens: 6,
+				compressors: ['model'],
+			},
+			SOURCE_FILE
+		);
+		const body = anthropicBody(SOURCE_FILE);
+		const summarize = vi.fn(async (): Promise<ModelSummary> => ({ status: 'ok', text: 'whole' }));
+
+		const redone = await compressRequestBody('anthropic-messages', body, {
+			...MODEL_OPTIONS,
+			cache,
+			summarize,
+		});
+		expect(redone.body).not.toContain('a summary with a hole');
+		expect(redone.blocks[0].cached).toBe(false);
+
+		// The new verdict says its replies were whole, on disk too, so it is frozen.
+		const again = await compressRequestBody('anthropic-messages', body, {
+			...MODEL_OPTIONS,
+			cache: newCache(),
+			summarize,
+		});
+		expect(again.body).toBe(redone.body);
+		expect(summarize).toHaveBeenCalledTimes(1);
 	});
 
 	it('does not use a summary that is no shorter than what it was given', async () => {
@@ -3154,6 +3190,32 @@ describe('summarizeToolResult', () => {
 			status: 'failed',
 			code: 'empty-reply',
 		});
+	});
+
+	it('drops the whole summary at the first reply that used its whole budget', async () => {
+		mockedRun.mockResolvedValueOnce({ ...ok('cut mid-li'), tokensOut: MODEL_CHUNK_MAX_TOKENS });
+		expect(await summarizeToolResult(SOURCE_FILE.repeat(3))).toEqual({
+			status: 'failed',
+			code: 'reply-cut-off',
+		});
+		expect(mockedRun).toHaveBeenCalledTimes(1);
+	});
+
+	it('gives up after the first piece when the model is on pace to miss the deadline', async () => {
+		const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+		try {
+			mockedRun.mockImplementation(async () => {
+				now.mockReturnValue(MODEL_TIMEOUT_MS - 1);
+				return ok('a short piece');
+			});
+			expect(await summarizeToolResult(SOURCE_FILE.repeat(3))).toEqual({
+				status: 'failed',
+				code: 'too-slow',
+			});
+			expect(mockedRun).toHaveBeenCalledTimes(1);
+		} finally {
+			now.mockRestore();
+		}
 	});
 
 	it('does not ask the model to read a text past its limit', async () => {

@@ -9,6 +9,7 @@ import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIn
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { mockTheme } from '../../helpers/mockTheme';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import {
 	holdHostedTabLine,
@@ -599,6 +600,7 @@ describe('useRemoteIntegration', () => {
 			setActiveSessionId,
 			defaultSaveToHistory: true,
 			defaultShowThinking: 'off' as const,
+			themeRef: { current: mockTheme },
 		};
 	};
 
@@ -2985,6 +2987,7 @@ describe('useRemoteIntegration', () => {
 					text: 'Second task',
 					tabId: 'tab-1',
 					tabName: 'PR review',
+					automated: true,
 				});
 				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
 					'chan-q',
@@ -3282,6 +3285,7 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						undefined,
+						undefined,
 						true
 					);
 				});
@@ -3516,7 +3520,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						undefined,
-						'kept-1'
+						'kept-1',
+						'laptop.local'
 					);
 				});
 			const queuedItem = () =>
@@ -3533,7 +3538,7 @@ describe('useRemoteIntegration', () => {
 						expect(dispatchEventSpy).not.toHaveBeenCalledWith(
 							expect.objectContaining({ type: 'maestro:remoteCommand' })
 						);
-						expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+						expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 						expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queuedItem()?.id);
 					});
 				}
@@ -3542,7 +3547,9 @@ describe('useRemoteIntegration', () => {
 			it('rides on the item a busy tab queues', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-entry-id-busy');
-				expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
+				// A person typed it on the other computer.
+				expect(queuedItem()?.automated).toBeUndefined();
 			});
 		});
 

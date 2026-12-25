@@ -21,18 +21,18 @@ Run multiple agents in parallel with a Linear/Superhuman-level responsive interf
 > **How It Works:** Maestro is a pass-through to your AI provider. Whatever MCP tools, skills, permissions, or authentication you have configured in Claude Code, Codex, or OpenCode works identically in Maestro. The only difference is we're not running interactively - each task gets a prompt and returns a response, whether it's a new session or resuming a prior one.
 
 <div align="center">
-  <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">
-    <img src="https://github.com/user-attachments/assets/deaf601d-1898-4ede-bf5a-42e46874ebb3"
+  <a href="https://youtu.be/iU8pHkcYzCo">
+    <img src="https://runmaestro.ai/assets/demo-thumbnail.png"
          alt="Maestro Video Thumbnail"
          width="650" />
   </a>
 
   <div>
-    <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">~1m Intro Video</a>
+    <a href="https://youtu.be/iU8pHkcYzCo">~1m Intro Video</a>
     &nbsp;|&nbsp;
-    <a href="https://youtu.be/fmwwTOg7cyA?si=VOkjO6oYjCSQvM0A">~27m Walkthrough and Demo</a>
+    <a href="https://youtu.be/-4OPNS0TPpk">~27m Walkthrough and Demo</a>
     &nbsp;|&nbsp;
-    <a href="https://youtu.be/3wX5Q1I0sgI?si=oJkJDxgAWUvBXX4D">~6m Onboarding Demo</a>
+    <a href="https://youtu.be/OqvQzAJoylI">~6m Onboarding Demo</a>
   </div>
 </div>
 
@@ -111,7 +111,13 @@ Additional interactions: Drag nodes to reposition, scroll to zoom, use mini-map 
 
 ### Installation
 
-Download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
+On macOS or Linux, install from the command line with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask maestro
+```
+
+On Windows, or without Homebrew, download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
 
 Or build from source:
 

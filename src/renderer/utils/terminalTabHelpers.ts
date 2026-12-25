@@ -446,6 +446,14 @@ export function reorderTerminalTabs(session: Session, fromIndex: number, toIndex
 // ─── State Updates ───────────────────────────────────────────────────────────
 
 /**
+ * The computer a terminal tab's shell is on. Unknown until the shell has started in this run of the
+ * app: a name stored by an earlier run may be wrong, for example after its agent moved.
+ */
+export function terminalTabComputer(tab: TerminalTab | undefined): string | undefined {
+	return tab?.ptyInitialized ? tab.computer : undefined;
+}
+
+/**
  * Update the PTY lifecycle state of a terminal tab.
  * Optionally sets the exitCode when transitioning to 'exited'.
  *
@@ -464,8 +472,13 @@ export function updateTerminalTabState(
 	return patchTerminalTab(session, tabId, { state, exitCode });
 }
 
-export function updateTerminalTabPid(session: Session, tabId: string, pid: number): Session {
-	return patchTerminalTab(session, tabId, { pid, ptyInitialized: true });
+export function updateTerminalTabPid(
+	session: Session,
+	tabId: string,
+	pid: number,
+	computer?: string
+): Session {
+	return patchTerminalTab(session, tabId, { pid, ptyInitialized: true, computer });
 }
 
 export function restartTerminalTab(session: Session, tabId: string): Session {

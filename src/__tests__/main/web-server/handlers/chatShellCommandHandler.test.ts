@@ -79,6 +79,14 @@ describe('handleChatShellCommand', () => {
 		expect(send.mock.calls[1][1]).toMatchObject({ success: false });
 	});
 
+	it('refuses a run whose id or variables cannot be read, instead of running it without them', () => {
+		const run = { action: 'run', sessionId: 'a1', command: 'ls' };
+		handleChatShellCommand(ctx(), client, message({ ...run, runId: 7 }));
+		handleChatShellCommand(ctx(), client, message({ ...run, env: { A: 1 } }));
+		expect(chatShellCommand).not.toHaveBeenCalled();
+		expect(send.mock.calls.map((call) => call[1].success)).toEqual([false, false]);
+	});
+
 	it('reports a rejection instead of leaving the caller waiting', async () => {
 		chatShellCommand.mockRejectedValue(new Error('boom'));
 		handleChatShellCommand(ctx(), client, message({ action: 'stop', sessionId: 'a1' }));

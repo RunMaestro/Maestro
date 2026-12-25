@@ -59,7 +59,7 @@ const row = () =>
 		activeTabId: 't1',
 		aiTabs: [
 			createMockAITab({ id: 't1', customModel: 'opus', readOnlyMode: true }),
-			createMockAITab({ id: 'kept', agentSessionId: 'older' }),
+			createMockAITab({ id: 'kept', agentSessionId: null }),
 		],
 	});
 
@@ -330,7 +330,7 @@ describe('hostedTurns', () => {
 		);
 	});
 
-	it('opens a new host tab for a tab the host does not have, then sends there', async () => {
+	it('opens a new host tab for a tab the host does not have and no session to resume, then sends there', async () => {
 		hydrateHost();
 		const session = row();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
@@ -997,6 +997,30 @@ describe('hosted Auto Run', () => {
 			kind: 'goal-run',
 			launch: { goal: 'Ship it', maxIterations: null, model: 'opus', effort: 'high' },
 		});
+	});
+
+	it('says that the host opens no pull request when the run asked for one', async () => {
+		const said = () =>
+			useNotificationStore
+				.getState()
+				.toasts.filter((toast) => toast.title === 'No pull request will be opened');
+		resetStores(useNotificationStore);
+		const worktree = {
+			enabled: true,
+			path: '/wt',
+			branchName: 'nightly',
+			createPROnCompletion: true,
+			prTargetBranch: 'rc',
+		};
+		act$.mockResolvedValue({ ok: true, result: { kind: 'auto-run' } });
+		await startHostedAutoRun(
+			row(),
+			{ ...runConfig, worktree: { ...worktree, createPROnCompletion: false } },
+			''
+		);
+		expect(said()).toHaveLength(0);
+		await startHostedAutoRun(row(), { ...runConfig, worktree }, '');
+		expect(said()).toHaveLength(1);
 	});
 
 	it('answers false when the host refused, and does nothing for an agent that is not hosted', async () => {

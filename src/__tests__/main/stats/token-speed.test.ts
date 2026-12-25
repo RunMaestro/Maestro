@@ -11,9 +11,12 @@ import type Database from 'better-sqlite3';
 import { canLoadNodeSqlite, openNodeSqliteDb } from '../../helpers/nodeSqlite';
 
 import { runMigrations } from '../../../main/stats/migrations';
+import { CREATE_META_TABLE_SQL } from '../../../main/stats/schema';
 import {
 	recordTokenSpeedSample,
 	getTokenSpeedSources,
+	getTokenHourPeaks,
+	raiseTokenHourPeaks,
 	clearTokenSpeedCache,
 } from '../../../main/stats/token-speed';
 import { localHourStart, summarizeTokenSpeed } from '../../../shared/tokenSpeed';
@@ -27,6 +30,24 @@ describe.skipIf(!canLoadNodeSqlite())('token_speed_hourly', () => {
 		clearTokenSpeedCache();
 		db = openNodeSqliteDb<Database.Database>();
 		runMigrations(db);
+	});
+
+	it('raises the busiest token hours and never lowers them', () => {
+		db.prepare(CREATE_META_TABLE_SQL).run();
+		expect(getTokenHourPeaks(db)).toEqual({
+			maxOutputTokensPerHour: 0,
+			maxTokensPerHour: 0,
+			observedAt: 0,
+		});
+
+		raiseTokenHourPeaks(db, { maxOutputTokensPerHour: 50, maxTokensPerHour: 900 }, HOUR);
+		raiseTokenHourPeaks(db, { maxOutputTokensPerHour: 70, maxTokensPerHour: 100 }, HOUR + 1);
+
+		expect(getTokenHourPeaks(db)).toEqual({
+			maxOutputTokensPerHour: 70,
+			maxTokensPerHour: 900,
+			observedAt: HOUR + 1,
+		});
 	});
 
 	it('folds calls into one bucket per provider, model and local hour', () => {

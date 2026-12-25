@@ -57,6 +57,7 @@ import {
 	updateSessionWith,
 } from '../../../renderer/stores/sessionStore';
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
+import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
@@ -1116,6 +1117,33 @@ describe('cancel and settle transitions', () => {
 });
 
 describe('noteDispatch supersession', () => {
+	it('takes a freshly dispatched tab off the auth outage roster', () => {
+		useAuthOutageStore.setState({
+			outages: {
+				'claude-code': {
+					providerKey: 'claude-code',
+					toolType: 'claude-code',
+					message: 'expired',
+					startedAt: 1,
+					blocked: [{ sessionId: 'sess-auth', tabIds: ['tab-1', 'tab-2'] }],
+					fromPipeline: false,
+					initiatedBy: 'failure',
+				},
+			},
+		});
+
+		noteDispatch(
+			'sess-auth',
+			{ id: 'again', timestamp: 2, tabId: 'tab-1', type: 'message', text: 'hi' },
+			deps
+		);
+
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
+			{ sessionId: 'sess-auth', tabIds: ['tab-2'] },
+		]);
+		useAuthOutageStore.setState({ outages: {} });
+	});
+
 	it('a fresh dispatch (new item id) cancels a pending scheduled retry', () => {
 		setupSession('s13', 't1');
 		seedSnapshot('s13', 't1');

@@ -42,7 +42,9 @@
  * Compressor upgrades apply only to unseen hashes. The record version names
  * the storage layout, not an algorithm revision; keep version-1 records and
  * legacy compressor IDs readable when adding a compressor. Never invalidate
- * old verdicts to activate a newer algorithm.
+ * old verdicts to activate a newer algorithm. The one exception is a verdict whose
+ * text is known to be wrong: compressRequestBody decides a `model` verdict
+ * without `modelRepliesWhole` again, because its summary may be cut off.
  *
  * Request eligibility belongs to compressRequestBody: failure/recovery vetoes
  * run before cache lookup and leave all stored files untouched. Eligible
@@ -50,7 +52,7 @@
  * the per-hash queue a prune also takes before it removes an entry, so a prune
  * never removes a hash while a request is resolving it. This store's write is a
  * commit primitive, not a cross-process first-writer lock; callers must not use
- * it to replace an existing verdict.
+ * it to replace an existing verdict, except for the one named above.
  */
 
 import { createHash } from 'crypto';
@@ -151,6 +153,11 @@ export type CompressionVerdict =
 			text: string;
 			compressedTokens: number;
 			compressors: CompressorId[];
+			/**
+			 * Every model reply in `text` ended by itself. Absent on a `model` verdict
+			 * written before cut-off replies were refused.
+			 */
+			modelRepliesWhole?: true;
 			/** Hint route/environment hash. Null preserves an unreadable scope as a veto. */
 			recoveryScope?: string | null;
 	  })
@@ -237,6 +244,7 @@ interface StoredRecord {
 	modelFailure?: unknown;
 	compressedTokens?: unknown;
 	compressors?: unknown;
+	modelRepliesWhole?: unknown;
 	recoveryScope?: unknown;
 }
 
@@ -475,6 +483,7 @@ export function createCompressionCache(options: CompressionCacheOptions = {}): C
 			text,
 			compressedTokens,
 			compressors,
+			...(parsed.modelRepliesWhole === true ? { modelRepliesWhole: true as const } : {}),
 			// Never discard/re-decide a verdict because its scope is unreadable.
 			...('recoveryScope' in parsed
 				? { recoveryScope: isContentHash(parsed.recoveryScope) ? parsed.recoveryScope : null }
@@ -603,6 +612,7 @@ export function createCompressionCache(options: CompressionCacheOptions = {}): C
 				await atomicWriteFile(entryPath(hash, '.compressed.txt'), verdict.text, { mode: 0o600 });
 				record.compressedTokens = verdict.compressedTokens;
 				record.compressors = verdict.compressors;
+				if (verdict.modelRepliesWhole) record.modelRepliesWhole = true;
 				if (verdict.recoveryScope !== undefined) record.recoveryScope = verdict.recoveryScope;
 			}
 			await atomicWriteJson(entryPath(hash, '.json'), record, { mode: 0o600 });

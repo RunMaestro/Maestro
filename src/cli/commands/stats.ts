@@ -6,11 +6,11 @@
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
 //   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
-//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
+//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run/Drive vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
-//   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI plan usage
+//   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI / Antigravity plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
-//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, shortcuts
+//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
 // All route through the running desktop app over the WebSocket bridge, which
@@ -20,6 +20,7 @@
 import { withMaestroClient } from '../services/maestro-client';
 import { ExitCode, exitCodeForError } from '../exit-codes';
 import { formatModelUsage } from '../output/formatter';
+import { AUTO_SLICE_LABEL } from '../../shared/delegation';
 import type { ModelUsage } from '../../shared/local-models/model-usage';
 import { isStatsTimeRange, STATS_TIME_RANGES, type StatsTimeRange } from '../../shared/stats-types';
 import {
@@ -62,6 +63,7 @@ import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
 import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import { cueAggregationStartNote } from '../../shared/cue/stats-since';
 import type {
 	AgentCountStats,
 	DelegationStats,
@@ -643,7 +645,7 @@ function printAggregationSummary(range: string, data: StatsAggregation): void {
 
 /**
  * The Usage Dashboard's Prompts section: interactive turns only (Auto Run
- * excluded), calendar-day window. Per-day figures leave out today.
+ * and Auto Drive excluded), calendar-day window. Per-day figures leave out today.
  */
 function promptCadenceLines(p: PromptCadence): string[] {
 	const rate = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
@@ -793,7 +795,7 @@ function windowLine(window: { startYmd: string; endYmd: string }): string {
 
 /**
  * `maestro-cli stats-delegation` - the Overview delegation score and the
- * Activity tab's delegation trend: interactive turns vs Auto Run tasks vs Cue
+ * Activity tab's delegation trend: interactive vs Auto Run/Drive turns vs Cue
  * runs, for the range and per day.
  */
 export async function statsDelegation(options: RangeOptions): Promise<void> {
@@ -807,7 +809,7 @@ export async function statsDelegation(options: RangeOptions): Promise<void> {
 				`Delegation (${range}, ${windowLine(data.window)})`,
 				`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
 				`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
-				`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  ${`${AUTO_SLICE_LABEL}:`.padEnd(17)}${formatCount(totals.autoRun.count)} turns, ${formatDurationHuman(totals.autoRun.durationMs)}`,
 				`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
 			];
 			const active = data.byDay.filter(
@@ -817,7 +819,7 @@ export async function statsDelegation(options: RangeOptions): Promise<void> {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
+						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive, ${day.autoRun.count} ${AUTO_SLICE_LABEL}, ${day.cue.count} Cue`
 					);
 				}
 			}
@@ -880,6 +882,8 @@ export async function statsCue(options: StatsCueOptions): Promise<void> {
 			lines.push(...cueGroupLines('By pipeline', data.byPipeline));
 			lines.push(...cueGroupLines('By provider', data.byAgent));
 			lines.push(...cueGroupLines('By trigger', data.byTriggerType));
+			const startNote = cueAggregationStartNote(data);
+			if (startNote) lines.push(`  Note: ${startNote}`);
 			for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
 			console.log(lines.join('\n'));
 		},
@@ -891,7 +895,7 @@ interface StatsPlanUsageOptions {
 	json?: boolean;
 }
 
-const PLAN_PROVIDERS = ['claude', 'codex'] as const;
+const PLAN_PROVIDERS = ['claude', 'codex', 'antigravity'] as const;
 
 function planAccountLines(account: PlanUsageAccount): string[] {
 	const who = [account.email, account.organization, account.plan].filter(Boolean).join(', ');
@@ -911,26 +915,22 @@ function planAccountLines(account: PlanUsageAccount): string[] {
 }
 
 /**
- * `maestro-cli stats-plan-usage` - the Anthropic Usage and OpenAI Usage tabs:
- * the last sampled plan quota per account. Reads the cached snapshots; it does
+ * `maestro-cli stats-plan-usage` - the Provider Usage tab: the last sampled plan quota per account. Reads the cached snapshots; it does
  * not re-sample.
  */
 export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {
-	const provider = options.provider;
-	if (provider !== undefined && !(PLAN_PROVIDERS as readonly string[]).includes(provider)) {
+	const provider = PLAN_PROVIDERS.find((known) => known === options.provider);
+	if (options.provider !== undefined && !provider) {
 		handleCommandError(
-			new Error(`Invalid provider "${provider}". Must be one of: ${PLAN_PROVIDERS.join(', ')}`),
+			new Error(
+				`Invalid provider "${options.provider}". Must be one of: ${PLAN_PROVIDERS.join(', ')}`
+			),
 			options.json
 		);
 	}
 	try {
 		const data = await readFromApp<PlanUsageReport>({ type: 'get_plan_usage' }, 'plan_usage');
-		const report: Partial<PlanUsageReport> =
-			provider === 'claude'
-				? { claude: data.claude }
-				: provider === 'codex'
-					? { codex: data.codex }
-					: data;
+		const report: Partial<PlanUsageReport> = provider ? { [provider]: data[provider] } : data;
 		if (options.json) {
 			console.log(JSON.stringify(report, null, 2));
 			return;
@@ -944,6 +944,7 @@ export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<vo
 			for (const account of accounts) lines.push(...planAccountLines(account));
 		};
 		section('Anthropic Usage (Claude)', report.claude);
+		section('Antigravity Usage', report.antigravity);
 		section('OpenAI Usage (Codex)', report.codex);
 		console.log(lines.join('\n'));
 	} catch (error) {
@@ -984,7 +985,7 @@ export async function statsAgents(options: RangeOptions): Promise<void> {
 
 /**
  * `maestro-cli stats-activity` - the Auto Run tab (runs, wizard runs), Agent
- * Resilience, and the Shortcuts tab's press counts, as range totals and daily
+ * Resilience, Auto Drive, and the Shortcuts tab's press counts, as range totals and daily
  * counts.
  */
 export async function statsActivity(options: RangeOptions): Promise<void> {
@@ -999,10 +1000,17 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
 				`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
 				`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
+				`  Auto Drive:      ${formatCount(t.autoDrive.sent)} messages sent, ${t.autoDrive.answerRate}% of ${formatCount(t.autoDrive.needed)} turns that may need an answer (${formatCount(t.autoDrive.leftForUser)} left for you, ${formatCount(t.autoDrive.unavailable)} not checked)`,
 				`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
 			];
 			const active = data.byDay.filter(
-				(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
+				(day) =>
+					day.autoRuns +
+						day.wizardRuns +
+						day.resilienceEvents +
+						day.autoDriveSent +
+						day.shortcutPresses >
+					0
 			);
 			const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
 			if (turns.length > 0) {
@@ -1022,7 +1030,7 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.autoDriveSent} Auto Drive, ${day.shortcutPresses} shortcuts`
 					);
 				}
 			}

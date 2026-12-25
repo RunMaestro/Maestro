@@ -48,7 +48,7 @@ export const PanelErrorNote = memo(function PanelErrorNote({
 				type="button"
 				onClick={onRetry}
 				className="px-4 py-1.5 rounded text-sm"
-				style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+				style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 			>
 				Retry
 			</button>

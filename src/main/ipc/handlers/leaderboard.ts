@@ -15,6 +15,7 @@ import { ipcMain, App } from 'electron';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import { createTtlPromiseCache, type TtlPromiseCache } from '../../utils/ttl-promise-cache';
 import {
 	LEADERBOARD_API_BASE,
 	M4ESTR0_API_BASE,
@@ -35,18 +36,27 @@ import type {
 	ResendConfirmationResponse,
 } from '../../../shared/ipcContractTypes';
 import type { LeaderboardStandingResponse } from '../../../shared/leaderboardStanding';
-import { getAgentActivityWeeks, getDelegationTotals } from '../../stats/usage-dashboard-reads';
-import { getStatsDB } from '../../stats/singleton';
 import {
+	getAgentActivityWeeks,
+	getDelegationByDay,
+	getDelegationTotals,
+} from '../../stats/usage-dashboard-reads';
+import { getStatsDB } from '../../stats/singleton';
+import { readTokenHourPeaks } from '../../stats/token-hour-peaks';
+import {
+	delegationDayPeaks,
 	leaderboardDelegationFields,
 	type LeaderboardDelegationFields,
 } from '../../../shared/delegation';
 import {
 	LEADERBOARD_ACTIVITY_WEEKS,
 	leaderboardActivityWeeks,
+	leaderboardPeaks,
 	leaderboardTokenUsage,
 	type LeaderboardActivityFields,
 } from '../../../shared/leaderboardActivity';
+import type { UsagePeaks } from '../../../shared/usagePeaks';
+import type { AgentActivityWeek } from '../../../shared/agentActivityWeeks';
 
 export type {
 	AuthStatusResponse,
@@ -71,6 +81,9 @@ export interface LeaderboardHandlerDependencies {
 	app: App;
 	settingsStore: Store<MaestroSettings>;
 }
+
+/** How long one read of the weekly activity figures serves every submission. */
+const ACTIVITY_WEEKS_TTL_MS = 60 * 60 * 1000;
 
 // ==========================================================================
 // Helper Functions
@@ -116,9 +129,12 @@ export function readLeaderboardDelegationFields(
  * Same contract as `readLeaderboardDelegationFields`: a stats problem is logged
  * and never fails the submission.
  */
-function readActivityGroup<T>(group: string, read: () => T): T | undefined {
+async function readActivityGroup<T>(
+	group: string,
+	read: () => T | Promise<T>
+): Promise<T | undefined> {
 	try {
-		return read();
+		return await read();
 	} catch (error) {
 		logger.warn(`Leaderboard ${group} unavailable; submitting without it`, 'Leaderboard', {
 			error: error instanceof Error ? error.message : String(error),
@@ -130,25 +146,44 @@ function readActivityGroup<T>(group: string, read: () => T): T | undefined {
 /**
  * This install's conductor activity for a submission: lifetime tokens per
  * provider, busy time and concurrency for the last
- * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, and lifetime delegation counts.
+ * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, lifetime delegation counts, and
+ * all-time peaks.
  * Read here, beside `readLeaderboardDelegationFields`, so every path that
  * POSTs a submission carries the same figures. Each group is read on its own:
  * one that fails or holds nothing is omitted and the rest still go.
+ *
+ * The weeks come through `weeksCache`: reading them loads every Cue run of the
+ * window (over 200k rows on a busy install), and a busy install submits every
+ * couple of minutes. The site keeps the highest value it saw per
+ * week and each read covers past weeks again, so a late figure corrects itself.
  */
-export function readLeaderboardActivityFields(now: number = Date.now()): LeaderboardActivityFields {
+async function readLeaderboardActivityFields(
+	settingsStore: Store<MaestroSettings>,
+	weeksCache: TtlPromiseCache<AgentActivityWeek[]>
+): Promise<LeaderboardActivityFields> {
 	const fields: LeaderboardActivityFields = {};
-	const tokenUsage = readActivityGroup('token usage', () =>
+	const tokenUsage = await readActivityGroup('token usage', () =>
 		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
 	);
 	if (tokenUsage) fields.tokenUsage = tokenUsage;
-	const activityWeeks = readActivityGroup('activity weeks', () =>
-		leaderboardActivityWeeks(getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, now))
+	const activityWeeks = await readActivityGroup('activity weeks', () =>
+		weeksCache.get('weeks', async () =>
+			leaderboardActivityWeeks(await getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, Date.now()))
+		)
 	);
 	if (activityWeeks && activityWeeks.length > 0) fields.activityWeeks = activityWeeks;
-	const delegationCounts = readActivityGroup('delegation counts', () =>
+	const delegationCounts = await readActivityGroup('delegation counts', () =>
 		getStatsDB().getActivityCounts()
 	);
 	if (delegationCounts) fields.delegationCounts = delegationCounts;
+	const peaks = await readActivityGroup('peaks', () =>
+		leaderboardPeaks(
+			readTokenHourPeaks(settingsStore, Date.now()),
+			delegationDayPeaks(getDelegationByDay('all')),
+			settingsStore.get('usageStats') as Partial<UsagePeaks> | undefined
+		)
+	);
+	if (peaks) fields.peaks = peaks;
 	return fields;
 }
 
@@ -161,6 +196,10 @@ export function readLeaderboardActivityFields(now: number = Date.now()): Leaderb
  */
 export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies): void {
 	const { app, settingsStore } = deps;
+	const activityWeeksCache = createTtlPromiseCache<AgentActivityWeek[]>(
+		ACTIVITY_WEEKS_TTL_MS,
+		(weeks) => weeks.length > 0
+	);
 
 	// Get the unique installation ID for this Maestro installation
 	ipcMain.handle('leaderboard:getInstallationId', async () => {
@@ -198,8 +237,9 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					tokenUsage: undefined,
 					activityWeeks: undefined,
 					delegationCounts: undefined,
+					peaks: undefined,
 					...readLeaderboardDelegationFields(settingsStore),
-					...readLeaderboardActivityFields(),
+					...(await readLeaderboardActivityFields(settingsStore, activityWeeksCache)),
 					installId: installationId,
 				};
 

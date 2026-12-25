@@ -383,7 +383,10 @@ export function WebLoginUsers({ theme }: WebLoginUsersProps) {
 												disabled={busy}
 												onClick={() => void submitReset(user)}
 												className="px-2.5 py-1 rounded-lg text-2xs font-medium transition-colors disabled:opacity-50"
-												style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+												style={{
+													backgroundColor: theme.colors.accent,
+													color: theme.colors.accentForeground,
+												}}
 											>
 												Set password
 											</button>
@@ -476,7 +479,7 @@ export function WebLoginUsers({ theme }: WebLoginUsersProps) {
 						disabled={creating}
 						onClick={() => void createAccount()}
 						className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						<UserPlus className="w-3.5 h-3.5" /> Add account
 					</button>

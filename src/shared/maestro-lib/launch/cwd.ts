@@ -66,3 +66,15 @@ export function unusableDirectoryReason(dir: string | undefined, label: string):
 
 	return null;
 }
+
+/**
+ * The directory grants of a turn on this computer, without the ones PROVEN absent here. An agent
+ * moved from another computer can name a path only that one has, and a provider or its sandbox may
+ * not start on a directory that is missing. Not for an SSH turn: its paths are on the remote.
+ */
+export function presentDirectories<T extends { path: string }>(
+	dirs: T[] | undefined
+): T[] | undefined {
+	const present = dirs?.filter((dir) => !unusableDirectoryReason(dir.path.trim(), 'Directory'));
+	return present && present.length > 0 ? present : undefined;
+}

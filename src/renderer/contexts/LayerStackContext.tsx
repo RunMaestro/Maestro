@@ -3,6 +3,7 @@ import { useLayerStack as useLayerStackHook, type LayerStackAPI } from '../hooks
 import { useLayerSwipeDismiss } from '../hooks/ui/useLayerSwipeDismiss';
 import { registerDismissTopLayer } from '../services/interfaceNavigation';
 import type { Layer } from '../types/layer';
+import { trapTabKey } from '../utils/focusTrap';
 import { isImeComposing } from '../utils/ime';
 import { registerLayerIdReader } from '../services/layerPresence';
 
@@ -20,7 +21,8 @@ interface LayerStackProviderProps {
  *
  * This provider creates a centralized layer stack that manages all modals, overlays,
  * and search interfaces. It automatically handles Escape key presses by delegating
- * to the topmost layer's onEscape handler.
+ * to the topmost layer's onEscape handler, and keeps Tab inside the topmost layer
+ * when its focusTrap is 'strict'.
  *
  * Usage:
  * Wrap your entire app in this provider:
@@ -31,7 +33,7 @@ interface LayerStackProviderProps {
 export function LayerStackProvider({ children }: LayerStackProviderProps) {
 	const layerStack = useLayerStackHook();
 
-	// Global Escape key handler - delegates to top layer
+	// Global Escape and Tab handlers - both act for the top layer
 	// We use a ref to always have access to the latest layerStack methods
 	const layerStackRef = React.useRef(layerStack);
 	layerStackRef.current = layerStack;
@@ -53,11 +55,37 @@ export function LayerStackProvider({ children }: LayerStackProviderProps) {
 			}
 		};
 
+		const strictContainer = (e: KeyboardEvent): HTMLElement | null => {
+			if (e.key !== 'Tab' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return null;
+			const topLayer = layerStackRef.current.getTopLayer();
+			return topLayer?.focusTrap === 'strict' ? (topLayer.containerRef?.current ?? null) : null;
+		};
+
+		// Focus behind the dialog: take the key first, or whatever holds focus back
+		// there answers it (the composer's Tab changes mode).
+		const pullTabIn = (e: KeyboardEvent) => {
+			const container = strictContainer(e);
+			if (!container || container.contains(document.activeElement)) return;
+			trapTabKey(e, container);
+			e.stopPropagation();
+		};
+
+		// Focus inside it: go last, so a control that uses Tab itself (a suggestion
+		// list, an editor) has already claimed it.
+		const wrapTab = (e: KeyboardEvent) => {
+			const container = strictContainer(e);
+			if (container) trapTabKey(e, container);
+		};
+
 		// Use capture phase to handle Escape before it reaches child components
 		window.addEventListener('keydown', handleEscape, { capture: true });
+		window.addEventListener('keydown', pullTabIn, { capture: true });
+		window.addEventListener('keydown', wrapTab);
 
 		return () => {
 			window.removeEventListener('keydown', handleEscape, { capture: true });
+			window.removeEventListener('keydown', pullTabIn, { capture: true });
+			window.removeEventListener('keydown', wrapTab);
 		};
 	}, []); // Empty deps - handler uses ref to get latest stack
 

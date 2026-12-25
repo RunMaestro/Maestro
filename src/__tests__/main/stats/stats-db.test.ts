@@ -209,7 +209,7 @@ describe('StatsDB class (mocked)', () => {
 			const db = new StatsDB();
 			db.initialize();
 
-			// Migrations v1-v25: initial schema, is_remote column, session_lifecycle
+			// Migrations v1-v26: initial schema, is_remote column, session_lifecycle
 			// table, compound indexes, is_worktree column, image_annotations table,
 			// shortcut_usage_daily table, multi_window_usage_daily table,
 			// query_events token/cost columns, resilience_events table,
@@ -221,13 +221,13 @@ describe('StatsDB class (mocked)', () => {
 			// local_model_runs rebuild with the query_events Run on and routed tier
 			// columns, the proxy_requests provider usage columns, the proxy_requests
 			// telemetry columns (effective mode, block counts, provider reportedness),
-			// and the activity_counters table (v25).
-			expect(db.getTargetVersion()).toBe(25);
+			// the activity_counters table (v25), and the auto_drive_events table (v26).
+			expect(db.getTargetVersion()).toBe(26);
 		});
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
 			mockDb.pragma.mockImplementation((sql: string) => {
-				if (sql === 'user_version') return [{ user_version: 25 }];
+				if (sql === 'user_version') return [{ user_version: 26 }];
 				return undefined;
 			});
 
@@ -243,7 +243,7 @@ describe('StatsDB class (mocked)', () => {
 			// by checking current version < target version
 
 			// Simulate a database that's already at the target version
-			let currentVersion = 25;
+			let currentVersion = 26;
 			mockDb.pragma.mockImplementation((sql: string) => {
 				if (sql === 'user_version') return [{ user_version: currentVersion }];
 				// Handle version updates from migration
@@ -258,8 +258,8 @@ describe('StatsDB class (mocked)', () => {
 			db.initialize();
 
 			// At target version, no pending migrations
-			expect(db.getCurrentVersion()).toBe(25);
-			expect(db.getTargetVersion()).toBe(25);
+			expect(db.getCurrentVersion()).toBe(26);
+			expect(db.getTargetVersion()).toBe(26);
 			expect(db.hasPendingMigrations()).toBe(false);
 		});
 
@@ -1075,42 +1075,12 @@ describe('Daily backup system', () => {
 		});
 	});
 
-	describe('stale WAL/SHM file cleanup', () => {
-		it('should remove stale WAL/SHM files before integrity check on initialization', async () => {
-			// Track which files are checked/removed
-			const unlinkCalls: string[] = [];
-			mockFs.unlinkSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string') unlinkCalls.push(p);
-			});
-
-			// existsSync returns true for WAL/SHM files
-			mockFs.existsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && (p.endsWith('-wal') || p.endsWith('-shm'))) return true;
-				return true;
-			});
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			// Should have removed WAL and SHM files
-			const walRemoved = unlinkCalls.some((p) => p.endsWith('-wal'));
-			const shmRemoved = unlinkCalls.some((p) => p.endsWith('-shm'));
-			expect(walRemoved).toBe(true);
-			expect(shmRemoved).toBe(true);
-		});
-
-		it('should not fail if WAL/SHM files do not exist', async () => {
-			mockFs.existsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && (p.endsWith('-wal') || p.endsWith('-shm'))) return false;
-				return true;
-			});
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-
-			expect(() => db.initialize()).not.toThrow();
-		});
+	it('never removes the WAL of the live database on initialization', async () => {
+		mockFs.existsSync.mockReturnValue(true);
+		const { StatsDB } = await import('../../../main/stats');
+		new StatsDB().initialize();
+		const removed = mockFs.unlinkSync.mock.calls.map(([file]) => String(file));
+		expect(removed.filter((file) => /-(wal|shm)$/.test(file))).toEqual([]);
 	});
 
 	describe('WAL checkpoint before backup', () => {

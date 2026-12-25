@@ -123,20 +123,15 @@
 				object-fit: cover;
 			}
 
-			/* WORDMARK_FONT_STACK (src/shared/fontStack.ts). The wordmark is
-			   a logo, so it is pinned here and in SessionList's <h1> and never
-			   follows the user's fontFamily setting. */
+			/* The mark is outlines, not text (src/shared/wordmark.ts), so there is
+			   no font for it to wait on or swap. */
 			.splash-title {
-				/* Fixed on purpose: the brand mark never follows the interface font.
-				   Kept in sync by hand with WORDMARK_FONT_STACK in
-				   src/shared/fontStack.ts - this paints before any JavaScript runs
-				   and cannot import it. Do not swap this for the CSS variable. */
-				font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
-				font-weight: 700;
+				display: flex;
+				align-items: center;
+				height: 48px;
 				font-size: 36px;
-				letter-spacing: 0.25em;
 				color: #ffffff;
-				text-shadow: 0 2px 10px rgba(139, 92, 246, 0.3);
+				filter: drop-shadow(0 2px 5px rgba(139, 92, 246, 0.3));
 			}
 
 			.splash-progress-container {
@@ -312,7 +307,7 @@
 				</div>
 
 				<!-- Maestro title -->
-				<h1 class="splash-title">MAESTRO</h1>
+				<h1 class="splash-title"><!-- @wordmark tracking="0.25" --></h1>
 
 				<!-- Progress bar -->
 				<div class="splash-progress-container">

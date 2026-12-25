@@ -11,7 +11,6 @@ export const APP_TITLE_STRIP_HEIGHT = 40;
 export interface AppTitleStripConditions {
 	isMobileLandscape: boolean;
 	useNativeTitleBar: boolean;
-	isMdDownViewport: boolean;
 	/** Override for tests; defaults to the live `isWebDesktop()` answer. */
 	isWebDesktop?: boolean;
 }
@@ -20,15 +19,14 @@ export interface AppTitleStripConditions {
  * Whether the custom title strip is on screen. The ONE definition: the shell
  * that draws the strip and every surface that has to keep clear of it ask this,
  * so they cannot disagree about where the drag region is. A copy that forgot
- * the md-down viewport and web-desktop conditions kept the media player 40px
- * clear of a strip that was not drawn.
+ * the web-desktop condition kept the media player 40px clear of a strip that was
+ * not drawn.
+ *
+ * The width of the window is deliberately not a condition. On macOS the strip is
+ * also the room the traffic lights sit in, so a narrow window that dropped it had
+ * the lights on top of the wordmark and nothing left to drag it by.
  */
 export function shouldShowAppTitleStrip(conditions: AppTitleStripConditions): boolean {
 	const webDesktop = conditions.isWebDesktop ?? isWebDesktop();
-	return (
-		!conditions.isMobileLandscape &&
-		!conditions.useNativeTitleBar &&
-		!conditions.isMdDownViewport &&
-		!webDesktop
-	);
+	return !conditions.isMobileLandscape && !conditions.useNativeTitleBar && !webDesktop;
 }

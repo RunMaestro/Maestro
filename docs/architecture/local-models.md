@@ -3527,13 +3527,21 @@ Which one a text gets depends on what the text is. Each is a pure function.
   `[maestro: 85 of 100 items omitted]` or `[maestro: previous line repeated 399 more times]`.
 - A fold happens only when it removes more characters than its note adds.
 
-The model tier is off until the user assigns the `token-proxy` task. A local model has a 4096
+The model tier runs on the `token-proxy` task, which follows the Housekeeping slot of the Model Map
+until the user assigns it, and is off while that slot is a provider. A local model has a 4096
 token context, so `summarizeToolResult()` cuts the text with `chunkText()` into pieces of about
 1200 estimated tokens, shortens each (reply budget 400 tokens), and joins the replies. One piece
-that fails abandons the whole summary. All pieces share one 60 second budget. A text past 24000
-tokens is not given to the model. Off, unavailable, timed out, an empty reply and a reply that is
-not shorter all leave the heuristic result in place; `onModelUnavailable` hands an `unavailable`
-verdict to the caller for `reportLocalTaskUnavailable()`.
+that fails abandons the whole summary, and a reply that used its whole budget is a failure
+(`reply-cut-off`): the model was copying, and the rest of that piece is gone with no note. All
+pieces share one 20 second budget, because the agent's request is held for it; a model on pace to
+miss it is stopped after the piece that shows so (`too-slow`). A text past 24000 tokens is not
+given to the model. Off, unavailable, timed out, too slow, an empty or cut-off reply and a reply
+that is not shorter all leave the heuristic result in place; `onModelUnavailable` hands an
+`unavailable` verdict to the caller for `reportLocalTaskUnavailable()`.
+
+A `model` verdict records `modelRepliesWhole`. One without it was written before cut-off replies
+were refused (on one machine 2,574 of 2,691 replies were cut), so `compressRequestBody()` decides
+that block again. It is the only verdict that is ever decided twice.
 
 Token counts are `estimateTokenCount()` (characters / 4) everywhere, including the marker.
 

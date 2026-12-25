@@ -2223,6 +2223,21 @@ describe('web-server/web-server-factory', () => {
 				],
 			],
 			[
+				"setEnqueueCommandCallback forwards the sender's computer last, over the empty slots",
+				'enqueueCommand',
+				['session-1', 'mine', 'ai', 'tab-1', ...Array(9).fill(undefined), 'laptop.local'],
+				[
+					'remote:enqueueCommand',
+					'session-1',
+					'mine',
+					expect.any(String),
+					'ai',
+					'tab-1',
+					...Array(9).fill(undefined),
+					'laptop.local',
+				],
+			],
+			[
 				'setEnqueueCommandCallback forwards a dispatch --routing to the renderer',
 				'enqueueCommand',
 				['session-1', 'tell @Backend', 'ai', 'tab-1', undefined, true, false, undefined, 'handoff'],

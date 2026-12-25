@@ -22,7 +22,8 @@ import type {
 import { graphSessionsToPipelines } from '../../components/CuePipelineEditor/utils/yamlToPipeline';
 import {
 	pipelinesToYamlByOwnerCwd,
-	readOwnerAgentIdFromYaml,
+	readRootFieldsFromYaml,
+	type CueRootFields,
 } from '../../components/CuePipelineEditor/utils/pipelineToYaml';
 import { validatePipelines } from '../../components/CuePipelineEditor/utils/pipelineValidation';
 import {
@@ -337,23 +338,19 @@ export function usePipelinePersistence({
 				}
 				return id;
 			};
-			// Preserve each target root's existing per-root owner_agent_id. The
-			// editor doesn't manage ownership (it's set via Edit YAML for shared
-			// roots), and the global cueSettings intentionally no longer carries
-			// owner_agent_id - so without re-reading it here a full-overwrite save
-			// would drop a shared root's owner and revert it to fragile
-			// "first agent wins" ownership.
-			const ownerAgentIdByCwd = new Map<string, string>();
+			// Each existing file keeps what it says outside its subscriptions
+			// (settings, owner_agent_id, budgets). `cueSettings` is one project's
+			// settings and only seeds a file that does not exist yet.
+			const rootFieldsByCwd = new Map<string, CueRootFields>();
 			await Promise.all(
 				[...currentRoots].map(async (cwd) => {
 					const existing = await cueService.readYaml(cwd);
-					if (!existing) return;
-					const owner = readOwnerAgentIdFromYaml(existing);
-					if (owner) ownerAgentIdByCwd.set(cwd, owner);
+					const fields = existing ? readRootFieldsFromYaml(existing) : undefined;
+					if (fields) rootFieldsByCwd.set(cwd, fields);
 				})
 			);
 			// Defensively strip owner_agent_id from the GLOBAL settings before
-			// emit. owner_agent_id is per-root (preserved via ownerAgentIdByCwd
+			// emit. owner_agent_id is per-root (preserved via rootFieldsByCwd
 			// above); it must never ride along in the global block. An older main
 			// process whose getSettings() still leaks the first session's
 			// owner_agent_id would otherwise re-stamp it into every cwd on save -
@@ -365,7 +362,7 @@ export function usePipelinePersistence({
 				globalSettingsForEmit,
 				sessionsByIdForEmit,
 				resolveOwnerId,
-				ownerAgentIdByCwd
+				rootFieldsByCwd
 			);
 			if (unresolved.length > 0) {
 				// Defense-in-depth: validation above should have caught these.

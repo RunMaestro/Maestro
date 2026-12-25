@@ -34,6 +34,8 @@ import { registerContextHandlers } from '../../../../main/ipc/handlers/context';
 import { getSessionStorage } from '../../../../main/agents';
 import { auditStoredAgentContextFootprint } from '../../../../main/context-footprint-service';
 import { auditContextFootprint } from '../../../../shared/contextFootprint';
+import { installHostedLaunchGuard } from '../../../../main/utils/hosted-launch-guard';
+import { agentModeFields } from '../../../helpers/mockSession';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -150,6 +152,45 @@ describe('context:groomContext', () => {
 		expect(options.disableTools).toBeUndefined();
 		expect(options.timeoutMs).toBeUndefined();
 		expect(options.sessionCustomModel).toBeUndefined();
+	});
+
+	it('names the agent a turn belongs to, and the helper that stays here', async () => {
+		await register()({}, '/project', 'codex', 'summarize', { ownerAgentId: 'agent-1' });
+		await register()({}, '/project', 'codex', 'route', {
+			ownerAgentId: 'agent-1',
+			quickChatRoute: true,
+		});
+		expect(groomContext.mock.calls.map(([options]) => options)).toMatchObject([
+			{ ownerAgentId: 'agent-1', launchFeature: 'groom-context' },
+			{ ownerAgentId: 'agent-1', launchFeature: 'quick-chat-route' },
+		]);
+	});
+
+	it.each([
+		['hosted', 'codex'],
+		['ssh', 'claude-code'],
+	] as const)('grooms a %s agent with %s when a utility agent is set', async (mode, provider) => {
+		installHostedLaunchGuard({
+			sessions: () => [{ id: 'agent-1', ...agentModeFields(mode) }],
+			hostedEnabled: () => true,
+			runTurn: vi.fn(),
+		});
+		try {
+			await register({ utilityAgentId: 'claude-code', utilityModelId: 'opus' })(
+				{},
+				'/project',
+				'codex',
+				'summarize',
+				{ ownerAgentId: 'agent-1' }
+			);
+		} finally {
+			installHostedLaunchGuard(null);
+		}
+		// The host runs the agent's own provider, which knows no model of the utility agent.
+		expect(groomContext.mock.calls[0][0]).toMatchObject({
+			agentType: provider,
+			sessionCustomModel: mode === 'hosted' ? undefined : 'opus',
+		});
 	});
 
 	describe('the model the agent chats on', () => {

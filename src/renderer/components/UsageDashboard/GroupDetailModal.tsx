@@ -227,7 +227,7 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 						label="Auto"
 						value={rollup.autoPercent === null ? NO_VALUE : `${rollup.autoPercent}%`}
 						muted={rollup.autoPercent === null}
-						title="Share of queries started by Auto Run rather than typed"
+						title="Share of queries started by Auto Run or Auto Drive rather than typed"
 						theme={theme}
 						testId="group-detail-auto"
 					/>

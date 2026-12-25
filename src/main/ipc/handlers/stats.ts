@@ -13,18 +13,14 @@ import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
 import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
-import {
-	enqueueQueryEvent,
-	flushQueryEventsSync,
-	setQueryEventsFlushListener,
-} from '../../stats/query-events-buffer';
-import { getActingUser } from '../../web-server/auth/acting-user';
-import { resolveTurnActor } from '../../web-server/auth/turn-attribution';
+import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
+import { recordQueryEvent } from '../../stats/record-query';
 import type {
 	QueryEvent,
 	AutoRunSession,
 	AutoRunTask,
 	SessionLifecycleEvent,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	StatsTimeRange,
@@ -147,16 +143,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		op: 'recordQuery',
 		disabledLabel: 'query event',
 		run: (db, event: Omit<QueryEvent, 'id'>) => {
-			// Web Login attribution: a call carrying an acting user came over the
-			// bridge, and that user wins whatever the payload claims.
-			const acting = getActingUser();
-			const attributed = (() => {
-				if (!acting && event.userName) return event;
-				const username =
-					acting?.username ?? resolveTurnActor(event.sessionId, event.tabId)?.username;
-				return username ? { ...event, userName: username } : event;
-			})();
-			const id = enqueueQueryEvent(db.database, attributed);
+			const id = recordQueryEvent(db, event);
 			logger.debug(`Buffered query event: ${id}`, LOG_CONTEXT, {
 				sessionId: event.sessionId,
 				agentType: event.agentType,
@@ -268,6 +255,14 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-auto-drive',
+		op: 'recordAutoDrive',
+		table: 'auto_drive',
+		disabledLabel: 'Auto Drive event',
+		run: (db, event: AutoDriveEvent) => db.recordAutoDriveEvent(event),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-wizard-run',
 		op: 'recordWizardRun',
 		table: 'wizard_runs',
@@ -373,6 +368,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-resilience', 'getResilience', (range: StatsTimeRange) =>
 		getStatsDB().getResilienceEvents(range)
+	);
+	registerStatsRead('stats:get-auto-drive', 'getAutoDrive', (range: StatsTimeRange) =>
+		getStatsDB().getAutoDriveEvents(range)
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)

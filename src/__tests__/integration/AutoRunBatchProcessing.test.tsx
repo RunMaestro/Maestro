@@ -39,16 +39,16 @@ vi.mock('react-syntax-highlighter', async () =>
 	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
 );
 vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
-vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunnerHelpModal', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
 );
 vi.mock('../../renderer/components/MermaidRenderer', async () =>
 	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
 );
-vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunDocumentSelector', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
 );
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+vi.mock('../../renderer/hooks/input/useTemplateAutocomplete', async () =>
 	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
 );
 vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
@@ -68,6 +68,23 @@ const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoR
 ## Notes
 Some implementation notes here.`,
 		...overrides,
+	});
+
+/** The footer's task line. Its numbers are colored spans, so match the whole line's text. */
+const getTaskSummary = (text: string) =>
+	screen.getByText((_, element) => element?.tagName === 'SPAN' && element.textContent === text);
+
+const pasteImage = (target: HTMLElement) =>
+	fireEvent.paste(target, {
+		clipboardData: {
+			items: [
+				{
+					type: 'image/png',
+					getAsFile: () => new File(['png'], 'shot.png', { type: 'image/png' }),
+				},
+			],
+			getData: () => '',
+		},
 	});
 
 describe('AutoRun + Batch Processing Integration', () => {
@@ -188,11 +205,10 @@ describe('AutoRun + Batch Processing Integration', () => {
 			const props = createDefaultProps({ batchRunState, mode: 'preview' });
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			// Preview button should be styled as selected when locked (has font-semibold class)
-			const previewButton = screen.getByRole('button', { name: /preview/i });
-			// font-semibold in Tailwind applies font-weight: 600, but toHaveStyle doesn't work well with Tailwind
-			// Instead, check the class is applied
-			expect(previewButton).toHaveClass('font-semibold');
+			// The document is shown rendered, and the one mode toggle cannot leave the preview
+			expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
+			expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+			expect(screen.getByTitle(/Editing disabled while Auto Run active/i)).toBeDisabled();
 		});
 	});
 
@@ -276,7 +292,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 			rerender(<AutoRun {...props} batchRunState={batchRunStateStopped} />);
 
 			// Edit button should be enabled - use title to get specific Edit button
-			const editButton = screen.getByTitle('Edit document');
+			const editButton = screen.getByTitle('Switch to edit');
 			expect(editButton).not.toBeDisabled();
 		});
 	});
@@ -291,7 +307,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Verify initial task count (3 tasks, 0 completed)
-			expect(screen.getByText(/0 of 3 tasks completed/i)).toBeInTheDocument();
+			expect(getTaskSummary('0 of 3 tasks completed')).toBeInTheDocument();
 
 			// Simulate task completion - content updated externally
 			const updatedContent = `- [x] Task 1
@@ -301,7 +317,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 
 			// Task count should update
 			await waitFor(() => {
-				expect(screen.getByText(/1 of 3 tasks completed/i)).toBeInTheDocument();
+				expect(getTaskSummary('1 of 3 tasks completed')).toBeInTheDocument();
 			});
 		});
 
@@ -316,7 +332,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 			});
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			expect(screen.getByText(/2 of 3 tasks completed/i)).toBeInTheDocument();
+			expect(getTaskSummary('2 of 3 tasks completed')).toBeInTheDocument();
 		});
 
 		it('shows success styling when all tasks are completed', async () => {
@@ -330,9 +346,10 @@ describe('AutoRun + Batch Processing Integration', () => {
 			});
 			const { container } = renderWithLayerStack(<AutoRun {...props} />);
 
-			// Find the task count element and verify it has success color
-			const taskCountElement = screen.getByText(/3 of 3 tasks completed/i);
-			expect(taskCountElement).toHaveStyle({ color: createMockTheme().colors.success });
+			// The completed count takes the success color
+			const completedCount = getTaskSummary('3 of 3 tasks completed').querySelector('span');
+			expect(completedCount).toHaveTextContent('3');
+			expect(completedCount).toHaveStyle({ color: createMockTheme().colors.success });
 		});
 
 		it('reflects content version changes by syncing with external updates', async () => {
@@ -349,7 +366,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 			rerender(<AutoRun {...props} content="- [x] Initial task" contentVersion={1} />);
 
 			await waitFor(() => {
-				expect(screen.getByText(/1 of 1 task completed/i)).toBeInTheDocument();
+				expect(getTaskSummary('1 of 1 task completed')).toBeInTheDocument();
 			});
 		});
 
@@ -363,7 +380,7 @@ describe('AutoRun + Batch Processing Integration', () => {
 			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Should not display task count when there are no tasks
-			expect(screen.queryByText(/tasks? completed/i)).not.toBeInTheDocument();
+			expect(document.body).not.toHaveTextContent(/tasks? completed/i);
 		});
 	});
 
@@ -423,22 +440,30 @@ describe('AutoRun + Batch Processing Integration', () => {
 			expect(screen.queryByRole('button', { name: /stop/i })).not.toBeInTheDocument();
 		});
 
-		it('Run button is disabled when agent is busy', () => {
-			const props = createDefaultProps({ sessionState: 'busy' as SessionState });
+		it('Run still opens the setup when agent is busy, and says the launch waits', () => {
+			const onOpenBatchRunner = vi.fn();
+			const props = createDefaultProps({
+				sessionState: 'busy' as SessionState,
+				onOpenBatchRunner,
+			});
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			// Use title to get specific Run button (avoids matching "Auto Run" in other text)
-			const runButton = screen.getByTitle(/Cannot run while agent is thinking/i);
-			expect(runButton).toBeDisabled();
+			// The setup window's Go button is what holds the launch back
+			fireEvent.click(screen.getByTitle(/launching is paused until it finishes/i));
+			expect(onOpenBatchRunner).toHaveBeenCalledTimes(1);
 		});
 
-		it('Run button is disabled when agent is connecting', () => {
-			const props = createDefaultProps({ sessionState: 'connecting' as SessionState });
+		it('Run still opens the setup when agent is connecting, and says the launch waits', () => {
+			const onOpenBatchRunner = vi.fn();
+			const props = createDefaultProps({
+				sessionState: 'connecting' as SessionState,
+				onOpenBatchRunner,
+			});
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			// Use title to get specific Run button (avoids matching "Auto Run" in other text)
-			const runButton = screen.getByTitle(/Cannot run while agent is thinking/i);
-			expect(runButton).toBeDisabled();
+			// The setup window's Go button is what holds the launch back
+			fireEvent.click(screen.getByTitle(/launching is paused until it finishes/i));
+			expect(onOpenBatchRunner).toHaveBeenCalledTimes(1);
 		});
 
 		it('shows Stop button even when viewing an unlocked document while Auto Run is active', () => {
@@ -481,32 +506,44 @@ describe('AutoRun + Batch Processing Integration', () => {
 		});
 	});
 
-	describe('Image Upload Disabled During Batch Run', () => {
-		it('disables image upload button during batch run', () => {
+	// Images are added by paste: the upload button is hidden in the panel.
+	describe('Image Paste Disabled During Batch Run', () => {
+		it('does not save a pasted image during batch run', async () => {
 			const batchRunState = createMockBatchRunState({ isRunning: true });
 			const props = createDefaultProps({ batchRunState });
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			// Image button should be disabled/ghosted
-			const imageButton = screen.getByTitle(/Switch to Edit mode to add images/i);
-			expect(imageButton).toBeDisabled();
+			pasteImage(screen.getByRole('textbox'));
+			await act(() => vi.advanceTimersByTimeAsync(100));
+
+			expect(mockMaestro.autorun.saveImage).not.toHaveBeenCalled();
 		});
 
-		it('enables image upload button when batch run ends', () => {
+		it('saves a pasted image again when batch run ends', async () => {
 			const props = createDefaultProps();
-			renderWithLayerStack(<AutoRun {...props} />);
+			const running = createMockBatchRunState({ isRunning: true });
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} batchRunState={running} />);
+			rerender(
+				<AutoRun {...props} batchRunState={createMockBatchRunState({ isRunning: false })} />
+			);
 
-			const imageButton = screen.getByTitle(/Add image \(or paste from clipboard\)/i);
-			expect(imageButton).not.toBeDisabled();
+			pasteImage(screen.getByRole('textbox'));
+
+			await waitFor(() => {
+				expect(mockMaestro.autorun.saveImage).toHaveBeenCalledTimes(1);
+			});
 		});
 
-		it('shows correct tooltip for image button during batch run', () => {
+		it('leaves the document as it was when an image is pasted during batch run', () => {
 			const batchRunState = createMockBatchRunState({ isRunning: true });
 			const props = createDefaultProps({ batchRunState });
 			renderWithLayerStack(<AutoRun {...props} />);
 
-			const imageButton = screen.getByTitle(/Switch to Edit mode to add images/i);
-			expect(imageButton).toBeInTheDocument();
+			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+			const before = textarea.value;
+			// Not claimed: fireEvent returns false when a handler prevents the default
+			expect(pasteImage(textarea)).toBe(true);
+			expect(textarea).toHaveValue(before);
 		});
 	});
 
@@ -655,13 +692,15 @@ describe('AutoRun + Batch Processing Integration', () => {
 			expect(onOpenBatchRunner).toHaveBeenCalledTimes(1);
 		});
 
-		it('shows tooltip explaining why Run is disabled when agent is busy', () => {
+		it('shows tooltip explaining why the launch waits when agent is busy', () => {
 			const props = createDefaultProps({ sessionState: 'busy' as SessionState });
 			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Use title to get specific Run button (avoids matching "Auto Run" in other text)
-			const runButton = screen.getByTitle('Cannot run while agent is thinking');
-			expect(runButton).toBeDisabled();
+			const runButton = screen.getByTitle(
+				'Agent is thinking - you can configure auto-run, but launching is paused until it finishes'
+			);
+			expect(runButton).toHaveAccessibleName('Run');
 		});
 	});
 

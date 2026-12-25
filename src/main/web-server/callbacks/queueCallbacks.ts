@@ -78,6 +78,7 @@ export function registerQueueCallbacks(
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
 			entryId?: string,
+			originHost?: string,
 			hostedTurn?: boolean
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
@@ -119,12 +120,18 @@ export function registerQueueCallbacks(
 							mentionRouting,
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
-							// overrides, entry id follows agent-only text, and the hosted-turn
-							// mark follows entry id; a slot before a sent one is sent as undefined.
-							...(control || turnOverrides || agentText || entryId || hostedTurn ? [control] : []),
-							...(turnOverrides || agentText || entryId || hostedTurn ? [turnOverrides] : []),
-							...(agentText || entryId || hostedTurn ? [agentText] : []),
-							...(entryId || hostedTurn ? [entryId] : []),
+							// overrides, entry id follows agent-only text, then the sender's
+							// computer, and the hosted-turn mark is last; a slot before a sent
+							// one is sent as undefined.
+							...(control || turnOverrides || agentText || entryId || originHost || hostedTurn
+								? [control]
+								: []),
+							...(turnOverrides || agentText || entryId || originHost || hostedTurn
+								? [turnOverrides]
+								: []),
+							...(agentText || entryId || originHost || hostedTurn ? [agentText] : []),
+							...(entryId || originHost || hostedTurn ? [entryId] : []),
+							...(originHost || hostedTurn ? [originHost] : []),
 							...(hostedTurn ? [true] : [])
 						),
 				}
