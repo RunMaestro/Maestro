@@ -132,6 +132,30 @@ describe('RightPanel performance isolation', () => {
 		expect(screen.getByTestId('history-panel')).toHaveFocus();
 	});
 
+	it('drops a focus request for a view the user walked away from', async () => {
+		const panel = React.createRef<RightPanelHandle>();
+		const props = buildRightPanelProps({
+			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
+				useUIStore.setState({ activeRightTab: tab }),
+		});
+		render(
+			<LayerStackProvider>
+				<RightPanel ref={panel} {...props} />
+			</LayerStackProvider>
+		);
+		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+		const [files, history] = screen.getAllByRole('tab');
+		act(() => files.focus());
+
+		// Asked for while the view is not mounted, as when its chunk is still loading.
+		act(() => panel.current?.focusView('history'));
+		await settle();
+		fireEvent.keyDown(files, { key: 'ArrowRight' });
+		await settle();
+		expect(screen.getByTestId('history-panel')).toBeInTheDocument();
+		expect(history).toHaveFocus();
+	});
+
 	it('does not re-render RightPanel on streaming log/usage updates', () => {
 		const props = buildRightPanelProps();
 		render(

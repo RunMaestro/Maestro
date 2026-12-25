@@ -155,7 +155,9 @@ export function AutoRunSetupModal({
 
 	const handleSelectFolder = async () => {
 		if (isPairedStation) return;
-		// A folder still being validated must not take the focus from the open picker.
+		// A folder still being validated must not take the focus from the open picker. Its
+		// request waits, and comes back when the picker is canceled.
+		const waiting = focusContinueRef.current;
 		focusContinueRef.current = false;
 		const folder = await pickDirectory({
 			sshRemoteId,
@@ -168,6 +170,10 @@ export function AutoRunSetupModal({
 			focusContinueRef.current = folder !== selectedFolder;
 			setSelectedFolder(folder);
 			if (folder === selectedFolder) continueButtonRef.current?.focus();
+		} else if (waiting) {
+			const validated = continueButtonRef.current?.disabled === false;
+			focusContinueRef.current = !validated;
+			if (validated) continueButtonRef.current?.focus();
 		}
 	};
 

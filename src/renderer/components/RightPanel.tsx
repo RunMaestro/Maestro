@@ -493,8 +493,11 @@ export const RightPanel = memo(
 		// focus, or the next arrow never reaches the strip.
 		const walkingTabStripRef = useRef(false);
 
-		// Give the History or Auto Run view the focus once it is rendered. Returns the cancel.
+		// Give the History or Auto Run view the focus once it is rendered. One request at a
+		// time: a new one, or leaving the view, cancels the last. Returns the cancel.
+		const cancelViewFocusRef = useRef<() => void>(() => {});
 		const requestViewFocus = useCallback((view: FocusableView) => {
+			cancelViewFocusRef.current();
 			const panelRef = view === 'history' ? historyPanelRef : autoRunRef;
 			const pendingRef = view === 'history' ? pendingHistoryFocusRef : pendingAutoRunFocusRef;
 			pendingRef.current = true;
@@ -504,15 +507,19 @@ export const RightPanel = memo(
 					panelRef.current.focus();
 				}
 			});
-			return () => {
+			cancelViewFocusRef.current = () => {
 				cancelAnimationFrame(rafId);
 				pendingRef.current = false;
 			};
+			return cancelViewFocusRef.current;
 		}, []);
 
 		// Focus the view when switching to its tab
 		useEffect(() => {
-			if (!rightPanelOpen || activeFocus !== 'right' || walkingTabStripRef.current) return;
+			if (!rightPanelOpen || activeFocus !== 'right' || walkingTabStripRef.current) {
+				cancelViewFocusRef.current();
+				return;
+			}
 			if (activeRightTab === 'history' || activeRightTab === 'autorun') {
 				return requestViewFocus(activeRightTab);
 			}
@@ -898,6 +905,7 @@ export const RightPanel = memo(
 										if (
 											handle &&
 											pendingHistoryFocusRef.current &&
+											!walkingTabStripRef.current &&
 											activeRightTab === 'history' &&
 											rightPanelOpen &&
 											activeFocus === 'right'
@@ -930,6 +938,7 @@ export const RightPanel = memo(
 										if (
 											handle &&
 											pendingAutoRunFocusRef.current &&
+											!walkingTabStripRef.current &&
 											activeRightTab === 'autorun' &&
 											rightPanelOpen &&
 											activeFocus === 'right'

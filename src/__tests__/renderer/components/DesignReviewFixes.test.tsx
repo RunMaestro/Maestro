@@ -394,13 +394,20 @@ describe('Design review UI/UX fixes', () => {
 		fireEvent.click(browse);
 		await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
 		expect(input).toHaveValue('/second/docs');
-		vi.mocked(window.maestro.dialog.selectFolder).mockReturnValueOnce(new Promise(() => {}));
+		let cancelPicker: (folder: null) => void = () => {};
+		vi.mocked(window.maestro.dialog.selectFolder).mockReturnValueOnce(
+			new Promise((resolve) => (cancelPicker = resolve))
+		);
 		browse.focus();
 		fireEvent.click(browse);
 		await settle();
 		await settle();
 		expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
 		expect(browse).toHaveFocus();
+		// Canceling the picker lets the folder picked before it have the focus after all
+		cancelPicker(null);
+		await settle();
+		expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
 
 		// Typing keeps the caret where the user types
 		input.focus();
