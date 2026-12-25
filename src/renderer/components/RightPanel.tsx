@@ -46,7 +46,7 @@ import { HoverTooltip } from './ui/HoverTooltip';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
-import { handleTablistKeyDown } from '../utils/tablistKeys';
+import { handleTablistKeyDown, isTablistKey } from '../utils/tablistKeys';
 import { useAutoRunAutoFollow } from '../hooks/batch/useAutoRunAutoFollow';
 import { useUIStore } from '../stores/uiStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
@@ -489,7 +489,7 @@ export const RightPanel = memo(
 		// chunk has not finished mounting by the time the focus animation frame runs.
 		const pendingHistoryFocusRef = useRef(false);
 		const pendingAutoRunFocusRef = useRef(false);
-		// True while bare keys walk the tab strip: the panel a tab opens must not take the
+		// True while arrow keys walk the tab strip: the panel a tab opens must not take the
 		// focus, or the next arrow never reaches the strip.
 		const walkingTabStripRef = useRef(false);
 
@@ -731,10 +731,9 @@ export const RightPanel = memo(
 						aria-label="Right panel views"
 						className="flex flex-1 min-w-0"
 						onKeyDown={(e) => {
-							// A chord that jumps to a panel still hands that panel the focus.
-							// So does Enter or Space on a tab: that activates it, like a click.
-							const activates = e.key === 'Enter' || e.key === ' ';
-							walkingTabStripRef.current = !(e.metaKey || e.ctrlKey || e.altKey || activates);
+							// Any other key hands the view the focus: a jump shortcut, or Enter
+							// or Space on a tab, which activates it like a click.
+							walkingTabStripRef.current = isTablistKey(e);
 							handleTablistKeyDown(e);
 						}}
 						onMouseDown={() => {

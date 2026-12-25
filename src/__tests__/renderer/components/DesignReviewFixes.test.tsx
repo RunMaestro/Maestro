@@ -416,6 +416,34 @@ describe('Design review UI/UX fixes', () => {
 		expect(input).toHaveFocus();
 	});
 
+	it('validates a folder again when Browse returns the same path', async () => {
+		vi.useFakeTimers();
+		vi.mocked(window.maestro.fs.homeDir).mockResolvedValue('/Users/test');
+		vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({ success: false });
+		// The picker created the missing folder, then returned it.
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce('/new/docs');
+		render(
+			<LayerStackProvider>
+				<AutoRunSetupModal
+					theme={mockTheme}
+					onClose={vi.fn()}
+					onFolderSelected={vi.fn()}
+					currentFolder="/new/docs"
+				/>
+			</LayerStackProvider>
+		);
+		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(350)));
+		await settle();
+		await settle();
+		expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+
+		vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({ success: true, files: [] });
+		fireEvent.click(screen.getByRole('button', { name: 'Browse folders' }));
+		await settle();
+		await settle();
+		expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
+	});
+
 	describe('Keyboard and ARIA semantics', () => {
 		it.each([
 			['horizontal', 'ArrowRight', 'ArrowLeft', 'ArrowDown'],

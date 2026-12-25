@@ -132,6 +132,22 @@ describe('RightPanel performance isolation', () => {
 		expect(screen.getByTestId('history-panel')).toHaveFocus();
 	});
 
+	it('gives the view the focus when a jump shortcut is a bare key pressed on the tab strip', async () => {
+		const props = buildRightPanelProps();
+		render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+		const files = screen.getAllByRole('tab')[0];
+		act(() => files.focus());
+		// The shortcut handler listens on the window, so the strip sees the key first.
+		fireEvent.keyDown(files, { key: 'F6' });
+		act(() => useUIStore.setState({ activeRightTab: 'history', activeFocus: 'right' }));
+		await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+		expect(screen.getByTestId('history-panel')).toHaveFocus();
+	});
+
 	it('drops a focus request for a view the user walked away from', async () => {
 		const panel = React.createRef<RightPanelHandle>();
 		const props = buildRightPanelProps({

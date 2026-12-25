@@ -860,12 +860,29 @@ describe('Symphony IPC handlers', () => {
 				.mockResolvedValueOnce(
 					mockGitHubJson(Array.from({ length: 100 }, (_unused, i) => listed(i + 1)))
 				)
-				.mockResolvedValueOnce(mockGitHubJson([listed(101)]))
-				.mockResolvedValueOnce(mockGitHubJson([]));
+				// An issue opened meanwhile, so the last one of page 1 comes back on page 2.
+				.mockResolvedValueOnce(mockGitHubJson([listed(100), listed(101)]))
+				.mockResolvedValueOnce(
+					mockGitHubJson([
+						{
+							number: 500,
+							title: 'Fix two issues',
+							body: 'fixes #2, fixes #101',
+							html_url: 'https://github.com/owner/repo/pull/500',
+							user: { login: 'dev' },
+							draft: false,
+						},
+					])
+				);
 
 			const result = await ipc.invoke('symphony:getIssues', 'owner/repo', false);
 			expect(result.issues).toHaveLength(101);
 			expect(result.issues[100].number).toBe(101);
+			// A PR that refers to several issues claims each of them, on any page.
+			const claimed = result.issues.filter(
+				(issue: { status: string }) => issue.status === 'in_progress'
+			);
+			expect(claimed.map((issue: { number: number }) => issue.number)).toEqual([2, 101]);
 		});
 
 		it('should update cache after fresh fetch', async () => {

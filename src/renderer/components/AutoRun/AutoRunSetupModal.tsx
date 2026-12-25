@@ -42,6 +42,7 @@ export function AutoRunSetupModal({
 }: AutoRunSetupModalProps) {
 	const isPairedStation = isPairedStationRemoteId(sshRemoteId);
 	const [selectedFolder, setSelectedFolder] = useState(currentFolder || '');
+	const [pickCount, setPickCount] = useState(0);
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [folderValidation, setFolderValidation] = useState<{
 		checking: boolean;
@@ -151,7 +152,7 @@ export function AutoRunSetupModal({
 			cancelled = true;
 			clearTimeout(timeoutId);
 		};
-	}, [selectedFolder, homeDir, sshRemoteId, isPairedStation]);
+	}, [selectedFolder, homeDir, sshRemoteId, isPairedStation, pickCount]);
 
 	const handleSelectFolder = async () => {
 		if (isPairedStation) return;
@@ -165,11 +166,12 @@ export function AutoRunSetupModal({
 			startPath: selectedFolder.trim() || currentFolder,
 		});
 		if (folder) {
-			// Focus continue button after folder picker selection (not on typing). A new
-			// folder is validated first, and a disabled button cannot take focus.
-			focusContinueRef.current = folder !== selectedFolder;
+			// Focus continue button after folder picker selection (not on typing), once the
+			// folder is validated: a disabled button cannot take focus. The same path is
+			// validated again too, since the picker can create the folder.
+			focusContinueRef.current = true;
 			setSelectedFolder(folder);
-			if (folder === selectedFolder) continueButtonRef.current?.focus();
+			setPickCount((count) => count + 1);
 		} else if (waiting) {
 			const validated = continueButtonRef.current?.disabled === false;
 			focusContinueRef.current = !validated;

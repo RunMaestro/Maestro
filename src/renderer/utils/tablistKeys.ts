@@ -1,5 +1,13 @@
 import type { KeyboardEvent } from 'react';
 
+/** Whether this key walks the tablist it was pressed in (see `handleTablistKeyDown`). */
+export function isTablistKey(e: KeyboardEvent<HTMLElement>): boolean {
+	if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
+	const vertical = e.currentTarget.getAttribute('aria-orientation') === 'vertical';
+	const arrows = vertical ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+	return [...arrows, 'Home', 'End'].includes(e.key);
+}
+
 /**
  * Arrow keys, Home and End for a `role="tablist"` whose tabs are real buttons: focus
  * the tab and activate it. Reads the tabs from the DOM, so tabs that come and go
@@ -10,20 +18,15 @@ import type { KeyboardEvent } from 'react';
  * different chord: `useBracketTabCycle()`.
  */
 export function handleTablistKeyDown(e: KeyboardEvent<HTMLElement>): void {
-	if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+	if (!isTablistKey(e)) return;
 	const current = (e.target as Element).closest<HTMLElement>('[role="tab"]');
 	if (!current) return;
 
 	const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
-	const vertical = e.currentTarget.getAttribute('aria-orientation') === 'vertical';
-	const index = tabs.indexOf(current);
-	let next: number;
-	if (e.key === (vertical ? 'ArrowDown' : 'ArrowRight')) next = (index + 1) % tabs.length;
-	else if (e.key === (vertical ? 'ArrowUp' : 'ArrowLeft'))
-		next = (index - 1 + tabs.length) % tabs.length;
-	else if (e.key === 'Home') next = 0;
+	const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+	let next = (tabs.indexOf(current) + step + tabs.length) % tabs.length;
+	if (e.key === 'Home') next = 0;
 	else if (e.key === 'End') next = tabs.length - 1;
-	else return;
 
 	e.preventDefault();
 	e.stopPropagation();
