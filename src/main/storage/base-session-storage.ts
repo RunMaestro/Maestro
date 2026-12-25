@@ -191,18 +191,6 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 		const results: SessionSearchResult[] = [];
 
 		for (const session of sessions) {
-			let messages: SearchableMessage[];
-			try {
-				messages = await this.getSearchableMessages(session.sessionId, projectPath, sshConfig);
-			} catch (error) {
-				const errMsg = error instanceof Error ? error.message : String(error);
-				logger.warn(
-					`searchSessions: failed to load messages for session "${session.sessionId}": ${errMsg}`,
-					'BaseSessionStorage'
-				);
-				continue;
-			}
-
 			// Title match: check session metadata (sessionName / firstMessage) independently
 			const titleText = (session.sessionName || session.firstMessage || '').toLowerCase();
 			const titleMatch = titleText.includes(searchLower);
@@ -215,6 +203,32 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 					searchLower,
 					query.length
 				);
+			}
+
+			// Title-only searches never inspect message bodies; skip reading transcripts from disk.
+			if (searchMode === 'title') {
+				const result = BaseSessionStorage.resolveSearchMode(
+					searchMode,
+					session.sessionId,
+					titleMatch,
+					0,
+					0,
+					matchPreview
+				);
+				if (result) results.push(result);
+				continue;
+			}
+
+			let messages: SearchableMessage[];
+			try {
+				messages = await this.getSearchableMessages(session.sessionId, projectPath, sshConfig);
+			} catch (error) {
+				const errMsg = error instanceof Error ? error.message : String(error);
+				logger.warn(
+					`searchSessions: failed to load messages for session "${session.sessionId}": ${errMsg}`,
+					'BaseSessionStorage'
+				);
+				continue;
 			}
 
 			let userMatches = 0;

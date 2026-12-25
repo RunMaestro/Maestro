@@ -1531,8 +1531,9 @@ describe('filesystem handlers', () => {
 				const mockArrayBuffer = new ArrayBuffer(8);
 				const mockResponse = {
 					ok: true,
+					status: 200,
 					arrayBuffer: () => Promise.resolve(mockArrayBuffer),
-					headers: { get: () => 'image/png' },
+					headers: { get: () => 'image/png; charset=utf-8' },
 				};
 				global.fetch = vi.fn().mockResolvedValue(mockResponse);
 
@@ -1541,9 +1542,44 @@ describe('filesystem handlers', () => {
 
 				expect(global.fetch).toHaveBeenCalledWith(
 					'https://cdn.example.com/image.png',
-					expect.objectContaining({ signal: expect.any(AbortSignal) })
+					expect.objectContaining({ redirect: 'manual', signal: expect.any(AbortSignal) })
 				);
 				expect(result).toMatch(/^data:image\/png;base64,/);
+			});
+
+			it('should block IPv6-mapped IPv4, IPv6 ULA/link-local, CGNAT, and trailing-dot localhost', async () => {
+				global.fetch = vi.fn();
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+
+				for (const blocked of [
+					'http://localhost./secret',
+					'http://[::]/secret',
+					'http://[::ffff:127.0.0.1]/secret',
+					'http://[::ffff:169.254.169.254]/latest/meta-data/',
+					'http://[fc00::1]/internal',
+					'http://[fe80::1]/internal',
+					'http://100.64.0.1/internal',
+				]) {
+					expect(await handler!({}, blocked)).toBeNull();
+				}
+				expect(global.fetch).not.toHaveBeenCalled();
+			});
+
+			it('should block redirects to private/internal targets', async () => {
+				global.fetch = vi.fn().mockResolvedValueOnce({
+					ok: false,
+					status: 302,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === 'location' ? 'http://127.0.0.1:9222/json' : null,
+					},
+				});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				const result = await handler!({}, 'https://cdn.example.com/redirect.png');
+
+				expect(result).toBeNull();
+				expect(global.fetch).toHaveBeenCalledTimes(1);
 			});
 		});
 	});

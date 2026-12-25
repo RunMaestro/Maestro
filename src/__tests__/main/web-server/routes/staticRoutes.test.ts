@@ -547,5 +547,15 @@ describe('StaticRoutes', () => {
 			expect(html).not.toContain('</script><img src=x>');
 			expect(html).toContain('\\u003c/script>');
 		});
+
+		it("does not expand String.prototype.replace $' patterns from displayName", () => {
+			webLogin.required = true;
+			webLogin.user = { id: 'u1', username: 'ada', displayName: "Ada $' $` $& $$" };
+
+			const html = serveIndex().send.mock.calls[0][0] as string;
+
+			expect(html).toContain('"displayName":"Ada $\' $` $& $$"');
+			expect(html.match(/<\/body>/g)).toHaveLength(1);
+		});
 	});
 });

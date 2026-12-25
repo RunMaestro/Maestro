@@ -385,4 +385,24 @@ describe('deferStoreWrites', () => {
 
 		expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']);
 	});
+
+	it('schedules a retry instead of reporting to Sentry on transient Windows EPERM rename lock', async () => {
+		const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+			const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+			err.code = 'EPERM';
+			throw err;
+		});
+		try {
+			const store = makeStore({ sessions: [{ id: 'initial' }] });
+			const writer = deferStoreWrites(store, 'sessions');
+			writer.store.set('sessions', [{ id: 'updated' }]);
+			await expect(writer.flushAsync()).rejects.toMatchObject({ code: 'EPERM' });
+			expect(writer.hasPendingWrite()).toBe(true);
+		} finally {
+			renameSpy.mockRestore();
+			if (originalDescriptor) Object.defineProperty(process, 'platform', originalDescriptor);
+		}
+	});
 });

@@ -168,44 +168,77 @@ const DIRECTORY_SIZE_CACHE_MS = 2_000;
  * accepts the connection and then stalls would hang the handler forever.
  */
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
+const MAX_IMAGE_REDIRECTS = 5;
+const SAFE_IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/;
+
+function isPrivateIpv4Octets(a: number, b: number): boolean {
+	return (
+		a === 10 || // 10.0.0.0/8
+		a === 127 || // 127.0.0.0/8
+		(a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+		(a === 192 && b === 168) || // 192.168.0.0/16
+		(a === 169 && b === 254) || // 169.254.0.0/16 (link-local & cloud metadata)
+		(a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 (CGNAT)
+		a === 0 // 0.0.0.0/8
+	);
+}
 
 /**
  * Check if a hostname resolves to a private/internal network address.
- * Blocks SSRF attacks targeting localhost, private RFC1918 ranges,
- * link-local addresses, and cloud metadata endpoints.
+ * Blocks SSRF attacks targeting localhost, private RFC1918/CGNAT ranges,
+ * IPv6 loopback/ULA/link-local/IPv4-mapped addresses, and cloud metadata endpoints.
  */
 function isPrivateHostname(hostname: string): boolean {
-	// Localhost variants
+	const host = hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.+$/, '');
+
+	// Localhost and unspecified IPv6/IPv4 variants
 	if (
-		hostname === 'localhost' ||
-		hostname === '127.0.0.1' ||
-		hostname === '[::1]' ||
-		hostname === '::1' ||
-		hostname === '0.0.0.0' ||
-		hostname.endsWith('.localhost')
+		host === 'localhost' ||
+		host === '127.0.0.1' ||
+		host === '::1' ||
+		host === '::' ||
+		host === '0:0:0:0:0:0:0:0' ||
+		host === '0:0:0:0:0:0:0:1' ||
+		host === '0.0.0.0' ||
+		host.endsWith('.localhost')
 	) {
 		return true;
 	}
 
 	// Cloud metadata endpoints
-	if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal') {
+	if (
+		host === '169.254.169.254' ||
+		host === 'metadata.google.internal' ||
+		host === 'metadata.goog'
+	) {
 		return true;
 	}
 
 	// IPv4 private/reserved ranges
-	const ipv4Match = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
 	if (ipv4Match) {
 		const [, a, b] = ipv4Match.map(Number);
-		if (
-			a === 10 || // 10.0.0.0/8
-			a === 127 || // 127.0.0.0/8
-			(a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
-			(a === 192 && b === 168) || // 192.168.0.0/16
-			(a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
-			a === 0 // 0.0.0.0/8
-		) {
-			return true;
-		}
+		if (isPrivateIpv4Octets(a, b)) return true;
+	}
+
+	// IPv4-mapped IPv6 in dotted form (::ffff:127.0.0.1) or Node URL hex form (::ffff:7f00:1)
+	const mappedDotted = host.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	if (mappedDotted) {
+		const [, a, b] = mappedDotted.map(Number);
+		if (isPrivateIpv4Octets(a, b)) return true;
+	}
+	const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+	if (mappedHex) {
+		const hi = parseInt(mappedHex[1], 16);
+		if (isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff)) return true;
+	}
+
+	// IPv6 unique-local (fc00::/7) and link-local (fe80::/10)
+	if (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) {
+		return true;
 	}
 
 	return false;
@@ -1107,41 +1140,60 @@ export function registerFilesystemHandlers(): void {
 	});
 
 	// Fetch image from URL and return as base64 data URL (avoids CORS issues)
-	// Only allows http/https and blocks requests to private/internal networks (SSRF protection)
+	// Only allows http/https and blocks requests (including redirects) to private/internal networks
 	ipcMain.handle('fs:fetchImageAsBase64', async (_, url: string) => {
 		try {
-			// Validate URL and enforce protocol whitelist
-			let parsed: URL;
-			try {
-				parsed = new URL(url);
-			} catch {
-				throw new Error(`Invalid URL: ${url}`);
+			const validateImageUrl = (candidate: string): URL => {
+				let parsed: URL;
+				try {
+					parsed = new URL(candidate);
+				} catch {
+					throw new Error(`Invalid URL: ${candidate}`);
+				}
+				if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+					throw new Error(`Protocol not allowed: ${parsed.protocol}`);
+				}
+				const hostname = parsed.hostname.toLowerCase();
+				if (isPrivateHostname(hostname)) {
+					throw new Error(`Requests to private/internal addresses are not allowed: ${hostname}`);
+				}
+				return parsed;
+			};
+
+			let currentUrl = validateImageUrl(url).toString();
+			let response: Response | undefined;
+			for (let redirects = 0; redirects <= MAX_IMAGE_REDIRECTS; redirects++) {
+				response = await fetchWithTimeout(
+					currentUrl,
+					{ redirect: 'manual' },
+					IMAGE_FETCH_TIMEOUT_MS
+				);
+				if (response.status >= 300 && response.status < 400) {
+					const location = response.headers?.get('location');
+					if (!location) throw new Error(`HTTP ${response.status}`);
+					if (redirects === MAX_IMAGE_REDIRECTS) {
+						throw new Error('Too many redirects while fetching image');
+					}
+					currentUrl = validateImageUrl(new URL(location, currentUrl).toString()).toString();
+					continue;
+				}
+				break;
 			}
-			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-				throw new Error(`Protocol not allowed: ${parsed.protocol}`);
+			if (!response || !response.ok) {
+				throw new Error(`HTTP ${response?.status ?? 'unknown'}`);
 			}
 
-			// Block requests to private/internal network addresses
-			const hostname = parsed.hostname.toLowerCase();
-			if (isPrivateHostname(hostname)) {
-				throw new Error(`Requests to private/internal addresses are not allowed: ${hostname}`);
-			}
-
-			const response = await fetchWithTimeout(url, {}, IMAGE_FETCH_TIMEOUT_MS);
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}`);
-			}
-
-			// Validate response content-type is an image
-			const contentType = response.headers.get('content-type') || '';
-			if (!contentType.startsWith('image/')) {
-				throw new Error(`Response is not an image: ${contentType}`);
+			// Validate and normalize response content-type so raw header params cannot inject into data URLs
+			const rawContentType = response.headers.get('content-type') || '';
+			const mimeType = rawContentType.split(';')[0].trim().toLowerCase();
+			if (!SAFE_IMAGE_MIME_RE.test(mimeType)) {
+				throw new Error(`Response is not an image: ${rawContentType}`);
 			}
 
 			const arrayBuffer = await response.arrayBuffer();
 			const buffer = Buffer.from(arrayBuffer);
 			const base64 = buffer.toString('base64');
-			return `data:${contentType};base64,${base64}`;
+			return `data:${mimeType};base64,${base64}`;
 		} catch (error) {
 			void captureException(error);
 			// Return null on failure - let caller handle gracefully

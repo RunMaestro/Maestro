@@ -98,6 +98,7 @@ describe('runReadonlyStatsQuery guard layer', () => {
 			expect(dbConstructed).toHaveBeenCalledWith('/tmp/does-not-matter-stats.db', {
 				readonly: true,
 				fileMustExist: true,
+				timeout: 2500,
 			});
 		});
 	}
