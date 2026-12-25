@@ -1413,6 +1413,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 						configResolution.effectiveCustomEnvVars ??
 						getCustomEnvVarsCallback?.(chat.moderatorAgentId),
 					agentConfigValues,
+					sessionCustomModel: chat.moderatorConfig?.customModel,
 					sshRemoteConfig: chat.moderatorConfig?.sshRemoteConfig,
 					tokenMode: getClaudeTokenMode(chat.moderatorConfig, {
 						sshEnabled: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
@@ -2264,6 +2265,7 @@ export async function routeModeratorResponse(
 						configResolution.effectiveCustomEnvVars ??
 						getCustomEnvVarsCallback?.(participant.agentId),
 					agentConfigValues,
+					sessionCustomModel: matchingSession?.customModel,
 					sshRemoteConfig: matchingSession?.sshRemoteConfig,
 					tokenMode: getClaudeTokenMode(matchingSession, {
 						sshEnabled: !!matchingSession?.sshRemoteConfig?.enabled,
@@ -2725,6 +2727,7 @@ Review the agent responses above. Either:
 				configResolution.effectiveCustomEnvVars ??
 				getCustomEnvVarsCallback?.(chat.moderatorAgentId),
 			agentConfigValues,
+			sessionCustomModel: chat.moderatorConfig?.customModel,
 			sshRemoteConfig: chat.moderatorConfig?.sshRemoteConfig,
 			tokenMode: getClaudeTokenMode(chat.moderatorConfig, {
 				sshEnabled: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
@@ -2897,6 +2900,7 @@ export async function respawnParticipantWithRecovery(
 		customEnvVars:
 			configResolution.effectiveCustomEnvVars ?? getCustomEnvVarsCallback?.(participant.agentId),
 		agentConfigValues,
+		sessionCustomModel: matchingSession?.customModel,
 		sshRemoteConfig: matchingSession?.sshRemoteConfig,
 		tokenMode: getClaudeTokenMode(matchingSession, {
 			sshEnabled: !!matchingSession?.sshRemoteConfig?.enabled,

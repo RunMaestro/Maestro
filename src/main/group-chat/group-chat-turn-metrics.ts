@@ -34,6 +34,7 @@ import {
 import { parseParticipantSessionId } from './session-parser';
 import { recordTurnUsage, drainTurnUsage, type TurnUsage } from '../../shared/turnUsageLedger';
 import type { UsageStats } from '../../shared/types';
+import { resolveSessionRangeUsage, type AgentModelRef } from '../../shared/usageStats';
 import { recordActivityCounter } from '../stats/record-activity';
 
 /**
@@ -47,10 +48,14 @@ export interface GroupChatTurnMetrics {
 	elapsedTimeMs?: number;
 	tokenCount?: number;
 	cost?: number;
+	/** True when `cost` is a rate-table estimate because the provider reported none. */
+	costEstimated?: boolean;
 }
 
 interface InFlightTurn {
 	sessionId: string;
+	/** Who runs the turn. Decides its pricing and how its token counts are read. */
+	agent?: AgentModelRef;
 	/**
 	 * Sleep-aware, not a bare `Date.now()`: a turn running when the machine
 	 * suspends would otherwise bill the whole night to the agent, and the chat's
@@ -100,7 +105,7 @@ export function resolveGroupChatTurnKey(
  * turn shape (moderator, participant, synthesis, recovery) is covered without
  * each site remembering to opt in.
  */
-export function beginGroupChatTurn(sessionId: string): void {
+export function beginGroupChatTurn(sessionId: string, agent?: AgentModelRef): void {
 	const key = resolveGroupChatTurnKey(sessionId);
 	if (!key) return;
 
@@ -125,7 +130,20 @@ export function beginGroupChatTurn(sessionId: string): void {
 		}
 	}
 
-	inFlight.set(mapKey, { sessionId, span: beginSleepAwareSpan() });
+	inFlight.set(mapKey, { sessionId, agent, span: beginSleepAwareSpan() });
+}
+
+/** The turn `sessionId` is running, or null when it is not the one in flight. */
+function findTurn(sessionId: string): InFlightTurn | null {
+	const key = resolveGroupChatTurnKey(sessionId);
+	if (!key) return null;
+	const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
+	return turn?.sessionId === sessionId ? turn : null;
+}
+
+/** Provider running this session's turn, for reading its usage events. */
+export function getGroupChatTurnAgentType(sessionId: string): string | undefined {
+	return findTurn(sessionId)?.agent?.toolType ?? undefined;
 }
 
 /**
@@ -136,19 +154,22 @@ export function beginGroupChatTurn(sessionId: string): void {
  * process cannot resurrect it.
  */
 export function recordGroupChatTurnUsage(sessionId: string, usage: UsageStats): void {
-	const key = resolveGroupChatTurnKey(sessionId);
-	if (!key) return;
-
-	const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
-	if (!turn || turn.sessionId !== sessionId) return;
+	if (!findTurn(sessionId)) return;
 
 	recordTurnUsage(sessionId, usage);
 }
 
-function tokensOf(usage: TurnUsage): number {
-	// Cache reads count: they are real tokens the provider processed and priced,
-	// just cheaply. Matches `totalTokens` in statsGroupRollup.
-	return usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheCreationTokens;
+/**
+ * Tokens and cost of a finished turn, read the way the Usage Dashboard reads
+ * them. Codex and Antigravity report tokens but no cost, so theirs comes from
+ * the rate table; Codex also counts cache reads inside input, which a plain sum
+ * of the buckets would count twice.
+ */
+function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
+	return resolveSessionRangeUsage(
+		{ ...usage, pricedQueries: 1, agentType: agent?.toolType ?? undefined },
+		agent
+	);
 }
 
 /**
@@ -172,9 +193,10 @@ export function finishGroupChatTurn(
 
 	const usage = drainTurnUsage(turn.sessionId);
 	if (usage) {
-		const tokens = tokensOf(usage);
-		if (tokens > 0) metrics.tokenCount = tokens;
-		if (usage.costUsd > 0) metrics.cost = usage.costUsd;
+		const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
+		if (totalTokens > 0) metrics.tokenCount = totalTokens;
+		if (costUsd > 0) metrics.cost = costUsd;
+		if (estimated) metrics.costEstimated = true;
 	}
 
 	return metrics;

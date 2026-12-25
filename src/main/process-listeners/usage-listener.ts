@@ -7,7 +7,11 @@ import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies, type UsageStats } from './types';
 import { FALLBACK_CONTEXT_WINDOW } from '../../shared/agentConstants';
 import { appendUsageCapture } from './context-timeline-log';
-import { recordGroupChatTurnUsage } from '../group-chat/group-chat-turn-metrics';
+import { resolveGaugeTokenStats } from '../../shared/contextOccupancy';
+import {
+	getGroupChatTurnAgentType,
+	recordGroupChatTurnUsage,
+} from '../group-chat/group-chat-turn-metrics';
 
 /**
  * Sets up the usage listener for token/cost statistics.
@@ -40,6 +44,29 @@ export function setupUsageListener(
 	} = deps;
 	const { REGEX_MODERATOR_SESSION } = patterns;
 
+	/**
+	 * How full the context window is after this event, or null when the event
+	 * cannot say. Claude's top-level fields sum every API call of the turn, so the
+	 * reading comes from the last call's snapshot, as it does for a normal tab.
+	 * Without a snapshot a sum larger than the window is not a measurement.
+	 */
+	const readContext = (
+		sessionId: string,
+		usageStats: UsageStats
+	): { contextUsage: number; tokenCount: number } | null => {
+		const occupancy = resolveGaugeTokenStats(usageStats, getGroupChatTurnAgentType(sessionId));
+		const tokenCount = usageAggregator.calculateContextTokens({
+			inputTokens: occupancy.inputTokens ?? 0,
+			outputTokens: occupancy.outputTokens ?? 0,
+			cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+			cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+		});
+		const window =
+			usageStats.contextWindow > 0 ? usageStats.contextWindow : FALLBACK_CONTEXT_WINDOW;
+		if (tokenCount > window) return null;
+		return { contextUsage: Math.round((tokenCount / window) * 100), tokenCount };
+	};
+
 	// Handle usage statistics from AI responses
 	processManager.on('usage', (sessionId: string, usageStats: UsageStats) => {
 		// Fast path: skip regex for non-group-chat sessions (performance optimization)
@@ -60,17 +87,7 @@ export function setupUsageListener(
 		if (participantUsageInfo) {
 			const { groupChatId, participantName } = participantUsageInfo;
 
-			// Calculate context usage percentage using agent-specific logic
-			// Note: For group chat, we don't have agent type here, defaults to Claude behavior
-			const totalContextTokens = usageAggregator.calculateContextTokens(usageStats);
-			const effectiveWindow =
-				usageStats.contextWindow > 0 ? usageStats.contextWindow : FALLBACK_CONTEXT_WINDOW;
-
-			// Skip update if values are accumulated (total > window) from multi-tool turns
-			const contextUsage =
-				totalContextTokens <= effectiveWindow
-					? Math.round((totalContextTokens / effectiveWindow) * 100)
-					: -1; // -1 signals "skip update"
+			const context = readContext(sessionId, usageStats);
 
 			// Update participant with usage stats (skip context update if accumulated)
 			const updateData: {
@@ -80,9 +97,9 @@ export function setupUsageListener(
 			} = {
 				totalCost: usageStats.totalCostUsd,
 			};
-			if (contextUsage >= 0) {
-				updateData.contextUsage = contextUsage;
-				updateData.tokenCount = totalContextTokens;
+			if (context) {
+				updateData.contextUsage = context.contextUsage;
+				updateData.tokenCount = context.tokenCount;
 			}
 
 			groupChatStorage
@@ -107,29 +124,12 @@ export function setupUsageListener(
 			: null;
 		if (moderatorUsageMatch) {
 			const groupChatId = moderatorUsageMatch[1];
-			// Calculate context usage percentage using agent-specific logic
-			// Note: Moderator is typically Claude, defaults to Claude behavior
-			const totalContextTokens = usageAggregator.calculateContextTokens(usageStats);
-			const effectiveWindow =
-				usageStats.contextWindow > 0 ? usageStats.contextWindow : FALLBACK_CONTEXT_WINDOW;
-
-			// Skip context update if values are accumulated (total > window) from multi-tool turns.
-			// When accumulated, emit with contextUsage/tokenCount as -1 so the handler
-			// knows to preserve the previous values. Cost is always updated.
-			if (totalContextTokens <= effectiveWindow) {
-				const contextUsage = Math.round((totalContextTokens / effectiveWindow) * 100);
-				groupChatEmitters.emitModeratorUsage?.(groupChatId, {
-					contextUsage,
-					totalCost: usageStats.totalCostUsd,
-					tokenCount: totalContextTokens,
-				});
-			} else {
-				groupChatEmitters.emitModeratorUsage?.(groupChatId, {
-					contextUsage: -1,
-					totalCost: usageStats.totalCostUsd,
-					tokenCount: -1,
-				});
-			}
+			// With no reading, -1 tells the handler to keep the previous values.
+			// Cost is always updated.
+			groupChatEmitters.emitModeratorUsage?.(groupChatId, {
+				...(readContext(sessionId, usageStats) ?? { contextUsage: -1, tokenCount: -1 }),
+				totalCost: usageStats.totalCostUsd,
+			});
 		}
 
 		// Record the RAW capture before it goes out, and stamp the assigned seq

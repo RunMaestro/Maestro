@@ -426,7 +426,10 @@ export interface GroupChatParticipant {
 	tokenCount?: number;
 	messageCount?: number;
 	processingTimeMs?: number;
-	/** Total cost in USD (optional, depends on provider) */
+	/**
+	 * Cost in USD of the latest reported turn, NOT a running total. Lifetime cost
+	 * comes from the history log (`computeGroupChatCosts`).
+	 */
 	totalCost?: number;
 	/** SSH remote name (displayed as pill when running on SSH remote) */
 	sshRemoteName?: string;
@@ -557,6 +560,8 @@ export interface GroupChatHistoryEntry {
 	tokenCount?: number;
 	/** Cost in USD for this activity */
 	cost?: number;
+	/** True when `cost` is a rate-table estimate because the provider reported none */
+	costEstimated?: boolean;
 	/** Full response text (optional, for detail view) */
 	fullResponse?: string;
 }

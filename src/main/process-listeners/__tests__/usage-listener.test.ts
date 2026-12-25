@@ -182,6 +182,37 @@ describe('Usage Listener', () => {
 			});
 		});
 
+		it('reads context from the last-call snapshot, not the turn sum', async () => {
+			mockDeps.usageAggregator.calculateContextTokens = vi.fn(
+				(u) => u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens
+			);
+			setupListener();
+			const handler = eventHandlers.get('usage');
+
+			handler?.(
+				'group-chat-test-chat-123-participant-TestAgent-abc123',
+				createMockUsageStats({
+					cacheReadInputTokens: 5_800_000,
+					contextWindow: 1_000_000,
+					absoluteUsage: {
+						inputTokens: 1_000,
+						outputTokens: 500,
+						cacheReadInputTokens: 249_000,
+						cacheCreationInputTokens: 0,
+						reasoningTokens: 0,
+					},
+				})
+			);
+
+			await vi.waitFor(() => {
+				expect(mockDeps.groupChatStorage.updateParticipant).toHaveBeenCalledWith(
+					'test-chat-123',
+					'TestAgent',
+					expect.objectContaining({ contextUsage: 25, tokenCount: 250_000 })
+				);
+			});
+		});
+
 		it('should emit participants changed after update', async () => {
 			setupListener();
 			const handler = eventHandlers.get('usage');

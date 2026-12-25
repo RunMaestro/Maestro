@@ -21,6 +21,7 @@ import {
 	finishGroupChatTurn,
 	resolveGroupChatTurnKey,
 	getGroupChatTurnCount,
+	getGroupChatTurnAgentType,
 	resetGroupChatTurnMetricsForTests,
 } from '../../../main/group-chat/group-chat-turn-metrics';
 import type { UsageStats } from '../../../shared/types';
@@ -88,6 +89,40 @@ describe('group-chat-turn-metrics', () => {
 		const metrics = finishGroupChatTurn(CHAT, 'rc');
 		expect(metrics.tokenCount).toBe(1000);
 		expect(metrics.cost).toBeCloseTo(0.5);
+	});
+
+	it('prices a turn whose provider reports no cost, and marks it estimated', () => {
+		const session = `group-chat-${CHAT}-participant-Codex-1`;
+		beginGroupChatTurn(session, { toolType: 'codex' });
+		recordGroupChatTurnUsage(
+			session,
+			usage({ inputTokens: 1_000_000, cacheReadInputTokens: 900_000, outputTokens: 10_000 })
+		);
+
+		const metrics = finishGroupChatTurn(CHAT, 'Codex');
+		// Codex counts cache reads inside input, so they are not added again.
+		expect(metrics.tokenCount).toBe(1_010_000);
+		expect(metrics.cost).toBeGreaterThan(0);
+		expect(metrics.costEstimated).toBe(true);
+	});
+
+	it('keeps a provider-reported cost as is', () => {
+		const session = `group-chat-${CHAT}-participant-rc-1`;
+		beginGroupChatTurn(session, { toolType: 'claude-code' });
+		recordGroupChatTurnUsage(session, usage({ inputTokens: 100, totalCostUsd: 0.25 }));
+
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.cost).toBeCloseTo(0.25);
+		expect(metrics.costEstimated).toBeUndefined();
+	});
+
+	it('names the provider only for the turn in flight', () => {
+		const session = `group-chat-${CHAT}-participant-Codex-1`;
+		expect(getGroupChatTurnAgentType(session)).toBeUndefined();
+		beginGroupChatTurn(session, { toolType: 'codex' });
+		expect(getGroupChatTurnAgentType(session)).toBe('codex');
+		finishGroupChatTurn(CHAT, 'Codex');
+		expect(getGroupChatTurnAgentType(session)).toBeUndefined();
 	});
 
 	it('keeps parallel participants apart', () => {

@@ -44,6 +44,8 @@ export interface SpawnGroupChatAgentConfig {
 	customEnvVars?: Record<string, string>;
 	/** Agent config values (used for context window resolution) */
 	agentConfigValues?: Record<string, any>;
+	/** The agent's own model override. Already in `args`; here it only prices the turn. */
+	sessionCustomModel?: string;
 	/** SSH remote config (from chat moderator or matching session); null/undefined = local */
 	sshRemoteConfig?: AgentSshRemoteConfig | null;
 	/** SSH settings store (required when sshRemoteConfig is active) */
@@ -248,7 +250,10 @@ export async function spawnGroupChatAgent(
 	// Start the clock at the single choke point every turn shape goes through
 	// (moderator, participant, synthesis, recovery), so a new spawn site is
 	// measured without having to remember to opt in.
-	beginGroupChatTurn(sessionId);
+	beginGroupChatTurn(sessionId, {
+		toolType: agentId,
+		customModel: config.sessionCustomModel || agentConfigValues?.model,
+	});
 
 	const spawnResult = processManager.spawn({
 		sessionId,
