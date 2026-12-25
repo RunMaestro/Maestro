@@ -14,7 +14,6 @@ import type { Session } from '../types';
 import { getSessionById } from '../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
-import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import {
 	deliverPendingReview,
 	runRemoteReviewCommand,
