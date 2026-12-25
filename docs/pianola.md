@@ -1,6 +1,6 @@
 ---
 title: Pianola
-description: A manager agent that watches your other agents, answers the prompts you have taught it to answer, and escalates the rest to you.
+description: A manager agent that watches your other agents, answers the questions you allowed it to answer, and brings the rest to you.
 icon: user-gear
 ---
 
@@ -18,9 +18,9 @@ Tick the agents you want watched and press **Start watching**. That is the whole
 
 ## The one thing to understand first
 
-**Nothing is watched until you choose agents, and nothing is answered without a rule you wrote or approved.**
+**Nothing is watched until you choose agents, and nothing is answered for you unless you allowed it.** There are exactly two ways to allow it: a rule you wrote or approved, and a [decision profile](#who-answers-when-no-rule-fits) you saved.
 
-With no rules at all, Pianola is a monitor. It tells you who is stuck and stays out of the way. That is a genuinely useful mode and it is where you should start, because the rules worth writing are the ones your own agents teach you they need.
+With no rules and no decision profile, Pianola is a monitor. It tells you who is stuck and stays out of the way. That is a genuinely useful mode and it is where you should start, because the rules worth writing are the ones your own agents teach you they need.
 
 ## The workspace
 
@@ -30,25 +30,27 @@ A count on the pinned agent and on the Dashboard tab shows how many questions wa
 
 ### Now
 
-The line at the top says whether Pianola is on and how many agents it covers.
+The line at the top says whether Pianola really watches your agents, and how many of them. If it is paused, stopped after errors, or covers only some of them, it says that instead and offers the button that helps. The Dashboard tab and the Left Bar row carry the same mark. Below it you see when your agents were last checked and what Pianola did in the last 24 hours.
 
-**Needs you** lists every question that waits for you, with the agent, the chat, what it said and why the question came to you. Pick an offered answer or type one, and it goes to that exact chat. You can also:
+**Needs you** lists every question that waits for you, with the agent, the chat, what it said and why the question came to you. Pick a quick reply or type one, and it goes to that exact chat. Quick replies are the choices the agent listed, or yes and no when that is the whole question. You can also:
 
 - **Open chat** to read the whole conversation.
 - **Make a rule** so the same question is answered next time.
-- **Dismiss** a question that needs no reply. Nothing is sent to the agent.
+- **Dismiss** a question. Nothing is sent, and the agent keeps waiting.
 
-A question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. If an answer cannot be confirmed as delivered, the question stays with a warning, and Pianola does not send it twice.
+A question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. A reply to a high-risk question leaves only with the Send button, never with Enter.
 
-An agent that cannot go on also shows here, for example when its CLI is signed out. The card names the agent and offers the sign-in. The agent that judges for Pianola is listed the same way, and until it works again its questions come to you.
+If a rule's answer did not reach the agent, the question comes back here as **Not delivered** with **Send again**. If nobody can tell whether an answer arrived, the card says so and offers no second send. Read the chat first.
+
+An agent that cannot go on also shows here, for example when its CLI is signed out. The card names the agent and offers the sign-in. Agents behind the same sign-in share one card. If the agent that judges for Pianola is signed out, your rules still answer and every other question comes to you.
 
 **Asked while Pianola was not watching** shows questions your watched agents asked before you started watching or while you paused. Pianola never answers those. Reply in the chat. A chat's first question counts from the moment you start watching, also in a chat you have never used and after a restart.
 
-**Watching** lists each agent with what it is doing. **Choose agents** adds or removes agents. **Pause** stops everything until you resume, and keeps your selection.
+**Watching** lists each agent with what it is doing. **Choose agents** adds or removes agents. An agent keeps showing its own state when it is not watched, with **not watched** next to it. **Pause** stops watching until you resume and keeps your selection. Your agents keep working, nothing is answered for them, and new questions wait in their chats.
 
 ### Rules
 
-Your rules, in the order they are tried, each written out as a sentence. Start a rule from a real question with **Make a rule**: the editor opens with the wording, the agent and your answer filled in, and shows which recent questions the rule would answer and which would still come to you. Turning a rule off keeps it.
+Your rules, in the order they are tried, each written out as a sentence, with how often each one answered and how often its answer was not delivered. After the rules comes the step for questions no rule fits, with its own switch. Start a rule from a real question with **Make a rule**: the editor opens with the wording, the agent and your answer filled in, and shows which recent questions the rule would answer and which would still come to you. Turning a rule off keeps it.
 
 **You keep getting these** collects questions you answered more than once that no rule covers yet.
 
@@ -56,7 +58,7 @@ Your rules, in the order they are tried, each written out as a sentence. Start a
 
 ### History
 
-Every decision, newest first: the question, what happened, who or which rule answered, and why. Search it or filter it. Open an entry for the reply that was sent and the evidence behind the risk rating.
+Every decision, by day: the question, how it ended, who or which rule answered and with what words. Search it or filter it, for example by **Not delivered**. A question that still waits can be answered from here. Open an entry for the reply that was sent and the evidence behind the risk rating.
 
 ### Memory
 
@@ -142,9 +144,23 @@ maestro-cli pianola add-rule --action auto_answer --answer "yes"
 These are not configurable, and that is the point.
 
 - **High-risk prompts always escalate.** No rule can auto-answer or silence one. The transcript Pianola is reading is not trusted input, so anything that reads as high risk goes to you.
-- **No matching rule means escalate.** Pianola never invents an answer.
+- **No matching rule means you, or the judge you allowed.** Pianola never invents an answer. See [Who answers when no rule fits](#who-answers-when-no-rule-fits).
 - **A low-confidence read escalates.** It does not guess.
 - **Only agents you chose are touched.** That includes new agents only if you ticked **Watch agents I create from now on**. Everything else is left alone.
+
+## Who answers when no rule fits
+
+By default, you do. Pianola may answer such a question by itself only when all of this is true:
+
+- The question is low or medium risk. High risk always comes to you.
+- **Judge answers are switched on.** The switch is the last step before "Everything else comes to you" on the Rules page. Anybody can switch it off. Only the owner can switch it back on.
+- **A decision profile is saved** for the agent's project, or for all projects. It is a summary of how you tend to answer. Pianola suggests one from your past replies, and **Use this profile** saves it. The Rules page shows the saved text. A profile can also be saved with `maestro-cli pianola set-profile`.
+
+Then the agent that judges, which is Pianola itself unless you picked another one under **Choose agents, More options**, reads the question and the profile. It either replies to the agent or hands the question on to you with its reason. After a minute without a decision the question comes to you. Its reply is checked like any other: one that reads as high risk is refused, and it goes out at most once. History shows these as **Judge answered**.
+
+A single chat watched from the terminal by the Pianola agent (`pianola watch`) follows the same rules, with one addition: matching entries from [Memory](#memory) are enough to have a question judged, even without a profile.
+
+Switching judge answers off applies to the very next question, also to one that is being judged at that moment.
 
 ## Product programs and the founder brief
 
@@ -258,7 +274,9 @@ Cleanup runs asynchronously after desktop journal writes (including failed write
 Use Cue for triggers and technical monitoring, dispatch callbacks for worker return, Pianola watchers for waiting questions, and explicit acceptance evidence for dependency release. A heartbeat can detect stale runs and missing callbacks; deduplicate it against the controller and avoid answering the same question concurrently with a watcher. Completion callbacks report execution ending and are not acceptance evidence.
 After a founder resolves blocked work, the lead uses `plan revise` to correct a task in `needs_review` or `failed`. It requeues only that task and unblocks eligible descendants, preserving the plan ID, completed tasks, dependencies, role agent, and validation oracle. Prior execution bindings and corrective-attempt counters are cleared; the supervised orchestrator dispatches the revised instructions. Revision and complete orchestrator ticks share per-plan ownership, and each tick reloads the saved plan so a running supervisor cannot overwrite the correction. Active or completed tasks cannot be revised; a terminal plan cannot reopen while another unfinished plan belongs to the same program. `plan set` still refuses to replace any started plan.
 
-Failed tasks in the command center offer **Restart**, **Revise**, and **Skip task**. Restart reuses the original instructions; Revise replaces them before reopening the task. Skip requires confirmation, clears the failed item from the attention queue, and leaves dependent tasks blocked rather than pretending they succeeded.
+A task that waits for your review shows what its agent said at the end. **Approve** accepts the work as it is, so the tasks after it can start. It does not count as verified. **Ask for changes** adds your words to the original instructions and runs the task again. A task held for its `requiredChecks` or for open findings cannot be approved by hand; it closes when they pass.
+
+Failed tasks offer **Restart**, **Change and restart**, and **Skip task**. Restart reuses the original instructions; Change and restart lets you edit them before reopening the task. Skip requires confirmation, clears the failed item from the attention queue, and leaves dependent tasks blocked rather than pretending they succeeded.
 
 From the terminal, use `maestro-cli pianola plan revise <plan-id> <task-id> --prompt "<corrected instructions>"` to revise, or `maestro-cli pianola plan skip <plan-id> <task-id>` to skip with the same dependent-blocking behavior.
 
@@ -290,7 +308,7 @@ The optional pianola.sandboxRunner setting overrides the validator with a non-em
 maestro-cli pianola learn
 ```
 
-This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait on the Rules page for you to approve. "May I run" questions qualify too, but only for the read-only Git commands Pianola knows and never above the risk a rule may answer.
+This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait on the Rules page for you to approve. Using the profile lets Pianola [answer questions no rule fits](#who-answers-when-no-rule-fits). "May I run" questions qualify too, but only for the read-only Git commands Pianola knows and never above the risk a rule may answer.
 
 ## Supervision
 
@@ -300,7 +318,7 @@ Agents you choose in the workspace are watched as soon as you press **Start watc
 
 Tabs watched with `supervise watch` appear separately under **Watched chats**. If one of them stands in the way of a list, the picker names the agent and offers to stop that watch and continue.
 
-Planned tasks need a fresh approval after you change your rules. Questions follow the new rules at once, but tasks wait until you press **Approve for tasks** on the notice Pianola shows.
+Planned tasks need a fresh approval after you change your rules. Questions follow the new rules at once, but tasks wait. A card under **Needs you** shows what changed and which tasks wait; press **Approve for these tasks**.
 
 ```bash
 maestro-cli pianola supervise list             # stored registry
@@ -354,6 +372,12 @@ maestro-cli pianola supervise scope --manager <manager-id> --agents <agent-ids> 
 The registry retains the handover receipt and retired-owner fences across restart. Existing questions are baselined before publication, and uncertain deliveries are not resent. This transfer changes observation coverage; it does not add answer rules.
 
 The API returns `NeedsConfiguration` with a concrete reason if the manager, policy, or old owner's send fence cannot be verified. An older manager handoff containing an unbound direct-answer command also requires reconciliation before takeover. In these cases, existing legacy ownership is preserved. The host path does not migrate a running installation automatically.
+
+## When a file is damaged
+
+If Pianola cannot read one of its own files, it names the file and its folder, says what stops working, and offers **Open folder**. **Set it aside** renames the file and leaves it in the same folder, so nothing is lost and you can still repair it by hand. Pianola then starts that file anew. It never does this on its own.
+
+Setting the history (`pianola-decisions.jsonl`) aside also pauses watching. That file is the proof of which questions were already answered, so nothing may be answered until you resume, and questions from before are not picked up again.
 
 ## Turning it off
 
