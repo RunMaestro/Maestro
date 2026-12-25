@@ -2780,6 +2780,12 @@ html[data-studio] [data-header-git-changes] .header-git-status-full > svg {
 	display: none;
 }
 
+/* A long title gives way before the branch does. */
+html[data-studio]:not([data-phone]) .header-git-pill {
+	flex: none;
+	max-width: min(14rem, 36cqi);
+}
+
 /* Keep the branch legible in split windows. The file count still opens the diff. */
 @container header (max-width: 700px) {
 	html[data-studio]:not([data-phone]) .header-git-status-full {

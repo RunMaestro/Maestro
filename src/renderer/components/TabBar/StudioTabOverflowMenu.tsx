@@ -92,9 +92,12 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 								onSelect(item.id);
 							}}
 						>
-							{item.unread && (
-								<span data-tab-unread className="mr-2 shrink-0 rounded-full" aria-label="Unread" />
-							)}
+							{/* The dot's slot stays when a tab is read, so names share one edge. */}
+							<span className="w-2 shrink-0 flex items-center">
+								{item.unread && (
+									<span data-tab-unread className="rounded-full" role="img" aria-label="Unread" />
+								)}
+							</span>
 							<span className="truncate">{item.label}</span>
 						</button>
 					))}
