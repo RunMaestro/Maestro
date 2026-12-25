@@ -33,10 +33,12 @@ function describeAgent(agent: WatchedAgent, needs: NeedsData): { tone: Tone; lab
 function AgentRow({
 	agent,
 	needs,
+	known,
 	onOpen,
 }: {
 	agent: WatchedAgent;
 	needs: NeedsData;
+	known: boolean;
 	onOpen: (agentId: string) => void;
 }) {
 	const { tone, label } = describeAgent(agent, needs);
@@ -53,7 +55,7 @@ function AgentRow({
 					<span className="block pnl-agent-name">{agent.name}</span>
 					<span className="block pnl-meta pnl-truncate">
 						{label}
-						{!agent.watched && ', not watched'}
+						{known && !agent.watched && ', not watched'}
 						{agent.worktrees > 0 &&
 							`, with ${agent.worktrees} ${agent.worktrees === 1 ? 'worktree' : 'worktrees'}`}
 					</span>
@@ -123,6 +125,7 @@ export const restartList = (
 export function WatchList({
 	theme,
 	overview,
+	known,
 	needs,
 	supervisor,
 	onOpen,
@@ -130,6 +133,8 @@ export function WatchList({
 }: {
 	theme: Theme;
 	overview: WatchOverview;
+	/** The registry could be read. Otherwise nobody knows who is watched. */
+	known: boolean;
 	needs: NeedsData;
 	supervisor: PianolaSupervisorState;
 	onOpen: (agentId: string, tabId?: string) => void;
@@ -165,7 +170,7 @@ export function WatchList({
 					title={
 						lists.length > 1
 							? (list.target.selection?.label ?? 'Agents')
-							: list.agents.some((agent) => agent.watched) || list.agents.length === 0
+							: known && (list.agents.some((agent) => agent.watched) || list.agents.length === 0)
 								? 'Watching'
 								: 'Chosen agents'
 					}
@@ -198,7 +203,13 @@ export function WatchList({
 					) : (
 						<ul className="pnl-rows">
 							{list.agents.map((agent) => (
-								<AgentRow key={agent.agentId} agent={agent} needs={needs} onOpen={onOpen} />
+								<AgentRow
+									key={agent.agentId}
+									agent={agent}
+									needs={needs}
+									known={known}
+									onOpen={onOpen}
+								/>
 							))}
 						</ul>
 					)}

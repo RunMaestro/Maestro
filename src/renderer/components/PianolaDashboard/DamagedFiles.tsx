@@ -93,8 +93,9 @@ export function DamagedFiles({
 		}
 		onChanged();
 	};
+	if (files.length === 0 && !error && !backup) return null;
 	return (
-		<>
+		<div className="mb-5">
 			{files.map((file) => (
 				<Notice
 					key={file.id}
@@ -125,8 +126,15 @@ export function DamagedFiles({
 			))}
 			{error && <Notice tone="error">{error}</Notice>}
 			{backup && (
-				<Notice tone="accent-color">
-					The damaged file was kept in the same folder as <code>{backup}</code>.
+				<Notice
+					tone="accent-color"
+					action={
+						<PnlButton kind="quiet" onClick={() => setBackup(null)}>
+							Close
+						</PnlButton>
+					}
+				>
+					The damaged file is still in its folder, now called {backup}.
 				</Notice>
 			)}
 			{repairing && (
@@ -140,6 +148,6 @@ export function DamagedFiles({
 					{`The file is renamed and stays in its folder, so you can still repair it by hand. ${FILES[repairing.id].aside}`}
 				</ConfirmDialog>
 			)}
-		</>
+		</div>
 	);
 }

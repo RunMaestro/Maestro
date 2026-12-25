@@ -8,6 +8,10 @@ export interface Failure {
 
 const REMEDIES: readonly [RegExp, string][] = [
 	[/PianolaDisabled/, 'Pianola is turned off. Turn it on under Settings, Plugins.'],
+	[
+		/reconnecting to the host/i,
+		'This browser lost the connection to Maestro and is reconnecting. The page catches up by itself.',
+	],
 	[/\block\b/i, 'Another part of Maestro is saving right now. Try again in a moment.'],
 	[
 		/transport admission closed/i,
