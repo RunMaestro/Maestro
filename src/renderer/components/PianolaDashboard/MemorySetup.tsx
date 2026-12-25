@@ -187,7 +187,11 @@ export function MemorySetup({
 	const renderRow = ({ root, index, mine }: (typeof rows)[number]) => (
 		<HistoryRow
 			key={root.provider + root.path}
-			contents={historyContents(sources.filter((source) => source.root === root.path))}
+			contents={
+				config.enabled && mine
+					? historyContents(sources.filter((source) => source.root === root.path))
+					: ''
+			}
 			root={root}
 			mine={mine}
 			onChange={(update, isMine) => updateRoot(index, update, isMine)}

@@ -7,9 +7,9 @@ import { formatRelativeTime } from '../../../shared/formatters';
 export const projectName = (path: string): string =>
 	path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-/** What a history folder holds, once it has been read: "omp-parser, 3 chats, last used 2h ago". */
+/** What a history folder holds, for one that has been searched: "omp-parser, 3 chats, last used 2h ago". */
 export function historyContents(sources: readonly MemorySource[]): string {
-	if (sources.length === 0) return '';
+	if (sources.length === 0) return 'No chats found here';
 	const projects = new Set(sources.map((source) => source.projectPath).filter(Boolean));
 	const last = Math.max(...sources.map((source) => source.modifiedAt));
 	return [
