@@ -33,6 +33,8 @@ export interface PlaybackChunk {
 export interface TtsPlaybackOptions {
 	context: AudioContext;
 	onStatus: (status: AudioHostStatus) => void;
+	/** Opens the speaker. Speech is scheduled only once it resolves. */
+	openSpeaker?: () => Promise<void>;
 }
 
 /** Signed 16-bit little-endian mono -> the float samples an AudioBuffer wants. */
@@ -108,7 +110,7 @@ export class TtsPlayback {
 
 		let buffer: AudioBuffer;
 		try {
-			buffer = await this.decode(chunk);
+			[buffer] = await Promise.all([this.decode(chunk), this.options.openSpeaker?.()]);
 		} finally {
 			this.pendingDecodes -= 1;
 		}

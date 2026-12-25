@@ -22,6 +22,7 @@ import { createAudioHostBridge, type AudioHostBridge } from './bridge';
 import { MicCapture, listInputDevices } from './capture';
 import { PeerRegistry, applyWebRtcCommand, type PeerAudioBinding } from './peer-connection';
 import { TtsPlayback } from './playback';
+import { SpeakerRoute, createAudioHostContext } from './speaker-route';
 import { pcmWorkletUrl } from './worklet-url';
 
 const LOG_CONTEXT = 'ACappellaAudioHost';
@@ -54,11 +55,12 @@ export function createAudioHostController(
 ): AudioHostController {
 	const bridge = options.bridge ?? createAudioHostBridge();
 	const workletUrl = options.workletUrl ?? pcmWorkletUrl;
-	const createContext = options.createContext ?? (() => new AudioContext());
+	const createContext = options.createContext ?? createAudioHostContext;
 
 	let context: AudioContext | null = null;
 	let capture: MicCapture | null = null;
 	let playback: TtsPlayback | null = null;
+	let speaker: SpeakerRoute | null = null;
 	let disposed = false;
 
 	/** The paired device holding the floor, and the microphone it is sending. */
@@ -104,7 +106,18 @@ export function createAudioHostController(
 	};
 
 	const ensurePlayback = (): TtsPlayback => {
-		if (!playback) playback = new TtsPlayback({ context: ensureContext(), onStatus });
+		if (!playback) {
+			const route = new SpeakerRoute(ensureContext());
+			speaker = route;
+			playback = new TtsPlayback({
+				context: ensureContext(),
+				openSpeaker: () => route.open(),
+				onStatus: (status) => {
+					if (status.kind === 'playback-state' && !status.playing) route.releaseWhenQuiet();
+					onStatus(status);
+				},
+			});
+		}
 		return playback;
 	};
 
@@ -243,11 +256,13 @@ export function createAudioHostController(
 			peers.closeAll('the desktop closed the audio host');
 			capture?.dispose();
 			playback?.dispose();
+			speaker?.dispose();
 			// Closing the context releases the output device too; a hidden window
 			// holding one open is invisible and therefore never noticed.
 			void context?.close();
 			capture = null;
 			playback = null;
+			speaker = null;
 			outboundDestination = null;
 			context = null;
 		},

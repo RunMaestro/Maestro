@@ -142,6 +142,33 @@ describe('TtsPlayback', () => {
 		expect(playback.queuedMs).toBe(0);
 	});
 
+	it('waits for the speaker, and drops a chunk flushed while it was opening', async () => {
+		let speakerReady = () => {};
+		const playback = new TtsPlayback({
+			context: context as unknown as AudioContext,
+			onStatus: () => undefined,
+			openSpeaker: () => new Promise((resolve) => (speakerReady = resolve)),
+		});
+		const chunk = () => ({
+			utteranceId: 'u1',
+			format: 'pcm16' as const,
+			sampleRate: 16000,
+			data: pcmChunk(16000),
+		});
+
+		const flushed = playback.enqueue(chunk());
+		playback.flush();
+		speakerReady();
+		await flushed;
+		expect(context.sources).toHaveLength(0);
+
+		const heard = playback.enqueue(chunk());
+		expect(context.sources).toHaveLength(0);
+		speakerReady();
+		await heard;
+		expect(context.sources).toHaveLength(1);
+	});
+
 	it('drops a chunk whose decode finishes after a flush', async () => {
 		const playback = build();
 		let release!: (buffer: unknown) => void;
