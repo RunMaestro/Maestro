@@ -252,7 +252,11 @@ const ToastItem = memo(function ToastItem({
 								</span>
 							)}
 							{toast.project && (
-								<span className="truncate font-medium" style={{ color: theme.colors.textMain }}>
+								<span
+									className="truncate font-medium"
+									title={toast.project}
+									style={{ color: theme.colors.textMain }}
+								>
 									{toast.project}
 								</span>
 							)}
@@ -265,7 +269,7 @@ const ToastItem = memo(function ToastItem({
 										border: `1px solid ${theme.colors.accent}50`,
 									}}
 									title={
-										toast.agentSessionId ? `Claude Session: ${toast.agentSessionId}` : undefined
+										toast.agentSessionId ? `Claude Session: ${toast.agentSessionId}` : toast.tabName
 									}
 								>
 									{toast.tabName}

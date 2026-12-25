@@ -7689,8 +7689,17 @@ html[data-studio] [data-studio-notices] {
 		}
 
 		& .p-4 {
-			padding: 10px;
+			gap: 8px;
+			padding: 9px 8px 9px 11px;
 			box-shadow: none;
+		}
+
+		/* The strip is narrow: the thread, what happened and the way out. The rest
+		   is in the notification center. */
+		& .p-4 > .flex-shrink-0.p-1:first-child,
+		& time,
+		& .flex-wrap > :is(.rounded, .rounded-full) {
+			display: none;
 		}
 	}
 }
