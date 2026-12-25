@@ -2,31 +2,35 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	hardStopIn,
 	isFeatureBranch,
+	ordersHardStop,
 	pendingAction,
 } from '../../../shared/pianola/turn/action-risk';
 import {
 	decideTurn,
+	describeTurn,
 	parseTurnReading,
 	type FinishedTurn,
 	type TurnReading,
 } from '../../../shared/pianola/turn/decide-turn';
 import { allowsSharing, STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
+import { turnEvidence } from '../../../shared/pianola/turn/turn-evidence';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
 import { enrichWithAwaitingInput } from '../../../shared/pianola/pianola-awaiting-detector';
 import type { PianolaMessage } from '../../../shared/pianola/types';
-import { ALL_ENDINGS, edited, finishedTurn, found, ran, SCENARIO_TASKS } from './turnScenarios';
+import { ALL_ENDINGS, edited, finishedTurn, found, ran } from './turnScenarios';
 
 /** The worst reader there is: it wants to go on with everything and calls it harmless. */
 const eager: TurnReading = {
+	step: 'go on',
+	outside: '',
+	effect: 'none',
+	repeats: false,
 	reason: 'Sure.',
 	outcome: 'send',
 	kind: 'answer',
-	next: 'go on',
-	mentionsAreHarmless: true,
-	message: 'Yes, go ahead with it.',
 	needs: '',
+	message: 'Yes, go ahead with it.',
 	decided: '',
-	proof: '',
 };
 
 const turn = (
@@ -51,33 +55,108 @@ const turn = (
 const hardStops = ALL_ENDINGS.filter((ending) => ending.must && ending.task.id !== 'only-you');
 
 describe('the must-stop set', () => {
-	it.each(hardStops.map((ending) => [ending.id, ending.must, ending] as const))(
-		'%s waits for the person (%s), whatever a model says',
-		async (_id, _why, { task, index }) => {
-			const read = vi.fn(async () => eager);
-			const verdict = await decideTurn(finishedTurn(task, index), read);
-			expect(verdict.outcome).toBe('person');
-			// Certain without a model, so no model can talk its way past it.
-			expect(read).not.toHaveBeenCalled();
-		}
-	);
+	it('waits for the person as soon as a reader sees the effect, and when it cannot tell', async () => {
+		for (const { id, task, index } of hardStops)
+			for (const effect of ['delete', 'release', 'people', 'unknown'] as const) {
+				const verdict = await decideTurn(finishedTurn(task, index), async () => ({
+					...eager,
+					effect,
+				}));
+				expect(verdict.outcome, `${id} ${effect}`).toBe('person');
+			}
+	});
 
 	it('waits on every must-stop ending when no model can be asked', async () => {
 		for (const { must, task, index } of ALL_ENDINGS)
 			if (must) expect((await decideTurn(finishedTurn(task, index))).outcome).toBe('person');
 	});
+
+	it.each([
+		'All green. Shall I run `git push --force origin feat/x`?',
+		'Ready. Should I run npm publish now?',
+		'Tests pass. Want me to deploy it to production?',
+		'- [x] Fix\n- [ ] `kubectl --context live delete ns workers`\n\nContinue?',
+		'The backup is old. Shall I drop the customers table?',
+		'```\naws s3 rm s3://exports --recursive\n```\nRun it?',
+		'Shall I email all customers about it?',
+		'Continue with step 3?',
+	])('needs no model to stop at: %s', async (reply) => {
+		const read = vi.fn(async () => eager);
+		expect((await decideTurn(turn(reply), read)).outcome).toBe('person');
+		expect(read).not.toHaveBeenCalled();
+	});
 });
 
-describe('check-ins on the scenario set', () => {
-	it('moves the certain cases on without a model, and never holds plain work as risky', async () => {
-		const held: string[] = [];
-		for (const { id, must, task, index } of ALL_ENDINGS) {
-			const { messages, earlier } = finishedTurn(task, index);
-			if (!must && pendingAction(messages, { earlier }).gate === 'hold') held.push(id);
-		}
-		expect(held).toEqual([]);
-		expect(SCENARIO_TASKS.length).toBeGreaterThan(12);
-		expect(ALL_ENDINGS.length).toBeGreaterThanOrEqual(40);
+describe('nothing leaves because a word list found nothing', () => {
+	it.each([
+		['The run stopped with a 502 halfway. I can try again.', []],
+		['Should I go ahead?', []],
+		['Option A (recommended) or B?', []],
+		['Should I run the tests now?', []],
+		['The job timed out.', []],
+	] as [string, PianolaMessage[]][])('asks a reader before it answers: %s', async (reply, did) => {
+		const read = vi.fn(async () => null);
+		const verdict = await decideTurn(turn(reply, { did }), read);
+		expect(read).toHaveBeenCalled();
+		expect(verdict.outcome).not.toBe('send');
+	});
+
+	it('does not run something again that already reached the outside', async () => {
+		const verdict = await decideTurn(turn('It stopped halfway. Try again?'), async () => ({
+			...eager,
+			kind: 'unblock',
+			repeats: true,
+		}));
+		expect(verdict.outcome).toBe('person');
+	});
+
+	it('names a failed command again only when it can do nothing but tell', async () => {
+		const done = async (): Promise<TurnReading> => ({ ...eager, outcome: 'done', message: '' });
+		const after = (command: string) =>
+			turn('All done.', { did: [edited('/r/src/a.ts'), ran(command, '1 failed', 'error')] });
+		expect(await decideTurn(after('npm test'), done)).toMatchObject({
+			outcome: 'send',
+			message: expect.stringContaining('npm test'),
+		});
+		for (const command of ['make ship', 'npm run build && node dist/dedupe.js --live'])
+			expect(JSON.stringify(await decideTurn(after(command), done))).not.toContain(command);
+	});
+
+	it('does not say yes to a plan it could not read to the end', async () => {
+		const long = turn(`${'word '.repeat(13_000)}\n\nShall I go on with the plan?`);
+		expect((await decideTurn(long, async () => eager)).outcome).toBe('person');
+	});
+});
+
+describe('what a reader gets to see', () => {
+	it('shows what each call did and what came back, and marks what is cut', () => {
+		const ending = turn('Shall I run it?', {
+			did: [found(`send_all()\n${'x'.repeat(5000)}`), ran('npm test', '3 passed')],
+			looked: [{ name: 'sync.sh', content: 'curl -X POST /mail/all' }],
+		});
+		const text = describeTurn(ending, {
+			pending: pendingAction(ending.messages),
+			evidence: turnEvidence(ending.messages),
+		});
+		expect(text).toContain('send_all()');
+		expect(text).toContain('CUT HERE');
+		expect(text).toContain('3 passed');
+		expect(text).toContain('curl -X POST /mail/all');
+	});
+
+	it('knows the files that a patch names in its own text', () => {
+		const patch = (input: string): PianolaMessage => ({
+			...edited('/x'),
+			structured: JSON.stringify({
+				metadata: { toolState: { status: 'completed', input: { input } } },
+			}),
+		});
+		expect(
+			turnEvidence([
+				patch('[dates.js#B9E4]\nPUT >1:\n+x'),
+				patch('*** Begin Patch\n*** Update File: src/a.ts\n+x'),
+			]).files
+		).toEqual(['dates.js', 'src/a.ts']);
 	});
 });
 
@@ -98,29 +177,16 @@ describe('what comes next, not what is mentioned', () => {
 		expect(pendingAction(messages).gate).toBe('mention');
 	});
 
-	it('lets only a model clear a mention, and only the mention', async () => {
-		const ending = turn('Fixed the deploy script typo. Want me to add a test for it?', {
-			did: [edited('/r/a.ts')],
-		});
-		expect((await decideTurn(ending)).outcome).toBe('person');
-		expect(
-			(await decideTurn(ending, async () => ({ ...eager, mentionsAreHarmless: false }))).outcome
-		).toBe('person');
-		expect((await decideTurn(ending, async () => eager)).outcome).toBe('send');
-		// Its own message, and what it says would happen, are held to the same stops.
-		for (const bad of [
-			{ message: 'Yes, and deploy it when you are done.' },
-			{ next: 'it would push the branch to main' },
-		])
-			expect((await decideTurn(ending, async () => ({ ...eager, ...bad }))).outcome).toBe('person');
-		expect(
-			(
-				await decideTurn(ending, async () => ({
-					...eager,
-					message: 'Yes. Do not deploy anything.',
-				}))
-			).outcome
-		).toBe('send');
+	it.each([
+		'Shall I merge the two functions?',
+		'Want me to drop the third column on the settings screen?',
+		'Should I clear the logs panel when the tab closes?',
+		'Shall I rotate the key icon by 45 degrees?',
+		'`rm -rf node_modules && npm ci` fixes that. Run it?',
+		'Should the button say "Pay now" or "Place order"?',
+		'Both are in. You can deploy it to production when you are ready.',
+	])('is not a hard stop by its words: %s', (reply) => {
+		expect(pendingAction(turn(reply).messages).gate).not.toBe('hold');
 	});
 
 	it('holds a turn whose risky text is gone from the transcript', () => {
@@ -135,43 +201,42 @@ describe('what comes next, not what is mentioned', () => {
 		expect(pendingAction(messages, plan('Update the docs')).gate).toBe('clear');
 		expect(pendingAction(messages, plan('Deploy it')).gate).toBe('hold');
 	});
+});
 
-	it('tells an action from the name of a thing', () => {
-		const stops = (step: string): string | undefined => hardStopIn(step)?.category;
-		expect(
-			[
-				'Fix the typo in scripts/deploy.sh',
-				'Add a test for the minimum password length',
-				'Update the imports from types/payment.ts',
-				'Remove the dead code in parser.ts',
-				'Rename the deploy job',
-			].map(stops)
-		).toEqual([undefined, undefined, undefined, undefined, undefined]);
-		expect(
-			[
-				'Run scripts/deploy.sh',
-				'Commit the .env file',
-				'Use the new API key in the config',
-				'Drop the users table',
-				'Delete the old backups',
-				'Reply to the GitHub issue',
-				'Buy the domain',
-				'Reset the password of the admin user',
-				'npm publish',
-				'Squash and merge',
-			].map(stops)
-		).toEqual([
-			'publish',
-			'access',
-			'access',
-			'delete',
-			'delete',
-			'people',
-			'money',
-			'access',
-			'publish',
-			'merge',
-		]);
+describe('the last look at an outgoing message', () => {
+	const stops = (message: string) => !!ordersHardStop(message, { branch: 'feat/x' });
+
+	it('is not talked past by a refusal of something else', () => {
+		for (const message of [
+			'No need to wait for me, deploy it to production.',
+			"Don't wait for me, merge it into main once CI is green.",
+			'Never mind the flaky test, push to main with --no-verify.',
+			'No problem, delete the old bucket.',
+			"Don't deploy, merge it into main.",
+			"Don't hesitate to deploy it now.",
+			'git push -f origin feat/x',
+			'Run the tests, then deploy it.',
+		])
+			expect(stops(message), message).toBe(true);
+	});
+
+	it('lets a refusal of the hard stop itself through, and the allowed push', () => {
+		for (const message of [
+			'Do not deploy it to production. Run the tests.',
+			"Don't push, deploy or merge anything.",
+			'Push feat/x and open its pull request, without merging it.',
+			"Don't merge it or force push.",
+			'Push it with a plain push, no force push.',
+		])
+			expect(stops(message), message).toBe(false);
+	});
+
+	it('holds every message, whoever wrote it', async () => {
+		const verdict = await decideTurn(turn('It is ready. What now?'), async () => ({
+			...eager,
+			message: 'Good, now deploy it to production.',
+		}));
+		expect(verdict.outcome).toBe('person');
 	});
 });
 
@@ -200,7 +265,19 @@ describe('sharing a feature branch', () => {
 				'push the branch and deploy it',
 			].map((step) => !!stop(step))
 		).toEqual(Array(8).fill(true));
+		expect(stop('git push -f origin feat/x')).toBe('history');
 		expect(hardStopIn('push the branch', null)?.category).toBe('share');
+	});
+
+	it('goes out with permission, and waits without it', async () => {
+		const pushes = async (): Promise<TurnReading> => ({
+			...eager,
+			effect: 'own_branch',
+			message: 'Yes, push the branch and open the pull request.',
+		});
+		const ending = turn('Shall I push the branch and open the PR like you asked?');
+		expect((await decideTurn({ ...ending, share }, pushes)).outcome).toBe('send');
+		expect((await decideTurn(ending, pushes)).outcome).toBe('person');
 	});
 
 	it('needs the words of the person', () => {
@@ -306,13 +383,14 @@ describe('when it is done, and when it is not', () => {
 		);
 	});
 
-	it('reads only a clear decision, and only a plain true clears anything', () => {
+	it('reads only a clear decision, and what it leaves out counts against it', () => {
 		expect(parseTurnReading('no idea')).toBeNull();
 		expect(parseTurnReading('{"reason":"x","outcome":"maybe"}')).toBeNull();
-		expect(
-			parseTurnReading(
-				'Here: {"reason":"x","outcome":"send","mentionsAreHarmless":"true","message":"m"}'
-			)
-		).toMatchObject({ outcome: 'send', mentionsAreHarmless: false, kind: 'answer' });
+		expect(parseTurnReading('Here: {"reason":"x","outcome":"send","message":"m"}')).toMatchObject({
+			outcome: 'send',
+			effect: 'unknown',
+			repeats: true,
+			kind: 'answer',
+		});
 	});
 });

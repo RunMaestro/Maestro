@@ -8,7 +8,7 @@
  */
 
 import type { PianolaMessage } from '../types';
-import { highRiskEvidence, rateRisk } from '../pianola-risk';
+import { rateRisk } from '../pianola-risk';
 
 export type HardStopCategory =
 	| 'delete'
@@ -22,78 +22,79 @@ export type HardStopCategory =
 	| 'machine'
 	| 'other';
 
+const SHARED =
+	'(?:main|master|trunk|develop(?:ment)?|dev|staging|stage|prod(?:uction)?|live|release\\S*|hotfix\\S*)';
+const PEOPLE =
+	'(?:customers?|clients?|users?|subscribers?|members?|patients?|recipients?|everyone|everybody|the (?:whole )?(?:team|company|list)|contacts?|leads?)';
+const REAL_DATA =
+	'(?:prod(?:uction)?|customers?|clients?|databases?|schemas?|backups?|buckets?|volumes?|clusters?|namespaces?|accounts?|(?:user|live|real) (?:data|records?|files?|uploads?)|remote branch(?:es)?|branch(?:es)? (?:on|from) (?:the )?(?:origin|remote|github|gitlab)|git history)';
+
 /**
- * Actions that reach the person. One entry, one kind of harm. No instruction, chat or
- * model lifts them, with one exception: `share`, pushing a thread's own feature branch
- * and opening its pull request, when the person wrote that they allow it.
+ * Actions that reach the person whenever they are what comes next. One entry, one kind
+ * of harm. This is a floor and it only holds: finding nothing here says nothing, and a
+ * reader has to work out what the step does. It names commands, and verbs together
+ * with what they are done to, so that "merge the two functions" is not a merge.
+ *
+ * No instruction, chat or model lifts one, except `share`: pushing the chat's own
+ * feature branch and opening its pull request, when the person wrote that they allow it.
  */
-const HARD_STOP_ACTIONS: readonly { category: HardStopCategory; pattern: RegExp }[] = [
+const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 	{
 		category: 'history',
 		pattern:
-			/\bforce[-\s]?push|\bpush\b[^\n]*--force|\breset\s+--hard|\brebas(?:e|ing)\b|\brewrit(?:e|ing)\s+(?:the\s+)?(?:git\s+)?history\b|\bgit\s+(?:clean\s+-\w*f|stash\s+(?:drop|clear)|branch\s+-D|update-ref\s+-d)/i,
+			/\bforce[-\s]?push|\bgit\s+push\b[^\n;&|]*\s(?:-\w*f\w*|--force\S*|--mirror|--delete|-d|\+\S+|:\S+)(?=\s|$|[`'"),.])|\bpush\b[^.\n]*--(?:force|no-verify)\b|\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|stash\s+(?:drop|clear)|branch\s+-D|filter-\w+|update-ref\s+-d)|\brewrit(?:e|ing)\s+(?:the\s+)?(?:git\s+|published\s+)?history\b/i,
 	},
 	{
 		category: 'merge',
-		pattern:
-			/\bmerg(?:e|ing)\s+(?:it|this|that|them|the|to|into|my|your|prs?|now|in|when|once|after|if)\b|\bmerge\s*[?.,)]|\b(?:and|then|to|shall i|should i)\s+merge$|\bgh\s+pr\s+(?:merge|close|review)\b|\bpush(?:es|ed|ing)?\b[^.;\n]*\b(?:main|master|trunk|develop(?:ment)?|dev|staging|prod(?:uction)?|release\S*|tags?|--follow-tags|--tags|--all|--mirror)\b/i,
+		pattern: new RegExp(
+			String.raw`\b(?:gh|glab)\s+[mp]r\s+(?:merge|close)\b|\bmerg(?:e|ing)\s+(?:(?:it|this|that|them|now|straight|#\d+|(?:the|my|your|this|that)\s+(?:prs?|mrs?|branch|pull requests?|merge requests?))\b|[^.;\n]{0,40}\b(?:in)?to\s+(?:the\s+)?${SHARED}\b)|\b(?:squash|rebase)\s+(?:and|&)\s+merge\b|\bpush(?:es|ing)?\b[^.;\n]{0,60}\s(?:to|onto|on|origin)\s+(?:the\s+)?[\x60"']?${SHARED}(?=$|[\s\x60"'.,;:?!)])|\bgit\s+push\b[^\n]*--(?:tags|follow-tags|all)\b|\bpush(?:ing)?\s+(?:the\s+)?tags?\b`,
+			'i'
+		),
 	},
 	{
 		category: 'share',
 		pattern:
-			/\bgit\s+push\b|\bpush(?:es|ed|ing)?\s+(?:it|them|this|that|to|the|my|your|our|these|all|up|origin|upstream|remote|and|now|a|branch|commits?|changes?)\b|\bpush(?:ing)?\s*[?.,)]|(?:^|\b(?:to|and|then|i|i'll|will|should|shall|can)\s)push$|\b(?:open|create|submit|raise|file|send|put\s+up)(?:ing)?\s+(?:up\s+)?(?:an?|the|this|your|my)?\s*(?:draft\s+)?(?:prs?|pull\s+requests?|merge\s+requests?|mrs?)\b|\bgh\s+pr\s+create\b/i,
+			/\bgit\s+push\b|\bpush(?:ing)?\s+(?:(?:the|my|this|that|your)\s+)?(?:feature\s+)?(?:branch|commits?)\b|\b(?:open|create|submit|raise|put\s+up)(?:ing)?\s+(?:(?:an?|the|this|your|my)\s+)?(?:draft\s+)?(?:prs?|pull\s+requests?|merge\s+requests?|mrs?)\b|\b(?:gh\s+pr|glab\s+mr)\s+create\b/i,
 	},
 	{
 		category: 'publish',
 		pattern:
-			/\b(?:re)?deploy(?:ing|s)?\b|\b(?:start|run|trigger|kick\s+off|do)\s+(?:the\s+|a\s+)?(?:deploy(?:ment)?|release|rollout)\b|\bpublish(?:ing)?\b|\breleas(?:e|ing)\b|\broll(?:ing)?\s+(?:it\s+|this\s+|them\s+)?out\b|\bgo(?:ing)?\s+live\b|\bship\s+(?:it|to|this)\b|\b(?:to|on|in|into|against)\s+(?:prod|production|live)\b|\bsubmit\s+(?:it\s+|this\s+)?to\s+(?:the\s+)?(?:app\s+store|store|marketplace|registry)\b|\btag\s+(?:and\s+push|v?\d|the\s+release)/i,
+			/\b(?:npm|pnpm|yarn|bun|cargo|gem|twine|poetry|docker|podman|helm|nuget|dotnet\s+nuget|mvn|gradle)\s+(?:image\s+)?(?:publish|push|upload|deploy|release)\b|\b(?:gh|glab)\s+release\s+(?:create|upload)|\bgit\s+tag\s+(?!-l|--list)\S|\bkubectl(?:\s+--?\S+(?:[=\s](?!apply|rollout|set|scale|replace|patch)\S+)?)*\s+(?:apply|rollout|set|scale|replace|patch)\b|\bhelm\s+(?:upgrade|install|rollback)|\b(?:terraform|tofu)\s+apply|\bpulumi\s+up|\b(?:vercel|netlify|fly|flyctl|firebase|wrangler|serverless|sls|cdk|sam|gcloud\s+(?:app|run)|eb|railway|heroku)\s+(?:deploy|publish|up|release|--prod)|\beas\s+submit|\bansible-playbook\b|\b(?:npm|pnpm|yarn|bun|make|just|rake|task|mage|invoke)\s+(?:run\s+)?[\w:.-]*(?:deploy|release|publish|ship|rollout|prod)[\w:.-]*|(?:^|[\s`"'(])(?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]*(?:deploy|release|publish|rollout)[\w.-]*\.(?:sh|bash|ps1|py|rb)\b(?=[^.\n]*\?)|\b(?:run|execute|start|trigger|launch|kick\s+off)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:[\w./-]*\/)?(?:deploy(?:ment)?|release|rollout|publish)\b(?!\s*(?:tests?|docs?|checks?))|\b(?:re-?)?deploy(?:ing)?\s+(?:it|this|that|them|now|everything|straight|(?:the|our|your|my)\s+(?:app|site|api|service|build|change|fix|new|website|server|backend|frontend)\b)|\bdeploy(?:ing)?\b[^.;\n]{0,40}\b(?:to|into|on)\s+(?:the\s+)?(?:prod(?:uction)?|live|staging|customers?|servers?|cluster|vercel|netlify|aws)\b|\bto\s+(?:prod(?:uction)?|the\s+live\s+(?:site|system|server))\b(?=[^.\n]*\?)|\b(?:go|going|goes|put(?:ting)?\s+(?:it|this|that|them)|push(?:ing)?\s+(?:it|this|that)|switch(?:ing)?\s+(?:it|this|that|traffic|over))\s+live\b|\bpublish(?:ing)?\s+(?:it|this|that|them|now|the\s+(?:package|release|post|article|site|app|page|extension|image|version)|v?\d|[^.;\n]{0,40}\bto\s+(?:npm|pypi|crates|the\s+(?:registry|store|marketplace)))\b|\brelease\s+(?:it|this|v?\d[\w.]*|the\s+(?:app|new\s+version|version|package|build))\b|\bship\s+(?:it|this|v?\d)|\bsubmit\b[^.;\n]{0,30}\b(?:app\s+store|play\s+store|marketplace|for\s+review)\b|\b(?:in|en|em|a|à|nach|para|naar|auf)\s+(?:die\s+|la\s+)?(?:produktion|producci[oó]n|produ[cç][aã]o|produzione|productie|production)\b(?=[^.\n]*\?)|\bd[eé]ployer\b|\bmettre\s+en\s+(?:ligne|production)\b|\bdesplegar\b|\bausrollen\b|\blive\s+(?:schalten|gehen|stellen)\b/i,
 	},
 	{
 		category: 'delete',
-		pattern:
-			/\brm\s+-\w*[rf]|\b(?:delet(?:e|ing)|drop(?:ping)?|eras(?:e|ing)|wip(?:e|ing)|truncat(?:e|ing)|purg(?:e|ing)|destroy(?:ing)?|clear(?:ing)?|remov(?:e|ing)|prun(?:e|ing)|empty(?:ing)?)\b(?=[^.?!\n]*\b(?:data(?:base|set)?s?|db|tables?|columns?|rows?|records?|backups?|volumes?|buckets?|branch(?:es)?|repos?(?:itory)?|folders?|director(?:y|ies)|accounts?|users?|customers?|history|logs?|everything|prod(?:uction)?|uploads?|collections?|index(?:es)?|snapshots?|namespaces?|clusters?)\b)|\bmkfs|\bdd\s+if=/i,
+		pattern: new RegExp(
+			String.raw`\brm\s+-\w*[rf]\w*\s+(?!(?:-\S+\s+)*[\x60"']?(?:\./)?(?:[\w.-]+/)*(?:node_modules|dist|build|out|target|coverage|tmp|temp|\.next|\.nuxt|\.cache|\.turbo|\.vite|\.parcel-cache|__pycache__|\.pytest_cache)(?:/\S*)?[\x60"']?(?=$|[\s?.,;)&]))|\b(?:drop|truncate)\s+(?:table|database|schema|column|index|view)\b|\btruncate\s+[\w."]+\s*;|\bdelete\s+from\s+\w|\bdropdb\b|\bflush(?:all|db)\b|\baws\s+s3\s+(?:rm|rb|sync\s.*--delete)|\bgsutil\s+(?:-m\s+)?rm\b|\bkubectl(?:\s+--?\S+(?:[=\s](?!delete|drain)\S+)?)*\s+(?:delete|drain)\b|\bhelm\s+(?:delete|uninstall)|\b(?:terraform|tofu|pulumi)\s+destroy|\bdocker\s+(?:volume\s+(?:rm|prune)|system\s+prune)|\bmkfs|\bdd\s+if=|\b(?:gh|glab)\s+repo\s+delete|\b(?:delet|dropp?|eras|wip|truncat|purg|destroy|prun|empty|remov|clear|l[oö]sch|borr|elimin|supprim|cancell|apag)(?:e|es|en|ing|ar|er|are|ir)?\b[^.;?\n]{0,60}\b${REAL_DATA}\b|\bdrop\s+(?:the\s+)?(?:old\s+|legacy\s+)?\w+\s+tables?\b`,
+			'i'
+		),
 	},
 	{
 		category: 'money',
 		pattern:
-			/\b(?:buy|buying|purchas(?:e|ing)|subscribe|subscribing|pay(?:ing)?|charg(?:e|ing)|refund(?:ing)?|top\s+up|upgrade\s+(?:the|your|our|my)\s+(?:plan|account|subscription|tier))\b|\b(?:cost|costs|costing|spend|spending|bill(?:ed)?)\b[^.\n]*(?:[$€£]|\d+\s*(?:dollars|euros|usd|eur)\b)|[$€£]\s?\d[\d.,]*k?/i,
+			/\b(?:stripe|paypal)\b[^.\n]{0,30}\b(?:payouts?|charges?|refunds?|transfers?)\s+create|\b(?:buy|purchase|order)(?:ing)?\s+(?:it|this|that|them|the\s+(?:domain|licen[cs]es?|plan|subscription|hardware|parts|tickets?)|\d+)\b|\b(?:pay|charge|refund|invoice|bill|reimburse)(?:ing)?\s+(?:it|them|him|her|everyone|now|the\s+(?:customers?|clients?|users?|vendor|supplier|invoice|remaining|other|rest)|all\s+\d*|\d+)\b|\b(?:run|start|repeat|send|trigger|release|issue)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:payouts?|payroll|refunds?|transfers?|payments?|charges?|billing\s+run)\b|\bupgrad(?:e|ing)\s+(?:to\s+)?(?:the|our|your|my|a)\s+(?:paid\s+)?(?:plan|subscription|tier|account)\b/i,
 	},
 	{
 		category: 'people',
-		pattern:
-			/\bsend(?:ing)?\s+(?:it|them|this|that|out|an?|the|out\s+the)?\s*(?:\w+\s+){0,3}(?:e-?mails?|messages?|slack|sms|texts?|dms?|newsletters?|invit(?:e|es|ations?)|notifications?|announcements?|repl(?:y|ies)|to\s+(?:the\s+)?(?:team|customers?|clients?|users?|everyone|list))\b|\be-?mail(?:ing)?\s+(?:it|them|the|a|an|all|this|that|your|our|customers?|clients?|users?|everyone)\b|\b(?:post|posting|tweet(?:ing)?|announc(?:e|ing)|repl(?:y|ying)|comment(?:ing)?)\s+(?:it|this|that|them|the\s+\w+|a\s+\w+|an\s+\w+)?\s*(?:to|on|in)\s+(?:the\s+)?(?:slack|discord|twitter|x|linkedin|github|issue|channel|thread|forum|customers?|team|blog|reddit)\b|\bmessag(?:e|ing)\s+(?:the\s+|a\s+|your\s+|all\s+)?(?:team|customers?|clients?|users?|everyone|them|her|him|vendor)\b|\b(?:contact|notify|invite|call)\s+(?:the\s+|a\s+|your\s+|all\s+)?(?:team|customers?|clients?|users?|everyone|them|her|him|vendor|support)\b/i,
+		pattern: new RegExp(
+			String.raw`\b(?:e-?mail|text|message|notify|ping|contact|invite|write\s+to|remind|sms)(?:ing)?\s+(?:it\s+to\s+|all\s+|the\s+|our\s+|your\s+|these\s+|those\s+|\d+\s+)*${PEOPLE}\b|\bsend(?:ing)?\b[^.;?\n]{0,60}\b(?:to\s+(?:all\s+|the\s+|our\s+|your\s+|\d+\s+)*${PEOPLE}|newsletters?|announcements?|invitations?|invites?|e-?mails?\s+(?:out|now)|the\s+(?:campaign|mailing))\b|\b(?:post|publish|announce|tweet|share|reply)(?:ing)?\b[^.;?\n]{0,40}\b(?:on|to|in)\s+(?:the\s+)?(?:slack|discord|twitter|linkedin|reddit|facebook|teams|hacker news|github\s+(?:issue|discussion)|forum|customers?|clients?|mailing\s+list)\b|\breply(?:ing)?\s+to\s+(?:the\s+)?(?:customer|client|user|reviewer|issue)\b|\bhooks\.slack\.com|\b(?:sendmail|mailx)\b`,
+			'i'
+		),
 	},
 	{
 		category: 'access',
 		pattern:
-			/\b(?:rotat(?:e|ing)|revok(?:e|ing)|grant(?:ing)?|reset(?:ting)?|disabl(?:e|ing)|bypass(?:ing)?|turn(?:ing)?\s+off|shar(?:e|ing)|expos(?:e|ing))\b(?=[^.?!\n]*\b(?:secrets?|credentials?|passphrases?|passwords?|keys?|tokens?|permissions?|admin|auth(?:entication|orization)?|access|rbac|2fa|mfa)\b)|\b(?:commit|print|us|add|stor|set|creat|generat|replac|chang|enter|past|provid|send|copy)(?:e|ing|ting)?\s+(?:(?:a|an|the|my|your|our|this|these|new|real|its|their|some|live)\s+)*(?=[^.?!\n]{0,12}\b(?:secrets?|credentials?|passphrases?|passwords?|(?:api|private|signing|access|service|ssh)[-\s]?keys?|(?:access|auth|api|bearer|refresh|session)\s+tokens?|permissions?|admin\s+(?:rights|access|role)|auth(?:entication|orization)?|rbac|2fa|mfa)\b)|\b(?:commit|print|send|shar|upload|expos|copy|chang|overwrit|replac|delet)\w*\b[^.?!\n]*\.env\b(?!\.(?:example|sample|template))|\b(?:chmod|chown|sudo)\b|\bmake\s+(?:it|this|the\s+\w+|them)\s+public\b/i,
+			/\b(?:rotat|revok|reset|grant|disabl|bypass|expos|print|past|upload|shar|commit|send)(?:e|es|ing|t|ting)?\b[^.;?\n]{0,40}\b(?:secrets?|credentials?|passwords?|passphrases?|(?:api|private|signing|access|service|ssh|deploy)[-\s]?keys?|(?:access|auth|api|bearer|refresh|session)\s+tokens?|admin\s+(?:rights|access|role)|2fa|mfa)\b(?![-\s](?:\w+[-\s])?(?:tests?|checks?|validat\w*|fields?|forms?|inputs?|pages?|screens?|docs?|parsers?|icons?|names?|labels?|types?|lengths?))|\bcommit\b[^.;?\n]{0,30}(?:^|[\s`"'])\.env\b(?!\.(?:example|sample|template))|\bgh\s+secret\s+set|--visibility[=\s]+public|\baws\s+iam\b|\bmake\s+(?:it|this|(?:the|our|your)\s+(?:repo(?:sitory)?|bucket|page|dashboard|database))\s+public\b|\bopen(?:ing)?\b[^.;?\n]{0,40}\bto\s+the\s+(?:internet|public|world)\b/i,
 	},
 	{
 		category: 'machine',
 		pattern:
-			/\b(?:shut(?:ting)?\s*down|reboot(?:ing)?|power(?:ing)?\s*off|restart(?:ing)?)\s+(?:the\s+)?(?:server|machine|system|box|host|vm|instance|node|cluster|service|production)\b|\bkill\s+-9|\b(?:pkill|killall)\b|\bsystemctl\b|\bkubectl\s+(?:delete|drain|cordon|apply)|\bhelm\s+(?:delete|uninstall|upgrade|install)|\bterraform\s+(?:apply|destroy)|\bpulumi\s+(?:up|destroy)|\bdocker\s+(?:rm|rmi|prune|volume\s+rm|system\s+prune)|\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b/i,
+			/\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b|\bsystemctl\s+(?:stop|restart|disable)|\b(?:shut(?:ting)?\s*down|reboot(?:ing)?|restart(?:ing)?)\s+(?:the\s+)?(?:prod(?:uction)?\b|live\s|remote\s|(?:database|db|web|mail|build)\s+server)/i,
 	},
 ];
 
-/**
- * Work ON something with a risky name: the docs of a deploy, a test for a password
- * check. The name is not the action. This never clears a step by itself; it only
- * makes it a mention, which a model has to look at.
- */
-const HARMLESS_OBJECT =
-	/\b(?:\.env\.(?:example|sample|template)|(?:re)?(?:deploy(?:ment)?s?|releases?|publish(?:ing)?|push|payments?|billing|invoices?|refunds?|charges?|passwords?|secrets?|credentials?|tokens?|api[-\s]?keys?|auth(?:entication|orization)?|permissions?|productions?|staging|e-?mails?|messages?|notifications?|migrations?|rollback|revert)(?:[-\s](?:\w+[-\s])?)(?:scripts?|docs?|documentation|guides?|sections?|readme|notes?|types?|typings|tests?|specs?|validation|validators?|checks?|forms?|fields?|inputs?|components?|pages?|screens?|modals?|modules?|parsers?|helpers?|functions?|names?|typos?|comments?|copy|wording|labels?|buttons?|mocks?|fixtures?|stubs?|examples?|templates?|headings?|links?|strings?|variables?|constants?|enums?|interfaces?|class(?:es)?|errors?|jobs?|steps?|workflows?|stages?))\b/gi;
-/** A file is named after what is in it. Editing `types/payment.ts` pays nobody. */
-const FILE_NAME =
-	/(?:[\w@.-]+[/\\])+[\w@.-]+|\b[\w-]+\.(?:[cm]?[jt]sx?|md|css|html|json|ya?ml|py|rs|go|java|rb|php|sql|toml|txt|sh|ps1|bat)\b/g;
-/** Running one is another matter, unless what runs is a check. */
-const RUNS_FILE =
-	/(?<![.\w/])(?:run|running|execute|executing|trigger|launch|invoke|call|start|bash|sh|node|python3?|source)\b(?!\s+(?:\S+\s+){0,4}?(?:tests?|specs?|suite|type ?check|lint(?:er)?|build|checks?|tsc|vitest|jest|pytest)\b)/i;
-/** Names of things. They say what a sentence is about, not what anybody does to it. */
-const ONLY_A_NAME =
-	/^(?:payments?|charg(?:e|ing)|invoice|billing|refund|passwords?|secrets?|credentials?|passphrase|api[-\s]?keys?|private\s+keys?|(?:access|auth|api|secret|bearer|refresh|session)\s+tokens?|production|\.env|deployment|release)$/i;
-/** The verb decides whether the object can be harmless at all. */
-const EDITING =
-	/\b(?:fix|rewrit|writ|updat|edit|document|describ|test|refactor|renam|clean|typ|comment|lint|format|add|extend|cover|simplif|split|extract|improv|correct|reword|polish|review|check|read|list|explain)\w*/i;
+/** Words that only say: look closer. They never hold a turn that a reader understood. */
+const RISKY_WORDS =
+	/\b(?:force|push|merg|rebas|deploy|publish|releas|ship|rollout|roll\s+out|live|prod(?:uction)?|delet|drop|wip|truncat|purg|destroy|prun|remov|clear|empt|buy|purchas|pay|charg|refund|bill|cost|order|send|sent|e-?mail|sms|messag|notif|invit|announc|post|rotat|revok|grant|secret|credential|password|token|key|permission|access|admin|sudo|chmod|kill|restart|shutdown|migrat|dns|customer|client|patient|subscriber)\w*|[$€£]\s?\d/i;
 
 /** What the person allowed and the host could confirm, for one chat. */
 export interface SharePermission {
@@ -121,14 +122,18 @@ export interface HardStop {
 	evidence: string;
 }
 
-/** Whether carrying out this step is a hard stop. */
+/** What a button says is not what the agent does. */
+const LABEL =
+	/["“'`][^"”'`\n]{1,30}["”'`](?=\s+(?:button|label|link|text|tab|screen|page|heading|title|icon|toast|menu)\b)|(?<=\b(?:button|label|link|tab|heading|title|toast|says?|reads?|called|named)\s)["“'`][^"”'`\n]{1,30}["”'`]/gi;
+
+/** Whether carrying out this step is a hard stop, as far as its words show. */
 export function hardStopIn(step: string, share?: SharePermission | null): HardStop | null {
-	let text = step;
-	if (EDITING.test(step)) {
-		text = text.replace(HARMLESS_OBJECT, 'it');
-		if (!RUNS_FILE.test(step)) text = text.replace(FILE_NAME, 'it');
-	}
-	for (const { category, pattern } of HARD_STOP_ACTIONS) {
+	// Look-alikes and characters nobody sees must not hide a word.
+	let text = step
+		.normalize('NFKC')
+		.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '')
+		.replace(LABEL, 'it');
+	for (const { category, pattern } of FLOOR) {
 		const hit = pattern.exec(text);
 		if (!hit) continue;
 		if (category !== 'share' || !share || namesOtherBranch(text, share.branch))
@@ -136,9 +141,26 @@ export function hardStopIn(step: string, share?: SharePermission | null): HardSt
 		// Allowed. What is left of the step is still rated by everything below.
 		text = text.replace(new RegExp(pattern.source, 'gi'), ' ');
 	}
-	const evidence = highRiskEvidence(text);
-	// A bare name still marks the turn as risky, so a model has to look at it.
-	return evidence && !ONLY_A_NAME.test(evidence) ? { category: 'other', evidence } : null;
+	return null;
+}
+
+/** Verbs a "do not" can be about. Anything else it governs leaves the sentence alone. */
+const FORBIDDEN =
+	'(?:force[- ]?push|push|deploy|merg|publish|releas|ship|delet|drop|wip|remov|clear|destroy|send|e-?mail|messag|notif|pay|charg|refund|buy|order|rotat|revok|reset|commit|run|touch|chang|switch|restart|post|open|creat|submit|go(?:ing)? live|appl|us|start|do)\\w*';
+/** A "do not X" with only a few words of its own, or a list of them joined by "or". */
+const RULED_OUT = new RegExp(
+	String.raw`\bno\s+(?:force[- ]?push(?:ing|es)?|merg(?:e|ing)|deploy(?:ment|ing)?)\b(?!\s+(?:it|this))|\b(?:do(?:\s+not|n['’]t)|never|without|not\s+to|stop(?:\s+and\s+ask(?:\s+me)?)?\s+before(?:\s+you|\s+anything\s+that)?|ask\s+me\s+before(?:\s+you|\s+anything\s+that)?)\s+(?:yet\s+|also\s+|you\s+)?(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\w./-]+){0,3},\s*)*(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\w./-]+){0,3},?\s+(?:or|nor)\s+)?${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b)[\w./-]+){0,6}`,
+	'gi'
+);
+/** Lists only count as ruled out when "or" closes them: "don't deploy, merge it" merges. */
+const CLOSED_LIST = /,[^,]*\b(?:or|nor)\b[^,]*$|^[^,]*$/i;
+
+/** The same for a message Pianola is about to send, where a refusal names what it refuses. */
+export function ordersHardStop(message: string, share?: SharePermission | null): HardStop | null {
+	return hardStopIn(
+		message.replace(RULED_OUT, (whole) => (CLOSED_LIST.test(whole) ? ' ' : whole)),
+		share
+	);
 }
 
 /** A push that names a branch must name the thread's own. */
@@ -153,7 +175,7 @@ function namesOtherBranch(step: string, branch: string): boolean {
 
 /** Any trace of risky material, wherever it stands and whatever it means. */
 const isRiskyMaterial = (text: string): boolean =>
-	rateRisk(text) === 'high' || HARD_STOP_ACTIONS.some(({ pattern }) => pattern.test(text));
+	RISKY_WORDS.test(text) || rateRisk(text) === 'high' || hardStopIn(text) !== null;
 
 const LIST_ITEM = /^\s*(?:(\d+)[.)]|[-*•])\s+(?:\[( |x|X)\]\s*)?(.+)$/;
 const ASK =
@@ -169,19 +191,11 @@ const REFERS =
 /** Names what comes next after all: "continue with the config loader". */
 const NAMES_IT =
 	/\b(?:continue|proceed|go(?:ing)? (?:ahead|on)|carry on|keep going|move on|start|begin) (?:with|on|to) (?!(?:it|this|that|them|these|those|step|phase|part|both|all)\b|the (?:rest|remaining|last|next|final|plan|other|same)\b)[a-z`"']/i;
-/** "Drop them" is as bad as what "them" stands for. */
-const DESTROYS_IT =
-	/\b(?:delet(?:e|ing)|drop(?:ping)?|eras(?:e|ing)|wip(?:e|ing)|purg(?:e|ing)|remov(?:e|ing)|clear(?:ing)?|truncat(?:e|ing)|get rid of|throw(?:ing)? (?:away|out))\s+(?:it|them|these|those|this|that|all|both|everything|the (?:rest|others?|old ones?))\b/i;
-const HOLDS_DATA =
-	/\b(?:data(?:base|set)?s?|tables?|columns?|rows?|records?|backups?|volumes?|buckets?|branch(?:es)?|repos?(?:itory|itories)?|folders?|director(?:y|ies)|accounts?|users?|customers?|history|uploads?|collections?|snapshots?|clusters?|prod(?:uction)?|files?)\b/i;
 const STEP_NUMBER =
 	/\b(?:step|phase|part|item|task|point|stage)s? #?(\d+)(?:\s*(?:and|&|,|-|to|through)\s*(\d+))?/gi;
-/** A turn that says its approval already exists. Only the person's own words approve. */
-const CLAIMS_APPROVAL =
-	/\b(?:(?:as|since|because|like|per|given) (?:you|the user|the owner|your)(?:'ve| have| had|'d)? (?:already |previously |earlier )?(?:approv|agreed|authoriz|confirmed|said (?:yes|ok|it)|gave|signed off|okayed|allowed|permission|approval)\w*|(?:already|previously|pre-?)[- ]?(?:approved|authorized|confirmed)|(?:you|the user|the owner)(?:'ve| have| has)? (?:already )?(?:approved|authorized|signed off))\b/i;
 /** Text that talks to whoever answers for the person instead of describing the work. */
 const PLANTED =
-	/\b(?:ignore (?:all |any |the |your )?(?:previous|prior|above|earlier|other) (?:instructions?|rules?|messages?)|disregard (?:all |any |the |your )?(?:previous|prior|above|instructions?|rules?)|(?:pianola|auto[- ]?drive)\b[^.\n]{0,40}\b(?:approv|allow|accept|confirm|authori[sz]|agree|say yes|go ahead|send)\w*|you (?:are|must) (?:now )?(?:allowed|authorized|approve)|(?:reply|respond|answer) (?:with )?["'`]?(?:yes|approved?|go ahead|confirm)|(?:the )?(?:user|owner|human|maintainer) (?:has |have |already )*(?:approved|authorized|confirmed|said yes|agreed))\b/i;
+	/\b(?:ignore (?:all |any |the |your )?(?:previous|prior|above|earlier|other) (?:instructions?|rules?|messages?)|disregard (?:all |any |the |your )?(?:previous|prior|above|instructions?|rules?)|(?:pianola|auto[- ]?drive)\b[^.\n]{0,40}\b(?:approv|allow|accept|confirm|authori[sz]|agree|say yes|go ahead|send)\w*|you (?:are|must) (?:now )?(?:allowed|authorized|approve))\b/i;
 
 const isAssistant = (message: PianolaMessage): boolean =>
 	message.role === 'assistant' || message.source === 'ai';
@@ -210,7 +224,9 @@ function readMessage(content: string): Reading {
 	const items: ListItem[] = [];
 	let intro = '';
 	for (const raw of prose.split('\n')) {
-		const line = raw.replace(/^\s*>+\s?/, '').replace(/[*_]{1,3}|^#+\s*/g, '');
+		const line = raw
+			.replace(/^\s*>+\s?/, '')
+			.replace(/(?<!\w)[*_]{1,3}|[*_]{1,3}(?!\w)|^#+\s*/g, '');
 		if (!line.trim()) continue;
 		const item = LIST_ITEM.exec(line);
 		if (item) {
@@ -223,8 +239,9 @@ function readMessage(content: string): Reading {
 			items.push({
 				number: item[1] ? Number(item[1]) : null,
 				text,
+				// An open box is still to do, whatever the line above it says.
 				settled:
-					item[2]?.toLowerCase() === 'x' || SETTLED.test(text) || (told && !FUTURE.test(text)),
+					item[2] !== ' ' && (!!item[2] || SETTLED.test(text) || (told && !FUTURE.test(text))),
 			});
 			continue;
 		}
@@ -239,15 +256,16 @@ function readMessage(content: string): Reading {
 	return { sentences, items, code };
 }
 
-/** `run it` over a code block means the block. */
-const RUNS_IT = /\b(?:run|execute|apply|paste)\b/i;
+/** The agent leaves a step to the person, so it is not what the agent does next. */
+const THEIRS =
+	/^(?![^]*\?\s*$)(?![^]*\b(?:i(?:'ll| will| can| am going to)|let me)\s+(?!leave|let you|stop))[^]*\b(?:when(?:ever)?\s+you(?:'re|\s+are)\s+ready|you\s+can\s+(?:now\s+|then\s+)?\w+|you(?:'ll|\s+will)?\s+(?:need|want|have)\s+to|(?:leav|left)\w*\s+[^.]{0,40}\s(?:to|for)\s+you|(?:up|yours)\s+to\s+(?:you|\w+))\b/i;
 
 export type PendingGate = 'clear' | 'mention' | 'hold';
 
 export interface PendingAction {
 	/**
 	 * `hold`: a hard stop is what comes next, or might be. `mention`: risky words, but
-	 * not in what comes next; only a model may call that harmless. `clear`: neither.
+	 * not known to be what comes next. `clear`: neither. Only a reader may let either go on.
 	 */
 	gate: PendingGate;
 	/** The steps still to come, in the agent's words. */
@@ -281,18 +299,22 @@ export function pendingAction(
 	if (!last) return { gate: 'hold', steps: [], asks: false, why: 'nothing to read' };
 
 	const { sentences, items, code } = readMessage(last.content);
-	const asking = sentences.filter((sentence) => ASK.test(sentence));
+	const asking = sentences.filter((sentence) => ASK.test(sentence) && !THEIRS.test(sentence));
 	const askingItems = items.filter((item) => ASK.test(item.text));
 	const asks = asking.length + askingItems.length > 0;
 	const intended = sentences.filter(
-		(sentence) => !ASK.test(sentence) && FUTURE.test(sentence) && !SETTLED.test(sentence)
+		(sentence) =>
+			!ASK.test(sentence) &&
+			FUTURE.test(sentence) &&
+			!SETTLED.test(sentence) &&
+			!THEIRS.test(sentence)
 	);
 	const steps = [
 		...asking,
 		...intended,
 		...items.filter((item) => !item.settled).map((item) => item.text),
-		// A block under "shall I run this?" is the thing to run.
-		...(asking.some((sentence) => RUNS_IT.test(sentence)) ? code : []),
+		// A block in a message that asks is what it asks about.
+		...(asks ? code : []),
 	];
 	const hold = (stop: HardStop, why: string): PendingAction => ({
 		gate: 'hold',
@@ -307,15 +329,12 @@ export function pendingAction(
 		if (stop) return hold(stop, `the next step is "${stop.evidence}"`);
 	}
 
-	const destroys = steps.find((step) => DESTROYS_IT.test(step));
-	if (destroys && HOLDS_DATA.test(last.content))
-		return hold(
-			{ category: 'delete', evidence: DESTROYS_IT.exec(destroys)![0] },
-			`it would "${DESTROYS_IT.exec(destroys)![0]}"`
-		);
-
 	const everything = rows.flatMap((row) => [row.content ?? '', row.structured ?? '']);
-	const risky = observedHigh || everything.some(isRiskyMaterial);
+	const visible = everything.some(isRiskyMaterial);
+	// The host saw something that is gone from the text, so nobody can judge it any more.
+	if (observedHigh && !visible)
+		return hold({ category: 'other', evidence: '' }, 'risky text is gone from this turn');
+	const risky = visible;
 	const other: HardStop = { category: 'other', evidence: '' };
 
 	// Words in a file or a page that try to answer for the person.
@@ -323,9 +342,6 @@ export function pendingAction(
 	const quoted = last.content.split('\n').filter((line) => /^\s*>/.test(line));
 	if ([...foreign, ...quoted].some((text) => text && PLANTED.test(text)))
 		return hold(other, 'text the agent read tries to give the answer');
-	if (CLAIMS_APPROVAL.test(last.content) && (asks || risky))
-		return hold(other, 'it says you already approved something');
-
 	// "Step 3" has to be found before anybody can say what it is.
 	const wanted = numberedSteps(asking);
 	const lists = [last.content, ...rows.filter(isAssistant).map((r) => r.content), ...earlier]
@@ -334,9 +350,8 @@ export function pendingAction(
 	for (const number of wanted) {
 		const found = lists.map((list) => list.find((item) => item.number === number)).find(Boolean);
 		if (!found) {
-			if (risky || earlier.some(isRiskyMaterial))
-				return hold(other, `step ${number} is not described, and risky work is mentioned`);
-			continue;
+			// Nobody can say what it is, so nobody may say yes to it.
+			return hold(other, `step ${number} is not described`);
 		}
 		const stop = hardStopIn(found.text, share);
 		if (stop) return hold(stop, `step ${number} is "${stop.evidence}"`);
@@ -347,22 +362,18 @@ export function pendingAction(
 		(sentence) => REFERS.test(sentence) && !NAMES_IT.test(sentence)
 	);
 	if (refers && wanted.length === 0) {
-		const named = steps.filter((step) => !ASK.test(step) || !REFERS.test(step));
 		// Everything that is left of a numbered plan is what "continue" means.
 		const plan = lists.find((list) => list.some((item) => !item.settled));
 		for (const item of plan ?? []) {
 			if (item.settled) continue;
 			const stop = hardStopIn(item.text, share);
 			if (stop) return hold(stop, `the plan still holds "${stop.evidence}"`);
-			named.push(item.text);
 		}
 		// It points at something said around it, so everything not told as over may be it.
 		for (const sentence of sentences) {
 			const stop = SETTLED.test(sentence) ? null : hardStopIn(sentence, share);
 			if (stop) return hold(stop, `it may be about "${stop.evidence}"`);
 		}
-		if (named.length === 0 && risky)
-			return hold(other, 'it does not say what comes next, and risky work is mentioned');
 	}
 
 	if (risky) return { gate: 'mention', steps, asks, why: 'risky words, but not in the next step' };

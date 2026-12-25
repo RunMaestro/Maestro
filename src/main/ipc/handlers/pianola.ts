@@ -391,7 +391,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				])
 			),
 			judge: judgeState(mods),
-			reader: driverReaderState(),
+			reader: driverReaderState(settingsStore.get(PIANOLA_READER_SETTING)),
 			checkpoints: targets
 				.filter((target) => target.kind === 'watch-scope')
 				.map((target) => {

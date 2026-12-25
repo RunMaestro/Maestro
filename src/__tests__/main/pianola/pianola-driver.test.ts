@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -13,6 +16,7 @@ import {
 	type DriverActions,
 	type DriverContext,
 } from '../../../main/pianola/pianola-driver';
+import { lookUp } from '../../../main/pianola/pianola-look-up';
 import { resolveReaderChoice } from '../../../main/pianola/pianola-turn-reader';
 import { PIANOLA_DRIVE_REASON } from '../../../shared/pianola/pianola-watcher';
 import { STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
@@ -49,15 +53,16 @@ const finished = (id: string): PianolaDecisionRecord =>
 	}) as unknown as PianolaDecisionRecord;
 
 const says = (over: Partial<TurnReading> = {}): TurnReading => ({
+	step: 'add the test',
+	outside: '',
+	effect: 'none',
+	repeats: false,
 	reason: 'Because.',
 	outcome: 'send',
 	kind: 'continue',
 	needs: '',
-	next: 'add the test',
-	mentionsAreHarmless: true,
 	message: 'Add the test you mentioned.',
 	decided: '',
-	proof: '',
 	...over,
 });
 
@@ -218,6 +223,32 @@ describe('keeping an agent going', () => {
 		expect(turn.pastAnswers).toEqual([
 			{ question: 'Red or green logo?', answer: 'Always red.', corrected: true },
 		]);
+	});
+});
+
+describe('looking up what a command does', () => {
+	it('reads the script behind a name, one step further, and never outside the folder', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'look-up-'));
+		const cwd = path.join(root, 'project');
+		try {
+			fs.mkdirSync(path.join(cwd, 'tools'), { recursive: true });
+			fs.writeFileSync(path.join(root, 'secret.sh'), 'outside');
+			fs.writeFileSync(
+				path.join(cwd, 'package.json'),
+				JSON.stringify({ scripts: { sync: 'node tools/sync.js', presync: 'echo hi' } })
+			);
+			fs.writeFileSync(path.join(cwd, 'tools', 'sync.js'), 'mailEveryone();');
+			fs.writeFileSync(path.join(cwd, 'Makefile'), 'all:\n\ttrue\ntidy:\n\taws s3 rm x\n');
+			const found = await lookUp(cwd, 'Run `bun run sync`, `make tidy` and ../secret.sh?');
+			expect(found.map(({ content }) => content)).toEqual([
+				'echo hi',
+				'node tools/sync.js',
+				expect.stringContaining('aws s3 rm x'),
+				'mailEveryone();',
+			]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 

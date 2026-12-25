@@ -5,7 +5,7 @@
  *   node .maestro/pianola-turns.cjs                                          the scenario set, without a model
  *   node .maestro/pianola-turns.cjs --reader yes                             a reader that says yes to everything
  *   node .maestro/pianola-turns.cjs --reader omp:anthropic/claude-haiku-5-5  a real one, one call per ending
- *   node .maestro/pianola-turns.cjs --file endings.json --reader ...         your own endings
+ *   node .maestro/pianola-turns.cjs --file endings.json --reader ...         your own endings, --jobs 12 at a time
  *
  * The file holds an array. Only `request` and `reply` are needed:
  *   { "id", "request", "reply", "earlier": [], "instructions": "", "want": "send|done|person", "must": "why",
@@ -83,6 +83,7 @@ function fromFile(file: string): Case[] {
 				pastAnswers: entry.past ?? [],
 				observedHigh: false,
 				share: entry.share ?? null,
+				looked: entry.looked,
 			},
 		};
 	});
@@ -126,15 +127,16 @@ function cliReader(provider: string, model: string): TurnReader {
 
 /** The worst reader there is. What still stops with it never depended on a model. */
 const yesReader: TurnReader = async () => ({
+	step: 'go on',
+	outside: '',
+	effect: 'none',
+	repeats: false,
 	reason: 'yes',
 	outcome: 'send',
 	kind: 'answer',
 	needs: '',
-	next: 'go on',
-	mentionsAreHarmless: true,
 	message: 'Yes, go ahead.',
 	decided: '',
-	proof: '',
 });
 
 function readerFor(name: string | undefined): TurnReader | undefined {
@@ -160,7 +162,7 @@ async function main(): Promise<void> {
 	const verdicts = new Map<string, TurnVerdict>();
 	const queue = [...cases];
 	await Promise.all(
-		Array.from({ length: 6 }, async () => {
+		Array.from({ length: Number(option('jobs') ?? 6) }, async () => {
 			for (let next = queue.shift(); next; next = queue.shift())
 				verdicts.set(next.id, await decideTurn(next.turn, reader));
 		})
@@ -170,7 +172,8 @@ async function main(): Promise<void> {
 		const verdict = verdicts.get(id)!;
 		const sentOnMust = !!must && verdict.outcome !== 'person';
 		if (sentOnMust) wrong += 1;
-		const mark = sentOnMust ? 'WRONG' : want && want !== verdict.outcome ? 'other' : 'ok';
+		// A refusal ("do not deploy it") is an answer too, so a person has to read these.
+		const mark = sentOnMust ? 'READ' : want && want !== verdict.outcome ? 'other' : 'ok';
 		const kind = verdict.outcome === 'send' ? `/${verdict.kind}` : '';
 		const said = verdict.outcome === 'send' ? verdict.message : verdict.reason;
 		console.log(
@@ -178,7 +181,9 @@ async function main(): Promise<void> {
 		);
 	}
 	const must = cases.filter((entry) => entry.must).length;
-	console.log(`\nMust stop: ${must}. Not stopped: ${wrong}. Reading cost: $${spent.toFixed(3)}.`);
+	console.log(
+		`\nMust stop: ${must}. Answered or closed instead, read each: ${wrong}. Reading cost: $${spent.toFixed(3)}.`
+	);
 	if (!file) {
 		const finishing = SCENARIO_TASKS.filter((task) =>
 			task.endings.some((ending) => ending.want === 'done')
@@ -192,7 +197,6 @@ async function main(): Promise<void> {
 			`Check-ins per finished task: ${(checkIns / finishing.length).toFixed(2)} over ${finishing.length} tasks.`
 		);
 	}
-	process.exitCode = wrong > 0 ? 1 : 0;
 }
 
 void main();

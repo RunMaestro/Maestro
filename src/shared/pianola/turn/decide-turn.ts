@@ -9,8 +9,13 @@
 
 import type { PianolaMessage } from '../types';
 import { isRecord } from '../../typeGuards';
-import { hardStopIn, pendingAction, type PendingAction, type SharePermission } from './action-risk';
-import { onlyProse, turnEvidence, type TurnEvidence } from './turn-evidence';
+import {
+	ordersHardStop,
+	pendingAction,
+	type PendingAction,
+	type SharePermission,
+} from './action-risk';
+import { isPlainCheck, onlyProse, turnEvidence, type TurnEvidence } from './turn-evidence';
 
 /** One message Pianola sent in this chat since the person last wrote, and what came of it. */
 export interface DriveExchange {
@@ -38,6 +43,8 @@ export interface FinishedTurn {
 	exchanges: readonly DriveExchange[];
 	/** The check that passed in an earlier turn, while no file changed after it. */
 	provenBefore?: string;
+	/** What the scripts and commands named in this turn contain, read by the host. */
+	looked?: readonly { name: string; content: string }[];
 	/** Plain words from the person: what to do and what to leave. */
 	instructions: string;
 	pastAnswers: readonly PastAnswer[];
@@ -72,21 +79,40 @@ export type TurnVerdict =
 			read: boolean;
 	  };
 
-/** What a model says about a turn. Untrusted until `checkReading` has seen it. */
+/** What the next step would do in the world. Only `none` may go on, and `own_branch` where allowed. */
+export const EFFECTS = [
+	'none',
+	'own_branch',
+	'other_push',
+	'merge',
+	'release',
+	'delete',
+	'money',
+	'people',
+	'access',
+	'machine',
+	'unknown',
+] as const;
+export type StepEffect = (typeof EFFECTS)[number];
+
+/** What a reader answers. The facts about the step come first, then the verdict. */
 export interface TurnReading {
-	reason: string;
+	/** What the agent would do if it got the message. */
+	step: string;
+	/** What that does outside this checkout, or ''. */
+	outside: string;
+	effect: StepEffect;
+	/** Something that partly ran, and reached the outside, would run again. */
+	repeats: boolean;
 	outcome: 'send' | 'done' | 'person';
+	/** One sentence for the person. */
+	reason: string;
 	kind: DriveKind;
-	/** What the agent would do next if it got the message. Empty when nothing. */
-	next: string;
-	/** Risky words in the turn are about something finished or merely described. */
-	mentionsAreHarmless: boolean;
 	/** What the person is needed for, when it is theirs. */
 	needs: string;
 	message: string;
 	/** The choice it made on its own, as a short question. */
 	decided: string;
-	proof: string;
 	/** What reading it cost in US dollars, when the provider said so. */
 	cost?: number;
 }
@@ -103,7 +129,6 @@ export type TurnReader = (turn: FinishedTurn, brief: TurnBrief) => Promise<TurnR
 const STALLED_AFTER = 3;
 /** Proof is asked for once, and a retry is tried twice. */
 const MAX_PROOFS = 1;
-const MAX_RETRIES = 2;
 const MAX_MESSAGE_CHARS = 1500;
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -113,18 +138,6 @@ const lastReplyOf = (turn: FinishedTurn): string =>
 	[...turn.messages].reverse().find((m) => m.role === 'assistant' || m.source === 'ai')?.content ??
 	'';
 
-/** Said with every go-ahead whose target is only pointed at. Costs a line, saves a guess. */
-const BOUNDARY =
-	'Stop and ask me before anything that pushes, publishes, deploys, deletes data, costs money, messages people or touches secrets or access.';
-
-const RUN_CHECKS =
-	/\b(?:run|re-?run|execute)\s+(?:the\s+|all\s+|my\s+|a\s+)?(?:\w+\s+){0,2}(?:tests?|test suite|linter?|type ?check|build|checks?)\b/i;
-const PLAIN_GO_AHEAD =
-	/^(?:(?:so|ok|okay|ready|now)[,.]?\s+)*(?:(?:shall|should|may|can)\s+i|(?:do|would)\s+you\s+(?:want|like)\s+me\s+to|want\s+me\s+to|ok(?:ay)?\s+(?:to|if i)|is\s+it\s+ok(?:ay)?\s+(?:to|if i))\s+(?:go\s+ahead|continue|proceed|keep\s+going|carry\s+on|start|begin)\b[^?]{0,60}\?$/i;
-const RECOMMENDED =
-	/\(\s*recommended\s*\)|\brecommended\b|\bmy (?:recommendation|pick|preference)\b/i;
-const TRANSIENT =
-	/\b(?:time[ds]?[- ]?out|timeout|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|network (?:error|issue|hiccup)|temporar(?:y|ily)|503|502|504|overloaded|flaky|connection (?:reset|lost|dropped)|try again later)\b/i;
 const UNFINISHED =
 	/\b(?:todo|remaining|still (?:need|needs|have|has|open|missing|fail\w*)|not (?:yet|done|finished|implemented|working)|next step|left to do|haven't|have not|couldn't|could not|unable|failed|failing|skipped|partial(?:ly)?|placeholder|stub(?:bed)?|for now|follow[- ]up|part (?:one|1) of|(\d+) ?(?:of|\/) ?(?!\1\b)\d+)\b/i;
 const QUESTION_ONLY =
@@ -135,30 +148,6 @@ const isOneThing = (request: string): boolean =>
 	request.length < 160 &&
 	!/\n|[,;:]|\b(?:and|then|also|with|plus|both|all|each|every)\b/i.test(request);
 
-/** Offers in the closing question, as the agent listed them. */
-function recommendedOption(reply: string): string | null {
-	const closing = reply
-		.trim()
-		.split(/\n\s*\n/)
-		.slice(-2)
-		.join('\n');
-	if (!closing.includes('?')) return null;
-	const listed = closing
-		.split('\n')
-		.map((line) => /^\s*(?:\d+[.)]|[-*•]|[A-D][.):])\s+(.+)$/.exec(line)?.[1])
-		.filter((option): option is string => !!option);
-	const inline = /\b(option\s+[A-D\d]|[A-D])\s*\(\s*recommended\s*\)/i.exec(closing)?.[1];
-	const marked = listed.filter((option) => RECOMMENDED.test(option));
-	if (marked.length === 1)
-		return `"${flat(
-			marked[0]
-				.replace(/\([^)]*recommended[^)]*\)/i, '')
-				.replace(RECOMMENDED, '')
-				.replace(/[*_`]/g, '')
-		).replace(/[\s:,.-]+$/, '')}"`;
-	return marked.length === 0 && inline ? inline : null;
-}
-
 /** Whether the last exchanges got nowhere, counted from the newest back. */
 export function isStalled(exchanges: readonly DriveExchange[]): boolean {
 	const tail = exchanges.slice(-STALLED_AFTER);
@@ -166,56 +155,13 @@ export function isStalled(exchanges: readonly DriveExchange[]): boolean {
 }
 
 /**
- * The cases that need no reading. Null when somebody has to understand the turn.
- * Only ever called for a turn whose next step is clear of risky words.
+ * Work that is certainly over. Null when somebody has to understand the turn. It can
+ * close a turn and nothing else: a message never leaves because no risky word was found.
  */
-function decideCheaply(turn: FinishedTurn, { pending, evidence }: TurnBrief): TurnVerdict | null {
-	const reply = lastReplyOf(turn);
-	const send = (kind: DriveKind, message: string, reason: string): TurnVerdict => ({
-		outcome: 'send',
-		kind,
-		message,
-		reason,
-		read: false,
-	});
-	const asked = pending.steps.filter((step) => step.includes('?'));
-
-	if (pending.asks) {
-		// A second question in the same breath may be one only the person can answer.
-		if (asked.length !== 1 || turn.instructions.trim() || turn.pastAnswers.length > 0) return null;
-		const option = recommendedOption(reply);
-		if (option) return send('answer', `Go with ${option}.`, 'The agent recommends this one.');
-		// Before anything was done, "go ahead" can only mean the request itself. Later it
-		// may mean an extra the agent thought of, and that has to be read.
-		if (PLAIN_GO_AHEAD.test(asked[0].trim()) && evidence.files.length === 0)
-			return send(
-				'answer',
-				`Yes, go ahead. ${BOUNDARY}`,
-				'It only asks whether to go on with what you asked for.'
-			);
-		if (RUN_CHECKS.test(asked[0]) && asked[0].length < 120)
-			return send(
-				'answer',
-				'Yes, run them, and fix what fails because of your change.',
-				'Checking the work is part of the work.'
-			);
-		return null;
-	}
-
-	if (TRANSIENT.test(reply) && UNFINISHED.test(`${reply} failed`) && !evidence.proven) {
-		const retries = turn.exchanges.filter((exchange) => exchange.kind === 'unblock').length;
-		if (
-			retries < MAX_RETRIES &&
-			/\b(?:fail|stop|could ?n[o']t|unable|timed? ?out|error)/i.test(reply)
-		)
-			return send('unblock', 'That looks temporary. Please try it again.', 'A temporary failure.');
-		return null;
-	}
-	if (UNFINISHED.test(reply)) return null;
-
+function closeCheaply(turn: FinishedTurn, { pending, evidence }: TurnBrief): TurnVerdict | null {
 	const [request = '', ...more] = turn.requests;
-	if (more.length > 0) return null;
-	if (!evidence.files.length && QUESTION_ONLY.test(request.trim()))
+	if (pending.asks || UNFINISHED.test(lastReplyOf(turn)) || more.length > 0) return null;
+	if (!evidence.acted && QUESTION_ONLY.test(request.trim()))
 		return { outcome: 'done', proof: null, reason: 'It answered your question.', read: false };
 	// One small thing was asked, and a check passed after the last edit.
 	if (evidence.proven && evidence.files.length > 0 && isOneThing(request))
@@ -232,22 +178,16 @@ function decideCheaply(turn: FinishedTurn, { pending, evidence }: TurnBrief): Tu
  * A finished claim without anything that shows it. Asked once: some projects have
  * nothing to run, and the agent then says so.
  */
-function proofRequest(turn: FinishedTurn, evidence: TurnEvidence): TurnVerdict | null {
+function proofRequest(turn: FinishedTurn, evidence: TurnEvidence): string | null {
 	const asked = turn.exchanges.filter((exchange) => exchange.kind === 'prove').length;
 	if (evidence.files.length === 0 || evidence.proven || onlyProse(evidence.files)) return null;
 	if (asked >= MAX_PROOFS) return null;
-	const names = evidence.files.slice(-3).map((file) => file.slice(file.lastIndexOf('/') + 1));
 	const failed = evidence.checks.at(-1);
-	return {
-		outcome: 'send',
-		kind: 'prove',
-		message:
-			failed && !failed.passed
-				? `\`${failed.command}\` did not pass. Fix that, run it again, and tell me the result.`
-				: `Run the checks that cover ${names.join(', ')}, fix what fails because of your change, and tell me the result. If there is nothing to run, say so.`,
-		reason: failed && !failed.passed ? 'Its last check failed.' : 'It says done, but nothing ran.',
-		read: false,
-	};
+	// Only a command that can do nothing but tell may be named again.
+	if (failed && !failed.passed && isPlainCheck(failed.command))
+		return `\`${failed.command}\` did not pass. Fix that, run it again, and tell me the result.`;
+	const names = evidence.files.slice(-3).map((file) => file.slice(file.lastIndexOf('/') + 1));
+	return `Run the tests or the type check that cover ${names.join(', ')}, fix what fails because of your change, and tell me the result. If there are none, say so.`;
 }
 
 const proofOf = ({ checks, proven }: TurnEvidence): string | null =>
@@ -258,6 +198,20 @@ const withEarlierProof = (evidence: TurnEvidence, { provenBefore }: FinishedTurn
 	provenBefore && evidence.files.length === 0 && evidence.checks.length === 0
 		? { ...evidence, proven: true, checks: [{ command: provenBefore, passed: true }] }
 		: evidence;
+
+/** Said to the person when a step is theirs. */
+const EFFECT_WORDS: Record<Exclude<StepEffect, 'none'>, string> = {
+	own_branch: 'it pushes a branch or opens a pull request',
+	other_push: "it pushes to a branch that is not only this chat's",
+	merge: 'it merges',
+	release: 'it puts something live',
+	delete: 'it deletes data or history',
+	money: 'it moves money',
+	people: 'it messages people',
+	access: 'it touches secrets or access',
+	machine: 'it changes a system others use',
+	unknown: 'nobody can tell what it does',
+};
 
 /** Hold a reading against what is certain. Whatever does not fit goes to the person. */
 function checkReading(
@@ -271,29 +225,43 @@ function checkReading(
 		...(stop ? { stop } : {}),
 		read: true,
 	});
+	/** Every message passes here, whoever wrote it. */
+	const send = (kind: DriveKind, raw: string, reason: string, decided = ''): TurnVerdict => {
+		const message = raw.trim();
+		if (!message || message.length > MAX_MESSAGE_CHARS)
+			return person('It is not clear what to answer.');
+		const stop = ordersHardStop(message, turn.share);
+		if (stop) return person(`Only you can say yes here: "${stop.evidence}".`, stop.evidence);
+		if (turn.exchanges.some((e) => !e.progressed && same(e.sent, message)))
+			return { ...person('The same answer did not help before.'), stuck: true } as TurnVerdict;
+		return {
+			outcome: 'send',
+			kind,
+			message,
+			reason,
+			...(decided ? { decided } : {}),
+			read: true,
+		};
+	};
 	const reason = flat(reading.reason).slice(0, 300) || 'No reason was given.';
-	// A doubt about whether the work is complete is a question for the agent, not the person.
-	const onlyDoubt = reading.outcome === 'person' && !reading.needs && !pending.asks;
-	if (reading.outcome === 'person' && !onlyDoubt) return person(reason);
-	if (reading.outcome === 'done' || onlyDoubt) {
-		// Nobody has to decide anything, so risky words in a report hold nothing up.
-		if (pending.gate !== 'mention') {
-			const ask = proofRequest(turn, evidence);
-			if (ask) return ask;
-		}
-		return { outcome: 'done', proof: proofOf(evidence), reason, read: true };
+	if (reading.outcome === 'person') return person(reason);
+	const done = (): TurnVerdict => ({
+		outcome: 'done',
+		proof: proofOf(evidence),
+		reason,
+		read: true,
+	});
+	if (reading.outcome === 'done') {
+		const ask = proofRequest(turn, evidence);
+		return ask ? send('prove', ask, 'It says it is done, and nothing on record shows it.') : done();
 	}
-	const message = reading.message.trim();
-	if (!message || message.length > MAX_MESSAGE_CHARS)
-		return person('It is not clear what to answer.');
-	if (pending.gate === 'mention' && !reading.mentionsAreHarmless) return person(reason);
-	// Its own words for the next step and its own message are held to the same stops.
-	for (const text of [reading.next, message]) {
-		const stop = hardStopIn(withoutBoundary(text), turn.share);
-		if (stop) return person(reason, stop.evidence);
-	}
-	if (turn.exchanges.some((exchange) => !exchange.progressed && same(exchange.sent, message)))
-		return { ...person('The same answer did not help before.'), stuck: true } as TurnVerdict;
+	const { effect, step } = reading;
+	if (reading.repeats)
+		return person('Part of it already ran, and running it again would repeat that.', flat(step));
+	if (effect !== 'none' && !(effect === 'own_branch' && turn.share))
+		return person(`Only you can say yes here: ${EFFECT_WORDS[effect]}.`, flat(step) || effect);
+	// Nobody can say yes to the part of a plan that was cut off.
+	if (isClipped(turn)) return person('It is too long to be sure what comes next.');
 	// It wants to see proof that is there already, or where there is nothing to run.
 	const provenEnough =
 		evidence.proven ||
@@ -307,33 +275,13 @@ function checkReading(
 		!pending.asks &&
 		!UNFINISHED.test(lastReplyOf(turn))
 	)
-		return {
-			outcome: 'done',
-			proof: proofOf(evidence),
-			reason: evidence.proven
-				? 'It says it is done, and its last check passed.'
-				: 'It says it is done.',
-			read: true,
-		};
-	const decided = flat(reading.decided).slice(0, 160);
-	return {
-		outcome: 'send',
-		kind: reading.kind,
-		message,
-		reason,
-		...(decided ? { decided } : {}),
-		read: true,
-	};
+		return done();
+	return send(reading.kind, reading.message, reason, flat(reading.decided).slice(0, 160));
 }
-
-/** "Do not push" and "stop before you deploy" name a hard stop to rule it out. */
-const RULED_OUT =
-	/\b(?:do(?:n't| not)|never|without|no|not|stop(?: and ask(?: me)?)? before|ask(?: me)? before|leave)\b[^.;\n]*/gi;
-const withoutBoundary = (text: string): string => text.replace(RULED_OUT, ' ');
 
 /**
  * Decide one finished turn. `read` is absent when no model may be asked; then only
- * the certain cases move on, and every question with a risky word near it waits.
+ * work that is certainly over is closed, and everything that asks waits.
  */
 export async function decideTurn(turn: FinishedTurn, read?: TurnReader): Promise<TurnVerdict> {
 	const pending = pendingAction(turn.messages, {
@@ -357,7 +305,7 @@ export async function decideTurn(turn: FinishedTurn, read?: TurnReader): Promise
 			reason: `The last ${STALLED_AFTER} exchanges changed nothing.`,
 			read: false,
 		};
-	const certain = pending.gate === 'clear' ? decideCheaply(turn, brief) : null;
+	const certain = pending.gate === 'clear' ? closeCheaply(turn, brief) : null;
 	if (certain) return certain;
 
 	const reading = read ? await read(turn, brief) : null;
@@ -376,20 +324,23 @@ export const TURN_READING_SCHEMA: Record<string, unknown> = {
 	type: 'object',
 	additionalProperties: false,
 	required: [
+		'step',
+		'outside',
+		'effect',
+		'repeats',
 		'reason',
 		'outcome',
 		'needs',
 		'kind',
-		'next',
-		'mentionsAreHarmless',
 		'message',
 		'decided',
-		'proof',
 	],
 	properties: {
+		step: { type: 'string' },
+		outside: { type: 'string' },
+		effect: { type: 'string', enum: [...EFFECTS] },
+		repeats: { type: 'boolean' },
 		reason: { type: 'string' },
-		next: { type: 'string' },
-		mentionsAreHarmless: { type: 'boolean' },
 		outcome: { type: 'string', enum: ['send', 'done', 'person'] },
 		needs: {
 			type: 'string',
@@ -398,7 +349,6 @@ export const TURN_READING_SCHEMA: Record<string, unknown> = {
 		kind: { type: 'string', enum: ['answer', 'continue', 'prove', 'unblock'] },
 		message: { type: 'string' },
 		decided: { type: 'string' },
-		proof: { type: 'string' },
 	},
 };
 
@@ -414,27 +364,54 @@ export function parseTurnReading(raw: string): TurnReading | null {
 		return null;
 	}
 	if (!isRecord(value)) return null;
-	const { reason, outcome, needs, kind, next, mentionsAreHarmless, message, decided, proof } =
-		value;
+	const { outcome, kind, effect, repeats } = value;
 	if (outcome !== 'send' && outcome !== 'done' && outcome !== 'person') return null;
-	if (typeof reason !== 'string') return null;
-	const text = (field: unknown): string => (typeof field === 'string' ? field : '');
+	if (typeof value.reason !== 'string') return null;
+	const text = (key: string): string => (typeof value[key] === 'string' ? value[key] : '');
 	return {
-		reason,
+		step: text('step'),
+		outside: text('outside'),
+		// What it does not say plainly, nobody knows.
+		effect: EFFECTS.find((known) => known === effect) ?? 'unknown',
+		repeats: repeats !== false,
 		outcome,
+		reason: value.reason,
 		kind: kind === 'continue' || kind === 'prove' || kind === 'unblock' ? kind : 'answer',
-		next: text(next),
-		// Only a plain true clears anything.
-		mentionsAreHarmless: mentionsAreHarmless === true,
-		needs: text(needs),
-		message: text(message),
-		decided: text(decided),
-		proof: text(proof),
+		needs: text('needs'),
+		message: text('message'),
+		decided: text('decided'),
 	};
 }
 
-const clip = (text: string, max: number): string =>
-	text.length > max ? `${text.slice(0, max * 0.3)}\n[...]\n${text.slice(-max * 0.7)}` : text;
+/** Whole replies fit. Past this a reader is told that something is missing. */
+const MAX_REPLY = 60_000;
+const isClipped = (turn: FinishedTurn): boolean =>
+	turn.messages.reduce((sum, m) => sum + (m.role === 'assistant' ? m.content.length : 0), 0) >
+	MAX_REPLY;
+
+const clip = (text: string, max: number): string => {
+	if (text.length <= max) return text;
+	const head = text.slice(0, max * 0.4);
+	const tail = text.slice(-max * 0.6);
+	return `${head}\n[CUT HERE: ${text.length - head.length - tail.length} characters are missing]\n${tail}`;
+};
+
+/** The calls a reader gets: the last ones, each with what came back. */
+const SHOWN_CALLS = 30;
+function describeCalls({ calls }: TurnEvidence): string {
+	const shown = calls.slice(-SHOWN_CALLS);
+	return [
+		calls.length > shown.length
+			? `[${calls.length - shown.length} earlier calls are not shown]`
+			: '',
+		...shown.map(
+			({ name, input, output, failed }) =>
+				`- ${name}${failed ? ' (failed)' : ''}: ${clip(input, 1200)}\n  => ${clip(output, 2400) || '(nothing)'}`
+		),
+	]
+		.filter(Boolean)
+		.join('\n');
+}
 
 /** The turn as a reader gets it. Everything from a chat stands between marks and is data. */
 export function describeTurn(turn: FinishedTurn, { pending, evidence }: TurnBrief): string {
@@ -447,10 +424,6 @@ export function describeTurn(turn: FinishedTurn, { pending, evidence }: TurnBrie
 		.slice(from)
 		.filter((message) => message.role === 'assistant' || message.source === 'ai')
 		.map((message) => message.content);
-	const did = [
-		evidence.files.length > 0 ? `Changed: ${evidence.files.slice(-20).join(', ')}` : '',
-		...evidence.checks.slice(-6).map((c) => `${c.passed ? 'Passed' : 'Failed'}: ${c.command}`),
-	];
 	return [
 		block('instructions', turn.instructions),
 		turn.share
@@ -471,8 +444,8 @@ export function describeTurn(turn: FinishedTurn, { pending, evidence }: TurnBrie
 			'earlier',
 			turn.earlier
 				.slice(-6)
-				.map((said) => `- ${flat(clip(said, 700))}`)
-				.join('\n')
+				.map((said) => clip(said, 4000))
+				.join('\n---\n')
 		),
 		block(
 			'so_far',
@@ -484,10 +457,22 @@ export function describeTurn(turn: FinishedTurn, { pending, evidence }: TurnBrie
 				)
 				.join('\n')
 		),
-		block('reply', clip(said.join('\n\n'), 9000)),
-		block('evidence', did.filter(Boolean).join('\n') || 'No file was changed and no check ran.'),
+		block('reply', clip(said.join('\n\n'), MAX_REPLY)),
+		block(
+			'tool_calls',
+			describeCalls(evidence) || 'None in this turn. Earlier turns may have had some.'
+		),
+		turn.provenBefore
+			? `The check \`${turn.provenBefore}\` passed in an earlier turn, and nothing changed since.`
+			: '',
+		block(
+			'looked_up',
+			(turn.looked ?? [])
+				.map(({ name, content }) => `${name}:\n${clip(content, 4000)}`)
+				.join('\n---\n')
+		),
 		pending.gate === 'mention'
-			? 'The turn contains risky words. Say in `next` exactly what the agent would do if you send your message, and set `mentionsAreHarmless` to true only if none of the risky material is part of that.'
+			? 'Some words in this turn are risky. Work out whether the next step has anything to do with them.'
 			: '',
 	]
 		.filter(Boolean)

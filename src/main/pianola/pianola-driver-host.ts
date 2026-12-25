@@ -14,7 +14,6 @@ import { readInstructions } from './pianola-instructions-store';
 import * as store from './pianola-store-main';
 import {
 	createTurnReader,
-	PIANOLA_READER_SETTING,
 	readerState,
 	readReaderSetting,
 	type PianolaReaderState,
@@ -39,11 +38,8 @@ export function configurePianolaDriver(deps: TurnReaderDeps): void {
 }
 
 /** What reads finished turns, for the page to name and to warn about. */
-export const driverReaderState = (): PianolaReaderState =>
-	readerState(
-		readerDeps?.choice() ?? null,
-		readReaderSetting(getSettingsStore().get(PIANOLA_READER_SETTING))
-	);
+export const driverReaderState = (setting: unknown): PianolaReaderState =>
+	readerState(readerDeps?.choice() ?? null, readReaderSetting(setting));
 
 /** The person's words for one agent, and the decision profile they approved before. */
 function wordsFor(

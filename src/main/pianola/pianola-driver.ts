@@ -9,6 +9,7 @@
 
 import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
+import { lookUp } from './pianola-look-up';
 import { captureException } from '../utils/sentry';
 import { updatePianolaDecision } from '../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord, PianolaDriveRecord } from '../../shared/pianola/storage';
@@ -254,7 +255,10 @@ export class PianolaDriver {
 					entry.timestamp > chat.lastRequestAt
 			)
 		);
-		const share = await sharePermission(context.sharing, context.cwd);
+		const [share, looked] = await Promise.all([
+			sharePermission(context.sharing, context.cwd),
+			context.cwd ? lookUp(context.cwd, messages.at(-1)?.content ?? '') : Promise.resolve([]),
+		]);
 		const turn: FinishedTurn = {
 			messages,
 			requests: chat.requests,
@@ -264,6 +268,7 @@ export class PianolaDriver {
 			instructions: context.instructions,
 			pastAnswers: pastAnswers(decisions, record),
 			observedHigh: context.observedHigh,
+			looked,
 			share,
 		};
 		let cost: number | undefined;
