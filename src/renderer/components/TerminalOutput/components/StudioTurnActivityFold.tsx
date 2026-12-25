@@ -1,5 +1,5 @@
 import { Children, memo, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry } from '../../../types';
 import { summarizeTurnActivity } from '../utils/toolPresentation';
 
@@ -42,7 +42,13 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 			]
 		: [];
 	const rows = Children.toArray(children);
-	const steps = `${summary.stepCount} ${summary.stepCount === 1 ? 'step' : 'steps'}`;
+	// Edits are what the reader must know of; reads and searches are only steps.
+	const steps = [
+		`${summary.stepCount} ${summary.stepCount === 1 ? 'step' : 'steps'}`,
+		summary.edited,
+	]
+		.filter(Boolean)
+		.join(', ');
 
 	return (
 		<div data-studio-turn-activity data-running={summary.hasRunning || undefined}>
@@ -55,6 +61,7 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 					{/* While it runs, one failure is the row below; only more than one needs a count. */}
 					{summary.failedCount > (summary.hasRunning && !open ? 1 : 0) && (
 						<span className="shrink-0" data-studio-turn-failed>
+							<X size={14} strokeWidth={3} data-studio-failed-mark aria-hidden="true" />
 							{summary.facts.join(', ')}
 						</span>
 					)}

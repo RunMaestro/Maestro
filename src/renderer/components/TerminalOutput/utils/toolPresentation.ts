@@ -1,5 +1,6 @@
 import type { LogEntry } from '../../../types';
 import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
+import { getBasename } from '../../../../shared/formatters';
 import { ASK_USER_QUESTION_TOOL } from '../../../../shared/askUserQuestion';
 import { extractReadableToolOutput, formatToolPreviewLine } from './toolSummaries';
 
@@ -111,6 +112,8 @@ export interface TurnActivitySummary {
 	failedCount: number;
 	hasRunning: boolean;
 	runningLabel?: string;
+	/** The files this turn has changed so far: "edited deliver.ts", "edited 3 files". */
+	edited?: string;
 	durationMs?: number;
 	onlyThinking: boolean;
 }
@@ -1260,6 +1263,8 @@ export function summarizeTurnActivity(
 	let searches = 0;
 	let todos = 0;
 	let otherTools = 0;
+	const changedFiles = new Set<string>();
+	let unnamedChanges = 0;
 
 	for (const log of logs) {
 		if (log.source === 'thinking') {
@@ -1277,6 +1282,11 @@ export function summarizeTurnActivity(
 			wasStopped = true;
 		} else if (status === 'failed' || status === 'error') {
 			failedCount++;
+		}
+
+		if (status === 'completed' && (desc.archetype === 'edit' || desc.archetype === 'write')) {
+			if (desc.target && desc.target !== 'file') changedFiles.add(desc.target);
+			else unnamedChanges++;
 		}
 
 		switch (desc.archetype) {
@@ -1307,9 +1317,13 @@ export function summarizeTurnActivity(
 				if (realOps && realOps.length > 0) {
 					for (const inner of realOps) {
 						if (inner.op === 'read') reads++;
-						else if (inner.op === 'edit') edits++;
-						else if (inner.op === 'write') writes++;
-						else if (inner.op === 'bash') commands++;
+						else if (inner.op === 'edit') {
+							edits++;
+							unnamedChanges++;
+						} else if (inner.op === 'write') {
+							writes++;
+							unnamedChanges++;
+						} else if (inner.op === 'bash') commands++;
 						else if (inner.op === 'grep' || inner.op === 'glob' || inner.op === 'find') searches++;
 						else otherTools++;
 					}
@@ -1326,6 +1340,14 @@ export function summarizeTurnActivity(
 		}
 	}
 
+	const changes = changedFiles.size + unnamedChanges;
+	const [onlyFile] = changedFiles;
+	const edited =
+		changes === 0
+			? undefined
+			: changes === 1 && onlyFile
+				? `edited ${getBasename(onlyFile)}`
+				: `edited ${changes} ${changes === 1 ? 'file' : 'files'}`;
 	const onlyThinking = thinkingCount > 0 && toolCount === 0;
 	const stepCount = toolCount + thinkingCount;
 	const durationMs = options?.durationMs;
@@ -1335,7 +1357,7 @@ export function summarizeTurnActivity(
 	// Build human work summary parts
 	const parts: string[] = [];
 	if (reads > 0) parts.push(`Read ${reads} ${reads === 1 ? 'file' : 'files'}`);
-	if (edits === 1 && editedFile) parts.push(`Edited ${editedFile}`);
+	if (edits === 1 && editedFile) parts.push(`Edited ${getBasename(editedFile)}`);
 	else if (edits > 0) parts.push(`Edited ${edits} ${edits === 1 ? 'file' : 'files'}`);
 	if (writes > 0) parts.push(`Wrote ${writes} ${writes === 1 ? 'file' : 'files'}`);
 	if (searches > 0) parts.push(`${searches} ${searches === 1 ? 'search' : 'searches'}`);
@@ -1384,6 +1406,7 @@ export function summarizeTurnActivity(
 		failedCount,
 		hasRunning: hasRunning || !!options?.isTurnRunning,
 		runningLabel,
+		edited,
 		durationMs,
 		onlyThinking,
 	};

@@ -20,7 +20,6 @@ import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { ConfirmModal } from './ConfirmModal';
 import { StudioDiffMenu } from './StudioDiffMenu';
 import { StudioFileDiff } from './StudioFileDiff';
-import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { StudioCommitModal } from './StudioCommitModal';
 
 export interface StudioDiffReviewProps {
@@ -158,7 +157,6 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	const [commitOpen, setCommitOpen] = useState(false);
 	const [revertPaths, setRevertPaths] = useState<string[] | null>(null);
 	const paths = [...new Set(files.map(pathOf))];
-	const phone = usePhoneLayout();
 	const [notice, setNotice] = useState('');
 	useEffect(() => {
 		if (!notice) return;
@@ -231,10 +229,12 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	const statsOf = (file: ParsedFileDiff) => statsByFile.get(file)!;
 	const totalAdded = files.reduce((sum, file) => sum + statsOf(file).additions, 0);
 	const totalRemoved = files.reduce((sum, file) => sum + statsOf(file).deletions, 0);
+	// Added and removed keep the colors they have in the code below.
+	const codeColor = (color: string) => `color-mix(in srgb, ${color} 74%, ${theme.colors.textMain})`;
 	const counts = (additions: number, deletions: number) => (
 		<span data-studio-diff-counts>
-			<span>+{additions}</span>
-			<span>-{deletions}</span>
+			<span style={{ color: codeColor(theme.colors.success) }}>+{additions}</span>
+			<span style={{ color: codeColor(theme.colors.error) }}>-{deletions}</span>
 		</span>
 	);
 
@@ -400,7 +400,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										))}
 									</button>
 									{!file.isBinary && counts(stats.additions, stats.deletions)}
-									{onRefresh && !phone && (
+									{onRefresh && (
 										<button
 											type="button"
 											data-studio-diff-stage
@@ -428,15 +428,6 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 											items={[
 												...(onOpenFile && !file.isDeletedFile
 													? [{ label: 'Open file', onSelect: () => onOpenFile(file.newPath) }]
-													: []),
-												...(onRefresh && phone
-													? [
-															{
-																label: stageLabel,
-																disabled: busy,
-																onSelect: () => void act(stageAction, [path]),
-															},
-														]
 													: []),
 												...(onRefresh
 													? [

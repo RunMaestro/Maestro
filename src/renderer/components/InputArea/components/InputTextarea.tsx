@@ -146,6 +146,7 @@ export const InputTextarea = memo(function InputTextarea({
 	return (
 		<ComposerTextarea
 			theme={theme}
+			awaitingAnswer={activeTabWaiting}
 			value={inputValue}
 			inputRef={inputRef}
 			placeholder={

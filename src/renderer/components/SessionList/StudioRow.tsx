@@ -98,9 +98,10 @@ function RowFacts({
 	cueCount = 0,
 	cueActive = false,
 	cueFailing = 0,
+	phone,
 }: Pick<
 	StudioRowProps,
-	'session' | 'theme' | 'prefs' | 'gitFileCount' | 'cueCount' | 'cueActive' | 'cueFailing'
+	'session' | 'theme' | 'prefs' | 'gitFileCount' | 'cueCount' | 'cueActive' | 'cueFailing' | 'phone'
 >) {
 	const startupCommands =
 		session.terminalTabs?.filter((tab) => tab.startupCommand?.trim()).length ?? 0;
@@ -109,7 +110,7 @@ function RowFacts({
 		: session.aiTabs.filter((tab) => !tab.hidden).length;
 	return (
 		<>
-			{chats > 1 && <span title="Open the agent to see its tabs">{chats} chats</span>}
+			{chats > 1 && !phone && <span title="Open the agent to see its tabs">{chats} chats</span>}
 			{prefs.primaryAgentId === session.id && (
 				<span title="Primary Agent" role="img" aria-label="Primary Agent">
 					<Crown size={13} />
@@ -251,7 +252,7 @@ export const StudioRow = memo(function StudioRow({
 			<WizardIndicator active={wizardActive} generatingDocs={wizardGeneratingDocs} />
 			<WindowBadge windowNumber={windowNumber} />
 			{!isBranch && <PluginUiItemsSlot surface="sessionRowBadge" />}
-			{branchCount > 0 && onToggleBranches && (
+			{branchCount > 0 && onToggleBranches && (!phone || isActive || !branchesOpen) && (
 				<button
 					type="button"
 					data-studio-row-branches
@@ -274,6 +275,7 @@ export const StudioRow = memo(function StudioRow({
 						cueCount={cueCount}
 						cueActive={cueActive}
 						cueFailing={cueFailing}
+						phone={phone}
 					/>
 				)}
 				{onArchive && (
@@ -310,16 +312,20 @@ export const StudioRow = memo(function StudioRow({
 						<Trash2 size={14} />
 					</button>
 				)}
-				<button
-					type="button"
-					data-studio-row-menu
-					title="More actions"
-					aria-label={`More actions for ${name}`}
-					aria-haspopup="menu"
-					onClick={(event) => onContextMenu(event, id)}
-				>
-					<MoreHorizontal size={15} />
-				</button>
+				{/* A phone has no hover to wait for, so only the open row draws its menu: the
+				    same one as the header's "...". Holding any other row opens its own. */}
+				{(!phone || isActive) && (
+					<button
+						type="button"
+						data-studio-row-menu
+						title="More actions"
+						aria-label={`More actions for ${name}`}
+						aria-haspopup="menu"
+						onClick={(event) => onContextMenu(event, id)}
+					>
+						<MoreHorizontal size={15} />
+					</button>
+				)}
 			</span>
 		</LongPressable>
 	);

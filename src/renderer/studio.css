@@ -495,6 +495,8 @@ html[data-studio] [data-group-chats-spacer] {
    before it is empty unless a row has news, so the margin is where news is seen. */
 html[data-studio] [data-panel='left'] {
 	--row-margin: 26px;
+	/* Headings start where the icons above them do, out in the margin. */
+	--heading-margin: 5px;
 	--row-height: 32px;
 }
 
@@ -622,11 +624,12 @@ html[data-studio]
 	}
 }
 
-/* The quiet heading: a project, a group, Pinned, Agents, Archived. */
+/* The one heading: a project, a group, Pinned, Agents, Archived. Small and firm,
+   it stands out into the margin its rows leave free, so its place says it too. */
 html[data-studio] [data-tour='session-list'] :is([data-list-heading], .uppercase.tracking-wider) {
 	margin: 0;
 	padding-left: 0;
-	font: 500 var(--studio-label)/1.4 var(--studio-ui);
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
 	letter-spacing: normal;
 	text-transform: none;
 	color: var(--text-dim) !important;
@@ -637,7 +640,7 @@ html[data-studio] [data-list-heading] {
 	align-items: center;
 	min-height: 26px;
 	margin-inline: 8px !important;
-	padding-left: var(--row-margin) !important;
+	padding-left: var(--heading-margin) !important;
 
 	& > button[aria-expanded] {
 		display: flex;
@@ -971,7 +974,7 @@ html[data-studio] [data-tour='session-list'] {
 	& :has(> .uppercase.tracking-wider),
 	& button.uppercase.tracking-wider {
 		min-height: 26px;
-		padding: 0 8px 0 calc(8px + var(--row-margin));
+		padding: 0 8px 0 calc(8px + var(--heading-margin));
 	}
 
 	& .uppercase.tracking-wider {
@@ -2071,6 +2074,34 @@ html[data-studio] [data-studio-turn-failed] {
 	color: var(--text-main);
 }
 
+/* A failed step has no color, since the agent is still dealing with it. Its mark
+   is the only solid shape among the steps, so it is found by its form. */
+html[data-studio] [data-studio-failed-mark] {
+	flex: none;
+	align-self: center;
+	padding: 2px;
+	border-radius: 4px;
+	background-color: var(--text-main);
+	color: var(--bg-main);
+}
+
+html[data-studio] [data-studio-turn-failed] {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+
+html[data-studio] [data-tool-status='failed'] > [data-studio-tool-toggle] {
+	& > [data-studio-tool-verb] {
+		font-weight: 600;
+	}
+
+	& > [data-studio-tool-preview] {
+		color: var(--text-main);
+	}
+}
+
 /* The call that runs now is what the page is about; the finished ones wait. */
 html[data-studio] [data-tool-status='running'] > [data-studio-tool-toggle] {
 	color: var(--text-main);
@@ -3056,9 +3087,8 @@ html[data-studio] [data-studio-background-runs] button:focus-visible {
 	outline-offset: -2px;
 }
 
-/* The title row keeps one readout, context use, drawn as a small ring that
-   fills with the share used, beside its percentage; hovering it opens the
-   context details as before. Spend lives on the Usage Dashboard. */
+/* The title row keeps one readout, context use; pointing at it opens the
+   context details. Spend lives on the Usage Dashboard. */
 html[data-studio] .header-cost-widget {
 	display: none !important;
 }
@@ -3073,35 +3103,30 @@ html[data-studio] .header-context-widget:hover {
 	background-color: var(--studio-hover);
 }
 
-/* The meter and the number share the readout's own color (it warms as the
-   window fills), so a nearly full context still reads as a warning. The meter
-   is a short fill bar, which never reads as a spinner the way a thin ring
-   arc does; the word "context" says what it measures. */
-html[data-studio] .header-context-widget > span {
-	font-size: var(--studio-label);
-	display: inline-flex;
-	align-items: center;
-	gap: 0.375rem;
-	font-family: var(--studio-ui);
+/* Only the number: quiet, then heavier at the user's first warning threshold,
+   then in color at the second. Its tooltip and name say what it counts. */
+html[data-studio] :is(.header-context-widget > span, [data-studio-mobile-context]) {
+	font: 400 var(--studio-label)/1.4 var(--studio-ui) !important;
+	font-variant-numeric: tabular-nums;
+	color: var(--text-dim) !important;
 }
 
-html[data-studio] .header-context-widget > span::before {
-	content: '';
-	width: 1.5rem;
-	height: 0.3125rem;
-	flex: none;
-	border-radius: 9999px;
-	background: linear-gradient(
-		to right,
-		currentColor var(--studio-context-pct, 0%),
-		var(--studio-line-strong) 0
-	);
+html[data-studio]
+	:is(
+		.header-context-widget[data-context-level='warn'] > span,
+		[data-studio-mobile-context][data-context-level='warn']
+	) {
+	font-weight: 600 !important;
+	color: var(--text-main) !important;
 }
 
-html[data-studio] .header-context-widget > span::after {
-	content: 'context';
-	color: var(--text-dim);
-	font-weight: 400;
+html[data-studio]
+	:is(
+		.header-context-widget[data-context-level='high'] > span,
+		[data-studio-mobile-context][data-context-level='high']
+	) {
+	font-weight: 600 !important;
+	color: color-mix(in srgb, var(--error) 74%, var(--text-main)) !important;
 }
 
 /* The diff pane names the agent already; the absolute folder path and the
@@ -3949,18 +3974,10 @@ html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
 
 /* ---------------------------------------------------------------------------
    HEADER AND LEFT BAR POLISH
-   The title row's context readout stays neutral until it means something, its
+   The title row's
    tool toggles show when their surface is open, and the Left Bar keeps its
    secondary text legible on light themes.
    --------------------------------------------------------------------------- */
-
-/* Below the user's warning threshold (MainPanelHeader sets the level from the
-   same settings as getContextColor) the readout and its bar are secondary
-   text: a mostly empty window is not news. At warn or high the inline warning
-   or error color shows through unchanged. */
-html[data-studio] .header-context-widget[data-context-level='ok'] > span {
-	color: var(--text-dim) !important;
-}
 
 /* Light themes tint the Left Bar, and the light tokens above are mixed against
 
@@ -4246,6 +4263,12 @@ html[data-studio] [data-studio-diff-counts] {
 	gap: 6px;
 	font-size: var(--studio-label);
 	font-variant-numeric: tabular-nums;
+
+	/* One column of numbers down the files, whatever their length. */
+	:is([data-studio-diff-header], [data-studio-diff-files]) & > span {
+		min-width: 4ch;
+		text-align: right;
+	}
 }
 
 html[data-studio] [data-studio-diff-notice] {
@@ -4346,9 +4369,26 @@ html[data-studio] [data-studio-diff-header] {
 	html[data-studio]:not([data-phone])
 		[data-studio-diff-card]:not(:hover, :focus-within)
 		> [data-studio-diff-header] {
-		& > :is([data-studio-diff-stage], [data-studio-diff-more]),
+		/* No room is kept for them, and the keyboard still reaches them. */
+		& > [data-studio-diff-more],
 		&:not([data-viewed]) > [data-studio-diff-viewed] {
+			width: 0;
+			margin-left: -10px;
+			padding: 0;
+			overflow: hidden;
 			opacity: 0;
+		}
+	}
+
+	/* The counts end the row and Stage stands beside them, so the rest opens
+	   toward the name and neither of them moves. */
+	html[data-studio]:not([data-phone]) [data-studio-diff-header] {
+		& > [data-studio-diff-stage] {
+			order: 1;
+		}
+
+		& > [data-studio-diff-counts] {
+			order: 2;
 		}
 	}
 }
@@ -4382,6 +4422,14 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	& [data-studio-diff-viewed] {
 		min-width: 44px;
 		min-height: 44px;
+	}
+
+	& [data-studio-diff-header] {
+		gap: 0;
+
+		& > button:first-child small:first-child {
+			display: none;
+		}
 	}
 
 	& [data-studio-diff-viewed] {
@@ -4768,16 +4816,10 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 	min-height: 44px;
 }
 
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	.header-container
-	[data-studio-mobile-context] {
-	position: relative;
-	justify-content: center;
-	padding: 0;
-	gap: 0;
-	background-color: transparent !important;
-	font-size: 11px;
-	font-weight: 600;
+html[data-studio][data-phone='true'] [data-studio-mobile-context] {
+	flex: none;
+	min-width: 44px;
+	min-height: 44px;
 }
 
 html[data-studio][data-phone='true'] .header-container > div:has(> [data-studio-mobile-context]) {
@@ -7158,6 +7200,17 @@ html[data-studio][data-phone='true'] [data-studio-row-chevron] {
 
 html[data-studio][data-phone='true'] [data-studio-tool-note] {
 	display: none;
+}
+
+html[data-studio][data-phone='true']
+	[data-tool-archetype='bash']:is([data-tool-status='failed'], [data-tool-status='running'])
+	> [data-studio-tool-toggle]
+	> [data-studio-tool-preview] {
+	display: -webkit-box;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
 }
 
 html[data-studio][data-phone='true'] [data-tool-status='failed'] > [data-studio-tool-toggle] {

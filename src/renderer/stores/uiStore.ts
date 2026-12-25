@@ -63,8 +63,6 @@ export interface UIStoreState {
 	// !hidden && !open = collapsed status-dot strip, hidden = no panel at all.
 	leftSidebarOpen: boolean;
 	leftSidebarHidden: boolean;
-	/** Studio on a phone: the open thread's context usage, as a sheet. */
-	contextSheetOpen: boolean;
 	rightPanelOpen: boolean;
 	/**
 	 * True once useWindowState has applied this window's persisted panel state
@@ -236,7 +234,6 @@ export interface UIStoreActions {
 	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	toggleLeftSidebar: () => void;
 	setLeftSidebarHidden: (hidden: boolean | ((prev: boolean) => boolean)) => void;
-	setContextSheetOpen: (open: boolean) => void;
 	cycleLeftSidebar: () => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	setPanelStateHydrated: (hydrated: boolean) => void;
@@ -456,7 +453,6 @@ export const useUIStore = create<UIStore>()((set) => ({
 	// --- State ---
 	leftSidebarOpen: true,
 	leftSidebarHidden: false,
-	contextSheetOpen: false,
 	rightPanelOpen: true,
 	panelStateHydrated: false,
 	activeFocus: 'main',
@@ -498,8 +494,6 @@ export const useUIStore = create<UIStore>()((set) => ({
 	setLeftSidebarOpen: (v) => set((s) => ({ leftSidebarOpen: resolve(v, s.leftSidebarOpen) })),
 	toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
 	setLeftSidebarHidden: (v) => set((s) => ({ leftSidebarHidden: resolve(v, s.leftSidebarHidden) })),
-
-	setContextSheetOpen: (open) => set({ contextSheetOpen: open }),
 	// Cycle: full → collapsed → hidden → full. Lets the same control walk
 	// through all three states with a single click.
 	cycleLeftSidebar: () =>
