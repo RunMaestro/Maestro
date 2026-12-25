@@ -7574,6 +7574,11 @@ html[data-studio] [role='dialog'][aria-label='Settings'] {
 	:is([data-testid='extension-details-badge'], [data-testid='extension-details-state']) {
 		color: var(--text-main) !important;
 	}
+
+	/* A switch that is off must still look like a switch. */
+	[role='switch'].rounded-full[aria-checked='false'] {
+		box-shadow: 0 0 0 1px var(--studio-muted);
+	}
 }
 
 html[data-studio][data-phone='true'] [role='dialog'][aria-label='Settings'] {
@@ -7583,13 +7588,13 @@ html[data-studio][data-phone='true'] [role='dialog'][aria-label='Settings'] {
 	}
 
 	/* A switch keeps its size; the area around it takes the tap. */
-	button:is(.w-10, .w-9, .w-8, .rounded-full) {
+	[role='switch'].rounded-full {
 		position: relative;
 		min-height: 0;
 		min-width: 0;
 	}
 
-	button:is(.w-10, .w-9, .w-8, .rounded-full)::after {
+	[role='switch'].rounded-full::after {
 		content: '';
 		position: absolute;
 		inset: -14px -6px;
