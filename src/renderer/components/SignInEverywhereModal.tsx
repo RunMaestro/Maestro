@@ -18,15 +18,18 @@ import { signInQueueReducer } from '../utils/signInQueue';
 import { openUrl } from '../utils/openUrl';
 import { LoginTerminal, loginPtySessionId, type LoginTerminalStatus } from './LoginTerminal';
 import { Modal } from './ui/Modal';
+import { HelpHoverIcon } from './ui/HelpHoverIcon';
 import { Spinner } from './ui/Spinner';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { providerProfileShortLabel } from '../../shared/providerProfiles';
 import { formatCalendarDay } from '../../shared/formatters';
 import { toLocalYmd } from '../../shared/localDay';
+import { CLAUDE_TOKEN_FILE } from '../../shared/claudeTokenFile';
 import {
 	HOST_SIGN_IN_LABELS,
 	buildHostLoginCommand,
 	canHostSignIn,
+	isHostSignedIn,
 	isProviderSignInUrl,
 	needsHostSignIn,
 	signInTargetKey,
@@ -103,7 +106,7 @@ function SignInCell(props: CellProps) {
 			: HOST_SIGN_IN_LABELS[status.state];
 	const color = !status
 		? theme.colors.textDim
-		: status.state === 'signed-in' && !endsSoon
+		: isHostSignedIn(status.state) && !endsSoon
 			? theme.colors.success
 			: status.state === 'signed-out' || status.state === 'unreachable'
 				? theme.colors.error
@@ -286,10 +289,29 @@ export function SignInEverywhereModal({
 			contentClassName="flex-1 min-h-0 flex flex-col gap-3 p-4 select-none"
 			testId="sign-in-everywhere-modal"
 		>
-			<p className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-				Turn an account on for a host with +. Each host signs in for itself and keeps its own login;
-				nothing is copied between computers. Hosts linked without SSH sign in on their own screen.
-			</p>
+			<div
+				className="flex items-start gap-1 text-xs shrink-0"
+				style={{ color: theme.colors.textDim }}
+			>
+				<p>
+					Turn an account on for a host with +. Each host signs in for itself and keeps its own
+					login; nothing is copied between computers. Hosts linked without SSH sign in on their own
+					screen.
+				</p>
+				<HelpHoverIcon
+					theme={theme}
+					ariaLabel="Fewer Claude logins on many hosts"
+					iconClassName="w-3.5 h-3.5"
+					label={
+						<>
+							<strong>Many hosts?</strong> Run <code>claude setup-token</code> once a year for each
+							Claude account and keep the tokens in <code>{CLAUDE_TOKEN_FILE}</code> on each host,
+							one <code>.claude-work=token</code> line per account, readable only by you. Agents
+							there use them with no login. Maestro never sees or copies a token.
+						</>
+					}
+				/>
+			</div>
 			{error && (
 				<p className="text-xs shrink-0 select-text" style={{ color: theme.colors.error }}>
 					{error}

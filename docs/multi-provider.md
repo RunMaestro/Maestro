@@ -166,16 +166,18 @@ on this computer. Every pair starts off, because a host may be shared: click
 you turned something on, when you open the window, click **Check Again**, or
 run `maestro-cli account hosts --check`.
 
-| Status              | Means                                                                            |
-| ------------------- | -------------------------------------------------------------------------------- |
-| **Signed in**       | The provider's CLI on the host reports a login                                   |
-| **Ends** and a date | Signed in, and the login ends within a week                                      |
-| **Signed out**      | The account directory is there, with no login                                    |
-| **Not set up**      | The host has no such account directory. Signing in creates it                    |
-| **Other account**   | The host is signed in as a different email than this computer                    |
-| **Keychain locked** | A Mac holds a login that its Keychain does not show to an agent running over SSH |
-| **No CLI**          | The provider's CLI is not installed on the host                                  |
-| **Unreachable**     | SSH could not connect                                                            |
+| Status              | Means                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| **Signed in**       | The provider's CLI on the host reports a login                                      |
+| **Ends** and a date | Signed in, and the login ends within a week                                         |
+| **Token**           | Agents on the host use a token from its own file, so no login is needed (see below) |
+| **Token exposed**   | The file holds a token, but other users there can read it, so it is not used        |
+| **Signed out**      | The account directory is there, with no login                                       |
+| **Not set up**      | The host has no such account directory. Signing in creates it                       |
+| **Other account**   | The host is signed in as a different email than this computer                       |
+| **Keychain locked** | A Mac holds a login that its Keychain does not show to an agent running over SSH    |
+| **No CLI**          | The provider's CLI is not installed on the host                                     |
+| **Unreachable**     | SSH could not connect                                                               |
 
 **Sign In** takes every **Signed out** and **Not set up** pair in turn. It runs
 the provider's own login on the host and opens the sign-in page in your
@@ -192,6 +194,47 @@ The status is what the host's CLI reports from its own files, so a login the
 provider revoked can still read **Signed in** until an agent uses it. Hosts
 must run macOS or Linux. Hosts linked without SSH sign in on their own screen,
 and the window is in the desktop app only.
+
+#### Many Hosts: One Claude Token per Account
+
+Logins grow as accounts times hosts, and each one ends some day. For Claude you
+can replace them with one token per account, good for a year on every host:
+
+1. On the computer you sign in on, run `claude setup-token` for each account
+   (with `CLAUDE_CONFIG_DIR` set to its directory) and approve it as that account.
+2. Put the tokens in `~/.maestro/claude-tokens`, one line per account directory:
+
+   ```text
+   .claude=sk-ant-oat01-...
+   .claude-work=sk-ant-oat01-...
+   ```
+
+3. Make the file private with `chmod 600 ~/.maestro/claude-tokens`.
+4. Copy it to each host yourself, and again whenever it changes:
+
+   ```bash
+   ssh devbox 'mkdir -p ~/.maestro' && scp -p ~/.maestro/claude-tokens devbox:.maestro/
+   ```
+
+When Maestro starts a Claude agent over SSH, the host's shell reads the line for
+that agent's account and gives it to `claude`. Maestro never sees, stores or
+copies a token, and the status check only reports that one is there. A token in
+the file is used even when the host also has a login. An agent that sets its own
+`CLAUDE_CODE_OAUTH_TOKEN`, API key or `ANTHROPIC_BASE_URL` does not use the file.
+
+Before you rely on it:
+
+- **Treat the file like a private key.** Anyone who has a token can use that
+  account until the token ends or you revoke it. Put on each host only the
+  accounts it needs.
+- **Keep your normal logins on your own computer.** These tokens cannot read plan
+  usage, so quota tracking needs a real login somewhere.
+- **A token that ended still shows as Token.** The check does not test it. If
+  agents on a host report a sign-in error, replace the line: signing in there
+  does not help while the old token is in the file.
+- **It covers agents that Maestro starts over SSH.** The Maestro app running on
+  that host starts its own agents with that computer's logins.
+- **Codex has no such token on personal plans.** Keep using **Sign In** for it.
 
 ## Claude Code
 

@@ -146,7 +146,14 @@ describe('which states get a login', () => {
 		expect(needsHostSignIn('keychain-locked')).toBe(false);
 		expect(canHostSignIn('other-account')).toBe(true);
 		expect(canHostSignIn('keychain-locked')).toBe(true);
-		for (const state of ['signed-in', 'unknown', 'unreachable', 'not-installed'] as const) {
+		for (const state of [
+			'signed-in',
+			'token',
+			'token-exposed',
+			'unknown',
+			'unreachable',
+			'not-installed',
+		] as const) {
 			expect(canHostSignIn(state), state).toBe(false);
 		}
 		expect(canHostSignIn(undefined)).toBe(false);

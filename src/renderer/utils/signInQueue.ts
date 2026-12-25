@@ -5,6 +5,7 @@
 
 import {
 	HOST_SIGN_IN_LABELS,
+	isHostSignedIn,
 	type HostSignInStatus,
 	type SignInTarget,
 } from '../../shared/hostSignIn';
@@ -75,7 +76,7 @@ export function signInQueueReducer(
 			return queue.phase === 'signing-in' ? stuck(queue, action.problem) : queue;
 		case 'verified':
 			if (queue.phase !== 'verifying') return queue;
-			return action.status?.state === 'signed-in'
+			return isHostSignedIn(action.status?.state)
 				? advance(queue)
 				: stuck(queue, describeUnverified(action.status));
 		case 'retry':

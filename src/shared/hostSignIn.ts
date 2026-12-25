@@ -22,6 +22,7 @@
 import { getProviderProfileConfig, isAccountDirName } from './providerProfiles';
 import { getAgentLoginCommand } from './agentMetadata';
 import { shellEscape } from './maestro-lib/launch/shell-escape';
+import { CLAUDE_TOKEN_FILE, buildClaudeTokenCheck } from './claudeTokenFile';
 
 /** Providers with both an account directory and a status command to ask. */
 export const SIGN_IN_PROVIDERS = ['claude-code', 'codex'] as const;
@@ -89,6 +90,10 @@ export interface SignInOverview {
 
 export type HostSignInState =
 	| 'signed-in'
+	/** Claude agents there use a one-year token from the host's own file: no login needed. */
+	| 'token'
+	/** The file holds one, but others on the host can read it, so it is not used. */
+	| 'token-exposed'
 	| 'signed-out'
 	/** Signed in, as someone other than this computer's account of that name. */
 	| 'other-account'
@@ -172,6 +177,11 @@ export function cleanSignInEmail(value: unknown): string | undefined {
 		: undefined;
 }
 
+/** Whether an agent started on the host has a way in. */
+export function isHostSignedIn(state: HostSignInState | undefined): boolean {
+	return state === 'signed-in' || state === 'token';
+}
+
 /**
  * States the sign-in queue takes by itself. `other-account` and
  * `keychain-locked` are not among them: a login works there for someone already,
@@ -188,6 +198,8 @@ export function canHostSignIn(state: HostSignInState | undefined): boolean {
 
 export const HOST_SIGN_IN_LABELS: Record<HostSignInState, string> = {
 	'signed-in': 'Signed in',
+	token: 'Token',
+	'token-exposed': 'Token exposed',
 	'signed-out': 'Signed out',
 	'other-account': 'Other account',
 	'keychain-locked': 'Keychain locked',
@@ -239,7 +251,7 @@ function keychainLockedCheck(account: string): string {
 }
 
 /**
- * A POSIX script that reports every target's sign-in state in one SSH run (some
+ * A bash script that reports every target's sign-in state in one SSH run (some
  * remotes refuse parallel dials). It only asks: a missing directory is reported,
  * never created.
  */
@@ -249,13 +261,17 @@ export function buildSignInCheckScript(
 	const checks = targets.map((target, index) => {
 		const spec = PROVIDER_SPECS[target.toolType];
 		const mark = (rest: string) => `echo "${CHECK_MARKER} ${index} ${rest}"`;
+		const isClaude = target.toolType === 'claude-code';
 		return (
 			`_b=$(command -v ${spec.binary}); ` +
+			// First, because an agent started there looks for a token first.
+			`${isClaude ? buildClaudeTokenCheck(target.account) : '_mt_s='}; ` +
 			`if [ -z "$_b" ]; then ${mark('not-installed')}; ` +
+			`elif [ -n "$_mt_s" ]; then ${mark('$_mt_s $_b')}; ` +
 			`elif [ ! -d "$HOME/${target.account}" ]; then ${mark('not-set-up $_b')}; ` +
 			`else _o=$(env ${accountEnvArgs(target)} ${spec.statusCommand} </dev/null); ` +
 			`_c=$?; ${mark('ran-$_c $_b')}; printf '%s\\n' "$_o"; ` +
-			`${target.toolType === 'claude-code' ? `${keychainLockedCheck(target.account)}; ` : ''}fi`
+			`${isClaude ? `${keychainLockedCheck(target.account)}; ` : ''}fi`
 		);
 	});
 	return [...checks, `echo "${CHECK_MARKER} end"`].join('; ');
@@ -353,6 +369,20 @@ export function readSignInCheck(
 		const found = { ...target, ...(binaryPath ? { binaryPath } : {}) };
 		if (outcome === 'not-installed') return { ...found, state: 'not-installed' };
 		if (outcome === 'not-set-up') return { ...found, state: 'not-set-up' };
+		if (outcome === 'token') {
+			return {
+				...found,
+				state: 'token',
+				detail: `Uses its token in ${CLAUDE_TOKEN_FILE}. If agents report a sign-in error, replace that token.`,
+			};
+		}
+		if (outcome === 'token-exposed') {
+			return {
+				...found,
+				state: 'token-exposed',
+				detail: `Other users on the host can read ${CLAUDE_TOKEN_FILE}, so it is not used. Run chmod 600 on it there.`,
+			};
+		}
 		const reading =
 			target.toolType === 'codex'
 				? readCodexStatus(output, Number(outcome.slice('ran-'.length)))
