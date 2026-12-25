@@ -116,6 +116,22 @@ const realImport: (specifier: string) => Promise<unknown> = new Function(
 export const importNativeRuntimeEntry = (specifier: string): Promise<unknown> =>
 	realImport(path.isAbsolute(specifier) ? pathToFileURL(specifier).href : specifier);
 
+/**
+ * Keep ONNX Runtime from reporting to Microsoft.
+ *
+ * Its published macOS build (1.30) starts a telemetry client when the first
+ * model opens and sends session and model details to
+ * `mobile.events.data.microsoft.com` unless this is set. Local Models promise
+ * that nothing leaves the machine.
+ *
+ * Set here, on the main thread, and before the runtime is imported: the native
+ * code reads the real process environment, and `process.env` inside a worker is
+ * only a copy. Child processes inherit it.
+ */
+function disableOnnxTelemetry(): void {
+	process.env.ORT_DISABLE_TELEMETRY = '1';
+}
+
 /** Injected in tests. Production always uses the real import. */
 let importer: (specifier: string) => Promise<unknown> = importNativeRuntimeEntry;
 
@@ -323,6 +339,7 @@ export async function tryLoadNativeRuntime<T = unknown>(
 			const declined = declineBeforeLoading(descriptor);
 			if (declined) throw new DeclinedRuntime(declined);
 		}
+		if (id === 'onnx') disableOnnxTelemetry();
 		return importer(downloaded ?? descriptor.moduleId);
 	})();
 	loaded.set(id, attempt);

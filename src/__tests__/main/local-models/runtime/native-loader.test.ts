@@ -173,6 +173,21 @@ describe('native-loader', () => {
 		setPlatform(REAL_PLATFORM, REAL_ARCH);
 	});
 
+	it('switches off ONNX Runtime telemetry before the runtime is imported', async () => {
+		vi.stubEnv('ORT_DISABLE_TELEMETRY', '');
+		vi.mocked(installedRuntimeEntry).mockResolvedValue('/runtimes/onnx/index.js');
+		let atImport: string | undefined;
+		__setNativeImporter(async () => {
+			atImport = process.env.ORT_DISABLE_TELEMETRY;
+			return {};
+		});
+
+		await tryLoadNativeRuntime('onnx');
+
+		expect(atImport).toBe('1');
+		vi.unstubAllEnvs();
+	});
+
 	describe('lazy loading', () => {
 		it('imports nothing until a runtime is asked for', async () => {
 			const importer = vi.fn().mockResolvedValue({});
