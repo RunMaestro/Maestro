@@ -18,11 +18,11 @@ Run multiple agents in parallel with a Linear/Superhuman-level responsive interf
 
 ### Full Walkthrough (~27 min)
 
-<iframe width="560" height="315" src="https://www.youtube.com/embed/fmwwTOg7cyA" title="Maestro Walkthrough and Demo" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+<iframe width="560" height="315" src="https://www.youtube.com/embed/-4OPNS0TPpk" title="Maestro Walkthrough and Demo" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
 
 ### Quick Onboarding (~6 min)
 
-<iframe width="560" height="315" src="https://www.youtube.com/embed/3wX5Q1I0sgI" title="Maestro Onboarding Demo" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+<iframe width="560" height="315" src="https://www.youtube.com/embed/OqvQzAJoylI" title="Maestro Onboarding Demo" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
 
 ## Start Here
 
