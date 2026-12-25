@@ -2403,14 +2403,33 @@ html[data-studio] :is([data-diff-cwd], [data-diff-file-counter]) {
    rather than a dimmed modal in the middle of the window. While it is open
    (`<html data-git-diff-open>`, set by GitDiffViewer) the Right Bar slot widens
    to the pane's width, so the conversation reflows into the space left of it.
+   Under 1200px the Right Bar floats instead of holding a slot, so the window
+   itself gives up the room. Under 1000px there is no room to share and the
+   pane covers the conversation until it is closed.
    --------------------------------------------------------------------------- */
 
 html[data-studio] {
-	--studio-diff-width: min(40vw, 760px);
+	--studio-diff-width: clamp(420px, 40vw, 760px);
 }
 
 html[data-studio][data-git-diff-open] [data-panel='right'] {
 	width: var(--studio-diff-width) !important;
+}
+
+html[data-studio][data-git-diff-open][data-right-drawer='true']:not([data-phone])
+	.maestro-app-shell {
+	padding-right: var(--studio-diff-width);
+}
+
+@media (max-width: 1000px) {
+	html[data-studio] {
+		--studio-diff-width: 100vw;
+	}
+
+	html[data-studio][data-git-diff-open][data-right-drawer='true']:not([data-phone])
+		.maestro-app-shell {
+		padding-right: 0;
+	}
 }
 
 html[data-studio] .modal-overlay:has(> [data-modal-resize-key='git-diff']) {
@@ -2421,6 +2440,7 @@ html[data-studio] .modal-overlay:has(> [data-modal-resize-key='git-diff']) {
 }
 
 html[data-studio] [data-modal-resize-key='git-diff'] {
+	max-width: none !important;
 	width: var(--studio-diff-width) !important;
 	height: 100% !important;
 	max-height: none !important;
@@ -2433,6 +2453,10 @@ html[data-studio] [data-modal-resize-key='git-diff'] {
 html[data-studio] [data-modal-resize-key='git-diff'] > div:not([class*='absolute']) {
 	background-color: var(--bg-main) !important;
 	border-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-modal-resize-key='git-diff'] .items-center.justify-center > p {
+	color: var(--studio-muted) !important;
 }
 
 /* ---------------------------------------------------------------------------
@@ -3311,7 +3335,7 @@ html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
 	html[data-studio] [data-panel='left'][data-collapsed='false'] {
 		max-width: clamp(244px, 22vw, 320px) !important;
 	}
-	html[data-studio] .maestro-side-panel--right[data-open='true'] {
+	html[data-studio]:not([data-git-diff-open]) .maestro-side-panel--right[data-open='true'] {
 		max-width: clamp(260px, 21vw, 340px) !important;
 	}
 }
@@ -3902,8 +3926,34 @@ html[data-studio]:not([data-phone]) [data-pinned-group] > [aria-hidden] > div {
    Actions wrap rather than squeeze filenames off the narrow review pane.
    Disabled controls stay visible so an in-flight mutation cannot be repeated.
    ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-diff-stack] {
+	container: studio-diff / inline-size;
+}
+
 html[data-studio] [data-studio-diff-summary] {
 	flex-wrap: wrap;
+}
+
+/* A narrow pane gives the path its own line; the file name is at its end. */
+@container studio-diff (max-width: 480px) {
+	html[data-studio] [data-studio-diff-header] {
+		flex-wrap: wrap;
+		padding-block: 4px 8px;
+		row-gap: 0;
+
+		& > button[aria-expanded] {
+			flex-basis: 100%;
+		}
+
+		& > button[aria-expanded] > .font-mono {
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
+
+		& > .tabular-nums {
+			margin-right: auto;
+		}
+	}
 }
 
 html[data-studio] [data-studio-diff-actions] button {
@@ -3913,9 +3963,29 @@ html[data-studio] [data-studio-diff-actions] button {
 	white-space: nowrap;
 }
 
+html[data-studio][data-phone='true'] [data-studio-diff-stack] {
+	& [data-studio-diff-actions] button,
+	& [data-studio-diff-header] > button {
+		min-height: 40px;
+	}
+
+	& [data-studio-diff-actions] button {
+		padding-inline: 14px;
+	}
+
+	& [data-studio-diff-header] > button:not([aria-expanded]) {
+		min-width: 40px;
+		display: grid;
+		place-items: center;
+	}
+}
+
+html[data-studio] [data-studio-diff-actions] button:not([data-primary]) {
+	color: var(--text-main);
+}
+
 html[data-studio] [data-studio-diff-actions] button:not([data-primary]):hover:not(:disabled) {
 	background-color: var(--studio-hover);
-	color: var(--text-main);
 }
 
 html[data-studio] [data-studio-diff-actions] button:disabled {

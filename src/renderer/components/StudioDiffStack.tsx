@@ -6,9 +6,10 @@ import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { ImageDiffViewer } from './ImageDiffViewer';
 import type { GitDiffViewType } from './GitDiffViewer';
 import { gitService } from '../services/git';
-import { useModalStore } from '../stores/modalStore';
+import { projectFolderDisplayName } from '../utils/studioThreads';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { ConfirmModal } from './ConfirmModal';
 import { StudioCommitModal } from './StudioCommitModal';
 
 export interface StudioDiffReviewProps {
@@ -53,27 +54,23 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	onRefresh,
 	review,
 }: StudioDiffStackProps) {
-	const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set());
-	const filesRef = useRef(files);
-	filesRef.current = files;
+	// Keyed by path: staging or reverting a file shifts every later index.
+	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
 	const editingTargetFile = review?.editingTarget?.file;
 	const editingTargetSeq = review?.editingTarget?.seq;
 	useEffect(() => {
 		if (!editingTargetFile || !editingTargetSeq) return;
-		const targetIndex = filesRef.current.findIndex(
-			(file) => (file.isDeletedFile ? file.oldPath : file.newPath) === editingTargetFile
-		);
-		if (targetIndex < 0) return;
 		setCollapsed((prev) => {
-			if (!prev.has(targetIndex)) return prev;
+			if (!prev.has(editingTargetFile)) return prev;
 			const next = new Set(prev);
-			next.delete(targetIndex);
+			next.delete(editingTargetFile);
 			return next;
 		});
 	}, [editingTargetFile, editingTargetSeq]);
 	const [busy, setBusy] = useState(false);
 	const running = useRef(false);
 	const [commitOpen, setCommitOpen] = useState(false);
+	const [revertPaths, setRevertPaths] = useState<string[] | null>(null);
 	const paths = [
 		...new Set(files.map((file) => (file.isDeletedFile ? file.oldPath : file.newPath))),
 	];
@@ -123,25 +120,19 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 			}
 		}
 	};
-	const confirmRevert = (selected: string[]) => {
-		useModalStore.getState().openModal('confirm', {
-			title: 'Revert changes?',
-			destructive: true,
-			message: `Discard changes to these files in ${cwd}?\n\n${selected.join('\n')}\n\nStaged and working-tree changes will be discarded. New files will be deleted. This cannot be undone.`,
-			onConfirm: () => {
-				void act('revert', selected);
-			},
-		});
-	};
-	const toggle = (index: number) =>
+	const toggle = (path: string) =>
 		setCollapsed((prev) => {
 			const next = new Set(prev);
-			if (next.has(index)) next.delete(index);
-			else next.add(index);
+			if (next.has(path)) next.delete(path);
+			else next.add(path);
 			return next;
 		});
 	const addColor = colorBlindMode ? '#0077BB' : '#22c55e';
 	const delColor = colorBlindMode ? '#CC3311' : '#ef4444';
+	// Small counts need more contrast than the row tints: the theme's own pair
+	// is picked for its canvas.
+	const addText = colorBlindMode ? addColor : theme.colors.success;
+	const delText = colorBlindMode ? delColor : theme.colors.error;
 	const fileStats = files.map((file) => getDiffStats(file.parsedDiff));
 	const totalAdded = fileStats.reduce((sum, s) => sum + s.additions, 0);
 	const totalRemoved = fileStats.reduce((sum, s) => sum + s.deletions, 0);
@@ -163,10 +154,10 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 				<span style={{ color: theme.colors.textMain }}>
 					{files.length} {files.length === 1 ? 'file' : 'files'} changed
 				</span>
-				<span className="tabular-nums" style={{ color: addColor }}>
+				<span className="tabular-nums" style={{ color: addText }}>
 					+{totalAdded}
 				</span>
-				<span className="tabular-nums" style={{ color: delColor }}>
+				<span className="tabular-nums" style={{ color: delText }}>
 					-{totalRemoved}
 				</span>
 				{onRefresh && (
@@ -174,7 +165,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						<button
 							type="button"
 							disabled={busy || paths.length === 0}
-							onClick={() => confirmRevert(paths)}
+							onClick={() => setRevertPaths(paths)}
 						>
 							Revert all
 						</button>
@@ -201,8 +192,8 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 			</div>
 			{files.map((file, index) => {
 				const stats = fileStats[index];
-				const open = !collapsed.has(index);
 				const path = file.isDeletedFile ? file.oldPath : file.newPath;
+				const open = !collapsed.has(path);
 				return (
 					<section key={path || `file-${index}`} data-diff-file data-studio-diff-card>
 						<div
@@ -212,7 +203,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						>
 							<button
 								type="button"
-								onClick={() => toggle(index)}
+								onClick={() => toggle(path)}
 								aria-expanded={open}
 								className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
 								title={open ? 'Collapse' : 'Expand'}
@@ -238,8 +229,8 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 							</button>
 							{!file.isBinary && (
 								<span className="shrink-0 flex items-center gap-1.5 tabular-nums">
-									<span style={{ color: addColor }}>+{stats.additions}</span>
-									<span style={{ color: delColor }}>-{stats.deletions}</span>
+									<span style={{ color: addText }}>+{stats.additions}</span>
+									<span style={{ color: delText }}>-{stats.deletions}</span>
 								</span>
 							)}
 							{onRefresh && (
@@ -248,7 +239,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										type="button"
 										disabled={busy}
 										aria-label={`Revert ${path}`}
-										onClick={() => confirmRevert([path])}
+										onClick={() => setRevertPaths([path])}
 									>
 										Revert
 									</button>
@@ -268,7 +259,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 								<button
 									type="button"
 									onClick={() => onOpenFile(file.newPath)}
-									className="shrink-0 p-1 rounded hover:bg-white/10"
+									className="shrink-0 p-1 rounded hover:bg-[var(--bg-hover-wash)]"
 									title={`Open ${file.newPath} in a preview tab`}
 									aria-label={`Open ${file.newPath} in a preview tab`}
 								>
@@ -311,6 +302,37 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 					</section>
 				);
 			})}
+			{revertPaths && (
+				<ConfirmModal
+					portal
+					theme={theme}
+					title="Revert changes?"
+					message={`Discard every change to ${
+						revertPaths.length === 1 ? 'this file' : `these ${revertPaths.length} files`
+					} in ${projectFolderDisplayName(cwd)}?`}
+					confirmLabel={revertPaths.length === 1 ? 'Revert file' : 'Revert files'}
+					initialFocus="cancel"
+					onConfirm={() => {
+						void act('revert', revertPaths);
+					}}
+					onClose={() => setRevertPaths(null)}
+				>
+					<ul
+						className="my-3 max-h-48 overflow-y-auto scrollbar-thin space-y-1 text-xs font-mono"
+						style={{ color: theme.colors.textMain }}
+					>
+						{revertPaths.map((path) => (
+							<li key={path} className="[overflow-wrap:anywhere]">
+								{path}
+							</li>
+						))}
+					</ul>
+					<p className="text-sm" style={{ color: theme.colors.textMain }}>
+						Staged and unstaged changes are discarded, and new files are deleted. You cannot undo
+						this.
+					</p>
+				</ConfirmModal>
+			)}
 			{commitOpen && (
 				<StudioCommitModal
 					theme={theme}

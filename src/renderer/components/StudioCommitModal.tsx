@@ -3,6 +3,7 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal, ModalFooter } from './ui/Modal';
 import { FormInput } from './ui/FormInput';
+import { projectFolderDisplayName } from '../utils/studioThreads';
 
 export function StudioCommitModal({
 	theme,
@@ -27,7 +28,7 @@ export function StudioCommitModal({
 			portal
 			theme={theme}
 			title="Commit all changes"
-			subtitle={cwd}
+			subtitle={projectFolderDisplayName(cwd)}
 			priority={MODAL_PRIORITIES.GIT_COMMIT}
 			onClose={() => {
 				if (!busy) onClose();
