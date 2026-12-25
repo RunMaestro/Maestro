@@ -20,6 +20,8 @@ import {
 	stripBlankEnvVars,
 	applyEnvVarMerges,
 	withKeptEnvVars,
+	hostEnvironmentNote,
+	resolveHostedAgentEnvironment,
 } from '../../shared/agentEnvironment';
 
 describe('resolveAgentEnvironment', () => {
@@ -430,6 +432,30 @@ describe('maskEnvRecords', () => {
 		const result = maskEnvRecords({ when, map }) as { when: Date; map: Map<string, string> };
 		expect(result.when).toBe(when);
 		expect(result.map).toBe(map);
+	});
+});
+
+describe('resolveHostedAgentEnvironment', () => {
+	it('lists only the agent own variables, and names the host layers it lacks', () => {
+		const hosted = resolveHostedAgentEnvironment({ MODEL: 'opus' });
+		expect(hosted.vars).toEqual([
+			{ key: 'MODEL', value: 'opus', source: 'session', shadowedBy: [] },
+		]);
+		expect(hosted.hostLayers).toEqual(['global']);
+	});
+
+	it('names both the global and the provider layers when the agent has no record', () => {
+		const hosted = resolveHostedAgentEnvironment(undefined);
+		expect(hosted.vars).toEqual([]);
+		expect(hosted.hostLayers).toEqual(['global', 'agent']);
+	});
+});
+
+describe('hostEnvironmentNote', () => {
+	it('says whose layers are missing, in the order the host adds them', () => {
+		expect(hostEnvironmentNote('tome', ['global', 'agent'])).toBe(
+			'Runs on tome, which adds its own Global and Provider variables. They are not known here.'
+		);
 	});
 });
 
