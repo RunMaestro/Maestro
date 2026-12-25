@@ -12,7 +12,6 @@ import {
 	PenLine,
 	Pin,
 	SlidersHorizontal,
-	Terminal,
 	Upload,
 	X,
 } from 'lucide-react';
@@ -27,7 +26,6 @@ import {
 } from '../../../../shared/agentMetadata';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
-import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
@@ -41,10 +39,9 @@ import {
 import { ModelEffortPills } from './ModelEffortPills';
 import { StudioAccessMenu } from './StudioAccessMenu';
 import { ACCESS_ICONS } from './accessExplanations';
-import { ProviderPickerPill } from './ProviderPickerPill';
+import { StudioRunPicker } from './StudioRunPicker';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 import { StudioComposerMenu } from './StudioComposerMenu';
-import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { OmpStudioComposerChips } from '../../OmpWorkbench/OmpStudioComposerChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
@@ -227,7 +224,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const runningCount = useOmpWorkbenchStore((s) =>
 		phone && studio ? selectRunningWorkCount(s) : 0
 	);
-	const showToggleGroup = !phone && (studio || !isNarrowViewport || toolbarExpanded);
+	const showToggleGroup = !phone && (!isNarrowViewport || toolbarExpanded);
 	const canUpload = capabilities.upload && isWebDesktop() && !!onUploadFiles;
 	const uploadInputRef = useRef<HTMLInputElement>(null);
 	const uploadInput = canUpload ? (
@@ -283,12 +280,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const showSaveToHistoryToggle = capabilities.saveToHistory && !!onToggleTabSaveToHistory;
 	const showPermissionToggle = capabilities.permission;
 	const showThinkingToggle = capabilities.thinking && !!onToggleTabShowThinking;
-	// Studio keeps how hard the model thinks and whether you see it in one menu.
-	const thinkingWithEffort = studio && showThinkingToggle && capabilities.modelEffort;
 	const toggleCount =
-		Number(showSaveToHistoryToggle) +
-		Number(showPermissionToggle) +
-		Number(showThinkingToggle && !thinkingWithEffort);
+		Number(showSaveToHistoryToggle) + Number(showPermissionToggle) + Number(showThinkingToggle);
 	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
 		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
 	});
@@ -379,73 +372,41 @@ export const ToolbarControls = memo(function ToolbarControls({
 		return (
 			<>
 				{showStudioStatusRow && (
-					<div
-						data-studio-mobile-status-row
-						className="flex items-center gap-1.5 px-3 pt-0.5 pb-1 overflow-x-auto scrollbar-none"
-					>
-						{showProviderPicker && providerLabel && (
-							<button
-								type="button"
-								onClick={() => openOptionsSheet('cli')}
-								data-testid="studio-mobile-provider-pill"
-								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[160px] truncate transition-colors active:bg-white/10"
-								style={{
-									backgroundColor: `${theme.colors.accent}18`,
-									color: theme.colors.textMain,
-								}}
-								title={phoneProviderOptions.switchBlocker ?? `CLI: ${providerLabel}`}
-							>
-								<Terminal
-									className="w-3 h-3 shrink-0"
-									style={{ color: theme.colors.accent }}
-									aria-hidden="true"
-								/>
-								<span className="truncate">{providerLabel}</span>
-								<ChevronDown className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
-							</button>
-						)}
-						{modelLabel && (
-							<button
-								type="button"
-								onClick={() => showOptionsButton && openOptionsSheet('model')}
-								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[140px] truncate transition-colors active:bg-white/10"
-								style={{
-									backgroundColor: `${theme.colors.textMain}0A`,
-									color: theme.colors.textMain,
-								}}
-								title={effortLabel ? `${modelLabel}, ${effortLabel} effort` : modelLabel}
-							>
-								<span className="truncate">
-									{modelLabel}
-									{effortLabel && (
-										<span className="opacity-65"> {studioEffortName(effortLabel)}</span>
-									)}
-								</span>
-								<ChevronDown className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
-							</button>
-						)}
+					<div data-studio-mobile-status-row>
 						{permissionLabel && (
 							<button
 								type="button"
+								data-studio-access
+								data-permission-mode={currentPermissionMode}
 								onClick={() => showOptionsButton && openOptionsSheet('access')}
-								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 transition-colors active:opacity-80"
-								style={{
-									backgroundColor:
-										currentPermissionMode === 'readonly'
-											? `${theme.colors.accent}1A`
-											: currentPermissionMode === 'full'
-												? `${theme.colors.warning}1A`
-												: `${theme.colors.textMain}0A`,
-									color:
-										currentPermissionMode === 'readonly'
-											? theme.colors.accent
-											: currentPermissionMode === 'full'
-												? theme.colors.warning
-												: theme.colors.textMain,
-								}}
 								title={getPermissionModeTooltip(currentPermissionMode, agentId)}
 							>
+								{currentPermissionMode !== 'standard' && (
+									<AccessIcon size={15} aria-hidden="true" />
+								)}
 								<span>{permissionLabel}</span>
+							</button>
+						)}
+						{(providerLabel || modelLabel) && (
+							<button
+								type="button"
+								data-studio-run
+								data-testid="studio-mobile-provider-pill"
+								onClick={() =>
+									showOptionsButton && openOptionsSheet(showProviderPicker ? 'cli' : 'model')
+								}
+								title={phoneProviderOptions.switchBlocker ?? undefined}
+								aria-label={`${[
+									providerLabel,
+									modelLabel,
+									effortLabel && `${studioEffortName(effortLabel)} effort`,
+								]
+									.filter(Boolean)
+									.join(', ')}. Change`}
+							>
+								<span data-studio-run-model>{modelLabel || providerLabel}</span>
+								{effortLabel && <span>{studioEffortName(effortLabel).toLowerCase()}</span>}
+								<ChevronDown size={14} aria-hidden="true" />
 							</button>
 						)}
 					</div>
@@ -637,6 +598,110 @@ export const ToolbarControls = memo(function ToolbarControls({
 		);
 	}
 
+	const voiceButton = showVoiceButton && (
+		<button
+			type="button"
+			onClick={onToggleVoiceInput}
+			className={`p-1 rounded transition-colors ${
+				isVoiceListening ? 'animate-pulse' : 'hover:bg-white/10 opacity-50 hover:opacity-100'
+			}`}
+			style={
+				isVoiceListening
+					? { color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }
+					: undefined
+			}
+			title={isVoiceListening ? 'Stop voice input' : 'Voice input'}
+			aria-label={isVoiceListening ? 'Stop voice input' : 'Start voice input'}
+			aria-pressed={!!isVoiceListening}
+		>
+			<Mic className="w-4 h-4" />
+		</button>
+	);
+
+	// Studio: what the agent may do on the left, what answers on the right, and one
+	// "+" for the rest.
+	if (studio) {
+		return (
+			<div data-studio-composer-row data-testid="toolbar-primary-group">
+				{isTerminalMode ? (
+					<span className="truncate font-mono">{terminalCwd}</span>
+				) : (
+					<StudioComposerMenu
+						theme={theme}
+						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
+						onUploadFile={openUploadPicker}
+						onOpenPromptComposer={onOpenPromptComposer}
+						saveToHistory={tabSaveToHistory}
+						onToggleSaveToHistory={onToggleTabSaveToHistory}
+						enterToSend={enterToSend}
+						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+					/>
+				)}
+				{uploadInput}
+				{imageFileInput}
+				{voiceButton}
+				{showPermissionToggle && (
+					<button
+						ref={accessButtonRef}
+						type="button"
+						data-studio-access
+						data-permission-mode={currentPermissionMode}
+						aria-haspopup="menu"
+						aria-expanded={accessMenuOpen}
+						aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
+						title={`${getPermissionModeTooltip(currentPermissionMode, agentId)}${shortcutSuffix(
+							tabShortcuts.toggleReadOnlyMode?.keys
+						)}`}
+						onClick={() => setAccessMenuOpen((open) => !open)}
+					>
+						{currentPermissionMode !== 'standard' && <AccessIcon size={14} aria-hidden="true" />}
+						<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
+					</button>
+				)}
+				{accessMenuOpen && (
+					<StudioAccessMenu
+						theme={theme}
+						anchorRef={accessButtonRef}
+						agentId={agentId}
+						current={currentPermissionMode}
+						hasStandard={hasStandardCapability}
+						onSelect={onPermissionModeChange}
+						onClose={() => setAccessMenuOpen(false)}
+					/>
+				)}
+				{toolbarExtras}
+				{!isTerminalMode && session && <OmpStudioComposerChips theme={theme} session={session} />}
+				{!isTerminalMode && (
+					<StudioRunPicker
+						theme={theme}
+						session={session}
+						agentId={agentId}
+						offersModel={capabilities.modelEffort}
+						loading={loadingModelOptions}
+						currentModel={currentModel}
+						currentEffort={currentEffort}
+						lastReportedModel={lastReportedModel}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
+						availableModels={availableModels}
+						availableEfforts={availableEfforts}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
+						onModelChange={onModelChange}
+						onEffortChange={onEffortChange}
+						onRefreshModels={onRefreshModels}
+						refreshingModels={refreshingModels}
+						thinkingMode={showThinkingToggle ? tabShowThinking : undefined}
+						onThinkingModeChange={onThinkingModeChange}
+						thinkingKeys={tabShortcuts.toggleShowThinking?.keys}
+						switcherKeys={modelEffortKeys}
+					/>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
 			{/* The pills must not shrink below their labels: with `min-w-0` here they
@@ -655,25 +720,6 @@ export const ToolbarControls = memo(function ToolbarControls({
 					>
 						{terminalCwd}
 					</div>
-				)}
-				{/* Studio gathers the secondary actions into one "+" menu and hides the
-				    individual buttons below (studio.css keys off data-composer-tool and
-				    data-composer-toggle); classic shows them inline. */}
-				{studio && !isTerminalMode && (
-					<StudioComposerMenu
-						theme={theme}
-						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
-						onUploadFile={openUploadPicker}
-						onOpenPromptComposer={onOpenPromptComposer}
-						saveToHistory={tabSaveToHistory}
-						onToggleSaveToHistory={onToggleTabSaveToHistory}
-						enterToSend={enterToSend}
-						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
-						shortcuts={{ ...shortcuts, ...tabShortcuts }}
-					/>
-				)}
-				{studio && !isTerminalMode && session && (
-					<StudioWorkspaceChips theme={theme} session={session} />
 				)}
 				{onOpenPromptComposer && (
 					<button
@@ -696,80 +742,36 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{fileUploadControl}
-				{showVoiceButton && (
-					<button
-						type="button"
-						onClick={onToggleVoiceInput}
-						className={`p-1 rounded transition-colors ${
-							isVoiceListening ? 'animate-pulse' : 'hover:bg-white/10 opacity-50 hover:opacity-100'
-						}`}
-						style={
-							isVoiceListening
-								? { color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }
-								: undefined
-						}
-						title={isVoiceListening ? 'Stop voice input' : 'Voice input'}
-						aria-label={isVoiceListening ? 'Stop voice input' : 'Start voice input'}
-						aria-pressed={!!isVoiceListening}
-					>
-						<Mic className="w-4 h-4" />
-					</button>
-				)}
+				{voiceButton}
 				{imageFileInput}
-				<div data-composer-pickers className="contents">
-					{showProviderPicker && (
-						<ProviderPickerPill
-							theme={theme}
-							session={session}
-							isTerminalMode={isTerminalMode}
-							onMenuOpen={() => {
-								setModelMenuOpen(false);
-								setEffortMenuOpen(false);
-							}}
-						/>
-					)}
-					{loadingModelOptions && capabilities.modelEffort && (
-						<div data-picker-loading role="status" aria-label="Loading model and effort">
-							<SkeletonBox theme={theme} className="h-4 flex-[5]" />
-							<SkeletonBox theme={theme} className="h-4 flex-[3]" />
-						</div>
-					)}
-					<ModelEffortPills
-						isVisible={capabilities.modelEffort}
-						theme={theme}
-						shortcutKeys={modelEffortKeys}
-						currentModel={currentModel}
-						currentEffort={currentEffort}
-						provider={session?.toolType ?? agentId}
-						providerShownBeside={showProviderPicker}
-						lastReportedModel={lastReportedModel}
-						cliDefaultModel={cliDefaultModel}
-						cliDefaultEffort={cliDefaultEffort}
-						availableModels={availableModels}
-						daybreak={daybreak}
-						onDaybreakChange={onDaybreakChange}
-						availableEfforts={availableEfforts}
-						onModelChange={onModelChange}
-						onEffortChange={onEffortChange}
-						onRefreshModels={onRefreshModels}
-						refreshingModels={refreshingModels}
-						modelMenuOpen={modelMenuOpen}
-						setModelMenuOpen={setModelMenuOpen}
-						modelMenuRef={modelMenuRef}
-						effortMenuOpen={effortMenuOpen}
-						setEffortMenuOpen={setEffortMenuOpen}
-						effortMenuRef={effortMenuRef}
-						thinkingMode={thinkingWithEffort ? tabShowThinking : undefined}
-						onThinkingModeChange={onThinkingModeChange}
-						thinkingKeys={tabShortcuts.toggleShowThinking?.keys}
-					/>
-				</div>
-				{studio && !isTerminalMode && session && (
-					<OmpStudioComposerChips theme={theme} session={session} />
-				)}
+				<ModelEffortPills
+					isVisible={capabilities.modelEffort}
+					theme={theme}
+					shortcutKeys={modelEffortKeys}
+					currentModel={currentModel}
+					currentEffort={currentEffort}
+					provider={session?.toolType ?? agentId}
+					lastReportedModel={lastReportedModel}
+					cliDefaultModel={cliDefaultModel}
+					cliDefaultEffort={cliDefaultEffort}
+					availableModels={availableModels}
+					daybreak={daybreak}
+					onDaybreakChange={onDaybreakChange}
+					availableEfforts={availableEfforts}
+					onModelChange={onModelChange}
+					onEffortChange={onEffortChange}
+					onRefreshModels={onRefreshModels}
+					refreshingModels={refreshingModels}
+					modelMenuOpen={modelMenuOpen}
+					setModelMenuOpen={setModelMenuOpen}
+					modelMenuRef={modelMenuRef}
+					effortMenuOpen={effortMenuOpen}
+					setEffortMenuOpen={setEffortMenuOpen}
+					effortMenuRef={effortMenuRef}
+				/>
 			</div>
 
-			{isNarrowViewport && !studio && (
+			{isNarrowViewport && (
 				<button
 					type="button"
 					onClick={() => setToolbarExpanded((v) => !v)}
@@ -821,16 +823,10 @@ export const ToolbarControls = memo(function ToolbarControls({
 					)}
 					{showPermissionToggle && (
 						<button
-							ref={accessButtonRef}
-							data-studio-access={studio || undefined}
-							aria-haspopup={studio ? 'menu' : undefined}
-							aria-expanded={studio ? accessMenuOpen : undefined}
 							onClick={() =>
-								studio
-									? setAccessMenuOpen((open) => !open)
-									: onPermissionModeChange(
-											nextPermissionMode(currentPermissionMode, hasStandardCapability)
-										)
+								onPermissionModeChange(
+									nextPermissionMode(currentPermissionMode, hasStandardCapability)
+								)
 							}
 							data-permission-mode={currentPermissionMode}
 							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
@@ -863,24 +859,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
 						>
 							<AccessIcon className="w-3.5 h-3.5" />
-							{studio && <ChevronDown className="order-last w-3 h-3" aria-hidden="true" />}
 							{toggleLabelsFit && (
 								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
 							)}
 						</button>
 					)}
-					{accessMenuOpen && (
-						<StudioAccessMenu
-							theme={theme}
-							anchorRef={accessButtonRef}
-							agentId={agentId}
-							current={currentPermissionMode}
-							hasStandard={hasStandardCapability}
-							onSelect={onPermissionModeChange}
-							onClose={() => setAccessMenuOpen(false)}
-						/>
-					)}
-					{showThinkingToggle && !thinkingWithEffort && (
+					{showThinkingToggle && (
 						<button
 							onClick={onToggleTabShowThinking}
 							data-composer-toggle="thinking"
@@ -920,9 +904,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 							}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
 						>
 							<Brain className="w-3.5 h-3.5" />
-							{toggleLabelsFit && (
-								<span>{studio && tabShowThinking === 'off' ? 'Thinking off' : 'Thinking'}</span>
-							)}
+							{toggleLabelsFit && <span>Thinking</span>}
 							{tabShowThinking === 'sticky' && (
 								<Pin className={`w-2.5 h-2.5 ${toggleLabelsFit ? '' : 'absolute right-0 top-0'}`} />
 							)}

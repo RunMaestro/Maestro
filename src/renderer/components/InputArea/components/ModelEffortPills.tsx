@@ -1,18 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
-import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
-import type { Theme, ThinkingMode } from '../../../types';
-import { ShortcutHint, ShortcutKeys, shortcutSuffix } from '../../ui/ShortcutHint';
+import { Check, Gauge, RefreshCw, Sparkles } from 'lucide-react';
+import type { Theme } from '../../../types';
+import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
-import {
-	DaybreakModelMark,
-	DaybreakSwitchRow,
-	daybreakNameOpacity,
-} from '../../shared/CodexDaybreak';
+import { DaybreakSwitchRow } from '../../shared/CodexDaybreak';
 import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
-import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import {
@@ -22,6 +17,7 @@ import {
 } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { COMPOSER_CARD } from '../../../utils/composerCard';
+import { ModelChoices } from './ModelChoices';
 
 function AnchoredDropdownPortal({
 	theme,
@@ -96,8 +92,6 @@ interface ModelEffortPillsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	provider?: string;
-	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
-	providerShownBeside?: boolean;
 	lastReportedModel?: string;
 	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
 	cliDefaultModel?: string;
@@ -140,17 +134,7 @@ interface ModelEffortPillsProps {
 	effortMenuOpen: boolean;
 	setEffortMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	effortMenuRef: React.RefObject<HTMLDivElement>;
-	/** Studio: whether reasoning shows in the thread, chosen in the effort menu. */
-	thinkingMode?: ThinkingMode;
-	onThinkingModeChange?: (mode: ThinkingMode) => void;
-	thinkingKeys?: string[];
 }
-
-const THINKING_CHOICES: { mode: ThinkingMode; label: string }[] = [
-	{ mode: 'off', label: 'Hidden' },
-	{ mode: 'on', label: 'While it works' },
-	{ mode: 'sticky', label: 'Always' },
-];
 
 export const ModelEffortPills = memo(function ModelEffortPills({
 	isVisible,
@@ -159,7 +143,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentModel,
 	currentEffort,
 	provider,
-	providerShownBeside = false,
 	lastReportedModel,
 	cliDefaultModel,
 	cliDefaultEffort,
@@ -181,36 +164,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuOpen,
 	setEffortMenuOpen,
 	effortMenuRef,
-	thinkingMode,
-	onThinkingModeChange,
-	thinkingKeys,
 }: ModelEffortPillsProps) {
-	const [typedModel, setTypedModel] = useState('');
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
-	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
-	const modelFilterInputRef = useRef<HTMLInputElement>(null);
-	const modelListRef = useRef<HTMLDivElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
-
-	useEffect(() => {
-		if (!modelMenuOpen) {
-			setTypedModel('');
-			setHighlightedModelIdx(-1);
-			return;
-		}
-		setHighlightedModelIdx(-1);
-		const frame = requestAnimationFrame(() => {
-			modelFilterInputRef.current?.focus();
-			modelListRef.current
-				?.querySelector('[aria-checked="true"]')
-				?.scrollIntoView({ block: 'nearest' });
-		});
-		return () => cancelAnimationFrame(frame);
-	}, [modelMenuOpen]);
 
 	useEffect(() => {
 		if (!effortMenuOpen) return;
@@ -224,47 +184,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		});
 	}, [effortMenuOpen]);
 
-	const allModelOptions = useMemo(() => {
-		return availableModels.includes('') ? availableModels : ['', ...availableModels];
-	}, [availableModels]);
-	const filteredModels = useMemo(() => {
-		const q = typedModel.trim().toLowerCase();
-		// A saved custom ID belongs in the initial list, not in discovery's
-		// implicit substring matches when the user enters a different ID.
-		if (!q)
-			return currentModel && !allModelOptions.includes(currentModel)
-				? [currentModel, ...allModelOptions]
-				: allModelOptions;
-		return allModelOptions.filter((m) => (m || '(default)').toLowerCase().includes(q));
-	}, [allModelOptions, currentModel, typedModel]);
-	const MODEL_ROW_CAP = 60;
-	const displayedModels = useMemo(() => {
-		if (filteredModels.length <= MODEL_ROW_CAP) return filteredModels;
-		const head = filteredModels.slice(0, MODEL_ROW_CAP);
-		if (currentModel && filteredModels.includes(currentModel) && !head.includes(currentModel)) {
-			return [currentModel, ...head.slice(0, MODEL_ROW_CAP - 1)];
-		}
-		return head;
-	}, [filteredModels, currentModel]);
-
-	useEffect(() => {
-		setHighlightedModelIdx(-1);
-	}, [typedModel]);
-
-	useEffect(() => {
-		if (highlightedModelIdx < 0) return;
-		const item = modelListRef.current?.querySelector<HTMLElement>(
-			`[data-model-option-idx="${highlightedModelIdx}"]`
-		);
-		item?.scrollIntoView({ block: 'nearest' });
-	}, [highlightedModelIdx]);
-
 	if (!isVisible) {
 		return null;
 	}
 
 	const hasEfforts = !!onEffortChange && availableEfforts.some((e) => e !== '');
-	const showsThinking = thinkingMode !== undefined && !!onThinkingModeChange;
 	const clearOf = studio ? COMPOSER_CARD : undefined;
 	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
 	const inheritedModel = lastReportedModel || cliDefaultModel;
@@ -273,12 +197,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const modelLabel = studio
 		? displayedModel
 			? studioResolvedModelName(currentModel, inheritedModel)
-			: providerShownBeside
-				? // Nothing known: the pill says the CLI decides, below.
-					''
-				: provider
-					? `${cliName} default`
-					: 'Provider default'
+			: provider
+				? `${cliName} default`
+				: 'Provider default'
 		: currentModel || 'default';
 	// What the "Default" row stands for, and who decides it when Maestro cannot know.
 	const inheritedNote = (name: string | undefined, what: string) =>
@@ -328,20 +249,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 								</span>
 							) : (
-								<span className="max-w-[140px] truncate">
-									{modelLabel || (
-										<>
-											Model: CLI<span data-studio-pill-tail> default</span>
-										</>
-									)}
-								</span>
+								<span className="max-w-[140px] truncate">{modelLabel}</span>
 							)}
 						</button>
 						{modelMenuOpen && (
 							<AnchoredDropdownPortal
 								theme={theme}
 								anchorRef={modelTriggerRef}
-								contentKey={displayedModels.length}
+								contentKey={availableModels.length}
 								ariaLabel="Choose model"
 								portalAttr="model"
 								placement={menuPlacement}
@@ -384,153 +299,25 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 										className="border-b px-3 py-2"
 									/>
 								)}
-								<div
-									className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
-									style={{ borderColor: theme.colors.border }}
-								>
-									<Search
-										className="w-3 h-3 shrink-0 opacity-50"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										ref={modelFilterInputRef}
-										type="text"
-										value={typedModel}
-										onChange={(e) => setTypedModel(e.target.value)}
-										onKeyDown={(e) => {
-											e.stopPropagation();
-											if (e.key === 'Escape') {
-												setTypedModel('');
-												setModelMenuOpen(false);
-												modelTriggerRef.current?.focus();
-												return;
-											}
-											if (e.key === 'ArrowDown') {
-												if (displayedModels.length === 0) return;
-												e.preventDefault();
-												setHighlightedModelIdx((prev) =>
-													prev < displayedModels.length - 1 ? prev + 1 : 0
-												);
-												return;
-											}
-											if (e.key === 'ArrowUp') {
-												if (displayedModels.length === 0) return;
-												e.preventDefault();
-												setHighlightedModelIdx((prev) =>
-													prev > 0 ? prev - 1 : displayedModels.length - 1
-												);
-												return;
-											}
-											if (e.key !== 'Enter') return;
-											if (isImeComposing(e)) return;
-											if (
-												highlightedModelIdx >= 0 &&
-												highlightedModelIdx < displayedModels.length
-											) {
-												e.preventDefault();
-												onModelChange(displayedModels[highlightedModelIdx]);
-												setTypedModel('');
-												setModelMenuOpen(false);
-												modelTriggerRef.current?.focus();
-												return;
-											}
-											const next = typedModel.trim();
-											if (!next) return;
-											// If filter narrowed to an exact or single match, pick it; otherwise apply typed ID.
-											const target =
-												filteredModels.length === 1 && filteredModels[0] !== ''
-													? filteredModels[0]
-													: next;
-											onModelChange(target);
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-										}}
-										placeholder={
-											allModelOptions.length > 15
-												? `Filter ${allModelOptions.length} models or type ID...`
-												: 'Filter or type a model ID...'
-										}
-										aria-label="Filter models or enter a custom model ID"
-										className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
-										style={{ color: theme.colors.textMain }}
-									/>
-								</div>
-								<div
-									ref={modelListRef}
-									className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
-								>
-									{displayedModels.map((model, idx) => {
-										const isSelected = model === (currentModel || '');
-										const isHighlighted = idx === highlightedModelIdx;
-										return (
-											<button
-												key={model || '__default__'}
-												type="button"
-												role="menuitemradio"
-												aria-checked={isSelected}
-												data-model-option-idx={idx}
-												onMouseEnter={() => setHighlightedModelIdx(idx)}
-												onClick={() => {
-													onModelChange(model);
-													setModelMenuOpen(false);
-												}}
-												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-												style={{
-													color: isSelected ? theme.colors.accent : theme.colors.textMain,
-													backgroundColor:
-														isSelected || isHighlighted
-															? 'var(--studio-active, var(--bg-hover-wash))'
-															: undefined,
-												}}
-												title={model || '(default)'}
-											>
-												<span className="w-3.5 shrink-0 flex items-center justify-center">
-													{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-												</span>
-												<span
-													className={
-														studio && isSelected
-															? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
-															: 'truncate flex-1'
-													}
-													style={{ opacity: daybreakNameOpacity(daybreak, model) }}
-												>
-													{studio ? studioModelName(model) : model || '(default)'}
-												</span>
-												{studio && !model && (
-													<span data-studio-default-note>
-														{inheritedNote(
-															inheritedModel && studioModelName(inheritedModel),
-															'model'
-														)}
-													</span>
-												)}
-												<DaybreakModelMark theme={theme} control={daybreak} model={model} />
-											</button>
-										);
-									})}
-									{filteredModels.length > displayedModels.length && (
-										<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-											Showing {displayedModels.length} of {filteredModels.length} models. Type to
-											filter.
-										</div>
+								<ModelChoices
+									theme={theme}
+									studio={studio}
+									availableModels={availableModels}
+									currentModel={currentModel}
+									defaultNote={inheritedNote(
+										inheritedModel && studioModelName(inheritedModel),
+										'model'
 									)}
-									{filteredModels.length === 0 && typedModel.trim() && (
-										<button
-											type="button"
-											onClick={() => {
-												onModelChange(typedModel.trim());
-												setTypedModel('');
-												setModelMenuOpen(false);
-											}}
-											className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-											style={{ color: theme.colors.accent }}
-										>
-											Use custom ID: {typedModel.trim()}
-										</button>
-									)}
-								</div>
+									daybreak={daybreak}
+									onPick={(model) => {
+										onModelChange(model);
+										setModelMenuOpen(false);
+									}}
+									onKeyboardClose={() => {
+										setModelMenuOpen(false);
+										modelTriggerRef.current?.focus();
+									}}
+								/>
 								{hiddenModelsNote && (
 									<p
 										className="border-t px-3 py-1.5 text-2xs"
@@ -544,7 +331,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						)}
 					</div>
 				)}
-			{(hasEfforts || showsThinking) && (
+			{hasEfforts && (
 				<div className="relative" ref={effortMenuRef} data-tour="effort-selector">
 					<button
 						ref={effortTriggerRef}
@@ -571,8 +358,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						<span>
 							{!studio ? (
 								currentEffort || 'default'
-							) : !hasEfforts ? (
-								'Thinking'
 							) : displayedEffort ? (
 								<>
 									{studioEffortName(displayedEffort)}
@@ -599,7 +384,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? (hasEfforts ? 'Effort' : 'Thinking') : 'Effort:'}
+								label={studio ? 'Effort' : 'Effort:'}
 								variant="row"
 							/>
 							<div
@@ -638,83 +423,48 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									}
 								}}
 							>
-								{hasEfforts &&
-									availableEfforts.map((effort) => {
-										const isSelected = effort === currentEffort;
-										return (
-											<button
-												key={effort}
-												type="button"
-												role="menuitemradio"
-												aria-checked={isSelected}
-												onClick={() => {
-													onEffortChange?.(effort);
-													setEffortMenuOpen(false);
-													effortTriggerRef.current?.focus();
-												}}
-												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
-												style={{
-													color: isSelected
-														? studio
-															? theme.colors.accent
-															: theme.colors.warning
-														: theme.colors.textMain,
-													backgroundColor: isSelected
-														? 'var(--studio-active, var(--bg-hover-wash))'
-														: undefined,
-												}}
-											>
-												<span className="w-3.5 shrink-0 flex items-center justify-center">
-													{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-												</span>
-												<span className="truncate flex-1">
-													{studio ? studioEffortName(effort) : effort || '(default)'}
-												</span>
-												{studio && !effort && (
-													<span data-studio-default-note>
-														{inheritedNote(
-															cliDefaultEffort && studioEffortName(cliDefaultEffort),
-															'effort'
-														)}
-													</span>
-												)}
-											</button>
-										);
-									})}
-								{showsThinking && (
-									<>
-										<div data-studio-effort-section>
-											<span>Show thinking</span>
-											{thinkingKeys && <ShortcutKeys theme={theme} keys={thinkingKeys} />}
-										</div>
-										{THINKING_CHOICES.map(({ mode, label }) => (
-											<button
-												key={mode}
-												type="button"
-												role="menuitemradio"
-												aria-checked={mode === thinkingMode}
-												onClick={() => {
-													onThinkingModeChange?.(mode);
-													setEffortMenuOpen(false);
-													effortTriggerRef.current?.focus();
-												}}
-												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
-												style={{
-													color: theme.colors.textMain,
-													backgroundColor:
-														mode === thinkingMode ? 'var(--studio-active)' : undefined,
-												}}
-											>
-												<span className="w-3.5 shrink-0 flex items-center justify-center">
-													{mode === thinkingMode && (
-														<Check className="w-3 h-3" aria-hidden="true" />
+								{availableEfforts.map((effort) => {
+									const isSelected = effort === currentEffort;
+									return (
+										<button
+											key={effort}
+											type="button"
+											role="menuitemradio"
+											aria-checked={isSelected}
+											onClick={() => {
+												onEffortChange?.(effort);
+												setEffortMenuOpen(false);
+												effortTriggerRef.current?.focus();
+											}}
+											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
+											style={{
+												color: isSelected
+													? studio
+														? theme.colors.accent
+														: theme.colors.warning
+													: theme.colors.textMain,
+												backgroundColor: isSelected
+													? 'var(--studio-active, var(--bg-hover-wash))'
+													: undefined,
+											}}
+										>
+											<span className="w-3.5 shrink-0 flex items-center justify-center">
+												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
+											</span>
+											<span className="truncate flex-1">
+												{studio ? studioEffortName(effort) : effort || '(default)'}
+											</span>
+											{studio && !effort && (
+												<span data-studio-default-note>
+													{inheritedNote(
+														cliDefaultEffort && studioEffortName(cliDefaultEffort),
+														'effort'
 													)}
 												</span>
-												<span className="truncate flex-1">{label}</span>
-											</button>
-										))}
-									</>
-								)}
+											)}
+										</button>
+									);
+								})}
 							</div>
 						</AnchoredDropdownPortal>
 					)}
