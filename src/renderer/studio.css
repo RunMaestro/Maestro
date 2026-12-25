@@ -4249,15 +4249,76 @@ html[data-studio][data-phone='true'] [data-studio-session-menu] {
 	}
 }
 
-/* Match the selector edges across both color modes. */
+/* The composer's settings are quiet words, not a row of outlined pills. Each
+   takes a wash under the pointer and while its menu is open. */
 html[data-studio]
 	[data-composer-card]
-	:is([data-tour='provider-selector'], [data-tour='model-selector'], [data-tour='effort-selector'])
-	> button,
-html[data-studio]
-	[data-composer-card]
-	:is([data-permission-mode], [data-composer-toggle='thinking']) {
-	border: 1px solid var(--studio-line-strong) !important;
+	:is(
+		[data-tour='provider-selector'] > button,
+		[data-tour='model-selector'] > button,
+		[data-tour='effort-selector'] > button,
+		[data-permission-mode],
+		[data-composer-toggle='thinking']
+	) {
+	border: 0 !important;
+	background-color: transparent !important;
+	padding-inline: 7px;
+
+	&:is(:hover, [aria-expanded='true']) {
+		background-color: var(--studio-active) !important;
+	}
+}
+
+html[data-studio] [data-composer-card] [data-composer-pickers] button > svg:first-child {
+	display: none;
+}
+
+/* Reasoning sits under effort in the same menu, below its own small heading. */
+html[data-studio] [data-studio-effort-section] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 5px;
+	padding: 9px 12px 4px;
+	border-top: 1px solid var(--studio-line);
+	font-size: var(--studio-label);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-palette-section] {
+	padding: 12px 18px 5px;
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+/* The folded phone composer keeps attach, what will run, and send on its one row. */
+html[data-studio][data-phone='true'] [data-studio-mobile-composer-pill] {
+	padding: 2px 4px !important;
+	gap: 0 !important;
+
+	& [data-studio-dock-attach] {
+		width: 44px;
+		height: 44px;
+	}
+
+	& [data-studio-dock-model] {
+		max-width: 132px;
+		min-height: 44px;
+		padding-inline: 8px;
+		font-size: 13px;
+	}
+
+	& [data-studio-dock-send] {
+		width: 40px;
+		height: 40px;
+		position: relative;
+
+		&::after {
+			content: '';
+			position: absolute;
+			inset: -2px;
+		}
+	}
 }
 
 /* The greeting's provider and folder line is secondary text. textDim is a
@@ -4654,6 +4715,13 @@ html[data-studio] [data-studio-sidebar-actions] {
 	position: relative;
 }
 
+/* Room for a title of about thirty characters at the saved default width. */
+@media (min-width: 1201px) {
+	html[data-studio]:not([data-phone]) [data-panel='left'][data-collapsed='false'] {
+		min-width: 288px;
+	}
+}
+
 /* Keep creation and search in reach while the list reveals a low row. */
 html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-actions] {
 	flex-shrink: 0;
@@ -4665,7 +4733,7 @@ html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-a
 @media (max-height: 820px), (max-width: 1100px) {
 	html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-actions] {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 34px 34px;
+		grid-template-columns: minmax(0, 1fr) 34px;
 		gap: 3px;
 		padding-inline: 9px;
 
@@ -4976,6 +5044,67 @@ html[data-studio][data-theme-mode='light'] {
 
 	& [data-studio-status-word='failed'] {
 		color: color-mix(in srgb, var(--error) 65%, var(--text-main)) !important;
+	}
+}
+
+/* A row with something to say takes a second line for it: the state, then when.
+   Its title keeps the whole first line, as every other title does. */
+html[data-studio] [data-studio-threads-section] [data-studio-thread][data-status] {
+	height: auto;
+	min-height: 50px;
+
+	& > button[title] {
+		flex-wrap: wrap;
+		align-content: center;
+		row-gap: 2px;
+	}
+
+	& [data-studio-thread-time] {
+		flex: 0 0 100%;
+		padding-left: 24px;
+		display: flex !important;
+	}
+}
+
+html[data-studio] [data-studio-status-age] {
+	margin-left: auto;
+	color: var(--studio-faint);
+}
+
+html[data-studio] [data-panel='left'] [data-nav-key]:has([data-row-status]) {
+	min-height: 50px;
+
+	& > .row-main {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+
+	& > .row-main > .row-title {
+		flex: 1 1 100%;
+		max-width: 100%;
+	}
+
+	& [data-row-status] {
+		display: flex;
+		flex: 0 0 100%;
+		padding-left: 24px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-panel='left'] [data-nav-key] [data-row-status] {
+	padding-left: 21px;
+}
+
+/* Another turn's card stands on the dock's straight edge, clear of its corner. */
+html[data-studio][data-phone='true'] [data-studio-folded-status] .status-pill-container {
+	margin-right: 1.25rem;
+}
+
+html[data-studio][data-phone='true'] [data-studio-thread][data-status] {
+	min-height: 56px;
+
+	& [data-studio-thread-time] {
+		padding-left: 42px;
 	}
 }
 
@@ -7158,6 +7287,11 @@ html[data-studio][data-phone='true'] [data-studio-worktree-form] :is(input, butt
 }
 
 /* First run: what the agent may do, chosen before the first thread exists. */
+html[data-studio] [data-studio-first-run] button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
 html[data-studio] [data-studio-first-run] fieldset {
 	display: grid;
 	gap: 2px;

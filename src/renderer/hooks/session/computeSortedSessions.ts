@@ -12,6 +12,7 @@ import {
 	groupConversationsByProject,
 	isArchivedConversation,
 	isStudioProjectThread,
+	isUntouchedThread,
 } from '../../utils/studioThreads';
 
 /**
@@ -176,7 +177,9 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 
 	const studioThreadGroups = studio
 		? groupConversationsByProject(
-				sessions.filter(isStudioProjectThread),
+				sessions.filter(
+					(s) => isStudioProjectThread(s) && (s.id === activeSessionId || !isUntouchedThread(s))
+				),
 				showUnreadAgentsOnly ? [] : (studioProjectFolders ?? [])
 			)
 		: [];
