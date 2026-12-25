@@ -438,13 +438,22 @@ const TOAST_MEDIA_PLAYER_GAP = 8;
 /** The phone stack is pinned `left-3 right-3`, so its gutter is 0.75rem. */
 const TOAST_PHONE_GUTTER = 12;
 
-/** Where the conversation starts: past the Left Bar, or the window's edge when a review covers both. */
-function conversationLeft(): number {
+/**
+ * Where the conversation starts: past the Left Bar and under its header, tabs
+ * and any failure bar. A review that covers the window has its buttons at the
+ * top, so there the lane is its lower left corner instead.
+ */
+function conversationLane(): { left: number; top: number | null } {
 	const sidebar = document.querySelector('[data-panel="left"]')?.getBoundingClientRect().right ?? 0;
 	const review = document
 		.querySelector('[data-modal-resize-key="git-diff"]')
 		?.getBoundingClientRect().left;
-	return review !== undefined && review < sidebar ? review : sidebar;
+	if (review !== undefined && review < sidebar) return { left: review, top: null };
+	let scroller = document.querySelector('[data-transcript-rows]')?.parentElement;
+	while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
+		scroller = scroller.parentElement;
+	}
+	return { left: sidebar, top: scroller?.getBoundingClientRect().top ?? 48 };
 }
 
 export const ToastContainer = memo(function ToastContainer({
@@ -471,14 +480,17 @@ export const ToastContainer = memo(function ToastContainer({
 	// On ALL phone layouts, anchor toasts cleanly at the top edge below `--maestro-top-inset`
 	// so they never float mid-screen above the composer/keyboard and never cover the tab switcher.
 	const studioMobileTopToast = phone;
-	const stackAtTop = studioMobileTopToast || (isTop && !phone);
-	// Studio's right edge holds the review's buttons and the Files panel, so its
-	// toasts stand at the bottom left of the conversation instead, where only
-	// text is. A corner the user picked is kept.
-	const studioLeft =
+	// Studio's right edge holds the review's buttons and the Files panel, and the
+	// end of a conversation is what is being read, so its toasts stand at the top
+	// left of the transcript, over the oldest text on screen. A corner the user
+	// picked is kept.
+	const studioLane =
 		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0
-			? conversationLeft()
+			? conversationLane()
 			: null;
+	const studioLeft = studioLane ? studioLane.left : null;
+	const stackAtTop =
+		studioMobileTopToast || (studioLane ? studioLane.top !== null : isTop && !phone);
 	const stackAtLeft = studioLeft !== null || (isLeft && !phone);
 	const widthDimensions = phone
 		? null
@@ -548,11 +560,13 @@ export const ToastContainer = memo(function ToastContainer({
 	// the stack. Every other stack only has to clear the title bar. Interactive
 	// toasts over the strip swallowed the clicks meant for its tabs.
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
-	const topOffset = studioMobileTopToast
-		? 56
-		: !stackAtLeft && rightPanelOpen
-			? TOAST_TAB_STRIP_CLEARANCE
-			: TOAST_TOP_OFFSET;
+	const topOffset = studioLane?.top
+		? studioLane.top + TOAST_STACK_GAP
+		: studioMobileTopToast
+			? 56
+			: !stackAtLeft && rightPanelOpen
+				? TOAST_TAB_STRIP_CLEARANCE
+				: TOAST_TOP_OFFSET;
 	const bottomOffset = TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift);
 	// The scroller is padded (one stack gap above and below, the gutter at the
 	// sides) and pulled back out by the same negative margin, so the toasts sit
@@ -616,7 +630,9 @@ export const ToastContainer = memo(function ToastContainer({
 						? { left: (studioLeft ?? 0) + TOAST_VIEWPORT_GUTTER }
 						: { right: TOAST_VIEWPORT_GUTTER }),
 				pointerEvents: 'none',
-				zIndex: Z_LAYERS.TOAST,
+				// Over a conversation, an open menu draws above a toast. Over a dialog the
+				// toast stays on top, since it may be about what the dialog just did.
+				zIndex: studioLane?.top && !document.querySelector('.modal-overlay') ? 45 : Z_LAYERS.TOAST,
 				fontFamily,
 				paddingBottom: phone
 					? `calc(env(safe-area-inset-bottom, 0px) + ${TOAST_STACK_GAP}px)`

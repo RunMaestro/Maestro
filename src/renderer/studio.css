@@ -7566,3 +7566,14 @@ html[data-studio][data-phone='true'] [data-studio-failure-cause] button {
 html[data-studio][data-phone='true'] [data-studio-turn-pills] {
 	display: none;
 }
+
+/* A queued message's effort is a label here, not a warning. */
+html[data-studio] [data-queued-list] [data-testid='turn-effort-pill'] {
+	color: var(--text-main) !important;
+	background-color: transparent !important;
+}
+
+/* The thread and group named on a toast are read, not decoded by color. */
+html[data-studio] [data-testid='toast-stack'] span:is(.rounded, .rounded-full).py-0\.5 {
+	color: var(--text-main) !important;
+}
