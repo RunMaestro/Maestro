@@ -68,6 +68,19 @@ beforeEach(() => {
 });
 
 describe('handleImportAgent', () => {
+	it('names the queued messages the desktop did not take', async () => {
+		importAgentIntoDesktop.mockResolvedValue({
+			ok: true,
+			receipt: { agentId: 'agent-1', queued: 0, notices: ['not queued'], refusedQueue: [0] },
+		});
+		run(wire);
+		await flush();
+		expect(send).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ queued: 0, notices: ['not queued'], refusedQueue: [0] })
+		);
+	});
+
 	it('reads the wire the way the headless host does and replies with the new agent', async () => {
 		importAgentIntoDesktop.mockResolvedValue({
 			ok: true,

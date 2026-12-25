@@ -308,7 +308,8 @@ export async function importAgentIntoDesktop(
 
 	const sleep = deps.sleep ?? defaultSleep;
 	let queued = 0;
-	for (const item of input.queue ?? []) {
+	const refusedQueue: number[] = [];
+	for (const [place, item] of (input.queue ?? []).entries()) {
 		let result: ImportEnqueueResult = { success: false };
 		for (let attempt = 1; attempt <= IMPORT_ENQUEUE_ATTEMPTS; attempt++) {
 			result = await deps.enqueue(
@@ -325,6 +326,7 @@ export async function importAgentIntoDesktop(
 		}
 		if (result.success) queued += 1;
 		else {
+			refusedQueue.push(place);
 			notices.push(
 				`A queued message for tab ${item.tabId} was not queued: ${result.error ?? 'the desktop refused it'}`
 			);
@@ -332,6 +334,11 @@ export async function importAgentIntoDesktop(
 	}
 	return {
 		ok: true,
-		receipt: { agentId: agent.id, queued, ...(notices.length > 0 ? { notices } : {}) },
+		receipt: {
+			agentId: agent.id,
+			queued,
+			...(notices.length > 0 ? { notices } : {}),
+			...(refusedQueue.length > 0 ? { refusedQueue } : {}),
+		},
 	};
 }

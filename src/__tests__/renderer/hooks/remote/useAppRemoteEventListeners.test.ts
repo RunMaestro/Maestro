@@ -1741,6 +1741,30 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
 		});
 
+		it('keeps a message the host did not take, held', async () => {
+			const session = createMockSession({
+				id: 'agent',
+				executionQueue: [
+					{ id: 'q1', timestamp: 1, tabId: 't', type: 'message', text: 'moves' },
+					{ id: 'q2', timestamp: 2, tabId: 't', type: 'message', text: 'refused' },
+				] as any,
+			});
+			const { setSessions } = setup([session]);
+
+			dispatchPatch(session.id, {
+				liftedTo: pointer,
+				liftedQueueItemIds: ['q1'],
+				keptQueueItemIds: ['q2'],
+			});
+			await flush();
+
+			const [updated] = applyUpdate(setSessions, [session]);
+			expect(updated.executionQueue).toEqual([
+				expect.objectContaining({ id: 'q2', text: 'refused', paused: true }),
+			]);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
 		it('ends the automatic retry of a message that moved to the host queue, and keeps any other', async () => {
 			const session = createMockSession({
 				id: 'agent',
