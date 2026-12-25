@@ -50,8 +50,22 @@ function explainRefusal(error: string): string {
 	return describeFailure('Not sent', error).message;
 }
 
+/** The recorded reason of a refused delivery, in the user's words. */
+function describeCause(cause: string | undefined): string {
+	if (!cause) return 'The reason was not recorded.';
+	if (/renderer refused|busy|unavailable|held/i.test(cause))
+		return 'The app could not hand it to the chat at that moment.';
+	if (/changed|no longer|closed|revoked/i.test(cause))
+		return 'The chat or the rule changed while it was on its way.';
+	if (/disabled|switched off|PianolaDisabled/i.test(cause)) return 'Pianola was being turned off.';
+	return `Maestro reported: ${cause}`;
+}
+
 /** What became of the reply on record: sent and lost, or sent and unconfirmed. */
-function describeEarlierReply({ text, from, fate }: EarlierReply, rule?: PianolaRule): string {
+function describeEarlierReply(
+	{ text, from, fate, cause }: EarlierReply,
+	rule?: PianolaRule
+): string {
 	const who =
 		from === 'you'
 			? 'Your answer'
@@ -61,7 +75,7 @@ function describeEarlierReply({ text, from, fate }: EarlierReply, rule?: Pianola
 					? `The answer from your rule "${ruleTitle(rule)}"`
 					: 'The answer from a rule';
 	return fate === 'refused'
-		? `${who} did not reach the agent: "${text}"`
+		? `${who}, "${text}", did not reach the agent. ${describeCause(cause)}`
 		: `${who} may or may not have arrived: "${text}". Read the chat before you reply, so the agent does not get it twice.`;
 }
 
@@ -72,6 +86,7 @@ function QuestionCard({
 	focused,
 	onOpen,
 	onMakeRule,
+	onEditRule,
 }: {
 	question: OpenQuestion;
 	/** The rule that sent this here, while it still exists. */
@@ -82,6 +97,7 @@ function QuestionCard({
 	focused: boolean;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
+	onEditRule: (rule: PianolaRule) => void;
 }) {
 	const [answer, setAnswer] = useState('');
 	const [busy, setBusy] = useState(false);
@@ -207,6 +223,16 @@ function QuestionCard({
 						}
 					>
 						{describeEarlierReply(earlierReply, rule)}
+						{earlierReply.fate === 'refused' && (
+							<p className="mt-1">
+								{question.stillAsks
+									? 'This chat has not moved on. It still waits for an answer.'
+									: 'Open the chat first to see whether it still waits.'}
+								{question.stillAsks &&
+									question.busyElsewhere &&
+									` ${question.agentName} is working in another chat, so a reply goes out when that is done.`}
+							</p>
+						)}
 					</Notice>
 				</div>
 			)}
@@ -306,7 +332,12 @@ function QuestionCard({
 					<PnlButton kind="quiet" onClick={() => onOpen(question.agentId, question.tabId)}>
 						Open chat
 					</PnlButton>
-					{!highRisk && (
+					{rule && (
+						<PnlButton kind="quiet" onClick={() => onEditRule(rule)}>
+							Open the rule
+						</PnlButton>
+					)}
+					{!highRisk && !rule && (
 						<PnlButton
 							kind="quiet"
 							title="Write a rule so Pianola answers this next time"
@@ -435,6 +466,7 @@ export function NeedsYou({
 	focusId,
 	onOpen,
 	onMakeRule,
+	onEditRule,
 }: {
 	needs: NeedsData;
 	/** How many cards there are, the number every other surface shows. */
@@ -451,8 +483,26 @@ export function NeedsYou({
 	focusId?: string;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
+	onEditRule: (rule: PianolaRule) => void;
 }) {
 	const { questions, prompts, stopped, earlier } = needs;
+	const card = (question: OpenQuestion): ReactNode => (
+		<QuestionCard
+			key={question.id}
+			question={question}
+			focused={question.id === focusId}
+			rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
+			timesAsked={
+				decisions.filter(
+					(record) =>
+						!record.dryRun && record.classification.topic === question.record.classification.topic
+				).length
+			}
+			onOpen={onOpen}
+			onMakeRule={onMakeRule}
+			onEditRule={onEditRule}
+		/>
+	);
 	return (
 		<div>
 			<Section title="Needs you">
@@ -460,29 +510,14 @@ export function NeedsYou({
 					<p className="pnl-soft">{idleText}</p>
 				) : (
 					<div className="pnl-stack">
+						{questions.filter((question) => question.highRisk).map(card)}
 						{stopped.map((stoppage) => (
 							<StoppedCard key={stoppage.key} stoppage={stoppage} onOpen={onOpen} />
 						))}
 						{asks.map((ask) => (
 							<AskCard key={ask.id} ask={ask} onOpen={onOpen} />
 						))}
-						{questions.map((question) => (
-							<QuestionCard
-								key={question.id}
-								question={question}
-								focused={question.id === focusId}
-								rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
-								timesAsked={
-									decisions.filter(
-										(record) =>
-											!record.dryRun &&
-											record.classification.topic === question.record.classification.topic
-									).length
-								}
-								onOpen={onOpen}
-								onMakeRule={onMakeRule}
-							/>
-						))}
+						{questions.filter((question) => !question.highRisk).map(card)}
 						{approval}
 						{stuckTasks.map((task) => (
 							<StuckTaskCard key={task.key} task={task} onOpen={onOpen} />

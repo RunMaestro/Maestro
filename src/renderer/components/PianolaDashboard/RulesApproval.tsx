@@ -86,7 +86,9 @@ export function RulesApproval({
 													{kind !== 'added' && !switched && (
 														<del>{sentence(before ?? rule, names)}</del>
 													)}
-													{kind !== 'removed' && <ins>{sentence(rule, names)}</ins>}
+													{kind !== 'removed' && (
+														<ins data-switched={switched || undefined}>{sentence(rule, names)}</ins>
+													)}
 												</>
 											)}
 										</li>

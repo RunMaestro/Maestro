@@ -9,6 +9,7 @@ import type { PianolaProfiles } from '../../../shared/pianola/storage';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
+import { PnlButton } from './controls';
 import type { StoppedChat } from './needs';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 
@@ -31,6 +32,10 @@ export function JudgeStep({
 	const [saving, setSaving] = useState(false);
 	const [profiles, setProfiles] = useState<PianolaProfiles | string | null>(null);
 	const inUse = judgeInUse(judge) && !down;
+	const allow = (allowed: boolean): void => {
+		setSaving(true);
+		void setJudgeAnswers(allowed).finally(() => setSaving(false));
+	};
 	const saved = judge.everywhere || judge.projects.length > 0;
 	const where = judge.everywhere ? '' : ` in ${judge.projects.map(folder).join(', ')}`;
 	return (
@@ -40,7 +45,7 @@ export function JudgeStep({
 					<div className="font-medium">
 						{inUse
 							? `No rule fits: ${judgeName} may answer${where}`
-							: 'No rule fits: nothing is judged'}
+							: 'No rule fits: the question comes to you'}
 					</div>
 					<div className="pnl-soft">
 						{down
@@ -49,7 +54,7 @@ export function JudgeStep({
 								? 'Switched off. Every question no rule fits comes to you.'
 								: saved
 									? `${judgeName} reads your decision profile, a saved summary of how you tend to answer. If that makes the answer clear, it replies by itself. If not, or after a minute, the question comes to you.`
-									: 'Allowed, but not in use. It needs a decision profile, a saved summary of how you tend to answer, and you have none.'}
+									: 'Not in use yet. Pianola could answer some of these itself, but only from a decision profile: a summary of how you tend to answer. It drafts one from the questions you answer here and offers it on this page. Nothing changes until you accept it.'}
 					</div>
 					{saved && (
 						<details
@@ -86,16 +91,20 @@ export function JudgeStep({
 					)}
 				</div>
 				<div className="pnl-rule-tools">
-					<ToggleSwitch
-						theme={theme}
-						checked={judge.allowed}
-						disabled={saving || (!judge.allowed && !canConfigure)}
-						ariaLabel="Let questions no rule fits be answered from your decision profile"
-						onChange={(allowed) => {
-							setSaving(true);
-							void setJudgeAnswers(allowed).finally(() => setSaving(false));
-						}}
-					/>
+					{judge.allowed && !saved ? (
+						// A switch that is on would claim something is judged.
+						<PnlButton kind="quiet" disabled={saving} onClick={() => allow(false)}>
+							Never judge
+						</PnlButton>
+					) : (
+						<ToggleSwitch
+							theme={theme}
+							checked={judge.allowed}
+							disabled={saving || (!judge.allowed && !canConfigure)}
+							ariaLabel="Let questions no rule fits be answered from your decision profile"
+							onChange={allow}
+						/>
+					)}
 				</div>
 			</div>
 		</li>

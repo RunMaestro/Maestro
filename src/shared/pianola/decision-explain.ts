@@ -6,6 +6,7 @@
  * author: a reply is "yours" only when the record says a human sent it.
  */
 
+import { PIANOLA_DISMISSED_ACTION } from './pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from './storage';
 
 /** How a question ended up, for labels, colors and filters. */
@@ -75,6 +76,8 @@ export function explainDecision(
 			outcome: 'dry-run',
 			why: `Dry run, nothing was sent. ${why}`,
 		};
+	if (decision.reason === PIANOLA_DISMISSED_ACTION)
+		return { outcome: 'dismissed', why: 'You closed it without a reply.' };
 	if (decision.action === 'ignore') return { outcome: 'ignored', why };
 
 	if (life) {

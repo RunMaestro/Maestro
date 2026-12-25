@@ -24,6 +24,9 @@ export interface PortfolioSnapshot {
 	programs: readonly PianolaProgram[];
 }
 
+/** `paused` by the user, or `stopped` because nothing moves it along. */
+export type ProgramHalt = 'paused' | 'stopped';
+
 /** An open founder ask, with what Pianola needs the user to decide. */
 export interface AskRow {
 	id: string;
@@ -33,6 +36,7 @@ export interface AskRow {
 	requestedAction?: string;
 	programId?: string;
 	programTitle?: string;
+	halt?: ProgramHalt;
 	/** Who asked, while that agent still exists. */
 	agentId?: string;
 	tabId?: string;
@@ -58,6 +62,7 @@ export interface StuckTaskRow {
 	tabId?: string;
 	agentName?: string;
 	programId?: string;
+	halt?: ProgramHalt;
 	programTitle?: string;
 	planId?: string;
 	taskId?: string;
@@ -177,6 +182,17 @@ export function deriveResults(
 	return groupByProgram(rows, titleById);
 }
 
+/** Why nothing follows after a card of this program is settled, or undefined while it runs. */
+const haltOf = (
+	programs: readonly PianolaBriefProgram[] | undefined,
+	id: string | undefined
+): ProgramHalt | undefined => {
+	const program = programs?.find((entry) => entry.id === id);
+	if (!program) return undefined;
+	if (program.status !== 'active') return 'paused';
+	return program.loop.supervised ? undefined : 'stopped';
+};
+
 /** How many of a program's cards wait on the user, counted the way "Needs you" lists them. */
 export const programNeeds = (
 	{ asks, stuckTasks }: Pick<PortfolioData, 'asks' | 'stuckTasks'>,
@@ -217,6 +233,7 @@ export function derivePortfolio(
 			severity: ask.severity,
 			requestedAction: ask.requestedAction,
 			programId: ask.programId,
+			halt: haltOf(brief?.programs, ask.programId),
 			...(ask.agentId && nameById.has(ask.agentId)
 				? { agentId: ask.agentId, tabId: ask.tabId }
 				: {}),
@@ -244,6 +261,7 @@ export function derivePortfolio(
 				? { agentId: item.agentId, tabId: item.tabId, agentName: nameById.get(item.agentId) }
 				: {}),
 			programId: item.programId,
+			halt: haltOf(brief?.programs, item.programId),
 			programTitle: item.programId
 				? (titleById.get(item.programId) ?? item.programTitle ?? item.programId)
 				: undefined,

@@ -39,6 +39,35 @@ export function usePianolaAction(): {
 	return { busy, error, run };
 }
 
+/** Said on the card itself, or the answer would look like it sets work in motion. */
+function HaltedProgram({ row }: { row: Pick<AskRow, 'halt' | 'programId'> }) {
+	const { busy, error, run } = usePianolaAction();
+	const { halt, programId } = row;
+	if (!halt || !programId) return null;
+	const { pianola } = window.maestro;
+	return (
+		<div className="pnl-halted">
+			<span>
+				<strong>Program {halt}.</strong> Your choice will be saved, but nothing follows until you{' '}
+				{halt === 'paused' ? 'resume' : 'start'} it.
+			</span>
+			<PnlButton
+				disabled={busy}
+				onClick={() =>
+					void run(() =>
+						halt === 'paused'
+							? pianola.setProgramStatus(programId, 'active')
+							: pianola.superviseProgram(programId)
+					)
+				}
+			>
+				{halt === 'paused' ? 'Resume program' : 'Start program'}
+			</PnlButton>
+			{error && <FailureNotice what="That did not work" error={error} />}
+		</div>
+	);
+}
+
 /** An open request from a program: decide it, with an optional note, or dismiss it. */
 export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 	const [decision, setDecision] = useState('');
@@ -68,6 +97,7 @@ export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 				{ask.detail && <div className="pnl-quote mt-1">{ask.detail}</div>}
 				{ask.requestedAction && <p className="pnl-soft mt-1">Suggested: {ask.requestedAction}</p>}
 			</div>
+			<HaltedProgram row={ask} />
 			<form
 				className="pnl-reply"
 				onSubmit={(event) => {
@@ -216,6 +246,7 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 						: 'It has open findings. When they are settled, this closes by itself.'}
 				</p>
 			)}
+			<HaltedProgram row={task} />
 			{planId && taskId && mode === 'idle' && (
 				<div className="pnl-actions mt-3">
 					{!failed && !awaitingChecks && (
