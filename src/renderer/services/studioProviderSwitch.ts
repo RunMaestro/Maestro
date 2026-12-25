@@ -20,6 +20,8 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useUIStore } from '../stores/uiStore';
 import { useStudioThreadsStore } from '../stores/studioThreadsStore';
+import { useArchiveUndoStore } from '../stores/archiveUndoStore';
+import { isPhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { notifyToast } from '../stores/notificationStore';
 import { switchProviderWithoutConversion } from './providerTranslation';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
@@ -874,11 +876,16 @@ export async function archiveConversation(
 		return { archived: false, blockedReason: 'Failed to save archived thread state' };
 	}
 	if (!options?.silent) {
-		notifyToast({
-			type: 'info',
-			title: 'Thread archived',
-			message: `"${latest.name}" moved to Archived threads.`,
-		});
+		if (useUIStore.getState().leftSidebarOpen && !isPhoneLayout()) {
+			// Said in the Left Bar, where the row just left, with the way back.
+			useArchiveUndoStore.getState().offer({ id: sessionId, name: latest.name });
+		} else {
+			notifyToast({
+				type: 'info',
+				title: 'Thread archived',
+				message: `"${latest.name}" moved to Archived threads.`,
+			});
+		}
 	}
 	return { archived: true };
 }

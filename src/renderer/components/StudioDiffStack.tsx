@@ -8,7 +8,7 @@ import {
 	type ReactNode,
 } from 'react';
 import type { EventMap, RenderGutter } from 'react-diff-view';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { Theme } from '../types';
 import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { ImageDiffViewer } from './ImageDiffViewer';
@@ -18,7 +18,9 @@ import { projectFolderDisplayName } from '../utils/studioThreads';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { ConfirmModal } from './ConfirmModal';
+import { StudioDiffMenu } from './StudioDiffMenu';
 import { StudioFileDiff } from './StudioFileDiff';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { StudioCommitModal } from './StudioCommitModal';
 
 export interface StudioDiffReviewProps {
@@ -156,6 +158,13 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	const [commitOpen, setCommitOpen] = useState(false);
 	const [revertPaths, setRevertPaths] = useState<string[] | null>(null);
 	const paths = [...new Set(files.map(pathOf))];
+	const phone = usePhoneLayout();
+	const [notice, setNotice] = useState('');
+	useEffect(() => {
+		if (!notice) return;
+		const timer = setTimeout(() => setNotice(''), 8000);
+		return () => clearTimeout(timer);
+	}, [notice]);
 	const act = async (
 		action: 'stage' | 'unstage' | 'revert' | 'commit',
 		selected: string[],
@@ -176,7 +185,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						)
 					: await gitService[action](cwd, selected, sshRemoteId);
 			if (action === 'commit' && result.success) setCommitOpen(false);
-			// A staged file says so on its own row, so only the rest is announced.
+			// What worked is said here, beside the changes; only a failure interrupts.
 			if (!result.success) {
 				notifyToast({
 					color: 'red',
@@ -184,14 +193,14 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 					message: result.error || `git ${action} failed`,
 				});
 			} else if (action === 'revert') {
-				notifyToast({ color: 'green', title: 'Reverted', message: selected.join('\n') });
+				setNotice(selected.length === 1 ? 'Reverted 1 file' : `Reverted ${selected.length} files`);
 			} else if (action === 'commit') {
 				const committed = 'committed' in result && result.committed;
-				notifyToast({
-					color: 'green',
-					title: committed ? 'Committed' : 'Nothing to commit',
-					message: message!,
-				});
+				setNotice(
+					!committed
+						? 'Nothing to commit'
+						: `Committed ${selected.length} ${selected.length === 1 ? 'file' : 'files'}`
+				);
 			}
 		} catch (error) {
 			notifyToast({ color: 'red', title: `Git ${action} failed`, message: ipcErrorMessage(error) });
@@ -272,24 +281,22 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						{viewedCount} of {files.length} viewed
 					</span>
 				)}
+				{notice && (
+					<span role="status" style={{ color: theme.colors.success }}>
+						{notice}
+					</span>
+				)}
 				{onRefresh && (
 					<div className="ml-auto flex items-center gap-2" data-studio-diff-actions>
-						<button
-							type="button"
-							disabled={busy || paths.length === 0}
-							onClick={() => setRevertPaths(paths)}
-						>
-							Revert {bulk}
-						</button>
-						<button
-							type="button"
-							disabled={busy || paths.length === 0}
-							onClick={() => {
-								void act('stage', paths);
-							}}
-						>
-							Stage {bulk}
-						</button>
+						{!phone && (
+							<button
+								type="button"
+								disabled={busy || paths.length === 0}
+								onClick={() => void act('stage', paths)}
+							>
+								Stage {bulk}
+							</button>
+						)}
 						<button
 							type="button"
 							disabled={busy || paths.length === 0}
@@ -299,6 +306,27 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						>
 							Commit...
 						</button>
+						<StudioDiffMenu
+							theme={theme}
+							label="More for these changes"
+							items={[
+								...(phone
+									? [
+											{
+												label: `Stage ${bulk}`,
+												disabled: busy || paths.length === 0,
+												onSelect: () => void act('stage', paths),
+											},
+										]
+									: []),
+								{
+									label: `Revert ${bulk}...`,
+									disabled: busy || paths.length === 0,
+									danger: true,
+									onSelect: () => setRevertPaths(paths),
+								},
+							]}
+						/>
 					</div>
 				)}
 			</div>
@@ -324,6 +352,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 					data-open={listOpen}
 					data-studio-diff-files
 				>
+					<p style={{ color: theme.colors.textDim }}>Check a file off once you have viewed it</p>
 					<ul>
 						{files.map((file) => {
 							const path = pathOf(file);
@@ -359,6 +388,8 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						const path = pathOf(file);
 						const open = !collapsed.has(path);
 						const fullyStaged = staged?.get(path) === 'staged';
+						const stageAction = fullyStaged ? 'unstage' : 'stage';
+						const stageLabel = fullyStaged ? 'Unstage' : 'Stage';
 						return (
 							<section key={path || `file-${index}`} data-diff-file data-studio-diff-card={path}>
 								<div
@@ -396,25 +427,15 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										))}
 									</button>
 									{!file.isBinary && counts(stats.additions, stats.deletions)}
-									{onRefresh && (
-										<div className="flex items-center gap-2 shrink-0" data-studio-diff-actions>
+									{onRefresh && !phone && (
+										<div className="shrink-0" data-studio-diff-actions>
 											<button
 												type="button"
 												disabled={busy}
-												aria-label={`Revert ${path}`}
-												onClick={() => setRevertPaths([path])}
+												aria-label={`${stageLabel} ${path}`}
+												onClick={() => void act(stageAction, [path])}
 											>
-												Revert
-											</button>
-											<button
-												type="button"
-												disabled={busy}
-												aria-label={`${fullyStaged ? 'Unstage' : 'Stage'} ${path}`}
-												onClick={() => {
-													void act(fullyStaged ? 'unstage' : 'stage', [path]);
-												}}
-											>
-												{fullyStaged ? 'Unstage' : 'Stage'}
+												{stageLabel}
 											</button>
 										</div>
 									)}
@@ -428,19 +449,35 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										/>
 										Viewed
 									</label>
-									{onOpenFile && !file.isDeletedFile && (
-										<button
-											type="button"
-											onClick={() => onOpenFile(file.newPath)}
-											className="shrink-0 p-1 rounded hover:bg-[var(--bg-hover-wash)]"
-											title={`Open ${file.newPath} in a preview tab`}
-											aria-label={`Open ${file.newPath} in a preview tab`}
-										>
-											<ExternalLink
-												className="w-3.5 h-3.5"
-												style={{ color: theme.colors.textDim }}
-											/>
-										</button>
+									{(onRefresh || (onOpenFile && !file.isDeletedFile)) && (
+										<StudioDiffMenu
+											theme={theme}
+											label={`More for ${path}`}
+											items={[
+												...(onOpenFile && !file.isDeletedFile
+													? [{ label: 'Open file', onSelect: () => onOpenFile(file.newPath) }]
+													: []),
+												...(onRefresh && phone
+													? [
+															{
+																label: stageLabel,
+																disabled: busy,
+																onSelect: () => void act(stageAction, [path]),
+															},
+														]
+													: []),
+												...(onRefresh
+													? [
+															{
+																label: 'Revert changes...',
+																disabled: busy,
+																danger: true,
+																onSelect: () => setRevertPaths([path]),
+															},
+														]
+													: []),
+											]}
+										/>
 									)}
 								</div>
 								{open &&
@@ -468,6 +505,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 												theme={theme}
 												viewType={viewType}
 												review={review}
+												cwd={sshRemoteId ? undefined : cwd}
 											/>
 										))
 									))}
@@ -512,12 +550,20 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 					theme={theme}
 					cwd={cwd}
 					branch={branch}
-					files={allFiles.map((file) => ({ path: pathOf(file), notes: notesOf(file) }))}
+					files={allFiles.map((file) => ({
+						path: pathOf(file),
+						notes: notesOf(file),
+						own: threadPaths?.has(pathOf(file)),
+					}))}
 					initialSelection={
 						new Set(
-							scope === 'all' && stagedCount > 0
-								? allFiles.map(pathOf).filter((path) => staged?.has(path))
-								: paths
+							scope !== 'all'
+								? paths
+								: allFiles
+										.map(pathOf)
+										.filter((path) =>
+											stagedCount > 0 ? staged?.has(path) : (threadPaths?.has(path) ?? true)
+										)
 						)
 					}
 					unsentComments={unsentComments}

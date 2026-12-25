@@ -112,6 +112,7 @@ import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
+import { StudioSidebarNotices } from './StudioSidebarNotices';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { ArchivedThreadsDrawer, StudioProjectThreadsSection } from './StudioProjectThreadsSection';
@@ -3444,7 +3445,7 @@ function SessionListInner(props: SessionListProps) {
 						<OmpStudioSidebarDock theme={theme} />
 					</Suspense>
 				)}
-
+				{studio && leftSidebarOpen && <StudioSidebarNotices theme={theme} />}
 				<SidebarActions
 					theme={theme}
 					leftSidebarOpen={leftSidebarOpen}

@@ -7197,10 +7197,16 @@ html[data-studio] [data-studio-first-run] fieldset {
 /* A phone has room for one number column: the line's own number, old for a
    removed line and new for the rest. */
 html[data-studio][data-phone='true'] [data-studio-diff-stack] .diff-unified {
-	& col.diff-gutter-col:first-child,
-	& td.diff-gutter:nth-child(1):not(.diff-gutter-delete),
-	& td.diff-gutter-delete:nth-child(2) {
-		display: none;
+	& col.diff-gutter-col:first-child {
+		width: 0;
+	}
+
+	& td.diff-gutter:first-child {
+		width: 0;
+		padding: 0;
+		border: 0;
+		overflow: hidden;
+		font-size: 0;
 	}
 }
 
@@ -7637,4 +7643,210 @@ html[data-studio][data-phone='true'] {
 		padding-block: 14px 10px;
 		padding-left: 16px;
 	}
+}
+
+/* Notices keep their own strip above the Left Bar's footer: the list above gets
+   shorter, and nothing is covered. */
+html[data-studio] [data-studio-notices] {
+	flex: none;
+	font: 400 max(13px, 0.875rem)/1.45 var(--studio-ui);
+
+	& [data-studio-archive-undo] {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin: 6px 10px;
+		padding: 7px 10px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+
+		& > span {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		& > button {
+			flex: none;
+			font-weight: 600;
+		}
+	}
+
+	& [data-docked] {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 38vh;
+		overflow-y: auto;
+		padding: 6px 10px;
+
+		& > div {
+			width: 100% !important;
+			min-width: 0 !important;
+			max-width: 100% !important;
+		}
+
+		& .p-4 {
+			padding: 10px;
+			box-shadow: none;
+		}
+	}
+}
+
+/* A file's row keeps its name, its counts and one action; the rest is behind
+   the three dots. */
+html[data-studio] [data-studio-diff-stack] {
+	& [data-studio-diff-more] {
+		display: grid;
+		flex: none;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: 0;
+		border-radius: 6px;
+		place-items: center;
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& [data-studio-diff-files] > p {
+		padding: 2px 8px 6px;
+		font-size: max(12px, 0.8rem);
+	}
+
+	& [data-studio-diff-expand] {
+		display: block;
+		width: 100%;
+		min-height: 26px;
+		padding-inline: 12px;
+		background-color: var(--studio-hover);
+		font: 500 max(12px, 0.8rem)/1.4 var(--studio-ui);
+		text-align: left;
+
+		&:hover {
+			color: var(--text-main) !important;
+		}
+	}
+
+	& [data-studio-diff-comment] {
+		position: relative;
+		display: block;
+
+		& > svg {
+			position: absolute;
+			top: 50%;
+			left: 0;
+			transform: translateY(-50%);
+		}
+	}
+}
+
+html[data-studio] [data-studio-diff-menu] {
+	min-width: 11rem;
+	font: 400 max(13.5px, 0.9rem)/1.4 var(--studio-ui);
+
+	& [role='menuitem'] {
+		display: block;
+		width: 100%;
+		min-height: 34px;
+		padding-inline: 14px;
+		text-align: left;
+
+		&:hover:not(:disabled),
+		&:focus-visible {
+			background-color: var(--studio-hover);
+		}
+
+		&:disabled {
+			opacity: 0.5;
+		}
+	}
+}
+
+/* The commit's files, this thread's apart from the rest of the folder's. */
+html[data-studio] [data-studio-commit-files] {
+	max-height: 17rem;
+	overflow-y: auto;
+
+	& p {
+		padding: 6px 2px 4px;
+		font-weight: 500;
+	}
+
+	& ul {
+		max-height: none !important;
+	}
+}
+
+html[data-studio] [data-studio-clean-tree] [data-studio-diff-actions] + p {
+	margin-top: 12px;
+}
+
+/* Phone review: one line of totals, one of choices, then a line per file. */
+html[data-studio][data-phone='true'] [data-studio-diff-stack] {
+	& [data-studio-diff-summary] {
+		flex-wrap: nowrap;
+		margin-bottom: 0;
+
+		& [role='status'] {
+			display: none;
+		}
+	}
+
+	& [data-studio-diff-scopes] {
+		margin-bottom: 6px;
+	}
+
+	& [data-studio-diff-more] {
+		flex: none !important;
+		width: 44px;
+		height: 44px;
+	}
+
+	& [data-studio-diff-header] > .tabular-nums {
+		margin-right: 0;
+	}
+
+	& [data-studio-diff-header] {
+		flex-wrap: nowrap;
+		padding: 0 0 0 10px;
+
+		& > button[aria-expanded]:first-child {
+			flex: 1 1 0;
+			min-height: 44px;
+		}
+
+		& .font-mono {
+			overflow: hidden;
+			white-space: nowrap;
+
+			& > .truncate:first-child {
+				display: none;
+			}
+
+			& > :last-child {
+				flex-shrink: 1;
+			}
+		}
+	}
+
+	& [data-studio-diff-viewed] {
+		width: 44px;
+		padding: 0;
+		overflow: hidden;
+		font-size: 0;
+		justify-content: center;
+	}
+
+	& [data-studio-diff-expand] {
+		min-height: 44px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-diff-menu] [role='menuitem'] {
+	min-height: 48px;
 }

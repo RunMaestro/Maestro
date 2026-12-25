@@ -447,7 +447,12 @@ const TOAST_PHONE_GUTTER = 12;
 interface ConversationLane {
 	left: number;
 	top: number | null;
+	/** The Left Bar's own strip for notices, when it can be seen: nothing is covered there. */
+	dock: Element | null;
 }
+
+/** A dialog other than the review pane, which is a dialog that sits beside the thread. */
+const DIALOG_SELECTOR = '.modal-overlay:not(:has(> [data-modal-resize-key="git-diff"]))';
 
 function transcriptScroller(): Element | null {
 	let element = document.querySelector('[data-transcript-rows]')?.parentElement ?? null;
@@ -462,12 +467,22 @@ function conversationLane(): ConversationLane {
 	const review = document
 		.querySelector('[data-modal-resize-key="git-diff"]')
 		?.getBoundingClientRect().left;
-	if (review !== undefined && review < sidebar) return { left: review, top: null };
-	return { left: sidebar, top: transcriptScroller()?.getBoundingClientRect().top ?? 48 };
+	if (review !== undefined && review < sidebar) return { left: review, top: null, dock: null };
+	const dock = document.querySelector('[data-studio-toast-dock]');
+	const usable =
+		dock && dock.getBoundingClientRect().width >= 180 && !document.querySelector(DIALOG_SELECTOR);
+	return {
+		left: sidebar,
+		top: transcriptScroller()?.getBoundingClientRect().top ?? 48,
+		dock: usable ? dock : null,
+	};
 }
 
 /** The lane once laid out, kept current while tabs or a failure bar come and go. */
-function useConversationLane(enabled: boolean): ConversationLane | null {
+function useConversationLane(
+	enabled: boolean,
+	newestToastId: string | undefined
+): ConversationLane | null {
 	const [lane, setLane] = useState<ConversationLane | null>(null);
 	const activeSessionId = useSessionStore((s) => (enabled ? s.activeSessionId : null));
 	useLayoutEffect(() => {
@@ -475,14 +490,16 @@ function useConversationLane(enabled: boolean): ConversationLane | null {
 		const measure = () =>
 			setLane((current) => {
 				const next = conversationLane();
-				return current?.left === next.left && current.top === next.top ? current : next;
+				return current?.left === next.left && current.top === next.top && current.dock === next.dock
+					? current
+					: next;
 			});
 		measure();
 		const observer = new ResizeObserver(measure);
 		const scroller = transcriptScroller();
 		if (scroller) observer.observe(scroller);
 		return () => observer.disconnect();
-	}, [enabled, activeSessionId]);
+	}, [enabled, activeSessionId, newestToastId]);
 	return enabled ? lane : null;
 }
 
@@ -515,7 +532,8 @@ export const ToastContainer = memo(function ToastContainer({
 	// left of the transcript, over the oldest text on screen. A corner the user
 	// picked is kept.
 	const studioLane = useConversationLane(
-		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0
+		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0,
+		toasts[toasts.length - 1]?.id
 	);
 	const studioLeft = studioLane ? studioLane.left : null;
 	const stackAtTop =
@@ -623,6 +641,31 @@ export const ToastContainer = memo(function ToastContainer({
 
 	if (toasts.length === 0) return null;
 
+	if (studioLane?.dock) {
+		return createPortal(
+			<div
+				className="scrollbar-thin"
+				data-testid="toast-stack"
+				data-position={toastPosition}
+				data-docked
+				style={{ fontFamily }}
+			>
+				{[...toasts].reverse().map((toast) => (
+					<ToastItem
+						key={toast.id}
+						toast={toast}
+						theme={theme}
+						onRemove={removeToast}
+						onSessionClick={onSessionClick}
+						widthDimensions={null}
+						fromLeft
+					/>
+				))}
+			</div>,
+			studioLane.dock
+		);
+	}
+
 	// The stack grows away from its corner with the newest toast nearest the
 	// corner: toasts are appended, so a bottom stack renders in order and a top
 	// stack renders reversed.
@@ -661,7 +704,7 @@ export const ToastContainer = memo(function ToastContainer({
 				pointerEvents: 'none',
 				// Over a conversation, an open menu draws above a toast. Over a dialog the
 				// toast stays on top, since it may be about what the dialog just did.
-				zIndex: studioLane?.top && !document.querySelector('.modal-overlay') ? 45 : Z_LAYERS.TOAST,
+				zIndex: studioLane?.top && !document.querySelector(DIALOG_SELECTOR) ? 45 : Z_LAYERS.TOAST,
 				fontFamily,
 				paddingBottom: phone
 					? `calc(env(safe-area-inset-bottom, 0px) + ${TOAST_STACK_GAP}px)`
