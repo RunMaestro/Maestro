@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense } from 'react';
+import { memo } from 'react';
 import {
 	Archive,
 	ArchiveRestore,
@@ -28,10 +28,6 @@ import { StartupCommandIndicator } from './StartupCommandIndicator';
 import { StudioStatusMark, StudioStatusWord } from './StudioStatus';
 import { WindowBadge } from './WindowBadge';
 import { WizardIndicator } from './WizardIndicator';
-
-const PianolaNeedsBadge = lazy(() =>
-	import('../PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaNeedsBadge }))
-);
 
 export interface StudioRowProps {
 	session: Session;
@@ -243,11 +239,6 @@ export const StudioRow = memo(function StudioRow({
 						<span data-studio-row-side>{age}</span>
 					)}
 				</button>
-			)}
-			{session.isPianola && (
-				<Suspense fallback={null}>
-					<PianolaNeedsBadge theme={theme} />
-				</Suspense>
 			)}
 			<WizardIndicator active={wizardActive} generatingDocs={wizardGeneratingDocs} />
 			<WindowBadge windowNumber={windowNumber} />
