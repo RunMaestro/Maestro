@@ -23,7 +23,10 @@ import {
 } from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
-import { HOST_CANNOT_GUARD_REASON } from '../../../../shared/federationCommands';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	hostRefusalMessage,
+} from '../../../../shared/federationCommands';
 import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import {
 	parseWireAgentName,
@@ -184,6 +187,8 @@ function dispatchRefusal(
 			code: 'UNSUPPORTED',
 		};
 	}
+	const hostSaid = hostRefusalMessage(reason);
+	if (hostSaid) return { error: `Nothing was sent: ${hostSaid}`, code: 'DISPATCH_REFUSED' };
 	return {
 		error:
 			'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',

@@ -1093,10 +1093,15 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it.each([
-			['last-message-changed', 'LAST_MESSAGE_CHANGED'],
-			['host-cannot-guard', 'UNSUPPORTED'],
-			['busy', 'DISPATCH_REFUSED'],
-		])('answers a guarded send refused as %s with %s', async (reason, code) => {
+			['last-message-changed', 'LAST_MESSAGE_CHANGED', 'moved on'],
+			['host-cannot-guard', 'UNSUPPORTED', 'is hosted'],
+			[
+				'host-refused:The host has no such agent.',
+				'DISPATCH_REFUSED',
+				'Nothing was sent: The host has no such agent.',
+			],
+			['busy', 'DISPATCH_REFUSED', 'mid-turn'],
+		])('answers a guarded send refused as %s with %s', async (reason, code, says) => {
 			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false, reason });
 
 			const response = await sendAndAwaitReply({
@@ -1126,6 +1131,7 @@ describe('WebSocketMessageHandler', () => {
 				type: 'command_result',
 				success: false,
 				code,
+				error: expect.stringContaining(says),
 				requestId: 'req-guard',
 			});
 		});
