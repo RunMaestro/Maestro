@@ -17,7 +17,9 @@ import type {
 	PianolaSuggestionsFile,
 	PianolaSuggestionReview,
 	PianolaPlan,
+	PianolaProfiles,
 } from '../../shared/pianola/storage';
+import type { PianolaDamagedFile, PianolaFileId } from '../pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../ipc/handlers/pianola';
 import type { PianolaDecisionResolution } from '../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaScopeDeliveryResult } from '../../shared/pianola/pianola-scope-cycle';
@@ -65,6 +67,9 @@ export function createPianolaApi() {
 		getBrief: (): Promise<PianolaBrief> => ipcRenderer.invoke('pianola:get-brief'),
 		revisePlanTask: (planId: string, taskId: string, prompt?: string): Promise<PianolaPlan> =>
 			ipcRenderer.invoke('pianola:revise-plan-task', planId, taskId, prompt),
+		/** Accept a task that waits for review, as it is. */
+		approvePlanTask: (planId: string, taskId: string): Promise<PianolaPlan> =>
+			ipcRenderer.invoke('pianola:approve-plan-task', planId, taskId),
 		skipPlanTask: (planId: string, taskId: string): Promise<PianolaPlan> =>
 			ipcRenderer.invoke('pianola:skip-plan-task', planId, taskId),
 
@@ -75,6 +80,18 @@ export function createPianolaApi() {
 		/** Read revalidated proposals, accepted provenance and durable rule conflicts. */
 		getSuggestions: (): Promise<PianolaSuggestionsFile> =>
 			ipcRenderer.invoke('pianola:get-suggestions'),
+
+		/** Whether the judge may answer questions no rule fits. Returns the fresh watch state. */
+		setJudgeAnswers: (allowed: boolean): Promise<PianolaSupervisorSnapshot> =>
+			ipcRenderer.invoke('pianola:set-judge-answers', allowed),
+		/** The approved decision profiles the judge reads. */
+		getProfiles: (): Promise<PianolaProfiles> => ipcRenderer.invoke('pianola:get-profiles'),
+		/** Pianola's own files that cannot be read right now. */
+		getDamagedFiles: (): Promise<PianolaDamagedFile[]> =>
+			ipcRenderer.invoke('pianola:get-damaged-files'),
+		/** Rename a damaged file, keeping it as a backup next to where it was. */
+		setAsideFile: (id: PianolaFileId): Promise<{ backup: string }> =>
+			ipcRenderer.invoke('pianola:set-aside-file', id),
 
 		confirmDesktopOwner: (): Promise<void> => ipcRenderer.invoke('pianola:confirm-desktop-owner'),
 		/** The Web Login account that may choose watched agents from a browser. Set on the desktop only. */

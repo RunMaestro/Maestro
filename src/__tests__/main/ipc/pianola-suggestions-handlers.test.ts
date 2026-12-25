@@ -108,6 +108,8 @@ const store = vi.hoisted(() => ({
 	})),
 	writeSuggestions: vi.fn((suggestions: PianolaSuggestionsFile) => suggestions),
 	setProfile: vi.fn(),
+	readProfiles: vi.fn(() => ({ projects: {} })),
+	pianolaDir: () => '/no-pianola-data',
 }));
 vi.mock('../../../main/pianola/pianola-store-main', () => store);
 

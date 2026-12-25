@@ -66,6 +66,18 @@ export interface PianolaBriefItem {
 	decisionId?: string;
 	agentId?: string;
 	tabId?: string;
+	/** Tasks only: the instructions the task ran with. */
+	prompt?: string;
+	/** Tasks only: named checks still have to pass, so nobody can accept it by hand. */
+	awaitingChecks?: string[];
+}
+/** A planned task that has not started. */
+export interface PianolaBriefWaiting {
+	programId?: string;
+	planId: string;
+	planTitle: string;
+	taskId: string;
+	taskTitle: string;
 }
 export interface PianolaBriefInFlight {
 	programId?: string;
@@ -105,6 +117,7 @@ export interface PianolaBrief {
 	generatedAt: string;
 	needsMe: PianolaBriefItem[];
 	inFlight: PianolaBriefInFlight[];
+	waiting: PianolaBriefWaiting[];
 	verified: PianolaBriefVerified[];
 	programs: PianolaBriefProgram[];
 }
@@ -280,6 +293,7 @@ export function derivePianolaBrief(
 			since: a.createdAt,
 		}));
 	const inFlight: PianolaBriefInFlight[] = [];
+	const waiting: PianolaBriefWaiting[] = [];
 	const verified: PianolaBriefVerified[] = [];
 	for (const plan of plans)
 		for (const task of plan.tasks) {
@@ -298,7 +312,21 @@ export function derivePianolaBrief(
 					...common,
 					title: task.title,
 					detail: task.error,
+					agentId: task.agentId,
+					tabId: task.tabId,
+					prompt: task.prompt,
+					...(task.status === 'needs_review' && task.holdReason === 'acceptance'
+						? { awaitingChecks: task.requiredChecks ?? [] }
+						: {}),
 					since: new Date(plan.createdAt).toISOString(),
+				});
+			if (task.status === 'pending')
+				waiting.push({
+					programId: plan.programId,
+					planId: plan.id,
+					planTitle: plan.title,
+					taskId: task.id,
+					taskTitle: task.title,
 				});
 			if (task.status === 'running' || task.status === 'fixing')
 				inFlight.push({ ...common, status: task.status, agentId: task.agentId, tabId: task.tabId });
@@ -345,6 +373,7 @@ export function derivePianolaBrief(
 		generatedAt,
 		needsMe,
 		inFlight,
+		waiting,
 		verified,
 		programs: programs.map((program) => {
 			const active = plans.find(

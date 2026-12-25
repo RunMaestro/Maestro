@@ -2,6 +2,10 @@
 import { answerPendingQuestion } from '../permission-relay/registry';
 import { getSettingsStore } from '../stores';
 import { requireEncoreFeature } from '../../shared/encoreFeatureDefaults';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+} from '../../shared/pianola/judge-answers';
 import { nativeCurrentTurns } from './current-turn';
 import { pianolaNewTabSpawns } from './pianola-new-tab-dispatch';
 import { decide } from '../../shared/pianola/pianola-policy';
@@ -105,6 +109,7 @@ async function sendClaimedDecision(
 	store: DecisionStore
 ): Promise<PianolaScopeDeliveryResult> {
 	const phase = record.lifecycle!.phase;
+	const judged = phase === 'judgment' || record.lifecycle!.source.kind === 'manager';
 	let result: PianolaScopeDeliveryResult;
 	let sent = false;
 	let held = false;
@@ -114,6 +119,7 @@ async function sendClaimedDecision(
 		const question = guard.nativeQuestion;
 		if (question && phase === 'answer') {
 			requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+			if (judged) requireJudgeAnswers();
 			const snapshot = pianolaScopeSnapshotFromDesktop({
 				success: true,
 				...callbacks.listDesktopSessions?.(),
@@ -147,6 +153,7 @@ async function sendClaimedDecision(
 					destination.tabId,
 					(boundaryId) => {
 						requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+						if (judged) requireJudgeAnswers();
 						if (!boundaryId) throw new Error('Native decision reply boundary required');
 						const snapshot = pianolaScopeSnapshotFromDesktop({
 							success: true,
@@ -307,6 +314,12 @@ async function sendClaimedDecision(
 		});
 	}
 	return result;
+}
+
+/** Read at every use, so switching judge answers off applies to the very next one. */
+export function requireJudgeAnswers(): void {
+	if (!judgeAnswersAllowed(getSettingsStore().get(PIANOLA_JUDGE_ANSWERS_SETTING)))
+		throw new Error('Judge answers are switched off; the question goes to the human');
 }
 
 /** An initial rule reply or manager handoff is admitted against its durable worker intent. */

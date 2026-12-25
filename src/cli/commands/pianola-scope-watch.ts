@@ -15,7 +15,6 @@ import {
 	readPianolaDecisions,
 	readPianolaRules,
 	appendPianolaDecision,
-	getPianolaProfile,
 } from '../services/pianola-store';
 import { generateUUID } from '../../shared/uuid';
 import {
@@ -45,6 +44,7 @@ import {
 	readPianolaScopeSnapshot,
 	buildNotifyToastCommand,
 	buildPianolaHandoffPrompt,
+	judgingProfile,
 } from './pianola';
 
 export interface PianolaScopeWatchOptions {
@@ -196,7 +196,7 @@ export function createPianolaScopeWorkerDeps(
 			}
 		},
 		watch: {
-			resolveProfile: (projectPath) => getPianolaProfile(projectPath).entry,
+			resolveProfile: judgingProfile,
 			readRules: readPianolaRules,
 			/**
 			 * Append decision evidence with a tracked mutation receipt when available. The canonical

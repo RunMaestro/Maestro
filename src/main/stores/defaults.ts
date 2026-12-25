@@ -146,6 +146,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
 	pianolaAutoFixEnabled: false,
+	pianolaJudgeAnswers: true,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,

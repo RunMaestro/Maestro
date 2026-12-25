@@ -1,5 +1,5 @@
 /**
- * What happened to an ask and why, in words a user can act on. PURE.
+ * What happened to a question and why, in words a user can act on. PURE.
  *
  * The audit record keeps terse machine reasons and a lifecycle; this is the one
  * place that turns them into an outcome and a sentence. It never infers an
@@ -8,7 +8,7 @@
 
 import type { PianolaDecisionRecord } from './storage';
 
-/** How an ask ended up, for labels, colors and filters. */
+/** How a question ended up, for labels, colors and filters. */
 export type PianolaOutcome =
 	| 'waiting'
 	| 'unconfirmed'
@@ -28,12 +28,14 @@ export interface PianolaDecisionExplanation {
 	why: string;
 	/** The text sent to the agent, when something was sent on record. */
 	sent?: string;
+	/** The reply that did not go through. */
+	unsent?: string;
 }
 
 /** Reasons the policy engine and the watcher write, in the user's words. */
 function explainReason(record: PianolaDecisionRecord, rule: string): string {
 	const { reason } = record.decision;
-	if (reason === 'no matching rule; escalating by default') return 'No rule covers this ask.';
+	if (reason === 'no matching rule; escalating by default') return 'No rule fits this question.';
 	if (reason === 'high-risk prompt always escalates')
 		return 'It reads as high risk. Those always come to you, whatever the rules say.';
 	if (reason.startsWith('low-confidence classification'))
@@ -45,11 +47,11 @@ function explainReason(record: PianolaDecisionRecord, rule: string): string {
 	if (reason.startsWith('auto-answer dispatch failed'))
 		return `${rule} fits, but the answer could not be delivered.`;
 	if (/handed off to Pianola/.test(reason))
-		return 'No rule covers this ask, so Pianola was asked to judge it from what it knows about you.';
+		return 'No rule fits this question, so it is being judged from your decision profile.';
 	if (reason.startsWith('handoff to Pianola timed out'))
-		return 'No rule covers this ask, and Pianola did not decide in time.';
+		return 'No rule fits this question, and it was not judged in time.';
 	if (reason.startsWith('handoff to Pianola failed'))
-		return 'No rule covers this ask, and Pianola could not be reached to judge it.';
+		return 'No rule fits this question, and the agent that judges could not be reached.';
 	// A manager's own words when it hands the question on, often ending on the
 	// question itself, which every surface already shows.
 	const { topic } = record.classification;
@@ -97,9 +99,9 @@ export function explainDecision(
 					life.delivery === 'rejected' && life.source.kind === 'human'
 						? 'Your last answer did not reach the agent. Nothing was sent, so you can try again.'
 						: life.source.kind === 'manager'
-							? `No rule covers this ask. Pianola looked at it and left it to you: ${decision.reason}`
+							? `No rule fits this question. It was judged and left to you: ${decision.reason}`
 							: life.phase === 'judgment'
-								? 'No rule covers this ask, and Pianola did not decide in time.'
+								? 'No rule fits this question, and it was not judged in time.'
 								: why,
 			};
 		if (answered) {
@@ -109,12 +111,16 @@ export function explainDecision(
 			if (life.source.kind === 'manager')
 				return {
 					outcome: 'answered-by-pianola',
-					why: 'No rule covers this ask. Pianola judged it from what it knows about you.',
+					why: 'No rule fits this question. Pianola answered it from your decision profile.',
 					sent,
 				};
 			if (life.source.kind === 'rule')
 				return life.delivery === 'rejected'
-					? { outcome: 'failed', why: `${rule} fits, but the answer could not be delivered.` }
+					? {
+							outcome: 'failed',
+							why: `${rule} fits, but the answer could not be delivered.`,
+							unsent: decision.answer,
+						}
 					: { outcome: 'answered-by-rule', why, sent };
 		}
 		if (life.status === 'paused') return { outcome: 'waiting', why };
@@ -126,11 +132,15 @@ export function explainDecision(
 		if (decision.reason.startsWith('handed-off ask resolved'))
 			return {
 				outcome: 'moved-on',
-				why: 'Pianola was asked to judge it, and the chat moved on.',
+				why: 'It was being judged when the chat moved on.',
 			};
 		return record.dispatched
 			? { outcome: 'answered-by-rule', why, sent: decision.answer }
-			: { outcome: 'failed', why: `${rule} fits, but the answer could not be delivered.` };
+			: {
+					outcome: 'failed',
+					why: `${rule} fits, but the answer could not be delivered.`,
+					unsent: decision.answer,
+				};
 	}
 	if (/handed off to Pianola/.test(decision.reason)) return { outcome: 'deciding', why };
 	return { outcome: 'waiting', why };
