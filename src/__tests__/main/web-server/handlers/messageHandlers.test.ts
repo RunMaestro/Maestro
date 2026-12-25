@@ -844,6 +844,24 @@ describe('WebSocketMessageHandler', () => {
 		handler.setCallbacks(callbacks);
 	});
 
+	const lastReply = (target: WebClient = client): Record<string, any> => {
+		const calls = vi.mocked(target.socket.send).mock.calls;
+		return JSON.parse(String(calls[calls.length - 1][0]));
+	};
+
+	const sendAndAwaitReply = async (
+		message: Record<string, unknown>,
+		target: WebClient = client
+	) => {
+		const before = vi.mocked(target.socket.send).mock.calls.length;
+		handler.handleMessage(target, message as WebClientMessage);
+		await vi.waitFor(
+			() => expect(vi.mocked(target.socket.send).mock.calls.length).toBeGreaterThan(before),
+			{ interval: 5 }
+		);
+		return lastReply(target);
+	};
+
 	it.each(['station', 'hosted', 'local'] as const)(
 		'answers the bridge removal request for a %s row',
 		async (kind) => {
@@ -2840,25 +2858,8 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Open Browser Tab (Web → Desktop)', () => {
-		const lastReply = (target: WebClient = client): Record<string, any> => {
-			const calls = vi.mocked(target.socket.send).mock.calls;
-			return JSON.parse(String(calls[calls.length - 1][0]));
-		};
-
 		const sendSync = (message: Record<string, unknown>, target: WebClient = client) => {
 			handler.handleMessage(target, message as WebClientMessage);
-			return lastReply(target);
-		};
-
-		const sendAndAwaitReply = async (
-			message: Record<string, unknown>,
-			target: WebClient = client
-		) => {
-			const before = vi.mocked(target.socket.send).mock.calls.length;
-			handler.handleMessage(target, message as WebClientMessage);
-			await vi.waitFor(() =>
-				expect(vi.mocked(target.socket.send).mock.calls.length).toBeGreaterThan(before)
-			);
 			return lastReply(target);
 		};
 
@@ -8422,14 +8423,6 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Get Session History (CLI → Desktop)', () => {
-		const sendAndAwaitReply = async (message: Record<string, unknown>) => {
-			const sent = vi.mocked(client.socket.send).mock.calls;
-			const before = sent.length;
-			handler.handleMessage(client, message as WebClientMessage);
-			await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), { interval: 5 });
-			return JSON.parse(sent[sent.length - 1][0] as string);
-		};
-
 		const mockHistory = {
 			tabId: 'tab-1',
 			sessionId: 'tab-1',
