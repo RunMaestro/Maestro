@@ -662,7 +662,7 @@ describe('New Tab while the link is down (R15)', () => {
 		// While a retry is already in flight, do not return a past deadline that would spin a 1ms timer.
 		const pendingRetry = Promise.withResolvers<unknown>();
 		act$.mockReturnValueOnce(pendingRetry.promise);
-		const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(before + PENDING_HOST_TAB_RETRY_MS + 1);
+		const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(at! + 1);
 		try {
 			createPendingHostTabs(current());
 			expect(nextPendingHostTabRetryAt(useSessionStore.getState().sessions)).toBeUndefined();

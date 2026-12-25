@@ -250,9 +250,13 @@ describe('services/liftedAgentSettingsSync', () => {
 			useHostedAgentSettingsStore.getState().resolve(KEY, id, { take: 'local' });
 			stop = startLiftedAgentSettingsSync();
 			await pass();
-			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toEqual({
-				[id]: { take: 'local' },
-			});
+			const kept = useHostedAgentSettingsStore.getState().resolutions;
+			expect(kept[KEY]).toEqual({ [id]: { take: 'local' } });
+
+			// The kept pick is not written again, so it does not wake the sync over and over.
+			await pass();
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().resolutions).toBe(kept);
 		});
 
 		it('brings the host value back, with a toast, when the host refuses', async () => {
