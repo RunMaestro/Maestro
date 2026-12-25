@@ -69,6 +69,7 @@ function LogEntry({
 	const { classification } = record;
 	const question = classification.questionText ?? classification.topic;
 	const { label, tone } = OUTCOMES[row.outcome];
+	const highRisk = classification.risk === 'high';
 	if (row.loop)
 		return (
 			<li className="flex items-baseline gap-3 px-1 py-2">
@@ -101,8 +102,9 @@ function LogEntry({
 				<div className="pnl-log-body">
 					<div>
 						<div className="pnl-meta">Why</div>
-						{row.why}
-						{classification.risk === 'high' && ` ${explainHighRisk(question)}`}
+						{/* The rating explains itself; the general sentence would only repeat it. */}
+						{!(highRisk && /reads as high risk/.test(row.why)) && `${row.why} `}
+						{highRisk && explainHighRisk(question)}
 						{row.outcome === 'failed' &&
 							(row.movedOn
 								? ' The chat has moved on since, so it was not sent again.'

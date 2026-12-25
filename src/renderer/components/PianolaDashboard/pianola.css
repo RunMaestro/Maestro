@@ -1059,15 +1059,15 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 
 	/* The room for the finger overlaps the lines around it instead of pushing them away. */
 	.pnl-link {
-		margin-block: -10px;
+		margin-block: -7px;
 		padding-block: 12px;
 	}
 
 	/* The shared dialog frame brings smaller buttons. */
 	.pnl-dialog.pnl-dialog [role='dialog'] button,
 	[role='dialog']:has(.pnl-dialog) button[aria-label='Close modal'] {
-		min-width: 44px;
-		min-height: 44px;
+		min-width: 44px !important;
+		min-height: 44px !important;
 	}
 
 	/* The search box brings its own padding, so only the field inside can grow. */
