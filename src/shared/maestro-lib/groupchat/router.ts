@@ -41,6 +41,7 @@ import {
 	stripMarkdownFormatting,
 } from '../../group-chat-types';
 import { FALLBACK_CONTEXT_WINDOW, getContextWindowForAgent } from '../../agentConstants';
+import { resolveGaugeTokenStats } from '../../contextOccupancy';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import type { SteeringResultFrame } from '../../chatSteering';
 import {
@@ -3375,8 +3376,10 @@ Review the agent responses above. Either:
 	 * how many tokens the turn BURNED, which is not the context snapshot below), then updates the
 	 * participant's card or the moderator's.
 	 *
-	 * Context usage is skipped when the total exceeds the window: a multi-tool turn reports values
-	 * accumulated over its internal calls, and a percentage over 100 is not a measurement.
+	 * Context is measured from the last call's snapshot where the provider's parser attaches one, as
+	 * a normal tab measures it: the top-level fields sum every call of the turn. Without a snapshot,
+	 * context usage is skipped when that sum exceeds the window, since a percentage over 100 is not a
+	 * measurement.
 	 * An unknown window clears the previous measurement instead of reusing another model's window.
 	 * Card updates are queued; the ledger is recorded immediately so turn completion cannot miss it.
 	 */
@@ -3384,7 +3387,8 @@ Review the agent responses above. Either:
 		if (!processId.startsWith(GROUP_CHAT_PREFIX)) return;
 		metrics.recordUsage(processId, usage);
 
-		const totalContextTokens = calculateContextTokens(usage);
+		// Read now: the turn can finish while its card update is still queued.
+		const turnProviderId = metrics.agentTypeOf(processId);
 		const participant = parseParticipantSessionId(processId);
 		const moderatorChatId = parseModeratorSessionId(processId);
 		const groupChatId = participant?.groupChatId ?? moderatorChatId;
@@ -3393,16 +3397,28 @@ Review the agent responses above. Either:
 		void usageUpdates
 			.enqueue(groupChatId, async () => {
 				let effectiveWindow = usage.contextWindow;
-				if (!Number.isFinite(effectiveWindow) || effectiveWindow <= 0) {
+				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
+				let providerId = turnProviderId;
+				// The provider decides the fallback window and whether the snapshot is one call's usage.
+				if (!providerId && (!windowReported || usage.absoluteUsage)) {
 					const chat = await loadGroupChat(groupChatId);
-					const providerId = participant
+					providerId = participant
 						? chat?.participants.find((p) => p.name === participant.participantName)?.agentId
 						: chat?.moderatorAgentId;
 					if (!providerId) return;
+				}
+				if (!windowReported) {
 					// Preserve other providers' existing group-chat fallback, without inventing a Grok window.
 					effectiveWindow =
 						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
 				}
+				const occupancy = resolveGaugeTokenStats(usage, providerId);
+				const totalContextTokens = calculateContextTokens({
+					inputTokens: occupancy.inputTokens ?? 0,
+					outputTokens: occupancy.outputTokens ?? 0,
+					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+				});
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;
 

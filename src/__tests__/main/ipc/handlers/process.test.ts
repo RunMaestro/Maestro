@@ -98,6 +98,7 @@ import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prob
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
 import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
 import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
+import { sampleProcessUsage } from '../../../../main/process-manager/utils/processUsage';
 import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
@@ -326,6 +327,10 @@ vi.mock('../../../../main/process-manager/utils/childProcessInfo', () => ({
 
 vi.mock('../../../../main/utils/remote-process-info', () => ({
 	getRemoteChildProcesses: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('../../../../main/process-manager/utils/processUsage', () => ({
+	sampleProcessUsage: vi.fn().mockResolvedValue(new Map()),
 }));
 
 // Mock the omp model catalog so the spawn handler's catalog prime can be
@@ -4277,6 +4282,30 @@ describe('process IPC handlers', () => {
 			expect(result[0].childProcessesUnknown).toBe(true);
 			expect(result[0].childProcesses).toBeUndefined();
 			expect(getChildProcesses).not.toHaveBeenCalled();
+		});
+
+		it('should add usage only when requested, and never for an SSH process', async () => {
+			const base = { toolType: 'claude-code', cwd: '/p', isTerminal: false, args: [] };
+			mockProcessManager.getAll.mockReturnValue([
+				{ ...base, sessionId: 'local', pid: 1 },
+				{ ...base, sessionId: 'remote', pid: 2, sshRemoteId: 'pve' },
+			]);
+			vi.mocked(sampleProcessUsage).mockResolvedValue(
+				new Map([[1, { cpuPercent: 5, memoryBytes: 10 }]])
+			);
+			const handler = handlers.get('process:getActiveProcesses');
+
+			await handler!({} as any);
+			expect(sampleProcessUsage).not.toHaveBeenCalled();
+
+			const result = await handler!({} as any, { includeUsage: true });
+			expect(sampleProcessUsage).toHaveBeenCalledWith([1]);
+			expect(result[0]).toMatchObject({ cpuPercent: 5, memoryBytes: 10 });
+			expect(result[1]).not.toHaveProperty('cpuPercent');
+
+			// The figures stay off the cached list that other callers share.
+			const plain = await handler!({} as any);
+			expect(plain[0]).not.toHaveProperty('cpuPercent');
 		});
 
 		it('should strip non-serializable properties from process objects', async () => {

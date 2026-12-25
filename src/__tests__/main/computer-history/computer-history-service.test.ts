@@ -585,9 +585,11 @@ describe('re-redaction of stored text', () => {
 		const logs: string[] = [];
 		const service = makeService({ log: (_level, message) => logs.push(message) });
 		await service.start();
-		await vi.waitFor(() => expect(fs.existsSync(storeFile('redaction.json'))).toBe(true), {
+		// The log line comes last: the pass writes its marker file first.
+		await vi.waitFor(() => expect(logs.some((l) => l.includes('re-redaction'))).toBe(true), {
 			interval: 5,
 		});
+		expect(fs.existsSync(storeFile('redaction.json'))).toBe(true);
 		const stored = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
 		expect(stored).not.toContain('482913');
 		expect(JSON.parse(stored).seq).toBe(0);

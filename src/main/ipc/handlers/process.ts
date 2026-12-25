@@ -30,6 +30,7 @@ import {
 	getChildProcesses,
 	type ChildProcessInfo,
 } from '../../process-manager/utils/childProcessInfo';
+import { sampleProcessUsage } from '../../process-manager/utils/processUsage';
 import { REMOTE_SHELL_PID_REPORT } from '../../process-manager/utils/remoteShellPid';
 import { getRemoteChildProcesses } from '../../utils/remote-process-info';
 import { addBreadcrumb } from '../../utils/sentry';
@@ -214,6 +215,8 @@ interface ProcessQuery {
 	 * it, and the result is never cached.
 	 */
 	includeRemoteTerminalWork?: boolean;
+	/** Sample CPU and memory too. Off by default: only the Process Monitor shows them. */
+	includeUsage?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -918,6 +921,23 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					activeProcessesCache.set(cacheKey, entry);
 					result = (await pending).slice();
 				}
+			}
+
+			if (options?.includeUsage) {
+				// An SSH process is only the local ssh client. Its figures would pass for
+				// the remote agent's, so it reports none.
+				const remotePids = new Set([
+					...processes.filter((p) => p.sshRemoteCommand || p.sshRemoteId).map((p) => p.pid),
+					...cueProcesses.filter((cue) => cue.sshRemoteCommand).map((cue) => cue.pid),
+				]);
+				const localPids = result
+					.map((entry) => entry.pid as number)
+					// 0 is a turn with no process of its own (a relay turn) or a terminal still starting.
+					.filter((pid) => pid > 0 && !remotePids.has(pid));
+				const usage = await sampleProcessUsage(localPids);
+				// Copies: the entries are shared with the result cache, whose other readers
+				// did not ask for figures and would get stale ones.
+				result = result.map((entry) => ({ ...entry, ...usage.get(entry.pid as number) }));
 			}
 
 			// A renderer asking for the live turns has restored its tabs and can

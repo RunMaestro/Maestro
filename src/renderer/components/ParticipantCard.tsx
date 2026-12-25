@@ -35,6 +35,8 @@ interface ParticipantCardProps {
 	participant: GroupChatParticipant;
 	state: SessionState;
 	color?: string;
+	/** Tooltip for the cost pill */
+	costTitle?: string;
 	groupChatId?: string;
 	onContextReset?: (participantName: string) => void;
 	onRemove?: (participantName: string) => boolean | Promise<boolean>;
@@ -58,6 +60,7 @@ export function ParticipantCard({
 	participant,
 	state,
 	color,
+	costTitle = 'Total cost',
 	groupChatId,
 	onContextReset,
 	onRemove,
@@ -279,7 +282,7 @@ export function ParticipantCard({
 							backgroundColor: `${theme.colors.success}20`,
 							color: theme.colors.success,
 						}}
-						title="Total cost"
+						title={costTitle}
 					>
 						<DollarSign className="w-3 h-3 shrink-0" />
 						<span className="truncate">{formatCost(participant.totalCost).slice(1)}</span>

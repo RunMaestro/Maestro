@@ -91,6 +91,7 @@ import { useTabHandlers } from './hooks/tabs/useTabHandlers';
 import { useTerminalTabHandlers } from './hooks/tabs/internal/useTerminalTabHandlers';
 import { useSnoozeScheduler } from './hooks/tabs/useSnoozeScheduler';
 import { useGroupChatHandlers } from './hooks/groupChat/useGroupChatHandlers';
+import { useGroupChatHistory } from './hooks/groupChat/useGroupChatHistory';
 import { useModalHandlers } from './hooks/modal/useModalHandlers';
 import { useWorktreeHandlers } from './hooks/worktree/useWorktreeHandlers';
 import { useSessionRestoration } from './hooks/session/useSessionRestoration';
@@ -244,6 +245,7 @@ import { useResolvedTheme } from './hooks/ui/useResolvedTheme';
 import { getActiveOutputSearchKey } from './utils/outputSearch';
 import { saveQueuedItemEdit } from './services/queuedPrompt';
 import { getContextColor } from './utils/theme';
+import { computeGroupChatCosts } from '../shared/groupChatActivity';
 // safeClipboardWrite moved to AppStandaloneModals (GistPublishModal handler)
 // Tiling-aware Cmd+Shift+T: restores a pane back into its tiled group when the
 // closed tab was tiled, else falls back to the plain standalone-strip restore.
@@ -949,6 +951,11 @@ function MaestroConsoleInner() {
 	const groupChatParticipantColors = useGroupChatStore((s) => s.groupChatParticipantColors);
 	const groupChatModeratorOnly = useGroupChatStore((s) => s.groupChatModeratorOnly);
 	const moderatorUsage = useGroupChatStore((s) => s.moderatorUsage);
+	const groupChatHistory = useGroupChatHistory(activeGroupChatId);
+	const groupChatCosts = useMemo(
+		() => computeGroupChatCosts(groupChatHistory.entries),
+		[groupChatHistory.entries]
+	);
 	const participantStates = useGroupChatStore((s) => s.participantStates);
 	const groupChatError = useGroupChatStore((s) => s.groupChatError);
 	const groupChatInitiatorWindowId = useGroupChatStore((s) => s.initiatorWindowId);
@@ -3474,23 +3481,8 @@ function MaestroConsoleInner() {
 									state={groupChatState}
 									groups={groups}
 									onStopAll={handleGroupChatStopAll}
-									totalCost={(() => {
-										const participantsCost = (activeGroupChat.participants || []).reduce(
-											(sum, p) => sum + (p.totalCost || 0),
-											0
-										);
-										const modCost = moderatorUsage?.totalCost || 0;
-										return participantsCost + modCost;
-									})()}
-									costIncomplete={(() => {
-										const participants = activeGroupChat.participants || [];
-										const anyParticipantMissingCost = participants.some(
-											(p) => p.totalCost === undefined || p.totalCost === null
-										);
-										const moderatorMissingCost =
-											moderatorUsage?.totalCost === undefined || moderatorUsage?.totalCost === null;
-										return anyParticipantMissingCost || moderatorMissingCost;
-									})()}
+									totalCost={groupChatCosts.totalUsd}
+									costIncomplete={groupChatCosts.incomplete.size > 0}
 									onSendMessage={handleSendGroupChatMessage}
 									onRename={() => handleOpenRenameGroupChatModal(activeGroupChat.id)}
 									onShowInfo={() => useModalStore.getState().openModal('groupChatInfo')}
@@ -3546,6 +3538,9 @@ function MaestroConsoleInner() {
 								moderatorAgentSessionId={activeGroupChat.moderatorAgentSessionId}
 								moderatorState={groupChatState === 'moderator-thinking' ? 'busy' : 'idle'}
 								moderatorUsage={moderatorUsage}
+								historyEntries={groupChatHistory.entries}
+								isLoadingHistory={groupChatHistory.isLoading}
+								costs={groupChatCosts}
 								activeTab={groupChatRightTab}
 								onTabChange={handleGroupChatRightTabChange}
 								onJumpToMessage={handleJumpToGroupChatMessage}

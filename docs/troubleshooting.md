@@ -49,34 +49,36 @@ Monitor all running processes spawned by Maestro:
 - **Quick Actions:** `Cmd+K` / `Ctrl+K` → "View System Processes"
 - **Menu:** Click the hamburger menu (☰) in the Left Panel → "Process Monitor"
 
-The **Process Monitor** displays a hierarchical tree view:
+The **Process Monitor** lists every running process in one table, one row each. The tiles across the top total all of them: how many are running, how many agents they belong to, CPU, memory, and the longest uptime.
 
-- **Groups** - Session groups containing their member sessions
-- **Sessions** - Each session shows its AI agent and terminal processes
-- **Process details** - PID, runtime, working directory, Claude session ID (for AI processes)
-- **Group Chat processes** - Moderator and participant processes for active group chats
-- **Wizard processes** - Active wizard conversations and playbook generation
+- **Sort** - Click a column header. Click it again to reverse the order.
+- **Filter** - Type an agent, tab, provider, or PID. `Esc` clears the filter first, then closes the window.
+- **Group by** - Group rows by Left Bar group, agent, or provider. Each heading shows its own CPU and memory, and folds when you click it. Maestro remembers your choice.
+
+CPU and memory include everything a process started, so a terminal running a build shows the cost of the build. 100% CPU is one full core. CPU shows `-` until the second reading, a few seconds after you open the window. SSH processes always show `-` for both, because the work happens on the remote host.
 
 **Process types shown:**
 
-| Type        | Description                               |
-| ----------- | ----------------------------------------- |
-| AI Agent    | Main Claude Code (or other agent) process |
-| Terminal    | Shell process for the session             |
-| Batch       | Auto Run document processing agent        |
-| Synopsis    | Context compaction synopsis generation    |
-| Moderator   | Group chat moderator process              |
-| Participant | Group chat participant agent              |
-| Wizard      | Wizard conversation process               |
-| Wizard Gen  | Playbook document generation process      |
+| Type        | Description                                                   |
+| ----------- | ------------------------------------------------------------- |
+| AI          | An agent working in one of its tabs                           |
+| Terminal    | A terminal tab, named after the command it is running         |
+| Auto Run    | An agent processing an Auto Run document                      |
+| Synopsis    | An agent writing a history synopsis                           |
+| Moderator   | The moderator of a group chat                                 |
+| Participant | An agent answering in a group chat                            |
+| Wizard      | A wizard conversation                                         |
+| Generating  | The wizard writing playbook documents                         |
+| Cue         | A run started by Maestro Cue                                  |
+| Consult     | An agent answering another agent's `@mention`                 |
+| Other       | A process whose agent is gone or that Maestro runs for itself |
 
 **Features:**
 
-- Click a process row to view detailed information (command, arguments, session ID)
-- Double-click or press `Enter` to navigate to the session/tab
-- `K` or `Delete` to kill a selected process
-- `R` to refresh the process list
-- Expand/collapse buttons in header to control tree visibility
+- Double-click a row, or select it and press `Enter`, to see its command, arguments, and session ID
+- `Up` / `Down` to move, `Left` / `Right` to fold and unfold a heading
+- Hover over a row to jump to its tab or kill the process
+- `R` to refresh the list, which also refreshes itself every two seconds
 
 This is useful when an agent becomes unresponsive or you need to diagnose process-related issues.
 
