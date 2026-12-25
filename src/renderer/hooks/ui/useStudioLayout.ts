@@ -49,6 +49,8 @@ export function useStudioLayout(studio: boolean): void {
 	const foldedByNarrow = useRef(false);
 	const wasNarrow = useRef(false);
 	const leftOpenWhenWide = useRef(false);
+	// Read before any effect below writes the key.
+	const firstVisit = useRef(safeStorageGet(FOLDED_KEY) === null);
 
 	// An open Right Bar while Studio is on means there is nothing to hand back:
 	// the user reopened it, or Studio never folded it. Declared before the
@@ -67,8 +69,9 @@ export function useStudioLayout(studio: boolean): void {
 		const ui = useUIStore.getState();
 		if (studio) {
 			wasNarrow.current = window.innerWidth < STUDIO_WIDE_MIN_PX;
-			// A real enable, not a launch with Studio already on.
-			if (previous === false && ui.rightPanelOpen) {
+			// A real enable, or the first time Studio opens on this device: its Right
+			// Bar starts closed and opens when there is a reason to look in it.
+			if ((previous === false || firstVisit.current) && ui.rightPanelOpen) {
 				ui.setRightPanelOpen(false);
 				safeStorageSet(FOLDED_KEY, '1');
 			}

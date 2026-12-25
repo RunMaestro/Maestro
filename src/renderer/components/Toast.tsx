@@ -438,6 +438,15 @@ const TOAST_MEDIA_PLAYER_GAP = 8;
 /** The phone stack is pinned `left-3 right-3`, so its gutter is 0.75rem. */
 const TOAST_PHONE_GUTTER = 12;
 
+/** Where the conversation starts: past the Left Bar, or the window's edge when a review covers both. */
+function conversationLeft(): number {
+	const sidebar = document.querySelector('[data-panel="left"]')?.getBoundingClientRect().right ?? 0;
+	const review = document
+		.querySelector('[data-modal-resize-key="git-diff"]')
+		?.getBoundingClientRect().left;
+	return review !== undefined && review < sidebar ? review : sidebar;
+}
+
 export const ToastContainer = memo(function ToastContainer({
 	theme,
 	onSessionClick,
@@ -453,12 +462,6 @@ export const ToastContainer = memo(function ToastContainer({
 	const leftSidebarWidth = useSettingsStore((s) => s.leftSidebarWidth);
 	const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
 	const studio = useSettingsStore(selectStudioEnabled);
-	// Studio draws its Right Bar narrower than the saved width in tight windows,
-	// so its toasts take the drawn width and stay off the conversation's controls.
-	const drawnPanelWidth =
-		studio && toasts.length > 0
-			? (document.querySelector('[data-panel="right"]')?.getBoundingClientRect().width ?? 0)
-			: 0;
 	// Phone: every width preset is wider than the screen (small starts at 320px
 	// plus the gutter, on a 390px viewport), so the stack spans the width
 	// instead and each toast fills it. A phone stack stays pinned to the bottom
@@ -469,14 +472,18 @@ export const ToastContainer = memo(function ToastContainer({
 	// so they never float mid-screen above the composer/keyboard and never cover the tab switcher.
 	const studioMobileTopToast = phone;
 	const stackAtTop = studioMobileTopToast || (isTop && !phone);
-	const stackAtLeft = isLeft && !phone;
+	// Studio's right edge holds the review's buttons and the Files panel, so its
+	// toasts stand at the bottom left of the conversation instead, where only
+	// text is. A corner the user picked is kept.
+	const studioLeft =
+		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0
+			? conversationLeft()
+			: null;
+	const stackAtLeft = studioLeft !== null || (isLeft && !phone);
 	const widthDimensions = phone
 		? null
-		: drawnPanelWidth > 0 && !stackAtLeft
-			? {
-					minWidth: drawnPanelWidth - 2 * TOAST_VIEWPORT_GUTTER,
-					maxWidth: drawnPanelWidth - 2 * TOAST_VIEWPORT_GUTTER,
-				}
+		: studioLeft !== null
+			? { minWidth: 280, maxWidth: 360 }
 			: getToastWidthDimensions(
 					toastWidth,
 					toastSidePanel(toastPosition, { leftSidebarWidth, rightPanelWidth }).width
@@ -492,7 +499,9 @@ export const ToastContainer = memo(function ToastContainer({
 		useElementWidth(stackRef, toasts.length > 0) ||
 		(widthDimensions ? widthDimensions.maxWidth : window.innerWidth - 2 * TOAST_PHONE_GUTTER);
 	const stackGutter = phone ? TOAST_PHONE_GUTTER : TOAST_VIEWPORT_GUTTER;
-	const stackLeft = stackAtLeft ? stackGutter : window.innerWidth - stackGutter - stackWidth;
+	const stackLeft = stackAtLeft
+		? (studioLeft ?? 0) + stackGutter
+		: window.innerWidth - stackGutter - stackWidth;
 	const bottomInset = stackAtTop
 		? 0
 		: toastBottomInset(
@@ -604,7 +613,7 @@ export const ToastContainer = memo(function ToastContainer({
 				...(phone
 					? { left: TOAST_PHONE_GUTTER, right: TOAST_PHONE_GUTTER }
 					: stackAtLeft
-						? { left: TOAST_VIEWPORT_GUTTER }
+						? { left: (studioLeft ?? 0) + TOAST_VIEWPORT_GUTTER }
 						: { right: TOAST_VIEWPORT_GUTTER }),
 				pointerEvents: 'none',
 				zIndex: Z_LAYERS.TOAST,

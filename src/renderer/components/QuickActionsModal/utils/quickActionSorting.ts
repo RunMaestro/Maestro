@@ -16,6 +16,32 @@ export function alphabetizeKey(label: string): string {
 	return (stripped || label).toLocaleLowerCase();
 }
 
+const RECENT_THREADS = 5;
+/** What an opened palette is most often for, in the order offered. */
+const LIKELY_ACTIONS = ['newThread', 'recall', 'gitDiff', 'newTerminalTab', 'settings', 'new'];
+
+const DESTRUCTIVE_ACTIONS = new Set([
+	'kill',
+	'clearAllBookmarks',
+	'clear-all-notifications',
+	'clearTerminal',
+	'closeAllTabs',
+	'closeCurrentTab',
+	'closeGroupChat',
+	'closeOtherTabs',
+	'closeTabGroup',
+	'closeTabsLeft',
+	'closeTabsRight',
+	'deleteGroupChat',
+	'deletePreviewedFile',
+	'resetAutoRunTasks',
+]);
+
+/** Closes, clears or deletes something. */
+export function isDestructiveAction(action: QuickAction | undefined): boolean {
+	return action !== undefined && DESTRUCTIVE_ACTIONS.has(action.id);
+}
+
 interface ScoredAction {
 	action: QuickAction;
 	/** The label contains the query as typed, not just its letters in order. */
@@ -41,7 +67,8 @@ function scoreAction(action: QuickAction, query: string): ScoredAction | null {
 export function filterAndSortQuickActions(
 	actions: QuickAction[],
 	search: string,
-	mode: QuickActionMode
+	mode: QuickActionMode,
+	studio = false
 ): QuickAction[] {
 	const query = search.trim();
 	const showDebugCommands = query.toLowerCase().includes('debug');
@@ -68,6 +95,27 @@ export function filterAndSortQuickActions(
 	const rankOf = ({ action, score }: ScoredAction) =>
 		action.agentSortKey === undefined ? score : (nameScores.get(action.agentSortKey) ?? score);
 
+	// Studio, nothing typed: the threads last worked in, then what people usually
+	// come for, then the rest, with anything that closes or deletes at the end.
+	// Once something is typed, a thread it names comes before the commands.
+	const recentThreads = new Set(
+		studio && mode === 'main'
+			? actions
+					.filter((a) => a.recentAt !== undefined)
+					.sort((a, b) => b.recentAt! - a.recentAt!)
+					.slice(0, RECENT_THREADS)
+					.map((a) => a.id)
+			: []
+	);
+	const placeOf = (action: QuickAction) => {
+		if (query) return action.recentAt !== undefined ? 0 : 1;
+		if (recentThreads.has(action.id)) return 0;
+		if (isDestructiveAction(action)) return 4;
+		const likely = LIKELY_ACTIONS.indexOf(action.id);
+		if (likely >= 0) return 1 + likely / LIKELY_ACTIONS.length;
+		return action.recentAt !== undefined ? 2 : 3;
+	};
+
 	return scored
 		.sort((left, right) => {
 			const a = left.action;
@@ -82,6 +130,14 @@ export function filterAndSortQuickActions(
 				if (aBucket !== bBucket) return aBucket - bBucket;
 			}
 			if (left.inLabel !== right.inLabel) return left.inLabel ? -1 : 1;
+			if (studio && mode === 'main') {
+				const byPlace = placeOf(a) - placeOf(b);
+				if (byPlace !== 0) return byPlace;
+				if (!query) {
+					const byTime = (b.recentAt ?? 0) - (a.recentAt ?? 0);
+					if (byTime !== 0) return byTime;
+				}
+			}
 			const byScore = rankOf(right) - rankOf(left);
 			if (byScore !== 0) return byScore;
 			const sameAgent =

@@ -2,6 +2,7 @@ import type { Session } from '../../../types';
 import type { QuickAction } from '../types';
 import { areUnreadFiltersActive, toggleAllUnreadFilters } from '../../../services/unreadFilters';
 import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
+import { getBasename } from '../../../../shared/formatters';
 import { openFolderInFileManager } from '../../../services/fileActions';
 
 interface BuildNavigationCommandsArgs {
@@ -11,6 +12,8 @@ interface BuildNavigationCommandsArgs {
 	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	addNewSession: () => void;
+	/** Studio only: start a thread in the active one's folder. */
+	onNewThread?: () => void;
 	deleteSession: (id: string) => void;
 	openWizard?: () => void;
 	getOpenInLabel: (platform: string) => string;
@@ -47,6 +50,7 @@ export function buildNavigationCommands({
 	setLeftSidebarOpen,
 	setRightPanelOpen,
 	addNewSession,
+	onNewThread,
 	deleteSession,
 	openWizard,
 	getOpenInLabel,
@@ -65,6 +69,18 @@ export function buildNavigationCommands({
 			action: addNewSession,
 		},
 	];
+
+	if (onNewThread) {
+		commands.push({
+			id: 'newThread',
+			label: 'New Thread',
+			subtext: activeSession ? `In ${getBasename(activeSession.cwd)}` : undefined,
+			action: () => {
+				setQuickActionOpen(false);
+				onNewThread();
+			},
+		});
+	}
 
 	if (openWizard) {
 		commands.push({

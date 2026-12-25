@@ -107,6 +107,9 @@ type RecallRow =
 	| { kind: 'more'; key: string; count: number }
 	| { kind: 'message'; key: string; hit: RecallHit };
 
+/** The conversation a match belongs to. */
+const threadOf = (hit: RecallHit) => `${hit.agentId}:${hit.tabId ?? hit.agentSessionId ?? ''}`;
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Matches marked in the preview pane; past this the text still shows, unmarked. */
 const PREVIEW_MAX_MARKS = 200;
@@ -438,9 +441,20 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		if (scope === 'all' && result.totalTabMatches > ALL_SCOPE_TAB_ROWS) {
 			list.push({ kind: 'more', key: 'recall:more-tabs', count: result.totalTabMatches });
 		}
-		for (const hit of result.hits) list.push({ kind: 'message', key: hit.key, hit });
+		let messages = result.hits;
+		if (studio) {
+			// Matches of one conversation stand together, in the order of its newest.
+			const byThread = new Map<string, RecallHit[]>();
+			for (const hit of messages) {
+				const thread = byThread.get(threadOf(hit));
+				if (thread) thread.push(hit);
+				else byThread.set(threadOf(hit), [hit]);
+			}
+			messages = [...byThread.values()].flat();
+		}
+		for (const hit of messages) list.push({ kind: 'message', key: hit.key, hit });
 		return list;
-	}, [result, scope]);
+	}, [result, scope, studio]);
 
 	const openItem = useCallback(
 		(item: RecallItem) => {
@@ -630,13 +644,15 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			testId="recall-modal"
 			contentClassName="flex-1 min-h-0 flex flex-col"
 		>
-			<RecallTimeline
-				model={trimmedQuery ? timeline : null}
-				window={timeWindow}
-				onChange={setTimeWindow}
-				readout={trimmedQuery ? countText : ''}
-				theme={theme}
-			/>
+			{!studio && (
+				<RecallTimeline
+					model={trimmedQuery ? timeline : null}
+					window={timeWindow}
+					onChange={setTimeWindow}
+					readout={trimmedQuery ? countText : ''}
+					theme={theme}
+				/>
+			)}
 			<div ref={bodyRef} className="flex flex-1 min-h-0 select-none" data-testid="recall-body">
 				{/* Facet rail */}
 				<aside
@@ -796,7 +812,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									? previous === undefined && row.kind === 'message'
 										? null
 										: row.kind === 'tab'
-											? 'Tabs'
+											? studio
+												? 'Titles'
+												: 'Tabs'
 											: 'Messages'
 									: null;
 							const rowProps = {
@@ -884,7 +902,17 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 							const message = row.hit;
 							return (
 								<div key={row.key}>
-									{sectionLabel}
+									{!studio
+										? sectionLabel
+										: (previous?.kind !== 'message' ||
+												threadOf(previous.hit) !== threadOf(message)) && (
+												<div data-studio-search-thread style={{ color: theme.colors.textMain }}>
+													{message.agentName}
+													{message.tabName !== message.agentName && (
+														<span style={{ color: theme.colors.textDim }}>{message.tabName}</span>
+													)}
+												</div>
+											)}
 									<button
 										{...rowProps}
 										data-testid="recall-hit"
@@ -893,15 +921,19 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 									>
 										<div className="flex items-center gap-2 text-xs min-w-0">
-											<span
-												className="font-medium truncate"
-												style={{ color: theme.colors.textMain }}
-											>
-												{message.agentName}
-											</span>
-											<span className="truncate" style={{ color: theme.colors.textDim }}>
-												{message.tabName}
-											</span>
+											{!studio && (
+												<>
+													<span
+														className="font-medium truncate"
+														style={{ color: theme.colors.textMain }}
+													>
+														{message.agentName}
+													</span>
+													<span className="truncate" style={{ color: theme.colors.textDim }}>
+														{message.tabName}
+													</span>
+												</>
+											)}
 											{message.closed && (
 												<MiniBadge
 													theme={theme}

@@ -52,6 +52,8 @@ export interface QuickAction {
 	 * the list, it never restricts access - it just sorts into the last tier.
 	 */
 	inHiddenGroup?: boolean;
+	/** Studio thread rows only: when it last had activity, which orders them. */
+	recentAt?: number;
 }
 
 /**
