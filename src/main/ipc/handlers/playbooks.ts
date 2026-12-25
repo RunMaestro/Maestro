@@ -10,8 +10,28 @@ import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 
 const LOG_CONTEXT = '[Playbooks]';
 
+const EXPECTED_PLAYBOOK_ERRORS = new Set([
+	'Playbook not found',
+	'Export cancelled',
+	'Import cancelled',
+	'Invalid playbook file: missing manifest.json',
+	'Invalid playbook manifest',
+]);
+
+function isExpectedPlaybookError(error: unknown): boolean {
+	if (!(error instanceof Error)) {
+		return false;
+	}
+	if (EXPECTED_PLAYBOOK_ERRORS.has(error.message) || error.message.startsWith('Refusing zip:')) {
+		return true;
+	}
+	return typeof (error as { code?: unknown }).code === 'number';
+}
+
 // Helper to create handler options with consistent context
-const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedPlaybookError,
+});
 
 /**
  * Dependencies required for playbooks handler registration
@@ -385,10 +405,27 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					throw new Error('Invalid playbook file: missing manifest.json');
 				}
 
-				const manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				let manifest: any;
+				try {
+					manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				} catch {
+					throw new Error('Invalid playbook manifest');
+				}
 
 				// Validate manifest
-				if (!manifest.name || !Array.isArray(manifest.documents)) {
+				if (
+					!manifest ||
+					typeof manifest !== 'object' ||
+					typeof manifest.name !== 'string' ||
+					!manifest.name ||
+					!Array.isArray(manifest.documents) ||
+					manifest.documents.some(
+						(doc: unknown) =>
+							!doc ||
+							typeof doc !== 'object' ||
+							typeof (doc as { filename?: unknown }).filename !== 'string'
+					)
+				) {
 					throw new Error('Invalid playbook manifest');
 				}
 

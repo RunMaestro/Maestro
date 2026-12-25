@@ -12,6 +12,7 @@ import { SshRemoteConfig, PlaybookStatus } from '../../../shared/types';
 import { getSshRemoteById } from '../../stores';
 import { createSafeSend } from '../../utils/safe-send';
 import { captureException } from '../../utils/sentry';
+import { isExpectedRemoteError } from '../../storage/remote-error-utils';
 import {
 	readDirRemote,
 	readFileRemote,
@@ -53,8 +54,24 @@ const LOG_CONTEXT = '[AutoRun]';
  */
 const REMOTE_SCAN_MAX_DEPTH = 20;
 
+function isExpectedAutorunError(error: unknown): boolean {
+	if (error && typeof error === 'object') {
+		const code = (error as NodeJS.ErrnoException).code;
+		// Local Node filesystem errors carry a string errno code; never fall through
+		// to message matching for them, or a pathname like "/work/not found/" would
+		// suppress a real I/O error.
+		if (typeof code === 'string') {
+			return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM';
+		}
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	return message === 'Path is not a directory' || isExpectedRemoteError(message.split(':', 1)[0]);
+}
+
 // Helper to create handler options with consistent context
-const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedAutorunError,
+});
 
 /**
  * A watched document's path relative to its Auto Run folder, with forward
