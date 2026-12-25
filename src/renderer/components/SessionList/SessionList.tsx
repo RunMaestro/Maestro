@@ -2292,11 +2292,16 @@ function SessionListInner(props: SessionListProps) {
 										    width than the badge costs, so charging for it either way is what
 										    left a 256px sidebar showing a bare radio dot beside the space the
 										    wordmark had just vacated. */}
-										{leftSidebarWidthState >=
-											LIVE_LABEL_MIN_WIDTH +
-												headerTextDelta.liveLabel +
-												headerTextDelta.wordmark +
-												(showWordmark ? headerBadgeWidth : 0) && (isLiveMode ? 'LIVE' : 'OFFLINE')}
+										{studio
+											? isLiveMode
+												? 'Live'
+												: 'Web'
+											: leftSidebarWidthState >=
+													LIVE_LABEL_MIN_WIDTH +
+														headerTextDelta.liveLabel +
+														headerTextDelta.wordmark +
+														(showWordmark ? headerBadgeWidth : 0) &&
+												(isLiveMode ? 'LIVE' : 'OFFLINE')}
 									</button>
 
 									{/* LIVE Overlay with URL and QR Code */}
