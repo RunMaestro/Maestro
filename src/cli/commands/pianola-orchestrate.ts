@@ -29,6 +29,8 @@ import {
 	updatePianolaPlans,
 	withPianolaPlanLock,
 	readPianolaPrograms,
+	readPianolaDecisions,
+	readPianolaSupervisorTargets,
 } from '../services/pianola-store';
 import {
 	appendAgentRunEvent,
@@ -57,6 +59,8 @@ import {
 	type PianolaTask,
 } from '../../shared/pianola/pianola-tasks';
 import { assertOneActivePlanPerProgram } from '../../shared/pianola/pianola-programs';
+import { drivenTaskState } from '../../shared/pianola/driven-task';
+import type { DesktopAgentEntry } from '../../shared/desktopTabs';
 import { generateUUID } from '../../shared/uuid';
 import {
 	checkFromVerdict,
@@ -157,6 +161,7 @@ interface DesktopSessionsList {
 	success?: boolean;
 	error?: string;
 	sessions?: DesktopSessionEntry[];
+	owners?: DesktopAgentEntry[];
 }
 
 interface RawHistoryMessage {
@@ -551,6 +556,26 @@ function buildTaskFailedToastCommand(task: PianolaTask): Record<string, unknown>
 		};
 	}
 	return payload;
+}
+
+/** One notice for the whole outcome. Its tasks finished without any of their own. */
+async function reportOutcome(client: MaestroClient, plan: PianolaPlan): Promise<void> {
+	const { done, total } = planProgress(plan);
+	try {
+		await client.sendCommand(
+			{
+				type: 'notify_toast',
+				title: done === total ? 'Finished' : 'Not finished',
+				message: done === total ? plan.title : `${plan.title}. ${done} of ${total} parts are done.`,
+				color: done === total ? 'green' : 'orange',
+				dismissible: done !== total,
+				sourceAgent: 'Pianola',
+			},
+			'notify_toast_result'
+		);
+	} catch {
+		// The plan stands without the notice, and the page lists what was done.
+	}
 }
 
 export function resolveExistingPianolaAgentType(
@@ -1060,7 +1085,11 @@ export async function pianolaOrchestrate(
 
 	// Short-lived cache so all getRunState calls in one iteration share one
 	// list_desktop_sessions round-trip instead of hammering the desktop.
-	let sessionsCache: { at: number; entries: DesktopSessionEntry[] } | null = null;
+	let sessionsCache: {
+		at: number;
+		entries: DesktopSessionEntry[];
+		owners?: DesktopAgentEntry[];
+	} | null = null;
 	const listDesktopSessions = async (): Promise<DesktopSessionEntry[]> => {
 		const now = Date.now();
 		if (sessionsCache && now - sessionsCache.at < SESSION_LIST_TTL_MS) {
@@ -1073,7 +1102,7 @@ export async function pianolaOrchestrate(
 		if (result.success === false || !Array.isArray(result.sessions))
 			throw new Error(result.error ?? 'Desktop session snapshot unavailable');
 		const entries = result.sessions;
-		sessionsCache = { at: now, entries };
+		sessionsCache = { at: now, entries, owners: result.owners };
 		return entries;
 	};
 
@@ -1152,9 +1181,24 @@ export async function pianolaOrchestrate(
 				return 'error';
 			if (entry.state === 'busy') return 'busy';
 			if (entry.state !== 'idle') return 'unknown';
+			const driven =
+				run?.metadata?.completedAt === undefined
+					? null
+					: drivenTaskState(
+							{ agentId: task.agentId, tabId: task.tabId },
+							{ startedAt: run.createdAt, endedAt: Number(run.metadata.completedAt) },
+							{
+								targets: readPianolaSupervisorTargets(),
+								owners: sessionsCache?.owners ?? [],
+								decisions: readPianolaDecisions(),
+								now: Date.now(),
+							}
+						);
+			// Neither done nor failed, whatever the turn said: "unknown" settles nothing.
+			if (driven === 'moving') return 'unknown';
 			const messages = await getTaskMessages(task);
 			const classification = classifyMessages(enrichWithAwaitingInput(messages));
-			if (classification.kind !== 'none') return 'waiting_input';
+			if (driven !== 'done' && classification.kind !== 'none') return 'waiting_input';
 			// Idle is also a queued/unstarted dispatch. Only its own terminal capture
 			// can prove that this worker ran, including runs between two polls.
 			if (
@@ -1441,6 +1485,7 @@ export async function pianolaOrchestrate(
 
 			if (result.done) {
 				const pr = result.progress;
+				if (!plan.programId) await reportOutcome(client, state.plan);
 				if (options.json) {
 					console.log(JSON.stringify({ success: true, done: true, progress: pr }));
 				} else {

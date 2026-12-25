@@ -9,4 +9,5 @@ export * as pianolaOrchCmd from '../pianola-orchestrate';
 export { pianolaProgramLoop } from '../pianola-program-loop';
 export * as pianolaPortCmd from '../pianola-portfolio';
 export * as pianolaSupCmd from '../pianola-supervise';
+export * as pianolaManageCmd from '../pianola-manage';
 export * as agentRunCmd from '../agent-run';
