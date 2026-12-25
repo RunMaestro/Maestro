@@ -118,3 +118,45 @@ export function computeGroupChatActivity(
 
 	return totals;
 }
+
+/** What a chat, and each participant in it, has cost so far. */
+export interface GroupChatCosts {
+	totalUsd: number;
+	byParticipant: Record<string, number>;
+	/** Participants whose figure includes a rate-table estimate. */
+	estimated: ReadonlySet<string>;
+	/** Participants with a turn that burned tokens but recorded no cost. */
+	incomplete: ReadonlySet<string>;
+}
+
+/**
+ * Lifetime cost per participant, summed from the history log.
+ *
+ * The log is the only record that adds up: a participant's stored `totalCost`
+ * holds its latest turn, and the moderator's lives in renderer memory. Removed
+ * participants stay in `totalUsd`, because the money was still spent.
+ */
+export function computeGroupChatCosts(entries: readonly GroupChatHistoryEntry[]): GroupChatCosts {
+	const byParticipant: Record<string, number> = {};
+	const estimated = new Set<string>();
+	const incomplete = new Set<string>();
+	let totalUsd = 0;
+	for (const { participantName, cost, costEstimated, tokenCount } of entries) {
+		if (typeof cost === 'number' && cost > 0) {
+			byParticipant[participantName] = (byParticipant[participantName] ?? 0) + cost;
+			totalUsd += cost;
+			if (costEstimated) estimated.add(participantName);
+		} else if (typeof tokenCount === 'number' && tokenCount > 0) {
+			incomplete.add(participantName);
+		}
+	}
+	return { totalUsd, byParticipant, estimated, incomplete };
+}
+
+/** Tooltip for one participant's cost pill, naming what the figure leaves out. */
+export function describeGroupChatCost(costs: GroupChatCosts, participantName: string): string {
+	const notes: string[] = [];
+	if (costs.estimated.has(participantName)) notes.push('estimated from list prices');
+	if (costs.incomplete.has(participantName)) notes.push('some turns have no cost data');
+	return notes.length ? `Total cost (${notes.join('; ')})` : 'Total cost';
+}

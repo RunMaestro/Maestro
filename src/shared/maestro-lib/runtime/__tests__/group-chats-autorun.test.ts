@@ -117,7 +117,7 @@ describe('a participant’s !autorun in a headless chat', () => {
 			paths,
 			registry,
 			host: {},
-			beginTurn: (id) => metrics.begin(id),
+			beginTurn: metrics.begin,
 			deps: {
 				runTurn: provider.runTurn,
 				probeBinary: async (binaryName) => ({ exists: true, path: `/fake/bin/${binaryName}` }),

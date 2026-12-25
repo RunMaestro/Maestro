@@ -208,6 +208,60 @@ describe('group chat engine: observations of a running turn', () => {
 			});
 		});
 
+		describe('a turn that reports its last call beside the turn sum', () => {
+			const turnSum = () =>
+				usage({
+					cacheReadInputTokens: 5_800_000,
+					contextWindow: 1_000_000,
+					absoluteUsage: {
+						inputTokens: 1_000,
+						outputTokens: 500,
+						cacheReadInputTokens: 249_000,
+						cacheCreationInputTokens: 0,
+						reasoningTokens: 0,
+					},
+				});
+
+			it("measures a participant's context from the last call and bills the whole turn", async () => {
+				metrics.begin(participantProcess, { toolType: 'claude-code' });
+				engine.usageReported(participantProcess, turnSum());
+				await engine.drainUsageUpdates();
+
+				expect(await store.getParticipant(chat.id, 'TestAgent')).toMatchObject({
+					contextUsage: 25,
+					tokenCount: 250_000,
+				});
+				expect(metrics.finish(chat.id, 'TestAgent')).toMatchObject({ tokenCount: 5_801_600 });
+			});
+
+			it("measures a moderator's context the same way", async () => {
+				engine.usageReported(moderatorProcess, turnSum());
+				await engine.drainUsageUpdates();
+
+				expect(events.moderatorUsage).toHaveBeenCalledWith(chat.id, {
+					contextUsage: 25,
+					totalCost: 0.05,
+					tokenCount: 250_000,
+				});
+			});
+
+			it.each(['turn', 'chat'] as const)(
+				'gives Codex no reading from its running session total (provider from the %s)',
+				async (source) => {
+					await engine.addParticipant(chat.id, 'Coder', 'codex');
+					const processId = `group-chat-${chat.id}-participant-Coder-1700000000000`;
+					if (source === 'turn') metrics.begin(processId, { toolType: 'codex' });
+
+					engine.usageReported(processId, turnSum());
+					await engine.drainUsageUpdates();
+
+					const stored = await store.getParticipant(chat.id, 'Coder');
+					expect(stored?.totalCost).toBe(0.05);
+					expect(stored?.contextUsage).toBeUndefined();
+				}
+			);
+		});
+
 		it('ignores a process that is not a group chat', () => {
 			engine.usageReported('regular-session-123', usage());
 

@@ -34,6 +34,7 @@ import { getAgentCapabilities } from '../../providers/capabilities';
 import { getAgentDefinition, type AgentConfig } from '../../providers/definitions';
 import { resolveMaestroPaths } from '../../paths/resolve';
 import * as groupChatPreparation from '../../groupchat/spawn';
+import type { GroupChatSpawnDeps } from '../../groupchat/spawn';
 import type { GroupChatSpawn } from '../../groupchat/types';
 import {
 	consultOwner,
@@ -78,7 +79,7 @@ const spawnOf = (overrides: Partial<GroupChatSpawn> = {}): GroupChatSpawn => ({
 describe('background turns', () => {
 	let dir: string;
 	let registry: ProcessRegistry;
-	let beginTurn: ReturnType<typeof vi.fn<(processId: string) => void>>;
+	let beginTurn: ReturnType<typeof vi.fn<GroupChatSpawnDeps['beginTurn']>>;
 	let reported: string[];
 	let handlers: GroupChatRunnerHandlers;
 
@@ -100,7 +101,7 @@ describe('background turns', () => {
 		remoteSignals.length = 0;
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-background-turns-'));
 		registry = createProcessRegistry({ waitMs: 2_000 });
-		beginTurn = vi.fn<(processId: string) => void>();
+		beginTurn = vi.fn<GroupChatSpawnDeps['beginTurn']>();
 		reported = [];
 		handlers = {
 			chatIdOf: () => CHAT_ID,
@@ -232,7 +233,9 @@ describe('background turns', () => {
 			await vi.waitFor(() => expect(reported).toHaveLength(3));
 			// Usage carries the agent's configured window when the provider reported none.
 			expect(reported).toEqual(['session:sess-1', 'usage:200000', 'end:Done.:0']);
-			expect(beginTurn).toHaveBeenCalledExactlyOnceWith(PARTICIPANT);
+			expect(beginTurn).toHaveBeenCalledExactlyOnceWith(PARTICIPANT, {
+				toolType: 'claude-code',
+			});
 		});
 
 		it('owns the process under the chat, so no agent reads busy for it and shutdown reaches it', async () => {
