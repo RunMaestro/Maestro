@@ -2,6 +2,7 @@ import type { Session } from '../../../types';
 import type { QuickAction } from '../types';
 import { areUnreadFiltersActive, toggleAllUnreadFilters } from '../../../services/unreadFilters';
 import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
+import { sessionNoun } from '../../../utils/sessionNoun';
 import { getBasename } from '../../../../shared/formatters';
 import { openFolderInFileManager } from '../../../services/fileActions';
 
@@ -73,7 +74,7 @@ export function buildNavigationCommands({
 	if (onNewThread) {
 		commands.push({
 			id: 'newThread',
-			label: 'New Thread',
+			label: 'Start Another Thread',
 			subtext: activeSession ? `In ${getBasename(activeSession.cwd)}` : undefined,
 			action: () => {
 				setQuickActionOpen(false);
@@ -195,7 +196,7 @@ export function buildNavigationCommands({
 	if (activeSession) {
 		commands.push({
 			id: 'kill',
-			label: `Remove Agent: ${activeSession.name}`,
+			label: `Remove ${sessionNoun(activeSession)}: ${activeSession.name}`,
 			shortcut: shortcuts.killInstance,
 			action: () => deleteSession(activeSessionId),
 		});

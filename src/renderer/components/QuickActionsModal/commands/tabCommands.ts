@@ -1,3 +1,4 @@
+import { sessionNoun } from '../../../utils/sessionNoun';
 import type { Session } from '../../../types';
 import type { ActiveTabInfo, QuickAction } from '../types';
 import { formatMetaKey } from '../../../utils/shortcutFormatter';
@@ -75,13 +76,14 @@ export function buildNewTabCommands({
 	newTerminalTabShortcut,
 }: BuildNewTabCommandsArgs): QuickAction[] {
 	if (!activeSession) return [];
+	const noun = sessionNoun(activeSession).toLowerCase();
 	const commands: QuickAction[] = [];
 
 	if (onNewTab) {
 		commands.push({
 			id: 'newAiChat',
 			label: 'New AI Chat Tab',
-			subtext: 'Open a new AI chat tab in the active agent',
+			subtext: `Open a new AI chat tab in the active ${noun}`,
 			shortcut: newTabShortcut,
 			action: () => {
 				onNewTab();
@@ -94,7 +96,7 @@ export function buildNewTabCommands({
 		commands.push({
 			id: 'newFileTab',
 			label: 'New File Tab',
-			subtext: 'Open a new file tab in the active agent',
+			subtext: `Open a new file tab in the active ${noun}`,
 			shortcut: newFileTabShortcut,
 			action: () => {
 				onNewFileTab();
@@ -107,7 +109,7 @@ export function buildNewTabCommands({
 		commands.push({
 			id: 'newBrowserTab',
 			label: 'New Browser Tab',
-			subtext: 'Open a new browser tab in the active agent',
+			subtext: `Open a new browser tab in the active ${noun}`,
 			shortcut: newBrowserTabShortcut,
 			action: () => {
 				onNewBrowserTab();
@@ -120,7 +122,7 @@ export function buildNewTabCommands({
 		commands.push({
 			id: 'newTerminalTab',
 			label: 'New Terminal Tab',
-			subtext: 'Open a new terminal tab in the active agent',
+			subtext: `Open a new terminal tab in the active ${noun}`,
 			shortcut: newTerminalTabShortcut,
 			action: () => {
 				onNewTerminalTab();
@@ -181,7 +183,7 @@ export function buildTabCommands({
 		commands.push({
 			id: 'tabSwitcher',
 			label: 'Tab Switcher',
-			subtext: 'Search open tabs across this agent',
+			subtext: `Search open tabs across this ${sessionNoun(activeSession).toLowerCase()}`,
 			shortcut: tabShortcuts?.tabSwitcher,
 			action: () => {
 				onOpenTabSwitcher();

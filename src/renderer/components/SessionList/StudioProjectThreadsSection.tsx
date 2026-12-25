@@ -449,7 +449,12 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 																style={{ color: theme.colors.textDim }}
 															>
 																{status ? (
-																	<StudioStatusWord status={status} theme={theme} />
+																	<>
+																		<StudioStatusWord status={status} theme={theme} />
+																		<span data-studio-status-age>
+																			{studioActivityAge(lastActivity)}
+																		</span>
+																	</>
 																) : !expanded && branches.length > 0 ? (
 																	<>
 																		<GitBranch size={13} aria-hidden="true" />

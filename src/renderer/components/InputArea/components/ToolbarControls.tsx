@@ -40,6 +40,7 @@ import {
 } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
 import { StudioAccessMenu } from './StudioAccessMenu';
+import { ACCESS_ICONS } from './accessExplanations';
 import { ProviderPickerPill } from './ProviderPickerPill';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 import { StudioComposerMenu } from './StudioComposerMenu';
@@ -227,27 +228,36 @@ export const ToolbarControls = memo(function ToolbarControls({
 		phone && studio ? selectRunningWorkCount(s) : 0
 	);
 	const showToggleGroup = !phone && (studio || !isNarrowViewport || toolbarExpanded);
-	const fileUploadControl =
-		capabilities.upload && isWebDesktop() && onUploadFiles ? (
-			<label
-				className="flex items-center justify-center p-1 rounded hover:bg-white/10 cursor-pointer"
-				title="Upload local files to the host"
-				aria-label="Upload local files to the host"
-			>
-				<Upload className="w-5 h-5" />
-				<input
-					type="file"
-					multiple
-					className="hidden"
-					aria-label="Choose local files to upload to the host"
-					onChange={(event) => {
-						const files = Array.from(event.target.files ?? []);
-						event.target.value = '';
-						if (files.length > 0) onUploadFiles(files);
-					}}
-				/>
-			</label>
-		) : null;
+	const canUpload = capabilities.upload && isWebDesktop() && !!onUploadFiles;
+	const uploadInputRef = useRef<HTMLInputElement>(null);
+	const uploadInput = canUpload ? (
+		<input
+			ref={uploadInputRef}
+			type="file"
+			multiple
+			className="hidden"
+			aria-label="Choose local files to upload to the host"
+			onChange={(event) => {
+				const files = Array.from(event.target.files ?? []);
+				event.target.value = '';
+				if (files.length > 0) onUploadFiles?.(files);
+			}}
+		/>
+	) : null;
+	const openUploadPicker = canUpload ? () => uploadInputRef.current?.click() : undefined;
+	// Studio names the upload in its menus; an arrow beside "+" reads as Send.
+	const fileUploadControl = !canUpload ? null : studio ? (
+		uploadInput
+	) : (
+		<label
+			className="flex items-center justify-center p-1 rounded hover:bg-white/10 cursor-pointer"
+			title="Upload local files to the host"
+			aria-label="Upload local files to the host"
+		>
+			<Upload className="w-5 h-5" />
+			{uploadInput}
+		</label>
+	);
 
 	// Voice dictation is a primary touch affordance, so it stays in the always-
 	// visible left action group (next to attach-image) rather than the collapsing
@@ -264,6 +274,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const currentPermissionMode: 'full' | 'standard' | 'readonly' =
 		rawPermissionMode === 'standard' && !hasStandardCapability ? 'full' : rawPermissionMode;
 
+	const AccessIcon = studio ? ACCESS_ICONS[currentPermissionMode] : Eye;
+
 	// The toggle pills drop their labels to icons when the row is too narrow for
 	// them, instead of wrapping or painting over the model and effort pills.
 	// `toggleCount` reserves the icon row so the group never clips an action.
@@ -271,8 +283,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const showSaveToHistoryToggle = capabilities.saveToHistory && !!onToggleTabSaveToHistory;
 	const showPermissionToggle = capabilities.permission;
 	const showThinkingToggle = capabilities.thinking && !!onToggleTabShowThinking;
+	// Studio keeps how hard the model thinks and whether you see it in one menu.
+	const thinkingWithEffort = studio && showThinkingToggle && capabilities.modelEffort;
 	const toggleCount =
-		Number(showSaveToHistoryToggle) + Number(showPermissionToggle) + Number(showThinkingToggle);
+		Number(showSaveToHistoryToggle) +
+		Number(showPermissionToggle) +
+		Number(showThinkingToggle && !thinkingWithEffort);
 	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
 		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
 	});
@@ -611,6 +627,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
 						currentEffort={currentEffort}
 						inheritedEffort={cliDefaultEffort}
+						onUploadFile={studio ? openUploadPicker : undefined}
 						availableEfforts={availableEfforts}
 						onEffortChange={capabilities.modelEffort ? onEffortChange : undefined}
 						extraRows={sheetExtras}
@@ -646,6 +663,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					<StudioComposerMenu
 						theme={theme}
 						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
+						onUploadFile={openUploadPicker}
 						onOpenPromptComposer={onOpenPromptComposer}
 						saveToHistory={tabSaveToHistory}
 						onToggleSaveToHistory={onToggleTabSaveToHistory}
@@ -741,6 +759,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 						effortMenuOpen={effortMenuOpen}
 						setEffortMenuOpen={setEffortMenuOpen}
 						effortMenuRef={effortMenuRef}
+						thinkingMode={thinkingWithEffort ? tabShowThinking : undefined}
+						onThinkingModeChange={onThinkingModeChange}
+						thinkingKeys={tabShortcuts.toggleShowThinking?.keys}
 					/>
 				</div>
 				{studio && !isTerminalMode && session && (
@@ -841,7 +862,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 								agentId
 							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
 						>
-							<Eye className="w-3.5 h-3.5" />
+							<AccessIcon className="w-3.5 h-3.5" />
 							{studio && <ChevronDown className="order-last w-3 h-3" aria-hidden="true" />}
 							{toggleLabelsFit && (
 								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
@@ -859,7 +880,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 							onClose={() => setAccessMenuOpen(false)}
 						/>
 					)}
-					{showThinkingToggle && (
+					{showThinkingToggle && !thinkingWithEffort && (
 						<button
 							onClick={onToggleTabShowThinking}
 							data-composer-toggle="thinking"

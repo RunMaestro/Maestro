@@ -2,7 +2,7 @@ import type { RefObject } from 'react';
 import { Check } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { PermissionMode } from './ComposerOptionsSheet';
-import { ACCESS_EXPLANATIONS } from './accessExplanations';
+import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { AnchoredMenuPopover } from '../../ui/AnchoredMenuPopover';
 import { COMPOSER_CARD } from '../../../utils/composerCard';
@@ -40,32 +40,36 @@ export function StudioAccessMenu({
 			gap={6}
 			data-studio-access-menu
 		>
-			{modes.map((mode) => (
-				<button
-					key={mode}
-					type="button"
-					role="menuitem"
-					aria-current={mode === current || undefined}
-					onClick={() => {
-						onSelect(mode);
-						onClose();
-						anchorRef.current?.focus();
-					}}
-					style={{ color: theme.colors.textMain }}
-				>
-					<Check
-						className="w-3.5 h-3.5 shrink-0"
-						style={{ visibility: mode === current ? undefined : 'hidden' }}
-						aria-hidden="true"
-					/>
-					<span>
-						<span className="block">{getPermissionModeLabel(mode, agentId)}</span>
-						<span className="block" style={{ color: theme.colors.textDim }}>
-							{ACCESS_EXPLANATIONS[mode]}
+			{modes.map((mode) => {
+				const Icon = ACCESS_ICONS[mode];
+				return (
+					<button
+						key={mode}
+						type="button"
+						role="menuitem"
+						aria-current={mode === current || undefined}
+						onClick={() => {
+							onSelect(mode);
+							onClose();
+							anchorRef.current?.focus();
+						}}
+						style={{ color: theme.colors.textMain }}
+					>
+						<Icon
+							className="w-4 h-4 shrink-0"
+							style={{ color: theme.colors.textDim }}
+							aria-hidden="true"
+						/>
+						<span className="flex-1">
+							<span className="block">{getPermissionModeLabel(mode, agentId)}</span>
+							<span className="block" style={{ color: theme.colors.textDim }}>
+								{ACCESS_EXPLANATIONS[mode]}
+							</span>
 						</span>
-					</span>
-				</button>
-			))}
+						{mode === current && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+					</button>
+				);
+			})}
 		</AnchoredMenuPopover>
 	);
 }

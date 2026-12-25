@@ -124,6 +124,7 @@ import {
 	isArchivedConversation,
 	isConversationSession,
 	isStudioProjectThread,
+	isUntouchedThread,
 } from '../../utils/studioThreads';
 import {
 	archiveConversation,
@@ -1325,10 +1326,14 @@ function SessionListInner(props: SessionListProps) {
 		() =>
 			renderStudioThreadsSection
 				? sortedFilteredSessions.filter(
-						(s) => isStudioProjectThread(s) && !isArchivedConversation(s) && !pinnedIds.has(s.id)
+						(s) =>
+							isStudioProjectThread(s) &&
+							!isArchivedConversation(s) &&
+							!pinnedIds.has(s.id) &&
+							(s.id === activeSessionId || !isUntouchedThread(s))
 					)
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions, pinnedIds]
+		[renderStudioThreadsSection, sortedFilteredSessions, pinnedIds, activeSessionId]
 	);
 	const [showArchivedThreads, setShowArchivedThreads] = useState(false);
 	const archivedConversationSessions = useMemo(
@@ -1398,7 +1403,8 @@ function SessionListInner(props: SessionListProps) {
 			}
 		}
 		for (const row of sortedSessions) {
-			if (!threads.has(row.parentSessionId ?? row.id)) rows.push(row);
+			if (threads.has(row.parentSessionId ?? row.id)) continue;
+			if (row.id === activeSessionId || !isUntouchedThread(row)) rows.push(row);
 		}
 		return rows;
 	}, [
@@ -1408,6 +1414,7 @@ function SessionListInner(props: SessionListProps) {
 		studioThreadGroups,
 		showUnreadAgentsOnly,
 		worktreeChildrenFor,
+		activeSessionId,
 	]);
 	const visibleRailSessions = useMemo(() => {
 		if (leftSidebarOpen) return [];
@@ -2730,12 +2737,12 @@ function SessionListInner(props: SessionListProps) {
 									<span>Agents</span>
 									<span data-studio-heading-note>many chats each</span>
 								</div>
-								{!isSecondaryWindow && !activeVirtualGrouping && (
+								{!isSecondaryWindow && (
 									<button
 										type="button"
-										onClick={() => createNewGroup()}
-										title="Create new group"
-										aria-label="Create new group"
+										onClick={addNewSession}
+										title="New agent"
+										aria-label="New agent"
 										data-section-action
 										data-studio-hover-btn
 										className="p-1 rounded transition-colors"
@@ -3235,7 +3242,7 @@ function SessionListInner(props: SessionListProps) {
 										generatingDocs={!!wizardRollup.groups.get(null)?.isGeneratingDocs}
 									/>
 								</div>
-								{/* Studio keeps one New Group button, beside the Agents heading. */}
+								{/* Studio makes groups from a row's Move to Group menu. */}
 								{!studio && !showUnreadAgentsOnly && (
 									<button
 										onClick={(e) => {

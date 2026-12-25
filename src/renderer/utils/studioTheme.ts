@@ -19,8 +19,9 @@ export function studioReadableTheme(theme: Theme): Theme {
 		...theme,
 		colors: {
 			...c,
-			// Dimmed text also sits in menus, on the tint of a chosen row.
-			textDim: readableTextOn(c.textDim, [
+			// Secondary text is the main text turned down, never a hue of its own: a
+			// theme's blue reads as a link. It also sits in menus, on a chosen row.
+			textDim: readableTextOn(blendColors(c.bgMain, c.textMain, 0.68), [
 				...pages,
 				c.bgActivity,
 				menu,
