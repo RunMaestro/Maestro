@@ -7331,17 +7331,25 @@ describe('persistence IPC handlers', () => {
 					).toContain(agentId);
 					expect(consumer).toHaveBeenCalledTimes(adapter !== 'plugin' ? 1 : 0);
 					expect(spawn).toHaveBeenCalledTimes(adapter !== 'plugin' ? 0 : 1);
-					// An unknown empty disk window and a non-owner publisher cannot enroll.
+					// An unknown empty disk window and a non-owner publisher never become a baseline.
+					// The choice of agents is saved, with this chat blocked: nothing of it is read
+					// or judged until the owner's window vouches for it. Taking the chat over from a
+					// legacy watch without a boundary is refused outright, below.
 					expect(census().tabs.find((tab) => tab.tabId === tabId)?.cursorAvailable).toBe(false);
 					publish([], [], true, 99);
-					if (adapter !== 'plugin')
-						expect(await configure()).toMatchObject({
-							status: 'NeedsConfiguration',
-							reason: expect.stringContaining('Migration cursor unavailable'),
-						});
-					else {
+					if (!migrating) {
+						if (adapter === 'persistence')
+							expect(await configure()).toMatchObject({ status: 'registered' });
 						await cycle();
-						expect(store.readScopeCheckpoint(scopeId)?.tabs[0].coverage?.status).toBe('blocked');
+						expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({
+							baseline: null,
+							lastSeen: null,
+							coverage: { status: 'blocked' },
+						});
+						expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).not.toHaveProperty(
+							'emptyEnrollment'
+						);
+						expect(readTranscript).not.toHaveBeenCalled();
 					}
 					if (migrating) {
 						const legacy = {
@@ -7410,7 +7418,9 @@ describe('persistence IPC handlers', () => {
 						expect(await configure()).toMatchObject({
 							status: migrating ? 'migrated' : 'registered',
 						});
-					else await cycle();
+					// Saving again leaves a blocked chat to the worker. Resetting its boundary here
+					// would skip a question asked since the first save.
+					if (!migrating) await cycle();
 					expect(store.readScopeCheckpoint(scopeId)?.tabs).toHaveLength(1);
 					if (adapter !== 'legacy-incomplete')
 						expect(store.readScopeCheckpoint(scopeId)?.tabs[0]).toMatchObject({

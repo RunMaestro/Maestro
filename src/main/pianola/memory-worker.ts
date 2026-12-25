@@ -34,10 +34,18 @@ for (const reader of [
 let featureEnabled = workerData.featureEnabled !== false;
 let cliProviders: MemoryCliProviderInfo[] = [];
 let cliEnvironments: MemoryCliEnvironments = workerData.cliEnvironments ?? {};
-const engine = new MemoryEngine(workerData.directory, () => featureEnabled, {
-	cliProviders: () => cliProviders,
-	cliEnvironments: () => cliEnvironments,
-});
+// A bank that cannot be opened is an answer to give, not a reason to exit: a worker
+// that dies with SQLite half open can take the whole app down with it.
+let engine: MemoryEngine | undefined;
+let openError = '';
+try {
+	engine = new MemoryEngine(workerData.directory, () => featureEnabled, {
+		cliProviders: () => cliProviders,
+		cliEnvironments: () => cliEnvironments,
+	});
+} catch (error) {
+	openError = error instanceof Error ? error.message : String(error);
+}
 serveWorkerRpc({
 	requireParent: false,
 	serialize: true,
@@ -48,6 +56,7 @@ serveWorkerRpc({
 	},
 	dispatch: async (method, args) => {
 		if (method !== 'request') throw new Error(`Invalid memory worker operation: ${method}`);
+		if (!engine) throw new Error(openError);
 		const [request, cli] = args as [
 			MemoryRequest,
 			(
@@ -67,7 +76,7 @@ serveWorkerRpc({
 	},
 });
 if (
-	engine.database.config().enabled &&
+	engine?.database.config().enabled &&
 	!engine.database.get<boolean>('paused') &&
 	engine.database.transport.ready(engine.transportOwner)
 )

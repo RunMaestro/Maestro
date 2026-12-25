@@ -7,6 +7,7 @@ import { threadId } from 'node:worker_threads';
 import { execFileNoThrow, needsWindowsShell } from '../utils/execFile';
 import { isWindows } from '../../shared/platformDetection';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
+import { probeProcess } from '../../shared/processIdentity';
 import { buildSpawnPath } from '../../shared/maestro-lib/launch/spawn-path';
 import {
 	windowsCommandLineLength,
@@ -252,9 +253,31 @@ export class MemoryTransport {
 				.get()
 		);
 	}
+	/**
+	 * A process that is gone cannot send again, which is all a drain attests. Without
+	 * this, one crash or forced quit keeps memory closed for good. An owner whose last
+	 * call has no known outcome still blocks.
+	 */
+	private retireDeadOwners(): void {
+		const owners = this.db
+			.prepare(
+				'SELECT id,pid FROM memory_transport_owners WHERE drain_fence IS NOT (SELECT fence FROM memory_transport_gate WHERE id=1) AND id NOT IN (SELECT runtime FROM memory_transport_permits WHERE ' +
+					ACTIVE +
+					')'
+			)
+			.all() as { id: string; pid: number }[];
+		for (const { id, pid } of owners)
+			if (probeProcess({ pid }) === 'dead')
+				this.db
+					.prepare(
+						'UPDATE memory_transport_owners SET drain_fence=(SELECT fence FROM memory_transport_gate WHERE id=1) WHERE id=?'
+					)
+					.run(id);
+	}
 	ready(runtime: string): boolean {
 		return this.db
 			.transaction(() => {
+				if (this.gate()!.state === 'fenced') this.retireDeadOwners();
 				let gate = this.gate()!;
 				if (this.untracked()) return false;
 				if (

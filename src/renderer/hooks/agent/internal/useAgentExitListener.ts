@@ -37,6 +37,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { notifyToast, triggerCustomNotification } from '../../../stores/notificationStore';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isQuickChatTab } from '../../../services/quickChatEngine';
+import { JUDGE_HANDOFF_OPENING } from '../../../../shared/pianola/ask-toast';
 import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
 import {
 	getActiveTab,
@@ -924,7 +925,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// A hidden tab main opened for unwatched work (a dispatch callback with
 						// no caller tab) finishes quietly: the entry still goes to the
 						// Notification Center, but nothing pops and no cue plays.
-						const isQuietReply = isQuietCompletionTab(completedAiTab);
+						const isQuietReply =
+							isQuietCompletionTab(completedAiTab) ||
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&

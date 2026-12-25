@@ -1271,7 +1271,7 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 });
 
 describe('R03 current native coverage status', () => {
-	it('exposes first-enrollment missing cursor alongside a healthy chat and restores with a baseline', async () => {
+	it('exposes first-enrollment missing cursor alongside a healthy chat and tracks its first new turn', async () => {
 		await fixture.select();
 		fixture.tab(AGENT, 'fixture-unread-tab', Date.now() + 1);
 		fixture.reloadWindow('fixture-unread-tab');
@@ -1300,7 +1300,7 @@ describe('R03 current native coverage status', () => {
 			]),
 		});
 		fixture.log('fixture-unread-tab', 'Should I name it count or total?');
-		await fixture.pump('restored cursor baselines accumulated history');
+		await fixture.pump('first turn after the unreadable census');
 		const restored = await fixture.ipc<PianolaSupervisorSnapshot>('supervisor-list');
 		expect(restored.checkpoints[0].coverage).toMatchObject({ status: 'covered', fresh: true });
 		expect(
@@ -1309,7 +1309,12 @@ describe('R03 current native coverage status', () => {
 			status: 'covered',
 			nextActor: 'worker',
 		});
-		expect(fixture.sends).toEqual([]);
+		// The run started after watching did, so its question belongs to the user or
+		// the manager. Nothing is sent to the chat that asked.
+		expect(mainStore.readDecisions()).toEqual([
+			expect.objectContaining({ agentId: AGENT, tabId: 'fixture-unread-tab', dispatched: false }),
+		]);
+		expect(fixture.sends.map((send) => send.agentId)).toEqual([MANAGER]);
 	});
 
 	it.each(['selection', 'overlap', 'legacy-pause'] as const)(

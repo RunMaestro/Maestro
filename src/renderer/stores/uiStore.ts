@@ -29,6 +29,9 @@ export type SidebarExtraSelection =
 	| { kind: 'starred'; key: string }
 	| { kind: 'groupChat'; id: string };
 
+/** Pages of Pianola's workspace. */
+export type PianolaPage = 'now' | 'rules' | 'history' | 'memory' | 'programs';
+
 /** Where a thread or agent menu opens, and for which session. */
 export interface SessionMenuRequest {
 	x: number;
@@ -120,8 +123,10 @@ export interface UIStoreState {
 	preFilterActiveTabId: string | null;
 	preTerminalFileTabId: string | null;
 
-	// Pianola workspace: which pinned view is showing (its chat or the agent dashboard).
+	// Pianola workspace: which pinned view is showing (its chat or the dashboard),
+	// and which of the dashboard's pages.
 	pianolaView: 'chat' | 'dashboard';
+	pianolaPage: PianolaPage;
 
 	// Session sidebar selection
 	selectedSidebarIndex: number;
@@ -305,6 +310,7 @@ export interface UIStoreActions {
 	setPreFilterActiveTabId: (id: string | null) => void;
 	setPreTerminalFileTabId: (id: string | null) => void;
 	setPianolaView: (view: 'chat' | 'dashboard') => void;
+	setPianolaPage: (page: PianolaPage) => void;
 
 	// Session sidebar selection
 	setSelectedSidebarIndex: (index: number | ((prev: number) => number)) => void;
@@ -466,6 +472,7 @@ export const useUIStore = create<UIStore>()((set) => ({
 	preFilterActiveTabId: null,
 	preTerminalFileTabId: null,
 	pianolaView: 'dashboard',
+	pianolaPage: 'now',
 	selectedSidebarIndex: 0,
 	sidebarExtraSelection: null,
 	sessionMenu: null,
@@ -550,6 +557,7 @@ export const useUIStore = create<UIStore>()((set) => ({
 	setPreFilterActiveTabId: (id) => set({ preFilterActiveTabId: id }),
 	setPreTerminalFileTabId: (id) => set({ preTerminalFileTabId: id }),
 	setPianolaView: (view) => set({ pianolaView: view }),
+	setPianolaPage: (page) => set({ pianolaPage: page }),
 
 	setSelectedSidebarIndex: (v) =>
 		set((s) => ({ selectedSidebarIndex: resolve(v, s.selectedSidebarIndex) })),

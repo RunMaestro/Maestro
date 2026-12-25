@@ -40,10 +40,18 @@ import type {
 import type { PianolaSupervisor, PianolaSupervisorHealth } from '../../pianola/pianola-supervisor';
 import { generateUUID } from '../../../shared/uuid';
 import { getActingUser } from '../../web-server/auth/acting-user';
+import { getWebUserStore } from '../../web-server/auth/web-user-store';
 import type { WebServer } from '../../web-server/WebServer';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
 import { isRecord } from '../../../shared/typeGuards';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+	type PianolaJudgeState,
+} from '../../../shared/pianola/judge-answers';
+import type { PianolaProfiles } from '../../../shared/pianola/storage';
+import type { PianolaDamagedFile } from '../../pianola/pianola-files';
 
 const LOG_CONTEXT = '[Pianola]';
 
@@ -60,6 +68,11 @@ interface PianolaHandlerModules {
 	synthesis: typeof import('../../../shared/pianola/pianola-synthesis');
 	transcriptMining: typeof import('../../../shared/pianola/transcript-mining');
 	ownerIdentity: typeof import('../../../shared/pianola/owner-identity');
+	lifecycle: typeof import('../../../shared/pianola/pianola-decision-lifecycle');
+	scopeCheckpoint: typeof import('../../../shared/pianola/pianola-scope-checkpoint');
+	ruleSet: typeof import('../../pianola/rule-set-revision');
+	approvedRules: typeof import('../../pianola/approved-rules');
+	files: typeof import('../../pianola/pianola-files');
 }
 
 let pianolaModulesPromise: Promise<PianolaHandlerModules> | null = null;
@@ -78,6 +91,11 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 			import('../../../shared/pianola/pianola-synthesis'),
 			import('../../../shared/pianola/transcript-mining'),
 			import('../../../shared/pianola/owner-identity'),
+			import('../../../shared/pianola/pianola-decision-lifecycle'),
+			import('../../../shared/pianola/pianola-scope-checkpoint'),
+			import('../../pianola/rule-set-revision'),
+			import('../../pianola/approved-rules'),
+			import('../../pianola/pianola-files'),
 		])
 			.then(
 				([
@@ -93,6 +111,11 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					synthesis,
 					transcriptMining,
 					ownerIdentity,
+					lifecycle,
+					scopeCheckpoint,
+					ruleSet,
+					approvedRules,
+					files,
 				]) => ({
 					legacyMigration,
 					store,
@@ -106,6 +129,11 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					synthesis,
 					transcriptMining,
 					ownerIdentity,
+					lifecycle,
+					scopeCheckpoint,
+					ruleSet,
+					approvedRules,
+					files,
 				})
 			)
 			.catch((err) => {
@@ -127,6 +155,14 @@ export interface PianolaSupervisorSnapshot {
 		error?: string;
 		coverage?: PianolaScopeCoverage;
 	}>;
+	/** The caller is the owner, so the host accepts its choice of agents. */
+	canConfigure: boolean;
+	/** Lists whose approval predates the current rules. Their tasks wait for a new one. */
+	rulesChangedFor: string[];
+	/** The rules those approvals were given for, by list. Null when no copy was kept. */
+	approvedRules: Record<string, PianolaRule[] | null>;
+	/** Whether, and where, questions no rule fits may be judged instead of brought to the user. */
+	judge: PianolaJudgeState;
 }
 
 const handlerOpts = createHandlerOpts(LOG_CONTEXT);
@@ -177,6 +213,29 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			);
 		});
 	};
+	/** The desktop owner, or the web account the desktop named as its owner. Read at each use. */
+	const isOwnerCaller = (event: unknown, mods: PianolaHandlerModules): boolean => {
+		const identity = mods.ownerIdentity.readPianolaOwnerIdentity(
+			settingsStore.get('pianolaLearningIdentity')
+		);
+		const user = getActingUser();
+		return (
+			(isNativeOwnerTransport(event) && identity.desktopIsOwner) ||
+			(isRecord(event) &&
+				event.type === 'bridge' &&
+				event.cli !== true &&
+				!!user &&
+				!!identity.ownerWebUserId &&
+				user.id === identity.ownerWebUserId)
+		);
+	};
+	const forCaller = async (
+		event: unknown,
+		read: Promise<PianolaSupervisorSnapshot>
+	): Promise<PianolaSupervisorSnapshot> => {
+		const mods = await loadPianolaModules();
+		return { ...(await read), canConfigure: isOwnerCaller(event, mods) };
+	};
 	ipcMain.handle('pianola:memory', async (_event, request: MemoryRequest) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		const { memoryHost } = await loadPianolaModules();
@@ -189,9 +248,30 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		const health = supervisor.getHealth();
 		const now = Date.now();
 		const registryFingerprint = mods.scopeCycle.pianolaCoverageRegistryFingerprint(targets);
+		const rules = mods.store.readRulesResult();
+		const revision = rules.malformed ? null : mods.ruleSet.pianolaRuleSetRevision(rules.rules);
+		const outdated = targets.flatMap(({ id, delegationPolicy }) =>
+			revision !== null && delegationPolicy && delegationPolicy.ruleSetRevision !== revision
+				? [{ id, approvedFor: delegationPolicy.ruleSetRevision }]
+				: []
+		);
+		const profiles = mods.store.readProfiles();
 		return {
 			targets,
 			health,
+			canConfigure: false,
+			rulesChangedFor: outdated.map(({ id }) => id),
+			approvedRules: Object.fromEntries(
+				outdated.map(({ id, approvedFor }) => [
+					id,
+					mods.approvedRules.readApprovedRules(mods.store.pianolaDir(), approvedFor),
+				])
+			),
+			judge: {
+				allowed: judgeAnswersAllowed(settingsStore.get(PIANOLA_JUDGE_ANSWERS_SETTING)),
+				everywhere: !!profiles.global,
+				projects: Object.keys(profiles.projects),
+			},
 			checkpoints: targets
 				.filter((target) => target.kind === 'watch-scope')
 				.map((target) => {
@@ -284,6 +364,10 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 								? nextAction
 								: (observation?.nextAction ?? 'Obtain a fresh native census'),
 							...(observation?.status === 'blocked' ? { error: observation.reason } : {}),
+							...(observation?.reason === mods.scopeCheckpoint.PIANOLA_CURSOR_UNAVAILABLE &&
+							!tab.unresolvedIntent
+								? { awaitingTurn: true as const }
+								: {}),
 						};
 					});
 					if (
@@ -318,6 +402,24 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		};
 	};
 
+	/** Keep a copy of the rules an approval was just given for, to show later what changed. */
+	const rememberApprovedRules = (mods: PianolaHandlerModules): void => {
+		const { rules, malformed } = mods.store.readRulesResult();
+		if (malformed) return;
+		const current = mods.ruleSet.pianolaRuleSetRevision(rules);
+		const inUse = mods.store
+			.readSupervisorTargets()
+			.flatMap(({ delegationPolicy }) => delegationPolicy?.ruleSetRevision ?? []);
+		const dir = mods.store.pianolaDir();
+		if (!inUse.includes(current) || mods.approvedRules.readApprovedRules(dir, current)) return;
+		try {
+			mods.approvedRules.writeApprovedRules(dir, rules, inUse);
+		} catch (error) {
+			// The approval itself is saved. Only the later comparison is lost.
+			void captureException(error, { operation: 'remember approved Pianola rules' });
+		}
+	};
+
 	const wrappedGetRules = withIpcErrorLogging(
 		handlerOpts('getRules'),
 		// Returns { rules, malformed } so the UI can warn before overwriting a
@@ -332,8 +434,21 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 	);
 	const wrappedGetDecisions = withIpcErrorLogging(
 		handlerOpts('getDecisions'),
-		async (limit?: number): Promise<PianolaDecisionRecord[]> =>
-			(await loadPianolaModules()).store.readDecisions(limit)
+		// The recent tail, plus every older ask that still waits on the human: a
+		// busy fleet must never push an unanswered question out of the window.
+		async (limit?: number): Promise<PianolaDecisionRecord[]> => {
+			const { store, lifecycle } = await loadPianolaModules();
+			const all = store.readDecisions();
+			if (limit === undefined || limit < 0 || all.length <= limit) return all;
+			const cut = all.length - limit;
+			const now = Date.now();
+			const open = all
+				.slice(0, cut)
+				.filter(
+					(record) => lifecycle.isAwaitingHuman(record, now) || lifecycle.isParkedAsk(record)
+				);
+			return [...open, ...all.slice(cut)];
+		}
 	);
 	const wrappedGetSuggestions = withIpcErrorLogging(
 		handlerOpts('getSuggestions'),
@@ -534,7 +649,14 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 
 	const wrappedSupervisorList = withIpcErrorLogging(
 		handlerOpts('supervisorList'),
-		async (): Promise<PianolaSupervisorSnapshot> => snapshot(await loadPianolaModules())
+		async (): Promise<PianolaSupervisorSnapshot> => {
+			const mods = await loadPianolaModules();
+			// The store reads an unparseable registry as an empty one. To the user that
+			// would say nothing is watched, when nobody knows.
+			const damaged = mods.files.pianolaFileDamage(mods.store.pianolaDir(), 'watching');
+			if (damaged) throw new Error(`Invalid ${damaged.name} file: ${damaged.error}`);
+			return snapshot(mods);
+		}
 	);
 	const wrappedSupervisorAdd = withIpcErrorLogging(
 		handlerOpts('supervisorAdd'),
@@ -577,7 +699,10 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 							tabs: [],
 						},
 				});
-				if (migration.status !== 'NeedsConfiguration') supervisor.reconcile();
+				if (migration.status !== 'NeedsConfiguration') {
+					rememberApprovedRules(mods);
+					supervisor.reconcile();
+				}
 				return { ...snapshot(mods), migration };
 			}
 			await mods.store.upsertSupervisorTargetAsync(target);
@@ -645,6 +770,35 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		if (!settingsStore.set) throw new Error('DesktopOwnerSetupUnavailable');
 		settingsStore.set('pianolaLearningIdentity', { desktopIsOwner: true });
 	});
+	ipcMain.handle('pianola:get-web-owner', async (): Promise<string | null> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const { ownerIdentity } = await loadPianolaModules();
+		return (
+			ownerIdentity.readPianolaOwnerIdentity(settingsStore.get('pianolaLearningIdentity'))
+				.ownerWebUserId ?? null
+		);
+	});
+	// Only this window may name the account. A browser can never promote itself.
+	ipcMain.handle('pianola:set-web-owner', async (event, userId: unknown): Promise<void> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const { ownerIdentity } = await loadPianolaModules();
+		const identity = ownerIdentity.readPianolaOwnerIdentity(
+			settingsStore.get('pianolaLearningIdentity')
+		);
+		if (!isNativeOwnerTransport(event) || !identity.desktopIsOwner || !settingsStore.set)
+			throw new Error('Only the desktop app can choose the owner account');
+		if (
+			userId !== null &&
+			!getWebUserStore()
+				.listUsers()
+				.some((user) => user.id === userId)
+		)
+			throw new Error('That web account no longer exists');
+		settingsStore.set('pianolaLearningIdentity', {
+			desktopIsOwner: true,
+			...(typeof userId === 'string' ? { ownerWebUserId: userId } : {}),
+		});
+	});
 	ipcMain.handle('pianola:review-suggestion', async (event, payload: unknown) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		return wrappedReviewSuggestion(event, event, payload);
@@ -673,6 +827,58 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		return server.resolvePianolaHumanDecision(payload, actorId, confirmed ? 'owner' : undefined);
 	});
 
+	/** Anybody may take the judge's permission away; only the owner may give it back. */
+	ipcMain.handle(
+		'pianola:set-judge-answers',
+		async (event, allowed: unknown): Promise<PianolaSupervisorSnapshot> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			if (typeof allowed !== 'boolean') throw new Error('InvalidJudgeAnswers');
+			const mods = await loadPianolaModules();
+			if (allowed && !isOwnerCaller(event, mods))
+				throw new Error('Only the owner can switch this on. Use the desktop app.');
+			if (!settingsStore.set) throw new Error('Settings cannot be saved here.');
+			settingsStore.set(PIANOLA_JUDGE_ANSWERS_SETTING, allowed);
+			return forCaller(event, wrappedSupervisorList(event));
+		}
+	);
+
+	ipcMain.handle('pianola:get-profiles', async (): Promise<PianolaProfiles> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		return (await loadPianolaModules()).store.readProfiles();
+	});
+
+	ipcMain.handle('pianola:get-damaged-files', async (): Promise<PianolaDamagedFile[]> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const { files, store } = await loadPianolaModules();
+		return files.damagedPianolaFiles(store.pianolaDir());
+	});
+
+	/** Rename a damaged file so Pianola can start a new one. The old one is kept beside it. */
+	ipcMain.handle(
+		'pianola:set-aside-file',
+		async (event, id: unknown): Promise<{ backup: string }> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			if (!isOwnerCaller(event, mods))
+				throw new Error('Only the owner can do this. Use the desktop app.');
+			if (!mods.files.isPianolaFileId(id)) throw new Error('InvalidPianolaFile');
+			// The log is what proves an answer already went out. Without it nothing may
+			// answer, so every watch is paused first; old questions are never picked up
+			// on resume.
+			if (id === 'decisions')
+				await mods.store.updateSupervisorTargetsAsync((targets) =>
+					targets.map((target) =>
+						target.kind === 'watch' || target.kind === 'watch-scope'
+							? { ...target, enabled: false }
+							: target
+					)
+				);
+			const backup = mods.files.setAsidePianolaFile(mods.store.pianolaDir(), id);
+			supervisor.reconcile();
+			return { backup };
+		}
+	);
+
 	ipcMain.handle(
 		'pianola:apply-suggestion',
 		async (event, payload: unknown): Promise<{ rules: PianolaRule[] }> => {
@@ -683,7 +889,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 
 	ipcMain.handle('pianola:supervisor-list', async (event): Promise<PianolaSupervisorSnapshot> => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-		return wrappedSupervisorList(event);
+		return forCaller(event, wrappedSupervisorList(event));
 	});
 
 	ipcMain.handle(
@@ -692,25 +898,13 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 			const mods = await loadPianolaModules();
 			const transport: unknown = event;
-			/** Recheck the current desktop or authenticated web owner at each authorization boundary. */
-			const ownerAuthorized = (): boolean => {
-				const identity = mods.ownerIdentity.readPianolaOwnerIdentity(
-					settingsStore.get('pianolaLearningIdentity')
-				);
-				const user = getActingUser();
-				return (
-					(isNativeOwnerTransport(event) && identity.desktopIsOwner) ||
-					(isRecord(transport) &&
-						transport.type === 'bridge' &&
-						transport.cli !== true &&
-						!!user &&
-						!!identity.ownerWebUserId &&
-						user.id === identity.ownerWebUserId)
-				);
-			};
 			// Ordinary delegation and exact standing reconciliation never open a dialog.
 			const requested = isRecord(options) && options.requestOwnerApproval === true;
-			if (!requested) return wrappedSupervisorAdd(event, target, ownerAuthorized);
+			if (!requested)
+				return forCaller(
+					event,
+					wrappedSupervisorAdd(event, target, () => isOwnerCaller(event, mods))
+				);
 			const denied = (status: 'Denied' | 'Unknown', reason: string): PianolaSupervisorSnapshot => ({
 				...snapshot(mods),
 				migration: {
@@ -866,7 +1060,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		'pianola:supervisor-set-enabled',
 		async (event, id: unknown, enabled: unknown): Promise<PianolaSupervisorSnapshot> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-			return wrappedSupervisorSetEnabled(event, id, enabled);
+			return forCaller(event, wrappedSupervisorSetEnabled(event, id, enabled));
 		}
 	);
 
@@ -874,7 +1068,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		'pianola:supervisor-remove',
 		async (event, id: unknown): Promise<PianolaSupervisorSnapshot> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-			return wrappedSupervisorRemove(event, id);
+			return forCaller(event, wrappedSupervisorRemove(event, id));
 		}
 	);
 	ipcMain.handle('pianola:supervise-program', async (_event, programId: unknown): Promise<void> => {
@@ -1022,6 +1216,42 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			);
 			supervisor.reconcile();
 			return revised!;
+		}
+	);
+	/**
+	 * The person accepts a task that waits for review, as it is. Named checks are
+	 * evidence no click can replace, so a task held for them is refused here.
+	 */
+	ipcMain.handle(
+		'pianola:approve-plan-task',
+		async (_event, planId: unknown, taskId: unknown): Promise<PianolaPlan> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			if (typeof planId !== 'string' || !planId || typeof taskId !== 'string' || !taskId)
+				throw new Error('InvalidPlanTaskApproval');
+			const { store, tasks } = await loadPianolaModules();
+			let approved: PianolaPlan | undefined;
+			await store.withPlanLock(
+				planId,
+				async () => {
+					await store.updatePlansAsync((plans) => {
+						const plan = plans.find((entry) => entry.id === planId);
+						const task = plan?.tasks.find((entry) => entry.id === taskId);
+						if (!plan || !task) throw new Error('This task no longer exists.');
+						if (task.status !== 'needs_review')
+							throw new Error('This task is not waiting for a review any more.');
+						if (task.holdReason === 'acceptance')
+							throw new Error('This task still has to pass its checks.');
+						approved = tasks.markTaskStatus(plan, taskId, 'done', {
+							error: undefined,
+							holdReason: undefined,
+						});
+						return plans.map((entry) => (entry.id === planId ? approved! : entry));
+					});
+				},
+				{ waitForTurn: true }
+			);
+			supervisor.reconcile();
+			return approved!;
 		}
 	);
 	ipcMain.handle(

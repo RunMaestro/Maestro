@@ -149,10 +149,31 @@ describe('synthesizeSuggestions', () => {
 });
 
 describe('synthesizeSuggestions - safety scoping', () => {
-	it('never proposes for the blocked kind (only question)', () => {
-		const pairs = manyPairs('blocked', 'low', 50, 50);
-		const { proposals } = synthesizeSuggestions({ pairs, existingRules: [], now: 1 });
-		expect(proposals).toHaveLength(0);
+	it('proposes for a "May I run" ask only what the risk rules let a rule answer', () => {
+		const candidate = (risk: PianolaRisk) =>
+			synthesizeSuggestions({ pairs: manyPairs('blocked', risk, 5, 5), existingRules: [], now: 1 })
+				.candidates[0];
+		expect(candidate('high')).toBeUndefined();
+		const medium = candidate('medium');
+		expect(medium.rule).toMatchObject({
+			enabled: false,
+			match: { kinds: ['blocked'], maxRisk: 'medium' },
+		});
+		// Staging and reading it back must keep it, or it could never be accepted.
+		const file = {
+			generatedAt: 1,
+			pairCount: 5,
+			proposals: [medium.rule],
+			candidates: [medium],
+			proposedProfile: '',
+			previousProfile: '',
+		};
+		expect(validatePianolaSuggestionsFile(file).candidates).toEqual([medium]);
+	});
+
+	it('does not merge a plain question with a permission ask into one rule', () => {
+		const pairs = [...manyPairs('question', 'low', 2, 2), ...manyPairs('blocked', 'medium', 2, 2)];
+		expect(synthesizeSuggestions({ pairs, existingRules: [], now: 1 }).proposals).toHaveLength(0);
 	});
 
 	it('does not let a global kinds-only rule erase a narrower proposal', () => {

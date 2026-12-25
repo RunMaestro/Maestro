@@ -64,6 +64,7 @@ import {
 	type RecallFacetDimension,
 	type RecallFacetFilters,
 	type RecallFacetValue,
+	type RecallSpeaker,
 	type RecallHit,
 	type RecallItem,
 	type RecallScope,
@@ -610,16 +611,24 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	}, [selectedKey, trimmedQuery, regexMode, caseSensitive, goToPreviewMatch]);
 
 	const counts = result.scopeCounts;
+	// "Agent" names a row in the Left Bar, so here the one who answered is a reply.
+	const speakerName = (speaker: RecallSpeaker) =>
+		studio && speaker === 'agent' ? 'Reply' : RECALL_SPEAKER_LABELS[speaker];
+	const searchPrompt = studio
+		? 'Search every thread and agent'
+		: "Search every agent's conversations and tab names";
 	const countText = (() => {
 		const parts: string[] = [];
 		if (scope !== 'tabs') parts.push(plural(counts.messages, 'message'));
-		if (scope !== 'messages') parts.push(plural(counts.tabs, 'tab'));
+		if (scope !== 'messages') parts.push(plural(counts.tabs, studio ? 'title' : 'tab'));
 		return parts.join(' · ');
 	})();
 	const status = (() => {
 		if (result.error) return result.error;
 		if (!trimmedQuery) {
-			return `Searching ${plural(result.agentCount, 'agent')}. Type to search every conversation and tab name.`;
+			return studio
+				? 'Type to search every thread and agent, by title and by message.'
+				: `Searching ${plural(result.agentCount, 'agent')}. Type to search every conversation and tab name.`;
 		}
 		if (rows.length === 0) {
 			return timeWindow ? 'Nothing matches in this time window.' : 'Nothing matches.';
@@ -693,12 +702,20 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
 										style={{ color: theme.colors.textDim }}
 									>
-										{RECALL_FACET_LABELS[dimension]}
+										{studio && dimension === 'agent'
+											? 'Threads and agents'
+											: studio && dimension === 'tab'
+												? 'State'
+												: RECALL_FACET_LABELS[dimension]}
 									</div>
 									{visible.map((value) => (
 										<FacetRow
 											key={value.value}
-											value={value}
+											value={
+												studio && dimension === 'speaker' && value.value === 'agent'
+													? { ...value, label: 'Reply' }
+													: value
+											}
 											theme={theme}
 											onToggle={() => toggleFacet(dimension, value.value)}
 										/>
@@ -731,8 +748,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
 							onKeyDown={onInputKeyDown}
-							placeholder="Search every agent's conversations and tab names"
-							aria-label="Search every agent's conversations and tab names"
+							placeholder={searchPrompt}
+							aria-label={searchPrompt}
 							data-testid="recall-input"
 							className="flex-1 min-w-0 bg-transparent outline-none text-sm select-text"
 							style={{ color: theme.colors.textMain }}
@@ -788,7 +805,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										}}
 										data-testid={`recall-scope-${value}`}
 									>
-										{RECALL_SCOPE_LABELS[value]}
+										{studio && value === 'tabs' ? 'Titles' : RECALL_SCOPE_LABELS[value]}
 										{trimmedQuery ? ` ${counts[value]}` : ''}
 									</button>
 								);
@@ -856,7 +873,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										className="w-full text-left px-3 py-1.5 border-b text-xs"
 										style={{ ...rowProps.style, color: theme.colors.accent }}
 									>
-										Show all {row.count} tabs
+										Show all {row.count} {studio ? 'titles' : 'tabs'}
 									</button>
 								);
 							}
@@ -946,8 +963,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 												/>
 											)}
 											<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
-												{RECALL_SPEAKER_LABELS[message.speaker]} ·{' '}
-												{formatRelativeTime(message.timestamp)}
+												{speakerName(message.speaker)} · {formatRelativeTime(message.timestamp)}
 											</span>
 										</div>
 										<HighlightSnippet
@@ -993,8 +1009,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									{selected.agentName} / {selected.tabName}
 								</div>
 								<div style={{ color: theme.colors.textDim }}>
-									{RECALL_SPEAKER_LABELS[selected.speaker]} ·{' '}
-									{new Date(selected.timestamp).toLocaleString()}
+									{speakerName(selected.speaker)} · {new Date(selected.timestamp).toLocaleString()}
 									{' · '}
 									{selected.hostLabel}
 								</div>
@@ -1040,7 +1055,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 							>
-								<CornerDownLeft className="w-3 h-3" /> open tab
+								<CornerDownLeft className="w-3 h-3" /> {studio ? 'open' : 'open tab'}
 								<span className="mx-1">·</span>
 								{formatShortcutKeys(['Meta', 'Enter'])} or right-click for actions
 							</div>

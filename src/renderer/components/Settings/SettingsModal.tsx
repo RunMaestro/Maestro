@@ -518,7 +518,12 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							onClear={search.clear}
 						/>
 					</div>
-					<button onClick={onClose} className="cursor-pointer pl-4 pr-6">
+					<button
+						type="button"
+						aria-label="Close settings"
+						onClick={onClose}
+						className="cursor-pointer pl-4 pr-6"
+					>
 						<X className="w-5 h-5 opacity-50 hover:opacity-100" />
 					</button>
 				</div>

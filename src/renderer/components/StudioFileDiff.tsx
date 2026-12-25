@@ -1,5 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
+	Decoration,
+	expandFromRawCode,
+	getChangeKey,
 	Diff,
 	Hunk,
 	markEdits,
@@ -9,6 +12,7 @@ import {
 	type TokenNode,
 } from 'react-diff-view';
 import type { Theme } from '../types';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import type { ParsedFileDiff } from '../utils/gitDiffParser';
 import { studioCodeColor } from '../utils/studioTheme';
 import { languageFromFilePath } from './TerminalOutput/utils/toolPresentation';
@@ -99,6 +103,9 @@ const tokenRenderer =
 		);
 	};
 
+/** Hidden lines shown per click, so a long file never opens at once. */
+const EXPAND_LINES = 60;
+
 /** One hunk set in Studio's diff: syntax colors, and the changed words of each line marked. */
 export const StudioFileDiff = memo(function StudioFileDiff({
 	file,
@@ -106,15 +113,26 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 	theme,
 	viewType,
 	review,
+	cwd,
+	sshRemoteId,
 }: {
 	file: ParsedFileDiff;
 	diffIndex: number;
 	theme: Theme;
 	viewType: GitDiffViewType;
 	review?: StudioDiffReviewProps;
+	/** The folder the file's committed version is read from, on this machine or the remote. */
+	cwd: string;
+	sshRemoteId?: string;
 }) {
 	const diff = file.parsedDiff[diffIndex];
-	const { hunks } = diff;
+	const [source, setSource] = useState<string>();
+	const [expanded, setExpanded] = useState<HunkData[] | null>(null);
+	useEffect(() => {
+		setExpanded(null);
+		setSource(undefined);
+	}, [diff]);
+	const hunks = expanded ?? diff.hunks;
 	const plain = useMemo<HunkTokens | null>(() => {
 		const changes = hunks.reduce((sum, hunk) => sum + hunk.changes.length, 0);
 		if (changes > MAX_TOKENIZED_CHANGES) return null;
@@ -140,6 +158,48 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 		};
 	}, [plain, hunks, language, theme.mode]);
 	const renderToken = useMemo(() => tokenRenderer(theme), [theme]);
+	const phone = usePhoneLayout();
+	const commentable = useMemo(
+		() => new Set(diff.hunks.flatMap((hunk) => hunk.changes.map((change) => getChangeKey(change)))),
+		[diff.hunks]
+	);
+
+	// The lines between two changes, read from the last commit when asked for.
+	const canExpand = !file.isNewFile && !file.isDeletedFile;
+	const sourceLines = source?.replace(/\n$/, '').split('\n').length;
+	const expand = async (from: number, to?: number) => {
+		let text = source;
+		if (text === undefined) {
+			text = (await window.maestro.git.showFile(cwd, 'HEAD', file.oldPath, sshRemoteId)).content;
+			if (text === undefined) return;
+			setSource(text);
+		}
+		if (text === undefined) return;
+		const end = to ?? Math.min(from + EXPAND_LINES, text.replace(/\n$/, '').split('\n').length + 1);
+		// The lines nearest the change below come first; at the end of a file, the next ones do.
+		const start = to === undefined ? from : Math.max(from, to - EXPAND_LINES);
+		setExpanded((current) => expandFromRawCode(current ?? diff.hunks, text, start, end));
+	};
+	const gap = (from: number, to?: number) => {
+		if (!canExpand || (to !== undefined && to <= from)) return null;
+		const hidden = to === undefined ? undefined : to - from;
+		return (
+			<Decoration key={`gap-${from}`}>
+				<button
+					type="button"
+					data-studio-diff-expand
+					onClick={() => void expand(from, to)}
+					style={{ color: theme.colors.textDim }}
+				>
+					{hidden === undefined
+						? 'Show lines below'
+						: hidden > EXPAND_LINES
+							? `Show ${EXPAND_LINES} of ${hidden} hidden lines`
+							: `Show ${hidden} hidden ${hidden === 1 ? 'line' : 'lines'}`}
+				</button>
+			</Decoration>
+		);
+	};
 
 	return (
 		<Diff
@@ -151,9 +211,29 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 			widgets={review?.getWidgets(file)}
 			selectedChanges={review?.getSelectedChanges(file)}
 			gutterEvents={review?.getGutterEvents(file)}
-			renderGutter={review?.renderGutter}
+			renderGutter={
+				review &&
+				((options) => {
+					// A phone draws one number column, so a removed line shows its old number there.
+					if (phone && options.change.type === 'delete' && options.side === 'new') {
+						return options.change.lineNumber;
+					}
+					return commentable.has(getChangeKey(options.change))
+						? review.renderGutter(options)
+						: options.renderDefault();
+				})
+			}
 		>
-			{(items) => items.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
+			{(items) => {
+				const rows = items.flatMap((hunk, index) => {
+					const previous = items[index - 1];
+					const from = previous ? previous.oldStart + previous.oldLines : 1;
+					return [gap(from, hunk.oldStart), <Hunk key={hunk.oldStart} hunk={hunk} />];
+				});
+				const last = items[items.length - 1];
+				if (last) rows.push(gap(last.oldStart + last.oldLines, sourceLines && sourceLines + 1));
+				return rows.filter((row) => row !== null);
+			}}
 		</Diff>
 	);
 });

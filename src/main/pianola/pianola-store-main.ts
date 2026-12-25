@@ -25,7 +25,7 @@ import { canonicalJson } from '../../shared/canonicalJson';
 export type { RulesLoadResult, PianolaPlan, PianolaSupervisedTarget };
 
 /** Resolve the Maestro data dir, matching the CLI's getConfigDir semantics. */
-function pianolaDir(): string {
+export function pianolaDir(): string {
 	if (process.env.MAESTRO_USER_DATA) return path.resolve(process.env.MAESTRO_USER_DATA);
 	return app.getPath('userData');
 }

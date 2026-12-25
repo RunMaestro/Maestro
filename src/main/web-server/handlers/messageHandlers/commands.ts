@@ -42,6 +42,7 @@ import { getSettingsStore } from '../../../stores';
 import * as pianolaStore from '../../../pianola/pianola-store-main';
 import {
 	deliverPianolaScopeDecision,
+	requireJudgeAnswers,
 	resolvePianolaDecision,
 } from '../../../pianola/pianola-decisions';
 import { updatePianolaDecision } from '../../../../shared/pianola/pianola-decision-lifecycle';
@@ -67,6 +68,7 @@ export async function handlePianolaScopeReply(
 		const raw = message.guard as Record<string, unknown> | undefined;
 		if (!raw || raw.agentId !== message.sessionId || raw.tabId !== message.tabId)
 			throw new Error('Scope recipient mismatch');
+		if (message.judgment === true) requireJudgeAnswers();
 		result = await deliverPianolaScopeDecision(
 			ctx.callbacks,
 			raw,
@@ -131,6 +133,8 @@ export async function handlePianolaDecisionResolve(
 		if (flags.pianola !== true) throw new Error('Pianola disabled');
 		const caller = readCallerMessageFields(message);
 		if (!caller?.fromTabId) throw new Error('Manager agent and tab identity required');
+		// A question handed over before the switch went off must not still be answered.
+		if (message.answer !== undefined) requireJudgeAnswers();
 		const result = await resolvePianolaDecision(ctx.callbacks, message, {
 			kind: 'manager',
 			agentId: caller.fromSessionId,

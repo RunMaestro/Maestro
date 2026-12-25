@@ -1,5 +1,5 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
-import React, { memo } from 'react';
+import React, { lazy, memo, Suspense } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
@@ -49,6 +49,10 @@ import { StudioStatusMark, StudioStatusWord } from './SessionList/StudioStatus';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
+
+const PianolaNeedsBadge = lazy(() =>
+	import('./PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaNeedsBadge }))
+);
 
 /**
  * The active tab and the most recent activity for a Studio agent row.
@@ -609,6 +613,11 @@ const SessionItemInner = memo(function SessionItemInner({
 						>
 							{session.name}
 						</span>
+						{session.isPianola && (
+							<Suspense fallback={null}>
+								<PianolaNeedsBadge theme={theme} />
+							</Suspense>
+						)}
 						{studio && variant !== 'worktree' && session.toolType !== 'terminal' && !phone && (
 							<span data-studio-agent-cli aria-hidden="true">
 								{getAgentDisplayName(session.toolType)}
@@ -701,6 +710,9 @@ const SessionItemInner = memo(function SessionItemInner({
 						}
 					>
 						<StudioStatusWord status={status} theme={theme} />
+						{recent && recent.at !== null && (
+							<span data-studio-status-age>{studioActivityAge(recent.at)}</span>
+						)}
 					</span>
 				) : (
 					recent &&

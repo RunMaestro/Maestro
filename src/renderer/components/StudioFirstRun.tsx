@@ -18,7 +18,8 @@ import { Spinner } from './ui/Spinner';
 /** Nothing exists yet: one step to a working thread, and the way to a full agent. */
 export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent: () => void }) {
 	const [starting, setStarting] = useState(false);
-	const [access, setAccess] = useState<PermissionMode>('full');
+	// Nothing is chosen for the person: what it may do is the one thing to decide here.
+	const [access, setAccess] = useState<PermissionMode | null>(null);
 	const availableAgents = useAgentStore((s) => s.availableAgents);
 	const agentsDetected = useAgentStore((s) => s.agentsDetected);
 	const defaultCli = useStudioThreadsStore((s) => s.defaultCli);
@@ -37,6 +38,7 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 	}, []);
 
 	const openFolder = async () => {
+		if (!access) return;
 		const folder = await pickDirectory({ title: 'Open Project Folder' });
 		if (!folder) return;
 		setStarting(true);
@@ -57,7 +59,7 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 					: `Maestro runs ${agentsDetected && provider ? getAgentDisplayName(provider) : 'the coding CLI you already use'}, with its own login, settings and tools.`}
 			</p>
 			<fieldset>
-				<legend style={{ color: theme.colors.textMain }}>What may it do?</legend>
+				<legend style={{ color: theme.colors.textMain }}>First, what may it do?</legend>
 				{modes.map((mode) => (
 					<label key={mode} style={{ color: theme.colors.textMain }}>
 						<input
@@ -67,7 +69,7 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 							onChange={() => setAccess(mode)}
 							style={{ accentColor: theme.colors.accent }}
 						/>
-						<span>
+						<span className="flex-1">
 							<span className="block">{getPermissionModeLabel(mode, provider ?? undefined)}</span>
 							<span className="block" style={{ color: theme.colors.textDim }}>
 								{ACCESS_EXPLANATIONS[mode]}
@@ -80,8 +82,7 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 				<button
 					type="button"
 					data-primary
-					autoFocus
-					disabled={starting}
+					disabled={starting || !access}
 					onClick={() => void openFolder()}
 					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>

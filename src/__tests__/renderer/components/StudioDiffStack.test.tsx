@@ -100,11 +100,12 @@ describe('Studio diff actions', () => {
 	});
 
 	it.each([
-		['Revert src/a.ts', ['src/a.ts']],
-		['Revert all', ['src/a.ts', 'src/b.ts']],
-	])('confirms %s with exact paths before reverting', async (label, paths) => {
+		['More for src/a.ts', 'Revert changes...', ['src/a.ts']],
+		['More for these changes', 'Revert all...', ['src/a.ts', 'src/b.ts']],
+	])('confirms a revert from %s with exact paths', async (menu, label, paths) => {
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
-		fireEvent.click(screen.getByRole('button', { name: label as string }));
+		fireEvent.click(screen.getByRole('button', { name: menu as string }));
+		fireEvent.click(screen.getByRole('menuitem', { name: label as string }));
 		expect(gitService.revert).not.toHaveBeenCalled();
 		const dialog = screen.getByRole('dialog', { name: 'Revert changes?' });
 		for (const file of paths) expect(within(dialog).getByText(file)).toBeInTheDocument();
@@ -124,6 +125,21 @@ describe('Studio diff actions', () => {
 		rerender(<StudioDiffStack {...props} files={parseGitDiff(patch('src/b.ts'))} />);
 		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
 	});
+
+	it.each([undefined, 'remote'])(
+		'opens hidden lines where the files are (remote: %s)',
+		async (id) => {
+			const showFile = vi.fn().mockResolvedValue({ content: 'one\ntwo\nold\n' });
+			window.maestro.git.showFile = showFile;
+			const files = parseGitDiff(patch('src/a.ts').replace('@@ -1 +1 @@', '@@ -3 +3 @@'));
+			render(<StudioDiffStack {...props} files={files} sshRemoteId={id} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Show 2 hidden lines' }));
+			await waitFor(() => expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'src/a.ts', id));
+			await waitFor(() =>
+				expect(screen.queryByRole('button', { name: 'Show 2 hidden lines' })).toBeNull()
+			);
+		}
+	);
 
 	it('opens with a deleted file folded and the others open', () => {
 		const gone = `diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
@@ -162,6 +178,20 @@ describe('Studio diff actions', () => {
 		);
 	});
 
+	it('checks only the files this thread changed', () => {
+		render(
+			<StudioDiffStack
+				{...props}
+				threadPaths={new Set(['src/a.ts'])}
+				onRefresh={vi.fn().mockResolvedValue(undefined)}
+			/>
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		const dialog = screen.getByRole('dialog', { name: 'Commit' });
+		expect(within(dialog).getByLabelText('src/a.ts')).toBeChecked();
+		expect(within(dialog).getByLabelText('src/b.ts')).not.toBeChecked();
+	});
+
 	it('limits the bulk actions to the changes on screen', async () => {
 		render(
 			<StudioDiffStack
@@ -182,13 +212,7 @@ describe('Studio diff actions', () => {
 		vi.mocked(gitService.stage).mockReturnValue(promise);
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
 		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
-		for (const name of [
-			'Stage all',
-			'Revert all',
-			'Commit...',
-			'Stage src/a.ts',
-			'Revert src/b.ts',
-		]) {
+		for (const name of ['Stage all', 'Commit...', 'Stage src/a.ts']) {
 			expect(screen.getByRole('button', { name })).toBeDisabled();
 		}
 		await act(async () => {
@@ -220,7 +244,9 @@ describe('Studio diff actions', () => {
 	it('keeps historical or synthetic diff stacks read-only', () => {
 		render(<StudioDiffStack {...props} />);
 		expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'More for these changes' })
+		).not.toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
 	});
 	it.each([false, true])('only exposes working-tree buttons when Studio is %s', (studio) => {
@@ -238,11 +264,13 @@ describe('Studio diff actions', () => {
 		);
 		if (studio) {
 			expect(screen.getByRole('button', { name: 'Stage all' })).toBeInTheDocument();
-			expect(screen.getByRole('button', { name: 'Revert all' })).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'More for these changes' })).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: 'Commit...' })).toBeInTheDocument();
 		} else {
 			expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
-			expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole('button', { name: 'More for these changes' })
+			).not.toBeInTheDocument();
 			expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
 		}
 	});

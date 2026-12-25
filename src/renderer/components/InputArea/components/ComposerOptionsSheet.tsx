@@ -21,12 +21,13 @@
  */
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Brain, Eye, Gauge, History, Search, Sparkles, Terminal } from 'lucide-react';
+import { Brain, Eye, Gauge, History, Search, Sparkles, Terminal, Upload } from 'lucide-react';
 import type { Theme, ThinkingMode, ToolType } from '../../../types';
 import { getAgentDisplayName, getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { THINKING_MODES } from '../../../../shared/types';
 import { PhoneBottomSheet } from '../../ui/PhoneBottomSheet';
 import {
+	PhoneSheetActionRow,
 	PhoneSheetOptionRow,
 	PhoneSheetSection,
 	PhoneSheetSwitchRow,
@@ -43,7 +44,7 @@ import {
 	studioModelName,
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
-import { ACCESS_EXPLANATIONS } from './accessExplanations';
+import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
@@ -97,6 +98,7 @@ interface ComposerOptionsSheetProps {
 	 * `toolbarExtras`).
 	 */
 	extraRows?: ReactNode;
+	onUploadFile?: () => void;
 }
 
 const THINKING_LABELS: Record<ThinkingMode, string> = {
@@ -132,13 +134,14 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	availableEfforts,
 	onEffortChange,
 	extraRows,
+	onUploadFile,
 }: ComposerOptionsSheetProps) {
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const studio = useSettingsStore(selectStudioEnabled);
 	const cli = agentId ? getAgentDisplayName(agentId) : 'The CLI';
 	/** Says who decides a setting that is left at its default. */
 	const defaultNote = (name: string | undefined) =>
-		name ? `${name}, set by ${cli}` : `${cli} picks it from its own settings`;
+		name ? `${name}, the last default seen from ${cli}` : `${cli} picks it from its own settings`;
 	const [expanded, setExpanded] = useState<string | null>(initialSection);
 	const [modelFilter, setModelFilter] = useState('');
 	const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -295,7 +298,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					}}
 				>
 					<PhoneSheetSection
-						icon={Eye}
+						icon={studio ? ACCESS_ICONS[permissionMode] : Eye}
 						label="Access"
 						value={getPermissionModeLabel(permissionMode, agentId)}
 						accent={permissionMode === 'readonly' ? theme.colors.warning : theme.colors.accent}
@@ -476,6 +479,18 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 						)}
 					</PhoneSheetSection>
 				</div>
+			)}
+
+			{onUploadFile && (
+				<PhoneSheetActionRow
+					icon={Upload}
+					label="Upload files"
+					onSelect={() => {
+						onUploadFile();
+						onClose();
+					}}
+					theme={theme}
+				/>
 			)}
 
 			{extraRows}

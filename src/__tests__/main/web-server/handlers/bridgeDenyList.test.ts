@@ -68,6 +68,11 @@ describe('remote method inventory', () => {
 		expect(remoteDeniedChannelError('updates:rollback')).toContain('updates:rollback');
 	});
 
+	it('keeps who owns Pianola, and whether its judge may answer, out of generic web writes', () => {
+		expect(isRemoteSettingWritable('pianolaLearningIdentity')).toBe(false);
+		expect(isRemoteSettingWritable('pianolaJudgeAnswers')).toBe(false);
+	});
+
 	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
 		expect(isRemoteSettingWritable('crewSettings')).toBe(false);
 		expect(isRemoteSettingWritable('crewSettingsOverride')).toBe(false);

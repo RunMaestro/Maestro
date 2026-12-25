@@ -9,13 +9,13 @@ import {
 	useState,
 } from 'react';
 import {
+	Bot,
 	Check,
 	ChevronDown,
 	Folder,
 	FolderPlus,
 	GitBranch,
 	MessageSquarePlus,
-	Plus,
 	Search,
 	Terminal,
 } from 'lucide-react';
@@ -55,7 +55,7 @@ function focusComposerTextarea() {
  * Studio's top Left Bar actions:
  * - "New thread": fast inline project picker popover -> 1-click zero-config conversation
  *   with your default CLI, straight into typing.
- * - "New agent": long-lasting configured agent modal.
+ *   Its last row starts a long-lasting agent instead.
  * - "Search": filters both threads and agents.
  */
 export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
@@ -205,10 +205,15 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		}
 	}, [projects, launchThreadInFolder]);
 
+	const startAgent = useCallback(() => {
+		setPickerOpen(false);
+		onNewAgent();
+	}, [onNewAgent]);
+
 	const handleFilterKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
 			if (isImeComposing(e)) return;
-			const totalOptions = filteredProjects.length + 1; // +1 for "Choose folder..."
+			const totalOptions = filteredProjects.length + 2; // "Choose folder…" and "New agent…"
 			if (e.key === 'ArrowDown') {
 				e.preventDefault();
 				setHighlightedIndex((idx) => (idx + 1) % totalOptions);
@@ -220,12 +225,14 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				const pickedProject = filteredProjects[highlightedIndex];
 				if (pickedProject) {
 					void launchThreadInFolder(pickedProject.path);
+				} else if (highlightedIndex === filteredProjects.length + 1) {
+					startAgent();
 				} else {
 					void handleChooseFolder();
 				}
 			}
 		},
-		[filteredProjects, highlightedIndex, launchThreadInFolder, handleChooseFolder]
+		[filteredProjects, highlightedIndex, launchThreadInFolder, handleChooseFolder, startAgent]
 	);
 
 	return (
@@ -251,19 +258,6 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						pickerOpen ? 'rotate-180' : ''
 					}`}
 				/>
-			</button>
-
-			<button
-				type="button"
-				onClick={onNewAgent}
-				title="New agent"
-				aria-label="New agent"
-				data-studio-sidebar-action
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
-				style={{ color: theme.colors.textMain }}
-			>
-				<Plus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-				<span>New agent</span>
 			</button>
 
 			<button
@@ -381,6 +375,24 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						>
 							<FolderPlus className="w-3.5 h-3.5 shrink-0" />
 							<span>Choose folder…</span>
+						</button>
+						<button
+							type="button"
+							data-studio-new-agent
+							onMouseEnter={() => setHighlightedIndex(filteredProjects.length + 1)}
+							onClick={startAgent}
+							className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-xs font-medium transition-colors"
+							style={{
+								color: theme.colors.textMain,
+								backgroundColor:
+									highlightedIndex === filteredProjects.length + 1
+										? `${theme.colors.textMain}12`
+										: undefined,
+							}}
+							title="An agent keeps many chats under one name and setup"
+						>
+							<Bot className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
+							<span>New agent…</span>
 						</button>
 					</div>
 

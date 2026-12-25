@@ -84,6 +84,26 @@ function uniqueTempPath(filePath: string): string {
 }
 
 /**
+ * Run a file operation, waiting out a short Windows refusal: it will not replace
+ * or delete a file another process has open, even to read it. The original error
+ * is thrown when the refusal lasts, so a real permission problem still surfaces.
+ */
+export function retryWhileFileIsOpen(operation: () => void, budgetMs = 0): void {
+	const deadline = Date.now() + budgetMs;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			operation();
+			return;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (!code || !TRANSIENT_FS_CODES.has(code)) throw err;
+			if (attempt >= FS_OP_RETRIES && Date.now() >= deadline) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
+
+/**
  * Replace `filePath` with `contents` atomically: write a unique temp sibling,
  * then rename over the target. Creates the parent directory if needed.
  * `mode` applies to the new file (e.g. `0o600` for a file holding a token).
@@ -102,18 +122,7 @@ export function atomicWriteFileSync(
 	const tmpPath = uniqueTempPath(filePath);
 	try {
 		fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8', mode: options.mode });
-		const deadline = Date.now() + (options.renameBudgetMs ?? 0);
-		for (let attempt = 0; ; attempt++) {
-			try {
-				fs.renameSync(tmpPath, filePath);
-				return;
-			} catch (err) {
-				const code = (err as NodeJS.ErrnoException).code;
-				if (!code || !TRANSIENT_FS_CODES.has(code)) throw err;
-				if (attempt >= FS_OP_RETRIES && Date.now() >= deadline) throw err;
-				sleepSync(backoffDelayMs(attempt, 10, 100));
-			}
-		}
+		retryWhileFileIsOpen(() => fs.renameSync(tmpPath, filePath), options.renameBudgetMs);
 	} catch (err) {
 		try {
 			fs.unlinkSync(tmpPath);

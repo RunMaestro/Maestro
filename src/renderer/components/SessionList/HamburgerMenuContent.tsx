@@ -53,6 +53,7 @@ import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { collectDraftMessages } from '../../services/draftMessages';
+import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 
@@ -281,8 +282,8 @@ export function HamburgerMenuContent({
 		features.push({
 			icon: Music,
 			label: 'Pianola',
-			description: 'Autonomous manager',
-			onSelect: select(() => openModal('pianolaModal')),
+			description: 'Watches your agents and brings you their questions',
+			onSelect: select(() => void openPianola()),
 		});
 	}
 	if (promptLinksAvailable(encoreFeatures.promptLinks)) {

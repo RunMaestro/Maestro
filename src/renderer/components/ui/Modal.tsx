@@ -129,7 +129,7 @@ export interface ModalProps {
 	 * - `dialog` (default): the compact header of a dialog that asks or confirms
 	 *   something. Small bold title, X to close.
 	 * - `surface`: the header of a surface the user works in (a search, a
-	 *   dashboard), matching Maestro Cue and Pianola: larger bold title, roomier
+	 *   dashboard), matching Maestro Cue: larger bold title, roomier
 	 *   padding, and the ESC pill as the close control. Pass a `w-5 h-5`
 	 *   `headerIcon` with it.
 	 *

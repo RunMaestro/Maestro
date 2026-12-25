@@ -3635,43 +3635,9 @@ html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
 	}
 }
 
-/* Container-responsive Pianola Command Center grids (adapt to pane width, not viewport). */
 [data-pianola-dashboard] {
 	container-type: inline-size;
 	container-name: pianola;
-}
-
-[data-testid='pianola-program-strip'] {
-	display: grid !important;
-	grid-template-columns: minmax(0, 1fr);
-	gap: 0.625rem;
-}
-
-@container pianola (min-width: 540px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 640px) {
-	[data-pianola-kpis] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 860px) {
-	[data-pianola-main-grid] {
-		grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-	}
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 1120px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
 }
 
 /* Studio File Preview heading alignment: calm single-color headings matching Studio prose. */
@@ -3691,14 +3657,6 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 	[data-pianola-dashboard]
 	button {
 	min-height: 36px;
-}
-
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-needs-scroll],
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-working-scroll] {
-	max-height: none !important;
-	overflow-y: visible !important;
 }
 
 /* Tablet / coarse-pointer touch targets (independent of xs so iPads are tappable). */
@@ -4249,15 +4207,76 @@ html[data-studio][data-phone='true'] [data-studio-session-menu] {
 	}
 }
 
-/* Match the selector edges across both color modes. */
+/* The composer's settings are quiet words, not a row of outlined pills. Each
+   takes a wash under the pointer and while its menu is open. */
 html[data-studio]
 	[data-composer-card]
-	:is([data-tour='provider-selector'], [data-tour='model-selector'], [data-tour='effort-selector'])
-	> button,
-html[data-studio]
-	[data-composer-card]
-	:is([data-permission-mode], [data-composer-toggle='thinking']) {
-	border: 1px solid var(--studio-line-strong) !important;
+	:is(
+		[data-tour='provider-selector'] > button,
+		[data-tour='model-selector'] > button,
+		[data-tour='effort-selector'] > button,
+		[data-permission-mode],
+		[data-composer-toggle='thinking']
+	) {
+	border: 0 !important;
+	background-color: transparent !important;
+	padding-inline: 7px;
+
+	&:is(:hover, [aria-expanded='true']) {
+		background-color: var(--studio-active) !important;
+	}
+}
+
+html[data-studio] [data-composer-card] [data-composer-pickers] button > svg:first-child {
+	display: none;
+}
+
+/* Reasoning sits under effort in the same menu, below its own small heading. */
+html[data-studio] [data-studio-effort-section] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 5px;
+	padding: 9px 12px 4px;
+	border-top: 1px solid var(--studio-line);
+	font-size: var(--studio-label);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-palette-section] {
+	padding: 12px 18px 5px;
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+/* The folded phone composer keeps attach, what will run, and send on its one row. */
+html[data-studio][data-phone='true'] [data-studio-mobile-composer-pill] {
+	padding: 2px 4px !important;
+	gap: 0 !important;
+
+	& [data-studio-dock-attach] {
+		width: 44px;
+		height: 44px;
+	}
+
+	& [data-studio-dock-model] {
+		max-width: 132px;
+		min-height: 44px;
+		padding-inline: 8px;
+		font-size: 13px;
+	}
+
+	& [data-studio-dock-send] {
+		width: 40px;
+		height: 40px;
+		position: relative;
+
+		&::after {
+			content: '';
+			position: absolute;
+			inset: -2px;
+		}
+	}
 }
 
 /* The greeting's provider and folder line is secondary text. textDim is a
@@ -4654,6 +4673,13 @@ html[data-studio] [data-studio-sidebar-actions] {
 	position: relative;
 }
 
+/* Room for a title of about thirty characters at the saved default width. */
+@media (min-width: 1201px) {
+	html[data-studio]:not([data-phone]) [data-panel='left'][data-collapsed='false'] {
+		min-width: 288px;
+	}
+}
+
 /* Keep creation and search in reach while the list reveals a low row. */
 html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-actions] {
 	flex-shrink: 0;
@@ -4665,7 +4691,7 @@ html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-a
 @media (max-height: 820px), (max-width: 1100px) {
 	html[data-studio]:not([data-phone]) [data-panel='left'] > [data-studio-sidebar-actions] {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 34px 34px;
+		grid-template-columns: minmax(0, 1fr) 34px;
 		gap: 3px;
 		padding-inline: 9px;
 
@@ -4976,6 +5002,67 @@ html[data-studio][data-theme-mode='light'] {
 
 	& [data-studio-status-word='failed'] {
 		color: color-mix(in srgb, var(--error) 65%, var(--text-main)) !important;
+	}
+}
+
+/* A row with something to say takes a second line for it: the state, then when.
+   Its title keeps the whole first line, as every other title does. */
+html[data-studio] [data-studio-threads-section] [data-studio-thread][data-status] {
+	height: auto;
+	min-height: 50px;
+
+	& > button[title] {
+		flex-wrap: wrap;
+		align-content: center;
+		row-gap: 2px;
+	}
+
+	& [data-studio-thread-time] {
+		flex: 0 0 100%;
+		padding-left: 24px;
+		display: flex !important;
+	}
+}
+
+html[data-studio] [data-studio-status-age] {
+	margin-left: auto;
+	color: var(--studio-faint);
+}
+
+html[data-studio] [data-panel='left'] [data-nav-key]:has([data-row-status]) {
+	min-height: 50px;
+
+	& > .row-main {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+
+	& > .row-main > .row-title {
+		flex: 1 1 100%;
+		max-width: 100%;
+	}
+
+	& [data-row-status] {
+		display: flex;
+		flex: 0 0 100%;
+		padding-left: 24px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-panel='left'] [data-nav-key] [data-row-status] {
+	padding-left: 21px;
+}
+
+/* Another turn's card stands on the dock's straight edge, clear of its corner. */
+html[data-studio][data-phone='true'] [data-studio-folded-status] .status-pill-container {
+	margin-right: 1.25rem;
+}
+
+html[data-studio][data-phone='true'] [data-studio-thread][data-status] {
+	min-height: 56px;
+
+	& [data-studio-thread-time] {
+		padding-left: 42px;
 	}
 }
 
@@ -7158,6 +7245,11 @@ html[data-studio][data-phone='true'] [data-studio-worktree-form] :is(input, butt
 }
 
 /* First run: what the agent may do, chosen before the first thread exists. */
+html[data-studio] [data-studio-first-run] button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
 html[data-studio] [data-studio-first-run] fieldset {
 	display: grid;
 	gap: 2px;
@@ -7197,10 +7289,16 @@ html[data-studio] [data-studio-first-run] fieldset {
 /* A phone has room for one number column: the line's own number, old for a
    removed line and new for the rest. */
 html[data-studio][data-phone='true'] [data-studio-diff-stack] .diff-unified {
-	& col.diff-gutter-col:first-child,
-	& td.diff-gutter:nth-child(1):not(.diff-gutter-delete),
-	& td.diff-gutter-delete:nth-child(2) {
-		display: none;
+	& col.diff-gutter-col:first-child {
+		width: 0;
+	}
+
+	& td.diff-gutter:first-child {
+		width: 0;
+		padding: 0;
+		border: 0;
+		overflow: hidden;
+		font-size: 0;
 	}
 }
 
@@ -7593,6 +7691,274 @@ html[data-studio][data-phone='true'] [data-studio-queued-actions] > button {
 	min-width: 44px;
 }
 
+/* The find bar's mode is a label, not a link. On a phone its short mark stays
+   and every control is finger sized, so the words keep their room. */
+html[data-studio] [data-inline-find] > button[title^='Switch to'] > span:last-child {
+	color: var(--text-main);
+}
+
+html[data-studio][data-phone='true'] {
+	& [data-inline-find] {
+		gap: 2px;
+
+		& :is(input, button) {
+			min-height: 44px;
+		}
+
+		& > button,
+		& [aria-label='Close search (Esc)'] {
+			min-width: 44px;
+			justify-content: center;
+		}
+
+		& > button[title^='Switch to'] {
+			margin-left: 6px;
+			padding-inline: 6px;
+
+			& > span:last-child {
+				display: none;
+			}
+		}
+
+		& > button > svg {
+			margin-inline: auto;
+		}
+	}
+
+	& [data-scroll-to-bottom] {
+		min-width: 44px;
+		min-height: 44px;
+		justify-content: center;
+	}
+
+	/* The picker shows its folders whole above "Choose folder". */
+	& :has(> [data-studio-choose-folder]) {
+		max-height: min(24rem, 55dvh);
+	}
+
+	& [data-studio-first-run] label {
+		padding-block: 14px 10px;
+		padding-left: 16px;
+	}
+}
+
+/* Notices keep their own strip above the Left Bar's footer: the list above gets
+   shorter, and nothing is covered. */
+html[data-studio] [data-studio-notices] {
+	flex: none;
+	font: 400 max(13px, 0.875rem)/1.45 var(--studio-ui);
+
+	& [data-studio-archive-undo] {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin: 6px 10px;
+		padding: 7px 10px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+
+		& > span {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		& > button {
+			flex: none;
+			font-weight: 600;
+		}
+	}
+
+	& [data-docked] {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 38vh;
+		overflow-y: auto;
+		padding: 6px 10px;
+
+		& > div {
+			width: 100% !important;
+			min-width: 0 !important;
+			max-width: 100% !important;
+		}
+
+		& .p-4 {
+			gap: 8px;
+			padding: 9px 8px 9px 11px;
+			box-shadow: none;
+		}
+
+		/* The strip is narrow: the thread, what happened and the way out. The rest
+		   is in the notification center. */
+		& .p-4 > .flex-shrink-0.p-1:first-child,
+		& time,
+		& .flex-wrap > :is(.rounded, .rounded-full) {
+			display: none;
+		}
+	}
+}
+
+/* A file's row keeps its name, its counts and one action; the rest is behind
+   the three dots. */
+html[data-studio] [data-studio-diff-stack] {
+	& [data-studio-diff-more] {
+		display: grid;
+		flex: none;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: 0;
+		border-radius: 6px;
+		place-items: center;
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& [data-studio-diff-files] > p {
+		padding: 2px 8px 6px;
+		font-size: max(12px, 0.8rem);
+	}
+
+	& [data-studio-diff-expand] {
+		display: block;
+		width: 100%;
+		min-height: 26px;
+		padding-inline: 12px;
+		background-color: var(--studio-hover);
+		font: 500 max(12px, 0.8rem)/1.4 var(--studio-ui);
+		text-align: left;
+
+		&:hover {
+			color: var(--text-main) !important;
+		}
+	}
+
+	& [data-studio-diff-comment] {
+		position: relative;
+		display: block;
+
+		& > svg {
+			position: absolute;
+			top: 50%;
+			left: 0;
+			transform: translateY(-50%);
+		}
+	}
+}
+
+html[data-studio] [data-studio-diff-menu] {
+	min-width: 11rem;
+	font: 400 max(13.5px, 0.9rem)/1.4 var(--studio-ui);
+
+	& [role='menuitem'] {
+		display: block;
+		width: 100%;
+		min-height: 34px;
+		padding-inline: 14px;
+		text-align: left;
+
+		&:hover:not(:disabled),
+		&:focus-visible {
+			background-color: var(--studio-hover);
+		}
+
+		&:disabled {
+			opacity: 0.5;
+		}
+	}
+}
+
+/* The commit's files, this thread's apart from the rest of the folder's. */
+html[data-studio] [data-studio-commit-files] {
+	max-height: 17rem;
+	overflow-y: auto;
+
+	& p {
+		padding: 6px 2px 4px;
+		font-weight: 500;
+	}
+
+	& ul {
+		max-height: none !important;
+	}
+}
+
+html[data-studio] [data-studio-clean-tree] [data-studio-diff-actions] + p {
+	margin-top: 12px;
+}
+
+/* Phone review: one line of totals, one of choices, then a line per file. */
+html[data-studio][data-phone='true'] [data-studio-diff-stack] {
+	& [data-studio-diff-summary] {
+		flex-wrap: nowrap;
+		margin-bottom: 0;
+
+		& [role='status'] {
+			display: none;
+		}
+	}
+
+	& [data-studio-diff-scopes] {
+		margin-bottom: 6px;
+	}
+
+	& [data-studio-diff-more] {
+		flex: none !important;
+		width: 44px;
+		height: 44px;
+	}
+
+	& [data-studio-diff-header] > .tabular-nums {
+		margin-right: 0;
+	}
+
+	& [data-studio-diff-header] {
+		flex-wrap: nowrap;
+		padding: 0 0 0 10px;
+
+		& > button[aria-expanded]:first-child {
+			flex: 1 1 0;
+			min-height: 44px;
+		}
+
+		& .font-mono {
+			overflow: hidden;
+			white-space: nowrap;
+
+			& > .truncate:first-child {
+				display: none;
+			}
+
+			& > :last-child {
+				flex-shrink: 1;
+			}
+		}
+	}
+
+	& [data-studio-diff-viewed] {
+		width: 44px;
+		padding: 0;
+		justify-content: center;
+
+		& > span {
+			display: none;
+		}
+	}
+
+	& [data-studio-diff-expand] {
+		min-height: 44px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-diff-menu] [role='menuitem'] {
+	min-height: 48px;
+}
+
 /* A call held for approval has not run: nothing moves, and all of it can be read. */
 html[data-studio] [data-awaits-approval] [data-studio-tool-toggle] {
 	align-items: flex-start;
@@ -7659,5 +8025,59 @@ html[data-studio][data-phone='true'] [data-studio-queue-held] {
 
 	& button {
 		min-height: 44px;
+	}
+}
+
+/* A failure's verb stays red and readable on the tinted card it opens into. */
+html[data-studio] [data-studio-tool-verb][style] {
+	color: color-mix(in srgb, var(--error) 80%, var(--text-main)) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Settings window
+   The window is Classic's own. In Studio its small print reaches 11px, its dim
+   text stays readable in every theme, and a finger can hit what a pointer can.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [role='dialog'][aria-label='Settings'] {
+	:is(.text-xs, .text-xs-plus, .text-2xs, .text-3xs) {
+		font-size: max(0.786rem, 11px);
+	}
+
+	/* Dim text takes its color inline from the theme. */
+	[data-testid='extensions-view'] > p,
+	[data-testid='extensions-view'] :has(+ [data-testid='extensions-enable-subsystem']),
+	[data-testid='extensions-view'] :has(> [data-testid='extension-details-release-date']),
+	[role='tab'][aria-selected='false'] {
+		color: var(--studio-muted) !important;
+	}
+
+	:is([data-testid='extension-details-badge'], [data-testid='extension-details-state']) {
+		color: var(--text-main) !important;
+	}
+
+	/* A switch that is off must still look like a switch. */
+	[role='switch'].rounded-full[aria-checked='false'] {
+		box-shadow: 0 0 0 1px var(--studio-muted);
+	}
+}
+
+html[data-studio][data-phone='true'] [role='dialog'][aria-label='Settings'] {
+	:is(button, input:not([type='checkbox'], [type='radio'])) {
+		min-height: 44px;
+		min-width: 44px;
+	}
+
+	/* A switch keeps its size; the area around it takes the tap. */
+	[role='switch'].rounded-full {
+		position: relative;
+		min-height: 0;
+		min-width: 0;
+	}
+
+	[role='switch'].rounded-full::after {
+		content: '';
+		position: absolute;
+		inset: -14px -6px;
 	}
 }

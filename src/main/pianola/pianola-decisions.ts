@@ -2,6 +2,10 @@
 import { answerPendingQuestion } from '../permission-relay/registry';
 import { getSettingsStore } from '../stores';
 import { requireEncoreFeature } from '../../shared/encoreFeatureDefaults';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+} from '../../shared/pianola/judge-answers';
 import { nativeCurrentTurns } from './current-turn';
 import { pianolaNewTabSpawns } from './pianola-new-tab-dispatch';
 import { decide } from '../../shared/pianola/pianola-policy';
@@ -14,6 +18,8 @@ import {
 	type PianolaScopeDeliveryResult,
 } from '../../shared/pianola/pianola-scope-cycle';
 import {
+	isDismissible,
+	PIANOLA_DISMISSED_ACTION,
 	updatePianolaDecision,
 	type PianolaDecisionActor,
 } from '../../shared/pianola/pianola-decision-lifecycle';
@@ -32,6 +38,8 @@ import {
 	sameCurrentTurnCursor,
 } from '../../shared/currentTurn';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { stripMarkdown } from '../../shared/markdown';
+import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
 
 type NativeCallbacks = Partial<
 	Pick<
@@ -85,7 +93,7 @@ function currentAsk(callbacks: NativeCallbacks, record: PianolaDecisionRecord) {
 		(request && classification.questionText !== record.classification.questionText)
 	)
 		throw new Error('The requesting agent is no longer awaiting this answer');
-	return classification;
+	return { classification, messages: history.messages };
 }
 
 /**
@@ -101,6 +109,7 @@ async function sendClaimedDecision(
 	store: DecisionStore
 ): Promise<PianolaScopeDeliveryResult> {
 	const phase = record.lifecycle!.phase;
+	const judged = phase === 'judgment' || record.lifecycle!.source.kind === 'manager';
 	let result: PianolaScopeDeliveryResult;
 	let sent = false;
 	let held = false;
@@ -110,6 +119,7 @@ async function sendClaimedDecision(
 		const question = guard.nativeQuestion;
 		if (question && phase === 'answer') {
 			requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+			if (judged) requireJudgeAnswers();
 			const snapshot = pianolaScopeSnapshotFromDesktop({
 				success: true,
 				...callbacks.listDesktopSessions?.(),
@@ -124,7 +134,7 @@ async function sendClaimedDecision(
 				canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 			)
 				throw new Error('Native question authority changed');
-			const classification = currentAsk(callbacks, current);
+			const { classification } = currentAsk(callbacks, current);
 			if (classification.risk === 'high' || rateRisk(command) === 'high')
 				throw new Error('Sensitive native question requires the human relay');
 			sent = true;
@@ -143,6 +153,7 @@ async function sendClaimedDecision(
 					destination.tabId,
 					(boundaryId) => {
 						requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+						if (judged) requireJudgeAnswers();
 						if (!boundaryId) throw new Error('Native decision reply boundary required');
 						const snapshot = pianolaScopeSnapshotFromDesktop({
 							success: true,
@@ -165,8 +176,10 @@ async function sendClaimedDecision(
 							current.lifecycle.status === 'done' ||
 							current.lifecycle.status === 'paused' ||
 							current.lifecycle.phase !== phase ||
-							(current.lifecycle.delivery !== 'intent' &&
-								current.lifecycle.delivery !== 'accepted') ||
+							// The scope worker wakes on this very claim and may already have
+							// marked it `unknown`. That is an observation of our send in flight,
+							// not a revocation: the claim itself is checked by source and status.
+							!['intent', 'accepted', 'unknown'].includes(current.lifecycle.delivery) ||
 							current.deliveryStatus !== 'admitted' ||
 							canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 						)
@@ -303,6 +316,12 @@ async function sendClaimedDecision(
 	return result;
 }
 
+/** Read at every use, so switching judge answers off applies to the very next one. */
+export function requireJudgeAnswers(): void {
+	if (!judgeAnswersAllowed(getSettingsStore().get(PIANOLA_JUDGE_ANSWERS_SETTING)))
+		throw new Error('Judge answers are switched off; the question goes to the human');
+}
+
 /** An initial rule reply or manager handoff is admitted against its durable worker intent. */
 export async function deliverPianolaScopeDecision(
 	callbacks: NativeCallbacks,
@@ -319,7 +338,7 @@ export async function deliverPianolaScopeDecision(
 	let record = checked.record;
 	if (!record.lifecycle || (!checked.guard.nativeQuestion && !callbacks.executeCommand))
 		throw new Error('Native decision lifecycle unavailable');
-	const classification = currentAsk(callbacks, record);
+	const { classification } = currentAsk(callbacks, record);
 	if (classification.risk === 'high')
 		throw new Error('High-risk decisions require an explicit human answer');
 	let destination = { agentId: record.agentId, tabId: record.tabId };
@@ -350,6 +369,47 @@ export async function deliverPianolaScopeDecision(
 	return sendClaimedDecision(callbacks, record, command, destination, store);
 }
 
+/**
+ * The human closes an ask without replying. Nothing is sent, so no census or
+ * cursor check applies; an answer whose delivery is uncertain cannot be closed
+ * this way, because the recipient may still act on it.
+ */
+async function dismissPianolaDecision(
+	request: Record<string, unknown>,
+	actor: PianolaDecisionActor,
+	store: DecisionStore
+): Promise<PianolaScopeDeliveryResult> {
+	if (actor.kind !== 'human') throw new Error('Only the human may dismiss an ask');
+	if (request.answer !== undefined || request.escalation !== undefined)
+		throw new Error('A dismissed ask carries no answer');
+	const record = store.readDecisions().find((candidate) => candidate.id === request.decisionId);
+	const life = record?.lifecycle;
+	if (!record || record.dryRun || life?.status === 'done' || life?.acknowledgedAt)
+		throw new Error('Decision is no longer pending');
+	if (!isDismissible(record)) throw new Error('An answer to this ask is already on its way');
+	const now = new Date().toISOString();
+	if (!life) {
+		await (store.appendDecisionAsync ?? store.appendDecision)({
+			...record,
+			decision: { action: 'ignore', matchedRuleId: null, reason: PIANOLA_DISMISSED_ACTION },
+		});
+		return { status: 'accepted' };
+	}
+	await (store.appendDecisionAsync ?? store.appendDecision)(
+		updatePianolaDecision(
+			record,
+			{
+				status: 'done',
+				nextActor: 'none',
+				nextAction: PIANOLA_DISMISSED_ACTION,
+				source: { kind: 'human', actorId: actor.actorId, timestamp: now },
+			},
+			now
+		)
+	);
+	return { status: 'accepted' };
+}
+
 /** The actor is supplied by the native transport, never by an answer's text. */
 export async function resolvePianolaDecision(
 	callbacks: NativeCallbacks,
@@ -360,6 +420,7 @@ export async function resolvePianolaDecision(
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
 		throw new Error('Invalid decision resolution');
 	const request = raw as Record<string, unknown>;
+	if (request.dismiss === true) return dismissPianolaDecision(request, actor, store);
 	if (
 		typeof request.decisionId !== 'string' ||
 		(typeof request.answer === 'string') === (typeof request.escalation === 'string')
@@ -427,7 +488,7 @@ export async function resolvePianolaDecision(
 		)
 			throw new Error('Assigned manager tab is no longer eligible');
 	}
-	const classification = currentAsk(callbacks, record);
+	const { classification, messages } = currentAsk(callbacks, record);
 	if (
 		actor.kind === 'manager' &&
 		(classification.risk === 'high' || rateRisk(text) === 'high') &&
@@ -455,21 +516,20 @@ export async function resolvePianolaDecision(
 			)
 		);
 		await callbacks.notifyToast?.({
-			title: 'Pianola',
-			message: text,
+			title: ASK_TOAST_TITLE.waiting,
+			message: stripMarkdown(classification.topic) || text,
 			color: classification.risk === 'high' ? 'red' : 'orange',
 			dismissible: classification.risk === 'high',
 			sessionId: record.agentId,
 			tabId: record.tabId,
-			sourceAgent: 'Pianola',
 			clickAction: { kind: 'jump-session', sessionId: record.agentId, tabId: record.tabId },
 		});
 		return { status: 'accepted' };
 	}
 	if (!life.guard.nativeQuestion && !callbacks.executeCommand)
 		throw new Error('Native send callback unavailable');
-	const history = callbacks.getStoredSessionHistory?.(record.tabId);
-	const question = history?.messages.find((message) => message.id === life.guard.messageId);
+	// The turn just verified, not the saved chat: saving trails a fast answer by seconds.
+	const question = messages.find((message) => message.id === life.guard.messageId);
 	const owner = snapshot.owners.find((candidate) => candidate.id === record.agentId);
 	const humanEvidence =
 		actor.kind === 'human' &&

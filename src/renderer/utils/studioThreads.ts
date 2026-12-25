@@ -191,6 +191,45 @@ export function resolveDefaultConversationProvider(
 }
 
 /**
+ * A thread nobody has used: never sent to, and holding nothing a person typed,
+ * attached, opened, pinned or named. Studio leaves it out of its lists until it
+ * is opened again, and "New thread" in its folder takes it up instead of adding
+ * another. It is never deleted for being empty.
+ */
+export function isUntouchedThread(s: Session): boolean {
+	if (!isConversationSession(s) || !isDefaultConversationName(s.name)) return false;
+	if (s.archivedAt !== undefined || s.bookmarked || s.groupId || s.parentSessionId) return false;
+	if (s.state !== 'idle' || s.executionQueue.length > 0 || s.agentError) return false;
+	if (
+		(s.filePreviewTabs?.length ?? 0) > 0 ||
+		(s.terminalTabs?.length ?? 0) > 0 ||
+		(s.browserTabs?.length ?? 0) > 0 ||
+		(s.tabGroups?.length ?? 0) > 0
+	) {
+		return false;
+	}
+	// A browser may not have read this thread's transcript yet; the host says when
+	// it was last used, and says nothing for a thread that never was.
+	if (s.deferredContent?.lastActivityAt || s.deferredContent?.ownerUnavailable) return false;
+	// A chat closed in this thread can still be reopened from it.
+	if (s.closedTabHistory?.length || s.unifiedClosedTabHistory?.length) return false;
+	if (s.aiTabs.length !== 1) return false;
+	const tab = s.aiTabs[0];
+	return (
+		tab.state === 'idle' &&
+		!tab.agentSessionId &&
+		!tab.name &&
+		!tab.starred &&
+		tab.logs.length === 0 &&
+		tab.inputValue.trim().length === 0 &&
+		tab.stagedImages.length === 0 &&
+		!tab.stagedDesignPicks?.length &&
+		!tab.pendingMergedContext &&
+		!tab.pendingProviderHandoff
+	);
+}
+
+/**
  * Find an existing unstarted empty thread in `workingDir` matching `sshRemoteId`
  * (or local when omitted) so repeated "+" clicks reuse it instead of piling up
  * "New thread 2", "New thread 3", etc.
@@ -204,9 +243,7 @@ export function findReusableEmptyThread(
 	const targetKey = projectFolderKey(workingDir);
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
-		if (!isConversationSession(s)) return false;
-		if (s.archivedAt !== undefined) return false;
-		if (s.liftedTo) return false;
+		if (!isUntouchedThread(s) || s.liftedTo) return false;
 		const sessionRemoteId = s.sessionSshRemoteConfig?.enabled
 			? s.sessionSshRemoteConfig.remoteId
 			: s.sshRemoteId;
@@ -216,30 +253,7 @@ export function findReusableEmptyThread(
 			return false;
 		}
 		if (isOwnedHere && !isOwnedHere(s.id)) return false;
-		if (!isDefaultConversationName(s.name)) return false;
-		if (projectFolderKey(s.cwd) !== targetKey) return false;
-		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
-		if (
-			(s.filePreviewTabs?.length ?? 0) > 0 ||
-			(s.terminalTabs?.length ?? 0) > 0 ||
-			(s.browserTabs?.length ?? 0) > 0 ||
-			(s.tabGroups?.length ?? 0) > 0
-		) {
-			return false;
-		}
-		if (s.deferredContent) return false;
-		const visibleTabs = s.aiTabs.filter((t) => !t.hidden);
-		if (visibleTabs.length !== 1) return false;
-		const tab = visibleTabs[0];
-		return (
-			tab.state === 'idle' &&
-			!tab.agentSessionId &&
-			tab.logs.length === 0 &&
-			tab.inputValue.trim().length === 0 &&
-			tab.stagedImages.length === 0 &&
-			!tab.pendingMergedContext &&
-			!tab.pendingProviderHandoff
-		);
+		return projectFolderKey(s.cwd) === targetKey;
 	});
 }
 

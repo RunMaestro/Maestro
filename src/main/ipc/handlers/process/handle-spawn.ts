@@ -85,6 +85,7 @@ import {
 	isAgentDormant,
 	isPianolaEnabled,
 } from '../../../../shared/agentVisibility';
+import { readSupervisorTargets } from '../../../pianola/pianola-store-main';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
 import {
 	buildAgentArgs,
@@ -159,6 +160,17 @@ import type { SpawnProcessConfig } from './spawn-types';
 const LOG_CONTEXT = '[ProcessManager]';
 
 const pendingDesktopSpawns = new Map<string, Set<AbortController>>();
+
+/** Whether this ordinary agent was chosen to judge questions for a watch list. */
+function judgesForPianola(agentId: string): boolean {
+	try {
+		return readSupervisorTargets().some((target) => target.managerAgentId === agentId);
+	} catch (error) {
+		// An unreadable list is reported on its own page and must not stop an agent.
+		logger.warn('Could not read the Pianola watch lists', LOG_CONTEXT, { error: String(error) });
+		return false;
+	}
+}
 
 /** Register a desktop launch before it waits, so Stop can cancel it. */
 export function registerPendingDesktopSpawn(processId: string) {
@@ -833,6 +845,12 @@ async function handleProcessSpawnImpl(
 			...(effectiveCustomEnvVars || {}),
 			MAESTRO_CLI_JS: resolveMaestroCliScriptPath(),
 			MAESTRO_AGENT_ID: baseSessionId,
+		};
+	} else if (isPianolaEnabled(encoreFeatures) && judgesForPianola(baseSessionId)) {
+		// The question handed to it names this path as the way to reply.
+		effectiveCustomEnvVars = {
+			...(effectiveCustomEnvVars || {}),
+			MAESTRO_CLI_JS: resolveMaestroCliScriptPath(),
 		};
 	}
 

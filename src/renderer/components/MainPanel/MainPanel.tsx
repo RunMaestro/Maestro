@@ -49,6 +49,7 @@ import {
 	resolveTabRefTitle,
 } from '../../utils/panelLayout';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { lastDefaultModel } from '../../utils/lastDefaultModel';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useTerminalMounting } from '../../hooks/terminal/useTerminalMounting';
 import { useCoworkingBufferResponder } from '../../hooks/coworking/useCoworkingBufferResponder';
@@ -88,7 +89,9 @@ import { AgentErrorBanner } from './AgentErrorBanner';
 const PianolaDashboard = lazy(() =>
 	import('../PianolaDashboard').then((m) => ({ default: m.PianolaDashboard }))
 );
-import { PianolaDashboardTab } from '../PianolaDashboard/PianolaTabControls';
+const PianolaDashboardTab = lazy(() =>
+	import('../PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaDashboardTab }))
+);
 import { CoworkingApprovalHost } from '../coworking/CoworkingApprovalHost';
 import { CoworkingBackgroundBrowsers } from '../coworking/CoworkingBackgroundBrowsers';
 import { useHostBrowserRelayResponder } from '../../hooks/browser/useHostBrowserRelayResponder';
@@ -267,8 +270,7 @@ export const MainPanel = React.memo(
 		);
 		const showUnreadOnly = useUIStore((s) => s.showUnreadOnly);
 
-		// Pianola workspace: the pinned Chat/Dashboard view toggle and a live count
-		// of agents waiting on the user (badged on the Dashboard tab).
+		// Pianola workspace: the pinned Chat/Dashboard view toggle.
 		const pianolaView = useUIStore((s) => s.pianolaView);
 		const setPianolaView = useUIStore((s) => s.setPianolaView);
 		// Pianola's manager chrome is Encore-gated, and RENDER has to ask the same
@@ -283,26 +285,6 @@ export const MainPanel = React.memo(
 		const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 		const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 		const showPianolaWorkspace = Boolean(activeSession?.isPianola) && Boolean(pianolaEnabled);
-		const pianolaNeedsInputCount = useSessionStore(
-			useCallback(
-				(s) => {
-					if (!showPianolaWorkspace) return 0;
-					let count = 0;
-					for (let i = 0; i < s.sessions.length; i++) {
-						const session = s.sessions[i];
-						if (
-							!session.isPianola &&
-							!session.parentSessionId &&
-							session.state === 'waiting_input'
-						) {
-							count++;
-						}
-					}
-					return count;
-				},
-				[showPianolaWorkspace]
-			)
-		);
 
 		// isCurrentSessionAutoMode: THIS session has active batch run (for all UI indicators)
 		const isCurrentSessionAutoMode = currentSessionBatchState?.isRunning || false;
@@ -447,6 +429,14 @@ export const MainPanel = React.memo(
 		// Get the active tab for header display
 		// Prefer local derivation from the full session (includes live usage/cost).
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
+		// Read once per conversation: a thread that has not run yet names the model its
+		// CLI last reported, instead of leaving it open what will run.
+		const inheritedModel = useMemo(() => {
+			if (!studio || !activeTab?.id) return undefined;
+			const { sessions } = useSessionStore.getState();
+			const session = sessions.find((s) => s.id === activeSession?.id);
+			return session && lastDefaultModel(sessions, session);
+		}, [studio, activeSession?.id, activeSession?.toolType, activeTab?.id]);
 		const activeTabError = activeTab?.agentError;
 		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
 		const { onReplayMessage, onClearAgentError } = props;
@@ -1372,12 +1362,13 @@ export const MainPanel = React.memo(
 						colorBlindMode={colorBlindMode}
 						sshRemoteId={filePreviewSshRemoteId}
 						leadingSlot={
-							<PianolaDashboardTab
-								theme={theme}
-								active={pianolaView === 'dashboard'}
-								needsInputCount={pianolaNeedsInputCount}
-								onClick={() => setPianolaView('dashboard')}
-							/>
+							<Suspense fallback={null}>
+								<PianolaDashboardTab
+									theme={theme}
+									active={pianolaView === 'dashboard'}
+									onClick={() => setPianolaView('dashboard')}
+								/>
+							</Suspense>
 						}
 					/>
 				) : null
@@ -1537,10 +1528,7 @@ export const MainPanel = React.memo(
 								<Suspense fallback={null}>
 									<PianolaDashboard
 										theme={theme}
-										onJumpToAgent={(sessionId, tabId) => {
-											if (tabId) jumpToAgent(sessionId, { tabId });
-											else setActiveSessionId(sessionId);
-										}}
+										onJumpToAgent={(sessionId, tabId) => jumpToAgent(sessionId, { tabId })}
 									/>
 								</Suspense>
 							</ErrorBoundary>
@@ -1734,7 +1722,7 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
-									cliDefaultModel={pillCodexAccess?.defaultModel ?? undefined}
+									cliDefaultModel={pillCodexAccess?.defaultModel ?? inheritedModel}
 									cliDefaultEffort={pillCodexAccess?.defaultEffort ?? undefined}
 									// With the switch on screen every model is listed: it says what
 									// picking one does, so nothing needs hiding.

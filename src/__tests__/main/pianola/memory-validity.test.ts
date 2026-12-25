@@ -860,3 +860,79 @@ test('canonical repeats retain unresolved conflicts until supported corrections 
 		2
 	);
 });
+
+const seen = (id: string, text: string, day: number, changes: Partial<ContextualMemory> = {}) => {
+	const at = '2026-09-0' + day + 'T00:00:00.000Z';
+	return memory(id, {
+		kind: 'project',
+		support: 'observed',
+		text,
+		validFrom: at,
+		evidence: [{ ...evidence(id, at), role: 'assistant', attribution: 'automated' }],
+		...changes,
+	});
+};
+const current = (db: MemoryDatabase, project = 'synthetic-project') =>
+	db
+		.retrieve('synthetic-user', project, 'does parse handle quoted commas', vector)
+		.map((m) => m.id)
+		.sort();
+
+test('a newer fact retires every older one it makes false, in its own project only', () => {
+	const db = bank();
+	db.store(
+		seen('splits', 'parser.js has one function, parse(line), which splits on commas.', 1),
+		vector
+	);
+	db.store(seen('no-quotes', 'parse does not handle quoted commas.', 1), vector);
+	db.store(
+		seen('elsewhere', 'parse does not handle quoted commas.', 1, { projectId: 'other-project' }),
+		vector
+	);
+	db.store(
+		seen('quotes', 'parse keeps commas inside a double-quoted field.', 2, {
+			conflicts: ['splits', 'no-quotes', 'elsewhere'],
+		}),
+		vector
+	);
+	assert.deepEqual(current(db), ['quotes']);
+	assert.deepEqual(current(db, 'other-project'), ['elsewhere']);
+	const old = db.find('no-quotes')!;
+	assert.equal(old.status, 'superseded');
+	assert.equal(memoryIsEligible(old, { mode: 'previous' }), true);
+	assert.equal(memoryIsEligible(old, { mode: 'as-of', at: '2026-09-01T12:00:00.000Z' }), true);
+
+	// History read later can bring the older claim in after the newer one.
+	db.store(seen('late', 'parse breaks quoted fields.', 1, { conflicts: ['quotes'] }), vector);
+	assert.deepEqual(current(db), ['quotes']);
+	assert.equal(db.find('late')!.status, 'superseded');
+});
+
+test('neither fact stays current when order or authority does not settle it', () => {
+	const db = bank();
+	db.store(seen('a', 'The build uses esbuild.', 1), vector);
+	db.store(seen('b', 'The build uses webpack.', 1, { conflicts: ['a'] }), vector);
+	assert.deepEqual(current(db), []);
+
+	// What a tool saw does not overrule what the user said, however recent.
+	const said = memory('said', { support: 'explicit', text: 'We ship from the main branch.' });
+	db.store(said, vector);
+	db.store(seen('saw', 'Releases ship from develop.', 3, { conflicts: ['said'] }), vector);
+	assert.deepEqual(current(db), []);
+	assert.equal(db.find('said')!.status, 'contested');
+
+	// The user saying it again settles it.
+	const again = { ...said, id: 'again', validFrom: '2026-09-04T00:00:00.000Z', conflicts: ['saw'] };
+	again.evidence = [evidence('again', '2026-09-04T00:00:00.000Z')];
+	db.store(again, vector);
+	assert.deepEqual(current(db), ['said']);
+});
+
+test('facts of one batch settle their conflicts too', () => {
+	const db = bank();
+	db.storeMany([
+		{ memory: seen('after', 'parse handles quotes.', 2, { conflicts: ['before'] }), vector },
+		{ memory: seen('before', 'parse breaks quotes.', 1), vector },
+	]);
+	assert.deepEqual(current(db), ['after']);
+});
