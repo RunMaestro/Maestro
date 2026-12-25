@@ -27,12 +27,7 @@ import {
 	invokeCallbackReply,
 	type MessageHandlerFn,
 } from './shared';
-import type {
-	WebClient,
-	WebClientMessage,
-	MessageHandlerCallbacks,
-	MessageHandlerContext,
-} from './types';
+import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
  * Known agent types for validation - derived from the canonical AGENT_IDS list.
@@ -247,21 +242,26 @@ export function handleImportAgent(
 		if (!ctx.callbacks.enqueueCommand) {
 			return Promise.resolve({ success: false, error: 'Enqueue not configured' });
 		}
-		const args: Parameters<MessageHandlerCallbacks['enqueueCommand']> = [
+		// One call with every slot spelled out, never `args.push()`: a push onto the tuple is not
+		// checked against the slot it lands in, so a slot added in the middle shifted the settings
+		// into `control` and the message was lost. Here the same change fails to compile.
+		return ctx.callbacks.enqueueCommand(
 			agentId,
 			text,
 			'ai',
 			tabId,
 			images,
-			true,
+			true, // background
 			held === true,
-		];
-		// The settings it was queued with ride in the overrides slot, after the routing,
-		// dispatch-callback and admission slots this path leaves empty (R55).
-		if (overrides || originHost) args.push(undefined, undefined, undefined, overrides);
-		// The computer it was sent from, after the agent-only text and entry id slots.
-		if (originHost) args.push(undefined, undefined, originHost);
-		return ctx.callbacks.enqueueCommand(...args);
+			undefined, // consultChain
+			undefined, // mentionRouting
+			undefined, // dispatchCallback
+			undefined, // control
+			overrides, // the settings it was queued with (R55)
+			undefined, // agentText
+			undefined, // entryId
+			originHost // the computer it was sent from
+		);
 	};
 
 	// The live process table: a replaced copy is read busy from it and stopped on it.

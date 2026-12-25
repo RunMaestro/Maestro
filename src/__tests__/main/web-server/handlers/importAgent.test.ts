@@ -31,7 +31,9 @@ import type {
 	WebClient,
 	WebClientMessage,
 } from '../../../../main/web-server/handlers/messageHandlers/types';
-import type { TurnOverrides } from '../../../../shared/maestro-lib/client/types';
+import type { DesktopAgentImportDeps } from '../../../../main/federation/import-agent';
+import type { EnqueueCommandCallback } from '../../../../main/web-server/types';
+import type { AgentImportQueuedMessage } from '../../../../shared/maestro-lib/client/types';
 
 let send: ReturnType<typeof vi.fn>;
 let enqueueCommand: ReturnType<typeof vi.fn>;
@@ -89,48 +91,108 @@ describe('handleImportAgent', () => {
 		});
 	});
 
+	/** Run the wire's queue through the handler's own `enqueue`, as the real import does. */
+	function importQueueForReal(): void {
+		importAgentIntoDesktop.mockImplementation(
+			async (
+				input: { queue?: AgentImportQueuedMessage[] },
+				deps: { enqueue: DesktopAgentImportDeps['enqueue'] }
+			) => {
+				for (const item of input.queue ?? []) {
+					await deps.enqueue(
+						'a',
+						item.tabId,
+						item.text,
+						item.images,
+						item.held === true,
+						item.overrides,
+						item.originHost
+					);
+				}
+				return { ok: true, receipt: { agentId: 'a', queued: input.queue?.length ?? 0 } };
+			}
+		);
+	}
+
+	/** What the bridge's `enqueueCommand` received on its last call, by slot name. */
+	function lastEnqueued() {
+		const [
+			sessionId,
+			command,
+			inputMode,
+			tabId,
+			images,
+			background,
+			held,
+			consultChain,
+			mentionRouting,
+			dispatchCallback,
+			control,
+			turnOverrides,
+			agentText,
+			entryId,
+			originHost,
+			hostedTurn,
+		] = enqueueCommand.mock.lastCall as Parameters<EnqueueCommandCallback>;
+		return {
+			sessionId,
+			command,
+			inputMode,
+			tabId,
+			images,
+			background,
+			held,
+			consultChain,
+			mentionRouting,
+			dispatchCallback,
+			control,
+			turnOverrides,
+			agentText,
+			entryId,
+			originHost,
+			hostedTurn,
+		};
+	}
+
 	it('queues through the bridge enqueue, in the background, on the named tab', async () => {
-		importAgentIntoDesktop.mockResolvedValue({ ok: true, receipt: { agentId: 'a', queued: 0 } });
+		importQueueForReal();
 		run(wire);
 		await flush();
-		const { enqueue } = buildDesktopAgentImportDeps.mock.results[0].value as {
-			enqueue: (
-				a: string,
-				t: string,
-				text: string,
-				images?: string[],
-				held?: boolean,
-				overrides?: TurnOverrides
-			) => Promise<unknown>;
-		};
-		await enqueue('a', 'tA', 'go on', ['img']);
-		expect(enqueueCommand).toHaveBeenCalledWith('a', 'go on', 'ai', 'tA', ['img'], true, false);
-		// Parity R50: a message held where it came from is queued held (Queue Held).
-		await enqueue('a', 'tA', 'later', undefined, true);
-		expect(enqueueCommand).toHaveBeenLastCalledWith(
-			'a',
-			'later',
-			'ai',
-			'tA',
-			undefined,
-			true,
-			true
-		);
-		// Parity R55: the settings it was queued with ride in the bridge's overrides slot.
-		await enqueue('a', 'tA', 'frozen', undefined, false, { model: 'opus', readOnly: true });
-		expect(enqueueCommand).toHaveBeenLastCalledWith(
-			'a',
-			'frozen',
-			'ai',
-			'tA',
-			undefined,
-			true,
-			false,
-			undefined,
-			undefined,
-			undefined,
-			{ model: 'opus', readOnly: true }
-		);
+		expect(lastEnqueued()).toEqual({
+			sessionId: 'a',
+			command: 'go on',
+			inputMode: 'ai',
+			tabId: 'tA',
+			background: true,
+			held: false,
+		});
+	});
+
+	// The settings once landed in the `control` slot and the sender's computer in `entryId`: the
+	// renderer threw on `control.item.tabId`, and the message was lost on both computers.
+	it.each([
+		['its own settings', { overrides: { model: 'opus', readOnly: true } }],
+		['a sender computer', { originHost: 'laptop.local' }],
+		[
+			'both, held',
+			{ held: true, overrides: { model: 'opus', readOnly: true }, originHost: 'laptop.local' },
+		],
+	])('hands a queued message with %s to the bridge in the right slots', async (_name, extra) => {
+		importQueueForReal();
+		run({ ...wire, queue: [{ tabId: 'tA', text: 'later', ...extra }] });
+		await flush();
+		const { held, overrides, originHost } = extra as Partial<AgentImportQueuedMessage>;
+		expect(enqueueCommand).toHaveBeenCalledTimes(1);
+		expect(lastEnqueued()).toEqual({
+			sessionId: 'a',
+			command: 'later',
+			inputMode: 'ai',
+			tabId: 'tA',
+			background: true,
+			held: held === true,
+			turnOverrides: overrides,
+			originHost,
+		});
 	});
 
 	// Parity R55: the host checks a queued message's settings as it checks any client's overrides.
