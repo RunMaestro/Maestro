@@ -58,6 +58,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	WINDOWS_SIGNATURE_ASSET,
+	macUpdaterManifestProblem,
 	truncatedAssetNames,
 	windowsSignatureProblem,
 } from './lib/release-assets.mjs';
@@ -1112,9 +1113,10 @@ function verifyCommand(opts) {
 				'-O',
 				'-'
 			);
+			const macProblem = macUpdaterManifestProblem(manifest, version);
 			check(
-				new RegExp(`^version: ${version.replace(/\./g, '\\.')}$`, 'm').test(manifest),
-				`latest-mac.yml reads ${version}`
+				macProblem === null,
+				`latest-mac.yml ${macProblem ?? `reads ${version} and lists x64 and arm64 builds`}`
 			);
 		}
 
