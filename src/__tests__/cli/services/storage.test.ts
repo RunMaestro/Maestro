@@ -19,15 +19,20 @@ import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../..
 // Store original env values
 const originalEnv = { ...process.env };
 
-// Mock the fs module
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	writeFileSync: vi.fn(),
-	appendFileSync: vi.fn(),
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	mkdirSync: vi.fn(),
-}));
+// Mock the fs module (provide default export too for crossProcessLock's atomicWriteFileSync)
+vi.mock('fs', () => {
+	const mockFs = {
+		readFileSync: vi.fn(),
+		writeFileSync: vi.fn(),
+		renameSync: vi.fn(),
+		unlinkSync: vi.fn(),
+		appendFileSync: vi.fn(),
+		existsSync: vi.fn(),
+		readdirSync: vi.fn(),
+		mkdirSync: vi.fn(),
+	};
+	return { ...mockFs, default: mockFs };
+});
 
 // Mock the os module
 vi.mock('os', () => ({
@@ -248,7 +253,10 @@ describe('storage service', () => {
 			writeSettingValue('fontSize', 18);
 
 			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(fs.writeFileSync).mock.calls[0][0]).toBe(
+			const [tmpFile] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(tmpFile).toMatch(/maestro-settings\.json\..+\.tmp$/);
+			expect(fs.renameSync).toHaveBeenCalledWith(
+				tmpFile,
 				path.join(syncDir, 'maestro-settings.json')
 			);
 		});
@@ -296,8 +304,11 @@ describe('storage service', () => {
 
 			expect(fs.mkdirSync).toHaveBeenCalledWith(syncDir, { recursive: true });
 			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
-			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
-			expect(file).toBe(path.join(syncDir, 'maestro-settings.json'));
+			const [tmpFile, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(fs.renameSync).toHaveBeenCalledWith(
+				tmpFile,
+				path.join(syncDir, 'maestro-settings.json')
+			);
 			// The merge starts from the (empty) store the desktop will read, not the stale local copy.
 			expect(JSON.parse(content as string)).toEqual({ activeThemeId: 'new-theme' });
 		});
@@ -336,8 +347,11 @@ describe('storage service', () => {
 			writeSshRemotes([...remotes, { ...remotes[0], id: 'added' }], dir);
 
 			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
-			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
-			expect(file).toBe(path.join(configDir, 'maestro-settings.json'));
+			const [tmpFile, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(fs.renameSync).toHaveBeenCalledWith(
+				tmpFile,
+				path.join(configDir, 'maestro-settings.json')
+			);
 			expect(JSON.parse(content as string).sshRemotes.map((r: { id: string }) => r.id)).toEqual([
 				'local',
 				'added',
@@ -362,8 +376,11 @@ describe('storage service', () => {
 			writeSettingValueIn(dir, 'defaultSshRemoteId', null);
 
 			expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
-			const [file, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
-			expect(file).toBe(path.join(configDir, 'maestro-settings.json'));
+			const [tmpFile, content] = vi.mocked(fs.writeFileSync).mock.calls[0];
+			expect(fs.renameSync).toHaveBeenCalledWith(
+				tmpFile,
+				path.join(configDir, 'maestro-settings.json')
+			);
 			expect(JSON.parse(content as string).defaultSshRemoteId).toBeNull();
 		});
 	});
@@ -1803,9 +1820,13 @@ describe('storage service', () => {
 			writeSshRemotes(remotes);
 
 			expect(fs.writeFileSync).toHaveBeenCalledWith(
-				expect.stringContaining('maestro-settings.json'),
+				expect.stringMatching(/maestro-settings\.json\..+\.tmp$/),
 				expect.stringContaining('"sshRemotes"'),
-				'utf-8'
+				expect.objectContaining({ encoding: 'utf-8' })
+			);
+			expect(fs.renameSync).toHaveBeenCalledWith(
+				expect.stringMatching(/maestro-settings\.json\..+\.tmp$/),
+				expect.stringContaining('maestro-settings.json')
 			);
 		});
 	});

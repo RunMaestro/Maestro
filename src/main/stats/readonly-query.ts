@@ -86,8 +86,9 @@ export function runReadonlyStatsQuery(sql: string, params: unknown[] = []): Stat
 	const dbPath = getStatsDB().getDbPath();
 	let db: Database.Database;
 	try {
-		// fileMustExist avoids creating an empty DB as a side effect of a query.
-		db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		// fileMustExist avoids creating an empty DB as a side effect of a query;
+		// timeout prevents immediate 0ms SQLITE_BUSY errors during a WAL checkpoint.
+		db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 2500 });
 	} catch {
 		throw new Error(
 			'Stats database not found. Enable Usage & Stats (encoreFeatures.usageStats) and run some sessions first.'

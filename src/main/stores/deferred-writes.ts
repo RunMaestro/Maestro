@@ -306,10 +306,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	/** Log a failed write and schedule a retry when the errno may recover. */
 	function handleWriteError(err: unknown): void {
 		const code = (err as NodeJS.ErrnoException)?.code;
-		if (code && RECOVERABLE_WRITE_CODES.has(code)) {
-			// Transient - the disk is full or fds are exhausted. Keep the document
-			// dirty and retry; the renderer's next flush would re-dirty it anyway,
-			// but an idle app must not silently drop the last write.
+		// On Windows, AV scanners and search indexers transiently hold rename targets
+		// open and surface EPERM/EACCES instead of EBUSY.
+		const isTransientWindowsLock =
+			process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES');
+		if (code && (RECOVERABLE_WRITE_CODES.has(code) || isTransientWindowsLock)) {
+			// Transient - the disk is full, fds are exhausted, or Windows locked the target.
+			// Keep the document dirty and retry; an idle app must not silently drop the last write.
 			logger.warn(`Deferred store write failed (${code}), retrying`, 'Sessions');
 			scheduleWrite(WRITE_RETRY_MS);
 			return;

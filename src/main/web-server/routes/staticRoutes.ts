@@ -213,7 +213,9 @@ export class StaticRoutes {
 			const origin = resolveRequestOrigin(request.headers as Record<string, unknown> | undefined);
 			const socialTags = origin ? buildSocialPreviewTags(origin) : '';
 
-			html = html.replace('</head>', `${socialTags}${configScript}${pwaLinks}</head>`);
+			// Function replacer prevents `$'`, `` $` ``, and `$&` in displayName or Host
+			// from expanding as String.prototype.replace substitution patterns.
+			html = html.replace('</head>', () => `${socialTags}${configScript}${pwaLinks}</head>`);
 
 			reply.type('text/html').send(html);
 		} catch (err) {

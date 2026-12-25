@@ -90,11 +90,13 @@ export function buildBrowserInputs(session: Session) {
 	}));
 }
 
+const EMPTY_SESSIONS: readonly Session[] = [];
+
 export function useCoworkingRegistrySync(): void {
-	// Subscribe to the full sessions array. The session store updates immutably,
-	// so this fires on add/remove/terminal-mutation for any session.
-	const sessions = useSessionStore((s) => s.sessions);
 	const enabled = useSettingsStore((s) => s.encoreFeatures?.coworking ?? false);
+	// Subscribe to the sessions array only when coworking is enabled so streaming
+	// log updates do not re-render MainPanel while the feature is off.
+	const sessions = useSessionStore((s) => (enabled ? s.sessions : EMPTY_SESSIONS));
 	// Per-agent browser-interaction permission (list of allowed ToolType ids).
 	const browserInteractionAgents = useSettingsStore((s) => s.coworkingBrowserInteraction);
 	// Per-agent per-call confirm policy, mirrored to main so it can compute the
