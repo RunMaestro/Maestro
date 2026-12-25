@@ -1,17 +1,19 @@
 /**
- * remark plugin: GitHub-style alert callouts.
+ * remark plugin: GitHub alerts and Obsidian callouts.
  *
- * GitHub renders a blockquote whose first line is `[!NOTE]` (or TIP, IMPORTANT,
- * WARNING, CAUTION) as a colored callout with an icon. `remark-gfm` does NOT
- * implement this - it leaves the `[!NOTE]` marker as literal text inside a plain
- * blockquote. AI agents emit this syntax constantly, so this transform detects
- * the marker, strips it, and tags the blockquote with a `markdown-alert` /
- * `markdown-alert-<type>` class. The matching `<AlertCallout>` renderer (wired
- * into the chat + document component maps) turns that class into the styled
- * callout.
+ * GitHub and Obsidian render a blockquote whose first line is `[!NOTE]` as a
+ * colored callout with an icon. `remark-gfm` does NOT implement this - it leaves
+ * the marker as literal text inside a plain blockquote. AI agents emit this syntax
+ * constantly, so this transform detects the marker, strips it, and tags the
+ * blockquote with a `markdown-alert` / `markdown-alert-<type>` class. The matching
+ * `<AlertCallout>` renderer (wired into the chat + document component maps) turns
+ * that class into the styled callout.
+ *
+ * ANY label is a callout. A label we have no style for (`[!money]`) gets the `note`
+ * style with its own name as the header, which is what Obsidian does.
  *
  * Text after the marker (`> [!WARNING] Revised on Friday`) is the callout's title
- * and replaces the default label. GitHub leaves that form as a plain blockquote,
+ * and replaces the label. GitHub leaves that form as a plain blockquote,
  * but Obsidian renders it, and users preview Obsidian vaults here. Obsidian's fold
  * marker (`[!NOTE]-` / `[!NOTE]+`) is accepted and dropped: callouts are always
  * shown expanded.
@@ -21,21 +23,106 @@
  * react-markdown passes it to the blockquote component reliably.
  */
 
-/**
- * Alert marker at the head of a blockquote: `[!TYPE]`, an optional Obsidian fold
- * marker, then whitespace or the end of the line. The match stops before the
- * newline, so what follows on the same line is the title. Shared with the File
- * Preview Fast tier so both tiers accept the same syntax.
- */
-export const ALERT_MARKER_RE =
-	/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][+-]?(?:[ \t]+|(?=\r?\n)|$)/i;
+import { visit } from 'unist-util-visit';
 
-/** Class on the title element, when the author wrote one. */
+/**
+ * Alert marker at the head of a blockquote: `[!label]`, an optional Obsidian fold
+ * marker, then whitespace or the end of the line. The match stops before the
+ * newline, so what follows on the same line is the title.
+ *
+ * The label is free text, but it cannot contain a bracket and nothing may be
+ * jammed against the marker. That keeps an image link (`[![badge](a)](b)`) and a
+ * link whose text starts with `!` from reading as a callout.
+ */
+const ALERT_MARKER_RE = /^\[!([^[\]\r\n]+)\][+-]?(?:[ \t]+|(?=\r?\n)|$)/;
+
+/** Class on the title element. */
 export const ALERT_TITLE_CLASS = 'markdown-alert-title';
 
-/** The five recognized alert types (lowercased), exported for the renderer. */
-export const ALERT_TYPES = ['note', 'tip', 'important', 'warning', 'caution'] as const;
+/** The styles we draw. Every label resolves to one of these. */
+export const ALERT_TYPES = [
+	'note',
+	'abstract',
+	'info',
+	'todo',
+	'tip',
+	'important',
+	'success',
+	'question',
+	'warning',
+	'caution',
+	'failure',
+	'danger',
+	'bug',
+	'example',
+	'quote',
+] as const;
 export type AlertType = (typeof ALERT_TYPES)[number];
+
+/**
+ * Labels that borrow another type's style: Obsidian's documented aliases plus a few
+ * common variants. A Map, so a label such as `constructor` cannot hit a prototype.
+ */
+const ALERT_TYPE_BY_LABEL = new Map<string, AlertType>([
+	...ALERT_TYPES.map((type): [string, AlertType] => [type, type]),
+	['summary', 'abstract'],
+	['tldr', 'abstract'],
+	['overview', 'abstract'],
+	['information', 'info'],
+	['fyi', 'info'],
+	['task', 'todo'],
+	['hint', 'tip'],
+	['check', 'success'],
+	['done', 'success'],
+	['pass', 'success'],
+	['help', 'question'],
+	['faq', 'question'],
+	['attention', 'warning'],
+	['warn', 'warning'],
+	['fail', 'failure'],
+	['missing', 'failure'],
+	['error', 'danger'],
+	['critical', 'danger'],
+	['cite', 'quote'],
+]);
+
+const ACRONYM_LABELS = new Set(['tldr', 'faq', 'fyi']);
+
+/** Header text for a label: `WARNING` -> `Warning`, `my-type` -> `My type`. */
+export function alertLabel(label: string): string {
+	const lower = label.toLowerCase();
+	if (ACRONYM_LABELS.has(lower)) return label.toUpperCase();
+	// Mixed case is deliberate (`API keys`), so only a single-case label is recased.
+	const text = (label === label.toUpperCase() ? lower : label).replace(/[-_]+/g, ' ').trim();
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export interface AlertMarker {
+	/** Style to draw. */
+	type: AlertType;
+	/** Header text when the author wrote no title. */
+	label: string;
+	/** Characters to strip from the start of the text. */
+	length: number;
+}
+
+/**
+ * Read the alert marker at the start of a blockquote's text, or null when there is
+ * none. Shared with the File Preview Fast tier so both accept the same syntax.
+ */
+export function parseAlertMarker(text: string): AlertMarker | null {
+	const match = text.match(ALERT_MARKER_RE);
+	if (!match) return null;
+	// Obsidian's `[!note|wide]` carries CSS metadata after the pipe, not label text.
+	const identifier = match[1].split('|')[0].trim();
+	const label = alertLabel(identifier);
+	if (!label) return null;
+	return {
+		type: ALERT_TYPE_BY_LABEL.get(identifier.toLowerCase()) ?? 'note',
+		label,
+		length: match[0].length,
+	};
+}
 
 interface MdastNode {
 	type: string;
@@ -71,23 +158,21 @@ function splitFirstLine(nodes: MdastNode[]): { firstLine: MdastNode[]; rest: Mda
 
 export function remarkAlert() {
 	return (tree: MdastNode) => {
-		for (const node of tree.children ?? []) {
-			if (node.type !== 'blockquote' || !node.children?.length) continue;
+		// Every depth: callouts nest inside callouts and sit inside list items.
+		visit(tree as Parameters<typeof visit>[0], 'blockquote', (visited) => {
+			const node = visited as unknown as MdastNode;
+			const firstBlock = node.children?.[0];
+			if (!node.children || firstBlock?.type !== 'paragraph') return;
 
-			const firstBlock = node.children[0];
-			if (firstBlock.type !== 'paragraph' || !firstBlock.children?.length) continue;
+			const firstInline = firstBlock.children?.[0];
+			if (!firstBlock.children || firstInline?.type !== 'text') return;
 
-			const firstInline = firstBlock.children[0];
-			if (firstInline.type !== 'text' || typeof firstInline.value !== 'string') continue;
-
-			const match = firstInline.value.match(ALERT_MARKER_RE);
-			if (!match) continue;
-
-			const type = match[1].toLowerCase();
+			const marker = parseAlertMarker(firstInline.value ?? '');
+			if (!marker) return;
 
 			// Drop the marker, then separate the title from the body. This runs before
 			// remark-breaks, so the line break is still a newline inside a text node.
-			const remainder = firstInline.value.slice(match[0].length);
+			const remainder = firstInline.value!.slice(marker.length);
 			const { firstLine: title, rest: body } = splitFirstLine([
 				...(remainder ? [{ ...firstInline, value: remainder }] : []),
 				...firstBlock.children.slice(1),
@@ -97,25 +182,23 @@ export function remarkAlert() {
 			if (body.length) firstBlock.children = body;
 			else node.children.shift();
 
-			if (title.length) {
-				const start = firstBlock.position?.start;
-				node.children.unshift({
-					type: 'paragraph',
-					children: title,
-					...(start ? { position: { start, end: start } } : {}),
-					// A div, so the paragraph margins do not reach the header row.
-					data: { hName: 'div', hProperties: { className: [ALERT_TITLE_CLASS] } },
-				});
-			}
+			const start = firstBlock.position?.start;
+			node.children.unshift({
+				type: 'paragraph',
+				children: title.length ? title : [{ type: 'text', value: marker.label }],
+				...(start ? { position: { start, end: start } } : {}),
+				// A div, so the paragraph margins do not reach the header row.
+				data: { hName: 'div', hProperties: { className: [ALERT_TITLE_CLASS] } },
+			});
 
 			node.data = {
 				...(node.data ?? {}),
 				hProperties: {
 					...(node.data?.hProperties ?? {}),
-					className: ['markdown-alert', `markdown-alert-${type}`],
+					className: ['markdown-alert', `markdown-alert-${marker.type}`],
 				},
 			};
-		}
+		});
 	};
 }
 
@@ -123,6 +206,7 @@ export function remarkAlert() {
 export function alertTypeFromClassName(className: unknown): AlertType | null {
 	if (!className) return null;
 	const classes = Array.isArray(className) ? className.join(' ') : String(className);
-	const match = classes.match(/markdown-alert-(note|tip|important|warning|caution)\b/i);
-	return match ? (match[1].toLowerCase() as AlertType) : null;
+	return (
+		ALERT_TYPES.find((type) => classes.split(/\s+/).includes(`markdown-alert-${type}`)) ?? null
+	);
 }

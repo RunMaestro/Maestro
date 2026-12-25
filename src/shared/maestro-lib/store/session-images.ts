@@ -221,7 +221,9 @@ export function hasInlineSessionImages(sessions: readonly unknown[]): boolean {
 	for (const raw of sessions) {
 		if (!raw || typeof raw !== 'object') continue;
 		const session = raw as Record<string, unknown>;
-		if (Array.isArray(session.aiTabs) && session.aiTabs.some(tabHasInline)) return true;
+		for (const tabs of [session.aiTabs, session.orphanedThinkingTabs]) {
+			if (Array.isArray(tabs) && tabs.some(tabHasInline)) return true;
+		}
 		if (
 			Array.isArray(session.unifiedClosedTabHistory) &&
 			session.unifiedClosedTabHistory.some(
@@ -253,7 +255,8 @@ export function hasInlineSessionImages(sessions: readonly unknown[]): boolean {
  * already-relocated sessions does no writes and allocates nothing new.
  *
  * Walks `aiTabs[].logs[].images`, `aiTabs[].stagedImages`, `aiTabs[].stagedDesignPicks[].screenshot`,
- * the same three fields of every closed AI tab in `unifiedClosedTabHistory`, and
+ * the same three fields of `orphanedThinkingTabs[]` (closed tabs that still work or hold queued
+ * messages) and of every closed AI tab in `unifiedClosedTabHistory`, and
  * `executionQueue[].images`. A Design Mode chip owns its screenshot (it is never copied into
  * `stagedImages`), which is why the chips get a walk of their own.
  */
@@ -348,11 +351,12 @@ async function relocateSessionImages<T>(
 			let sessionChanged = false;
 			const patch: Record<string, unknown> = {};
 
-			const aiTabs = session.aiTabs as Array<Record<string, unknown>> | undefined;
-			if (Array.isArray(aiTabs)) {
+			for (const key of ['aiTabs', 'orphanedThinkingTabs'] as const) {
+				const tabs = session[key] as Array<Record<string, unknown>> | undefined;
+				if (!Array.isArray(tabs)) continue;
 				let tabsChanged = false;
 				const nextTabs = await Promise.all(
-					aiTabs.map(async (tab) => {
+					tabs.map(async (tab) => {
 						if (!tab || typeof tab !== 'object') return tab;
 						const next = await relocateTab(tab);
 						if (next !== tab) tabsChanged = true;
@@ -360,7 +364,7 @@ async function relocateSessionImages<T>(
 					})
 				);
 				if (tabsChanged) {
-					patch.aiTabs = nextTabs;
+					patch[key] = nextTabs;
 					sessionChanged = true;
 				}
 			}

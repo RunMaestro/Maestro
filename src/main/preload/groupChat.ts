@@ -184,7 +184,8 @@ export function createGroupChatApi() {
 			ipcRenderer.invoke('groupChat:resetParticipantContext', id, name, cwd),
 
 		// History
-		getHistory: (id: string) => ipcRenderer.invoke('groupChat:getHistory', id),
+		getHistory: (id: string): Promise<GroupChatHistoryEntry[]> =>
+			ipcRenderer.invoke('groupChat:getHistory', id),
 
 		addHistoryEntry: (id: string, entry: Omit<GroupChatHistoryEntry, 'id'>) =>
 			ipcRenderer.invoke('groupChat:addHistoryEntry', id, entry),

@@ -2,7 +2,8 @@
  * The Cue fleet summary: what the Dashboard tab and `maestro-cli cue fleet`
  * show about the whole fleet at once. When it runs (24 hours of real runs plus
  * the next 8 hours of scheduled fires), what triggers what (chains, and the
- * flows drawn from them), and what needs attention.
+ * flows built from them), and what needs attention. The Dashboard draws no
+ * flows; the CLI prints them and Needs Attention reads them.
  *
  * This module holds the types, the hour bucketing, the upcoming-fire
  * projection and the subscription resolution every part shares. Chains live in
@@ -154,7 +155,7 @@ export interface CueFleetSummary {
 	upcoming: CueFleetUpcomingHour[];
 	upcomingFires: CueFleetUpcomingFire[];
 	chains: CueFleetChains;
-	/** Every pipeline from its trigger down: what the Flows panel draws. */
+	/** Every pipeline from its trigger down: read by Needs Attention, printed by `cue fleet`. */
 	flows: CueFleetFlows;
 	attention: CueAttentionGroup[];
 }

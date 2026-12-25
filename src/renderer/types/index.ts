@@ -1697,8 +1697,9 @@ export interface Session {
 	// persisted). The unified stack below is the one Cmd+Shift+T pops and stores.
 	closedTabHistory: ClosedTab[];
 	// Tabs that were closed while still thinking - kept here so the thinking pill
-	// can surface them until the underlying agent process finishes. Runtime-only,
-	// not persisted. Entries are removed by the agent exit/error listeners.
+	// can surface them until the underlying agent process finishes, or closed with
+	// messages still queued. Entries are removed by the agent exit/error listeners.
+	// Only the ones the execution queue still points at are persisted.
 	orphanedThinkingTabs?: AITab[];
 	// AI tabs the user snoozed. Held out of aiTabs until their wakeAt passes, then
 	// restored by useSnoozeScheduler with a sticky notification. Persisted.

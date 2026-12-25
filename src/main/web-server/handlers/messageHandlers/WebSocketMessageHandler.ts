@@ -25,6 +25,7 @@ import type {
 	MessageHandlerContext,
 } from './types';
 
+import { AGENT_MODAL_HANDLERS } from './agentModals';
 import { AUTO_RUN_HANDLERS } from './autoRun';
 import { handleCadenza } from './cadenza';
 import { CLAUDE_CANARY_HANDLERS } from './claudeCanary';
@@ -170,6 +171,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...CONTEXT_OPS_HANDLERS,
 	...CUE_HANDLERS,
 	...CURTAINS_HANDLERS,
+	...AGENT_MODAL_HANDLERS,
 	...QUEUE_HANDLERS,
 	...PLAYBOOKS_HANDLERS,
 	...STATS_HANDLERS,

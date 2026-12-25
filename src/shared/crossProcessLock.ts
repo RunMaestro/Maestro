@@ -87,23 +87,30 @@ function uniqueTempPath(filePath: string): string {
  * Replace `filePath` with `contents` atomically: write a unique temp sibling,
  * then rename over the target. Creates the parent directory if needed.
  * `mode` applies to the new file (e.g. `0o600` for a file holding a token).
+ *
+ * Windows refuses the rename while any process has the target open, even to read
+ * it. `renameBudgetMs` keeps retrying a refusal for at least that long, for a
+ * file other processes read often. The default is a few quick retries, which
+ * callers on the desktop's main thread rely on to bound their wait.
  */
 export function atomicWriteFileSync(
 	filePath: string,
 	contents: string,
-	options: { mode?: number } = {}
+	options: { mode?: number; renameBudgetMs?: number } = {}
 ): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	const tmpPath = uniqueTempPath(filePath);
 	try {
 		fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8', mode: options.mode });
+		const deadline = Date.now() + (options.renameBudgetMs ?? 0);
 		for (let attempt = 0; ; attempt++) {
 			try {
 				fs.renameSync(tmpPath, filePath);
 				return;
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;
-				if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+				if (!code || !TRANSIENT_FS_CODES.has(code)) throw err;
+				if (attempt >= FS_OP_RETRIES && Date.now() >= deadline) throw err;
 				sleepSync(backoffDelayMs(attempt, 10, 100));
 			}
 		}

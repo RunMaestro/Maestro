@@ -52,7 +52,11 @@ import {
 	withMentionTurnNotes,
 } from '../../services/crossAgentMentions';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
-import { HOST_CANNOT_GUARD_REASON } from '../../../shared/federationCommands';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	HOST_DID_NOT_TAKE_IT,
+	hostRefusedReason,
+} from '../../../shared/federationCommands';
 import {
 	LAST_MESSAGE_CHANGED_REASON,
 	lastSessionMessageId,
@@ -477,18 +481,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 
 			const sendToHost = async (namesTab = false) => {
-				const receipt = await sendHostedTurn(
-					session,
-					writeTabId,
-					command,
-					images ?? [],
-					namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}
-				);
+				let refusal: string | undefined;
+				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
+					onRefused: (message) => {
+						refusal = message;
+					},
+				});
 				// A host has no `--force`: a message for a busy host tab waits in its queue, and the
 				// CLI says queued, never delivered.
 				reportDelivery(
 					!!receipt,
-					receipt ? undefined : 'host-refused',
+					receipt ? undefined : hostRefusedReason(refusal ?? HOST_DID_NOT_TAKE_IT),
 					receipt?.status === 'queued'
 						? { itemId: receipt.itemId, position: receipt.position }
 						: undefined

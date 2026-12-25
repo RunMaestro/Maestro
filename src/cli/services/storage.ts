@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { atomicWriteFileSync, withFileLockSync } from '../../shared/crossProcessLock';
+import { isWindows } from '../../shared/platformDetection';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import {
 	readSessionsStoreFile,
@@ -304,6 +305,14 @@ function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T 
 }
 
 /**
+ * How long a write waits for the readers of a shared file to let go of it. Only Windows needs it:
+ * there the rename is refused while the desktop or another `maestro-cli` has the file open.
+ */
+const SHARED_FILE_RENAME_BUDGET_MS = 2_000;
+/** Longer than the rename budget, so a writer in line outlasts one that is waiting for readers. */
+const SHARED_FILE_LOCK_TIMEOUT_MS = 5_000;
+
+/**
  * Change a JSON file the desktop also reads: read it, apply `update` and write it back, as one step
  * among every `maestro-cli` running now. The rename keeps each reader on a whole file; a half
  * written one reads as corrupt, and the desktop then sets the store aside. The desktop does not
@@ -313,15 +322,19 @@ function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T 
  * the new contents, or undefined to leave the file alone.
  */
 function updateSharedFile(filePath: string, update: () => string | undefined): void {
-	withFileLockSync(`${filePath}.lock`, () => {
+	const write = (): void => {
 		invalidateCachePath(filePath);
 		const contents = update();
 		if (contents === undefined) return;
 		// The rename puts a new file in place, so the permissions the user set are carried over.
 		const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
-		atomicWriteFileSync(filePath, contents, mode === undefined ? {} : { mode: mode & 0o777 });
+		atomicWriteFileSync(filePath, contents, {
+			...(mode === undefined ? {} : { mode: mode & 0o777 }),
+			...(isWindows() ? { renameBudgetMs: SHARED_FILE_RENAME_BUDGET_MS } : {}),
+		});
 		invalidateCachePath(filePath);
-	});
+	};
+	withFileLockSync(`${filePath}.lock`, write, { timeoutMs: SHARED_FILE_LOCK_TIMEOUT_MS });
 }
 
 /** {@link updateSharedFile} for a store file, in the layout Electron Store writes. */

@@ -201,6 +201,12 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/curtains') as typeof import('../handlers/curtains');
 	registerCurtainsHandlers();
 
+	// Agent modals - reports and forms from `maestro-cli modal`. See
+	// src/main/agent-modals/controller.ts.
+	const { registerAgentModalHandlers } =
+		require('../handlers/agentModals') as typeof import('../handlers/agentModals');
+	registerAgentModalHandlers({ agentName: getAgentName });
+
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	const { registerDataviewHandlers } =

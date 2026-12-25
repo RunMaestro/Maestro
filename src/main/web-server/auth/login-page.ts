@@ -14,6 +14,7 @@
 
 import type { Theme } from '../../../shared/themes';
 import { WEB_LOGIN_PATHS } from '../../../shared/webLogin';
+import { wordmarkSvg } from '../../../shared/wordmark';
 
 /**
  * HTML-escape a value for interpolation into text or a double-quoted
@@ -141,14 +142,12 @@ ${themeVariables(opts.theme)}
 				padding: 24px;
 				padding-top: max(24px, env(safe-area-inset-top));
 			}
-			/* Matches the pre-React splash in src/web-desktop/index.html: the brand
-			   mark never follows a reading-font setting. */
+			/* Matches the pre-React splash in src/web-desktop/index.html. */
 			.wordmark {
-				font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
-				font-weight: 700;
+				display: flex;
+				align-items: center;
+				height: 29px;
 				font-size: 22px;
-				letter-spacing: 0.35em;
-				padding-left: 0.35em;
 				color: var(--text-main);
 			}
 			.card {
@@ -215,7 +214,7 @@ ${themeVariables(opts.theme)}
 	</head>
 	<body>
 		<div class="wrap">
-			<div class="wordmark">MAESTRO</div>
+			<div class="wordmark">${wordmarkSvg(0.35)}</div>
 			<form class="card" id="form" autocomplete="on" data-home="${home}" data-next="${next}">
 				<div class="error" id="error">${escapeHtml(initialError)}</div>
 				<div>

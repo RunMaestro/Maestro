@@ -69,6 +69,8 @@ import {
 	formatCueHistoryRetention,
 	resolveCueHistoryRetentionDays,
 } from '../../shared/cue/retention';
+import { cueStatsStartNote } from '../../shared/cue/stats-since';
+import { toLocalYmd } from '../../shared/localDay';
 
 const LOG_CONTEXT = '[UsageExport]';
 
@@ -825,7 +827,7 @@ export interface UsageExportRequest {
 	appVersion: string;
 }
 
-/** True when a range reaches further back than Cue keeps its run history. */
+/** True when a range reaches further back than Cue keeps its individual runs. */
 export function rangeExceedsCueRetention(range: StatsTimeRange, retentionDays: number): boolean {
 	return range === 'all' || STATS_RANGE_DAYS[range] > retentionDays;
 }
@@ -867,9 +869,14 @@ export async function exportUsageData(request: UsageExportRequest): Promise<Usag
 		);
 		if (rangeExceedsCueRetention(range, retentionDays)) {
 			notes.push(
-				`Cue keeps ${formatCueHistoryRetention(retentionDays)} of run history, so older Cue runs are not included.`
+				`Cue keeps ${formatCueHistoryRetention(retentionDays)} of individual runs, so older runs and chains are not listed. Cue totals include them.`
 			);
 		}
+		const startNote = cueStatsStartNote(
+			range === 'all' ? null : toLocalYmd(sinceMs),
+			cueStats?.statsSince
+		);
+		if (startNote) notes.push(`${startNote}. Earlier Cue runs are not in any total.`);
 	}
 
 	let tokenUsage: TokenUsageAggregate | null = null;

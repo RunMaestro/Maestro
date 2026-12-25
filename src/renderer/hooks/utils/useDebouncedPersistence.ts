@@ -35,7 +35,7 @@
 
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { QueuedItem, Session } from '../../types';
+import type { AITab, QueuedItem, Session } from '../../types';
 import { unloadedFileTreeState } from '../../utils/fileExplorer';
 import { isLimitError } from '../../../shared/types';
 import {
@@ -89,6 +89,16 @@ export const SESSIONS_NOT_READ_MESSAGE =
 // so unsaved edit state survives a restart.
 const MAX_PERSISTED_PREVIEW_CONTENT = 256 * 1024;
 
+/** Bound the logs and reset the live state of an AI tab that is held outside `aiTabs`. */
+const prepareParkedAiTab = (tab: AITab): AITab => ({
+	...tab,
+	logs: trimPersistedLogs(tab.logs),
+	state: 'idle',
+	thinkingStartTime: undefined,
+	agentError: undefined,
+	wizardState: undefined,
+});
+
 /**
  * Prepare a session for persistence by:
  * 1. Filtering out tabs with active wizard state (incomplete wizards should not persist)
@@ -98,6 +108,7 @@ const MAX_PERSISTED_PREVIEW_CONTENT = 256 * 1024;
  * 4. Excluding runtime-only fields (closedTabHistory, agentError, etc.)
  * 5. Reducing the closed-tab stack (`unifiedClosedTabHistory`) to its stored
  *    form via `projectClosedTabHistory()`: pointers, not transcripts
+ * 6. Keeping a closed tab only while the execution queue still holds a message for it
  *
  * Exception: a limit pause (a token/API/credit/rate limit the agent can resume
  * from) is deliberately persisted - `state: 'error'`, `agentError`,
@@ -187,7 +198,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	const {
 		closedTabHistory: _closedTabHistory,
 		unifiedClosedTabHistory: liveClosedTabHistory,
-		orphanedThinkingTabs: _orphanedThinkingTabs,
+		orphanedThinkingTabs,
 		agentError: _agentError,
 		agentErrorPaused: _agentErrorPaused,
 		agentErrorTabId: _agentErrorTabId,
@@ -287,17 +298,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 			return changed ? { ...entry, members: cleanedMembers } : entry;
 		}
 		if (entry.type !== 'ai') return entry;
-		return {
-			...entry,
-			tab: {
-				...entry.tab,
-				logs: trimPersistedLogs(entry.tab.logs),
-				state: 'idle' as const,
-				thinkingStartTime: undefined,
-				agentError: undefined,
-				wizardState: undefined,
-			},
-		};
+		return { ...entry, tab: prepareParkedAiTab(entry.tab) };
 	});
 
 	// The closed-tab stack persists as pointers (see src/shared/closedTabHistory.ts):
@@ -312,6 +313,15 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 				closedTabHistoryContext(session)
 			);
 
+	// The queue persists, so a closed tab it still points at has to persist too.
+	// Without it a restart strands the message on a tab id nothing can resolve:
+	// it shows under no tab, and dispatch sends it to whichever tab is active.
+	const queuedTabIds = new Set((session.executionQueue ?? []).map((item) => item.tabId));
+	const openTabIds = new Set(truncatedTabs.map((tab) => tab.id));
+	const queuedOrphans = (orphanedThinkingTabs ?? [])
+		.filter((tab) => queuedTabIds.has(tab.id) && !openTabIds.has(tab.id))
+		.map(prepareParkedAiTab);
+
 	const prepared = {
 		...sessionWithoutRuntimeFields,
 		...(storedClosedTabs ? { unifiedClosedTabHistory: storedClosedTabs } : {}),
@@ -319,6 +329,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 		activeTabId: newActiveTabId,
 		executionQueue: sessionWithoutRuntimeFields.executionQueue || [],
 		snoozedTabs: cleanedSnoozedTabs,
+		...(queuedOrphans.length > 0 && { orphanedThinkingTabs: queuedOrphans }),
 		filePreviewTabs: cleanedFilePreviewTabs,
 		// Reset terminal tab runtime state
 		terminalTabs: cleanedTerminalTabs,

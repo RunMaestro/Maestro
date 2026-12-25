@@ -17,6 +17,8 @@ const METHODS: Record<string, string> = {
 	aiCommand: 'suggest',
 	antigravity: 'usage:refresh-all',
 	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
+	// A browser client draws an agent's modal and answers it like any window.
+	agentModals: 'list respond',
 	app: 'getDiagnostics getHostName',
 	attachments: 'delete getPath list load save',
 	autorun:
@@ -127,6 +129,7 @@ const METHODS: Record<string, string> = {
 const EVENTS: Record<string, string> = {
 	agent: 'authExpired error',
 	agentRun: 'eventAppended updated',
+	agentModals: 'changed',
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',

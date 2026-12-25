@@ -411,8 +411,11 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 	// Links never navigate the guest: their targets go to the host, which opens them the way the preview does.
 	doc.addEventListener('click', (event) => {
 		const target = event.target as Element | null;
-		// A painted task has no listener of its own: toggle it from the source its `li` records.
-		const checkbox = target?.closest?.(`[${PAINTED_ATTRIBUTE}] input.task-list-item-checkbox`);
+		// A painted task has no listener of its own: toggle it from the source its `li` records. A disabled
+		// box is markdown text with no source, and must not reach the task it may be nested in.
+		const checkbox = target?.closest?.(
+			`[${PAINTED_ATTRIBUTE}] input.task-list-item-checkbox:not(:disabled)`
+		);
 		if (checkbox) {
 			const entry = checkbox.closest(`li[${TASK_LINE_ATTRIBUTE}]`);
 			const path = normalizeRootRelativePath(entry?.getAttribute(TASK_PATH_ATTRIBUTE) ?? '');

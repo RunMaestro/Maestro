@@ -7,7 +7,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { capturedAlternateScreen, replayTerminalScreen } from '../../maestro-p/screen-replay';
+import {
+	capturedAlternateScreen,
+	LIVE_SCREEN_MAX_ROWS,
+	replayTerminalScreen,
+	TerminalScreen,
+} from '../../maestro-p/screen-replay';
 
 describe('replayTerminalScreen', () => {
 	it('renders plain text one row per line', () => {
@@ -43,6 +48,44 @@ describe('replayTerminalScreen', () => {
 	it('returns the alternate screen even after the TUI left it', () => {
 		const raw = 'shell prompt\r\n\x1b[?1049h\x1b[HCurrent session\r\n23% used\x1b[?1049l';
 		expect(replayTerminalScreen(raw)).toBe('Current session\n23% used');
+	});
+});
+
+describe('TerminalScreen', () => {
+	it('paints the same screen however the stream is cut into chunks', () => {
+		const raw =
+			'shell\r\n\x1b[?1049h\x1b[2J\x1b[H\x1b[38;5;153m❯\x1b[39m one\x1b]0;a title\x07\r\ntwo\x1b[1;3HONE\x1b[K';
+		for (let size = 1; size <= raw.length; size += 1) {
+			const screen = new TerminalScreen();
+			for (let i = 0; i < raw.length; i += size) screen.write(raw.slice(i, i + size));
+			expect(screen.text()).toBe(replayTerminalScreen(raw));
+		}
+	});
+
+	it('reads the screen between chunks', () => {
+		const screen = new TerminalScreen();
+		screen.write('one');
+		expect(screen.text()).toBe('one');
+		screen.write('\r\x1b[Ktwo');
+		expect(screen.text()).toBe('two');
+	});
+
+	it('shows the main screen again once the TUI left the alternate one, and keeps its last panel', () => {
+		const screen = new TerminalScreen();
+		screen.write('shell prompt\r\n\x1b[?1049h\x1b[Hthe panel');
+		expect(screen.text()).toBe('the panel');
+		screen.write('\x1b[?1049l');
+		expect(screen.text()).toBe('shell prompt');
+		expect(screen.panelText()).toBe('the panel');
+	});
+
+	it('drops the oldest rows of a long main-screen run and keeps painting in place', () => {
+		const screen = new TerminalScreen();
+		for (let i = 0; i <= LIVE_SCREEN_MAX_ROWS * 2; i += 1) screen.write(`row ${i}\r\n`);
+		screen.write('\x1b[1A\r\x1b[Klast row');
+		const rows = screen.text().split('\n');
+		expect(rows.length).toBeLessThanOrEqual(LIVE_SCREEN_MAX_ROWS);
+		expect(rows.slice(-2)).toEqual([`row ${LIVE_SCREEN_MAX_ROWS * 2 - 1}`, 'last row']);
 	});
 });
 
