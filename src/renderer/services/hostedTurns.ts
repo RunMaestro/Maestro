@@ -543,7 +543,11 @@ export function createPendingHostTab(
 	const settle = () => {
 		if (pendingTabCreations.get(key) === created) pendingTabCreations.delete(key);
 	};
-	created.then(settle, settle);
+	created.then(() => {
+		settle();
+		// A quiet host sends no update, so nothing else would arm the next retry.
+		if (pendingTabFailedAt.has(key)) usePeerMirrorStore.setState({});
+	}, settle);
 	return created;
 }
 
@@ -658,6 +662,7 @@ export function nextPendingHostTabRetryAt(sessions: readonly Session[]): number 
 			if (!tab.pendingHostTab) continue;
 			const key = hostTabKey(target, tab.id);
 			// A retry already in flight carries its own RPC timeout; do not spin 1ms rechecks.
+			// Its failure wakes the sync, which arms the next one (`createPendingHostTab()`).
 			if (pendingTabCreations.has(key)) continue;
 			const failedAt = pendingTabFailedAt.get(key);
 			if (failedAt === undefined) continue;

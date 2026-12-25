@@ -209,6 +209,8 @@ describe('runtime server', () => {
 			});
 
 			// Non-object JSON frames (null, primitives, arrays) must be ignored without crashing the host.
+			const answered: unknown[] = [];
+			ws.on('message', (data) => answered.push(JSON.parse(data.toString())));
 			ws.send('null');
 			ws.send('42');
 			ws.send('[]');
@@ -216,6 +218,8 @@ describe('runtime server', () => {
 			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-3' }));
 			const third = await thirdPromise;
 			expect(third.type).toBe('sessions_list');
+			// Frames are answered in order, so a reply to an invalid one would be here by now.
+			expect(answered).toEqual([third]);
 		} finally {
 			ws.close();
 		}

@@ -668,9 +668,18 @@ describe('New Tab while the link is down (R15)', () => {
 			expect(nextPendingHostTabRetryAt(useSessionStore.getState().sessions)).toBeUndefined();
 		} finally {
 			nowSpy.mockRestore();
-			pendingRetry.resolve({ ok: false, error: 'still busy' });
-			await flush();
 		}
+
+		// Its failure wakes the sync with the next deadline: a quiet host sends nothing that would.
+		const deadlines: Array<number | undefined> = [];
+		const off = usePeerMirrorStore.subscribe(() =>
+			deadlines.push(nextPendingHostTabRetryAt(useSessionStore.getState().sessions))
+		);
+		const failedFrom = Date.now();
+		pendingRetry.resolve({ ok: false, error: 'still busy' });
+		await flush();
+		off();
+		expect(deadlines.at(-1)).toBeGreaterThanOrEqual(failedFrom + PENDING_HOST_TAB_RETRY_MS);
 
 		hydrateHost(['t1'], 'lost');
 		expect(nextPendingHostTabRetryAt(useSessionStore.getState().sessions)).toBeUndefined();

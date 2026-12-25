@@ -696,12 +696,24 @@ describe('execFile.ts', () => {
 				);
 
 				const { execFileNoThrow } = await import('../../../main/utils/execFile');
-				await execFileNoThrow('echo', ['hello world', 'test=value', '"quoted"']);
-
-				expect(mockExecFile).toHaveBeenCalledWith(
+				const args = ['hello world', 'test=value', '"quoted"'];
+				const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+				await execFileNoThrow('echo', args);
+				expect(mockExecFile).toHaveBeenLastCalledWith(
 					'echo',
-					['hello world', 'test=value', '"quoted"'],
-					expect.any(Object),
+					args,
+					expect.objectContaining({ shell: false }),
+					expect.any(Function)
+				);
+
+				// `echo` has no .exe on Windows, so it runs through cmd.exe, which splits an
+				// unquoted argument at its spaces.
+				platform.mockReturnValue('win32');
+				await execFileNoThrow('echo', args);
+				expect(mockExecFile).toHaveBeenLastCalledWith(
+					'echo',
+					['"hello world"', 'test=value', '"""quoted"""'],
+					expect.objectContaining({ shell: true }),
 					expect.any(Function)
 				);
 			});

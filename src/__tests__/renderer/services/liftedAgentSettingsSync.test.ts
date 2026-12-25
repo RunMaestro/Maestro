@@ -243,6 +243,18 @@ describe('services/liftedAgentSettingsSync', () => {
 			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toBeUndefined();
 		});
 
+		it('keeps a pick for a secret env key the host does not hold, which was not compared', async () => {
+			const id = 'env:API_TOKEN';
+			showPeer(hostAgent());
+			showPointer({ customEnvVars: { API_TOKEN: 'mine' } });
+			useHostedAgentSettingsStore.getState().resolve(KEY, id, { take: 'local' });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toEqual({
+				[id]: { take: 'local' },
+			});
+		});
+
 		it('brings the host value back, with a toast, when the host refuses', async () => {
 			act$.mockResolvedValue({ ok: false, error: 'Peer "box": bad value', code: 'invalid' });
 			showPeer(hostAgent());
