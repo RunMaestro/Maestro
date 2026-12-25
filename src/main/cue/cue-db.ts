@@ -28,6 +28,17 @@ import type {
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
+import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
+import {
+	buildCueDailyRollup,
+	mergeCueDailyProfiles,
+	parseCueDailyProfile,
+	serializeCueDailyProfile,
+	type CueDailyProfile,
+	type CueDailyStats,
+	type SerializedCueDailyProfile,
+} from './stats/cue-daily-rollup';
+import type { CueRunIdentity, ResolveCueRunAttribution } from './stats/cue-run-attribution';
 
 const LOG_CONTEXT = '[CueDB]';
 
@@ -171,6 +182,47 @@ const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_visible_session_created ON cue_events(session_id, created_at DESC) WHERE output_excerpt IS NOT NULL OR status != 'completed';
   CREATE INDEX IF NOT EXISTS idx_cue_events_running ON cue_events(status) WHERE status = 'running';
   CREATE INDEX IF NOT EXISTS idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)
+`;
+
+// Statistics that outlive the runs they came from (see
+// `stats/cue-daily-rollup.ts`). `pruneCueEvents()` fills both tables with a day
+// of `cue_events` in the same transaction that deletes it, and nothing prunes
+// them. Keys use '' rather than NULL because SQLite treats every NULL in a
+// primary key as distinct, which would defeat the upsert. WITHOUT ROWID: the
+// key is most of the row, and a rowid table would store it twice.
+const CREATE_CUE_DAILY_STATS_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_daily_stats (
+    day TEXT NOT NULL,
+    type TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    pipeline_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    occurrences INTEGER NOT NULL,
+    success_count INTEGER NOT NULL,
+    failure_count INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    timed_runs INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_creation_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    known_cost_runs INTEGER NOT NULL,
+    unknown_cost_runs INTEGER NOT NULL,
+    PRIMARY KEY (day, type, session_id, subscription_name, pipeline_id, agent_type)
+  ) WITHOUT ROWID
+`;
+
+const CREATE_CUE_DAILY_PROFILES_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_daily_profiles (
+    day TEXT NOT NULL,
+    type TEXT NOT NULL,
+    hours_json TEXT NOT NULL,
+    durations_json TEXT NOT NULL,
+    slowest_json TEXT NOT NULL,
+    PRIMARY KEY (day, type)
+  )
 `;
 
 const CREATE_CUE_HEARTBEAT_SQL = `
@@ -563,6 +615,8 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 		log('warn', `Output excerpt backfill failed: ${errorText(err)}`);
 		captureException(err, { operation: 'cue:backfillOutputExcerpts' });
 	}
+	database.prepare(CREATE_CUE_DAILY_STATS_SQL).run();
+	database.prepare(CREATE_CUE_DAILY_PROFILES_SQL).run();
 	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
 	database.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
 	ensureSqliteColumns(database, 'cue_github_seen', CUE_GITHUB_SEEN_ADDITIVE_COLUMNS);
@@ -1641,7 +1695,9 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 
 /**
  * Cue's contribution to the delegation split: how many runs finished and how
- * much wall-clock time they took, over all retained history or since `sinceMs`.
+ * much wall-clock time they took, over all recorded history or since `sinceMs`.
+ * Days whose runs were pruned are counted from the daily rollup, so the total
+ * does not shrink with the retention setting.
  *
  * Only naturally-completed runs count, matching the crediting rule the engine
  * and `getHistoricalConductorCreditMs` already use. A failed or killed run has
@@ -1668,15 +1724,49 @@ export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: numbe
 			   AND completed_at >= created_at
 			   AND created_at >= ?`
 	).get(sinceMs) as { count: number; duration_ms: number } | undefined;
-	return { count: row?.count ?? 0, durationMs: Math.max(0, row?.duration_ms ?? 0) };
+	const totals = { count: row?.count ?? 0, durationMs: Math.max(0, row?.duration_ms ?? 0) };
+	for (const day of rolledUpRunTotalsByDay(db, sinceMs)) {
+		totals.count += day.count;
+		totals.durationMs += day.durationMs;
+	}
+	return totals;
+}
+
+/**
+ * The first local day a read since `sinceMs` may take from the daily rollup. A
+ * rolled-up day cannot be split, so a cutoff inside a day starts at the next
+ * one. Dashboard ranges start at local midnight and lose nothing to this.
+ */
+function firstWholeDay(sinceMs: number): string {
+	const day = toLocalYmd(sinceMs);
+	return startOfLocalDay(sinceMs) === sinceMs ? day : addLocalDays(day, 1);
+}
+
+/** Completed runs per rolled-up day. A timed run is exactly a completed run with an end time. */
+function rolledUpRunTotalsByDay(
+	database: Database.Database,
+	sinceMs: number
+): Array<{ date: string; count: number; durationMs: number }> {
+	const rows = database
+		.prepare(
+			`SELECT day, SUM(timed_runs) AS count, SUM(duration_ms) AS duration_ms
+			 FROM cue_daily_stats
+			 WHERE day >= ?
+			 GROUP BY day
+			 HAVING SUM(timed_runs) > 0
+			 ORDER BY day ASC`
+		)
+		.all(firstWholeDay(sinceMs)) as Array<{ day: string; count: number; duration_ms: number }>;
+	return rows.map((row) => ({ date: row.day, count: row.count, durationMs: row.duration_ms }));
 }
 
 /**
  * Every finished Cue run that overlaps `[sinceMs, now)`, as a busy interval on
  * the agent it ran on. Any terminal status counts: a run that failed or timed
  * out still kept its agent busy. In-flight runs (no `completed_at`) are left
- * for a later read. Only what retention still holds is returned
- * (`resolveCueHistoryRetentionDays()`, 14 days by default), so older weeks
+ * for a later read. Intervals need the individual runs, which the daily rollup
+ * does not keep, so only what retention still holds is returned
+ * (`resolveCueHistoryRetentionDays()`, 14 days by default) and older weeks
  * read low; the leaderboard keeps the highest value it saw per week.
  *
  * Returns an empty list when the DB hasn't been initialized.
@@ -1733,11 +1823,18 @@ export function getCueRunTotalsByDay(
 			 GROUP BY date(created_at / 1000, 'unixepoch', 'localtime')
 			 ORDER BY date ASC`
 	).all(sinceMs) as Array<{ date: string; count: number; duration_ms: number }>;
-	return rows.map((row) => ({
-		date: row.date,
-		count: row.count,
-		durationMs: Math.max(0, row.duration_ms),
-	}));
+	const byDate = new Map(rolledUpRunTotalsByDay(db, sinceMs).map((day) => [day.date, day]));
+	for (const row of rows) {
+		const durationMs = Math.max(0, row.duration_ms);
+		const day = byDate.get(row.date);
+		if (day) {
+			day.count += row.count;
+			day.durationMs += durationMs;
+		} else {
+			byDate.set(row.date, { date: row.date, count: row.count, durationMs });
+		}
+	}
+	return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /**
@@ -2102,16 +2199,26 @@ export function getCueEventsForStats(
 	orphanedMessage: string
 ): CueStatsEventRecord[] {
 	if (!db) return [];
+	return readCueStatsEvents(db, orphanedMessage, since, Number.MAX_SAFE_INTEGER);
+}
+
+/** Runs created in `[since, until)`, newest first, as the statistics count them. */
+function readCueStatsEvents(
+	database: Database.Database,
+	orphanedMessage: string,
+	since: number,
+	until: number
+): CueStatsEventRecord[] {
 	const rows = prepareCached(
-		db,
+		database,
 		`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
 			        pipeline_id, chain_root_id, parent_event_id, provider_session_id,
 			        stream_usage_json,
 			        CASE WHEN error_message = ? THEN 1 ELSE 0 END AS orphaned
 			 FROM cue_events
-			 WHERE created_at >= ?
+			 WHERE created_at >= ? AND created_at < ?
 			 ORDER BY created_at DESC`
-	).all(orphanedMessage, since) as Array<
+	).all(orphanedMessage, since, until) as Array<
 		Pick<
 			CueEventRow,
 			| 'id'
@@ -2143,6 +2250,112 @@ export function getCueEventsForStats(
 		streamUsageJson: row.stream_usage_json,
 		orphaned: row.orphaned === 1,
 	}));
+}
+
+/**
+ * Rolled-up runs since `sinceMs`, summed over days: one row per trigger type,
+ * agent, subscription, pipeline and provider. The per-day split lives in
+ * {@link getCueDailyProfiles}.
+ */
+export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT type, session_id, subscription_name, pipeline_id, agent_type,
+			        SUM(occurrences) AS occurrences,
+			        SUM(success_count) AS success_count,
+			        SUM(failure_count) AS failure_count,
+			        SUM(duration_ms) AS duration_ms,
+			        SUM(timed_runs) AS timed_runs,
+			        SUM(input_tokens) AS input_tokens,
+			        SUM(output_tokens) AS output_tokens,
+			        SUM(cache_read_tokens) AS cache_read_tokens,
+			        SUM(cache_creation_tokens) AS cache_creation_tokens,
+			        SUM(cost_usd) AS cost_usd,
+			        SUM(known_cost_runs) AS known_cost_runs,
+			        SUM(unknown_cost_runs) AS unknown_cost_runs
+			 FROM cue_daily_stats
+			 WHERE day >= ?
+			 GROUP BY type, session_id, subscription_name, pipeline_id, agent_type`
+		)
+		.all(firstWholeDay(sinceMs)) as Array<{
+		type: string;
+		session_id: string;
+		subscription_name: string;
+		pipeline_id: string;
+		agent_type: string;
+		occurrences: number;
+		success_count: number;
+		failure_count: number;
+		duration_ms: number;
+		timed_runs: number;
+		input_tokens: number;
+		output_tokens: number;
+		cache_read_tokens: number;
+		cache_creation_tokens: number;
+		cost_usd: number;
+		known_cost_runs: number;
+		unknown_cost_runs: number;
+	}>;
+	return rows.map((row) => ({
+		type: row.type,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		pipelineId: row.pipeline_id,
+		agentType: row.agent_type,
+		totals: {
+			occurrences: row.occurrences,
+			successCount: row.success_count,
+			failureCount: row.failure_count,
+			totalDurationMs: row.duration_ms,
+			timedRunCount: row.timed_runs,
+			totalInputTokens: row.input_tokens,
+			totalOutputTokens: row.output_tokens,
+			totalCacheReadTokens: row.cache_read_tokens,
+			totalCacheCreationTokens: row.cache_creation_tokens,
+			costSum: row.cost_usd,
+			knownCostRuns: row.known_cost_runs,
+			unknownCostRuns: row.unknown_cost_runs,
+		},
+	}));
+}
+
+/** Hourly split, duration histogram and slowest runs of each rolled-up day, oldest first. */
+export function getCueDailyProfiles(sinceMs: number): Array<CueDailyProfile & { day: string }> {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT day, type, hours_json AS hours, durations_json AS durations, slowest_json AS slowest
+			 FROM cue_daily_profiles
+			 WHERE day >= ?
+			 ORDER BY day ASC`
+		)
+		.all(firstWholeDay(sinceMs)) as Array<
+		SerializedCueDailyProfile & { day: string; type: string }
+	>;
+	return rows.map((row) => ({ day: row.day, ...parseCueDailyProfile(row.type, row) }));
+}
+
+/**
+ * The first local day (`YYYY-MM-DD`) Cue statistics cover, or null when no run
+ * was ever recorded. A range that starts before it has no Cue data for its
+ * first days, either because Cue was not in use or because those days were
+ * pruned by a build that kept no rollup.
+ */
+export function getCueStatsSince(): string | null {
+	if (!db) return null;
+	const rolledUp = db.prepare(`SELECT MIN(day) AS day FROM cue_daily_stats`).get() as
+		| { day: string | null }
+		| undefined;
+	// A rolled-up day is always older than every run still in `cue_events`,
+	// unless the clock moved back, so compare rather than prefer one.
+	const oldest = db.prepare(`SELECT MIN(created_at) AS created_at FROM cue_events`).get() as
+		| { created_at: number | null }
+		| undefined;
+	const detailDay = oldest?.created_at != null ? toLocalYmd(oldest.created_at) : null;
+	const rolledUpDay = rolledUp?.day ?? null;
+	if (!detailDay || !rolledUpDay) return detailDay ?? rolledUpDay;
+	return rolledUpDay < detailDay ? rolledUpDay : detailDay;
 }
 
 /** One subscription's open failure streak as recorded in `cue_events`. */
@@ -2310,15 +2523,152 @@ function lastHeartbeatIn(database: Database.Database): number | null {
 // Housekeeping
 // ============================================================================
 
+export interface PruneCueEventsOptions {
+	/** Message the engine-start sweep stamps on runs it settled (see {@link getCueEventsForStats}). */
+	orphanedMessage: string;
+	/**
+	 * Finds the tokens and provider of the runs about to be deleted. When it
+	 * rejects, nothing is pruned: the rows are the only link to those figures,
+	 * so they wait for the next engine start. Omit (tests) to roll the runs up
+	 * with neither.
+	 */
+	resolveAttribution?: ResolveCueRunAttribution;
+}
+
 /**
- * Delete events older than the specified age in milliseconds.
+ * Move events older than the given age out of `cue_events`, keeping their
+ * statistics in the daily rollup.
+ *
+ * Works in whole local days, one transaction per day, so a day is either fully
+ * in `cue_events` or fully rolled up and no read counts a run twice or drops
+ * it. The cutoff is therefore the local midnight before `now - olderThanMs`:
+ * up to one day more than asked is kept.
+ *
+ * The rows to prune are read once before this returns, so a damaged database
+ * throws here, inside the engine-start corruption recovery. The rest runs in
+ * the background, because the token totals come from an async transcript read
+ * that must not hold up the engine. It stops when the database is closed; what
+ * is left is pruned at the next engine start.
  */
-export function pruneCueEvents(olderThanMs: number): void {
-	const cutoff = Date.now() - olderThanMs;
-	const result = prepareCached(getDb(), `DELETE FROM cue_events WHERE created_at < ?`).run(cutoff);
-	if (result.changes > 0) {
-		log('info', `Pruned ${result.changes} old Cue event(s)`);
+export function pruneCueEvents(olderThanMs: number, options: PruneCueEventsOptions): Promise<void> {
+	const database = getDb();
+	const cutoff = startOfLocalDay(Date.now() - olderThanMs);
+	const runs = database
+		.prepare(
+			`SELECT DISTINCT session_id AS sessionId, provider_session_id AS providerSessionId
+			 FROM cue_events WHERE created_at < ?`
+		)
+		.all(cutoff) as CueRunIdentity[];
+	if (runs.length === 0) return Promise.resolve();
+	return rollUpAndPrune(database, cutoff, runs, options);
+}
+
+async function rollUpAndPrune(
+	database: Database.Database,
+	cutoff: number,
+	runs: CueRunIdentity[],
+	{ orphanedMessage, resolveAttribution }: PruneCueEventsOptions
+): Promise<void> {
+	const attribution = (await resolveAttribution?.(runs)) ?? {
+		tokensByProvider: new Map(),
+		agentTypeBySession: new Map(),
+	};
+
+	let pruned = 0;
+	const pruneDay = database.transaction((dayStart: number, dayEnd: number) => {
+		const events = readCueStatsEvents(database, orphanedMessage, dayStart, dayEnd);
+		const { stats, profiles } = buildCueDailyRollup(events, attribution);
+		const day = toLocalYmd(dayStart);
+		for (const row of stats) upsertCueDailyStats(database, day, row);
+		for (const profile of profiles) upsertCueDailyProfile(database, day, profile);
+		database
+			.prepare(`DELETE FROM cue_events WHERE created_at >= ? AND created_at < ?`)
+			.run(dayStart, dayEnd);
+		pruned += events.length;
+	});
+
+	// Yield between days: a busy day is ~15,000 rows, and shortening the
+	// retention setting can release months of them at once.
+	for (; db === database; await new Promise((resolve) => setImmediate(resolve))) {
+		const oldest = database
+			.prepare(`SELECT MIN(created_at) AS created_at FROM cue_events WHERE created_at < ?`)
+			.get(cutoff) as { created_at: number | null } | undefined;
+		if (oldest?.created_at == null) break;
+		const day = toLocalYmd(oldest.created_at);
+		const dayEnd = parseLocalYmd(addLocalDays(day, 1))?.getTime() ?? cutoff;
+		pruneDay(startOfLocalDay(oldest.created_at), dayEnd);
 	}
+	if (pruned > 0) log('info', `Pruned ${pruned} old Cue event(s) into the daily statistics`);
+}
+
+function upsertCueDailyStats(database: Database.Database, day: string, row: CueDailyStats): void {
+	const t = row.totals;
+	database
+		.prepare(
+			`INSERT INTO cue_daily_stats (
+			   day, type, session_id, subscription_name, pipeline_id, agent_type,
+			   occurrences, success_count, failure_count, duration_ms, timed_runs,
+			   input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+			   cost_usd, known_cost_runs, unknown_cost_runs
+			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (day, type, session_id, subscription_name, pipeline_id, agent_type) DO UPDATE SET
+			   occurrences = occurrences + excluded.occurrences,
+			   success_count = success_count + excluded.success_count,
+			   failure_count = failure_count + excluded.failure_count,
+			   duration_ms = duration_ms + excluded.duration_ms,
+			   timed_runs = timed_runs + excluded.timed_runs,
+			   input_tokens = input_tokens + excluded.input_tokens,
+			   output_tokens = output_tokens + excluded.output_tokens,
+			   cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+			   cache_creation_tokens = cache_creation_tokens + excluded.cache_creation_tokens,
+			   cost_usd = cost_usd + excluded.cost_usd,
+			   known_cost_runs = known_cost_runs + excluded.known_cost_runs,
+			   unknown_cost_runs = unknown_cost_runs + excluded.unknown_cost_runs`
+		)
+		.run(
+			day,
+			row.type,
+			row.sessionId,
+			row.subscriptionName,
+			row.pipelineId,
+			row.agentType,
+			t.occurrences,
+			t.successCount,
+			t.failureCount,
+			t.totalDurationMs,
+			t.timedRunCount,
+			t.totalInputTokens,
+			t.totalOutputTokens,
+			t.totalCacheReadTokens,
+			t.totalCacheCreationTokens,
+			t.costSum,
+			t.knownCostRuns,
+			t.unknownCostRuns
+		);
+}
+
+function upsertCueDailyProfile(
+	database: Database.Database,
+	day: string,
+	profile: CueDailyProfile
+): void {
+	const existing = database
+		.prepare(
+			`SELECT hours_json AS hours, durations_json AS durations, slowest_json AS slowest
+			 FROM cue_daily_profiles WHERE day = ? AND type = ?`
+		)
+		.get(day, profile.type) as SerializedCueDailyProfile | undefined;
+	const merged = serializeCueDailyProfile(
+		existing
+			? mergeCueDailyProfiles(parseCueDailyProfile(profile.type, existing), profile)
+			: profile
+	);
+	database
+		.prepare(
+			`INSERT OR REPLACE INTO cue_daily_profiles (day, type, hours_json, durations_json, slowest_json)
+			 VALUES (?, ?, ?, ?, ?)`
+		)
+		.run(day, profile.type, merged.hours, merged.durations, merged.slowest);
 }
 
 /**

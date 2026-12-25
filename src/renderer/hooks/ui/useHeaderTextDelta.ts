@@ -18,8 +18,9 @@
 import { useMemo } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { measureTextWidth } from '../../utils/measureTextWidth';
-import { withMonoFallback, WORDMARK_FONT_STACK } from '../../../shared/fontStack';
+import { withMonoFallback } from '../../../shared/fontStack';
 import { resolveSurfaceFontSize } from '../../../shared/typography';
+import { layoutWordmark } from '../../../shared/wordmark';
 
 /**
  * The font the header's width constants were calibrated against: Maestro's
@@ -30,10 +31,8 @@ import { resolveSurfaceFontSize } from '../../../shared/typography';
 const BASELINE_FONT_FAMILY = 'Roboto Mono, Menlo, "Courier New", monospace';
 const BASELINE_ROOT_PX = 14;
 
-/** The wordmark: `text-lg font-bold tracking-widest`. */
-const WORDMARK_TEXT = 'MAESTRO';
-const WORDMARK_SIZE_EM = 1.125; // text-lg
-const WORDMARK_TRACKING_EM = 0.1; // tracking-widest
+/** The header draws `<Wordmark>` at `text-lg`, so this is its width in root ems. */
+const WORDMARK_WIDTH_REM = 1.125 * layoutWordmark().widthEm;
 
 /**
  * The LIVE toggle's label. Measured with the wider of the two strings it can
@@ -92,23 +91,10 @@ export function useHeaderTextDelta(): HeaderTextDelta {
 		const rootPx = resolveSurfaceFontSize(fontSize, fontSize, fontZoom);
 		const family = withMonoFallback(fontFamily);
 
-		const wordmarkPx = rootPx * WORDMARK_SIZE_EM;
-		const baselineWordmarkPx = BASELINE_ROOT_PX * WORDMARK_SIZE_EM;
-
 		return {
-			// Measured in the BRAND font on both sides, not the interface font.
-			// The wordmark is pinned to WORDMARK_FONT_STACK (see Wordmark.tsx), so
-			// changing the interface font no longer changes its width - only the
-			// root size does, since `text-lg` is a rem size. Measuring it against
-			// the interface family would reserve header width for a widening that
-			// cannot happen, and would hide the wordmark earlier than necessary.
-			wordmark: widthDelta(
-				WORDMARK_TEXT,
-				`bold ${wordmarkPx}px ${WORDMARK_FONT_STACK}`,
-				`bold ${baselineWordmarkPx}px ${WORDMARK_FONT_STACK}`,
-				wordmarkPx * WORDMARK_TRACKING_EM,
-				baselineWordmarkPx * WORDMARK_TRACKING_EM
-			),
+			// Computed, not measured: the mark is outlines (see Wordmark.tsx), so
+			// only the root size changes its width, never the interface font.
+			wordmark: Math.max(0, rootPx - BASELINE_ROOT_PX) * WORDMARK_WIDTH_REM,
 			liveLabel: widthDelta(
 				LIVE_LABEL_TEXT,
 				// This label is `text-2xs`, an absolute size, so it does NOT grow

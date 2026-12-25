@@ -67,18 +67,13 @@
 				justify-content: center;
 				gap: 20px;
 			}
+			/* The mark is outlines, not text (src/shared/wordmark.ts), so there is
+			   no font for it to wait on or swap. */
 			.md-splash__wordmark {
-				/* The brand mark never follows the interface font. Without this it
-				   inherits `body`, which resolves --maestro-font-interface, so the
-				   logo changed shape with the user's reading preference. Kept in
-				   sync by hand with WORDMARK_FONT_STACK in src/shared/fontStack.ts;
-				   this paints before any JavaScript runs and cannot import it. */
-				font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
-				font-weight: 700;
+				display: flex;
+				align-items: center;
+				height: 29px;
 				font-size: 22px;
-				letter-spacing: 0.35em;
-				/* Optical centering for the tracked-out wordmark. */
-				padding-left: 0.35em;
 				color: #f5f5f5;
 			}
 			.md-splash__spinner {
@@ -191,7 +186,7 @@
 	<body>
 		<div id="root">
 			<div class="md-splash">
-				<div class="md-splash__wordmark">MAESTRO</div>
+				<div class="md-splash__wordmark"><!-- @wordmark tracking="0.35" --></div>
 				<div class="md-splash__spinner"></div>
 			</div>
 		</div>

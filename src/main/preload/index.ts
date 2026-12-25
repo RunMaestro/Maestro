@@ -26,6 +26,7 @@ import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
 import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
+import { createAgentModalsApi } from './agentModals';
 import { createCurtainsApi } from './curtains';
 import {
 	createDialogApi,
@@ -165,6 +166,9 @@ export function createMaestroApi() {
 
 		// Prompt Links API (maestro://run/<token> - desktop-only)
 		promptLinks: createPromptLinksApi(),
+
+		// Agent modals (reports and forms an agent opens with `maestro-cli modal`)
+		agentModals: createAgentModalsApi(),
 
 		// Curtains (one closed/open flag shared by every window and the CLI)
 		curtains: createCurtainsApi(),
@@ -382,6 +386,8 @@ export {
 	createCrewApi,
 	// Prompt Links
 	createPromptLinksApi,
+	// Agent modals
+	createAgentModalsApi,
 	// Curtains
 	createCurtainsApi,
 	// System utilities

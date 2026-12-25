@@ -6,7 +6,13 @@ import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
 import type { ActivityViewProps } from './types';
 
-export function ActivityView({ data, theme, colorBlindMode, delegationByDay }: ActivityViewProps) {
+export function ActivityView({
+	data,
+	theme,
+	colorBlindMode,
+	delegationByDay,
+	cueStatsSince,
+}: ActivityViewProps) {
 	return (
 		<DashboardTabPanel viewMode="activity">
 			<DashboardSection
@@ -25,6 +31,7 @@ export function ActivityView({ data, theme, colorBlindMode, delegationByDay }: A
 				<DelegationTrendChart
 					days={delegationByDay}
 					dayWindow={data.window}
+					cueStatsSince={cueStatsSince}
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 				/>

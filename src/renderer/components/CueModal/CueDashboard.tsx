@@ -4,8 +4,8 @@
  *   - a one-line stat strip,
  *   - When it runs (runs per hour, the next fires) beside Needs attention
  *     (failing, late, never fired, unowned, off, spent): both answer "is
- *     anything wrong right now", so they share the first screen,
- *   - Flows, full width: every pipeline from its trigger down,
+ *     anything wrong right now", so they share a row and its height. An hour
+ *     clicked in the chart lists its runs in a full-width card below them,
  *   - Active Runs under a static header, with Stop.
  *
  * Per-agent rows and their actions (Edit YAML, Remove cue.yaml, Run Now, queue
@@ -24,7 +24,6 @@ import { ActiveRunsList } from './ActiveRunsList';
 import { CueErrorBanner } from './CueErrorBanner';
 import { FleetStatStrip } from './fleet/FleetStatStrip';
 import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
-import { FlowsPanel } from './fleet/FlowsPanel';
 import { AttentionPanel } from './fleet/AttentionPanel';
 import { CueStatusBanner } from './shared';
 
@@ -141,32 +140,21 @@ export function CueDashboard({
 			/>
 
 			{fleet ? (
-				<>
-					<div className="flex flex-wrap gap-4 items-start">
-						<div className="min-w-0" style={{ flex: '3 1 520px' }}>
-							<WhenItRunsPanel
-								theme={theme}
-								summary={fleet}
-								pipelineColors={pipelineColors}
-								onOpenPipeline={onOpenPipeline}
-							/>
-						</div>
-						<AttentionPanel
-							theme={theme}
-							groups={fleet.attention}
-							onOpenPipeline={onOpenPipeline}
-							onOpenAgent={onOpenAgent}
-							historyUnavailable={fleet.historyAvailable === false}
-						/>
-					</div>
-					<FlowsPanel
+				<div className="flex flex-wrap gap-4">
+					<WhenItRunsPanel
 						theme={theme}
-						flows={fleet.flows}
-						nowMs={fleet.generatedAtMs}
-						historyAvailable={fleet.historyAvailable !== false}
+						summary={fleet}
+						pipelineColors={pipelineColors}
 						onOpenPipeline={onOpenPipeline}
 					/>
-				</>
+					<AttentionPanel
+						theme={theme}
+						groups={fleet.attention}
+						onOpenPipeline={onOpenPipeline}
+						onOpenAgent={onOpenAgent}
+						historyUnavailable={fleet.historyAvailable === false}
+					/>
+				</div>
 			) : (
 				!fleetError && (
 					<div className="text-center py-8 text-sm" style={{ color: theme.colors.textDim }}>

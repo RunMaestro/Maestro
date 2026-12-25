@@ -211,6 +211,10 @@ const STATUS_RETRY_MAX_DELAY_MS = 1600;
 // Never start an attempt that cannot finish - a truncated attempt is a timeout
 // kill, which is strictly worse than giving up with a diagnosis.
 const STATUS_ATTEMPT_COST_MS = STATUS_INITIAL_WAIT_MS + STATUS_QUIET_DEBOUNCE_MS + 100;
+// How long the probe waits for the input editor. Past this no attempt fits, so the
+// probe names what is on screen (a dialog no rule answers, a slow boot) rather than
+// sit until the caller kills it.
+const STATUS_READY_TIMEOUT_MS = STATUS_RETRY_DEADLINE_MS - STATUS_ATTEMPT_COST_MS;
 // Floor for how long to wait for the new JSONL file to appear after a
 // fresh-session spawn. This is only a FLOOR: the actual discovery window is
 // raised to the caller's `--max-wait` budget (see the fresh-session path
@@ -449,11 +453,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const dialogRules = loadDialogRules(binPath);
 	emitter.setHarnessRulesSerial(dialogRules.serial);
 	const childEnv = buildChildEnv();
-	// Steering has to READ the screen before it types (see TuiDriver.inject), and
-	// the check needs a replayed grid, which only the raw stream can produce - the
-	// ANSI-stripped rolling buffer cannot show the editor box's structure. Run mode
-	// otherwise leaves this off, so it is enabled exactly when a steering socket was
-	// named rather than unconditionally: the capture is bounded but not free.
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	// Every budget below (ready, first byte, silence) is measured in awake time:
 	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
@@ -544,7 +543,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		cwd,
 		env: childEnv,
 		// A slash command's Enter retries need the screen as proof (see
-		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
+		// SLASH_RETRY_QUIET_MS), and so does answering a permission prompt.
 		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt) || refusePermissionPrompts,
 		refusePermissionPrompts,
 		answerPermissionPrompt,
@@ -1519,7 +1518,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			screen: driver.getFailureScreen(),
 		});
 	});
-	driver.on('startup-dialog-blocked', (option: string) => {
+	driver.on('startup-dialog-blocked', (option: string | null) => {
 		if (finalized) return;
 		const screen = driver.getFailureScreen();
 		process.stderr.write(formatScreenTailReport(startupDialogBlockedMessage(option), screen));
@@ -1527,10 +1526,10 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	});
 	driver.on('ready-timeout', () => {
 		if (finalized) return;
-		// Distinct from 'tui_exited': the PTY is still alive, but the
-		// startup handshake (READY_REGEX or blind taps) never cleared
-		// whatever modal the TUI is parked on. finalize() drives quit()
-		// which will SIGTERM the PTY if it doesn't /quit gracefully.
+		// Distinct from 'tui_exited': the PTY is still alive, but the input
+		// editor never showed - a slow boot, or a dialog no rule answers.
+		// finalize() drives quit(), which before `ready` types nothing and
+		// terminates the TUI.
 		// Dump the screen first: a still-painting boot and a stuck modal look
 		// different, and the screen is gone once finalize() quits the TUI.
 		process.stderr.write(
@@ -1837,6 +1836,7 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 		// 'line' events: heavier panels paint via cursor-addressing with no line
 		// feeds, so the 'line' stream is empty and the content would be lost.
 		captureScreen: true,
+		readyTimeoutMs: STATUS_READY_TIMEOUT_MS,
 	});
 
 	const lines: string[] = [];
@@ -1858,11 +1858,23 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	});
 
 	let statusFinalized = false;
-	driver.on('startup-dialog-blocked', (option: string) => {
+	driver.on('startup-dialog-blocked', (option: string | null) => {
 		if (statusFinalized) return;
 		statusFinalized = true;
 		process.stderr.write(
 			formatScreenTailReport(startupDialogBlockedMessage(option), driver.getFailureScreen())
+		);
+		driver.kill('SIGTERM');
+		process.exit(1);
+	});
+	driver.on('ready-timeout', () => {
+		if (statusFinalized) return;
+		statusFinalized = true;
+		process.stderr.write(
+			formatScreenTailReport(
+				readyTimeoutMessage(Math.round(STATUS_READY_TIMEOUT_MS / 1000)),
+				driver.getFailureScreen()
+			)
 		);
 		driver.kill('SIGTERM');
 		process.exit(1);

@@ -12,6 +12,8 @@
 import { describe, it, expect } from 'vitest';
 import {
 	computeGroupChatActivity,
+	computeGroupChatCosts,
+	describeGroupChatCost,
 	GROUP_CHAT_ACTIVITY_STITCH_MS,
 } from '../../shared/groupChatActivity';
 import type { GroupChatHistoryEntry } from '../../shared/group-chat-types';
@@ -124,5 +126,31 @@ describe('computeGroupChatActivity', () => {
 		const totals = computeGroupChatActivity([entry({ timestamp: T0 }), entry({ timestamp: T0 })]);
 		expect(totals.turnsWithTokens).toBe(0);
 		expect(totals.tokenCount).toBe(0);
+	});
+});
+
+describe('computeGroupChatCosts', () => {
+	it('sums every turn per participant instead of keeping the latest', () => {
+		const costs = computeGroupChatCosts([
+			entry({ cost: 2.14 }),
+			entry({ cost: 2.39 }),
+			entry({ participantName: 'Moderator', cost: 1.5 }),
+		]);
+		expect(costs.byParticipant.rc).toBeCloseTo(4.53);
+		expect(costs.byParticipant.Moderator).toBeCloseTo(1.5);
+		expect(costs.totalUsd).toBeCloseTo(6.03);
+		expect(costs.incomplete.size).toBe(0);
+	});
+
+	it('names estimated and missing costs in the tooltip', () => {
+		const costs = computeGroupChatCosts([
+			entry({ tokenCount: 100 }),
+			entry({ tokenCount: 100, cost: 0.1, costEstimated: true }),
+			entry({ participantName: 'You' }),
+		]);
+		expect(describeGroupChatCost(costs, 'rc')).toBe(
+			'Total cost (estimated from list prices; some turns have no cost data)'
+		);
+		expect(describeGroupChatCost(costs, 'You')).toBe('Total cost');
 	});
 });

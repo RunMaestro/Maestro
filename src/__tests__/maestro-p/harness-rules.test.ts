@@ -86,6 +86,7 @@ describe('loadDialogRules', () => {
 			'account-switch',
 			'account-switch-copy',
 			'lsp-recommendation',
+			'resume-full-session',
 			'pick-color',
 		]);
 		expect(stderr).not.toHaveBeenCalled();

@@ -59,7 +59,7 @@ import {
 	focusAiTabInSession,
 	groupFocusFields,
 } from '../../utils/tabHelpers';
-import { useStuckTabSignature } from '../../stores/retryStore';
+import { useStuckTabSignature, useTabHasActiveOutage } from '../../stores/retryStore';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { MAIN_PANEL_MIN_WIDTH } from '../../utils/sidePanelFit';
 import { useModalStore } from '../../stores/modalStore';
@@ -444,6 +444,7 @@ export const MainPanel = React.memo(
 		// Prefer local derivation from the full session (includes live usage/cost).
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
 		const activeTabError = activeTab?.agentError;
+		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -1534,6 +1535,7 @@ export const MainPanel = React.memo(
 									<AgentErrorBanner
 										error={activeTabError}
 										theme={theme}
+										retrying={activeTabRetrying}
 										onShowDetails={
 											props.onShowAgentErrorModal
 												? () => props.onShowAgentErrorModal?.()

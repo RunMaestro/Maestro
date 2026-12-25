@@ -1002,6 +1002,8 @@ export async function sendHostedTurn(
 		 * toast, so the caller can keep the message for a retry (`keepTurnForHost()`).
 		 */
 		onHostUnavailable?: (message: string) => void;
+		/** Told why nothing was sent, beside the toast (`sendToMirroredTab()`). */
+		onRefused?: (message: string) => void;
 		/**
 		 * Agent-only text for this one turn: ahead of the message (a released consult's replies,
 		 * `QueuedItem.agentContext`) and behind it (the `@mention` notes). The host's transcript
@@ -1017,24 +1019,17 @@ export async function sendHostedTurn(
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
 	if (!target) return null;
-	if (!target.peerId) {
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'red',
-			title: 'Message not sent',
-			message: 'This agent’s Federation station could not be identified.',
-		});
+	const refuse = (message: string): null => {
+		opts.onRefused?.(message);
+		notifyToast({ flashWhenToastsOff: true, color: 'red', title: 'Message not sent', message });
 		return null;
+	};
+	if (!target.peerId) {
+		return refuse('This agent’s Federation station could not be identified.');
 	}
 	const connection = usePeerMirrorStore.getState().peers[target.peerId]?.connection;
 	if (target.address && !hostingEnabled()) {
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'red',
-			title: 'Message not sent',
-			message: 'Enable hosted agents to send to this linked Federation station.',
-		});
-		return null;
+		return refuse('Enable hosted agents to send to this linked Federation station.');
 	}
 	if (!target.agent || ((target.address || opts.onHostUnavailable) && connection !== 'connected')) {
 		// Nothing is sent to a host that is not connected, including the steps ahead of the send
@@ -1045,8 +1040,7 @@ export async function sendHostedTurn(
 			opts.onHostUnavailable(message);
 			return null;
 		}
-		notifyToast({ flashWhenToastsOff: true, color: 'red', title: 'Message not sent', message });
-		return null;
+		return refuse(message);
 	}
 	const tab = session.aiTabs.find((candidate) => candidate.id === tabId);
 	// Tab creation and context handoff can wait for the host. Keep the whole send on
@@ -1106,7 +1100,8 @@ export async function sendHostedTurn(
 			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
 			...(opts.originHost ? { originHost: opts.originHost } : {}),
 		},
-		opts.onHostUnavailable
+		opts.onHostUnavailable,
+		opts.onRefused
 	);
 	// Only a turn that started keeps the bubble: the host writes the message under its id, and that
 	// copy takes its place. Queued, the host's queue card shows it, as a local queued message is a

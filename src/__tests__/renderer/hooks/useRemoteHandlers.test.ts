@@ -3365,14 +3365,19 @@ describe('useRemoteHandlers', () => {
 		});
 
 		it('hosted: a host that refuses the message acks it undelivered and spawns nothing', async () => {
-			act$.mockResolvedValue(null);
+			act$.mockResolvedValue({
+				ok: false,
+				code: 'not-found',
+				error: 'The host has no such agent.',
+			});
 
 			await send('hosted', 'hello');
 
+			// With the host's own words: the CLI said the tab was mid-turn (2026-12-25).
 			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledWith(
 				'receipt',
 				false,
-				'host-refused'
+				'host-refused:The host has no such agent.'
 			);
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
 		});

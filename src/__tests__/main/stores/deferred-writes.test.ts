@@ -420,15 +420,24 @@ describe('deferStoreWrites', () => {
 
 	describe('a write that never settles', () => {
 		const originalWriteFile = fsp.writeFile.bind(fsp);
-		/** The next `count` async writes hang until released; the rest go through. */
-		function hangWrites(count: number): Array<() => void> {
-			const releases: Array<() => void> = [];
+		/**
+		 * The next `count` async writes hang until released; the rest go through. A release resolves
+		 * once its write is on disk.
+		 */
+		function hangWrites(count: number): Array<() => Promise<void>> {
+			const releases: Array<() => Promise<void>> = [];
 			const spy = vi.spyOn(fsp, 'writeFile');
 			for (let i = 0; i < count; i++) {
-				spy.mockImplementationOnce(async (...args) => {
-					await new Promise<void>((resolve) => releases.push(resolve));
-					return originalWriteFile(...args);
-				});
+				spy.mockImplementationOnce(
+					(...args) =>
+						new Promise<void>((resolve) =>
+							releases.push(() => {
+								const written = originalWriteFile(...args);
+								resolve(written);
+								return written;
+							})
+						)
+				);
 			}
 			return releases;
 		}
@@ -453,7 +462,8 @@ describe('deferStoreWrites', () => {
 			expect(captureMessage).toHaveBeenCalledTimes(1);
 
 			// The stuck write comes back: it must not put the older document over the newer one.
-			releases[0]();
+			// Waited for: before it touches the disk, the folder already looks finished.
+			await releases[0]();
 			await vi.waitFor(() => expect(fs.readdirSync(dir)).toEqual(['maestro-sessions.json']));
 			expect(readFile()).toEqual({ sessions: [{ id: 'new' }] });
 		});

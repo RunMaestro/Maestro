@@ -237,7 +237,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 		const { agentId } = imported.value;
 		let queued = 0;
 		const notices: string[] = [];
-		for (const item of input.queue ?? []) {
+		const refusedQueue: number[] = [];
+		for (const [place, item] of (input.queue ?? []).entries()) {
 			const sent = await deps.turns.send(agentId, item.tabId, {
 				text: item.text,
 				...(item.images && item.images.length > 0 ? { images: item.images } : {}),
@@ -248,12 +249,19 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				...(item.originHost ? { originHost: item.originHost } : {}),
 			});
 			if (sent.ok) queued += 1;
-			else
+			else {
+				refusedQueue.push(place);
 				notices.push(
 					`A queued message for tab ${item.tabId} was not queued: ${sent.error.message}`
 				);
+			}
 		}
-		return ok({ agentId, queued, ...(notices.length > 0 ? { notices } : {}) });
+		return ok({
+			agentId,
+			queued,
+			...(notices.length > 0 ? { notices } : {}),
+			...(refusedQueue.length > 0 ? { refusedQueue } : {}),
+		});
 	}
 
 	return {

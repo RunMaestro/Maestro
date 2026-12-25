@@ -329,6 +329,11 @@ export interface AgentImportReceipt {
 	queued: number;
 	/** A queued message the host could not accept, one line each. The agent itself was imported. */
 	notices?: string[];
+	/**
+	 * Which messages of `AgentImportInput.queue` the host did not accept, by their place in it. The
+	 * machine that moves the agent keeps those. A host from before this field sends only the count.
+	 */
+	refusedQueue?: number[];
 }
 
 /**

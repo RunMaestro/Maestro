@@ -6,15 +6,24 @@
 import { describe, expect, it } from 'vitest';
 import {
 	STAGES,
+	behindNote,
 	commitProblem,
 	leftoverNote,
 	planStage,
 	pushPids,
 	syncProblem,
+	unpushedProblem,
 } from '../../../scripts/lib/cascade-plan.mjs';
 
 const [main, rc, edge] = STAGES;
-const settled = { head: 'aaa', hasChanges: false, trackedDirty: false, ahead: 0, hasSource: true };
+const settled = {
+	head: 'aaa',
+	hasChanges: false,
+	trackedDirty: false,
+	ahead: 0,
+	behind: 0,
+	hasSource: true,
+};
 const dirty = { ...settled, hasChanges: true, trackedDirty: true };
 
 describe('planStage', () => {
@@ -82,6 +91,16 @@ describe('stage gates', () => {
 		expect(commitProblem(main, { ...settled, ahead: 1 }, dirty)).toBeNull();
 		expect(leftoverNote(main, newer)).toContain('main');
 		expect(leftoverNote(main, settled)).toBeNull();
+	});
+
+	it('stops when a fix made after the PR merges was not pushed', () => {
+		expect(unpushedProblem(rc, { ...settled, ahead: 1 })).toContain('unpushed');
+		expect(unpushedProblem(rc, dirty)).toBeNull();
+	});
+
+	it('reports a checkout that could not take the merged PRs', () => {
+		expect(behindNote(main, { ...settled, behind: 2 })).toContain('2 commit(s) behind');
+		expect(behindNote(main, settled)).toBeNull();
 	});
 
 	it('stops when the back-merge did not land', () => {

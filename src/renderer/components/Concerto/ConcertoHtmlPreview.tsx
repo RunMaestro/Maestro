@@ -6,7 +6,7 @@
  * arrives over HTTP instead - see `resolveConcertoHtmlSrc`.
  */
 
-import { memo, useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef, type RefObject } from 'react';
 import { type ConcertoHtmlSurface } from '../../../shared/concerto-html';
 import { resolveConcertoHtmlSrc } from '../../utils/concertoHtmlSrc';
 import {
@@ -21,6 +21,10 @@ interface ConcertoHtmlPreviewProps {
 	revision: number;
 	title: string;
 	minHeight?: number;
+	/** Shown behind the page until it paints. Defaults to white. */
+	background?: string;
+	/** The frame itself, for a host that talks to its page. */
+	frameRef?: RefObject<HTMLIFrameElement>;
 }
 
 export const ConcertoHtmlPreview = memo(function ConcertoHtmlPreview({
@@ -29,8 +33,11 @@ export const ConcertoHtmlPreview = memo(function ConcertoHtmlPreview({
 	revision,
 	title,
 	minHeight = 320,
+	background = '#fff',
+	frameRef: hostRef,
 }: ConcertoHtmlPreviewProps) {
-	const frameRef = useRef<HTMLIFrameElement>(null);
+	const ownRef = useRef<HTMLIFrameElement>(null);
+	const frameRef = hostRef ?? ownRef;
 
 	useLayoutEffect(() => {
 		const frame = frameRef.current;
@@ -43,7 +50,7 @@ export const ConcertoHtmlPreview = memo(function ConcertoHtmlPreview({
 			window.removeEventListener('message', handleMessage);
 			unregisterConcertoDesignerFrame(surface, id, frame);
 		};
-	}, [id, revision, surface]);
+	}, [frameRef, id, revision, surface]);
 
 	return (
 		<iframe
@@ -62,7 +69,7 @@ export const ConcertoHtmlPreview = memo(function ConcertoHtmlPreview({
 				height: '100%',
 				minHeight,
 				border: 'none',
-				backgroundColor: '#fff',
+				backgroundColor: background,
 			}}
 		/>
 	);

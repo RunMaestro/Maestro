@@ -573,11 +573,11 @@ describe('error-patterns', () => {
 				});
 
 				// Real Codex 0.175 outputs from a host whose ChatGPT sign-in lapsed.
-				it('names an expired ChatGPT sign-in, not an API key', () => {
-					const result = matchErrorPattern(
-						CODEX_ERROR_PATTERNS,
-						'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.'
-					);
+				it.each([
+					'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',
+					'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.',
+				])('names a dead ChatGPT sign-in, not an API key, for %s', (line) => {
+					const result = matchErrorPattern(CODEX_ERROR_PATTERNS, line);
 					expect(result?.type).toBe('auth_expired');
 					expect(result?.message).toMatch(/sign-in expired.*codex login/i);
 				});

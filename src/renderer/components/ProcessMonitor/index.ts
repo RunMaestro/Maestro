@@ -1,2 +1,2 @@
 export { ProcessMonitor } from './ProcessMonitor';
-export type { ProcessMonitorProps, ActiveProcess, ProcessNode, ProcessDetailData } from './types';
+export type { ProcessMonitorProps, ActiveProcess, ProcessRow, ProcessDetailData } from './types';
