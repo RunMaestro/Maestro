@@ -1,5 +1,6 @@
 import type { LogEntry } from '../../../types';
 import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
+import { ASK_USER_QUESTION_TOOL } from '../../../../shared/askUserQuestion';
 import { extractReadableToolOutput, formatToolPreviewLine } from './toolSummaries';
 
 export type ToolArchetype =
@@ -1184,6 +1185,17 @@ export function describeToolRow(
 		}
 
 		default: {
+			const asked = toolName === ASK_USER_QUESTION_TOOL ? rec?.questions : undefined;
+			const questions: unknown[] = Array.isArray(asked) ? asked : [];
+			const question = getStr(asRecord(questions[0]), 'question');
+			if (question) {
+				return {
+					archetype: 'generic',
+					verb: isRunning ? 'Asking' : 'Asked',
+					target: toSingleLine(question, 90),
+					facts: questions.length > 1 ? [`${questions.length} questions`] : [],
+				};
+			}
 			const cleanVerb = toolName.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 			const preview = formatToolPreviewLine(toolName, input) ?? '';
 			const lineCount = rawOutput ? rawOutput.split(/\r?\n/).length : 0;
