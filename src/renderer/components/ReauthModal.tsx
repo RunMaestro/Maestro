@@ -648,8 +648,8 @@ export function ReauthModal({
 
 				{commandLine && !loginStarted && (
 					<button
+						// Never focused for the person: the dialog can open while they type.
 						type="button"
-						autoFocus
 						onClick={() => setSignInClicked(true)}
 						className="self-start px-4 py-1.5 rounded text-sm font-medium"
 						style={{
