@@ -72,6 +72,7 @@ import {
 } from '../services/contextCompaction';
 import {
 	decideRefusalSideStep,
+	noteRefusalStands,
 	removeRefusedExchange,
 	restoreRefusedMessage,
 	type RefusalSideStep,
@@ -1373,7 +1374,17 @@ export function cancelTurnRepair(sessionId: string, tabId?: string): number {
 
 const REFUSAL_NOT_SIDE_STEPPED = 'Refusal not side-stepped';
 
-function toastRefusalNotSideStepped(sessionId: string, tabId: string, message: string): void {
+function reportRefusalNotSideStepped(
+	sessionId: string,
+	tabId: string,
+	message: string,
+	explanation?: string
+): void {
+	logger.warn('Refusal could not be side-stepped', REFUSAL_LOG_CONTEXT, {
+		key: keyFor(sessionId, tabId),
+		reason: message,
+	});
+	noteRefusalStands(sessionId, tabId, message, explanation);
 	notifyToast({
 		color: 'yellow',
 		title: REFUSAL_NOT_SIDE_STEPPED,
@@ -1394,24 +1405,28 @@ export function scheduleRefusalSideStep(
 	refusal: ModelRefusal
 ): boolean {
 	const key = keyFor(sessionId, tabId);
-	const snapshot = snapshots.get(key);
 	const prior = getRetry(key);
 	const leaveStanding = (reason: string) => {
 		logger.info('Refusal left as written', REFUSAL_LOG_CONTEXT, { key, reason });
 		return false;
 	};
-	if (!snapshot) return leaveStanding('No record of the refused message to send again');
 	if (prior?.status === 'scheduled') return leaveStanding('A retry is already scheduled');
 
-	const decision = decideRefusalSideStep(sessionId, tabId, snapshot.item, refusal);
+	const decision = decideRefusalSideStep(sessionId, tabId, snapshots.get(key)?.item, refusal);
 	if (decision.kind === 'ignore') return leaveStanding(decision.reason);
 	if (decision.kind === 'blocked') {
-		logger.warn('Refusal could not be side-stepped', REFUSAL_LOG_CONTEXT, {
-			key,
-			reason: decision.message,
-		});
-		toastRefusalNotSideStepped(sessionId, tabId, decision.message);
+		reportRefusalNotSideStepped(sessionId, tabId, decision.message, refusal.explanation);
 		return false;
+	}
+	const { item } = decision;
+	if (decision.rebuilt) {
+		logger.info('No record of the send here; message read from the tab', REFUSAL_LOG_CONTEXT, {
+			key,
+			itemId: item.id,
+			sentFrom: item.originHost,
+		});
+		// The resend, and every retry of it, reads the item from here.
+		snapshots.set(key, { item, deps: getDispatchDeps() ?? EMPTY_DISPATCH_DEPS });
 	}
 
 	// A resend that came back refused did reach the provider: that outage is over.
@@ -1431,10 +1446,10 @@ export function scheduleRefusalSideStep(
 		startedAt: now,
 		nextRetryAt: now,
 		lastMessage: refusal.explanation ?? 'The model refused this message.',
-		heldItemId: snapshot.item.id,
+		heldItemId: item.id,
 		refusal: { step: decision.step, removed: false },
 	});
-	holdFailedItemInQueue(sessionId, tabId, snapshot.item);
+	holdFailedItemInQueue(sessionId, tabId, item);
 
 	logger.info('Side-stepping a refusal once the turn ends', REFUSAL_LOG_CONTEXT, {
 		key,
@@ -1504,13 +1519,12 @@ async function removeRefusalBeforeReask(
 /** Leave the refusal standing, with the error it masked and the reason it stands. */
 function abandonRefusalSideStep(entry: RetryEntry, reason: string): void {
 	const { sessionId, tabId } = entry;
-	logger.warn('Refusal could not be side-stepped', REFUSAL_LOG_CONTEXT, { key: entry.key, reason });
 	settleTab(sessionId, tabId);
 	if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
 	// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.
 	removeEntry(entry.key);
 	if (entry.refusal?.error) raiseAgentError(`${sessionId}-ai-${tabId}`, entry.refusal.error);
-	toastRefusalNotSideStepped(sessionId, tabId, reason);
+	reportRefusalNotSideStepped(sessionId, tabId, reason, entry.refusal?.step.pill.explanation);
 }
 
 // ============================================================================

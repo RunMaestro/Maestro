@@ -26,7 +26,7 @@ import {
 	type ContextMessage,
 	type RelevantContext,
 } from '../../shared/relevantContext';
-import { runningTurnMessageIndex } from '../../shared/maestro-lib/agents/rules';
+import { isUserTurnStart, runningTurnMessageIndex } from '../../shared/maestro-lib/agents/rules';
 import { messageDeletionSpan } from '../../shared/messageDeletion';
 import { useAgentStore } from '../stores/agentStore';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
@@ -41,6 +41,7 @@ import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { hostedTargetOf } from './hostedTurns';
 import { deleteTabMessage } from './messageDeletion';
+import { buildQueuedMessageItem } from './queuedPrompt';
 import { refusalModelWindow } from './refusalModelWindow';
 import { flushBatchedOutputNow } from './sessionPersistenceFlush';
 
@@ -69,7 +70,8 @@ export type RefusalSideStepDecision =
 	| { kind: 'ignore'; reason: string }
 	/** The user turned it on and it cannot work here. `message` says why. */
 	| { kind: 'blocked'; message: string }
-	| { kind: 'go'; step: RefusalSideStep };
+	/** `item` is the refused message to send again; `rebuilt` when the transcript supplied it. */
+	| { kind: 'go'; step: RefusalSideStep; item: QueuedItem; rebuilt: boolean };
 
 const ignore = (reason: string): RefusalSideStepDecision => ({ kind: 'ignore', reason });
 
@@ -132,14 +134,56 @@ export function excerptForReask(
 function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
 	if (entry.queuedItemId) return entry.queuedItemId === item.id;
 	// A direct send's entry names no item. A command's entry holds its expanded prompt.
-	return !!entry.aiCommand || entry.text.trim() === (item.text ?? '').trim();
+	if (entry.aiCommand && entry.aiCommand.command === item.command) return true;
+	return entry.text.trim() === (item.text ?? '').trim();
 }
 
 /**
- * Whether the turn that ran `item` on this tab, and was just refused, is asked
- * again. Only the tab's newest message qualifies, and only when nothing but the
- * model answered it: a message steered into the turn, or a consulted agent's
- * reply, would be deleted with the refusal.
+ * The refused message as a queue item, read from the tab's transcript. The record of
+ * a send lives in the window that sent it, and only the window that owns the agent
+ * acts on a refusal: a message sent from a browser, or before a reload, has none here.
+ *
+ * Undefined when the message at `index` may not be the refused one. A message that
+ * only consults another agent starts no turn, so one written while an earlier turn
+ * still ran is the newest message without being the refused one.
+ */
+function itemFromTranscript(
+	session: Session,
+	tab: AITab,
+	index: number,
+	message: LogEntry
+): QueuedItem | undefined {
+	if (message.steered) return undefined;
+	const earlier = tab.logs.slice(0, index);
+	const previous = earlier.map((entry) => isUserTurnStart(entry)).lastIndexOf(true);
+	if (previous !== -1 && !earlier.slice(previous).some((entry) => entry.turnEnded)) {
+		return undefined;
+	}
+	const item = buildQueuedMessageItem({
+		session,
+		tab,
+		text: message.text,
+		images: message.images,
+		readOnlyMode: message.readOnly,
+		autoDrive: message.autoDrive,
+		// Its mentions were consulted when it was first sent.
+		planMentions: false,
+	});
+	const reasked = tab.logs.slice(index + 1).some((entry) => entry.refusalSideStep);
+	return {
+		...item,
+		...(message.queuedItemId ? { id: message.queuedItemId } : {}),
+		originHost: message.sentFrom,
+		...(reasked ? { refusalReask: true } : {}),
+	};
+}
+
+/**
+ * Whether the turn that was just refused on this tab is asked again. `sent` is this
+ * window's record of the tab's last send; without one that matches the tab's newest
+ * message, the message is read from the transcript. Only the tab's newest message
+ * qualifies, and only when nothing but the model answered it: a message steered into
+ * the turn, or a consulted agent's reply, would be deleted with the refusal.
  *
  * The re-ask resumes the whole conversation when it fits the Refusal model's
  * window, and carries only the relevant part when it does not, or when the user
@@ -148,12 +192,11 @@ function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
 export function decideRefusalSideStep(
 	sessionId: string,
 	tabId: string,
-	item: QueuedItem,
+	sent: QueuedItem | undefined,
 	refusal: ModelRefusal
 ): RefusalSideStepDecision {
 	const settings = useSettingsStore.getState();
 	if (!settings.refusalSideStepEnabled) return ignore('Side-step refusals is off');
-	if (item.refusalReask) return ignore('The Refusal model refused the message too');
 	const session = getSessionById(sessionId);
 	const tab = getSessionAiTab(sessionId, tabId);
 	if (!session || !tab) return ignore('The tab is gone');
@@ -162,9 +205,15 @@ export function decideRefusalSideStep(
 
 	const index = runningTurnMessageIndex(tab.logs);
 	const message = index === -1 ? undefined : tab.logs[index];
-	if (!message || !isEntryOfItem(message, item)) {
-		return ignore("The refused turn is not the tab's newest message");
+	const recorded = message && sent && isEntryOfItem(message, sent) ? sent : undefined;
+	const item = recorded ?? (message && itemFromTranscript(session, tab, index, message));
+	if (!message || !item) {
+		return {
+			kind: 'blocked',
+			message: 'Maestro could not tell which message was refused. Send it again to retry.',
+		};
 	}
+	if (item.refusalReask) return ignore('The Refusal model refused the message too');
 	const reply = tab.logs.slice(index + 1);
 	if (
 		messageDeletionSpan(tab.logs, index).to !== tab.logs.length ||
@@ -210,6 +259,8 @@ export function decideRefusalSideStep(
 	const fromModel = refusal.model ?? tab.turnModel;
 	return {
 		kind: 'go',
+		item,
+		rebuilt: !recorded,
 		step: {
 			messageId: message.id,
 			providerMessageId: refusal.userMessageId,
@@ -232,6 +283,26 @@ export function decideRefusalSideStep(
 			},
 		},
 	};
+}
+
+/**
+ * Say in the tab why a refusal stands. Kept in the transcript, so every client of the
+ * tab shows it, also with toasts off. The provider's explanation goes along: for a
+ * cyber refusal it names the Cyber Verification Program.
+ */
+export function noteRefusalStands(
+	sessionId: string,
+	tabId: string,
+	reason: string,
+	explanation?: string
+): void {
+	const note: LogEntry = {
+		id: generateId(),
+		timestamp: Date.now(),
+		source: 'system',
+		text: [`Refusal not side-stepped: ${reason}`, explanation].filter(Boolean).join('\n\n'),
+	};
+	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, note] }));
 }
 
 /** The refused message, taken out of the tab. Write it back with {@link restoreRefusedMessage}. */

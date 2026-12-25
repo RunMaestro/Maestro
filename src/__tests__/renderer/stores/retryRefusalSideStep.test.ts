@@ -22,6 +22,7 @@ import {
 	noteFailedTurnExited,
 	noteRefusedTurnError,
 	registerAgentErrorSurfacer,
+	resetDispatchSnapshotsForTests,
 	scheduleRefusalSideStep,
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
@@ -124,6 +125,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.setSystemTime(NOW);
 	useRetryStore.setState({ retries: {}, outages: {} });
+	resetDispatchSnapshotsForTests();
 	useNotificationStore.setState({ toasts: [] });
 	useSettingsStore.setState({
 		refusalSideStepEnabled: true,
@@ -178,6 +180,13 @@ afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
+
+/** The tab's transcript, as another window's send or an earlier turn left it. */
+function setLogs(logs: LogEntry[]) {
+	useSessionStore.setState({
+		sessions: [{ ...session(), aiTabs: [{ ...tab(), logs }] }],
+	} as never);
+}
 
 /** The user's turn goes out and ends refused. */
 function refuse(item = queuedItem(), refusal = REFUSAL): boolean {
@@ -275,8 +284,15 @@ describe('automatic refusal side-stepping', () => {
 	it('leaves the refusal, and says why, when no Refusal model is set', () => {
 		useSettingsStore.setState({ modelMap: DEFAULT_MODEL_MAP });
 		expect(refuse()).toBe(false);
-		expect(tab().logs).toHaveLength(4);
 		expect(toasts()).toEqual([expect.stringMatching(/No Refusal model is set/)]);
+		// Also in the chat, with the provider's explanation, for a user who runs with toasts off.
+		expect(tab().logs).toHaveLength(5);
+		expect(tab().logs[4]).toMatchObject({
+			source: 'system',
+			text: expect.stringMatching(
+				/^Refusal not side-stepped: No Refusal model is set[\s\S]*Flagged\.$/
+			),
+		});
 		expect(warn).toHaveBeenCalledWith(
 			'Refusal could not be side-stepped',
 			REFUSAL_LOG_CONTEXT,
@@ -355,6 +371,83 @@ describe('automatic refusal side-stepping', () => {
 		expect(last).toMatchObject({ source: 'user', text: 'explain' });
 		expect(last.queuedItemId).toBeUndefined();
 		expect(tab().logs.some((entry) => entry.refusalSideStep)).toBe(false);
+	});
+});
+
+describe('a refused message this window has no record of sending', () => {
+	const SENT_ELSEWHERE = [
+		log('m0', 'user', 'hello'),
+		log('r0', 'ai', 'hi', { turnEnded: true }),
+		log('m1', 'user', 'explain', {
+			images: ['data:image/png;base64,AAAA'],
+			readOnly: true,
+			sentFrom: 'other-computer',
+		}),
+	];
+
+	it('is read from the tab and asked again', async () => {
+		setLogs(SENT_ELSEWHERE);
+		expect(scheduleRefusalSideStep(SESSION, TAB, REFUSAL)).toBe(true);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(dispatched).toHaveLength(1);
+		expect(dispatched[0]).toMatchObject({
+			text: 'explain',
+			images: ['data:image/png;base64,AAAA'],
+			readOnlyMode: true,
+			originHost: 'other-computer',
+			mentionsDisabled: true,
+			refusalReask: true,
+			turnSettings: { provider: 'claude-code', model: 'sonnet' },
+		});
+		expect(tab().logs.map((entry) => entry.source)).toEqual(['user', 'ai', 'user', 'system']);
+	});
+
+	it('replaces the record of an older send', async () => {
+		setLogs(SENT_ELSEWHERE);
+		expect(refuse(queuedItem({ id: 'older', text: 'hello', refusalReask: true }))).toBe(true);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(dispatched.map((item) => item.text)).toEqual(['explain']);
+	});
+
+	it('is the command that ran, never the older message on record', async () => {
+		const [hello, hi, message] = SENT_ELSEWHERE;
+		setLogs([
+			hello,
+			hi,
+			{ ...message, aiCommand: { command: '/explain', description: 'Explain the code' } },
+		]);
+		expect(refuse(queuedItem({ id: 'older', text: 'hello' }))).toBe(true);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(dispatched.map((item) => item.text)).toEqual(['explain']);
+	});
+
+	it('is asked again once, also when the first re-ask was sent elsewhere', () => {
+		setLogs([
+			...SENT_ELSEWHERE,
+			log('p1', 'system', 'Asked instead.', { refusalSideStep: { toModel: 'Sonnet' } }),
+		]);
+		expect(scheduleRefusalSideStep(SESSION, TAB, REFUSAL)).toBe(false);
+		expect(leftStandingReasons()).toEqual(['The Refusal model refused the message too']);
+	});
+
+	it.each([
+		[
+			'an earlier turn had not ended, so the newest message may not be the refused one',
+			[log('m0', 'user', 'hello'), log('r0', 'ai', 'partial'), log('m1', 'user', '@Peer explain')],
+		],
+		['the tab holds no message', []],
+	])('is left, and the chat says so, when %s', (_why, logs) => {
+		setLogs(logs);
+		expect(scheduleRefusalSideStep(SESSION, TAB, REFUSAL)).toBe(false);
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(tab().logs.at(-1)).toMatchObject({
+			source: 'system',
+			text: expect.stringMatching(/could not tell which message was refused[\s\S]*Flagged\./),
+		});
 	});
 });
 
