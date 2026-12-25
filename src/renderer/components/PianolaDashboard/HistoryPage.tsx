@@ -1,13 +1,12 @@
 /** Every decision Pianola made: what was asked, what came of it, and why. */
 
 import { useMemo, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { stripMarkdown } from '../../../shared/markdown';
 import type { PianolaOutcome } from '../../../shared/pianola/decision-explain';
-import { highRiskEvidence } from '../../../shared/pianola/pianola-risk';
 import type { PianolaProgram } from '../../../shared/pianola/pianola-programs';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
-import { formatRelativeTime } from '../../../shared/formatters';
 import { usePagination } from '../../hooks/ui/usePagination';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
@@ -16,6 +15,7 @@ import { Pager } from '../ui/Pager';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Dot, PnlButton, type Tone } from './controls';
 import { deriveHistory, filterHistory, type HistoryFilter, type HistoryRow } from './history';
+import { explainHighRisk } from './riskText';
 import { ruleTitle } from './ruleText';
 
 const PAGE_SIZE = 40;
@@ -23,24 +23,44 @@ const PAGE_SIZE = 40;
 const OUTCOMES: Record<PianolaOutcome, { label: string; tone: Tone }> = {
 	waiting: { label: 'Waiting for you', tone: 'warn' },
 	unconfirmed: { label: 'Not confirmed', tone: 'bad' },
-	deciding: { label: 'Pianola is deciding', tone: 'busy' },
+	deciding: { label: 'Being judged', tone: 'busy' },
 	'answered-by-rule': { label: 'Rule answered', tone: 'on' },
 	'answered-by-you': { label: 'You answered', tone: 'on' },
-	'answered-by-pianola': { label: 'Pianola answered', tone: 'on' },
-	'moved-on': { label: 'Sent to you', tone: 'off' },
+	'answered-by-pianola': { label: 'Judge answered', tone: 'on' },
+	'moved-on': { label: 'Brought to you', tone: 'off' },
 	failed: { label: 'Not delivered', tone: 'bad' },
 	dismissed: { label: 'Dismissed', tone: 'off' },
-	ignored: { label: 'Ignored', tone: 'off' },
+	ignored: { label: 'Did nothing', tone: 'off' },
 	'dry-run': { label: 'Dry run', tone: 'off' },
 };
 
+const clock = (at: number): string =>
+	new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** "Today", "Yesterday", then the date. */
+function dayOf(at: number): string {
+	const today = new Date();
+	const day = new Date(at);
+	const midnight = (date: Date): number =>
+		new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+	const ago = Math.round((midnight(today) - midnight(day)) / 86_400_000);
+	if (ago === 0) return 'Today';
+	if (ago === 1) return 'Yesterday';
+	return day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
 function LogEntry({
 	row,
+	waiting,
+	onAnswer,
 	onOpen,
 	onMakeRule,
 	onEditRule,
 }: {
 	row: HistoryRow;
+	/** "Needs you" still lists it, so it can be answered there. */
+	waiting: boolean;
+	onAnswer: (id: string) => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 	onEditRule: (rule: PianolaRule) => void;
@@ -49,14 +69,13 @@ function LogEntry({
 	const { classification } = record;
 	const question = classification.questionText ?? classification.topic;
 	const { label, tone } = OUTCOMES[row.outcome];
-	const mention = classification.risk === 'high' ? highRiskEvidence(question) : null;
 	if (row.loop)
 		return (
 			<li className="flex items-baseline gap-3 px-1 py-2">
 				<span className="min-w-0 flex-1 pnl-truncate">
 					{row.loop.programTitle}: {row.loop.action}
 				</span>
-				<span className="pnl-meta">{formatRelativeTime(row.at)}</span>
+				<span className="pnl-meta">{clock(row.at)}</span>
 			</li>
 		);
 	return (
@@ -71,17 +90,24 @@ function LogEntry({
 						<span className="block pnl-truncate">
 							{stripMarkdown(classification.topic || question)}
 						</span>
+						{row.reply && <span className="block pnl-soft pnl-truncate">{row.reply}</span>}
 						<span className="pnl-meta">{row.agentName}</span>
 					</span>
-					<span className="pnl-meta" title={new Date(row.at).toLocaleString()}>
-						{formatRelativeTime(row.at)}
+					<span className="pnl-log-when pnl-meta" title={new Date(row.at).toLocaleString()}>
+						{clock(row.at)}
+						<ChevronRight className="w-4 h-4" aria-hidden="true" />
 					</span>
 				</summary>
 				<div className="pnl-log-body">
-					<p>
+					<div>
+						<div className="pnl-meta">Why</div>
 						{row.why}
-						{mention && ` It mentions "${mention}".`}
-					</p>
+						{classification.risk === 'high' && ` ${explainHighRisk(question)}`}
+						{row.outcome === 'failed' &&
+							(row.movedOn
+								? ' The chat has moved on since, so it was not sent again.'
+								: ' It is under Needs you.')}
+					</div>
 					{question !== classification.topic && (
 						<div>
 							<div className="pnl-meta">What {row.agentName} said</div>
@@ -101,6 +127,11 @@ function LogEntry({
 						</details>
 					)}
 					<div className="pnl-actions -ml-2">
+						{waiting && (
+							<PnlButton className="ml-2" onClick={() => onAnswer(row.id)}>
+								{row.outcome === 'unconfirmed' ? 'Show it under Needs you' : 'Answer it'}
+							</PnlButton>
+						)}
 						{row.canOpen && (
 							<PnlButton kind="quiet" onClick={() => onOpen(record.agentId, record.tabId)}>
 								Open chat
@@ -132,6 +163,9 @@ export function HistoryPage({
 	programs,
 	openIds,
 	incomplete,
+	filter,
+	onFilter,
+	onAnswer,
 	onOpen,
 	onMakeRule,
 	onEditRule,
@@ -144,19 +178,29 @@ export function HistoryPage({
 	openIds: ReadonlySet<string>;
 	/** The log could not be read, so an empty one proves nothing. */
 	incomplete: boolean;
+	filter: HistoryFilter;
+	onFilter: (filter: HistoryFilter) => void;
+	/** Go to the card that takes the answer. */
+	onAnswer: (id: string) => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 	onEditRule: (rule: PianolaRule) => void;
 }) {
 	const sessions = useSessionStore((store) => store.sessions);
-	const [filter, setFilter] = useState<HistoryFilter>('all');
 	const [query, setQuery] = useState('');
 	const rows = useMemo(
 		() => deriveHistory(decisions, sessions, { rules, programs, openIds }),
 		[decisions, sessions, rules, programs, openIds]
 	);
 	const shown = useMemo(() => filterHistory(rows, filter, query), [rows, filter, query]);
+	const undelivered = useMemo(() => filterHistory(rows, 'undelivered', '').length, [rows]);
 	const pager = usePagination(shown, PAGE_SIZE, `${filter}:${query}`);
+
+	const days = new Map<string, HistoryRow[]>();
+	for (const row of pager.pageItems) {
+		const day = dayOf(row.at);
+		days.set(day, [...(days.get(day) ?? []), row]);
+	}
 
 	if (rows.length === 0)
 		return incomplete ? null : (
@@ -172,12 +216,16 @@ export function HistoryPage({
 					theme={theme}
 					ariaLabel="Show"
 					value={filter}
-					onChange={setFilter}
+					onChange={onFilter}
 					options={[
 						{ value: 'all', label: 'All' },
-						{ value: 'yours', label: 'Sent to you' },
+						{ value: 'yours', label: 'To you' },
 						{ value: 'answered', label: 'Answered' },
-						{ value: 'ignored', label: 'Ignored' },
+						{
+							value: 'undelivered',
+							label: undelivered > 0 ? `Not delivered (${undelivered})` : 'Not delivered',
+						},
+						{ value: 'ignored', label: 'Did nothing' },
 					]}
 				/>
 				<div className="min-w-0 flex-1 basis-48">
@@ -185,7 +233,7 @@ export function HistoryPage({
 						theme={theme}
 						value={query}
 						onChange={setQuery}
-						placeholder="Search asks and agents"
+						placeholder="Search questions, replies and agents"
 						width="100%"
 					/>
 				</div>
@@ -205,17 +253,24 @@ export function HistoryPage({
 			{shown.length === 0 ? (
 				<p className="pnl-soft">Nothing matches.</p>
 			) : (
-				<ul className="pnl-rows">
-					{pager.pageItems.map((row) => (
-						<LogEntry
-							key={row.id}
-							row={row}
-							onOpen={onOpen}
-							onMakeRule={onMakeRule}
-							onEditRule={onEditRule}
-						/>
-					))}
-				</ul>
+				[...days].map(([day, entries]) => (
+					<section key={day} className="pnl-day" aria-label={day}>
+						<h3>{day}</h3>
+						<ul className="pnl-rows">
+							{entries.map((row) => (
+								<LogEntry
+									key={row.id}
+									row={row}
+									waiting={openIds.has(row.id)}
+									onAnswer={onAnswer}
+									onOpen={onOpen}
+									onMakeRule={onMakeRule}
+									onEditRule={onEditRule}
+								/>
+							))}
+						</ul>
+					</section>
+				))
 			)}
 		</>
 	);

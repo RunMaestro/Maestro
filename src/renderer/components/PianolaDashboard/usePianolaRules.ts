@@ -66,21 +66,20 @@ export function usePianolaRules(): PianolaRulesState {
 	const mounted = useRef(true);
 
 	const refresh = useCallback(async () => {
-		try {
-			const [file, staged] = await Promise.all([
-				window.maestro.pianola.getRules(),
-				window.maestro.pianola.getSuggestions(),
-			]);
-			if (!mounted.current) return;
-			setRules(inRuleOrder(file.rules));
-			setMalformed(file.malformed);
-			setSuggestions(staged);
-			setError(null);
-		} catch (cause) {
-			if (mounted.current) setError(ipcErrorMessage(cause));
-		} finally {
-			if (mounted.current) setLoaded(true);
+		// Suggestions also read the decision log, whose trouble must not hide the rules.
+		const [file, staged] = await Promise.allSettled([
+			window.maestro.pianola.getRules(),
+			window.maestro.pianola.getSuggestions(),
+		]);
+		if (!mounted.current) return;
+		if (file.status === 'fulfilled') {
+			setRules(inRuleOrder(file.value.rules));
+			setMalformed(file.value.malformed);
 		}
+		if (staged.status === 'fulfilled') setSuggestions(staged.value);
+		const failed = [file, staged].find((result) => result.status === 'rejected');
+		setError(failed ? ipcErrorMessage(failed.reason) : null);
+		setLoaded(true);
 	}, []);
 
 	useEffect(() => {

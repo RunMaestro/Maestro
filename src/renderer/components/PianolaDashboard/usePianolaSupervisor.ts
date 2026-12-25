@@ -18,10 +18,12 @@ import type {
 	PianolaSupervisedState,
 } from '../../../main/pianola/pianola-supervisor';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import type { PianolaJudgeState } from '../../../shared/pianola/judge-answers';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { describeFailure } from './failure';
+import { publishWatching } from './usePianolaFeed';
 
 /** A currently-watched agent, with live daemon health when a child is running. */
 export interface WatchedAgentRow {
@@ -96,6 +98,11 @@ export interface PianolaSupervisorState {
 	canConfigure: boolean;
 	/** Lists approved before the current rules; their planned tasks wait for a new approval. */
 	rulesChangedFor: string[];
+	/** The rules those approvals were given for. Null when no copy was kept. */
+	approvedRules: PianolaSupervisorSnapshot['approvedRules'];
+	/** Whether questions no rule fits may be judged. */
+	judge: PianolaJudgeState;
+	setJudgeAnswers: (allowed: boolean) => Promise<void>;
 	/** Resolves to null when saved. */
 	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
@@ -113,6 +120,8 @@ const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
 	checkpoints: [],
 	canConfigure: false,
 	rulesChangedFor: [],
+	approvedRules: {},
+	judge: { allowed: true, everywhere: false, projects: [] },
 };
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */
@@ -132,7 +141,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [snapshot, setSnapshot] = useState<PianolaSupervisorSnapshot>(NOTHING_WATCHED);
-	const { targets, health, checkpoints, canConfigure, rulesChangedFor } = snapshot;
+	const { targets, health, checkpoints, canConfigure, rulesChangedFor, approvedRules, judge } =
+		snapshot;
 	const autoWatchNewAgents = useSettingsStore((s) => s.pianolaAutoWatchNewAgents);
 	const saveAutoWatchNewAgents = useSettingsStore((s) => s.setPianolaAutoWatchNewAgents);
 	const setAutoWatchNewAgents = useCallback(
@@ -174,7 +184,10 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 			if (mountedRef.current) {
 				setLoaded(true);
 				setError(null);
-				if (mutationEpochRef.current === epoch) setSnapshot(snap);
+				if (mutationEpochRef.current === epoch) {
+					setSnapshot(snap);
+					publishWatching(snap);
+				}
 			}
 		} catch (err) {
 			if (!mountedRef.current) return;
@@ -182,8 +195,10 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 			// Feature turned off -> clear stale watched rows (nothing is watched when
 			// Pianola is disabled). A transient IPC error keeps the last snapshot so
 			// the list does not flicker; a mutation during the poll wins (epoch moved).
-			if (!isPianolaDisabled(err)) setError(ipcErrorMessage(err));
-			else if (mutationEpochRef.current === epoch) setSnapshot(NOTHING_WATCHED);
+			if (!isPianolaDisabled(err)) {
+				setError(ipcErrorMessage(err));
+				publishWatching({ error: ipcErrorMessage(err) });
+			} else if (mutationEpochRef.current === epoch) setSnapshot(NOTHING_WATCHED);
 		}
 	}, []);
 
@@ -205,6 +220,7 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 				const snap = await op;
 				mutationEpochRef.current += 1; // invalidate polls issued during this mutation
 				if (mountedRef.current) setSnapshot(snap);
+				publishWatching(snap);
 				if (snap.migration?.status !== 'NeedsConfiguration') return null;
 				const reason = snap.migration.reason ?? 'The selection was not saved.';
 				if (!silent)
@@ -254,6 +270,15 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		},
 		[mutate]
 	);
+	const setJudgeAnswers = useCallback(
+		async (allowed: boolean) => {
+			await mutate(
+				window.maestro.pianola.setJudgeAnswers(allowed),
+				allowed ? 'switch judge answers on' : 'switch judge answers off'
+			);
+		},
+		[mutate]
+	);
 	// The picker shows the refusal beside the choice that caused it, so a scope
 	// save reports its reason instead of raising a toast.
 	const saveScope = useCallback(
@@ -277,6 +302,9 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		checkpoints,
 		canConfigure,
 		rulesChangedFor,
+		approvedRules,
+		judge,
+		setJudgeAnswers,
 		saveScope,
 		watched,
 		autoWatchNewAgents,

@@ -391,6 +391,9 @@ const CLI_DENIED_PIANOLA_CHANNELS: readonly string[] = [
 	'pianola:resolve-decision',
 	'pianola:review-suggestion',
 	'pianola:apply-suggestion',
+	'pianola:approve-plan-task',
+	'pianola:set-aside-file',
+	'pianola:set-judge-answers',
 ];
 
 /** Whether a `crew:settings-set` call would move Crew's folders or, from a browser, its model server. */

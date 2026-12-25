@@ -85,6 +85,8 @@ export interface PianolaSupervisorHealth {
 	restarts: number;
 	lastError?: string;
 	startedAt?: number;
+	/** When watching gave up. Set only while `state` is `failed`. */
+	failedAt?: number;
 	/** Bounded tail of the child's stdout/stderr ring buffer (most recent last). */
 	recentLogs: string[];
 }
@@ -97,6 +99,7 @@ interface SupervisedChild {
 	restarts: number;
 	lastError?: string;
 	startedAt?: number;
+	failedAt?: number;
 	logs: string[];
 	backoffTimer?: ReturnType<typeof setTimeout>;
 	// Set true when we kill the child on purpose (disable/remove/quit) so the
@@ -375,6 +378,7 @@ export class PianolaSupervisor {
 			if (typeof pid === 'number') health.pid = pid;
 			if (entry.lastError) health.lastError = entry.lastError;
 			if (entry.startedAt) health.startedAt = entry.startedAt;
+			if (entry.state === 'failed') health.failedAt = entry.failedAt;
 			out.push(health);
 		}
 		return out;
@@ -669,6 +673,7 @@ export class PianolaSupervisor {
 		entry.restarts += 1;
 		if (entry.restarts > MAX_RESTARTS) {
 			entry.state = 'failed';
+			entry.failedAt = Date.now();
 			logger.warn(
 				`Supervised target ${entry.target.id} failed after ${MAX_RESTARTS} restarts; giving up`,
 				LOG_CONTEXT

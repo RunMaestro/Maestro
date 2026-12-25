@@ -1,17 +1,31 @@
 /** The few shared pieces every Pianola page is made of. Styles live in `pianola.css`. */
 
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react';
-import { AlertTriangle, Info } from 'lucide-react';
+import {
+	useEffect,
+	useRef,
+	type ButtonHTMLAttributes,
+	type CSSProperties,
+	type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Info, type LucideIcon } from 'lucide-react';
+import type { Theme } from '../../types';
+import { ConfirmModal } from '../ConfirmModal';
 import { describeFailure } from './failure';
 
-export type Tone = 'on' | 'warn' | 'bad' | 'busy' | 'off' | 'none';
+/**
+ * One meaning per tone, the same as the agent dots in the Left Bar: `warn` waits on
+ * the user, `bad` failed, `busy` works, `idle` rests. `on` is Pianola itself doing
+ * its job, `off` is switched off or over.
+ */
+export type Tone = 'on' | 'warn' | 'bad' | 'busy' | 'idle' | 'off';
 
 export function PnlButton({
 	kind,
 	className = '',
 	...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-	kind?: 'primary' | 'quiet' | 'danger';
+	kind?: 'primary' | 'quiet' | 'danger' | 'danger-solid';
 }) {
 	return <button type="button" className={`pnl-btn ${className}`} data-kind={kind} {...rest} />;
 }
@@ -19,6 +33,93 @@ export function PnlButton({
 /** Status dot. Always beside words that say the same thing, so it stays unlabeled. */
 export function Dot({ tone }: { tone: Tone }) {
 	return <span className="pnl-dot" data-tone={tone} aria-hidden="true" />;
+}
+
+/** What sort of thing a card is, in a word and a color that agree. */
+export function Kind({
+	tone,
+	icon: Icon,
+	children,
+}: {
+	tone: Tone;
+	icon: LucideIcon;
+	children: ReactNode;
+}) {
+	return (
+		<span className="pnl-kind" data-tone={tone}>
+			<Icon className="w-3.5 h-3.5" aria-hidden="true" />
+			{children}
+		</span>
+	);
+}
+
+/** A second step inside a card: says what will happen, then asks. Focus starts on the way back. */
+export function ConfirmRow({
+	children,
+	confirm,
+	cancel,
+	danger,
+	busy,
+	onConfirm,
+	onCancel,
+}: {
+	children: ReactNode;
+	confirm: string;
+	cancel: string;
+	danger?: boolean;
+	busy?: boolean;
+	onConfirm: () => void;
+	onCancel: () => void;
+}) {
+	const row = useRef<HTMLDivElement>(null);
+	useEffect(() => row.current?.querySelector<HTMLButtonElement>('[data-back]')?.focus(), []);
+	return (
+		<div ref={row} className="pnl-confirm" role="group" aria-label={confirm}>
+			<span>{children}</span>
+			<div className="pnl-actions">
+				<PnlButton data-back="" onClick={onCancel}>
+					{cancel}
+				</PnlButton>
+				<PnlButton kind={danger ? 'danger' : undefined} disabled={busy} onClick={onConfirm}>
+					{confirm}
+				</PnlButton>
+			</div>
+		</div>
+	);
+}
+
+/** The app's confirmation dialog, named after what it does, with the safe button focused. */
+export function ConfirmDialog({
+	theme,
+	title,
+	confirm,
+	children,
+	onConfirm,
+	onClose,
+}: {
+	theme: Theme;
+	title: string;
+	confirm: string;
+	/** What it means, in a sentence or two. */
+	children: string;
+	onConfirm: () => void;
+	onClose: () => void;
+}) {
+	// The page is a size container, which would trap a fixed dialog inside it.
+	return createPortal(
+		<div className="pnl-dialog">
+			<ConfirmModal
+				theme={theme}
+				title={title}
+				message={children}
+				confirmLabel={confirm}
+				initialFocus="cancel"
+				onConfirm={onConfirm}
+				onClose={onClose}
+			/>
+		</div>,
+		document.body
+	);
 }
 
 export function Notice({

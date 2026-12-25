@@ -30,23 +30,20 @@ export interface HistoryRow extends PianolaDecisionExplanation {
 	rule?: PianolaRule;
 	/** Epoch ms of the decision. */
 	at: number;
-	/** Set for a program-loop tick, which is not about an ask. */
+	/** The reply as a person reads it: who said what, or that nobody did. */
+	reply?: string;
+	/** The chat went on without it, so sending it now would answer something else. */
+	movedOn: boolean;
+	/** Set for a program-loop tick, which is not about a question. */
 	loop?: ProgramLoopEntry;
 }
 
-export type HistoryFilter = 'all' | 'yours' | 'answered' | 'ignored';
+export type HistoryFilter = 'all' | 'yours' | 'answered' | 'undelivered' | 'ignored';
 
 const FILTERS: Record<Exclude<HistoryFilter, 'all'>, readonly PianolaOutcome[]> = {
-	yours: [
-		'waiting',
-		'unconfirmed',
-		'answered-by-you',
-		'moved-on',
-		'dismissed',
-		'failed',
-		'deciding',
-	],
-	answered: ['answered-by-rule', 'answered-by-pianola'],
+	yours: ['waiting', 'unconfirmed', 'answered-by-you', 'moved-on', 'dismissed', 'deciding'],
+	answered: ['answered-by-rule', 'answered-by-pianola', 'answered-by-you'],
+	undelivered: ['failed', 'unconfirmed'],
 	ignored: ['ignored'],
 };
 
@@ -76,6 +73,38 @@ function describeProgramLoop(
 	return afterToken
 		? { programTitle: token, action: afterToken }
 		: { programTitle: 'Program loop', action: text };
+}
+
+/** The second line of a row: what was said, by whom. */
+function describeReply(
+	outcome: PianolaOutcome,
+	{ sent, unsent }: PianolaDecisionExplanation,
+	rule: PianolaRule | undefined,
+	typed: string | undefined
+): string | undefined {
+	const by = rule ? `"${ruleTitle(rule)}"` : 'A deleted rule';
+	switch (outcome) {
+		case 'answered-by-you':
+			return `You answered: ${sent}`;
+		case 'answered-by-rule':
+			return `${by} answered: ${sent}`;
+		case 'answered-by-pianola':
+			return `Judged from your decision profile. Answered: ${sent}`;
+		case 'failed':
+			return `${by} tried to answer: ${unsent}`;
+		case 'unconfirmed':
+			return sent ? `Sent, but nobody knows whether it arrived: ${sent}` : undefined;
+		case 'dismissed':
+			return 'You closed it without a reply.';
+		case 'ignored':
+			return `${by} does nothing with these. The agent was not answered.`;
+		case 'moved-on':
+			return typed
+				? `Answered in the chat: ${typed}`
+				: 'No answer on record. The chat has moved on.';
+		default:
+			return undefined;
+	}
 }
 
 /** Newest first. Consecutive identical ticks of one program loop fold into the newest. */
@@ -114,25 +143,53 @@ export function deriveHistory(
 			? ruleById.get(record.decision.matchedRuleId)
 			: undefined;
 		const explained = explainDecision(record, rule ? ruleTitle(rule) : undefined);
+		const open = openIds.has(record.id);
+		const outcome: PianolaOutcome = open
+			? explained.outcome === 'deciding'
+				? 'waiting'
+				: explained.outcome
+			: explained.outcome === 'waiting'
+				? 'moved-on'
+				: explained.outcome;
+		const at = Date.parse(record.timestamp);
+		// The log does not see a reply typed in the chat, but the chat does.
+		const typed =
+			outcome === 'moved-on'
+				? session?.aiTabs
+						?.find((tab) => tab.id === record.tabId)
+						?.logs.find((log) => log.source === 'user' && log.timestamp >= at)?.text
+				: undefined;
 		rows.push({
 			id: record.id,
 			record,
 			agentName: session?.name ?? 'Closed agent',
 			canOpen: !!session,
 			...(rule ? { rule } : {}),
-			at: Date.parse(record.timestamp),
+			at,
 			...explained,
-			outcome: openIds.has(record.id)
-				? explained.outcome === 'deciding'
-					? 'waiting'
-					: explained.outcome
-				: explained.outcome === 'waiting'
-					? 'moved-on'
-					: explained.outcome,
+			outcome,
+			...(loop ? {} : { reply: describeReply(outcome, explained, rule, typed) }),
+			movedOn: !open && (outcome === 'moved-on' || outcome === 'failed'),
 			...(loop ? { loop } : {}),
 		});
 	}
 	return rows;
+}
+
+/** What Pianola did on its own lately, for the line under the headline. */
+export function recentActivity(
+	rows: readonly HistoryRow[],
+	since: number
+): { byRules: number; judged: number; undelivered: number; ignored: number } {
+	const recent = rows.filter((row) => !row.loop && row.at >= since);
+	const having = (...outcomes: PianolaOutcome[]): number =>
+		recent.filter((row) => outcomes.includes(row.outcome)).length;
+	return {
+		byRules: having('answered-by-rule'),
+		judged: having('answered-by-pianola'),
+		undelivered: having('failed', 'unconfirmed'),
+		ignored: having('ignored'),
+	};
 }
 
 export function filterHistory(
@@ -148,7 +205,7 @@ export function filterHistory(
 		return [
 			row.agentName,
 			classification.questionText ?? classification.topic,
-			row.sent,
+			row.reply,
 			row.loop?.programTitle,
 		].some((text) => text?.toLowerCase().includes(needle));
 	});

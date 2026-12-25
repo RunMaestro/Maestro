@@ -246,7 +246,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 		'Pianola watches the agents you choose. When one stops to ask you something (a plan to review, a choice, a plain question), the question shows up in one place and you answer it there.',
 		'Permission prompts show up too, but only from agents that offer Standard access in the composer, such as Claude Code and Codex. Oh My Pi and others without it cannot ask Maestro: they run with the access you gave them, and refuse what is not allowed.',
 		'Turning it on pins one Pianola agent to the top of the Left Bar. Its Dashboard is where everything happens; it is also a real chat agent you can talk to.',
-		'Nothing is watched until you pick agents, and nothing is answered for you without a rule you wrote.',
+		'Nothing is watched until you pick agents. Nothing is answered for you unless a rule of yours fits, or you saved a decision profile it may judge from.',
 	],
 	access: [
 		{
@@ -264,7 +264,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 		},
 		{
 			title: 'Answer from one place',
-			body: 'Questions land under Needs you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting.',
+			body: 'Questions land under Needs you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting, and whether Pianola has stopped or is paused.',
 		},
 		{
 			title: 'Turn a repeated answer into a rule',
@@ -281,7 +281,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	],
 	notes: [
 		'High-risk questions always come to you. No rule can answer or silence one, because the chat it is reading is not trusted input.',
-		'With no matching rule, the question escalates to you. Pianola never invents an answer, and never answers when it is unsure it is a question.',
+		'When no rule fits, the question comes to you. The one exception is a decision profile you saved: then low and medium risk questions may be answered from it. The Rules page shows this step and has the switch to turn it off.',
 		'Only the agents you choose are touched. Agents on another host cannot be watched.',
 		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],
@@ -316,7 +316,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: PIANOLA_FIRST_PARTY_PLUGIN_ID,
 	name: 'Pianola',
 	description:
-		'Watches the agents you choose, brings you their questions, and answers the ones your rules cover.',
+		'Watches the agents you choose, brings you their questions, and answers the ones you allowed it to.',
 	firstParty: true,
 	category: 'agents',
 	permissions: PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS,

@@ -1,37 +1,43 @@
-/** The agents Pianola is watching, each with what it is doing right now. */
+/** The agents Pianola covers, each with what it is doing and whether it is really watched. */
 
-import type { ReactNode } from 'react';
-import { openConfirmModal } from '../../stores/modalStore';
-import { Dot, Notice, PnlButton, Section, type Tone } from './controls';
+import { useState, type ReactNode } from 'react';
+import type { Theme } from '../../types';
+import { ConfirmDialog, Dot, Notice, PnlButton, Section, type Tone } from './controls';
+import type { NeedsData } from './needs';
 import type { PianolaSupervisorState, WatchedAgentRow } from './usePianolaSupervisor';
-import type {
-	WatchedAgent,
-	WatchedAgentState,
-	WatchList as WatchListData,
-	WatchOverview,
+import {
+	chatIsWatched,
+	type WatchedAgent,
+	type WatchList as WatchListData,
+	type WatchOverview,
 } from './watch';
 
-const AGENT_STATE: Record<WatchedAgentState, { tone: Tone; label: string }> = {
-	working: { tone: 'busy', label: 'Working' },
-	idle: { tone: 'on', label: 'Idle' },
-	problem: { tone: 'bad', label: 'Problem' },
-	paused: { tone: 'off', label: 'Paused' },
-	unwatched: { tone: 'off', label: 'Not watched right now' },
-};
+/** What the user has to do with an agent outranks whatever else it is doing. */
+function describeAgent(agent: WatchedAgent, needs: NeedsData): { tone: Tone; label: string } {
+	const { agentId } = agent;
+	const waits = [...needs.questions, ...needs.prompts, ...needs.earlier];
+	if (needs.stopped.some(({ chats }) => chats.some((c) => c.agentId === agentId && c.signedOut)))
+		return { tone: 'bad', label: 'Signed out' };
+	if (needs.stopped.some(({ chats }) => chats.some((chat) => chat.agentId === agentId)))
+		return { tone: 'bad', label: 'Stopped on an error' };
+	if (waits.some((entry) => entry.agentId === agentId)) return { tone: 'warn', label: 'Needs you' };
+	if (agent.state === 'problem') return { tone: 'bad', label: 'Chat could not be read' };
+	if (agent.state === 'working') return { tone: 'busy', label: 'Working' };
+	if (needs.unansweredAgentIds.has(agentId))
+		return { tone: 'warn', label: 'Still waits for a reply' };
+	return { tone: 'idle', label: 'Idle' };
+}
 
 function AgentRow({
 	agent,
-	waiting,
+	needs,
 	onOpen,
 }: {
 	agent: WatchedAgent;
-	/** It has an open question, which outranks whatever else it is doing. */
-	waiting: boolean;
+	needs: NeedsData;
 	onOpen: (agentId: string) => void;
 }) {
-	const { tone, label } = waiting
-		? ({ tone: 'warn', label: 'Needs you' } as const)
-		: AGENT_STATE[agent.state];
+	const { tone, label } = describeAgent(agent, needs);
 	return (
 		<li>
 			<button
@@ -44,7 +50,8 @@ function AgentRow({
 				<span className="min-w-0">
 					<span className="block pnl-agent-name">{agent.name}</span>
 					<span className="block pnl-meta pnl-truncate">
-						{agent.problem ?? label}
+						{label}
+						{!agent.watched && ', not watched'}
 						{agent.worktrees > 0 &&
 							`, with ${agent.worktrees} ${agent.worktrees === 1 ? 'worktree' : 'worktrees'}`}
 					</span>
@@ -52,6 +59,16 @@ function AgentRow({
 			</button>
 		</li>
 	);
+}
+
+function describeChat(row: WatchedAgentRow): { tone: Tone; label: string } {
+	if (!row.enabled) return { tone: 'off', label: 'One chat, paused' };
+	if (chatIsWatched(row)) return { tone: 'on', label: 'One chat' };
+	if (row.state === 'failed')
+		return { tone: 'bad', label: 'Not watched. It stopped after errors.' };
+	if (row.state === 'backing-off')
+		return { tone: 'warn', label: 'Not watched. Starting again after an error.' };
+	return { tone: 'busy', label: 'Starting' };
 }
 
 /** One chat watched on its own, from `maestro-cli pianola supervise watch`. */
@@ -64,24 +81,19 @@ function ChatWatchRow({
 	supervisor: PianolaSupervisorState;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
-	const failing = row.enabled && (row.state === 'failed' || row.state === 'backing-off');
+	const { tone, label } = describeChat(row);
 	return (
 		<li>
 			<button
 				type="button"
 				className="pnl-agent card-button"
+				title={row.lastError}
 				onClick={() => onOpen(row.agentId, row.tabId)}
 			>
-				<Dot tone={failing ? 'bad' : row.enabled ? 'on' : 'off'} />
+				<Dot tone={tone} />
 				<span className="min-w-0">
 					<span className="block pnl-agent-name">{row.agentName}</span>
-					<span className="block pnl-meta pnl-truncate">
-						{failing
-							? (row.lastError ?? 'Restarting after an error')
-							: row.enabled
-								? 'One chat'
-								: 'One chat, paused'}
-					</span>
+					<span className="block pnl-meta pnl-truncate">{label}</span>
 				</span>
 			</button>
 			<div className="pnl-actions">
@@ -99,24 +111,34 @@ function ChatWatchRow({
 	);
 }
 
+/** Stop and start one list, for the button that follows a failure. */
+export const restartList = (
+	supervisor: Pick<PianolaSupervisorState, 'setEnabled'>,
+	{ target }: WatchListData
+): Promise<void> =>
+	supervisor.setEnabled(target.id, false).then(() => supervisor.setEnabled(target.id, true));
+
 export function WatchList({
+	theme,
 	overview,
-	waitingAgentIds,
+	needs,
 	supervisor,
 	onOpen,
 	onEdit,
 }: {
+	theme: Theme;
 	overview: WatchOverview;
-	waitingAgentIds: ReadonlySet<string>;
+	needs: NeedsData;
 	supervisor: PianolaSupervisorState;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onEdit: (list: WatchListData) => void;
 }) {
 	const { lists, chats } = overview;
-	// With one list its controls sit in the page header; more need their own.
-	const several = lists.length > 1;
+	const [removing, setRemoving] = useState<WatchListData | null>(null);
+	// With one list the header says what is wrong and has the button for it.
+	const several = lists.length + chats.length > 1;
 	const listTools = (list: WatchListData): ReactNode =>
-		several ? (
+		lists.length > 1 ? (
 			<div className="pnl-actions">
 				<PnlButton kind="quiet" onClick={() => onEdit(list)}>
 					Edit
@@ -127,15 +149,7 @@ export function WatchList({
 				>
 					{list.target.enabled ? 'Pause' : 'Resume'}
 				</PnlButton>
-				<PnlButton
-					kind="quiet"
-					onClick={() =>
-						openConfirmModal(
-							`Stop watching everything in "${list.target.selection?.label}"? Your rules and history stay.`,
-							() => void supervisor.unwatch(list.target.id)
-						)
-					}
-				>
+				<PnlButton kind="quiet" onClick={() => setRemoving(list)}>
 					Remove
 				</PnlButton>
 			</div>
@@ -146,22 +160,22 @@ export function WatchList({
 			{lists.map((list) => (
 				<Section
 					key={list.target.id}
-					title={several ? (list.target.selection?.label ?? 'Watching') : 'Watching'}
+					title={
+						lists.length > 1
+							? (list.target.selection?.label ?? 'Agents')
+							: list.agents.some((agent) => agent.watched) || list.agents.length === 0
+								? 'Watching'
+								: 'Chosen agents'
+					}
 					action={listTools(list)}
 				>
-					{list.problem && (
+					{list.problem && (several || list.health === 'partly') && (
 						<div className="mb-2">
 							<Notice
-								tone="error"
+								tone={list.health === 'stopped' ? 'error' : 'warning'}
 								action={
-									list.target.selection?.mode === 'agents-and-groups' ? (
-										<PnlButton
-											onClick={() =>
-												void supervisor
-													.setEnabled(list.target.id, false)
-													.then(() => supervisor.setEnabled(list.target.id, true))
-											}
-										>
+									!several ? undefined : list.restartable ? (
+										<PnlButton onClick={() => void restartList(supervisor, list)}>
 											Restart
 										</PnlButton>
 									) : (
@@ -182,12 +196,7 @@ export function WatchList({
 					) : (
 						<ul className="pnl-rows">
 							{list.agents.map((agent) => (
-								<AgentRow
-									key={agent.agentId}
-									agent={agent}
-									waiting={waitingAgentIds.has(agent.agentId)}
-									onOpen={onOpen}
-								/>
+								<AgentRow key={agent.agentId} agent={agent} needs={needs} onOpen={onOpen} />
 							))}
 						</ul>
 					)}
@@ -204,6 +213,17 @@ export function WatchList({
 						))}
 					</ul>
 				</Section>
+			)}
+			{removing && (
+				<ConfirmDialog
+					theme={theme}
+					title={`Remove "${removing.target.selection?.label ?? 'this list'}"?`}
+					confirm="Remove list"
+					onConfirm={() => void supervisor.unwatch(removing.target.id)}
+					onClose={() => setRemoving(null)}
+				>
+					Its agents are no longer watched. They keep working, and your rules and history stay.
+				</ConfirmDialog>
 			)}
 		</div>
 	);

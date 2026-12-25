@@ -7,22 +7,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PianolaAgentGroupSelection } from '../../../shared/pianola/pianola-scope';
 import type { PianolaSupervisedTarget } from '../../../shared/pianola/storage';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { openConfirmModal } from '../../stores/modalStore';
+import { currentWebLoginUser } from '../../services/webLoginSession';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { Session, Theme } from '../../types';
 import { isSessionRemote } from '../../utils/sessionHelpers';
 import { FilterInput } from '../ui/FilterInput';
 import { Modal } from '../ui/Modal';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { FailureNotice, Notice, PnlButton } from './controls';
+import { ConfirmDialog, FailureNotice, Notice, PnlButton } from './controls';
 import type { PianolaSupervisorState, SaveRefusal } from './usePianolaSupervisor';
 import {
 	explainWatchRefusal,
 	isAgentSelected,
 	pickableAgents,
 	selectionOf,
+	setGroupJoins,
+	setMembers,
 	toggleAgent,
-	toggleGroup,
 } from './watch';
 
 /** Below this the whole list is visible at once and a filter is noise. */
@@ -58,6 +60,53 @@ function AgentCheck({
 	);
 }
 
+/** A browser that may not choose agents: what is done, and what is left to do where. */
+function WebOwnerSteps({ onCheck, onClose }: { onCheck: () => void; onClose?: () => void }) {
+	const webLogin = useSettingsStore((state) => state.encoreFeatures.webLogin === true);
+	const user = webLogin ? currentWebLoginUser() : null;
+	const steps: { done: boolean; text: string }[] = [
+		{
+			done: webLogin,
+			text: webLogin
+				? 'Web Login is on.'
+				: 'On your computer, open Settings, Plugins, Web Login. Turn it on and add an account for yourself.',
+		},
+		{
+			done: !!user,
+			text: user
+				? `You are signed in here as ${user.displayName}.`
+				: 'Open this page again and sign in with that account.',
+		},
+		{
+			done: false,
+			text: 'On your computer, open Settings, Plugins, Pianola and pick that account under "Your web account".',
+		},
+	];
+	return (
+		<div className="pnl-form">
+			<p>
+				Choose agents on your computer, in Pianola there. Everything else on this page works from
+				here right away.
+			</p>
+			<div>
+				<h3 className="mb-1">To choose them from this browser too</h3>
+				<ol className="pnl-steps">
+					{steps.map((step, index) => (
+						<li key={index} data-done={step.done || undefined}>
+							{step.done && <span className="sr-only">Done: </span>}
+							{step.text}
+						</li>
+					))}
+				</ol>
+			</div>
+			<div className="pnl-actions">
+				<PnlButton onClick={onCheck}>Check again</PnlButton>
+				{onClose && <PnlButton onClick={onClose}>Close</PnlButton>}
+			</div>
+		</div>
+	);
+}
+
 export function WatchPicker({
 	theme,
 	supervisor,
@@ -85,6 +134,7 @@ export function WatchPicker({
 	const [filter, setFilter] = useState('');
 	const [saving, setSaving] = useState(false);
 	const [refusal, setRefusal] = useState<SaveRefusal | null>(null);
+	const [removing, setRemoving] = useState(false);
 
 	const needle = filter.trim().toLowerCase();
 	const shown = needle
@@ -124,18 +174,15 @@ export function WatchPicker({
 	if (!supervisor.canConfigure)
 		return (
 			<div className="pnl-form">
-				<Notice tone="accent-color">
-					{isWebDesktop() ? (
-						<>
-							Agents are chosen in the desktop app. To choose them from this browser too, sign in
-							here with your own Web Login account, then pick that account in the desktop app under
-							Settings, Plugins, Pianola.
-						</>
-					) : (
-						'This Maestro belongs to a different owner account, so it cannot change which agents are watched.'
-					)}
-				</Notice>
-				{onCancel && (
+				{isWebDesktop() ? (
+					<WebOwnerSteps onCheck={supervisor.refresh} onClose={onCancel} />
+				) : (
+					<Notice tone="accent-color">
+						This Maestro belongs to a different owner account, so it cannot change which agents are
+						watched.
+					</Notice>
+				)}
+				{onCancel && !isWebDesktop() && (
 					<div className="pnl-actions">
 						<PnlButton onClick={onCancel}>Close</PnlButton>
 					</div>
@@ -172,29 +219,26 @@ export function WatchPicker({
 				)}
 				<div role="group" aria-label="Agents to watch">
 					{grouped.map(({ group, members }) => {
-						const whole = selection.groupIds.includes(group.id);
+						const everyone = agents.filter(
+							(agent) => agent.groupId === group.id && !isSessionRemote(agent)
+						);
+						const ticked = everyone.filter((agent) => isAgentSelected(selection, agent)).length;
+						const whole = everyone.length > 0 && ticked === everyone.length;
 						return (
 							<div key={group.id} className="pnl-group-row">
 								<label className="pnl-check">
 									<input
 										type="checkbox"
 										checked={whole}
-										disabled={saving}
+										disabled={saving || everyone.length === 0}
 										ref={(node) => {
-											if (node)
-												node.indeterminate =
-													!whole && members.some((member) => isAgentSelected(selection, member));
+											if (node) node.indeterminate = !whole && ticked > 0;
 										}}
 										onChange={() =>
-											setSelection((current) => toggleGroup(current, group.id, members))
+											setSelection((current) => setMembers(current, everyone, !whole))
 										}
 									/>
-									<span>
-										<span className="font-medium">{group.name}</span>
-										<span className="pnl-meta block">
-											Everyone in this group, including agents you add to it later
-										</span>
-									</span>
+									<span className="font-medium">{group.name}</span>
 								</label>
 								<div className="pnl-group-members">
 									{members.map((agent) => (
@@ -206,6 +250,20 @@ export function WatchPicker({
 											onToggle={() => setSelection((current) => toggleAgent(current, agent))}
 										/>
 									))}
+									<label className="pnl-check pnl-soft">
+										<input
+											type="checkbox"
+											checked={selection.groupIds.includes(group.id)}
+											disabled={saving}
+											onChange={(event) => {
+												const { checked } = event.target;
+												setSelection((current) =>
+													setGroupJoins(current, group.id, everyone, checked)
+												);
+											}}
+										/>
+										<span>Also agents added to {group.name} later</span>
+									</label>
 								</div>
 							</div>
 						);
@@ -238,17 +296,15 @@ export function WatchPicker({
 						)
 					}
 				/>
-				<span>
-					Watch agents I create from now on
-					<span className="pnl-meta block">Their worktrees are always included.</span>
-				</span>
+				<span>Also every agent I create from now on</span>
 			</label>
+			<p className="pnl-meta !mt-2">Worktrees of a watched agent are always watched too.</p>
 
 			<details className="pnl-more">
 				<summary>More options</summary>
 				<div className="mt-2 pnl-two">
 					<label>
-						<span className="pnl-label">Who judges asks no rule covers</span>
+						<span className="pnl-label">Which agent judges questions no rule fits</span>
 						<select
 							className="pnl-field"
 							value={manager}
@@ -264,12 +320,12 @@ export function WatchPicker({
 								))}
 						</select>
 						<span className="pnl-meta block mt-1">
-							Only used once Pianola has a decision profile or memory to judge from. High-risk asks
-							never go there.
+							Only used while a decision profile is saved. That is a summary of how you tend to
+							answer. You can read it and switch judging off under Rules.
 						</span>
 					</label>
 					<label>
-						<span className="pnl-label">Name of this list</span>
+						<span className="pnl-label">Name of this list, shown when you have several</span>
 						<input
 							className="pnl-field"
 							value={selection.label}
@@ -318,17 +374,29 @@ export function WatchPicker({
 						kind="danger"
 						disabled={saving}
 						className="ml-auto"
-						onClick={() =>
-							openConfirmModal(
-								'Stop watching all of these agents? Your rules and history stay.',
-								() => void supervisor.unwatch(target.id).then(onSaved)
-							)
-						}
+						onClick={() => setRemoving(true)}
 					>
 						Stop watching all
 					</PnlButton>
 				)}
+				{empty && (
+					<span className="pnl-soft" role="status">
+						Choose at least one agent.
+					</span>
+				)}
 			</div>
+			{removing && target && (
+				<ConfirmDialog
+					theme={theme}
+					title="Stop watching all of these agents?"
+					confirm="Stop watching"
+					onConfirm={() => void supervisor.unwatch(target.id).then(onSaved)}
+					onClose={() => setRemoving(false)}
+				>
+					They keep working, but their questions no longer come here and no rule answers them. Your
+					rules and history stay.
+				</ConfirmDialog>
+			)}
 		</form>
 	);
 }

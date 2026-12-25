@@ -20,6 +20,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { stripMarkdown } from '../../../shared/markdown';
 import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 import { visibleAiTabs } from '../../utils/unifiedTabOrderUtils';
+import { providerKeyForSession } from '../../stores/authOutageStore';
 
 export interface OpenQuestion {
 	/** The decision id: answering, dismissing and React keys all use it. */
@@ -34,8 +35,11 @@ export interface OpenQuestion {
 	text: string;
 	/** The question itself, when the message says more than that. */
 	ask?: string;
-	options: string[];
+	/** Replies worth a button: what the agent offered, or yes and no to a plain question. */
+	choices: Choice[];
 	highRisk: boolean;
+	/** A reply on record that did not simply arrive. */
+	earlierReply?: EarlierReply;
 	/**
 	 * How a reply travels. `tracked` goes through Pianola, which proves it lands on
 	 * this exact question. `message` is the user's own message to the chat, for when
@@ -45,6 +49,20 @@ export interface OpenQuestion {
 	reply: 'tracked' | 'message' | 'chat';
 	/** Epoch ms the question was recorded. */
 	since: number;
+}
+
+export interface Choice {
+	/** Sent word for word. */
+	text: string;
+	/** It lets a high-risk step go ahead. */
+	risky?: true;
+}
+
+export interface EarlierReply {
+	text: string;
+	from: 'rule' | 'judge' | 'you';
+	/** Refused never reached the agent, so it may go again. Uncertain may have. */
+	fate: 'refused' | 'uncertain';
 }
 
 /** A chat that waits on the user without Pianola having recorded its question. */
@@ -59,8 +77,10 @@ export interface NeedsData {
 	questions: OpenQuestion[];
 	/** Agents stopped on a prompt only their chat can answer. */
 	prompts: WaitingChat[];
-	/** Agents that cannot go on by themselves, a signed-out CLI above all. */
-	stopped: StoppedChat[];
+	/** Agents that cannot go on by themselves, one entry per thing to fix. */
+	stopped: Stoppage[];
+	/** Agents still waiting for a reply although Pianola closed the question. */
+	unansweredAgentIds: ReadonlySet<string>;
 	/** Watched chats that were already asking when watching began. */
 	earlier: WaitingChat[];
 	/** Browser only: chats whose text must be fetched before they can be judged. */
@@ -81,6 +101,12 @@ export interface StoppedChat {
 	since: number;
 }
 
+/** One cause and everybody it stops. Agents behind one sign-in share an entry. */
+export interface Stoppage {
+	key: string;
+	chats: StoppedChat[];
+}
+
 export interface UnreadChat {
 	agentId: string;
 	tabId: string;
@@ -92,8 +118,54 @@ export interface UnreadChat {
  */
 const UNTRACKED_GRACE_MS = 120_000;
 
+/** Asks to be allowed or told to do something. */
+const PERMISSION_RE =
+	/^(?:(?:so|ok|okay|now)[, ]+)?(?:(?:should|shall|can|may|could) (?:i|we)\b|(?:do|would) you (?:want|like) (?:me|us) to\b|(?:want me|is it (?:ok|okay|fine)|ok|okay) (?:to|if i|for me to)\b)/i;
+/** Opens like a question that yes or no settles. "Can you ..." asks for something else. */
+const YES_NO_RE =
+	/^(?:is|are|was|were|does|did|has|have|do|should|shall|can|may|could|will|would)\b(?!\s+you\b)/i;
+/** Words that make yes or no the wrong shape of answer. */
+const OPEN_ENDED_RE = /\b(?:or|which|what|when|where|who|whom|whose|how|why|either|rather)\b/i;
+
+/**
+ * Replies to offer as buttons. Only what the agent listed, or yes and no when that
+ * is the whole question. On a high-risk step the refusal comes first.
+ */
+export function choicesFor(text: string, offered: readonly string[], highRisk: boolean): Choice[] {
+	if (offered.length > 0) return offered.map((option) => ({ text: option }));
+	if (text.split('?').length !== 2) return [];
+	const question = stripMarkdown(lastQuestion(text));
+	const permission = PERMISSION_RE.test(question);
+	if (OPEN_ENDED_RE.test(question) || !(permission || YES_NO_RE.test(question))) return [];
+	const no: Choice = { text: permission ? 'No, do not do that' : 'No' };
+	const yes: Choice = {
+		text: permission ? 'Yes, go ahead' : 'Yes',
+		...(highRisk ? { risky: true as const } : {}),
+	};
+	return highRisk ? [no, yes] : [yes, no];
+}
+
+/** The reply on record, when it was refused or nobody knows whether it arrived. */
+function earlierReply({
+	decision,
+	dispatched,
+	lifecycle: life,
+}: PianolaDecisionRecord): Pick<OpenQuestion, 'earlierReply'> {
+	if (decision.action !== 'auto_answer' || !decision.answer) return {};
+	if (life ? life.phase !== 'answer' || life.delivery === 'accepted' : dispatched) return {};
+	const from =
+		life?.source.kind === 'human' ? 'you' : life?.source.kind === 'manager' ? 'judge' : 'rule';
+	return {
+		earlierReply: {
+			text: decision.answer,
+			from,
+			fate: !life || life.delivery === 'rejected' ? 'refused' : 'uncertain',
+		},
+	};
+}
+
 /** Provider replies are stored as `ai` or, for batch CLIs, `stdout` rows. */
-const isReply = (log: LogEntry): boolean => log.source === 'ai' || log.source === 'stdout';
+export const isReply = (log: LogEntry): boolean => log.source === 'ai' || log.source === 'stdout';
 
 /** Whether the user wrote in the chat after `since`. */
 function repliedSince(tab: AITab, since: number): boolean {
@@ -204,10 +276,15 @@ export function deriveNeeds(
 			...(visibleAiTabs(session.aiTabs).length > 1 && tab.name ? { chatName: tab.name } : {}),
 			text: plain,
 			...(ask && ask !== plain ? { ask } : {}),
-			options: (lifecycle?.guard.nativeQuestion?.options ?? offeredAnswers(text)).map((option) =>
-				stripMarkdown(option)
+			choices: choicesFor(
+				text,
+				(lifecycle?.guard.nativeQuestion?.options ?? offeredAnswers(text)).map((option) =>
+					stripMarkdown(option)
+				),
+				classification.risk === 'high'
 			),
 			highRisk: classification.risk === 'high',
+			...earlierReply(record),
 			reply: replyRoute(record, untrackedTabIds.has(tab.id)),
 			since: Date.parse(record.timestamp),
 		});
@@ -222,14 +299,20 @@ export function deriveNeeds(
 			.map((question) => question.agentId)
 	);
 	const prompts: WaitingChat[] = [];
-	const stopped: StoppedChat[] = [];
+	const stopped = new Map<string, Stoppage>();
+	const unansweredAgentIds = new Set<string>();
 	const earlier: WaitingChat[] = [];
 	for (const session of sessions) {
 		const watched = watchedAgentIds.has(session.parentSessionId ?? session.id);
 		const judges = judgeIds.has(session.id);
 		if (watched || judges) {
 			const chat = stoppedChat(session, judges, signedOutTabIds, withText);
-			if (chat) stopped.push(chat);
+			if (chat) {
+				const key = chat.signedOut ? providerKeyForSession(session) : session.id;
+				const known = stopped.get(key);
+				if (known) known.chats.push(chat);
+				else stopped.set(key, { key, chats: [chat] });
+			}
 		}
 		if (session.isPianola) continue;
 		if (session.state === 'waiting_input' && !holding.has(session.id)) {
@@ -244,7 +327,11 @@ export function deriveNeeds(
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
 			const read = withText(session, tab);
 			const last = read && lastReply(read);
-			if (!last || recordedMessages.has(last.id) || !endsOnAsk(read)) continue;
+			if (!last || !endsOnAsk(read)) continue;
+			if (recordedMessages.has(last.id)) {
+				unansweredAgentIds.add(session.parentSessionId ?? session.id);
+				continue;
+			}
 			earlier.push({
 				agentId: session.id,
 				tabId: tab.id,
@@ -253,7 +340,14 @@ export function deriveNeeds(
 			});
 		}
 	}
-	return { questions, prompts, stopped, earlier, unread: [...unread.values()] };
+	return {
+		questions,
+		prompts,
+		stopped: [...stopped.values()],
+		unansweredAgentIds,
+		earlier,
+		unread: [...unread.values()],
+	};
 }
 
 const SAME_FAILURE_MS = 1000;
@@ -302,7 +396,10 @@ function replyRoute(record: PianolaDecisionRecord, untracked: boolean): OpenQues
 	// An answer may already be on its way; a second one must be a deliberate act.
 	if (life?.phase === 'answer' && (life.delivery === 'unknown' || life.delivery === 'intent'))
 		return 'chat';
-	const tracked = life?.status === 'waiting_human' && !untracked;
+	// A refused answer is the user's to send again, and Pianola proves it goes out once.
+	const refused =
+		life?.status === 'blocked' && life.phase === 'answer' && life.delivery === 'rejected';
+	const tracked = (life?.status === 'waiting_human' || refused) && !untracked;
 	// The asking process is still running, so an ordinary message would only queue.
 	if (life?.guard.nativeQuestion)
 		return tracked && record.classification.risk !== 'high' ? 'tracked' : 'chat';

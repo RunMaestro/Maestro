@@ -1,45 +1,58 @@
 /**
- * The rules, drawn as the chain they are: tried from the top, first fit wins,
- * and whatever is left comes to the user.
+ * The rules, drawn as the chain they are: tried from the top, first fit wins, then
+ * the judge if there is one, and whatever is left comes to the user.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { stripMarkdown } from '../../../shared/markdown';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
-import { formatRelativeTime } from '../../../shared/formatters';
-import { openConfirmModal } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
-import { FailureNotice, Notice, PnlButton, Section } from './controls';
+import { ConfirmDialog, FailureNotice, PnlButton, Section } from './controls';
+import { JudgeStep } from './JudgeStep';
 import {
+	describeUsage,
 	newRule,
 	repeatedAsks,
-	ruleFromAsk,
 	ruleNames,
 	ruleThen,
 	ruleTitle,
+	ruleUsage,
 	ruleWhen,
 	ruleWhere,
 } from './ruleText';
 import { ProfileSuggestion, Suggestions } from './Suggestions';
 import type { PianolaRulesState } from './usePianolaRules';
+import type { PianolaSupervisorState } from './usePianolaSupervisor';
 
 const REPEATED_SHOWN = 4;
 
 export function RulesPage({
 	theme,
 	state,
+	supervisor,
+	judgeName,
+	explained,
 	decisions,
 	onEdit,
+	onMakeRule,
+	onUndelivered,
 	onOpen,
 }: {
 	theme: Theme;
 	state: PianolaRulesState;
+	supervisor: PianolaSupervisorState;
+	judgeName: string;
+	/** A notice above already names what keeps the rules from loading. */
+	explained: boolean;
 	decisions: readonly PianolaDecisionRecord[];
 	onEdit: (rule: PianolaRule, isNew: boolean) => void;
+	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
+	/** Show the replies that never arrived. */
+	onUndelivered: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	const sessions = useSessionStore((store) => store.sessions);
@@ -48,40 +61,24 @@ export function RulesPage({
 	const names = useMemo(() => ruleNames(sessions, groups), [sessions, groups]);
 	const repeated = useMemo(() => {
 		const groupById = new Map(sessions.map((session) => [session.id, session.groupId ?? null]));
-		// An ask with a suggestion waiting above does not need a second offer.
+		// A question with a suggestion waiting above does not need a second offer.
 		const offered = (suggestions?.candidates ?? []).map(({ rule }) => ({ ...rule, enabled: true }));
 		return repeatedAsks(decisions, [...rules, ...offered], (id) => groupById.get(id)).slice(
 			0,
 			REPEATED_SHOWN
 		);
 	}, [decisions, rules, sessions, suggestions]);
-	const usage = useMemo(() => {
-		const byRule = new Map<string, { count: number; last: string }>();
-		for (const { decision, dryRun, timestamp } of decisions) {
-			if (!decision.matchedRuleId || dryRun) continue;
-			const seen = byRule.get(decision.matchedRuleId);
-			byRule.set(decision.matchedRuleId, { count: (seen?.count ?? 0) + 1, last: timestamp });
-		}
-		return byRule;
-	}, [decisions]);
+	const usage = useMemo(() => ruleUsage(decisions), [decisions]);
+	const [deleting, setDeleting] = useState<PianolaRule | null>(null);
 
 	return (
 		<>
-			{state.error && (
+			{state.error && !explained && (
 				<FailureNotice
 					what="The rules could not be loaded"
 					error={state.error}
 					action={<PnlButton onClick={() => void state.refresh()}>Try again</PnlButton>}
 				/>
-			)}
-			{malformed && (
-				<Notice
-					tone="error"
-					action={<PnlButton onClick={() => void state.refresh()}>Check again</PnlButton>}
-				>
-					The rules file on disk cannot be read, so no rule is active and every ask comes to you.
-					Fix or remove maestro-pianola-rules.json, then check again.
-				</Notice>
 			)}
 
 			{!malformed && (
@@ -108,9 +105,7 @@ export function RulesPage({
 										{count} times{lastAnswer ? `, last answered "${lastAnswer}"` : ''}
 									</span>
 								</span>
-								<PnlButton
-									onClick={() => onEdit(ruleFromAsk(record, lastAnswer ?? '', rules), true)}
-								>
+								<PnlButton onClick={() => onMakeRule(record, lastAnswer ?? '')}>
 									Make a rule
 								</PnlButton>
 							</li>
@@ -132,13 +127,15 @@ export function RulesPage({
 						</PnlButton>
 					}
 				>
-					{!malformed && (
-						<p className="pnl-soft mb-3">
-							{rules.length === 0
-								? 'With no rules, Pianola never replies on its own. Write one when you notice you keep giving the same answer.'
-								: 'Tried from the top. The first rule that fits decides.'}
-						</p>
-					)}
+					<p className="pnl-soft mb-3">
+						{malformed
+							? 'They are not shown, because their file cannot be read.'
+							: rules.length === 0
+								? 'You have none yet. Write one when you notice you keep giving the same answer.'
+								: 'Tried from the top. The first rule that fits decides.'}{' '}
+						High-risk questions, like deploying, pushing or deleting data, skip all of this and
+						always come to you.
+					</p>
 					<ol className="pnl-chain">
 						{rules.map((rule, index) => {
 							const used = usage.get(rule.id);
@@ -159,23 +156,25 @@ export function RulesPage({
 											</div>
 											<div className="pnl-meta">
 												{!rule.enabled && 'Off. '}
-												{used
-													? `Used ${used.count} ${used.count === 1 ? 'time' : 'times'}, last ${formatRelativeTime(used.last)}`
-													: 'Not used yet'}
+												{describeUsage(used)}
+												{!!used?.undelivered && (
+													<button type="button" className="pnl-link ml-2" onClick={onUndelivered}>
+														See what was not delivered
+													</button>
+												)}
 											</div>
 										</div>
 										<div className="pnl-rule-tools">
 											<ToggleSwitch
 												theme={theme}
 												checked={rule.enabled}
-												disabled={malformed}
 												ariaLabel={`Rule on: ${title}`}
 												onChange={(enabled) => void state.setRuleEnabled(rule.id, enabled)}
 											/>
 											<button
 												type="button"
 												className="pnl-icon ml-2"
-												disabled={malformed || index === 0}
+												disabled={index === 0}
 												aria-label={`Try earlier: ${title}`}
 												title="Try earlier"
 												onClick={() => void state.moveRule(rule.id, -1)}
@@ -185,7 +184,7 @@ export function RulesPage({
 											<button
 												type="button"
 												className="pnl-icon"
-												disabled={malformed || index === rules.length - 1}
+												disabled={index === rules.length - 1}
 												aria-label={`Try later: ${title}`}
 												title="Try later"
 												onClick={() => void state.moveRule(rule.id, 1)}
@@ -195,7 +194,6 @@ export function RulesPage({
 											<button
 												type="button"
 												className="pnl-icon"
-												disabled={malformed}
 												aria-label={`Edit rule: ${title}`}
 												title="Edit"
 												onClick={() => onEdit(rule, false)}
@@ -205,15 +203,9 @@ export function RulesPage({
 											<button
 												type="button"
 												className="pnl-icon"
-												disabled={malformed}
 												aria-label={`Delete rule: ${title}`}
 												title="Delete"
-												onClick={() =>
-													openConfirmModal(
-														`Delete the rule "${title}"? Asks it answered will come to you again.`,
-														() => void state.deleteRule(rule.id)
-													)
-												}
+												onClick={() => setDeleting(rule)}
 											>
 												<Trash2 className="w-4 h-4" />
 											</button>
@@ -222,18 +214,34 @@ export function RulesPage({
 								</li>
 							);
 						})}
+						<JudgeStep theme={theme} supervisor={supervisor} judgeName={judgeName} />
 						<li data-does="you">
 							<div className="font-medium">Everything else comes to you</div>
-							<div className="pnl-soft">
-								High-risk asks, like deploying, pushing or deleting data, skip the rules and always
-								end here.
-							</div>
 						</li>
 					</ol>
 				</Section>
 			)}
 
-			<ProfileSuggestion suggestions={suggestions} onApply={state.applyProfile} />
+			<ProfileSuggestion
+				suggestions={suggestions}
+				judging={supervisor.judge.allowed}
+				onApply={async (text) => {
+					const saved = await state.applyProfile(text);
+					supervisor.refresh();
+					return saved;
+				}}
+			/>
+			{deleting && (
+				<ConfirmDialog
+					theme={theme}
+					title="Delete this rule?"
+					confirm="Delete rule"
+					onConfirm={() => void state.deleteRule(deleting.id)}
+					onClose={() => setDeleting(null)}
+				>
+					{`"${ruleTitle(deleting)}" is removed for good. The questions it handled go to the next step: another rule that fits, the judge if one is in use, or you. To keep it for later, switch it off instead.`}
+				</ConfirmDialog>
+			)}
 		</>
 	);
 }

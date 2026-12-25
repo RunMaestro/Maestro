@@ -21,35 +21,51 @@ import {
 	type WatchedAgentRow,
 } from './usePianolaSupervisor';
 
-export type WatchedAgentState = 'working' | 'idle' | 'problem' | 'paused' | 'unwatched';
+/** What the agent itself is doing. Whether Pianola sees it is `watched`. */
+export type WatchedAgentState = 'working' | 'idle' | 'problem';
 
 export interface WatchedAgent {
 	agentId: string;
 	name: string;
 	state: WatchedAgentState;
+	/** Pianola really sees its questions right now. */
+	watched: boolean;
 	/** Why coverage of this agent is incomplete, for `problem`. */
 	problem?: string;
 	/** Worktree agents covered along with it. */
 	worktrees: number;
 }
 
-export type WatchHealth = 'on' | 'starting' | 'paused' | 'problem';
+/**
+ * `partly` still watches some of its agents. `restarting` and `stopped` watch none:
+ * the first comes back on its own, the second does not.
+ */
+export type WatchHealth = 'on' | 'starting' | 'partly' | 'paused' | 'restarting' | 'stopped';
 
 export interface WatchList {
 	target: PianolaSupervisedTarget;
 	health: WatchHealth;
+	/** What is wrong, as a sentence. */
 	problem?: string;
+	/** The system's own words for it. */
+	detail?: string;
+	/** Epoch ms it stopped, when that is known. */
+	since?: number;
+	/** Starting it again can help. False for a list that has to be set up anew. */
+	restartable: boolean;
 	agents: WatchedAgent[];
 	/** New local agents join on their own. */
 	includesNewAgents: boolean;
 }
 
 export interface WatchOverview {
-	status: WatchHealth | 'none';
 	lists: WatchList[];
 	/** Single-chat watches registered from the CLI. */
 	chats: WatchedAgentRow[];
+	/** Every agent on a list or a chat watch, paused or not. */
 	agentCount: number;
+	/** Those Pianola really sees right now. */
+	watchedCount: number;
 }
 
 const EMPTY_SELECTION: PianolaAgentGroupSelection = {
@@ -107,21 +123,41 @@ export function toggleAgent(
 	return reachesAgent(next, agent) ? next : { ...next, agentIds: [...next.agentIds, agent.id] };
 }
 
-/** Select or release a whole group, including agents added to it later. */
-export function toggleGroup(
+/** Tick or untick every agent a group has today. Agents added to it later are a separate choice. */
+export function setMembers(
+	selection: PianolaAgentGroupSelection,
+	members: readonly Session[],
+	on: boolean
+): PianolaAgentGroupSelection {
+	return members.reduce(
+		(current, member) =>
+			isAgentSelected(current, member) === on ? current : toggleAgent(current, member),
+		selection
+	);
+}
+
+/**
+ * Whether agents added to a group later join on their own. The ticks of the agents
+ * it has today stay as they are.
+ */
+export function setGroupJoins(
 	selection: PianolaAgentGroupSelection,
 	groupId: string,
-	members: readonly Session[]
+	members: readonly Session[],
+	on: boolean
 ): PianolaAgentGroupSelection {
-	const memberIds = new Set(members.map((member) => member.id));
 	const next = {
 		...selection,
-		agentIds: selection.agentIds.filter((id) => !memberIds.has(id)),
-		excludedAgentIds: selection.excludedAgentIds.filter((id) => !memberIds.has(id)),
+		groupIds: selection.groupIds.filter((id) => id !== groupId),
 	};
-	return selection.groupIds.includes(groupId)
-		? { ...next, groupIds: next.groupIds.filter((id) => id !== groupId) }
-		: { ...next, groupIds: [...next.groupIds, groupId] };
+	if (on) next.groupIds.push(groupId);
+	return members.reduce(
+		(current, member) =>
+			isAgentSelected(current, member) === isAgentSelected(selection, member)
+				? current
+				: toggleAgent(current, member),
+		next
+	);
 }
 
 /** Host refusals, in words that say what to do. Unknown ones pass through. */
@@ -146,26 +182,33 @@ export function explainWatchRefusal(reason: string): string {
 function listHealth(
 	target: PianolaSupervisedTarget,
 	supervisor: Pick<PianolaSupervisorState, 'health' | 'checkpoints'>
-): Pick<WatchList, 'health' | 'problem'> {
-	if (!target.enabled) return { health: 'paused' };
+): Pick<WatchList, 'health' | 'problem' | 'detail' | 'since' | 'restartable'> {
+	if (!target.enabled) return { health: 'paused', restartable: true };
 	if (target.selection?.mode !== 'agents-and-groups')
 		return {
-			health: 'problem',
+			health: 'stopped',
 			problem: 'This list was set up by folder in an older version. Choose its agents again.',
+			restartable: false,
 		};
 	const worker = supervisor.health.find((entry) => entry.id === target.id);
 	const coverage = supervisor.checkpoints.find((entry) => entry.scopeId === target.id)?.coverage;
+	const detail = worker?.lastError;
 	if (worker?.state === 'failed')
 		return {
-			health: 'problem',
-			problem: `Watching stopped after repeated errors${worker.lastError ? ` (${worker.lastError})` : ''}.`,
+			health: 'stopped',
+			problem: 'It stopped after repeated errors.',
+			detail,
+			since: worker.failedAt,
+			restartable: true,
 		};
 	if (worker?.state === 'backing-off')
 		return {
-			health: 'problem',
-			problem: `Watching hit an error and is restarting${worker.lastError ? ` (${worker.lastError})` : ''}.`,
+			health: 'restarting',
+			problem: 'It hit an error and is starting again on its own.',
+			detail,
+			restartable: true,
 		};
-	if (worker?.state !== 'running' || !coverage) return { health: 'starting' };
+	if (worker?.state !== 'running' || !coverage) return { health: 'starting', restartable: true };
 	const incomplete = coverage.tabs.filter(
 		(tab) => tab.status === 'blocked' || tab.status === 'stale'
 	);
@@ -175,20 +218,34 @@ function listHealth(
 		coverage.status === 'covered' ||
 		(incomplete.length > 0 && incomplete.every((tab) => tab.awaitingTurn))
 	)
-		return { health: 'on' };
+		return { health: 'on', restartable: true };
 	// A new or edited list reads as stale until the worker's first look around.
 	if (coverage.status === 'stale' && (coverage.ageMs === null || coverage.ageMs < 90_000))
-		return { health: 'starting' };
+		return { health: 'starting', restartable: true };
+	if (coverage.status === 'stale')
+		return {
+			health: 'stopped',
+			problem: 'It has not been able to check your agents for a while.',
+			since: coverage.censusAt ?? undefined,
+			restartable: true,
+		};
+	// The host marks single chats only while the list as a whole still works.
+	if (incomplete.length > 0)
+		return {
+			health: 'partly',
+			problem: 'Some chats could not be read, so a question in them may be missed.',
+			restartable: true,
+		};
 	return {
-		health: 'problem',
-		problem:
-			coverage.status === 'stale'
-				? 'Pianola has not been able to check these agents for a while.'
-				: coverage.tabs.some((tab) => tab.error && !tab.awaitingTurn)
-					? undefined
-					: coverage.reason,
+		health: 'stopped',
+		problem: 'It cannot check your agents right now.',
+		detail: coverage.reason,
+		restartable: true,
 	};
 }
+
+/** Whether a list in this condition sees its agents. */
+const seesAgents = (health: WatchHealth): boolean => health === 'on' || health === 'partly';
 
 /** Project the registry onto agents. */
 export function deriveWatchOverview(
@@ -214,10 +271,8 @@ export function deriveWatchOverview(
 	const lists = supervisor.targets
 		.filter((target) => target.kind === 'watch-scope')
 		.map((target): WatchList => {
-			const { health, problem } = listHealth(target, supervisor);
+			const condition = listHealth(target, supervisor);
 			const selection = target.selection;
-			const worker = supervisor.health.find((entry) => entry.id === target.id);
-			const down = health === 'problem' && !!worker && worker.state !== 'running';
 			const tabs =
 				supervisor.checkpoints.find((entry) => entry.scopeId === target.id)?.coverage?.tabs ?? [];
 			const agents =
@@ -234,28 +289,24 @@ export function deriveWatchOverview(
 								const own = tabs.filter(
 									(tab) => tab.agentId === session.id && tab.status !== 'closed'
 								);
-								const failed = own.find((tab) => tab.error && !tab.awaitingTurn);
-								let state: WatchedAgentState = 'idle';
-								if (health === 'paused') state = 'paused';
-								else if (down) state = 'unwatched';
-								else if (failed) state = 'problem';
-								else if (
-									session.state === 'busy' ||
-									children.some((child) => child.state === 'busy')
-								)
-									state = 'working';
+								const failed =
+									condition.health === 'partly'
+										? own.find((tab) => tab.error && !tab.awaitingTurn)
+										: undefined;
+								const busy =
+									session.state === 'busy' || children.some((child) => child.state === 'busy');
 								return {
 									agentId: session.id,
 									name: session.name,
-									state,
+									state: failed ? 'problem' : busy ? 'working' : 'idle',
+									watched: seesAgents(condition.health) && !failed,
 									...(failed ? { problem: failed.error } : {}),
 									worktrees: children.length,
 								};
 							});
 			return {
 				target,
-				health,
-				...(problem ? { problem } : {}),
+				...condition,
 				agents,
 				includesNewAgents:
 					selection?.mode === 'agents-and-groups' && selection.futureLocalAgents === true,
@@ -263,28 +314,24 @@ export function deriveWatchOverview(
 		});
 
 	const chats = supervisor.watched.filter((row) => !row.migratedToScopeId);
-	const active = lists.filter((entry) => entry.health !== 'paused');
-	const chatsOn = chats.filter((row) => row.enabled);
-	const chatProblem = chatsOn.some((row) => row.state === 'failed' || row.state === 'backing-off');
+	const everyone = lists.flatMap((entry) => entry.agents);
 	return {
-		status:
-			lists.length + chats.length === 0
-				? 'none'
-				: active.length + chatsOn.length === 0
-					? 'paused'
-					: chatProblem || active.some((entry) => entry.health === 'problem')
-						? 'problem'
-						: active.length > 0 && active.every((entry) => entry.health === 'starting')
-							? 'starting'
-							: 'on',
 		lists,
 		chats,
 		agentCount: new Set([
-			...active.flatMap((entry) => entry.agents.map((agent) => agent.agentId)),
-			...chatsOn.map((row) => row.agentId),
+			...everyone.map((agent) => agent.agentId),
+			...chats.map((row) => row.agentId),
+		]).size,
+		watchedCount: new Set([
+			...everyone.filter((agent) => agent.watched).map((agent) => agent.agentId),
+			...chats.filter(chatIsWatched).map((row) => row.agentId),
 		]).size,
 	};
 }
+
+/** Whether a single-chat watch sees its chat. */
+export const chatIsWatched = (row: WatchedAgentRow): boolean =>
+	row.enabled && row.state === 'running';
 
 /** Agents whose chats matter right now, straight from the registry. */
 export function watchedAgents(

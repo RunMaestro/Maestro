@@ -9,8 +9,9 @@ import {
 	deriveWatchOverview,
 	isAgentSelected,
 	pickableAgents,
+	setGroupJoins,
+	setMembers,
 	toggleAgent,
-	toggleGroup,
 } from '../../../../renderer/components/PianolaDashboard/watch';
 import type { PianolaSupervisorState } from '../../../../renderer/components/PianolaDashboard/usePianolaSupervisor';
 import type { PianolaAgentGroupSelection } from '../../../../shared/pianola/pianola-scope';
@@ -49,17 +50,25 @@ describe('choosing agents', () => {
 		expect(toggleAgent(without, member)).toEqual(group);
 	});
 
-	it('choosing a group replaces its individual ticks, and releasing it leaves nobody behind', () => {
-		const chosen = toggleGroup(
-			selection({ agentIds: ['member', 'loose'], excludedAgentIds: ['sibling'] }),
-			'shop',
-			[member, sibling]
-		);
-		expect(chosen).toMatchObject({ agentIds: ['loose'], groupIds: ['shop'], excludedAgentIds: [] });
-		expect(toggleGroup(chosen, 'shop', [member, sibling])).toMatchObject({
-			agentIds: ['loose'],
-			groupIds: [],
-		});
+	it('ticks the agents a group has today without signing up the ones added later', () => {
+		const start = selection({ agentIds: ['member', 'loose'] });
+		const all = setMembers(start, [member, sibling], true);
+		expect(all.groupIds).toEqual([]);
+		expect([member, sibling].every((agent) => isAgentSelected(all, agent))).toBe(true);
+		expect(setMembers(all, [member, sibling], false).agentIds).toEqual(['loose']);
+	});
+
+	it('changes who joins later without changing who is ticked now', () => {
+		const start = selection({ agentIds: ['member'] });
+		const added = session({ id: 'added', groupId: 'shop' });
+		const ticks = (chosen: PianolaAgentGroupSelection) =>
+			[member, sibling].map((agent) => isAgentSelected(chosen, agent));
+		const joins = setGroupJoins(start, 'shop', [member, sibling], true);
+		expect(ticks(joins)).toEqual([true, false]);
+		expect(isAgentSelected(joins, added)).toBe(true);
+		const closed = setGroupJoins(joins, 'shop', [member, sibling], false);
+		expect(ticks(closed)).toEqual([true, false]);
+		expect(isAgentSelected(closed, added)).toBe(false);
 	});
 
 	it('covers an agent created after "watch new agents" was turned on, and can leave it out', () => {
@@ -101,7 +110,7 @@ describe('deriveWatchOverview', () => {
 
 	it('is on when the host covers it, with each agent in its live state', () => {
 		const result = overview({ status: 'covered', tabs: [tab('a'), tab('b')] });
-		expect(result).toMatchObject({ status: 'on', agentCount: 2 });
+		expect(result).toMatchObject({ agentCount: 2, watchedCount: 2, lists: [{ health: 'on' }] });
 		expect(result.lists[0].agents.map((agent) => agent.state)).toEqual(['idle', 'working']);
 	});
 
@@ -112,30 +121,33 @@ describe('deriveWatchOverview', () => {
 			awaitingTurn: true,
 		};
 		const result = overview({ status: 'blocked', tabs: [tab('a', waiting)] });
-		expect(result.status).toBe('on');
-		expect(result.lists[0].agents[0].state).toBe('idle');
+		expect(result.lists[0].health).toBe('on');
+		expect(result.lists[0].agents[0]).toMatchObject({ state: 'idle', watched: true });
 	});
 
 	it.each([
-		['the worker gave up', undefined, { state: 'failed', lastError: 'boom' }, 'problem'],
-		['the worker is restarting', undefined, { state: 'backing-off' }, 'problem'],
+		['the worker gave up', undefined, { state: 'failed', lastError: 'boom' }, 'stopped'],
+		['the worker is restarting', undefined, { state: 'backing-off' }, 'restarting'],
 		[
 			'no look around for minutes',
 			{ status: 'stale', ageMs: 600_000, tabs: [] },
 			undefined,
-			'problem',
+			'stopped',
 		],
 		['it was just saved', { status: 'stale', ageMs: null, tabs: [] }, undefined, 'starting'],
 	] as const)('does not claim to be on when %s', (_why, coverage, health, status) => {
 		const result = overview(coverage, health);
-		expect(result.status).toBe(status);
-		// Nor may an agent look fine while nobody is watching it.
-		if (health) expect(result.lists[0].agents[0].state).toBe('unwatched');
+		expect(result.lists[0].health).toBe(status);
+		// What the agent does is still true. That somebody watches it is not.
+		expect(result.lists[0].agents).toMatchObject([
+			{ state: 'idle', watched: false },
+			{ state: 'working', watched: false },
+		]);
 	});
 
 	it('is paused, not off, when its only list is paused', () => {
 		const result = overview(undefined, undefined, { enabled: false });
-		expect(result).toMatchObject({ status: 'paused', agentCount: 0 });
-		expect(result.lists[0].agents).toHaveLength(2);
+		expect(result).toMatchObject({ agentCount: 2, watchedCount: 0, lists: [{ health: 'paused' }] });
+		expect(result.lists[0].agents[1]).toMatchObject({ state: 'working', watched: false });
 	});
 });

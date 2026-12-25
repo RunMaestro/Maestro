@@ -1,9 +1,12 @@
 /**
- * Rules in plain words, and what a rule would do with asks that already
- * happened. The preview runs the real policy engine over the recorded asks, so
+ * Rules in plain words, and what a rule would do with questions that already
+ * happened. The preview runs the real policy engine over the recorded ones, so
  * what it says is what the watcher does.
  */
 
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { formatRelativeTime } from '../../../shared/formatters';
+import { explainDecision } from '../../../shared/pianola/decision-explain';
 import { decide, ruleAppliesToScope } from '../../../shared/pianola/pianola-policy';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type {
@@ -60,7 +63,7 @@ const list = (items: readonly string[]): string =>
 		? (items[0] ?? '')
 		: `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
 
-/** What an ask has to look like for the rule to fit. */
+/** What a question has to look like for the rule to fit. */
 export function ruleWhen(rule: PianolaRule): string {
 	const { match } = rule;
 	const kind =
@@ -81,10 +84,13 @@ const oneLine = (text: string): string => {
 	return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat;
 };
 
-/** The action half: `answer "yes"`, "bring it to you", "ignore it". */
+/** The action half: `answer "yes"`, "bring it to you", "do nothing, ...". */
 export function ruleThen(rule: PianolaRule): string {
-	if (rule.action === 'auto_answer') return `answer "${oneLine(rule.answer ?? '')}"`;
-	return rule.action === 'escalate' ? 'bring it to you' : 'ignore it';
+	if (rule.action === 'auto_answer')
+		return rule.answer?.trim()
+			? `answer "${oneLine(rule.answer)}"`
+			: 'answer with the reply you write';
+	return rule.action === 'escalate' ? 'bring it to you' : 'do nothing, so the agent keeps waiting';
 }
 
 /** Short name for a rule, used wherever a decision points back at it. */
@@ -100,11 +106,11 @@ export function ruleTitle(rule: PianolaRule): string {
 /** The limits that hold for every rule, plus the ones this rule sets. */
 export function ruleWillNot(rule: PianolaRule): string[] {
 	if (rule.action !== 'auto_answer')
-		return rule.action === 'ignore' ? ['High-risk asks. Those still come to you.'] : [];
+		return rule.action === 'ignore' ? ['High-risk questions, whatever they say.'] : [];
 	return [
-		'High-risk asks, like deploying, pushing or deleting data.',
+		'High-risk questions, like deploying, pushing or deleting data.',
 		...(rule.match.maxRisk === 'low'
-			? ['Medium-risk asks, like installing packages or changing config.']
+			? ['Medium-risk questions, like installing packages or changing config.']
 			: []),
 		...(rule.match.kinds?.length === 1 && rule.match.kinds[0] === 'question'
 			? ['Choices, permission prompts and plan reviews.']
@@ -172,7 +178,7 @@ function judge(
 			note:
 				classification.risk === 'medium' && rule.match.maxRisk === 'low'
 					? 'Medium risk'
-					: 'Not the kind of ask this rule covers',
+					: 'Not the kind of question this rule covers',
 		};
 	if (decision.matchedRuleId !== rule.id)
 		return { verdict: 'other-rule', note: 'A rule above handles it' };
@@ -234,6 +240,85 @@ export function ruleFromAsk(
 		},
 		answer,
 	};
+}
+
+export interface RuleUsage {
+	answered: number;
+	undelivered: number;
+	/** Sent on to the user, also when the rule fits but may not answer. */
+	brought: number;
+	ignored: number;
+	/** Epoch ms of the newest one. */
+	last: number;
+}
+
+/** What each rule really did, by rule id. A reply that never arrived is not an answer. */
+export function ruleUsage(
+	decisions: readonly PianolaDecisionRecord[]
+): ReadonlyMap<string, RuleUsage> {
+	const byRule = new Map<string, RuleUsage>();
+	for (const record of decisions) {
+		const { matchedRuleId } = record.decision;
+		if (!matchedRuleId || record.dryRun) continue;
+		const usage = byRule.get(matchedRuleId) ?? {
+			answered: 0,
+			undelivered: 0,
+			brought: 0,
+			ignored: 0,
+			last: 0,
+		};
+		byRule.set(matchedRuleId, usage);
+		const { outcome } = explainDecision(record);
+		// Still on its way, or nobody knows: neither an answer nor a failure yet.
+		if (outcome === 'answered-by-rule') usage.answered += 1;
+		else if (outcome === 'failed' || outcome === 'unconfirmed') usage.undelivered += 1;
+		else if (outcome === 'ignored') usage.ignored += 1;
+		else usage.brought += 1;
+		usage.last = Math.max(usage.last, Date.parse(record.timestamp));
+	}
+	return byRule;
+}
+
+/** "Answered 2 times, 1 not delivered, last 8h ago". */
+export function describeUsage(usage: RuleUsage | undefined): string {
+	if (!usage) return 'Not used yet';
+	const times = (n: number): string => `${n} ${n === 1 ? 'time' : 'times'}`;
+	const parts = [
+		usage.answered > 0 ? `answered ${times(usage.answered)}` : '',
+		usage.undelivered > 0 ? `${usage.undelivered} not delivered` : '',
+		usage.brought > 0 ? `brought ${usage.brought} to you` : '',
+		usage.ignored > 0 ? `did nothing ${times(usage.ignored)}` : '',
+		`last ${formatRelativeTime(usage.last)}`,
+	].filter(Boolean);
+	const text = parts.join(', ');
+	return text[0].toUpperCase() + text.slice(1);
+}
+
+export interface RuleChange {
+	kind: 'added' | 'removed' | 'changed';
+	rule: PianolaRule;
+	/** The rule as it was, for `changed`. */
+	before?: PianolaRule;
+}
+
+/** What is different between two rule sets. Order alone counts as a change of the moved rule. */
+export function ruleChanges(
+	before: readonly PianolaRule[],
+	after: readonly PianolaRule[]
+): RuleChange[] {
+	const old = new Map(before.map((rule) => [rule.id, rule]));
+	const ids = new Set(after.map((rule) => rule.id));
+	const policy = ({ updatedAt: _touched, ...rest }: PianolaRule): string => canonicalJson(rest);
+	return [
+		...after.flatMap((rule): RuleChange[] => {
+			const was = old.get(rule.id);
+			if (!was) return [{ kind: 'added', rule }];
+			return policy(was) === policy(rule) ? [] : [{ kind: 'changed', rule, before: was }];
+		}),
+		...before
+			.filter((rule) => !ids.has(rule.id))
+			.map((rule): RuleChange => ({ kind: 'removed', rule })),
+	];
 }
 
 export interface RepeatedAsk {

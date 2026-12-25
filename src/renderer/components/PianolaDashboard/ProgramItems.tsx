@@ -1,11 +1,17 @@
-/** Program asks and stopped plan tasks: the cards that need a decision. */
+/** Program decisions and stopped plan tasks: the cards that need the user. */
 
 import { useId, useState } from 'react';
+import { ClipboardCheck, Flag, XCircle } from 'lucide-react';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { FailureNotice, PnlButton } from './controls';
+import { ConfirmRow, FailureNotice, Kind, PnlButton } from './controls';
 import type { AskRow, StuckTaskRow } from './programs';
 import { refreshPianolaFeed } from './usePianolaFeed';
+
+type Open = (agentId: string, tabId?: string) => void;
+
+/** Past this a result is folded. */
+const LONG_RESULT = 420;
 
 /**
  * Run a `window.maestro.pianola` mutation, then re-read the feed. A failure
@@ -33,38 +39,43 @@ export function usePianolaAction(): {
 	return { busy, error, run };
 }
 
-/** An open founder ask: decide it, with an optional note, or dismiss it. */
-export function AskCard({ ask }: { ask: AskRow }) {
+/** An open request from a program: decide it, with an optional note, or dismiss it. */
+export function AskCard({ ask, onOpen }: { ask: AskRow; onOpen: Open }) {
 	const [decision, setDecision] = useState('');
-	const [note, setNote] = useState('');
+	const [note, setNote] = useState<string | null>(null);
+	const [dismissing, setDismissing] = useState(false);
 	const { busy, error, run } = usePianolaAction();
 	const detailId = useId();
 	const urgent = ask.severity === 'critical' || ask.severity === 'high';
+	const { agentId } = ask;
 	const submit = (): void => {
 		const chosen = decision.trim();
 		if (chosen && !busy)
-			void run(() => window.maestro.pianola.resolveAsk(ask.id, chosen, note.trim() || undefined));
+			void run(() => window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined));
 	};
 	return (
 		<article className="pnl-card" aria-labelledby={detailId}>
 			<div className="pnl-card-head">
+				<Kind tone={urgent ? 'bad' : 'warn'} icon={Flag}>
+					{urgent ? 'Urgent decision' : 'Decision'}
+				</Kind>
 				<strong>{ask.programTitle ?? 'Pianola'}</strong>
-				{urgent && <span className="pnl-meta">Urgent</span>}
+				{ask.programTitle && <span className="pnl-meta">Program</span>}
 				<span className="pnl-meta">{formatRelativeTime(ask.since)}</span>
 			</div>
 			<div id={detailId}>
 				<div className="font-medium">{ask.title}</div>
 				{ask.detail && <div className="pnl-quote mt-1">{ask.detail}</div>}
-				{ask.requestedAction && <p className="pnl-why">{ask.requestedAction}</p>}
+				{ask.requestedAction && <p className="pnl-soft mt-1">Suggested: {ask.requestedAction}</p>}
 			</div>
 			<form
-				className="pnl-form mt-3"
+				className="pnl-reply"
 				onSubmit={(event) => {
 					event.preventDefault();
 					submit();
 				}}
 			>
-				<div className="pnl-two">
+				<div className="min-w-0 flex-1">
 					<input
 						className="pnl-field"
 						value={decision}
@@ -73,28 +84,53 @@ export function AskCard({ ask }: { ask: AskRow }) {
 						placeholder="Your decision"
 						onChange={(event) => setDecision(event.target.value)}
 					/>
-					<input
-						className="pnl-field"
-						value={note}
-						disabled={busy}
-						aria-label={`Note for ${ask.title}`}
-						placeholder="Note (optional)"
-						onChange={(event) => setNote(event.target.value)}
-					/>
+					{note !== null && (
+						<input
+							className="pnl-field mt-2"
+							autoFocus
+							value={note}
+							disabled={busy}
+							aria-label={`Note for ${ask.title}`}
+							placeholder="Note"
+							onChange={(event) => setNote(event.target.value)}
+						/>
+					)}
 				</div>
-				<div className="pnl-actions !mt-2">
-					<PnlButton type="submit" kind="primary" disabled={busy || !decision.trim()}>
-						Decide
-					</PnlButton>
+				<PnlButton type="submit" kind="primary" disabled={busy || !decision.trim()}>
+					Decide
+				</PnlButton>
+			</form>
+			{dismissing ? (
+				<ConfirmRow
+					confirm="Dismiss it"
+					cancel="Keep it here"
+					busy={busy}
+					onConfirm={() => void run(() => window.maestro.pianola.dismissAsk(ask.id))}
+					onCancel={() => setDismissing(false)}
+				>
+					This closes it without a decision. The program is not told.
+				</ConfirmRow>
+			) : (
+				<div className="pnl-card-foot">
+					{agentId && (
+						<PnlButton kind="quiet" onClick={() => onOpen(agentId, ask.tabId)}>
+							Open chat
+						</PnlButton>
+					)}
+					{note === null && (
+						<PnlButton kind="quiet" onClick={() => setNote('')}>
+							Add a note
+						</PnlButton>
+					)}
 					<PnlButton
 						kind="quiet"
-						disabled={busy}
-						onClick={() => void run(() => window.maestro.pianola.dismissAsk(ask.id))}
+						title="Close this without a decision"
+						onClick={() => setDismissing(true)}
 					>
 						Dismiss
 					</PnlButton>
 				</div>
-			</form>
+			)}
 			{error && (
 				<div className="mt-3">
 					<FailureNotice what="That did not work" error={error} />
@@ -104,64 +140,142 @@ export function AskCard({ ask }: { ask: AskRow }) {
 	);
 }
 
-/** A plan task that failed or needs review. Either can be sent back; only a failed one can be skipped. */
-export function StuckTaskCard({ task }: { task: StuckTaskRow }) {
-	const [mode, setMode] = useState<'idle' | 'revise' | 'skip'>('idle');
-	const [revision, setRevision] = useState('');
+/**
+ * A plan task that failed or waits for a review: what came out, who did it, and the
+ * ways on. Only a review can be approved, and only a failed task can be skipped.
+ */
+export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Open }) {
+	const failed = task.kind === 'failed';
+	const [mode, setMode] = useState<'idle' | 'revise' | 'restart' | 'skip'>('idle');
+	// A failed task starts over from its instructions. A reviewed one keeps them and
+	// gets the requested changes added.
+	const [revision, setRevision] = useState(failed ? (task.prompt ?? '') : '');
+	const [expanded, setExpanded] = useState(false);
 	const { busy, error, run } = usePianolaAction();
-	const { planId, taskId } = task;
+	const { planId, taskId, agentId, result, awaitingChecks } = task;
 	const titleId = useId();
+	const long = !!result && result.length > LONG_RESULT;
+	const restart = (prompt?: string): void => {
+		if (planId && taskId && !busy)
+			void run(() => window.maestro.pianola.revisePlanTask(planId, taskId, prompt));
+	};
+	const openResult = agentId && (
+		<PnlButton kind={failed ? 'quiet' : undefined} onClick={() => onOpen(agentId, task.tabId)}>
+			{failed ? 'Open chat' : 'Open the work'}
+		</PnlButton>
+	);
 	return (
 		<article className="pnl-card" aria-labelledby={titleId}>
 			<div className="pnl-card-head">
+				{failed ? (
+					<Kind tone="bad" icon={XCircle}>
+						Task failed
+					</Kind>
+				) : (
+					<Kind tone="warn" icon={ClipboardCheck}>
+						Review
+					</Kind>
+				)}
 				<strong id={titleId}>{task.title}</strong>
-				<span className="pnl-meta">
-					{task.kind === 'failed' ? 'Task failed' : 'Task needs review'}
-				</span>
 				<span className="pnl-meta">{formatRelativeTime(task.since)}</span>
 			</div>
-			{task.detail && <div className="pnl-quote">{task.detail}</div>}
-			{task.programTitle && <div className="pnl-meta">{task.programTitle}</div>}
+			<div className="pnl-meta">
+				{[
+					task.agentName ? `${failed ? 'Tried' : 'Done'} by ${task.agentName}` : '',
+					task.programTitle ? `for the ${task.programTitle} program` : '',
+				]
+					.filter(Boolean)
+					.join(' ')}
+			</div>
+			{task.detail && <div className="pnl-quote mt-1">{task.detail}</div>}
+			{result ? (
+				<div className="pnl-result">
+					<div className="pnl-meta">{task.agentName ?? 'The agent'} said at the end</div>
+					<div className="pnl-quote" data-clamped={(long && !expanded) || undefined}>
+						{result}
+					</div>
+					{long && (
+						<PnlButton kind="quiet" onClick={() => setExpanded((value) => !value)}>
+							{expanded ? 'Show less' : 'Show all of it'}
+						</PnlButton>
+					)}
+				</div>
+			) : (
+				!task.detail && (
+					<p className="pnl-soft mt-1">
+						{agentId
+							? 'Its chat holds no closing message. Open the work to see what was done.'
+							: 'The agent that did this is gone, so there is no result to show.'}
+					</p>
+				)
+			)}
+			{awaitingChecks && (
+				<p className="pnl-why">
+					{awaitingChecks.length > 0
+						? `It still has to pass: ${awaitingChecks.join(', ')}. When that passes, this closes by itself.`
+						: 'It has open findings. When they are settled, this closes by itself.'}
+				</p>
+			)}
 			{planId && taskId && mode === 'idle' && (
 				<div className="pnl-actions mt-3">
+					{!failed && !awaitingChecks && (
+						<PnlButton
+							kind="primary"
+							disabled={busy}
+							title="Accept it as it is, so the tasks after it can start"
+							onClick={() => void run(() => window.maestro.pianola.approvePlanTask(planId, taskId))}
+						>
+							Approve
+						</PnlButton>
+					)}
+					{!failed && openResult}
+					<PnlButton disabled={busy} onClick={() => setMode('revise')}>
+						{failed ? 'Change and restart' : 'Ask for changes'}
+					</PnlButton>
 					<PnlButton
+						kind="quiet"
 						disabled={busy}
-						onClick={() => void run(() => window.maestro.pianola.revisePlanTask(planId, taskId))}
+						onClick={() => (failed ? restart() : setMode('restart'))}
 					>
 						Restart
 					</PnlButton>
-					<PnlButton kind="quiet" disabled={busy} onClick={() => setMode('revise')}>
-						Change instructions
-					</PnlButton>
-					{task.kind === 'failed' && (
+					{failed && (
 						<PnlButton kind="quiet" disabled={busy} onClick={() => setMode('skip')}>
 							Skip task
 						</PnlButton>
 					)}
+					{failed && openResult}
 				</div>
 			)}
-			{mode === 'revise' && planId && taskId && (
+			{mode === 'revise' && (
 				<form
 					className="mt-3"
 					onSubmit={(event) => {
 						event.preventDefault();
-						const prompt = revision.trim();
-						if (prompt && !busy)
-							void run(() => window.maestro.pianola.revisePlanTask(planId, taskId, prompt));
+						const text = revision.trim();
+						if (!text) return;
+						restart(
+							failed || !task.prompt
+								? text
+								: `${task.prompt}\n\nChanges asked for after a review of the first result:\n${text}`
+						);
 					}}
 				>
-					<textarea
-						className="pnl-field"
-						rows={3}
-						autoFocus
-						value={revision}
-						aria-label={`New instructions for ${task.title}`}
-						placeholder="New instructions for this task"
-						onChange={(event) => setRevision(event.target.value)}
-					/>
+					<label>
+						<span className="pnl-label">
+							{failed ? 'Instructions for the next try' : 'What should be different?'}
+						</span>
+						<textarea
+							className="pnl-field"
+							rows={3}
+							autoFocus
+							value={revision}
+							onChange={(event) => setRevision(event.target.value)}
+						/>
+					</label>
 					<div className="pnl-actions mt-2">
 						<PnlButton type="submit" kind="primary" disabled={busy || !revision.trim()}>
-							Restart with these
+							{failed ? 'Restart with these' : 'Send it back'}
 						</PnlButton>
 						<PnlButton kind="quiet" onClick={() => setMode('idle')}>
 							Cancel
@@ -169,20 +283,28 @@ export function StuckTaskCard({ task }: { task: StuckTaskRow }) {
 					</div>
 				</form>
 			)}
+			{mode === 'restart' && (
+				<ConfirmRow
+					confirm="Restart task"
+					cancel="Keep the result"
+					busy={busy}
+					onConfirm={() => restart()}
+					onCancel={() => setMode('idle')}
+				>
+					The task runs again from its first instructions. Files it changed stay as they are.
+				</ConfirmRow>
+			)}
 			{mode === 'skip' && planId && taskId && (
-				<div className="pnl-actions mt-3">
-					<span>Tasks that depend on it stay blocked.</span>
-					<PnlButton
-						kind="danger"
-						disabled={busy}
-						onClick={() => void run(() => window.maestro.pianola.skipPlanTask(planId, taskId))}
-					>
-						Skip it
-					</PnlButton>
-					<PnlButton kind="quiet" onClick={() => setMode('idle')}>
-						Keep it
-					</PnlButton>
-				</div>
+				<ConfirmRow
+					confirm="Skip task"
+					cancel="Keep it"
+					danger
+					busy={busy}
+					onConfirm={() => void run(() => window.maestro.pianola.skipPlanTask(planId, taskId))}
+					onCancel={() => setMode('idle')}
+				>
+					Tasks that depend on it stay blocked.
+				</ConfirmRow>
 			)}
 			{error && (
 				<div className="mt-3">

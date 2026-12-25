@@ -1,10 +1,16 @@
 /** Everything waiting on the user, answerable in place. */
 
-import { useId, useRef, useState } from 'react';
-import { ShieldAlert, ShieldQuestion } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import {
+	AlertTriangle,
+	HelpCircle,
+	KeyRound,
+	MailWarning,
+	ShieldAlert,
+	ShieldQuestion,
+} from 'lucide-react';
 import { isAskToastTitle } from '../../../shared/pianola/ask-toast';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
-import { highRiskEvidence } from '../../../shared/pianola/pianola-risk';
 import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
@@ -15,16 +21,11 @@ import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { Notice, PnlButton, Section } from './controls';
-import {
-	countNeeds,
-	type NeedsData,
-	type OpenQuestion,
-	type StoppedChat,
-	type WaitingChat,
-} from './needs';
+import { ConfirmRow, Kind, Notice, PnlButton, Section } from './controls';
+import type { EarlierReply, NeedsData, OpenQuestion, Stoppage, WaitingChat } from './needs';
 import type { AskRow, StuckTaskRow } from './programs';
 import { AskCard, StuckTaskCard } from './ProgramItems';
+import { explainHighRisk } from './riskText';
 import { startManualReauth } from '../../stores/authOutageStore';
 import { useModalStore } from '../../stores/modalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -32,10 +33,10 @@ import { describeFailure } from './failure';
 import { refreshPianolaFeed } from './usePianolaFeed';
 
 const LIST_MARKER = /^\s*(?:[-*•]|\(?[\dA-Za-z][.)])\s+/;
-/** Past this the message is folded; most asks are a few lines. */
+/** Past this the message is folded; most questions are a few lines. */
 const LONG_TEXT = 420;
 
-/** A high-risk ask leaves a toast up until it is closed. Settling the ask closes it. */
+/** A high-risk question leaves a toast up until it is closed. Settling it closes the toast. */
 function withdrawToast(tabId: string): void {
 	const { toasts, removeToast } = useNotificationStore.getState();
 	for (const toast of toasts)
@@ -51,10 +52,26 @@ function explainRefusal(error: string): string {
 	return describeFailure('Not sent', error).message;
 }
 
+/** What became of the reply on record: sent and lost, or sent and unconfirmed. */
+function describeEarlierReply({ text, from, fate }: EarlierReply, rule?: PianolaRule): string {
+	const who =
+		from === 'you'
+			? 'Your answer'
+			: from === 'judge'
+				? 'The judged answer'
+				: rule
+					? `The answer from your rule "${ruleTitle(rule)}"`
+					: 'The answer from a rule';
+	return fate === 'refused'
+		? `${who} did not reach the agent: "${text}"`
+		: `${who} may or may not have arrived: "${text}". Read the chat before you reply, so the agent does not get it twice.`;
+}
+
 function QuestionCard({
 	question,
 	timesAsked,
 	rule,
+	focused,
 	onOpen,
 	onMakeRule,
 }: {
@@ -63,6 +80,8 @@ function QuestionCard({
 	rule?: PianolaRule;
 	/** How often this same question came up in the recorded history. */
 	timesAsked: number;
+	/** The user came here for this card. */
+	focused: boolean;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 }) {
@@ -70,9 +89,21 @@ function QuestionCard({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [expanded, setExpanded] = useState(false);
+	const [dismissing, setDismissing] = useState(false);
+	const cardRef = useRef<HTMLElement>(null);
 	const fieldRef = useRef<HTMLTextAreaElement>(null);
 	const textId = useId();
 	useAutosizeTextarea({ textareaRef: fieldRef, value: answer, maxHeight: 160 });
+	useEffect(() => {
+		if (!focused) return;
+		cardRef.current?.scrollIntoView({ block: 'center' });
+		cardRef.current?.focus();
+	}, [focused]);
+
+	const { highRisk, earlierReply } = question;
+	// "Send again" is the quick reply when there is one to repeat.
+	const choices = earlierReply?.fate === 'refused' ? [] : question.choices;
+	const risky = choices.some((choice) => choice.risky && choice.text === answer.trim());
 
 	const resolve = async (
 		resolution: { answer: string } | { dismiss: true },
@@ -96,8 +127,8 @@ function QuestionCard({
 			setBusy(false);
 		}
 	};
-	const send = (): void => {
-		const text = answer.trim();
+	const send = (raw: string): void => {
+		const text = raw.trim();
 		if (!text || busy) return;
 		const done = `Answer sent to ${question.agentName}`;
 		if (question.reply === 'tracked') {
@@ -111,23 +142,37 @@ function QuestionCard({
 		} else setError('Not sent: that chat is closed.');
 	};
 
-	const mention = question.highRisk ? highRiskEvidence(question.text) : null;
-	const { why, outcome } = explainDecision(question.record, rule && ruleTitle(rule));
+	const { why } = explainDecision(question.record, rule && ruleTitle(rule));
 	// An option that is a button below does not need its list line as well.
 	const body =
 		question.reply === 'chat'
 			? question.text
 			: question.text
 					.split('\n')
-					.filter((line) => !question.options.includes(line.replace(LIST_MARKER, '').trim()))
+					.filter(
+						(line) =>
+							!choices.some((choice) => choice.text === line.replace(LIST_MARKER, '').trim())
+					)
 					.join('\n')
 					.trimEnd();
 	const long = body.length > LONG_TEXT;
-	const Icon = question.highRisk ? ShieldAlert : ShieldQuestion;
 
 	return (
-		<article className="pnl-card" aria-labelledby={textId}>
+		<article ref={cardRef} tabIndex={-1} className="pnl-card" aria-labelledby={textId}>
 			<div className="pnl-card-head">
+				{highRisk ? (
+					<Kind tone="bad" icon={ShieldAlert}>
+						High risk
+					</Kind>
+				) : earlierReply?.fate === 'refused' ? (
+					<Kind tone="bad" icon={MailWarning}>
+						Not delivered
+					</Kind>
+				) : (
+					<Kind tone="warn" icon={HelpCircle}>
+						Question
+					</Kind>
+				)}
 				<strong>{question.agentName}</strong>
 				{question.chatName && <span className="pnl-meta pnl-truncate">{question.chatName}</span>}
 				<span className="pnl-meta">{formatRelativeTime(question.since)}</span>
@@ -149,32 +194,51 @@ function QuestionCard({
 					{expanded ? 'Show less' : 'Show all of it'}
 				</PnlButton>
 			)}
-			<div className="pnl-why" data-tone={question.highRisk ? 'bad' : 'warn'}>
-				<Icon className="w-3.5 h-3.5" aria-hidden="true" />
-				<span>
-					{question.highRisk
-						? mention
-							? `High risk, because it mentions "${mention}". These always come to you.`
-							: 'High risk, because of something earlier in this turn. These always come to you.'
-						: why}
-					{timesAsked > 1 && ` Asked ${timesAsked} times so far.`}
-				</span>
-			</div>
+			{earlierReply && (
+				<div className="mt-3">
+					<Notice
+						tone="warning"
+						action={
+							// Only a reply that certainly did not arrive may go out again, and only by hand.
+							earlierReply.fate === 'refused' &&
+							question.reply !== 'chat' && (
+								<PnlButton disabled={busy} onClick={() => send(earlierReply.text)}>
+									Send again
+								</PnlButton>
+							)
+						}
+					>
+						{describeEarlierReply(earlierReply, rule)}
+					</Notice>
+				</div>
+			)}
+			{(highRisk || !earlierReply) && (
+				<div className="pnl-why" data-tone={highRisk ? 'bad' : 'warn'}>
+					{!highRisk && <ShieldQuestion className="w-3.5 h-3.5" aria-hidden="true" />}
+					<span>
+						{highRisk ? explainHighRisk(question.text) : why}
+						{timesAsked > 1 && ` Asked ${timesAsked} times so far.`}
+					</span>
+				</div>
+			)}
 			{question.reply !== 'chat' ? (
 				<>
-					{question.options.length > 0 && (
-						<div className="pnl-options" role="group" aria-label="Offered answers">
-							{question.options.map((option) => (
+					{choices.length > 0 && (
+						<div className="pnl-options" role="group" aria-label="Quick replies">
+							{choices.map((choice) => (
 								<PnlButton
-									key={option}
-									aria-pressed={answer === option}
-									title={option}
+									key={choice.text}
+									kind={choice.risky && 'danger'}
+									aria-pressed={answer === choice.text}
+									title={choice.text}
 									onClick={() => {
-										setAnswer(option);
-										fieldRef.current?.focus();
+										setAnswer(choice.text);
+										// A high-risk reply leaves by its own button, never by an Enter
+										// that happens to land in the field.
+										if (!highRisk) fieldRef.current?.focus();
 									}}
 								>
-									<span className="pnl-truncate">{option}</span>
+									<span className="pnl-truncate">{choice.text}</span>
 								</PnlButton>
 							))}
 						</div>
@@ -183,7 +247,7 @@ function QuestionCard({
 						className="pnl-reply"
 						onSubmit={(event) => {
 							event.preventDefault();
-							send();
+							send(answer);
 						}}
 					>
 						<textarea
@@ -197,93 +261,137 @@ function QuestionCard({
 							placeholder={`Answer ${question.agentName}`}
 							onChange={(event) => setAnswer(event.target.value)}
 							onKeyDown={(event) => {
-								if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+								if (
+									event.key === 'Enter' &&
+									!highRisk &&
+									!event.shiftKey &&
+									!event.nativeEvent.isComposing
+								) {
 									event.preventDefault();
-									send();
+									send(answer);
 								}
 							}}
 						/>
-						<PnlButton type="submit" kind="primary" disabled={busy || !answer.trim()}>
-							{busy ? 'Sending' : 'Send'}
+						<PnlButton
+							type="submit"
+							kind={risky ? 'danger-solid' : 'primary'}
+							disabled={busy || !answer.trim()}
+						>
+							{busy ? 'Sending' : risky ? 'Send yes' : 'Send'}
 						</PnlButton>
 					</form>
 				</>
 			) : (
-				outcome !== 'unconfirmed' && <p className="pnl-why">Answer this one in its chat.</p>
+				earlierReply?.fate !== 'uncertain' && (
+					<p className="pnl-why">
+						{question.agentName} is holding for this reply, so answer it in its chat.
+					</p>
+				)
 			)}
 			{error && (
 				<div className="mt-3">
 					<Notice tone="error">{error}</Notice>
 				</div>
 			)}
-			<div className="pnl-card-foot">
-				<PnlButton kind="quiet" onClick={() => onOpen(question.agentId, question.tabId)}>
-					Open chat
-				</PnlButton>
-				{!question.highRisk && (
-					<PnlButton
-						kind="quiet"
-						title="Write a rule so Pianola answers this next time"
-						onClick={() => onMakeRule(question.record, answer.trim())}
-					>
-						Make a rule
+			{dismissing ? (
+				<ConfirmRow
+					confirm="Dismiss it"
+					cancel="Keep it here"
+					busy={busy}
+					onConfirm={() => void resolve({ dismiss: true }, 'Question dismissed. Nothing was sent.')}
+					onCancel={() => setDismissing(false)}
+				>
+					Nothing is sent. {question.agentName} keeps waiting for an answer.
+				</ConfirmRow>
+			) : (
+				<div className="pnl-card-foot">
+					<PnlButton kind="quiet" onClick={() => onOpen(question.agentId, question.tabId)}>
+						Open chat
 					</PnlButton>
-				)}
-				{isDismissible(question.record) && (
-					<PnlButton
-						kind="quiet"
-						disabled={busy}
-						title="Close this question without replying"
-						onClick={() => void resolve({ dismiss: true }, 'Question dismissed')}
-					>
-						Dismiss
-					</PnlButton>
-				)}
-			</div>
+					{!highRisk && (
+						<PnlButton
+							kind="quiet"
+							title="Write a rule so Pianola answers this next time"
+							onClick={() => onMakeRule(question.record, answer.trim())}
+						>
+							Make a rule
+						</PnlButton>
+					)}
+					{isDismissible(question.record) && (
+						<PnlButton
+							kind="quiet"
+							title="Close this without a reply. The agent keeps waiting."
+							onClick={() => setDismissing(true)}
+						>
+							Dismiss
+						</PnlButton>
+					)}
+				</div>
+			)}
 		</article>
 	);
 }
 
-/** An agent whose last turn failed: what stopped it, and the way back. */
+const nameList = (names: readonly string[]): string =>
+	names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/** One thing that stops one or more agents: a sign-in they share, or a failed turn. */
 function StoppedCard({
-	chat,
+	stoppage: { chats },
 	onOpen,
 }: {
-	chat: StoppedChat;
+	stoppage: Stoppage;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	const textId = useId();
-	const where = isWebDesktop() ? ' in the desktop app' : '';
+	const [first] = chats;
+	const judges = chats.some((chat) => chat.judges);
+	const idle = chats.filter((chat) => !chat.judges).map((chat) => chat.agentName);
+	const lines: string[] = [];
+	if (first.signedOut) {
+		if (idle.length > 0)
+			lines.push(
+				`${nameList(idle)} cannot work until you sign in again${isWebDesktop() ? ' in the desktop app' : ''}. Then repeat the last message there.`
+			);
+	} else lines.push(first.text);
+	if (judges)
+		lines.push(
+			'Nothing is judged meanwhile. Your rules still answer, and every other question comes to you.'
+		);
 	return (
 		<article className="pnl-card" aria-labelledby={textId}>
 			<div className="pnl-card-head">
-				<strong>{chat.agentName}</strong>
-				<span className="pnl-meta">{chat.signedOut ? 'Signed out' : 'Stopped on an error'}</span>
-				<span className="pnl-meta">{formatRelativeTime(chat.since)}</span>
+				<Kind tone="bad" icon={first.signedOut ? KeyRound : AlertTriangle}>
+					{first.signedOut ? 'Signed out' : 'Stopped'}
+				</Kind>
+				<strong>{first.signedOut ? first.provider : first.agentName}</strong>
+				<span className="pnl-meta">{formatRelativeTime(first.since)}</span>
 			</div>
 			<div id={textId} className="pnl-quote">
-				{!chat.signedOut
-					? chat.text
-					: chat.judges
-						? `${chat.provider} is signed out, so ${chat.agentName} cannot judge questions. They come to you until you sign in again${where}.`
-						: `${chat.provider} is signed out, so this agent cannot work. Sign in again${where}, then repeat your last message.`}
-				{!chat.signedOut && chat.judges && ' Questions it would judge come to you.'}
+				{lines.join(' ')}
 			</div>
-			<div className="pnl-card-foot">
-				{chat.signedOut && !isWebDesktop() && (
+			<div className="pnl-actions mt-3">
+				{first.signedOut && !isWebDesktop() && (
 					<PnlButton
+						kind="primary"
 						onClick={() => {
-							const { providerKey } = startManualReauth(chat.agentId);
+							const { providerKey } = startManualReauth(first.agentId);
 							if (providerKey)
 								useModalStore.getState().openModal('reauth', { providerKey, startLogin: true });
 						}}
 					>
-						Sign in to {chat.provider}
+						Sign in to {first.provider}
 					</PnlButton>
 				)}
-				<PnlButton kind="quiet" onClick={() => onOpen(chat.agentId, chat.tabId)}>
-					Open chat
-				</PnlButton>
+				{chats.map((chat) => (
+					<PnlButton
+						key={chat.agentId}
+						kind="quiet"
+						onClick={() => onOpen(chat.agentId, chat.tabId)}
+					>
+						{chats.length > 1 ? `Open ${chat.agentName}` : 'Open chat'}
+					</PnlButton>
+				))}
 			</div>
 		</article>
 	);
@@ -316,47 +424,52 @@ function ChatRow({
 
 export function NeedsYou({
 	needs,
-	incomplete,
+	count,
+	idleText,
 	asks,
 	stuckTasks,
+	approval,
 	decisions,
 	rules,
+	focusId,
 	onOpen,
 	onMakeRule,
 }: {
 	needs: NeedsData;
-	/** A read failed, so an empty list proves nothing. */
-	incomplete: boolean;
+	/** How many cards there are, the number every other surface shows. */
+	count: number;
+	/** What an empty list means in the present state. */
+	idleText: string;
 	asks: AskRow[];
 	stuckTasks: StuckTaskRow[];
+	/** The card that asks for a new approval of changed rules. */
+	approval?: ReactNode;
 	decisions: readonly PianolaDecisionRecord[];
 	rules: readonly PianolaRule[];
+	/** The question the user came here to answer. */
+	focusId?: string;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 }) {
 	const { questions, prompts, stopped, earlier } = needs;
-	const open = countNeeds(needs) + asks.length + stuckTasks.length;
 	return (
 		<div>
 			<Section title="Needs you">
-				{open === 0 ? (
-					<p className="pnl-soft">
-						{incomplete
-							? 'Pianola cannot tell whether an agent is waiting. Check your chats until this is fixed.'
-							: 'Nothing is waiting. When a watched agent stops to ask you something, the question shows up here and you can answer it in place.'}
-					</p>
+				{count === 0 ? (
+					<p className="pnl-soft">{idleText}</p>
 				) : (
 					<div className="pnl-stack">
-						{stopped.map((chat) => (
-							<StoppedCard key={chat.agentId} chat={chat} onOpen={onOpen} />
+						{stopped.map((stoppage) => (
+							<StoppedCard key={stoppage.key} stoppage={stoppage} onOpen={onOpen} />
 						))}
 						{asks.map((ask) => (
-							<AskCard key={ask.id} ask={ask} />
+							<AskCard key={ask.id} ask={ask} onOpen={onOpen} />
 						))}
 						{questions.map((question) => (
 							<QuestionCard
 								key={question.id}
 								question={question}
+								focused={question.id === focusId}
 								rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
 								timesAsked={
 									decisions.filter(
@@ -369,8 +482,9 @@ export function NeedsYou({
 								onMakeRule={onMakeRule}
 							/>
 						))}
+						{approval}
 						{stuckTasks.map((task) => (
-							<StuckTaskCard key={task.key} task={task} />
+							<StuckTaskCard key={task.key} task={task} onOpen={onOpen} />
 						))}
 						{prompts.length > 0 && (
 							<ul className="pnl-rows">

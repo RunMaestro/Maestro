@@ -20,7 +20,13 @@ import {
 	readPianolaDecisions,
 	getPianolaProfile,
 } from '../services/pianola-store';
+import { readSettingValue } from '../services/storage';
 import { MaestroClient } from '../services/maestro-client';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+} from '../../shared/pianola/judge-answers';
+import type { PianolaProfileEntry } from '../../shared/pianola/storage';
 import { requestPianolaMemory } from './pianola-memory';
 import type { MemoryPacket } from '../../shared/pianola/memory';
 import { runDispatch } from './dispatch';
@@ -122,6 +128,13 @@ export function ensurePianolaEnabled(json?: boolean): void {
  */
 export function pianolaEnabledNow(): boolean {
 	return isEncoreEnabled('pianola');
+}
+
+/** The decision profile to judge from, or null while the user has judging switched off. */
+export function judgingProfile(projectPath?: string): PianolaProfileEntry | null {
+	return judgeAnswersAllowed(readSettingValue(PIANOLA_JUDGE_ANSWERS_SETTING))
+		? getPianolaProfile(projectPath).entry
+		: null;
 }
 
 /**
@@ -298,8 +311,9 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 	// stays purely rule-driven and uncovered asks escalate to the user as before.
 	const pianolaAgentId = process.env.MAESTRO_AGENT_ID;
 	if (pianolaAgentId) {
-		deps.resolveProfile = (projectPath) => getPianolaProfile(projectPath).entry;
+		deps.resolveProfile = judgingProfile;
 		deps.resolveContext = async (query, projectPath) => {
+			if (!judgeAnswersAllowed(readSettingValue(PIANOLA_JUDGE_ANSWERS_SETTING))) return null;
 			const packet = await requestPianolaMemory<MemoryPacket>({
 				action: 'recall',
 				query: { query, projectPath },
