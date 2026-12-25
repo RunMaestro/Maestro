@@ -79,6 +79,10 @@ export interface ActiveProcess {
 	cueEventType?: string;
 	/** Child processes running inside this process (e.g., commands in a terminal shell) */
 	childProcesses?: Array<{ pid: number; command: string }>;
+	/** CPU of the process and its descendants; 100 is one core. Needs `includeUsage`. */
+	cpuPercent?: number;
+	/** Resident memory of the process and its descendants. Needs `includeUsage`. */
+	memoryBytes?: number;
 }
 
 /**
@@ -217,6 +221,7 @@ export function createProcessCoreApi() {
 		 */
 		getActiveProcesses: (options?: {
 			includeChildProcesses?: boolean;
+			includeUsage?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

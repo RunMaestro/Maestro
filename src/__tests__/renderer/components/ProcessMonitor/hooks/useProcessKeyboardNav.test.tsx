@@ -2,133 +2,103 @@ import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type React from 'react';
 import { useProcessKeyboardNav } from '../../../../../renderer/components/ProcessMonitor/hooks/useProcessKeyboardNav';
-import type { ProcessNode } from '../../../../../renderer/components/ProcessMonitor/types';
+import type {
+	ProcessBand,
+	ProcessRow,
+	ProcessTableEntry,
+} from '../../../../../renderer/components/ProcessMonitor/types';
 
-const tree: ProcessNode[] = [
-	{
-		id: 'g',
-		type: 'group',
-		label: 'g',
-		children: [
-			{
-				id: 's',
-				type: 'session',
-				label: 's',
-				children: [
-					{
-						id: 'p',
-						type: 'process',
-						label: 'p',
-						processSessionId: 'session-1-ai-tab-a',
-						pid: 100,
-					},
-				],
-			},
-		],
-	},
+const row = { id: 'p' } as ProcessRow;
+const band: ProcessBand = { id: 'g', label: 'g', rows: [row] };
+
+const openEntries: ProcessTableEntry[] = [
+	{ kind: 'band', id: 'g', band, isCollapsed: false },
+	{ kind: 'row', id: 'p', row, bandId: 'g' },
 ];
+const foldedEntries: ProcessTableEntry[] = [{ kind: 'band', id: 'g', band, isCollapsed: true }];
 
-const mkEvent = (key: string): React.KeyboardEvent =>
-	({
+const press = (
+	key: string,
+	overrides: Partial<Parameters<typeof useProcessKeyboardNav>[0]> = {},
+	eventOverrides: Partial<React.KeyboardEvent> = {}
+) => {
+	const input = {
+		entries: openEntries,
+		selectedId: null as string | null,
+		setSelectedId: vi.fn(),
+		openDetail: vi.fn(),
+		toggleBand: vi.fn(),
+		refresh: vi.fn(),
+		...overrides,
+	};
+	const event = {
 		key,
+		target: document.createElement('div'),
 		preventDefault: vi.fn(),
-	}) as unknown as React.KeyboardEvent;
-
-const mkInput = (overrides: Partial<Parameters<typeof useProcessKeyboardNav>[0]> = {}) => ({
-	tree,
-	expandedIds: new Set<string>(['g', 's']),
-	selectedNodeId: null as string | null,
-	setSelectedNodeId: vi.fn(),
-	openProcessDetail: vi.fn(),
-	toggleNode: vi.fn(),
-	refresh: vi.fn(),
-	...overrides,
-});
+		...eventOverrides,
+	} as unknown as React.KeyboardEvent;
+	const { result } = renderHook(() => useProcessKeyboardNav(input));
+	result.current.onKeyDown(event);
+	return { ...input, event };
+};
 
 describe('useProcessKeyboardNav', () => {
-	it('does nothing when there are no visible nodes', () => {
-		const input = mkInput({ tree: [], expandedIds: new Set() });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowDown'));
-		expect(input.setSelectedNodeId).not.toHaveBeenCalled();
+	it('does nothing on arrows when the table is empty', () => {
+		expect(press('ArrowDown', { entries: [] }).setSelectedId).not.toHaveBeenCalled();
 	});
 
-	it('ArrowDown selects the first visible node when nothing is selected', () => {
-		const input = mkInput();
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowDown'));
-		expect(input.setSelectedNodeId).toHaveBeenCalledWith('g');
+	it('ArrowDown and ArrowUp enter the list from its ends', () => {
+		expect(press('ArrowDown').setSelectedId).toHaveBeenCalledWith('g');
+		expect(press('ArrowUp').setSelectedId).toHaveBeenCalledWith('p');
 	});
 
-	it('ArrowDown advances selection forward', () => {
-		const input = mkInput({ selectedNodeId: 'g' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowDown'));
-		expect(input.setSelectedNodeId).toHaveBeenCalledWith('s');
+	it('ArrowDown and ArrowUp step through headings and rows, stopping at the ends', () => {
+		expect(press('ArrowDown', { selectedId: 'g' }).setSelectedId).toHaveBeenCalledWith('p');
+		expect(press('ArrowUp', { selectedId: 'p' }).setSelectedId).toHaveBeenCalledWith('g');
+		expect(press('ArrowDown', { selectedId: 'p' }).setSelectedId).not.toHaveBeenCalled();
 	});
 
-	it('ArrowUp moves selection backward', () => {
-		const input = mkInput({ selectedNodeId: 's' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowUp'));
-		expect(input.setSelectedNodeId).toHaveBeenCalledWith('g');
+	it('ArrowRight unfolds a folded heading, then steps into it', () => {
+		const folded = press('ArrowRight', { entries: foldedEntries, selectedId: 'g' });
+		expect(folded.toggleBand).toHaveBeenCalledWith('g');
+		const open = press('ArrowRight', { selectedId: 'g' });
+		expect(open.toggleBand).not.toHaveBeenCalled();
+		expect(open.setSelectedId).toHaveBeenCalledWith('p');
 	});
 
-	it('ArrowRight expands a collapsed group via toggleNode', () => {
-		const input = mkInput({ selectedNodeId: 'g', expandedIds: new Set() });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowRight'));
-		expect(input.toggleNode).toHaveBeenCalledWith('g');
+	it('ArrowLeft climbs from a row to its heading, then folds it', () => {
+		expect(press('ArrowLeft', { selectedId: 'p' }).setSelectedId).toHaveBeenCalledWith('g');
+		expect(press('ArrowLeft', { selectedId: 'g' }).toggleBand).toHaveBeenCalledWith('g');
 	});
 
-	it('ArrowRight on an expanded group moves selection to the first child', () => {
-		const input = mkInput({ selectedNodeId: 'g', expandedIds: new Set(['g']) });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowRight'));
-		expect(input.setSelectedNodeId).toHaveBeenCalledWith('s');
+	it.each(['Enter', ' '])('%j opens a row and toggles a heading', (key) => {
+		expect(press(key, { selectedId: 'p' }).openDetail).toHaveBeenCalledWith(row);
+		expect(press(key, { selectedId: 'g' }).toggleBand).toHaveBeenCalledWith('g');
 	});
 
-	it('ArrowLeft on an expanded node collapses via toggleNode', () => {
-		const input = mkInput({ selectedNodeId: 'g', expandedIds: new Set(['g', 's']) });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowLeft'));
-		expect(input.toggleNode).toHaveBeenCalledWith('g');
+	it('R refreshes, even with nothing listed', () => {
+		expect(press('r', { entries: [] }).refresh).toHaveBeenCalledTimes(1);
+		expect(press('R').refresh).toHaveBeenCalledTimes(1);
 	});
 
-	it('ArrowLeft on a leaf moves selection to its parent', () => {
-		const input = mkInput({ selectedNodeId: 'p' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('ArrowLeft'));
-		expect(input.setSelectedNodeId).toHaveBeenCalledWith('s');
+	it('leaves typing in the filter box alone', () => {
+		const target = document.createElement('input');
+		const { refresh, event } = press('r', {}, { target });
+		expect(refresh).not.toHaveBeenCalled();
+		expect(event.preventDefault).not.toHaveBeenCalled();
 	});
 
-	it('Enter on a process node opens the detail view', () => {
-		const input = mkInput({ selectedNodeId: 'p' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('Enter'));
-		expect(input.openProcessDetail).toHaveBeenCalledWith(expect.objectContaining({ id: 'p' }));
+	it('leaves Enter on a focused button to the button', () => {
+		const target = document.createElement('button');
+		const { openDetail, event } = press('Enter', { selectedId: 'p' }, { target });
+		expect(openDetail).not.toHaveBeenCalled();
+		expect(event.preventDefault).not.toHaveBeenCalled();
 	});
 
-	it('Enter on a group toggles expand/collapse', () => {
-		const input = mkInput({ selectedNodeId: 'g' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('Enter'));
-		expect(input.toggleNode).toHaveBeenCalledWith('g');
-	});
-
-	it('Space behaves identically to Enter', () => {
-		const input = mkInput({ selectedNodeId: 'g' });
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent(' '));
-		expect(input.toggleNode).toHaveBeenCalledWith('g');
-	});
-
-	it('R triggers refresh', () => {
-		const input = mkInput();
-		const { result } = renderHook(() => useProcessKeyboardNav(input));
-		result.current.onKeyDown(mkEvent('R'));
-		expect(input.refresh).toHaveBeenCalledTimes(1);
-		result.current.onKeyDown(mkEvent('r'));
-		expect(input.refresh).toHaveBeenCalledTimes(2);
+	it('ignores a key another control already handled, and app shortcuts', () => {
+		expect(
+			press('ArrowLeft', { selectedId: 'g' }, { defaultPrevented: true }).toggleBand
+		).not.toHaveBeenCalled();
+		expect(press('r', {}, { metaKey: true }).refresh).not.toHaveBeenCalled();
 	});
 });

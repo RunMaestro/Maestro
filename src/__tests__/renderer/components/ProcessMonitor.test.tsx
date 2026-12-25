@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tests for ProcessMonitor component
- * Tests: formatRuntime helper, process tree building, keyboard navigation,
- * expand/collapse, kill process confirmation, session navigation
+ * Tests: runtime formatting, totals, filter, sort and grouping, layer stack,
+ * refresh, kill process confirmation, session navigation
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -11,19 +11,20 @@ import { ProcessMonitor } from '../../../renderer/components/ProcessMonitor';
 import type { Session, Group, Theme } from '../../../renderer/types';
 
 // Mock lucide-react icons
-vi.mock('lucide-react', () => ({
+vi.mock('lucide-react', async (importOriginal) => ({
+	...(await importOriginal<typeof import('lucide-react')>()),
 	ChevronRight: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<span data-testid="chevron-right" className={className} style={style}>
 			▶
 		</span>
 	),
-	ChevronDown: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="chevron-down" className={className} style={style}>
+	ChevronDown: (props: React.HTMLAttributes<HTMLSpanElement>) => (
+		<span data-testid="chevron-down" {...props}>
 			▼
 		</span>
 	),
-	ChevronUp: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="chevron-up" className={className} style={style}>
+	ChevronUp: (props: React.HTMLAttributes<HTMLSpanElement>) => (
+		<span data-testid="chevron-up" {...props}>
 			▲
 		</span>
 	),
@@ -31,6 +32,9 @@ vi.mock('lucide-react', () => ({
 		<span data-testid="x-icon" className={className} style={style}>
 			×
 		</span>
+	),
+	Search: ({ className }: { className?: string }) => (
+		<span data-testid="search-icon" className={className} />
 	),
 	Activity: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<span data-testid="activity-icon" className={className} style={style}>
@@ -147,6 +151,8 @@ interface ActiveProcess {
 	cueSubscriptionName?: string;
 	cueEventType?: string;
 	childProcesses?: Array<{ pid: number; command: string }>;
+	cpuPercent?: number;
+	memoryBytes?: number;
 }
 
 const createActiveProcess = (overrides: Partial<ActiveProcess> = {}): ActiveProcess => ({
@@ -266,8 +272,8 @@ describe('ProcessMonitor', () => {
 				expect(screen.queryByText('Loading processes...')).not.toBeInTheDocument();
 			});
 
-			// Should display seconds format - use regex to be more flexible
-			expect(screen.getByText(/^30s$/)).toBeInTheDocument();
+			// The table cell, not the Longest tile, which shows the same runtime here.
+			expect(screen.getByRole('cell', { name: '30s' })).toBeInTheDocument();
 		});
 
 		it('should format minutes and seconds correctly', async () => {
@@ -290,7 +296,7 @@ describe('ProcessMonitor', () => {
 			});
 
 			// Should display minutes format
-			expect(screen.getByText('2m 5s')).toBeInTheDocument();
+			expect(screen.getByRole('cell', { name: '2m 5s' })).toBeInTheDocument();
 		});
 
 		it('should format hours and minutes correctly', async () => {
@@ -313,7 +319,7 @@ describe('ProcessMonitor', () => {
 			});
 
 			// Should display hours format
-			expect(screen.getByText('1h 5m')).toBeInTheDocument();
+			expect(screen.getByRole('cell', { name: '1h 5m' })).toBeInTheDocument();
 		});
 
 		it('should format days and hours correctly', async () => {
@@ -336,7 +342,7 @@ describe('ProcessMonitor', () => {
 			});
 
 			// Should display days format
-			expect(screen.getByText('1d 2h')).toBeInTheDocument();
+			expect(screen.getByRole('cell', { name: '1d 2h' })).toBeInTheDocument();
 		});
 	});
 
@@ -371,18 +377,127 @@ describe('ProcessMonitor', () => {
 			});
 		});
 
-		it('should display active process count in header', async () => {
-			getActiveProcessesMock().mockResolvedValue([
-				createActiveProcess(),
-				createActiveProcess({ sessionId: 'session-2-terminal', pid: 12347 }),
-			]);
+		it('should ask for usage figures with the process list', () => {
+			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
 
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
+			expect(getActiveProcessesMock()).toHaveBeenCalledWith({ includeUsage: true });
+		});
+	});
 
-			await waitFor(() => {
-				expect(screen.getByText('2 active')).toBeInTheDocument();
+	describe('Totals, filter, sort and grouping', () => {
+		const MB = 1024 * 1024;
+		const sessions = [
+			createSession({ groupId: 'group-1' }),
+			createSession({ id: 'session-2', name: 'Other Agent' }),
+		];
+		const processes = [
+			createActiveProcess({ cpuPercent: 10, memoryBytes: 100 * MB }),
+			createActiveProcess({
+				sessionId: 'session-2-ai-tab-1',
+				toolType: 'codex',
+				pid: 222,
+				startTime: Date.now() - 5000,
+				cpuPercent: 30.5,
+				memoryBytes: 50 * MB,
+			}),
+		];
+
+		const renderMonitor = async () => {
+			getActiveProcessesMock().mockResolvedValue(processes);
+			render(
+				<ProcessMonitor
+					theme={theme}
+					sessions={sessions}
+					groups={[createGroup()]}
+					onClose={onClose}
+					onNavigateToSession={onNavigateToSession}
+				/>
+			);
+			await screen.findByText('Test Session');
+		};
+		/** The first cell of every body row, in drawn order. */
+		const firstCells = () =>
+			screen
+				.getAllByRole('row')
+				.slice(1)
+				.map((row) => row.querySelector('td')?.textContent);
+
+		it('should total CPU and memory across every process', async () => {
+			await renderMonitor();
+
+			const stats = screen.getByTestId('process-stats');
+			expect(stats).toHaveTextContent('40.5%');
+			expect(stats).toHaveTextContent('150.0 MB');
+			expect(stats).toHaveTextContent('2 AI');
+		});
+
+		it('should list the longest-running process first and sort by a clicked column', async () => {
+			await renderMonitor();
+			expect(firstCells()).toEqual(['Test Session', 'Other Agent']);
+
+			fireEvent.click(screen.getByRole('button', { name: 'CPU' }));
+			expect(firstCells()).toEqual(['Other Agent', 'Test Session']);
+		});
+
+		it('should filter rows but keep the totals', async () => {
+			await renderMonitor();
+
+			fireEvent.change(screen.getByPlaceholderText('Filter by agent, tab, PID...'), {
+				target: { value: 'codex' },
 			});
+
+			expect(firstCells()).toEqual(['Other Agent']);
+			expect(screen.getByText('1 of 2')).toBeInTheDocument();
+			expect(screen.getByTestId('process-stats')).toHaveTextContent('40.5%');
+		});
+
+		it('should clear the filter on Escape before closing', async () => {
+			await renderMonitor();
+			const input = screen.getByPlaceholderText('Filter by agent, tab, PID...');
+			fireEvent.change(input, { target: { value: 'codex' } });
+
+			const { onEscape } = (mockRegisterLayer.mock.calls as any)[0][0];
+			const latestHandler = (mockUpdateLayerHandler.mock.calls as any).at(-1)?.[1] ?? onEscape;
+			act(() => latestHandler());
+
+			expect(input).toHaveValue('');
+			expect(onClose).not.toHaveBeenCalled();
+		});
+
+		it('should group under foldable headings and remember the grouping', async () => {
+			await renderMonitor();
+
+			fireEvent.click(screen.getByTestId('process-grouping-group'));
+			expect(firstCells()).toEqual([
+				expect.stringContaining('Test Group'),
+				'Test Session',
+				expect.stringContaining('Ungrouped Agents'),
+				'Other Agent',
+			]);
+			expect(window.localStorage.getItem('maestro.processMonitor.groupBy')).toBe('group');
+
+			fireEvent.click(screen.getByText('Test Group'));
+			expect(screen.queryByText('Test Session')).not.toBeInTheDocument();
+			expect(screen.getByText('Other Agent')).toBeInTheDocument();
+		});
+
+		it('should open the selected process with the keyboard', async () => {
+			await renderMonitor();
+			const dialog = screen.getByRole('dialog');
+
+			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
+			fireEvent.keyDown(dialog, { key: 'Enter' });
+
+			expect(dialog).toHaveAttribute('aria-label', 'Process Details');
+		});
+
+		it('should jump to the tab a process runs in', async () => {
+			await renderMonitor();
+
+			fireEvent.click(screen.getAllByTitle('Jump to tab')[0]);
+
+			expect(onNavigateToSession).toHaveBeenCalledWith('session-1', 'tab-1', 'ai');
+			expect(onClose).toHaveBeenCalled();
 		});
 	});
 
@@ -465,825 +580,6 @@ describe('ProcessMonitor', () => {
 		});
 	});
 
-	describe('Process tree building', () => {
-		it('should display ungrouped sessions with processes', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('UNGROUPED AGENTS')).toBeInTheDocument();
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should display grouped sessions with processes', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Group')).toBeInTheDocument();
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should show session count in group', async () => {
-			const processes = [
-				createActiveProcess({ sessionId: 'session-1-ai-tab-1' }),
-				createActiveProcess({ sessionId: 'session-2-terminal', pid: 12347 }),
-			];
-			getActiveProcessesMock().mockResolvedValue(processes);
-
-			const sessions = [
-				createSession({ id: 'session-1', groupId: 'group-1' }),
-				createSession({ id: 'session-2', name: 'Session 2', groupId: 'group-1' }),
-			];
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={sessions} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('2 sessions')).toBeInTheDocument();
-			});
-		});
-
-		it('should show "1 session" for single session', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('1 session')).toBeInTheDocument();
-			});
-		});
-
-		it('should show running count for session', async () => {
-			const processes = [
-				createActiveProcess({ sessionId: 'session-1-ai-tab-1' }),
-				createActiveProcess({ sessionId: 'session-1-terminal', pid: 12347 }),
-			];
-			getActiveProcessesMock().mockResolvedValue(processes);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('2 running')).toBeInTheDocument();
-			});
-		});
-
-		it('should display session ID truncated', async () => {
-			const process = createActiveProcess({ sessionId: 'abcdef12-3456-7890-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abcdef12-3456-7890' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('abcdef12')).toBeInTheDocument();
-			});
-		});
-	});
-
-	describe('Process types', () => {
-		it('should display AI agent process', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-		});
-
-		it('should display terminal process', async () => {
-			const process = createActiveProcess({
-				sessionId: 'session-1-terminal',
-				isTerminal: true,
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session - Terminal Shell')).toBeInTheDocument();
-			});
-		});
-
-		it('should display child processes as tree nodes under terminal process', async () => {
-			const process = createActiveProcess({
-				sessionId: 'session-1-terminal-tab-1',
-				isTerminal: true,
-				childProcesses: [
-					{ pid: 11111, command: 'node' },
-					{ pid: 22222, command: '/usr/bin/npm' },
-				],
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				// Terminal label should show the last child command basename
-				expect(screen.getByText('Test Session - Terminal: npm')).toBeInTheDocument();
-				// Child process nodes should be rendered
-				expect(screen.getByText('node')).toBeInTheDocument();
-				expect(screen.getByText('npm')).toBeInTheDocument();
-			});
-		});
-
-		it('should display batch process with AUTO badge', async () => {
-			const process = createActiveProcess({
-				sessionId: 'session-1-batch-1234567890',
-				isBatchMode: true,
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session - AI Agent (claude-code)')).toBeInTheDocument();
-				expect(screen.getByText('AUTO')).toBeInTheDocument();
-			});
-		});
-
-		it('should display synopsis process', async () => {
-			const process = createActiveProcess({
-				sessionId: 'session-1-synopsis-1234567890',
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Synopsis')
-				).toBeInTheDocument();
-			});
-		});
-
-		it('should display wizard conversation process with WIZARD badge', async () => {
-			const process = createActiveProcess({
-				sessionId: 'inline-wizard-1234567890-abc123xyz',
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			// Wizard processes don't belong to regular sessions
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('WIZARD PROCESSES')).toBeInTheDocument();
-				expect(screen.getByText('Wizard Conversation')).toBeInTheDocument();
-				expect(screen.getByText('WIZARD')).toBeInTheDocument();
-			});
-		});
-
-		it('should display wizard generation process with GENERATING badge', async () => {
-			const process = createActiveProcess({
-				sessionId: 'inline-wizard-gen-1234567890-abc123xyz',
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('WIZARD PROCESSES')).toBeInTheDocument();
-				expect(screen.getByText('Playbook Generation')).toBeInTheDocument();
-				expect(screen.getByText('GENERATING')).toBeInTheDocument();
-			});
-		});
-
-		it('should display multiple wizard processes together', async () => {
-			const processes = [
-				createActiveProcess({
-					sessionId: 'inline-wizard-1234567890-abc123xyz',
-					pid: 11111,
-				}),
-				createActiveProcess({
-					sessionId: 'inline-wizard-gen-9876543210-def456uvw',
-					pid: 22222,
-				}),
-			];
-			getActiveProcessesMock().mockResolvedValue(processes);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('WIZARD PROCESSES')).toBeInTheDocument();
-				expect(screen.getByText('Wizard Conversation')).toBeInTheDocument();
-				expect(screen.getByText('Playbook Generation')).toBeInTheDocument();
-				expect(screen.getByText('PID 11111')).toBeInTheDocument();
-				expect(screen.getByText('PID 22222')).toBeInTheDocument();
-			});
-		});
-
-		it('should display PID for processes', async () => {
-			const process = createActiveProcess({ pid: 99999 });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('PID 99999')).toBeInTheDocument();
-			});
-		});
-	});
-
-	describe('Claude session ID display', () => {
-		it('should display Claude session ID truncated', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				// Claude session ID starts with abc12345
-				expect(screen.getByText('abc12345')).toBeInTheDocument();
-			});
-		});
-
-		it('should make Claude session ID clickable with onNavigateToSession', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(
-				<ProcessMonitor
-					theme={theme}
-					sessions={[session]}
-					groups={[]}
-					onClose={onClose}
-					onNavigateToSession={onNavigateToSession}
-				/>
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('abc12345')).toBeInTheDocument();
-			});
-
-			// Click the Claude session ID
-			const claudeIdButton = screen.getByTitle('Click to navigate to this session');
-			fireEvent.click(claudeIdButton);
-
-			expect(onNavigateToSession).toHaveBeenCalledWith('session-1', 'tab-1', 'ai');
-			expect(onClose).toHaveBeenCalled();
-		});
-
-		it('should not be clickable when no onNavigateToSession', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('abc12345')).toBeInTheDocument();
-			});
-
-			// Should be a span, not a button
-			expect(screen.queryByTitle('Click to navigate to this session')).not.toBeInTheDocument();
-		});
-
-		it('should show jump-to button on process rows that navigates to agent tab', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(
-				<ProcessMonitor
-					theme={theme}
-					sessions={[session]}
-					groups={[]}
-					onClose={onClose}
-					onNavigateToSession={onNavigateToSession}
-				/>
-			);
-
-			await waitFor(() => {
-				expect(screen.getByTitle('Jump to tab')).toBeInTheDocument();
-			});
-
-			fireEvent.click(screen.getByTitle('Jump to tab'));
-			expect(onNavigateToSession).toHaveBeenCalledWith('session-1', 'tab-1', 'ai');
-			expect(onClose).toHaveBeenCalled();
-		});
-
-		it('should show jump-to button on session rows that navigates to agent', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(
-				<ProcessMonitor
-					theme={theme}
-					sessions={[session]}
-					groups={[]}
-					onClose={onClose}
-					onNavigateToSession={onNavigateToSession}
-				/>
-			);
-
-			await waitFor(() => {
-				expect(screen.getByTitle('Jump to agent')).toBeInTheDocument();
-			});
-
-			fireEvent.click(screen.getByTitle('Jump to agent'));
-			expect(onNavigateToSession).toHaveBeenCalledWith('session-1');
-			expect(onClose).toHaveBeenCalled();
-		});
-
-		it('should not show jump-to buttons when onNavigateToSession is not provided', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('abc12345')).toBeInTheDocument();
-			});
-
-			expect(screen.queryByTitle('Jump to agent')).not.toBeInTheDocument();
-			expect(screen.queryByTitle('Jump to tab')).not.toBeInTheDocument();
-		});
-	});
-
-	describe('SSH/Local indicator', () => {
-		it('should not render any locality badge on session row for local sessions', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			expect(screen.queryByText('Local')).not.toBeInTheDocument();
-			expect(screen.queryByTitle('Running locally')).not.toBeInTheDocument();
-		});
-
-		it('should show SSH badge on session row for SSH sessions', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({
-				sshRemote: { id: 'remote-1', name: 'dev-box', host: '192.168.1.100' },
-			});
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('SSH: dev-box')).toBeInTheDocument();
-				// Both session row and process row have SSH badges with this title
-				const sshTitles = screen.getAllByTitle('SSH: dev-box (192.168.1.100)');
-				expect(sshTitles.length).toBeGreaterThanOrEqual(1);
-			});
-		});
-
-		it('should show SSH badge on process row for SSH sessions', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({
-				sshRemote: { id: 'remote-1', name: 'prod-server', host: '10.0.0.5' },
-			});
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				// Process row should have the SSH badge
-				const sshBadges = screen.getAllByText('SSH');
-				expect(sshBadges.length).toBeGreaterThanOrEqual(1);
-			});
-		});
-
-		it('should not show SSH badge on process row for local sessions', async () => {
-			const process = createActiveProcess({ sessionId: 'session-1-ai-tab-1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// No SSH badge should appear on process rows
-			expect(screen.queryByText('SSH')).not.toBeInTheDocument();
-		});
-	});
-
-	describe('Expand/collapse', () => {
-		it('should auto-expand all nodes on initial load', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				// All nodes should be expanded, so we should see the process
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-		});
-
-		it('should collapse node when clicked', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// Click the group to collapse
-			fireEvent.click(screen.getByText('Test Group'));
-
-			// Process should no longer be visible
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-		});
-
-		it('should step through depth levels when clicking the collapse button', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			// Initial state: fully expanded - process visible
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-			expect(screen.getByText('Test Session')).toBeInTheDocument();
-
-			const collapseButton = screen.getByTitle('Collapse one level');
-
-			// First click collapses the deepest level (sessions) - process hidden, session still visible
-			fireEvent.click(collapseButton);
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-			expect(screen.getByText('Test Session')).toBeInTheDocument();
-
-			// Second click collapses the group level - only the group remains visible
-			fireEvent.click(collapseButton);
-			await waitFor(() => {
-				expect(screen.queryByText('Test Session')).not.toBeInTheDocument();
-			});
-			expect(screen.getByText('Test Group')).toBeInTheDocument();
-		});
-
-		it('should step through depth levels when clicking the expand button', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// Fully collapse first by clicking collapse twice
-			const collapseButton = screen.getByTitle('Collapse one level');
-			fireEvent.click(collapseButton);
-			fireEvent.click(collapseButton);
-
-			await waitFor(() => {
-				expect(screen.queryByText('Test Session')).not.toBeInTheDocument();
-			});
-
-			const expandButton = screen.getByTitle('Expand one level');
-
-			// First click expands group - session visible but process not
-			fireEvent.click(expandButton);
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-			expect(
-				screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-			).not.toBeInTheDocument();
-
-			// Second click expands session - process now visible
-			fireEvent.click(expandButton);
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-		});
-
-		it('should persist the last expand/collapse level across renders', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			const { unmount } = render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			// Initial render: fully expanded.
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// Step down once - sessions visible, process hidden.
-			fireEvent.click(screen.getByTitle('Collapse one level'));
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-			expect(screen.getByText('Test Session')).toBeInTheDocument();
-
-			// Persisted level should be 1 (depth-0 group expanded only).
-			expect(window.localStorage.getItem('maestro.processMonitor.expandedLevel')).toBe('1');
-
-			// Tear down and re-render - should restore to the same level.
-			unmount();
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-			expect(
-				screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-			).not.toBeInTheDocument();
-		});
-	});
-
-	describe('Keyboard navigation', () => {
-		it('should navigate down with ArrowDown', async () => {
-			const processes = [
-				createActiveProcess({ sessionId: 'session-1-ai-tab-1' }),
-				createActiveProcess({ sessionId: 'session-1-terminal', pid: 12347 }),
-			];
-			getActiveProcessesMock().mockResolvedValue(processes);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.queryByText('Loading processes...')).not.toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Arrow down to select first node
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Arrow down again to go to next
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Verify navigation happened (would need more detailed assertions based on selection state)
-		});
-
-		it('should navigate up with ArrowUp', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.queryByText('Loading processes...')).not.toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Arrow up to select last node
-			fireEvent.keyDown(dialog, { key: 'ArrowUp' });
-		});
-
-		it('should expand node with ArrowRight', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// Fully collapse first by stepping down twice (session, then group)
-			const collapseButton = screen.getByTitle('Collapse one level');
-			fireEvent.click(collapseButton);
-			fireEvent.click(collapseButton);
-
-			await waitFor(() => {
-				expect(screen.queryByText('Test Session')).not.toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Select the group
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Expand with ArrowRight
-			fireEvent.keyDown(dialog, { key: 'ArrowRight' });
-
-			// Should now show children
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should collapse node with ArrowLeft', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Select the group
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Collapse with ArrowLeft
-			fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
-
-			// Should hide children
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-		});
-
-		it('should toggle node with Enter', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Select the group
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Toggle with Enter
-			fireEvent.keyDown(dialog, { key: 'Enter' });
-
-			// Should hide children
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-		});
-
-		it('should toggle node with Space', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// Select the group
-			fireEvent.keyDown(dialog, { key: 'ArrowDown' });
-
-			// Toggle with Space
-			fireEvent.keyDown(dialog, { key: ' ' });
-
-			// Should hide children
-			await waitFor(() => {
-				expect(
-					screen.queryByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).not.toBeInTheDocument();
-			});
-		});
-
-		it('should respond to R key for refresh', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('No running processes')).toBeInTheDocument();
-			});
-
-			const dialog = screen.getByRole('dialog');
-
-			// R key should be handled (keyDown handler processes 'r' and 'R')
-			// We just verify the keyboard event doesn't throw and component stays stable
-			fireEvent.keyDown(dialog, { key: 'r' });
-			fireEvent.keyDown(dialog, { key: 'R' });
-
-			// Component should still be rendered
-			expect(screen.getByText('System Processes')).toBeInTheDocument();
-		});
-	});
-
 	describe('Refresh functionality', () => {
 		it('should refresh when clicking refresh button', async () => {
 			getActiveProcessesMock().mockResolvedValue([]);
@@ -1356,9 +652,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Hover over process to show kill button (simulated via click)
@@ -1381,9 +675,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1408,9 +700,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1435,9 +725,7 @@ describe('ProcessMonitor', () => {
 			);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1463,9 +751,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1489,9 +775,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1529,9 +813,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1566,9 +848,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Show kill confirmation
@@ -1588,513 +868,7 @@ describe('ProcessMonitor', () => {
 		});
 	});
 
-	describe('Session ID parsing', () => {
-		it('should parse base session ID from AI process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-ai' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should parse base session ID from AI tab process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-ai-tab1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should parse base session ID from terminal process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-terminal' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should parse base session ID from terminal tab process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-terminal-tab1' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should parse base session ID from batch process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-batch-1234567890' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-
-		it('should parse base session ID from synopsis process', async () => {
-			const process = createActiveProcess({ sessionId: 'abc123-synopsis-1234567890' });
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ id: 'abc123' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-		});
-	});
-
-	describe('Footer', () => {
-		it('should display session and group count', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(
-				<ProcessMonitor
-					theme={theme}
-					sessions={[createSession(), createSession({ id: 'session-2', name: 'Session 2' })]}
-					groups={[createGroup()]}
-					onClose={onClose}
-				/>
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText(/2 sessions/)).toBeInTheDocument();
-				expect(screen.getByText(/1 group/)).toBeInTheDocument();
-			});
-		});
-
-		it('should display singular for single session', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[createSession()]} groups={[]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText(/1 session/)).toBeInTheDocument();
-				expect(screen.getByText(/0 groups/)).toBeInTheDocument();
-			});
-		});
-
-		it('should display keyboard shortcuts hint', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			for (const label of ['navigate', 'view details', 'refresh']) {
-				expect(screen.getByText(label)).toBeInTheDocument();
-			}
-		});
-
-		it('should not render the legacy "Running" footer legend', () => {
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			// The footer Running legend was redundant with the per-row green dot and was removed.
-			expect(screen.queryByText('Running')).not.toBeInTheDocument();
-		});
-	});
-
-	describe('Left alignment', () => {
-		it('group label should not push siblings to the right edge', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Group')).toBeInTheDocument();
-			});
-
-			const label = screen.getByText('Test Group');
-			expect(label.className).not.toMatch(/\bflex-1\b/);
-		});
-
-		it('session label should not push siblings to the right edge', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session')).toBeInTheDocument();
-			});
-
-			const label = screen.getByText('Test Session');
-			expect(label.className).not.toMatch(/\bflex-1\b/);
-		});
-
-		it('process action cluster should not be right-aligned with ml-auto', async () => {
-			const process = createActiveProcess({
-				sessionId: 'session-1-batch-1234567890',
-				isBatchMode: true,
-			});
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('AUTO')).toBeInTheDocument();
-			});
-
-			// The AUTO badge lives inside the action cluster div. That cluster
-			// must not use `ml-auto` (which would push it to the right edge).
-			const autoBadge = screen.getByText('AUTO');
-			const actionCluster = autoBadge.parentElement;
-			expect(actionCluster?.className ?? '').not.toMatch(/\bml-auto\b/);
-		});
-
-		it('footer should not split content to opposite edges', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			const hint = screen.getByText('view details').closest('[data-shortcut-hint]');
-			expect(hint).not.toBeNull();
-			const footer = hint?.parentElement;
-			expect(footer?.className ?? '').not.toMatch(/\bjustify-between\b/);
-		});
-	});
-
-	describe('Node selection', () => {
-		it('should select node when clicked', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Group')).toBeInTheDocument();
-			});
-
-			// Click the group
-			fireEvent.click(screen.getByText('Test Group'));
-
-			// Group button should have selection style (outline)
-			const groupButton = screen.getByText('Test Group').closest('button');
-			expect(groupButton).toHaveStyle({ outline: `2px solid ${theme.colors.accent}` });
-		});
-
-		it('should select process when clicked', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				).toBeInTheDocument();
-			});
-
-			// Click the process
-			const processNode = screen
-				.getByText('Test Session - AI Agent (claude-code) - Tab 1')
-				.closest('div[tabindex="0"]');
-			fireEvent.click(processNode!);
-
-			// Process node should have selection style
-			expect(processNode).toHaveStyle({ outline: `2px solid ${theme.colors.accent}` });
-		});
-	});
-
-	describe('Hover effects', () => {
-		it('should trigger hover handlers on group node', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Group')).toBeInTheDocument();
-			});
-
-			const groupButton = screen.getByText('Test Group').closest('button');
-
-			// Hover should not throw
-			fireEvent.mouseEnter(groupButton!);
-			fireEvent.mouseLeave(groupButton!);
-
-			// Button should still exist
-			expect(groupButton).toBeInTheDocument();
-		});
-
-		it('should maintain selection state on hover', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ groupId: 'group-1' });
-			const group = createGroup();
-
-			render(
-				<ProcessMonitor theme={theme} sessions={[session]} groups={[group]} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Group')).toBeInTheDocument();
-			});
-
-			const groupButton = screen.getByText('Test Group').closest('button');
-
-			// Select first
-			fireEvent.click(groupButton!);
-
-			// Hover should not lose selection outline
-			fireEvent.mouseEnter(groupButton!);
-			expect(groupButton).toHaveStyle({ outline: `2px solid ${theme.colors.accent}` });
-		});
-	});
-
-	describe('Edge cases', () => {
-		it('should handle empty sessions array', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('No running processes')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle sessions without matching processes', async () => {
-			getActiveProcessesMock().mockResolvedValue([]);
-
-			const session = createSession();
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('No running processes')).toBeInTheDocument();
-			});
-
-			// Session should not be shown since it has no active processes
-			expect(screen.queryByText('Test Session')).not.toBeInTheDocument();
-		});
-
-		it('should handle session without aiTabs', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ aiTabs: undefined });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session - AI Agent (claude-code)')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle session with empty aiTabs', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ aiTabs: [] });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session - AI Agent (claude-code)')).toBeInTheDocument();
-			});
-		});
-
-		it('should include tab name in process label when available', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({
-				aiTabs: [
-					{
-						id: 'tab-1',
-						name: 'My Custom Tab',
-						logs: [],
-						agentSessionId: 'abc12345-6789-0123-4567-890abcdef012',
-						isStarred: false,
-						state: 'idle',
-					},
-				],
-			});
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(
-					screen.getByText('Test Session - AI Agent (claude-code) - My Custom Tab')
-				).toBeInTheDocument();
-			});
-		});
-
-		it('should omit tab name from process label when tab name is null', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({
-				aiTabs: [
-					{
-						id: 'tab-1',
-						name: null,
-						logs: [],
-						agentSessionId: 'abc12345-6789-0123-4567-890abcdef012',
-						isStarred: false,
-						state: 'idle',
-					},
-				],
-			});
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Test Session - AI Agent (claude-code)')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle multiple groups with processes', async () => {
-			const processes = [
-				createActiveProcess({ sessionId: 'session-1-ai-tab-1' }),
-				createActiveProcess({ sessionId: 'session-2-ai-tab-2', pid: 12347 }),
-			];
-			getActiveProcessesMock().mockResolvedValue(processes);
-
-			const sessions = [
-				createSession({ id: 'session-1', groupId: 'group-1' }),
-				createSession({ id: 'session-2', name: 'Session 2', groupId: 'group-2' }),
-			];
-			const groups = [
-				createGroup({ id: 'group-1', name: 'Group 1' }),
-				createGroup({ id: 'group-2', name: 'Group 2' }),
-			];
-
-			render(
-				<ProcessMonitor theme={theme} sessions={sessions} groups={groups} onClose={onClose} />
-			);
-
-			await waitFor(() => {
-				expect(screen.getByText('Group 1')).toBeInTheDocument();
-				expect(screen.getByText('Group 2')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle special characters in session names', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ name: '<script>alert("XSS")</script>' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('<script>alert("XSS")</script>')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle unicode in session names', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const session = createSession({ name: '测试会话 🎉' });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('测试会话 🎉')).toBeInTheDocument();
-			});
-		});
-
-		it('should handle very long session names with truncation', async () => {
-			const process = createActiveProcess();
-			getActiveProcessesMock().mockResolvedValue([process]);
-
-			const longName = 'A'.repeat(100);
-			const session = createSession({ name: longName });
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				// Should be truncated with CSS
-				expect(screen.getByText(longName)).toBeInTheDocument();
-			});
-		});
-	});
-
-	describe('CUE RUNS section', () => {
-		it('renders CUE RUNS section when cue processes are active', async () => {
-			const cueProc = createCueProcess();
-			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([cueProc] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('CUE RUNS')).toBeInTheDocument();
-			});
-		});
-
-		it('does not render CUE RUNS section when no cue processes', async () => {
-			const regularProc = createActiveProcess();
-			const session = createSession();
-			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([regularProc] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			// Wait for async process list to load by confirming the tree rendered
-			await waitFor(() => {
-				expect(screen.getByText('UNGROUPED AGENTS')).toBeInTheDocument();
-			});
-
-			// Only then assert CUE RUNS is absent
-			expect(screen.queryByText('CUE RUNS')).not.toBeInTheDocument();
-		});
-
-		it('shows subscription name and session name in cue process label', async () => {
-			const cueProc = createCueProcess({
-				cueSubscriptionName: 'daily-review',
-				cueSessionName: 'Code Agent',
-			});
-			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([cueProc] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('daily-review → Code Agent')).toBeInTheDocument();
-			});
-		});
-
-		it('shows event type badge on cue process', async () => {
-			const cueProc = createCueProcess({ cueEventType: 'time.heartbeat' });
-			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([cueProc] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('CUE · TIME HEARTBEAT')).toBeInTheDocument();
-			});
-		});
-
+	describe('Kill routing', () => {
 		it('calls cue.stopRun for cue process kill instead of process.kill', async () => {
 			const cueProc = createCueProcess({ cueRunId: 'run-to-kill' });
 			getActiveProcessesMock().mockResolvedValue([cueProc] as any);
@@ -2102,7 +876,7 @@ describe('ProcessMonitor', () => {
 			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
 
 			await waitFor(() => {
-				expect(screen.getByText('CUE RUNS')).toBeInTheDocument();
+				expect(screen.getByText('heartbeat-check')).toBeInTheDocument();
 			});
 
 			// Click kill button on the cue process
@@ -2139,7 +913,7 @@ describe('ProcessMonitor', () => {
 			);
 
 			await waitFor(() => {
-				expect(screen.getByText('UNGROUPED AGENTS')).toBeInTheDocument();
+				expect(screen.getByText('Tab 1')).toBeInTheDocument();
 			});
 
 			// Click kill button
@@ -2157,35 +931,6 @@ describe('ProcessMonitor', () => {
 			await waitFor(() => {
 				expect(killMock()).toHaveBeenCalledWith('session-1-ai-tab-1');
 				expect((window as any).maestro.cue.stopRun).not.toHaveBeenCalled();
-			});
-		});
-
-		it('cue section coexists with other sections', async () => {
-			const session = createSession();
-			const regularProc = createActiveProcess();
-			const cueProc = createCueProcess();
-			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([
-				regularProc,
-				cueProc,
-			] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[session]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				// Both sections should exist
-				expect(screen.getByText('UNGROUPED AGENTS')).toBeInTheDocument();
-				expect(screen.getByText('CUE RUNS')).toBeInTheDocument();
-			});
-		});
-
-		it('renders ⚡ emoji for cue section', async () => {
-			const cueProc = createCueProcess();
-			getActiveProcessesMock().mockResolvedValue([cueProc] as any);
-
-			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('⚡')).toBeInTheDocument();
 			});
 		});
 	});

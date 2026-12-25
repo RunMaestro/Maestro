@@ -23,6 +23,7 @@ import { getDefaultShell } from '../../../../main/stores/defaults';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
 import { checkCustomPath } from '../../../../main/agents/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
+import { sampleProcessUsage } from '../../../../main/process-manager/utils/processUsage';
 import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
@@ -234,6 +235,10 @@ vi.mock('../../../../shared/platformDetection', () => ({
 
 vi.mock('../../../../main/process-manager/utils/childProcessInfo', () => ({
 	getChildProcesses: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('../../../../main/process-manager/utils/processUsage', () => ({
+	sampleProcessUsage: vi.fn().mockResolvedValue(new Map()),
 }));
 
 // Mock the omp model catalog so the spawn handler's catalog prime can be
@@ -1969,6 +1974,26 @@ describe('process IPC handlers', () => {
 
 			expect(result).toHaveLength(1);
 			expect(getChildProcesses).not.toHaveBeenCalled();
+		});
+
+		it('should add usage only when requested, and never for an SSH process', async () => {
+			const base = { toolType: 'claude-code', cwd: '/p', isTerminal: false, args: [] };
+			mockProcessManager.getAll.mockReturnValue([
+				{ ...base, sessionId: 'local', pid: 1 },
+				{ ...base, sessionId: 'remote', pid: 2, sshRemoteId: 'pve' },
+			]);
+			vi.mocked(sampleProcessUsage).mockResolvedValue(
+				new Map([[1, { cpuPercent: 5, memoryBytes: 10 }]])
+			);
+			const handler = handlers.get('process:getActiveProcesses');
+
+			await handler!({} as any);
+			expect(sampleProcessUsage).not.toHaveBeenCalled();
+
+			const result = await handler!({} as any, { includeUsage: true });
+			expect(sampleProcessUsage).toHaveBeenCalledWith([1]);
+			expect(result[0]).toMatchObject({ cpuPercent: 5, memoryBytes: 10 });
+			expect(result[1]).not.toHaveProperty('cpuPercent');
 		});
 
 		it('should strip non-serializable properties from process objects', async () => {

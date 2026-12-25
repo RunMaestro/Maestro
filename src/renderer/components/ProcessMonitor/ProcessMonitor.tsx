@@ -1,30 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ChevronDown, ChevronUp, RefreshCw, X } from 'lucide-react';
+import { Activity, RefreshCw, X } from 'lucide-react';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import type { ProcessDetailData, ProcessMonitorProps, ProcessNode } from './types';
-import { buildProcessTree } from './processTree';
+import type { ProcessDetailData, ProcessMonitorProps, ProcessRow } from './types';
+import { buildProcessRows, summarizeProcessRows, type ProcessGrouping } from './processRows';
 import { useProcessMonitorData } from './hooks/useProcessMonitorData';
-import { useProcessExpansion } from './hooks/useProcessExpansion';
+import { useProcessTable } from './hooks/useProcessTable';
 import { useProcessKill } from './hooks/useProcessKill';
 import { useProcessKeyboardNav } from './hooks/useProcessKeyboardNav';
-import { ProcessListView } from './ProcessListView';
+import { ProcessStats } from './ProcessStats';
+import { ProcessTable } from './ProcessTable';
 import { ProcessDetailView } from './ProcessDetailView';
 import { KillConfirmDialog } from './KillConfirmDialog';
 import { ResizeHandles } from '../ui/ResizeHandles';
 import { KeycapLegend } from '../ui/Keycap';
+import { FilterInput } from '../ui/FilterInput';
+import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
+
+const GROUPING_OPTIONS: ReadonlyArray<SegmentedOption<ProcessGrouping>> = [
+	{ value: 'none', label: 'None' },
+	{ value: 'group', label: 'Group', title: 'Group as in the Left Bar' },
+	{ value: 'agent', label: 'Agent' },
+	{ value: 'provider', label: 'Provider' },
+];
 
 // Hook composition order:
 //   1. useProcessMonitorData owns polling and exposes refresh.
-//   2. tree is memoised from raw inputs only - does NOT depend on expansion state,
-//      because the renderer reads expandedIds.has(node.id) directly rather than
-//      consulting the (formerly stamped) node.expanded field.
-//   3. useProcessExpansion receives tree for stepper depth math + initial-restore.
-//      Its `hasExpandedInitially` guard makes per-poll re-runs safe no-ops.
-//   4. useProcessKill receives data.refresh + a settle callback that clears the kill prompt.
-//   5. useProcessKeyboardNav is stateless and just maps keys → mutators.
+//   2. rows are memoised from raw inputs only; how they are viewed (filter, sort,
+//      grouping, folding) lives in useProcessTable.
+//   3. useProcessKill receives data.refresh + a settle callback that clears the kill prompt.
+//   4. useProcessKeyboardNav is stateless and walks the same entries the table draws.
 export function ProcessMonitor(props: ProcessMonitorProps) {
 	const {
 		theme,
@@ -37,7 +44,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 	} = props;
 
 	const data = useProcessMonitorData();
-	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [detailView, setDetailView] = useState<ProcessDetailData | null>(null);
 	const [killConfirm, setKillConfirm] = useState<{
 		processSessionId: string;
@@ -53,9 +60,9 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 		[crossAgentRequests]
 	);
 
-	const tree = useMemo(
+	const rows = useMemo(
 		() =>
-			buildProcessTree({
+			buildProcessRows({
 				sessions,
 				groups,
 				groupChats,
@@ -65,56 +72,54 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 		[sessions, groups, groupChats, data.activeProcesses, crossAgentRequestList]
 	);
 
-	const expansion = useProcessExpansion(tree, data.isLoading);
+	const totals = useMemo(() => summarizeProcessRows(rows), [rows]);
+	const table = useProcessTable(rows);
 
 	const kill = useProcessKill(data.refresh, () => setKillConfirm(null));
 
-	const openProcessDetail = useCallback((node: ProcessNode) => {
-		if (!node.processSessionId || !node.pid) return;
-
-		const labelParts = node.label.split(' - ');
-		const sessionName = labelParts.length > 1 ? labelParts[0] : node.label;
-
+	const openProcessDetail = useCallback((row: ProcessRow) => {
+		const { process } = row;
 		setDetailView({
-			processSessionId: node.processSessionId,
-			pid: node.pid,
-			toolType: node.toolType || 'unknown',
-			cwd: node.cwd || '',
-			startTime: node.startTime || Date.now(),
-			command: node.command,
-			args: node.args,
-			agentSessionId: node.agentSessionId,
-			sessionName,
-			processType: node.processType,
-			isAutoRun: node.isAutoRun,
-			cueRunId: node.cueRunId,
-			cueSubscriptionName: node.cueSubscriptionName,
-			cueEventType: node.cueEventType,
-			cueSessionName: node.cueSessionName,
-			tabName: node.tabName,
-			childProcesses: node.childProcesses,
-			maestroEnvVars: node.maestroEnvVars,
-			sshRemoteCommand: node.sshRemoteCommand,
+			processSessionId: process.sessionId,
+			pid: process.pid,
+			toolType: process.toolType,
+			cwd: process.cwd,
+			startTime: process.startTime || Date.now(),
+			command: process.command,
+			args: process.args,
+			agentSessionId: row.agentSessionId,
+			sessionName: row.agentName,
+			processType: row.type,
+			isAutoRun: row.type === 'batch',
+			cueRunId: process.cueRunId,
+			cueSubscriptionName: process.cueSubscriptionName,
+			cueEventType: process.cueEventType,
+			cueSessionName: process.cueSessionName,
+			tabName: row.tabName,
+			childProcesses: process.childProcesses,
+			maestroEnvVars: process.maestroEnvVars,
+			sshRemoteCommand: process.sshRemoteCommand,
 		});
 	}, []);
 
 	const { onKeyDown } = useProcessKeyboardNav({
-		tree,
-		expandedIds: expansion.expandedIds,
-		selectedNodeId,
-		setSelectedNodeId,
-		openProcessDetail,
-		toggleNode: expansion.toggleNode,
+		entries: table.entries,
+		selectedId,
+		setSelectedId,
+		openDetail: openProcessDetail,
+		toggleBand: table.toggleBand,
 		refresh: data.refresh,
 	});
 
-	// Escape: close detail view when open, otherwise close the modal. When a
+	// Escape: close detail view when open, then clear the filter, then close the modal. When a
 	// KillConfirmDialog is mounted it registers a higher-priority layer
 	// (MODAL_PRIORITIES.CONFIRM = 1000 > PROCESS_MONITOR = 550) so the dialog
 	// wins Escape automatically - no killConfirm guard needed here.
 	useModalLayer(MODAL_PRIORITIES.PROCESS_MONITOR, 'System Processes', () => {
 		if (detailView) {
 			setDetailView(null);
+		} else if (table.filter) {
+			table.setFilter('');
 		} else {
 			onClose();
 		}
@@ -135,10 +140,9 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 		setKillConfirm({ processSessionId, cueRunId });
 	}, []);
 
-	const totalActiveProcesses = data.activeProcesses.length;
 	const resizableModal = useResizableModal({
 		resizeKey: 'process-monitor',
-		defaultSize: { width: 960, height: 680 },
+		defaultSize: { width: 1080, height: 700 },
 		minSize: { width: 700, height: 420 },
 		externalRef: containerRef,
 	});
@@ -190,17 +194,6 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 								<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
 									System Processes
 								</h2>
-								{totalActiveProcesses > 0 && (
-									<span
-										className="text-xs px-2 py-1 rounded-full"
-										style={{
-											backgroundColor: `${theme.colors.success}20`,
-											color: theme.colors.success,
-										}}
-									>
-										{totalActiveProcesses} active
-									</span>
-								)}
 							</div>
 							<div className="flex items-center gap-1">
 								<button
@@ -214,36 +207,6 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 									title="Refresh (R)"
 								>
 									<RefreshCw className={`w-4 h-4 ${data.isRefreshing ? 'animate-spin' : ''}`} />
-								</button>
-								<button
-									onClick={expansion.expandStep}
-									className="p-1.5 rounded row-hover"
-									style={{ color: theme.colors.textDim }}
-									onMouseEnter={(e) =>
-										(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-									}
-									onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-									title="Expand one level"
-								>
-									<div className="flex flex-col items-center -space-y-1.5">
-										<ChevronUp className="w-4 h-4" />
-										<ChevronDown className="w-4 h-4" />
-									</div>
-								</button>
-								<button
-									onClick={expansion.collapseStep}
-									className="p-1.5 rounded row-hover"
-									style={{ color: theme.colors.textDim }}
-									onMouseEnter={(e) =>
-										(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-									}
-									onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-									title="Collapse one level"
-								>
-									<div className="flex flex-col items-center -space-y-1.5">
-										<ChevronDown className="w-4 h-4" />
-										<ChevronUp className="w-4 h-4" />
-									</div>
 								</button>
 								<button
 									onClick={onClose}
@@ -260,23 +223,57 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 							</div>
 						</div>
 
-						{/* Process tree */}
-						<div className="overflow-y-auto flex-1 scrollbar-thin select-text">
-							<ProcessListView
-								theme={theme}
-								tree={tree}
-								isLoading={data.isLoading}
-								selectedNodeId={selectedNodeId}
-								expandedIds={expansion.expandedIds}
-								onSelectNode={setSelectedNodeId}
-								onToggleNode={expansion.toggleNode}
-								onOpenDetail={openProcessDetail}
-								onRequestKill={handleRequestKill}
-								onCloseModal={onClose}
-								onNavigateToSession={onNavigateToSession}
-								onNavigateToGroupChat={onNavigateToGroupChat}
-							/>
+						<div className="px-6 pt-4 pb-3 flex flex-col gap-3">
+							{rows.length > 0 && <ProcessStats theme={theme} totals={totals} />}
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<FilterInput
+									theme={theme}
+									value={table.filter}
+									onChange={table.setFilter}
+									placeholder="Filter by agent, tab, PID..."
+									resultLabel={table.filter ? `${table.matchCount} of ${rows.length}` : undefined}
+									width={280}
+									onKeyDown={(e) => {
+										if (e.key !== 'ArrowDown' || table.entries.length === 0) return;
+										e.preventDefault();
+										setSelectedId(table.entries[0].id);
+										containerRef.current?.focus();
+									}}
+								/>
+								<div
+									className="flex items-center gap-2 text-xs"
+									style={{ color: theme.colors.textDim }}
+								>
+									Group by
+									<SegmentedControl
+										value={table.grouping}
+										onChange={table.setGrouping}
+										options={GROUPING_OPTIONS}
+										theme={theme}
+										ariaLabel="Group processes by"
+										testId="process-grouping"
+									/>
+								</div>
+							</div>
 						</div>
+
+						<ProcessTable
+							theme={theme}
+							entries={table.entries}
+							isLoading={data.isLoading}
+							emptyMessage={
+								rows.length > 0 ? 'No processes match the filter' : 'No running processes'
+							}
+							sort={table.sort}
+							selectedId={selectedId}
+							onSelect={setSelectedId}
+							onToggleBand={table.toggleBand}
+							onOpenDetail={openProcessDetail}
+							onRequestKill={handleRequestKill}
+							onCloseModal={onClose}
+							onNavigateToSession={onNavigateToSession}
+							onNavigateToGroupChat={onNavigateToGroupChat}
+						/>
 
 						{/* Footer */}
 						<div
@@ -287,13 +284,14 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 							}}
 						>
 							<span className="whitespace-nowrap">
-								{sessions.length} {sessions.length === 1 ? 'session' : 'sessions'} • {groups.length}{' '}
+								{sessions.length} {sessions.length === 1 ? 'agent' : 'agents'} • {groups.length}{' '}
 								{groups.length === 1 ? 'group' : 'groups'}
 							</span>
 							<KeycapLegend
 								theme={theme}
 								items={[
 									{ keys: ['↑', '↓'], label: 'navigate' },
+									...(table.grouping === 'none' ? [] : [{ keys: ['←', '→'], label: 'fold' }]),
 									{ keys: ['↩'], label: 'view details' },
 									{ keys: ['R'], label: 'refresh' },
 								]}

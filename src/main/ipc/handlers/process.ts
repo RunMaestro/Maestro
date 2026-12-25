@@ -9,6 +9,7 @@ import type { InteractiveReplayController } from '../../agents/claude-interactiv
 import type { ProcessConfig as ProcessSpawnConfig, SpawnResult } from '../../process-manager/types';
 import { logger } from '../../utils/logger';
 import { getChildProcesses } from '../../process-manager/utils/childProcessInfo';
+import { sampleProcessUsage } from '../../process-manager/utils/processUsage';
 import { addBreadcrumb } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
@@ -124,6 +125,8 @@ export interface CueProcessEntry {
 
 interface ProcessQuery {
 	includeChildProcesses?: boolean;
+	/** Sample CPU and memory too. Off by default: only the Process Monitor shows them. */
+	includeUsage?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -360,6 +363,22 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					cueSubscriptionName: cue.subscriptionName,
 					cueEventType: cue.eventType,
 				});
+			}
+
+			if (options?.includeUsage) {
+				// An SSH process is only the local ssh client. Its figures would pass for
+				// the remote agent's, so it reports none.
+				const remotePids = new Set([
+					...processes.filter((p) => p.sshRemoteCommand || p.sshRemoteId).map((p) => p.pid),
+					...cueProcesses.filter((cue) => cue.sshRemoteCommand).map((cue) => cue.pid),
+				]);
+				const localPids = result
+					.map((entry) => entry.pid as number)
+					.filter((pid) => !remotePids.has(pid));
+				const usage = await sampleProcessUsage(localPids);
+				for (const entry of result) {
+					Object.assign(entry, usage.get(entry.pid as number));
+				}
 			}
 
 			return result;

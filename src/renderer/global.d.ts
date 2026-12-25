@@ -392,7 +392,10 @@ interface MaestroAPI {
 		}) => Promise<{ exitCode: number }>;
 		/** Terminate an in-flight `runCommand`. False when nothing is running under that id. */
 		cancelCommand: (sessionId: string) => Promise<boolean>;
-		getActiveProcesses: (options?: { includeChildProcesses?: boolean }) => Promise<
+		getActiveProcesses: (options?: {
+			includeChildProcesses?: boolean;
+			includeUsage?: boolean;
+		}) => Promise<
 			Array<{
 				sessionId: string;
 				toolType: string;
@@ -409,6 +412,8 @@ interface MaestroAPI {
 				cueSubscriptionName?: string;
 				cueEventType?: string;
 				childProcesses?: Array<{ pid: number; command: string }>;
+				cpuPercent?: number;
+				memoryBytes?: number;
 			}>
 		>;
 		isTerminalBusy: (sessionId: string) => Promise<boolean>;

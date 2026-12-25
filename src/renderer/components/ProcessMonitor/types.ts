@@ -30,6 +30,10 @@ export interface ActiveProcess {
 	maestroEnvVars?: Record<string, string>;
 	/** For SSH spawns: the agent invocation running on the remote host. */
 	sshRemoteCommand?: string;
+	/** CPU of the process and its descendants; 100 is one core. Absent for SSH and on the first sample. */
+	cpuPercent?: number;
+	/** Resident memory of the process and its descendants. Absent for SSH. */
+	memoryBytes?: number;
 }
 
 export type ProcessTypeTag =
@@ -43,41 +47,53 @@ export type ProcessTypeTag =
 	| 'wizard-gen'
 	| 'cue'
 	/** An ephemeral `cross-agent-*` consult spawned by an `@mention`. */
-	| 'consult';
+	| 'consult'
+	/** A process that belongs to no agent, chat or automation the app still knows. */
+	| 'other';
 
-export interface ProcessNode {
+/** Where a row sits when the table is grouped by Left Bar group. */
+export interface ProcessSection {
 	id: string;
-	type: 'group' | 'session' | 'process' | 'groupchat';
 	label: string;
 	emoji?: string;
-	sessionId?: string;
-	processSessionId?: string;
-	pid?: number;
-	processType?: ProcessTypeTag;
-	isAlive?: boolean;
-	children?: ProcessNode[];
-	toolType?: string;
-	cwd?: string;
-	agentSessionId?: string;
-	tabId?: string;
-	startTime?: number;
-	isAutoRun?: boolean;
-	groupChatId?: string;
-	participantName?: string;
-	command?: string;
-	args?: string[];
-	sshRemote?: { name: string; host: string };
-	countLabel?: string;
-	cueRunId?: string;
-	cueSubscriptionName?: string;
-	cueEventType?: string;
-	cueSessionName?: string;
-	tabName?: string;
-	childProcesses?: Array<{ pid: number; command: string }>;
-	maestroEnvVars?: Record<string, string>;
-	/** For SSH spawns: the agent invocation running on the remote host. */
-	sshRemoteCommand?: string;
+	/** Position among the sections: Left Bar groups first, then the special sections. */
+	order: number;
 }
+
+/** One running process, resolved to the names the user knows it by. */
+export interface ProcessRow {
+	id: string;
+	process: ActiveProcess;
+	type: ProcessTypeTag;
+	section: ProcessSection;
+	/** Who is running it: an agent, a chat participant, or the feature that owns it. */
+	agentName: string;
+	/** What it is for: the tab, terminal command, chat or Cue subscription. */
+	taskName: string;
+	providerLabel: string;
+	/** True when the PID is a local ssh client and the work happens elsewhere. */
+	isRemote: boolean;
+	sshRemote?: { name: string; host: string };
+	sessionId?: string;
+	tabId?: string;
+	/** The tab's own name, absent when the user never named it. */
+	tabName?: string;
+	agentSessionId?: string;
+	groupChatId?: string;
+}
+
+/** Rows drawn under one heading, with the heading's identity. */
+export interface ProcessBand {
+	id: string;
+	label: string;
+	emoji?: string;
+	rows: ProcessRow[];
+}
+
+/** One visible line of the table, in drawn order. */
+export type ProcessTableEntry =
+	| { kind: 'band'; id: string; band: ProcessBand; isCollapsed: boolean }
+	| { kind: 'row'; id: string; row: ProcessRow; bandId?: string };
 
 export interface ProcessDetailData {
 	processSessionId: string;
