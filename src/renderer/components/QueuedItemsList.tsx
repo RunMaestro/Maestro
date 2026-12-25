@@ -337,13 +337,13 @@ export const QueuedItemsList = memo(
 		return (
 			<>
 				{/* QUEUED separator */}
-				<div className="mx-6 my-3 flex items-center gap-3">
+				<div className="mx-6 my-3 flex items-center gap-3" data-queued-heading>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 					<span
-						className="text-xs font-bold tracking-wider"
+						className="text-xs font-bold tracking-wider uppercase"
 						style={{ color: theme.colors.warning }}
 					>
-						QUEUED ({filteredQueue.length})
+						Queued ({filteredQueue.length})
 					</span>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 				</div>
@@ -358,7 +358,7 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
+				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`} data-queued-list>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired and the item is
@@ -713,6 +713,8 @@ function QueuedItemRow({
 		>
 			<div
 				className="p-3 rounded-lg relative group flex flex-col select-none"
+				// Styling hooks only (studio.css), here and on the content and footer below.
+				data-queued-card={isDimmed ? 'dimmed' : ''}
 				style={{
 					backgroundColor: accent + '20',
 					borderLeft: `3px solid ${accent}`,
@@ -759,6 +761,7 @@ function QueuedItemRow({
 
 				{/* Item content */}
 				<div
+					data-queued-content
 					className={`text-sm break-words ${showMarkdown || dispatchCallback ? '' : 'whitespace-pre-wrap'} ${canDrag ? 'pl-4' : ''}`}
 					style={{ color: theme.colors.textMain }}
 				>
@@ -883,7 +886,10 @@ function QueuedItemRow({
 				    turn's pills sit on the message's. When the card is too narrow
 				    for all three groups, the controls keep their width and the pills
 				    give way: off center first, then dropped (FittingPillRow). */}
-				<div className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}>
+				<div
+					className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
+					data-queued-footer
+				>
 					<div className="flex items-center gap-2 min-w-0">
 						{showForceSendButton && (
 							<button

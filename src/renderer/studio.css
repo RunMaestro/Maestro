@@ -1132,7 +1132,7 @@ html[data-studio]:not([data-phone]) [data-log-role='agent'] > [data-log-gutter] 
 /* The row, not the bubble, owns the hover controls. Even a one-word
    message has the full reading width for its clock, actions and confirmation. */
 html[data-studio]:not([data-phone]) [data-log-role='user'] {
-	padding-bottom: max(32px, 2.25rem);
+	padding-bottom: max(30px, 2rem);
 
 	& > [data-log-bubble] {
 		position: static;
@@ -1155,10 +1155,15 @@ html[data-studio]:not([data-phone]) [data-log-role='user'] {
 	& div[data-message-footer-control] {
 		right: max(84px, 6rem);
 	}
+}
 
-	&:focus-within > [data-log-gutter] {
-		opacity: 0.75 !important;
-	}
+/* A new turn stands further from the last reply than a question stands from
+   its own answer. A stitched steer stays joined to the message above it. */
+html[data-studio]:not([data-phone])
+	[data-transcript-rows]
+	> *
+	~ [data-log-role='user']:not([class*='-mt-2']) {
+	padding-top: 24px;
 }
 
 html[data-studio]:not([data-phone])
@@ -1222,8 +1227,19 @@ html[data-studio] [data-log-role='agent'] > [data-log-gutter] {
 	bottom: 0.5rem;
 }
 
-html[data-studio] [data-log-role]:hover > [data-log-gutter] {
-	opacity: 0.6 !important;
+html[data-studio] [data-log-role]:is(:hover, :focus-within) > [data-log-gutter] {
+	opacity: 1 !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-log-gutter] > div.tabular-nums {
+	margin-top: 0 !important;
+	opacity: 1 !important;
+
+	&::before {
+		content: '·';
+		margin-right: 0.375rem;
+	}
 }
 
 /* Your words: a quiet pill bubble on the right (capped radius so single-word
@@ -1254,6 +1270,7 @@ html[data-studio] [data-log-role='agent'] > [data-log-bubble] {
 }
 
 html[data-studio] [data-log-role='agent'] > [data-log-bubble] > .absolute.bottom-2 {
+	right: 0;
 	bottom: 0;
 }
 
@@ -1506,7 +1523,8 @@ html[data-studio] [data-studio-turn-activity][data-open] > [data-studio-timeline
 	border-bottom: 1px solid var(--studio-line);
 }
 
-html[data-studio]:not([data-phone]) [data-log-role='agent'] > [data-log-bubble] > .prose {
+html[data-studio] [data-log-role] > [data-log-bubble] > .prose,
+html[data-studio] [data-log-source='error'] .prose {
 	padding-inline: 0 !important;
 }
 
@@ -1828,30 +1846,28 @@ html[data-studio]
 	display: none !important;
 }
 
-/* Show model/effort attribution softly at rest on the right edge, and fade it
-   out on hover when the 6 message-action icons appear in that slot so the two
-   never collide regardless of button count or root font size. */
+/* The model and effort a reply ran with join its hover row, centered between
+   the time and the actions. LogItem marks the row when the three would touch. */
 html[data-studio]
 	[data-log-role='agent']
 	> [data-log-bubble]
 	> [data-testid='turn-attribution-pills'] {
-	left: auto;
-	right: 0.65rem;
-	bottom: 0.25rem;
-	transform: none;
-	opacity: 0.55;
-	transition: opacity 0.15s ease;
+	bottom: 1px;
+	opacity: 0;
+
+	& span {
+		background-color: transparent !important;
+		color: var(--studio-muted) !important;
+		opacity: 1 !important;
+		font: 500 var(--studio-label)/1.4 var(--studio-ui);
+	}
 }
 
 html[data-studio]
-	[data-log-role='agent']:hover
+	[data-log-role='agent']:is(:hover, :focus-within)
 	> [data-log-bubble]
-	> [data-testid='turn-attribution-pills'],
-html[data-studio]
-	[data-log-role='agent']:focus-within
-	> [data-log-bubble]
-	> [data-testid='turn-attribution-pills'] {
-	opacity: 0 !important;
+	> [data-testid='turn-attribution-pills']:not([data-collides]) {
+	opacity: 1;
 }
 
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
@@ -2013,6 +2029,11 @@ html[data-studio] [data-composer-card] :is(textarea, .maestro-input-text-overlay
 	line-height: 1.45 !important;
 	padding: 0.875rem 1rem 0.25rem !important;
 	font-style: normal;
+}
+
+/* Two lines from the first paint, so the card never grows on the first send. */
+html[data-studio]:not([data-phone]) [data-composer-card] textarea {
+	min-height: calc(2lh + 20px);
 }
 
 html[data-studio] [data-composer-card] textarea::placeholder {
@@ -2276,6 +2297,121 @@ html[data-studio] [data-queue-icon] {
 	color: var(--studio-muted) !important;
 }
 
+/* QUEUED MESSAGES (QueuedItemsList)
+   Messages waiting in the transcript sit on the reading column in a dashed
+   outline: written, not sent yet. The text and its actions share one line until
+   the text needs the room. */
+html[data-studio] [data-queued-heading] {
+	margin: 20px 0 8px;
+
+	& > div {
+		display: none;
+	}
+
+	& > span {
+		font: 600 var(--studio-label)/1.4 var(--studio-ui);
+		letter-spacing: normal;
+		text-transform: none;
+		color: var(--studio-muted) !important;
+	}
+}
+
+html[data-studio]
+	[data-queued-heading]
+	~ :is([data-queued-list], [data-testid='queued-waiting-note']) {
+	margin-inline: 0;
+}
+
+html[data-studio] [data-queued-card] {
+	flex-flow: row wrap;
+	align-items: center;
+	gap: 0 12px;
+	padding: 8px;
+	border: 1px dashed var(--studio-line-strong) !important;
+	border-radius: 12px;
+	background-color: transparent !important;
+
+	&:not([data-queued-card='dimmed']) {
+		opacity: 1 !important;
+	}
+
+	& > * {
+		flex: 1 1 100%;
+	}
+
+	& > [data-queued-content] {
+		flex: 1 1 0;
+		min-width: 55%;
+		order: 1;
+		font: 400 max(15px, 1rem)/1.5 var(--studio-reading);
+
+		& .prose {
+			padding-inline: 0;
+			font: inherit;
+		}
+	}
+
+	& > [data-queued-footer] {
+		flex: 0 1 auto;
+		order: 2;
+		grid-template-columns: auto auto auto;
+		margin: 0 0 0 auto;
+		padding-block: 0;
+
+		& > :last-child button {
+			display: grid;
+			place-items: center;
+			width: 28px;
+			height: 28px;
+			color: var(--studio-muted) !important;
+
+			&:hover {
+				color: var(--text-main) !important;
+				background-color: var(--studio-hover);
+			}
+		}
+	}
+
+	& > [data-queued-footer] ~ *,
+	& > [data-queued-content] ~ :not([data-queued-footer]) {
+		order: 3;
+	}
+}
+
+html[data-studio][data-phone='true'] {
+	& :is([data-queued-heading], [data-queued-list], [data-testid='queued-waiting-note']) {
+		margin-inline: var(--studio-gutter);
+	}
+
+	& [data-queued-footer] > :last-child button {
+		width: 40px;
+		height: 40px;
+	}
+
+	/* Stop and the queue tab are separate targets. */
+	& [data-studio-turn-controls] + [data-composer-strip] {
+		margin-top: 8px;
+	}
+
+	/* With the composer open, its fold handle sits between the two, so the
+	   other turn's line is a card of its own instead of a tab on the composer. */
+	&
+		.status-pill-container:not([data-current-turn]):has(+ [data-studio-composer-collapse-handle])
+		> div {
+		border-bottom-color: var(--studio-line-strong) !important;
+		border-radius: 12px !important;
+	}
+}
+
+/* The menu's first line says which row it acts on. */
+html[data-studio] [data-testid='session-context-menu'] > div:first-child {
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	letter-spacing: normal;
+	text-transform: none;
+	opacity: 1;
+	color: var(--studio-muted) !important;
+}
+
 /* The busy line docks to the top edge of the composer card like a tab
    ("◌ Development  Thinking...  0m 45s  Stop"), the same way the queue tray
    does, so the working state reads as part of the input instead of floating
@@ -2364,6 +2500,24 @@ html[data-studio] [data-studio-background-runs] [data-running-list] .uppercase {
 	letter-spacing: normal;
 	font-size: var(--studio-label);
 	padding: 10px 12px;
+	color: var(--studio-muted) !important;
+}
+
+/* textDim is a saturated blue in some dark themes: too faint for the headings
+   of a raised menu and for the elapsed time beside Working. */
+html[data-studio]
+	:is([data-model-menu-portal], [data-effort-menu-portal])
+	> div:first-child
+	.text-2xs,
+html[data-studio] [data-testid='git-pill-menu-detail'] span:first-child,
+html[data-studio] [data-running-list] .tabular-nums,
+html[data-studio] [data-studio-working] > :not([data-studio-working-label], [data-studio-spinner]) {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-working] > :not([data-studio-working-label], [data-studio-spinner]) {
+	font-family: var(--studio-ui) !important;
+	font-variant-numeric: tabular-nums;
 }
 
 html[data-studio] [data-studio-background-runs] [data-running-list] button {
@@ -5030,22 +5184,6 @@ html[data-studio][data-runtime='web-desktop'][data-phone='true']
 	font-size: 12px !important;
 	line-height: 1.2;
 	align-items: center;
-}
-
-html[data-studio][data-runtime='web-desktop'][data-phone='true']
-	[data-log-role='agent']
-	> [data-log-gutter]
-	> div.tabular-nums {
-	margin-top: 0 !important;
-	opacity: 1 !important;
-}
-
-html[data-studio][data-runtime='web-desktop'][data-phone='true']
-	[data-log-role='agent']
-	> [data-log-gutter]
-	> div.tabular-nums::before {
-	content: '·';
-	margin-right: 0.375rem;
 }
 
 html[data-studio][data-runtime='web-desktop'][data-bp='xs']
