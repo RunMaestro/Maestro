@@ -76,7 +76,6 @@ import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderM
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 import {
 	archiveConversation,
-	archiveConversationBlocker,
 	promoteConversationToAgent,
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
@@ -532,7 +531,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					void unarchiveConversation(activeSession.id);
 				},
 			});
-		} else if (!archiveConversationBlocker(activeSession, useSessionStore.getState().sessions)) {
+		} else {
 			studioMoreItems.push({
 				id: 'archive-thread',
 				label: 'Archive Thread',
@@ -727,6 +726,24 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						Boolean(activeSession.liftedTo) ||
 						Boolean(activeSession.sessionSshRemoteConfig?.enabled)) && (
 						<AgentModePill theme={theme} session={activeSession} />
+					)}
+					{studio && isArchivedConversation(activeSession) && (
+						<span
+							data-studio-archived-label
+							className="flex items-center gap-2 shrink-0"
+							style={{ color: theme.colors.textDim }}
+						>
+							Archived
+							{!isPhone && (
+								<button
+									type="button"
+									onClick={() => void unarchiveConversation(activeSession.id)}
+									style={{ color: theme.colors.textMain }}
+								>
+									Restore
+								</button>
+							)}
+						</span>
 					)}
 					{/* min-w-0 (not shrink-0) so the pills inside can give up width when the
 					    header runs out of room. Hide the bare icon-only branch pill on phone

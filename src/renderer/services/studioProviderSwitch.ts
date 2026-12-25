@@ -681,7 +681,7 @@ export function archiveConversationBlocker(
 		return 'Only single-conversation threads can be archived';
 	}
 	if (sessions.some((s) => s.parentSessionId === session.id)) {
-		return 'Remove worktree children before archiving this thread';
+		return "Remove this thread's worktrees before archiving it";
 	}
 	return null;
 }
