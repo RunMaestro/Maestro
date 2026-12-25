@@ -41,7 +41,7 @@ The notification bell beside Send is hidden in Studio; notification settings sta
 
 In windows under 1200px wide the Left Bar narrows without changing your saved width. Under 768px it folds to a compact rail, and it opens again when you widen the window. On the rail, threads come first, then agents below a divider. Smaller, indented badges show each thread's worktrees.
 
-On desktop, **New thread**, **New agent** and **Search** stay above the scrolling list. In short or narrow windows, use **+** for a new agent and the magnifying glass to search. The **New thread** picker marks managed worktrees with a branch icon.
+On desktop, **New thread** and **Search** stay above the scrolling list. In short or narrow windows, the magnifying glass searches. **New agent…** is the last row of the **New thread** picker, and the **+** beside **Agents** does the same. A new thread nobody has typed in, named, pinned or added a file to is left out of the list once you leave it, and the next **New thread** in that folder opens it again. The **New thread** picker marks managed worktrees with a branch icon.
 
 A dot on the **hidden** tab count means there are unread messages outside the visible strip. The count says how many are unread; open the menu to see which ones. When you reach the last tab, the count moves beside search to point back to the earlier tabs.
 
@@ -61,7 +61,7 @@ The **running elsewhere** count above the message box lists work in other tabs a
 
 When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it. On a touch screen, a tap on **Queue** always queues; long-press it for the menu.
 
-On a phone, tap **Write a message** or swipe up to open the composer. Fold it away to read the reply. The bar shows your unsent draft, or **Queue a message** while the agent is working.
+On a phone, tap **Write a message** or swipe up to open the composer. Fold it away to read the reply. The bar shows your unsent draft, or **Queue a message** while the agent is working. Folded, it still attaches an image, names the access and model (tap to change either), and sends a waiting draft.
 
 Expand **Thought** to read consecutive thoughts together. When tool calls are visible, tap a command or thought to inspect that step. The **Jobs** count in the desktop header and the number on **Studio tools** on a phone show running jobs and workers. Open **Background Jobs** to see their output. If a job can’t be stopped separately, **Stop entire turn** ends the turn that started it.
 
