@@ -3848,6 +3848,11 @@ html[data-studio][data-phone='true'] [data-studio-changes] button {
 	padding-inline: 16px;
 }
 
+html[data-studio] [data-studio-changes] p {
+	margin-top: 6px;
+	font-weight: 400;
+}
+
 /* The sidebar filter matches names; this row carries the words into search. */
 html[data-studio] [data-studio-search-conversations] {
 	display: flex;
@@ -4231,6 +4236,213 @@ html[data-studio] [data-studio-diff-stack] {
 
 html[data-studio] [data-studio-diff-summary] {
 	flex-wrap: wrap;
+	margin-bottom: 10px;
+}
+
+html[data-studio] [data-studio-diff-list-toggle] {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 28px;
+	margin-left: -4px;
+	padding-inline: 4px 6px;
+	border-radius: 6px;
+	font-weight: 600;
+
+	&:hover {
+		background-color: var(--studio-hover);
+	}
+}
+
+/* Which changes are on screen: a plain row of choices, the chosen one filled. */
+html[data-studio] [data-studio-diff-scopes] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-bottom: 12px;
+
+	& button {
+		min-height: 28px;
+		padding-inline: 10px;
+		border-radius: 6px;
+		font: 500 max(12.5px, 0.85rem)/1.4 var(--studio-ui);
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+
+		&[aria-pressed='true'] {
+			background-color: color-mix(in srgb, var(--text-main) 10%, transparent);
+			box-shadow: inset 0 0 0 1px var(--studio-line-strong);
+		}
+	}
+}
+
+/* The file list: folded into the summary line beside a thread, a column of its
+   own once the review has the width for one. */
+html[data-studio] [data-studio-diff-files] {
+	margin-bottom: 12px;
+	font: 400 max(12.5px, 0.85rem)/1.4 var(--studio-ui);
+
+	&[data-open='false'] {
+		display: none;
+	}
+
+	& ul {
+		max-height: 40vh;
+		overflow-y: auto;
+	}
+
+	& li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding-inline: 8px;
+		border-radius: 6px;
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& li > button {
+		display: flex;
+		flex: 1;
+		gap: 8px;
+		min-width: 0;
+		min-height: 30px;
+		align-items: center;
+		text-align: left;
+
+		& > * {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		& > :first-child {
+			flex-shrink: 0;
+			max-width: 100%;
+		}
+	}
+}
+
+html[data-studio] [data-studio-diff-viewed] {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	cursor: pointer;
+}
+
+@container studio-diff (min-width: 960px) {
+	html[data-studio] [data-studio-diff-list-toggle] {
+		pointer-events: none;
+
+		& > svg {
+			display: none;
+		}
+	}
+
+	html[data-studio] [data-studio-diff-body] {
+		display: grid;
+		grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+		gap: 20px;
+		align-items: start;
+	}
+
+	html[data-studio] [data-studio-diff-files] {
+		position: sticky;
+		top: 0;
+		display: block !important;
+
+		& ul {
+			max-height: 75vh;
+		}
+
+		& li > button {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 0;
+			padding-block: 5px;
+		}
+
+		& li > button > * {
+			max-width: 100%;
+		}
+	}
+}
+
+/* Everything committed: what happens to the work next. */
+html[data-studio] [data-studio-clean-tree] {
+	max-width: 26rem;
+	text-align: center;
+	font: 400 max(14px, 0.95rem)/1.55 var(--studio-ui);
+
+	& h3 {
+		margin-bottom: 4px;
+		font-size: max(16px, 1.1rem);
+		font-weight: 600;
+	}
+
+	& [data-studio-diff-actions] {
+		display: flex;
+		justify-content: center;
+		gap: 8px;
+		margin-top: 16px;
+	}
+
+	& [data-studio-diff-actions] button {
+		min-height: 34px;
+		padding-inline: 14px;
+	}
+}
+
+/* The commit: its message, then exactly what goes in it. */
+html[data-studio] [data-studio-commit] {
+	display: grid;
+	gap: 8px;
+	font: 400 max(13.5px, 0.92rem)/1.45 var(--studio-ui);
+
+	& > label,
+	& > div > span {
+		font-weight: 600;
+	}
+
+	& textarea {
+		width: 100%;
+		margin-bottom: 8px;
+		padding: 8px 10px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		background: transparent;
+		font: inherit;
+		resize: vertical;
+	}
+
+	& ul {
+		max-height: 15rem;
+		overflow-y: auto;
+		border: 1px solid var(--studio-line);
+		border-radius: var(--studio-radius);
+	}
+
+	& li label {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 34px;
+		padding: 4px 10px;
+		cursor: pointer;
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& > div > button:hover {
+		text-decoration: underline;
+	}
 }
 
 /* A narrow pane gives the path its own line; the file name is at its end. */
@@ -6708,4 +6920,137 @@ html[data-studio] [data-studio-permission] {
 		outline: 2px solid var(--accent-color);
 		outline-offset: 2px;
 	}
+}
+
+/* A search result's thread, named once above its matches. */
+html[data-studio] [data-studio-search-thread] {
+	display: flex;
+	gap: 8px;
+	padding: 14px 12px 4px;
+	font: 600 max(13px, 0.875rem)/1.4 var(--studio-ui);
+
+	& span {
+		font-weight: 400;
+	}
+}
+
+html[data-studio] [data-testid='recall-hit'] {
+	flex-direction: row-reverse;
+	align-items: baseline;
+	gap: 14px;
+
+	& > :first-child {
+		flex: none;
+	}
+
+	& > :last-child {
+		flex: 1;
+		min-width: 0;
+		font-size: max(13px, 0.875rem);
+		line-height: 1.5;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
+/* A new thread's worktree: one field and its action, under the folder choice. */
+html[data-studio] [data-studio-worktree-form] {
+	display: grid;
+	flex-basis: 100%;
+	gap: 6px;
+	max-width: 32rem;
+	padding: 12px 14px;
+	border: 1px solid var(--studio-line);
+	border-radius: var(--studio-radius);
+	font: 400 max(13.5px, 0.92rem)/1.5 var(--studio-ui);
+
+	& label {
+		margin-top: 4px;
+		font-weight: 600;
+	}
+
+	& :is(input, button) {
+		min-height: 36px;
+		padding-inline: 12px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: 6px;
+		background: transparent;
+	}
+
+	& input {
+		flex: 1;
+		min-width: 0;
+		font-family: var(--maestro-font-mono, monospace);
+	}
+
+	& button {
+		flex: none;
+		font-weight: 500;
+
+		&:hover:not(:disabled) {
+			background-color: var(--studio-hover);
+		}
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-worktree-form] :is(input, button) {
+	min-height: 44px;
+}
+
+/* First run: what the agent may do, chosen before the first thread exists. */
+html[data-studio] [data-studio-first-run] fieldset {
+	display: grid;
+	gap: 2px;
+	margin-block: 20px 4px;
+
+	& legend {
+		margin-bottom: 6px;
+		font-weight: 600;
+	}
+
+	& label {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+		padding: 7px 10px;
+		border-radius: var(--studio-radius);
+		cursor: pointer;
+		line-height: 1.4;
+
+		&:has(:checked) {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& input {
+		flex: none;
+		width: 16px;
+		height: 16px;
+		margin-top: 2px;
+	}
+
+	& label > span > :last-child {
+		font-size: max(13px, 0.875rem);
+	}
+}
+
+/* A phone has room for one number column: the line's own number, old for a
+   removed line and new for the rest. */
+html[data-studio][data-phone='true'] [data-studio-diff-stack] .diff-unified {
+	& col.diff-gutter-col:first-child,
+	& td.diff-gutter:nth-child(1):not(.diff-gutter-delete),
+	& td.diff-gutter-delete:nth-child(2) {
+		display: none;
+	}
+}
+
+/* The absent side of a changed row is space, not a change. */
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-omit, td.diff-code-omit) {
+	background-color: color-mix(in srgb, var(--text-main) 3%, var(--bg-main)) !important;
+	box-shadow: none !important;
+}
+
+/* Unchecked boxes and radios follow the theme instead of the browser's white. */
+html[data-studio][data-theme-mode='dark'] input:is([type='checkbox'], [type='radio']) {
+	color-scheme: dark;
 }

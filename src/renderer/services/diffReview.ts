@@ -13,6 +13,7 @@
 import type { Session } from '../types';
 import { getSessionById } from '../stores/sessionStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import {
 	deliverPendingReview,
 	runRemoteReviewCommand,
@@ -98,7 +99,8 @@ export function deliverDiffReview({
 function resolveReviewRepo(session: Session): { cwd: string; key: string; sshRemoteId?: string } {
 	const cwd = resolveGitCwd(session);
 	const sshRemoteId = resolveGitSshRemoteId(session);
-	return { cwd, sshRemoteId, key: diffReviewKey(cwd, sshRemoteId) };
+	const threadId = selectStudioEnabled(useSettingsStore.getState()) ? session.id : undefined;
+	return { cwd, sshRemoteId, key: diffReviewKey(cwd, sshRemoteId, threadId) };
 }
 
 function summarize(comment: DiffComment, outdated: boolean): DiffReviewCommentSummary {

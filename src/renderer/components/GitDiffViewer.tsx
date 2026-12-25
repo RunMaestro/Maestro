@@ -31,6 +31,7 @@ import { useEventListener } from '../hooks/utils/useEventListener';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useSessionStore } from '../stores/sessionStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from './ReviewComments';
+import { StudioCleanTree } from './StudioCleanTree';
 import { StudioWorkingDiff } from './StudioWorkingDiff';
 import {
 	anchorForSelection,
@@ -295,7 +296,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		? (externalAttributionMap ??
 			(fetchedAttributionState?.key === attributionRequestKey ? fetchedAttributionState.map : null))
 		: null;
-	const reviewKey = diffReviewKey(cwd, sshRemoteId);
+	const reviewKey = diffReviewKey(cwd, sshRemoteId, studio ? sessionId : undefined);
 	const comments = useDiffReviewStore(selectReviewComments(reviewKey));
 	// Comments whose lines changed since they were written: kept in the tray,
 	// never drawn on a line or sent.
@@ -575,6 +576,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const {
 		destination,
 		sending,
+		sendLabel,
 		deliver: runDelivery,
 	} = useReviewDelivery({
 		sessionId,
@@ -1157,7 +1159,11 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				) : undefined
 			}
 		>
-			{!hasFiles ? (
+			{!hasFiles && studio && workingTree && sessionId ? (
+				<div className="flex-1 flex items-center justify-center p-6">
+					<StudioCleanTree theme={theme} sessionId={sessionId} />
+				</div>
+			) : !hasFiles ? (
 				<div className="flex-1 flex items-center justify-center">
 					<p className="text-sm" style={{ color: theme.colors.textDim }}>
 						No changes to display
@@ -1243,6 +1249,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 										onOpenFile={onOpenFile ? openFileInPreview : undefined}
 										review={studioReview}
 										onDiffChange={setLiveDiffText}
+										sessionId={sessionId}
+										unsentComments={sendableCount}
 									/>
 								) : (
 									<StudioDiffStack
@@ -1394,6 +1402,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					onEdit={editComment}
 					onRemove={removeComment}
 					onDiscard={discardReview}
+					sendLabel={sendLabel}
 					onSend={sendReview}
 					onEditInComposer={editReviewInComposer}
 				/>

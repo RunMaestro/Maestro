@@ -1829,6 +1829,7 @@ export const TerminalOutput = memo(
 								<StudioChangesCard
 									theme={theme}
 									sessionId={session.id}
+									logs={activeLogs}
 									onReview={onReviewChanges}
 								/>
 							)}
