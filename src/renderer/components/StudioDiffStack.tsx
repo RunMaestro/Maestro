@@ -505,7 +505,8 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 												theme={theme}
 												viewType={viewType}
 												review={review}
-												cwd={sshRemoteId ? undefined : cwd}
+												cwd={cwd}
+												sshRemoteId={sshRemoteId}
 											/>
 										))
 									))}

@@ -14,7 +14,6 @@ import { AgentModePill } from '../../SessionList/AgentModePill';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { isConversationSession } from '../../../utils/studioThreads';
-import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { ComposerPopoverFrame, ComposerPopoverRow } from './ComposerPopoverFrame';
 
 interface AtMentionPopoverProps {
@@ -104,7 +103,7 @@ const StudioMentionKind = memo(function StudioMentionKind({
 	}
 	return (
 		<>
-			{session && isSessionRemote(session) && <AgentModePill theme={theme} session={session} />}
+			{session && <AgentModePill theme={theme} session={session} omitLocal />}
 			<span className="text-2xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
 				{thread ? 'thread' : 'agent'}
 			</span>
