@@ -111,6 +111,7 @@ function makeSources(overrides: Partial<CueFleetSources> = {}): CueFleetSources 
 			{ id: 'bravo', name: 'Bravo', projectRoot: '/projects/shared' },
 		],
 		getNextFireAt: () => null,
+		isAgentElsewhere: () => false,
 		getBatteryStatus: () => ({
 			saveBattery: false,
 			onBattery: false,

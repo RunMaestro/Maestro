@@ -21,6 +21,11 @@
  *   oldest first, {@link CUE_BATTERY_RELEASE_STAGGER_MS} apart, and one waits
  *   while its agent still has work queued. They then pass the usual checks and
  *   concurrency limits like any other event.
+ *
+ * An engine that cannot read the power source (`maestro-cli cue engine`, a
+ * headless host) shares the database with the desktop, and takes no part: it
+ * holds nothing and leaves every saved row for the desktop. "Plugged in" is only
+ * its default, so starting them would run held work on battery.
  */
 
 import type { MainLogLevel } from '../../shared/logger-types';
@@ -37,7 +42,7 @@ import {
 } from '../../shared/cue/battery-hold';
 import { formatCountNoun } from '../../shared/formatters';
 import { errorText } from '../../shared/serializeError';
-import { isOnBattery, whenPowerMayHaveChanged } from '../power-source';
+import { hasPowerSource, isOnBattery, whenPowerMayHaveChanged } from '../power-source';
 import { passesFilter } from './triggers/cue-trigger-filter';
 import {
 	getBatteryHolds,
@@ -84,6 +89,8 @@ export interface CueBatteryHoldDeps {
 	isSaveBatteryOn: () => boolean;
 	/** Every enabled subscription, once per agent that runs its trigger. */
 	getWiredSubscriptions: () => CueWiredSubscription[];
+	/** Whether every agent the subscription runs on does its work on another computer. */
+	runsElsewhere: (sessionId: string, sub: CueSubscription) => boolean;
 	/** Whether the agent's cue.yaml is loaded. False at boot until it arrives. */
 	isSessionLoaded: (sessionId: string) => boolean;
 	getSessionName: (sessionId: string) => string | undefined;
@@ -101,7 +108,10 @@ export interface CueBatteryHoldDeps {
 }
 
 export interface CueBatteryHold {
-	/** Load what an earlier run left waiting and start watching the power source. */
+	/**
+	 * Load what an earlier run left waiting and start watching the power source.
+	 * Does nothing in a process that cannot read it.
+	 */
 	start(): void;
 	/** Stop watching. What is waiting stays in the database. */
 	stop(): void;
@@ -157,15 +167,23 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 	}
 
 	/** Without an event: whether the subscription's own trigger waits. */
-	function waits(sub: CueSubscription, event?: CueEvent | null): boolean {
+	function waits(sessionId: string, sub: CueSubscription, event?: CueEvent | null): boolean {
 		return (
 			onBattery &&
-			cueWaitsForPower(sub, deps.isSaveBatteryOn(), event ? isStartedByCue(event) : false)
+			cueWaitsForPower(sub, {
+				saveBattery: deps.isSaveBatteryOn(),
+				elsewhere: deps.runsElsewhere(sessionId, sub),
+				startedByCue: event ? isStartedByCue(event) : false,
+			})
 		);
 	}
 
 	const waitingSubscriptions = () =>
-		onBattery ? deps.getWiredSubscriptions().filter(({ subscription }) => waits(subscription)) : [];
+		onBattery
+			? deps
+					.getWiredSubscriptions()
+					.filter(({ sessionId, subscription }) => waits(sessionId, subscription))
+			: [];
 
 	/** Tell the user once when a hold starts and once when it ends. */
 	function announce(): void {
@@ -280,7 +298,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				remove(row);
 				continue;
 			}
-			if (waits(sub, event)) continue;
+			if (waits(row.sessionId, sub, event)) continue;
 			if (started || !deps.hasQueueRoom(row.sessionId, sub)) {
 				more = true;
 				continue;
@@ -355,11 +373,22 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 		start(): void {
 			if (watching) return;
 			held.clear();
+			let saved: CueBatteryHoldRecord[] = [];
 			try {
-				for (const row of getBatteryHolds()) held.set(holdKey(row), row);
+				saved = getBatteryHolds();
 			} catch (err) {
 				deps.onLog('warn', `[CUE] Could not read the work held on battery: ${errorText(err)}`);
 			}
+			if (!hasPowerSource()) {
+				if (saved.length > 0) {
+					deps.onLog(
+						'cue',
+						`[CUE] ${formatCountNoun(saved.length, 'run')} left waiting for power: this engine cannot read the power source, so the desktop app starts them`
+					);
+				}
+				return;
+			}
+			for (const row of saved) held.set(holdKey(row), row);
 			onBattery = isOnBattery();
 			changedAt = null;
 			lastLookAt = Date.now();
@@ -393,7 +422,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			const saved = held.get(holdKey(key));
 			// One whose checks are being asked has started: this is new work.
 			const prior = saved && !checking.has(saved) ? saved : undefined;
-			if (!waits(subscription, event)) {
+			if (!waits(sessionId, subscription, event)) {
 				// This run does the waiting one's work, so that one is not needed.
 				if (prior) remove(prior);
 				return false;
@@ -447,7 +476,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 					continue;
 				}
 				const sub = currentSubscription(row);
-				const waiting = sub ? waits(sub, parseHeldEvent(row)) : onBattery;
+				const waiting = sub ? waits(row.sessionId, sub, parseHeldEvent(row)) : onBattery;
 				bySubscription.set(key, {
 					sessionId: row.sessionId,
 					sessionName: deps.getSessionName(row.sessionId) ?? row.sessionId,

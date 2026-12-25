@@ -15,6 +15,10 @@
  *   `run` is for work with a deadline, `hold` for a heavy shell command or any
  *   other work the setting leaves alone. Absent means "follow the setting".
  *
+ * The setting covers work that drains THIS computer. An agent on an SSH remote or
+ * on a Maestro host runs elsewhere, so its work keeps going, as model work on
+ * another machine does (`local-models/battery-hold.ts`). `hold` still applies.
+ *
  * A run a person asked for never waits. A run that ANOTHER Cue run asked for does:
  * a heartbeat command that calls `maestro-cli cue trigger` is Cue starting its own
  * work, so what it triggers follows the same two rules (see `trigger-origin.ts`).
@@ -88,19 +92,25 @@ function isCueBatterySaverWork(sub: BatteryPolicyFields): boolean {
 	);
 }
 
-/**
- * Whether a subscription waits for power while the computer is on battery.
- * `startedByCue` is for one run: a Cue run fired it by name, so the setting
- * covers it whatever its own event is.
- */
+/** What decides whether a subscription waits, besides the subscription. */
+export interface CueBatteryConditions {
+	/** The `cueSaveBattery` setting. */
+	saveBattery: boolean;
+	/** Every agent that does its work runs on another computer. */
+	elsewhere?: boolean;
+	/** For one run: a Cue run fired it by name, so its own event does not matter. */
+	startedByCue?: boolean;
+}
+
+/** Whether a subscription waits for power while the computer is on battery. */
 export function cueWaitsForPower(
 	sub: BatteryPolicyFields,
-	saveBattery: boolean,
-	startedByCue = false
+	{ saveBattery, elsewhere = false, startedByCue = false }: CueBatteryConditions
 ): boolean {
 	if (!cueEventCanHoldOnBattery(sub.event)) return false;
 	if (sub.on_battery) return sub.on_battery === 'hold';
-	return saveBattery && (startedByCue ? isCueAgentWork(sub) : isCueBatterySaverWork(sub));
+	if (!saveBattery || elsewhere) return false;
+	return startedByCue ? isCueAgentWork(sub) : isCueBatterySaverWork(sub);
 }
 
 /** Whether another Cue run fired this event (`cue trigger` from a Cue command). */

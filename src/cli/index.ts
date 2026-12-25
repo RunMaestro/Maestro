@@ -2575,7 +2575,7 @@ registerGroup(
 				'--susfactor-fail-mode <mode>': 'SusFactor fail mode: open, closed, or escalate',
 				'--susfactor-max-chars <n>': 'Max characters scored and injected for external bodies',
 				'--save-battery <boolean>':
-					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Saved for this computer, not in cue.yaml; pass it alone',
+					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone',
 			},
 			cueSettingsSet,
 			{ wrap: addInlinePolicyOptions },

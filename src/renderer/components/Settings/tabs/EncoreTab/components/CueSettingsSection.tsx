@@ -660,7 +660,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 					<ToggleSettingRow
 						theme={theme}
 						title="Save battery"
-						description="Heartbeat, scheduled and GitHub agent work waits until power returns. So does agent work that another Cue run starts with cue trigger. Shell commands, notices, one-time tasks, file and webhook triggers, chains, and anything you start yourself still run."
+						description="Heartbeat, scheduled and GitHub agent work waits until power returns. So does agent work that another Cue run starts with cue trigger. Shell commands, notices, one-time tasks, file and webhook triggers, chains, agents on another computer, and anything you start yourself still run."
 						checked={saveBattery}
 						onChange={setSaveBattery}
 						ariaLabel="Save battery"

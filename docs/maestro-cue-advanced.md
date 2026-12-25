@@ -601,9 +601,9 @@ maestro-cli cue settings set --save-battery true
 
 The setting belongs to this computer. Cue never writes `cue.yaml` to make work wait or to start it.
 
-| Waits for power                                                                                                                                       | Still runs                                                                                                                                                 |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent prompts and Auto Runs from `time.heartbeat`, `time.scheduled` and `github.*`, and any agent work that another Cue run starts with `cue trigger` | `command` and `notify` actions, `time.once`, webhooks, `agent.completed` chains, file and task triggers, presence events, and every run you start yourself |
+| Waits for power                                                                                                                                       | Still runs                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent prompts and Auto Runs from `time.heartbeat`, `time.scheduled` and `github.*`, and any agent work that another Cue run starts with `cue trigger` | `command` and `notify` actions, `time.once`, webhooks, `agent.completed` chains, file and task triggers, presence events, agents that run on another computer, and every run you start yourself |
 
 **Check the list before you rely on it.** The **Battery** tab of the Cue window shows every subscription, grouped by pipeline and agent: whether it waits, why, and how long it ran in the last 7 days. It works while plugged in and with Save battery off, and you can change a subscription's choice there. **See what waits** in the settings opens it. The CLI prints the same list:
 
@@ -641,7 +641,8 @@ Things to know:
 - **Waiting work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, or change its filter or repo so that an item no longer matches, that work is dropped when power returns.
 - **You can see what waits now.** On battery, the Dashboard says how many subscriptions wait ("12 waiting: on battery"); click it for the list. `maestro-cli cue list` and `maestro-cli cue status` name each run that is due and the reason. "Waiting" is not the same as paused or suspended: nobody switched these off. Maestro shows one notice when the wait starts and one when it ends.
 - **`cue trigger` tells you.** From a Cue run on battery it succeeds and reports `waitingForPower`, so the calling script does not fail. The run starts when power returns. A `cli.trigger` subscription that must answer at once needs `on_battery: run`.
-- **The standalone engine never waits.** `maestro-cli cue engine` cannot read the power source, so it treats the computer as plugged in.
+- **Agents on another computer keep running.** An agent on an SSH remote or a Maestro host does not drain this battery. Set `on_battery: hold` on a subscription to make it wait too, for example when the remote is a virtual machine on this laptop. A subscription that fans out waits if any of its agents runs here.
+- **The standalone engine never waits.** `maestro-cli cue engine` cannot read the power source, so its work runs on battery. It leaves work that the desktop app saved for the desktop to start, and says so in its log.
 
 ## Sleep/Wake Reconciliation
 

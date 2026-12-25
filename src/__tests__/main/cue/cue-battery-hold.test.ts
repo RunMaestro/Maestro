@@ -37,6 +37,8 @@ let queueRoom = true;
 let queueSize = 512;
 let overflowed: string[] = [];
 let deletedAgents: string[] = [];
+/** Agents whose work runs on another computer. */
+let elsewhere: string[] = [];
 /** Set to make a released run wait for its gate. */
 let checks: Promise<void> | null = null;
 let dispatched: CueHoldableDispatch[] = [];
@@ -48,6 +50,7 @@ function make(): CueBatteryHold {
 		isSaveBatteryOn: () => saveBattery,
 		getWiredSubscriptions: () => wired,
 		isSessionLoaded: () => loaded,
+		runsElsewhere: (id) => elsewhere.includes(id),
 		getSessionName: () => 'Demo agent',
 		hasQueueRoom: () => queueRoom,
 		getQueueSize: () => queueSize,
@@ -98,6 +101,7 @@ beforeEach(() => {
 	queueSize = 512;
 	overflowed = [];
 	deletedAgents = [];
+	elsewhere = [];
 	checks = null;
 	dispatched = [];
 	logs = [];
@@ -146,10 +150,6 @@ describe('settling on battery', () => {
 	});
 
 	it('does nothing on a computer with no battery', async () => {
-		service.stop();
-		resetPowerSourceForTests();
-		service = make();
-		service.start();
 		const sub = heartbeat('beat', { on_battery: 'hold' });
 		await pass(CUE_BATTERY_SETTLE_MS * 3);
 		expect(send(sub)).toBe(false);
@@ -314,6 +314,53 @@ describe('release', () => {
 		loaded = true;
 		await pass(10 * 60_000);
 		expect(dispatched).toHaveLength(0);
+	});
+});
+
+describe('an agent on another computer', () => {
+	it('keeps running, unless its subscription is set to wait', async () => {
+		elsewhere = ['session-1'];
+		const beat = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		expect(send(beat)).toBe(false);
+		expect(service.getStatus().subscriptions).toBe(0);
+		expect(notices()).toEqual([]);
+
+		expect(send(heartbeat('heavy', { on_battery: 'hold' }))).toBe(true);
+		expect(service.getStatus().subscriptions).toBe(1);
+	});
+});
+
+describe('an engine that cannot read the power source', () => {
+	it('leaves what the desktop saved alone, and the desktop still starts it', async () => {
+		const beat = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		send(beat);
+		service.stop();
+		const saved = [...rows.values()];
+
+		resetPowerSourceForTests();
+		service = make();
+		service.start();
+		await pass(10 * 60_000);
+		expect(send(beat)).toBe(false);
+		service.clearSession('session-1');
+		expect([...rows.values()]).toEqual(saved);
+		expect(dispatched).toEqual([]);
+		service.stop();
+
+		battery = false;
+		installPowerSource({
+			isOnBatteryPower: () => battery,
+			on: (event, listener) => (fire[event] = listener),
+		});
+		service = make();
+		service.start();
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(1);
+		expect(rows.size).toBe(0);
 	});
 });
 

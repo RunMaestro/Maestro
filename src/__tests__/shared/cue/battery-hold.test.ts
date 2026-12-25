@@ -11,7 +11,7 @@ import {
 import type { CueEventType, CueSubscription } from '../../../shared/cue/contracts';
 
 type Policy = Pick<CueSubscription, 'event' | 'action' | 'on_battery'>;
-const waits = (sub: Policy, saveBattery = true) => cueWaitsForPower(sub, saveBattery);
+const waits = (sub: Policy, saveBattery = true) => cueWaitsForPower(sub, { saveBattery });
 
 describe('cueWaitsForPower', () => {
 	it.each<CueEventType>([
@@ -51,13 +51,22 @@ describe('cueWaitsForPower', () => {
 		expect(waits({ event: 'time.heartbeat', on_battery: 'hold' }, false)).toBe(true);
 	});
 
+	it('lets work on another computer run, unless it is set to wait', () => {
+		const remote = (sub: Policy, startedByCue = false) =>
+			cueWaitsForPower(sub, { saveBattery: true, elsewhere: true, startedByCue });
+		expect(remote({ event: 'time.scheduled' })).toBe(false);
+		expect(remote({ event: 'cli.trigger' }, true)).toBe(false);
+		expect(remote({ event: 'time.scheduled', on_battery: 'hold' })).toBe(true);
+	});
+
 	it('never holds an event that must run when it fires, whatever is written', () => {
 		expect(waits({ event: 'time.once', on_battery: 'hold' })).toBe(false);
 		expect(waits({ event: 'plugin.event', on_battery: 'hold' })).toBe(false);
 	});
 
 	it('covers agent work that a Cue run started by name, whatever its event', () => {
-		const started = (sub: Policy, saveBattery = true) => cueWaitsForPower(sub, saveBattery, true);
+		const started = (sub: Policy, saveBattery = true) =>
+			cueWaitsForPower(sub, { saveBattery, startedByCue: true });
 		expect(started({ event: 'cli.trigger' })).toBe(true);
 		expect(started({ event: 'file.changed' })).toBe(true);
 		expect(started({ event: 'cli.trigger' }, false)).toBe(false);

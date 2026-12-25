@@ -76,6 +76,8 @@ export interface CueFleetSources {
 	getNextFireAt: (sessionId: string, subscriptionName: string) => number | null;
 	/** What waits for power now (the engine's `getBatteryStatus()`). */
 	getBatteryStatus: () => CueBatteryStatus;
+	/** Whether the agent runs on another computer, so its work does not drain this one. */
+	isAgentElsewhere: (sessionId: string) => boolean;
 	/** Whether run history can be read (the engine's connection, or a read-only one while Cue is off). */
 	isHistoryAvailable: () => boolean;
 }
@@ -286,7 +288,10 @@ const BATTERY_LIST_RUN_LIMIT = 5000;
  * who owns a subscription, which agents it runs on and what it chains to.
  */
 export function getCueBatteryList(
-	sources: Pick<CueFleetSources, 'getStatus' | 'getGraphData' | 'getAgents' | 'getBatteryStatus'>,
+	sources: Pick<
+		CueFleetSources,
+		'getStatus' | 'getGraphData' | 'getAgents' | 'getBatteryStatus' | 'isAgentElsewhere'
+	>,
 	nowMs: number = Date.now()
 ): CueBatteryList {
 	const graph = sources.getGraphData();
@@ -314,6 +319,7 @@ export function getCueBatteryList(
 		fleetSubs: resolveCueFleetSubscriptions(graph, agents),
 		agents,
 		status: sources.getBatteryStatus(),
+		isAgentElsewhere: sources.isAgentElsewhere,
 		runs,
 		triggers: getCueObservedTriggers(sinceMs),
 	});

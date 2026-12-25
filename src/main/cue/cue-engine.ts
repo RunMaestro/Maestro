@@ -316,6 +316,11 @@ export interface CueEngineDeps {
 	 * still applies.
 	 */
 	isSaveBatteryOn?: () => boolean;
+	/**
+	 * Whether an agent runs on another computer (an SSH remote, a Maestro host), so
+	 * that its work does not drain this one. Omitted means every agent runs here.
+	 */
+	isAgentElsewhere?: (sessionId: string) => boolean;
 	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
 	resolveRunAttribution?: ResolveCueRunAttribution;
 	/**
@@ -912,10 +917,11 @@ export class CueEngine {
 			getSessionName: (sessionId) => deps.getSessions().find((s) => s.id === sessionId)?.name,
 			hasQueueRoom: (sessionId, sub) => {
 				const queued = this.runManager.getQueueStatus();
-				const targets = sub.fan_out?.length
-					? fanOutTargetIds(sub, deps.getSessions())
-					: [sessionId];
-				return targets.every((id) => !queued.get(id));
+				return this.runTargets(sessionId, sub).every((id) => !queued.get(id));
+			},
+			runsElsewhere: (sessionId, sub) => {
+				const targets = this.runTargets(sessionId, sub);
+				return targets.length > 0 && targets.every((id) => this.isAgentElsewhere(id));
 			},
 			getQueueSize: (sessionId) =>
 				this.registry.get(sessionId)?.config.settings.queue_size ?? DEFAULT_CUE_SETTINGS.queue_size,
@@ -2243,6 +2249,15 @@ export class CueEngine {
 		return this.failureStreaks.list();
 	}
 
+	/** The agents a subscription's work runs on, when `sessionId` runs its trigger. */
+	private runTargets(sessionId: string, sub: CueSubscription): string[] {
+		return sub.fan_out?.length ? fanOutTargetIds(sub, this.deps.getSessions()) : [sessionId];
+	}
+
+	private isAgentElsewhere(sessionId: string): boolean {
+		return this.deps.isAgentElsewhere?.(sessionId) === true;
+	}
+
 	/** Whether Cue holds work for power, and what is waiting. */
 	getBatteryStatus(): CueBatteryStatus {
 		return this.batteryHold.getStatus();
@@ -2685,6 +2700,7 @@ export class CueEngine {
 					?.sourcesBySubscription?.get(subscriptionName)
 					?.nextTriggerAt() ?? null,
 			getBatteryStatus: () => this.getBatteryStatus(),
+			isAgentElsewhere: (sessionId) => this.isAgentElsewhere(sessionId),
 			isHistoryAvailable: () => isCueHistoryReadable(),
 		};
 	}

@@ -135,6 +135,8 @@ import {
 	getSshRemoteById,
 	getLiveSessions,
 } from './stores';
+import { isSshRemoteSession } from './agents/quota-startup-shared';
+import { hostedTurnRunner } from './utils/hosted-launch-guard';
 import { createReadOnlyStoreView } from './stores/cached-reads';
 import { runSettingsMigrations } from './stores/migrations';
 import {
@@ -2389,6 +2391,11 @@ app
 				// Untrusted text a subscription substitutes is scored by the
 				// `injection-screen` Local Models task, injected the same way.
 				scoreInjection: scoreCueInjectionText,
+				// An SSH agent, or one hosted by another Maestro, works on that computer.
+				isAgentElsewhere: (id) => {
+					const agent = getLiveSessions().find((session) => session.id === id);
+					return Boolean(agent && (isSshRemoteSession(agent) || hostedTurnRunner(id)));
+				},
 				isSaveBatteryOn: () => store.get('cueSaveBattery', DEFAULT_CUE_SAVE_BATTERY) === true,
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),

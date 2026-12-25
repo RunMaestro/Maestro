@@ -38,6 +38,8 @@ export interface CueBatteryStartedWork {
 	/** `trigger`: with `cue trigger`. `chain`: when this one completes. */
 	by: 'trigger' | 'chain';
 	waits: boolean;
+	/** It runs on another computer, so it costs this battery nothing. */
+	elsewhere?: true;
 }
 
 export interface CueBatteryListRow {
@@ -61,7 +63,7 @@ export interface CueBatteryListRow {
 	starts: CueBatteryStartedWork[];
 	/**
 	 * Set on a command that keeps running AND starts agent work that keeps
-	 * running: the battery still pays for it. Says what it starts.
+	 * running on this computer: the battery still pays for it. Says what it starts.
 	 */
 	startsAgents?: string;
 	/** Runs and their total time over {@link CUE_BATTERY_LIST_DAYS} days. */
@@ -88,6 +90,8 @@ export interface CueBatteryListInput {
 	fleetSubs: readonly CueFleetSubscription[];
 	agents: readonly CueFleetAgent[];
 	status: CueBatteryStatus;
+	/** Whether an agent runs on another computer. */
+	isAgentElsewhere: (agentId: string) => boolean;
 	/** Per agent and subscription, keyed by {@link cueRunKey}. */
 	runs: ReadonlyMap<string, { runs: number; runtimeMs: number }>;
 	triggers: readonly CueObservedTrigger[];
@@ -104,7 +108,8 @@ function commandText(sub: CueSubscription): string {
 
 /** Why a subscription waits or keeps running on battery, with Save battery on. */
 export function describeCueBatteryRule(
-	sub: Pick<CueSubscription, 'event' | 'action' | 'on_battery'>
+	sub: Pick<CueSubscription, 'event' | 'action' | 'on_battery'>,
+	elsewhere = false
 ): string {
 	const event = CUE_EVENT_LABELS[sub.event] ?? sub.event;
 	if (!cueEventCanHoldOnBattery(sub.event)) return `${event} always runs`;
@@ -112,10 +117,19 @@ export function describeCueBatteryRule(
 	if (sub.on_battery === 'run') return 'Set to run on battery';
 	if (sub.action === 'command') return 'A command keeps running';
 	if (sub.action === 'notify') return 'A notice keeps running';
+	if (elsewhere) return 'Its agent runs on another computer';
 	if (sub.event === 'cli.trigger') return 'Waits when a Cue run starts it, runs when you do';
-	return cueWaitsForPower(sub, true)
+	return cueWaitsForPower(sub, { saveBattery: true })
 		? 'Agent work that starts by itself waits'
 		: `Agent work from ${event} keeps running`;
+}
+
+/** Whether all the work of a subscription is done on another computer. */
+function runsElsewhere(
+	fs: CueFleetSubscription,
+	{ isAgentElsewhere }: Pick<CueBatteryListInput, 'isAgentElsewhere'>
+): boolean {
+	return fs.runsOn.length > 0 && fs.runsOn.every(isAgentElsewhere);
 }
 
 function startedWork(
@@ -142,7 +156,17 @@ function startedWork(
 	const work: CueBatteryStartedWork[] = [];
 	const add = (fs: CueFleetSubscription, by: CueBatteryStartedWork['by']) => {
 		if (!isCueAgentWork(fs.sub) || work.some((w) => w.name === fs.sub.name)) return;
-		work.push({ name: fs.sub.name, by, waits: cueWaitsForPower(fs.sub, true, by === 'trigger') });
+		const elsewhere = runsElsewhere(fs, input);
+		work.push({
+			name: fs.sub.name,
+			by,
+			waits: cueWaitsForPower(fs.sub, {
+				saveBattery: true,
+				elsewhere,
+				startedByCue: by === 'trigger',
+			}),
+			...(elsewhere ? { elsewhere } : {}),
+		});
 	};
 	for (const fs of triggered) add(fs, 'trigger');
 	for (const fs of chained) add(fs, 'chain');
@@ -152,10 +176,15 @@ function startedWork(
 /** What a command that keeps running puts on the battery, or undefined for nothing known. */
 function describeStartedAgents(
 	sub: CueSubscription,
-	starts: readonly CueBatteryStartedWork[]
+	starts: readonly CueBatteryStartedWork[],
+	{ agents, isAgentElsewhere }: Pick<CueBatteryListInput, 'agents' | 'isAgentElsewhere'>
 ): string | undefined {
-	if (sub.command?.mode === 'cli') return 'Sends a message to an agent';
-	const running = starts.filter((work) => !work.waits).map((work) => work.name);
+	if (sub.command?.mode === 'cli') {
+		const { target } = sub.command.cli;
+		const agent = agents.find(({ id, name }) => id === target || name === target);
+		return agent && isAgentElsewhere(agent.id) ? undefined : 'Sends a message to an agent';
+	}
+	const running = starts.filter((work) => !work.waits && !work.elsewhere).map((work) => work.name);
 	if (running.length > 0) return `Starts ${formatNameList(running)}`;
 	return CLI_AGENT_WORK.test(commandText(sub)) ? 'Its command gives an agent work' : undefined;
 }
@@ -178,11 +207,12 @@ export function buildCueBatteryList(input: CueBatteryListInput): CueBatteryList 
 
 	const rows = enabled.map((fs): CueBatteryListRow => {
 		const { sub } = fs;
-		const waits = cueWaitsForPower(sub, true);
+		const elsewhere = runsElsewhere(fs, input);
+		const waits = cueWaitsForPower(sub, { saveBattery: true, elsewhere });
 		const action = sub.action ?? 'prompt';
 		const starts = action === 'command' ? startedWork(fs, input, chainedTo.get(fs.key) ?? []) : [];
 		const startsAgents =
-			action === 'command' && !waits ? describeStartedAgents(sub, starts) : undefined;
+			action === 'command' && !waits ? describeStartedAgents(sub, starts, input) : undefined;
 		const waiting = waitingByKey.get(cueRunKey(fs.ownerId, sub.name));
 		let runs = 0;
 		let runtimeMs = 0;
@@ -202,7 +232,7 @@ export function buildCueBatteryList(input: CueBatteryListInput): CueBatteryList 
 			onBattery: sub.on_battery ?? null,
 			canWait: cueEventCanHoldOnBattery(sub.event),
 			waits,
-			reason: describeCueBatteryRule(sub),
+			reason: describeCueBatteryRule(sub, elsewhere),
 			starts,
 			...(startsAgents ? { startsAgents } : {}),
 			runs,

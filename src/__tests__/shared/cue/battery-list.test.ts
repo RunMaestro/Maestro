@@ -42,6 +42,7 @@ function build(fleetSubs: CueFleetSubscription[], overrides: Partial<CueBatteryL
 		fleetSubs,
 		agents,
 		status: { saveBattery: true, onBattery: false, subscriptions: 0, waiting: [] },
+		isAgentElsewhere: () => false,
 		runs: new Map(),
 		triggers: [],
 		...overrides,
@@ -106,6 +107,41 @@ describe('buildCueBatteryList', () => {
 		expect(rowOf(list, 'Ping').startsAgents).toBeTruthy();
 		expect(rowOf(list, 'Tell').startsAgents).toBeTruthy();
 		expect(rowOf(list, 'Disk space').startsAgents).toBeUndefined();
+	});
+
+	it('keeps work on another computer running, and does not mark a command that starts it', () => {
+		const shared = fleetSub({ name: 'Shared', event: 'time.scheduled' }, 'bravo');
+		shared.runsOn = ['alpha', 'bravo'];
+		const list = build(
+			[
+				fleetSub({ name: 'Remote review', event: 'time.scheduled' }, 'bravo'),
+				fleetSub({ name: 'Remote index', event: 'time.scheduled', on_battery: 'hold' }, 'bravo'),
+				shared,
+				fleetSub({
+					name: 'Tell',
+					event: 'time.heartbeat',
+					action: 'command',
+					command: { mode: 'cli', cli: { command: 'send', target: 'Bravo' } },
+				}),
+				fleetSub({
+					name: 'Start',
+					event: 'time.heartbeat',
+					...shell('maestro-cli cue trigger "Remote review"'),
+				}),
+			],
+			{ isAgentElsewhere: (id) => id === 'bravo' }
+		);
+		expect(rowOf(list, 'Remote review')).toMatchObject({
+			waits: false,
+			reason: 'Its agent runs on another computer',
+		});
+		expect(rowOf(list, 'Remote index').waits).toBe(true);
+		// One of its two agents works here.
+		expect(rowOf(list, 'Shared').waits).toBe(true);
+		expect(rowOf(list, 'Start').starts).toEqual([
+			{ name: 'Remote review', by: 'trigger', waits: false, elsewhere: true },
+		]);
+		expect(filterCueBatteryRows(list.rows, 'starts-agents')).toEqual([]);
 	});
 
 	it('does not mark a command that waits itself', () => {
