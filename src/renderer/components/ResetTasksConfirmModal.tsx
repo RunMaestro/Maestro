@@ -33,6 +33,7 @@ export function ResetTasksConfirmModal({
 			priority={MODAL_PRIORITIES.AUTORUN_RESET_TASKS}
 			onClose={onClose}
 			width={450}
+			portal
 			initialFocusRef={confirmButtonRef}
 			footer={
 				<ModalFooter

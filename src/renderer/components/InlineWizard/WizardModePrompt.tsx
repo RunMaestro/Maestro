@@ -129,6 +129,7 @@ export function WizardModePrompt({
 			priority={MODAL_PRIORITIES.WIZARD_MODE_PROMPT}
 			onClose={onClose}
 			width={480}
+			portal
 			headerIcon={<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />}
 			initialFocusRef={newButtonRef}
 			testId="wizard-mode-prompt"

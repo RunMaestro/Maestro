@@ -7,7 +7,7 @@ import type {
 	GoalExitReason,
 	GoalRunConfig,
 } from '../../../../shared/goalDriven/types';
-import { isLimitError } from '../../../../shared/types';
+import { isLimitError, type AgentError } from '../../../../shared/types';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../../../shared/goalDriven/goalMarkers';
 import {
 	evaluateGoalExit,
@@ -147,6 +147,8 @@ export interface UseGoalRunnerDeps {
 	// the UI controls use). A limit pause awaits the promise here; `resumeAfterError`
 	// (or the Phase 3 coordinator) resolves it to unblock the loop.
 	errorResolutionRefs: MutableRefObject<Record<string, ErrorResolutionEntry>>;
+	/** The error the last resume cleared (see `resumeAfterError`). */
+	resumedErrorRefs: MutableRefObject<Record<string, AgentError>>;
 	updateBatchStateAndBroadcastRef: MutableRefObject<UpdateBatchStateFn | null>;
 	// Hook outputs
 	broadcastAutoRunState: (sessionId: string, state: BatchRunState | null) => void;
@@ -212,6 +214,7 @@ export function useGoalRunner({
 	stopRequestedRefs,
 	isMountedRef,
 	errorResolutionRefs,
+	resumedErrorRefs,
 	updateBatchStateAndBroadcastRef,
 	broadcastAutoRunState,
 	flushDebouncedUpdate,
@@ -656,7 +659,7 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
-				const resumesBefore = useAutoRunResumeStore.getState().entries[sessionId]?.attempts ?? 0;
+				delete resumedErrorRefs.current[sessionId];
 				// The programme's pass time comes off the run's own clock, as its running
 				// time does, so machine sleep in the pass never outgrows the run.
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
@@ -730,22 +733,18 @@ export function useGoalRunner({
 						await new Promise((resolve) => setTimeout(resolve, 10));
 						pausedError = readPausingError();
 					}
-					// The turn can settle after its auto-resume already fired (it waits for a
-					// manual queue to drain). The pause and its promise are gone by then; the
-					// attempt the resume counted is what is left of it.
-					const resumeEntry = useAutoRunResumeStore.getState().entries[sessionId];
+					// The turn can settle after the run was already resumed, by the timer or by the
+					// user. The pause and its promise are gone by then; the resume left its error.
 					const batchNow = useBatchStore.getState().batchRunStates[sessionId];
-					const alreadyResumed =
-						!pausedError &&
-						!!resumeEntry &&
-						resumeEntry.attempts > resumesBefore &&
-						!resumeEntry.exhausted &&
-						!batchNow?.errorPaused &&
-						!batchNow?.isStopping;
+					const resumedError =
+						pausedError || batchNow?.errorPaused || batchNow?.isStopping
+							? undefined
+							: resumedErrorRefs.current[sessionId];
+					const retryError = pausedError ?? resumedError;
 					// A limit-paused attempt is left out of the totals, an ordinary failed one is
 					// not: it did its work before it failed. Counted before the wait, which the
 					// user can end by stopping the run.
-					if (pausedError ? !isLimitError(pausedError) : alreadyResumed) countUsage();
+					if (retryError && !isLimitError(retryError)) countUsage();
 					if (pausedError) {
 						// Ensure an unblock promise exists. The agent-error listener usually
 						// creates it via pauseBatchOnError (the goal batch is "running"), but
@@ -780,7 +779,7 @@ export function useGoalRunner({
 							break;
 						}
 					}
-					if (pausedError || alreadyResumed) {
+					if (retryError) {
 						// Resume: retry the SAME iteration. Revert the counter so the limited
 						// attempt is not counted, then loop back to re-spawn the same prompt.
 						iteration--;
@@ -1192,6 +1191,7 @@ export function useGoalRunner({
 			broadcastAutoRunState,
 			dispatch,
 			errorResolutionRefs,
+			resumedErrorRefs,
 			flushDebouncedUpdate,
 			groups,
 			isMountedRef,

@@ -1240,6 +1240,8 @@ function TabBarInner({
 	return (
 		<div
 			ref={tabBarRef}
+			role="tablist"
+			aria-label="Open tabs"
 			className="chrome-sheen flex items-end gap-0.5 pt-2 border-b overflow-x-auto overflow-y-hidden no-scrollbar transition-shadow duration-150"
 			data-tour="tab-bar"
 			// Accept a tiled pane's title-bar drag dropped onto the bar background to
@@ -1277,7 +1279,10 @@ function TabBarInner({
 					/>
 				)}
 				<button
+					type="button"
 					onClick={toggleUnreadFilter}
+					aria-label={showUnreadOnly ? 'Show all tabs' : 'Filter unread tabs'}
+					aria-pressed={showUnreadOnly}
 					className="relative flex items-center justify-center w-6 h-6 rounded transition-colors"
 					// Styling hook only (studio.css): Studio hides the filter until it is on.
 					data-tab-unread-filter={showUnreadOnly ? 'on' : 'off'}

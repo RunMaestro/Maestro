@@ -934,6 +934,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					ctx.setGroupChatRightTab('history');
 				} else {
 					ctx.handleSetActiveRightTab('history');
+					// The tab may be the active one already, with the focus elsewhere.
+					ctx.rightPanelRef?.current?.focusView('history');
 				}
 				ctx.setActiveFocus('right');
 				trackShortcut('goToHistory');
@@ -942,6 +944,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (useSettingsStore.getState().autoRunDisabled) return;
 				ctx.setRightPanelOpen(true);
 				ctx.handleSetActiveRightTab('autorun');
+				ctx.rightPanelRef?.current?.focusView('autorun');
 				ctx.setActiveFocus('right');
 				trackShortcut('goToAutoRun');
 			} else if (ctx.isShortcut(e, 'fuzzyFileSearch')) {
