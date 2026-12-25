@@ -171,6 +171,10 @@ const queueCmd = lazyNs('peer', 'queueCmd');
 const snoozeCmd = lazyNs('core', 'snoozeCmd');
 const accountList = lazyFn('extra', 'accountList');
 const accountSwitch = lazyFn('extra', 'accountSwitch');
+const accountHosts = lazyFn('extra', 'accountHosts');
+const accountHostAdd = lazyFn('extra', 'accountHostAdd');
+const accountHostRemove = lazyFn('extra', 'accountHostRemove');
+const accountSignIn = lazyFn('extra', 'accountSignIn');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
 const curtainsCmd = lazyNs('core', 'curtainsCmd');
@@ -943,10 +947,16 @@ registerGroup(
 	{ json: 'Output as JSON' }
 );
 
+/** The pair `account host-add` and `account host-remove` act on. */
+const HOST_SIGN_IN_FLAGS = {
+	'!--provider <id>': 'Provider: claude-code or codex',
+	'!--account <dir>': 'Account directory name, such as .claude-work',
+	'!--host <remote>': 'SSH remote, by name or id (see `list ssh-remotes`)',
+};
 registerGroup(
 	program,
 	'account',
-	"List an agent's provider accounts, or switch the agent to another",
+	"List an agent's provider accounts, switch the agent to another, or sign in on SSH hosts",
 	{
 		list: [
 			'List the provider accounts an agent can run as, with who is signed in',
@@ -960,6 +970,26 @@ registerGroup(
 				'!--to <accountKey>': 'Account directory to switch to (see `account list`)',
 			},
 			accountSwitch,
+		],
+		hosts: [
+			'List the provider accounts turned on for each SSH host (Sign in Everywhere)',
+			{ '--check': 'Connect to those hosts and ask whether each account is signed in' },
+			accountHosts,
+		],
+		'host-add': [
+			'Turn an account of this computer on for an SSH host, so its login there is checked',
+			HOST_SIGN_IN_FLAGS,
+			accountHostAdd,
+		],
+		'host-remove': [
+			'Turn an account off for an SSH host (the login on the host stays as it is)',
+			HOST_SIGN_IN_FLAGS,
+			accountHostRemove,
+		],
+		'sign-in': [
+			'Open Sign in Everywhere and start every login that is due; approve each in the browser',
+			{},
+			accountSignIn,
 		],
 	},
 	{ json: 'Output as JSON' }

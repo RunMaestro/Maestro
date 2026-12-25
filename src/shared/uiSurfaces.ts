@@ -566,6 +566,17 @@ export const UI_SURFACES: UiSurface[] = [
 		click: '"Switch account" on a quota outage card',
 	},
 	{
+		id: 'sign-in-everywhere',
+		label: 'Sign in Everywhere',
+		aliases: ['host-sign-in', 'sign-in'],
+		modal: 'signInEverywhere',
+		description:
+			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
+		shortcutId: 'signInEverywhere',
+		commandPalette: 'Sign in Everywhere',
+		click: 'Main menu > Sign in Everywhere',
+	},
+	{
 		id: 'logs',
 		label: 'System Log Viewer',
 		aliases: ['log-viewer', 'system-logs'],

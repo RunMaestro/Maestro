@@ -153,6 +153,46 @@ maestro-cli account switch --agent <agent-id> --to <dir> # run the agent as that
 
 ---
 
+### Signing in on Your SSH Hosts
+
+A provider login is good on one computer. If your agents also run on SSH hosts,
+each account needs a login on each host. **Sign in Everywhere** shows which
+ones have it and runs the logins that are missing. Open it from the main menu,
+from `Cmd+K` / `Ctrl+K`, or with a shortcut of your own (it ships unbound).
+
+The grid has a row per SSH host and a column per Claude Code or Codex account
+on this computer. Every pair starts off, because a host may be shared: click
+**+** to turn an account on for a host. Maestro connects only to hosts where
+you turned something on, when you open the window, click **Check Again**, or
+run `maestro-cli account hosts --check`.
+
+| Status              | Means                                                                            |
+| ------------------- | -------------------------------------------------------------------------------- |
+| **Signed in**       | The provider's CLI on the host reports a login                                   |
+| **Ends** and a date | Signed in, and the login ends within a week                                      |
+| **Signed out**      | The account directory is there, with no login                                    |
+| **Not set up**      | The host has no such account directory. Signing in creates it                    |
+| **Other account**   | The host is signed in as a different email than this computer                    |
+| **Keychain locked** | A Mac holds a login that its Keychain does not show to an agent running over SSH |
+| **No CLI**          | The provider's CLI is not installed on the host                                  |
+| **Unreachable**     | SSH could not connect                                                            |
+
+**Sign In** takes every **Signed out** and **Not set up** pair in turn. It runs
+the provider's own login on the host and opens the sign-in page in your
+browser. Approve it as the account named in the window; Codex also asks for the
+code shown in the terminal. When the host confirms the login, the next one
+starts. Click a status to sign in only that pair, which is also how you replace
+an **Other account** login.
+
+Each host keeps its own login. Maestro never copies, reads, or stores a
+credential: a login shared by two computers signs both of them out when it
+renews, and Anthropic does not allow an app to pass Claude.ai sessions along.
+
+The status is what the host's CLI reports from its own files, so a login the
+provider revoked can still read **Signed in** until an agent uses it. Hosts
+must run macOS or Linux. Hosts linked without SSH sign in on their own screen,
+and the window is in the desktop app only.
+
 ## Claude Code
 
 Claude Code reads its configuration and OAuth credentials from `~/.claude`.

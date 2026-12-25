@@ -1186,6 +1186,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('accountSwitcher');
 				trackShortcut('switchAccount');
+			} else if (ctx.isShortcut(e, 'signInEverywhere') && !isWebDesktop()) {
+				e.preventDefault();
+				useModalStore.getState().openModal('signInEverywhere');
+				trackShortcut('signInEverywhere');
 			} else if (ctx.isShortcut(e, 'processMonitor')) {
 				e.preventDefault();
 				ctx.setProcessMonitorOpen(true);

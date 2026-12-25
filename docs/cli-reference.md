@@ -959,6 +959,61 @@ Run an agent as another provider account (no login; open conversations carry ove
 maestro-cli account switch --agent <agent-id> --to <account-key>
 ```
 
+## `maestro-cli account hosts`
+
+List the provider accounts turned on for each SSH host (Sign in Everywhere)
+
+| Option    | Description                                                      | Default |
+| --------- | ---------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in | -       |
+| `--json`  | Output as JSON                                                   | -       |
+
+```bash
+maestro-cli account hosts --check
+```
+
+## `maestro-cli account host-add`
+
+Turn an account of this computer on for an SSH host, so its login there is checked
+
+| Option            | Description                                        | Default |
+| ----------------- | -------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code or codex                     | -       |
+| `--account <dir>` | Account directory name, such as .claude-work       | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
+| `--json`          | Output as JSON                                     | -       |
+
+```bash
+maestro-cli account host-add --provider claude-code --account .claude-work --host devbox
+```
+
+## `maestro-cli account host-remove`
+
+Turn an account off for an SSH host (the login on the host stays as it is)
+
+| Option            | Description                                        | Default |
+| ----------------- | -------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code or codex                     | -       |
+| `--account <dir>` | Account directory name, such as .claude-work       | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
+| `--json`          | Output as JSON                                     | -       |
+
+```bash
+maestro-cli account host-remove --provider claude-code --account .claude-work --host devbox
+```
+
+## `maestro-cli account sign-in`
+
+Open Sign in Everywhere and start every login that is due; approve each in the browser
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+```bash
+maestro-cli account sign-in
+```
+
 ## `maestro-cli shell`
 
 Read or stop a shell command run in an AI chat (start one with dispatch --shell)

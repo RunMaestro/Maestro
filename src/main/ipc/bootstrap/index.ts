@@ -242,6 +242,11 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/promptLinks') as typeof import('../handlers/promptLinks');
 	registerPromptLinkHandlers();
 
+	// Sign in Everywhere: provider logins on SSH hosts. Desktop only as well.
+	const { registerHostSignInHandlers } =
+		require('../handlers/hostSignIn') as typeof import('../handlers/hostSignIn');
+	registerHostSignInHandlers();
+
 	// Git operations - extracted to src/main/ipc/handlers/git.ts
 	const { registerGitHandlers } = require('../handlers/git') as typeof import('../handlers/git');
 	registerGitHandlers({

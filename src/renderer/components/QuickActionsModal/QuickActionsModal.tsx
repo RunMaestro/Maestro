@@ -1332,6 +1332,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					agentSessions: shortcuts.agentSessions,
 					openMemoryViewer: shortcuts.openMemoryViewer,
 					switchAccount: shortcuts.switchAccount,
+					signInEverywhere: shortcuts.signInEverywhere,
 					executionQueue: shortcuts.executionQueue,
 					sendAllDrafts: shortcuts.sendAllDrafts,
 					editLastQueuedMessage: shortcuts.editLastQueuedMessage,

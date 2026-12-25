@@ -92,6 +92,8 @@ export interface LoginTerminalProps {
 	onStatusChange?: (status: LoginTerminalStatus, error: string | null) => void;
 	/** The shell exited, with its exit code. */
 	onExit?: (code: number) => void;
+	/** A sign-in URL was printed. Called again if more of it arrives. The text is the shell's: check it before opening it. */
+	onLoginUrl?: (url: string) => void;
 	/** Prefix for this surface's `data-testid`s (`reauth-copy-url`). */
 	testIdPrefix?: string;
 }
@@ -148,6 +150,7 @@ export function LoginTerminal({
 	spawn,
 	onStatusChange,
 	onExit,
+	onLoginUrl,
 	testIdPrefix = 'login',
 }: LoginTerminalProps) {
 	const fontFamily = useSettingsStore((s) => s.fontFamily);
@@ -187,6 +190,8 @@ export function LoginTerminal({
 	onStatusChangeRef.current = onStatusChange;
 	const onExitRef = useRef(onExit);
 	onExitRef.current = onExit;
+	const onLoginUrlRef = useRef(onLoginUrl);
+	onLoginUrlRef.current = onLoginUrl;
 	const statusRef = useRef<LoginTerminalStatus>('starting');
 	const report = useCallback((status: LoginTerminalStatus, error: string | null = null) => {
 		statusRef.current = status;
@@ -234,7 +239,10 @@ export function LoginTerminal({
 			// screen is not a realistic option for the user.
 			outputRef.current = `${outputRef.current}${data}`.slice(-OUTPUT_SCAN_LIMIT);
 			const found = findLoginUrl(outputRef.current);
-			if (found) setLoginUrl((prev) => (prev === found ? prev : found));
+			if (found) {
+				setLoginUrl((prev) => (prev === found ? prev : found));
+				onLoginUrlRef.current?.(found);
+			}
 		});
 	}, [ptySessionId, flushPendingCommand]);
 

@@ -159,6 +159,12 @@ export interface RenameTabModalData {
 	initialName: string;
 }
 
+/** Sign in Everywhere, opened to run the logins that are due (`maestro-cli account sign-in`). */
+export interface SignInEverywhereModalData {
+	/** A new value for each request, so a second one starts again in an open window. */
+	startRequest?: number;
+}
+
 /** Switch Account modal data - which agent to switch. Defaults to the active agent. */
 export interface AccountSwitcherModalData {
 	sessionId?: string;
@@ -554,6 +560,7 @@ export type ModalId =
 	| 'memoryViewer'
 	| 'queueBrowser'
 	| 'draftMessages'
+	| 'signInEverywhere'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'
@@ -758,6 +765,7 @@ export interface ModalDataMap {
 	agentError: AgentErrorModalData;
 	reauth: ReauthModalData;
 	accountSwitcher: AccountSwitcherModalData;
+	signInEverywhere: SignInEverywhereModalData;
 	providerInstall: ProviderInstallModalData;
 	deleteAgent: DeleteAgentModalData;
 	agentExport: AgentExportModalData;

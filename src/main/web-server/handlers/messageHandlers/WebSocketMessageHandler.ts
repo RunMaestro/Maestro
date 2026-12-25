@@ -112,6 +112,7 @@ import { PLUGINS_HANDLERS } from './plugins';
 import { POOL_HANDLERS } from './pool';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
+import { handleHostSignInCommand } from './hostSignIn';
 import { QUEUE_HANDLERS } from './queue';
 import { handleQuickChat } from './quickChat';
 import { SESSIONS_HANDLERS } from './sessions';
@@ -245,6 +246,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	crew_command: handleCrewCommand,
 	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
 	prompt_link_command: handlePromptLinkCommand,
+	host_sign_in_command: handleHostSignInCommand,
 	sketch_command: handleSketchCommand,
 
 	// A Cappella voice, Local Models, System One and the model router.

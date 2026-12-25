@@ -3,6 +3,7 @@
 // Dataview, Pianola, and headless SDK runner dependencies.
 
 export { accountList, accountSwitch } from '../account';
+export { accountHosts, accountHostAdd, accountHostRemove, accountSignIn } from '../account-hosts';
 export * as gaugeCmd from '../throughput-gauge';
 export { sessionList, sessionShow } from '../session';
 export { journey } from '../journey';

@@ -202,6 +202,16 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			// Same entry point as the hotkey: the create form starts on the active agent.
 			openPromptLinks();
 			return { ok: true };
+		case 'sign-in-everywhere':
+			// Desktop only: the bridge refuses every hostSignIn:* channel.
+			if (isWebDesktop()) {
+				return { ok: false, error: 'Sign in Everywhere is available only in the desktop app' };
+			}
+			openModal(
+				'signInEverywhere',
+				request.params?.start === 'true' ? { startRequest: Date.now() } : {}
+			);
+			return { ok: true };
 		case 'quick-actions':
 			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };

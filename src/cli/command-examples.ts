@@ -375,6 +375,14 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
 	'account list': ['maestro-cli account list --agent <agent-id>'],
 	'account switch': ['maestro-cli account switch --agent <agent-id> --to <account-key>'],
+	'account hosts': ['maestro-cli account hosts --check'],
+	'account host-add': [
+		'maestro-cli account host-add --provider claude-code --account .claude-work --host devbox',
+	],
+	'account host-remove': [
+		'maestro-cli account host-remove --provider claude-code --account .claude-work --host devbox',
+	],
+	'account sign-in': ['maestro-cli account sign-in'],
 	'snooze tab': [
 		'maestro-cli snooze tab <tab-id> 2h --note "Check the deploy"',
 		'maestro-cli snooze tab <tab-id> "tomorrow 9am" --wake-prompt "Continue where you left off"',

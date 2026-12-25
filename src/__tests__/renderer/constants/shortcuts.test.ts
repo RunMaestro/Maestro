@@ -400,6 +400,7 @@ describe('every registered action has a handler', () => {
 		'mediaNext',
 		'mediaPrev',
 		'openLeaderboard',
+		'signInEverywhere',
 		'didYouKnow',
 		'clearAllNotifications',
 		'toggleInAppToasts',

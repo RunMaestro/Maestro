@@ -853,6 +853,7 @@ No real host dialog is exercised by the fixture composition tests.
 | File Preview review comments: Comment on Line(s), edit, remove, discard, pick the tab (To), send, compose | `file-review add <file> <lines> <text>`, `edit`, `list`, `remove`, `clear`, `file-review send [--tab <tab-id>] [--compose]` |
 | Left Bar / Cmd+Shift+U: Mark a group chat unread / read | `group-chat unread <chat>` / `group-chat read <chat>` (read back with `group-chat list`) |
 | Switch Account modal (list provider accounts, switch the agent to one) | `account list --agent`, `account switch --agent --to` |
+| Sign in Everywhere: turn an account on or off for a host, Check Again, Sign In N (Retry, Skip and Stop belong to the person at the login) | `account host-add` / `host-remove --provider --account --host`, `account hosts --check`, `account sign-in` (read: `account hosts --check --json`) |
 | Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
 | Next / Previous Agent, Next / Previous Tab, Next / Previous Unread Tab (shortcuts, palette, voice Operator) | `nav agent next`/`previous`, `nav tab next`/`previous`, `nav unread next`/`previous` (each answers where it landed; read: `nav where`) |

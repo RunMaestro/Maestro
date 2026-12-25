@@ -370,6 +370,9 @@ export const MODAL_PRIORITIES = {
 	/** Draft Messages review (Cmd+K -> Send All Draft Messages). Its Send/Delete confirm is CONFIRM. */
 	DRAFT_MESSAGES: 669,
 
+	/** Sign in Everywhere: provider accounts against SSH hosts, with the logins run in it. */
+	SIGN_IN_EVERYWHERE: 668,
+
 	/** Keyboard shortcuts help modal */
 	SHORTCUTS_HELP: 650,
 
