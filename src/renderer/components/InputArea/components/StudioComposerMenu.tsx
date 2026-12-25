@@ -1,6 +1,6 @@
 import { memo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, History, ImageIcon, Keyboard, PenLine, Plus } from 'lucide-react';
+import { Check, History, ImageIcon, Keyboard, PenLine, Plus, Upload } from 'lucide-react';
 import type { Shortcut, Theme } from '../../../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { formatEnterToSend } from '../../../utils/shortcutFormatter';
@@ -53,6 +53,8 @@ interface StudioComposerMenuProps {
 	theme: Theme;
 	/** Opens the hidden image picker the composer already renders. Absent when images cannot be attached. */
 	onAttachImage?: () => void;
+	/** Browser only: sends a file from this device to the computer Maestro runs on. */
+	onUploadFile?: () => void;
 	onOpenPromptComposer?: () => void;
 	saveToHistory: boolean;
 	onToggleSaveToHistory?: () => void;
@@ -71,6 +73,7 @@ interface StudioComposerMenuProps {
 export const StudioComposerMenu = memo(function StudioComposerMenu({
 	theme,
 	onAttachImage,
+	onUploadFile,
 	onOpenPromptComposer,
 	saveToHistory,
 	onToggleSaveToHistory,
@@ -125,6 +128,14 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 			label: 'Attach image',
 			icon: ImageIcon,
 			onClick: run(onAttachImage),
+		});
+	}
+	if (onUploadFile) {
+		items.push({
+			id: 'upload',
+			label: 'Upload files',
+			icon: Upload,
+			onClick: run(onUploadFile),
 		});
 	}
 	if (onOpenPromptComposer) {
