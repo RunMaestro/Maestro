@@ -57,13 +57,23 @@ export function isParkedAsk({ lifecycle: life, dryRun }: PianolaDecisionRecord):
 	return !dryRun && life?.status === 'paused' && !life.acknowledgedAt;
 }
 
-/** Whether the human may close it unanswered: open, and no answer possibly on its way. */
-export function isDismissible({
-	lifecycle: life,
-	dryRun,
-	dispatched,
-	decision,
-}: PianolaDecisionRecord): boolean {
+/** The chat went on, and neither an answer nor its author was ever recorded. */
+export function closedWithoutAnswer({ lifecycle: life, decision }: PianolaDecisionRecord): boolean {
+	return (
+		(life?.status === 'done' || life?.status === 'paused') &&
+		life.source.kind === 'unknown' &&
+		!life.answerMessageId &&
+		decision?.action === 'escalate'
+	);
+}
+
+/**
+ * Whether the human may close it: open with no answer possibly on its way, or
+ * closed without one, which the human can still settle by looking into it.
+ */
+export function isDismissible(record: PianolaDecisionRecord): boolean {
+	const { lifecycle: life, dryRun, dispatched, decision } = record;
+	if (!dryRun && closedWithoutAnswer(record)) return true;
 	// A single-chat watch keeps no lifecycle: open means nothing was sent for it.
 	if (!life) return !dryRun && !dispatched && decision.action !== 'ignore';
 	return (

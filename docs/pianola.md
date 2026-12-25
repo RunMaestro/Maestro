@@ -40,7 +40,9 @@ The line at the top says whether Pianola really watches your agents, and how man
 - **Make a rule** so the same question is answered next time.
 - **Dismiss** a question. Nothing is sent, and the agent keeps waiting.
 
-A question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. A reply to a high-risk question leaves only with the Send button, never with Enter.
+A high-risk question that ended without any answer on record stays as **Check what happened** for seven days, or until you dismiss it. Open the chat to see how it went. History keeps showing older ones.
+
+Any other question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. A reply to a high-risk question leaves only with the Send button, never with Enter.
 
 If a rule's answer did not reach the agent, the question comes back here as **Not delivered** with the known cause, **Send again** and **Dismiss**. If nobody can tell whether an answer arrived, the card says so and offers no second send. Read the chat first.
 

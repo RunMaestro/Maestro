@@ -20,9 +20,13 @@ function describeAgent(
 	tasks: readonly StuckTaskRow[]
 ): { tone: Tone; label: string } {
 	const { agentId } = agent;
-	const waits = [...needs.questions, ...needs.prompts, ...needs.earlier, ...tasks].filter(
-		(entry) => entry.agentId === agentId
-	).length;
+	const waits = [
+		...needs.questions,
+		...needs.unaccounted,
+		...needs.prompts,
+		...needs.earlier,
+		...tasks,
+	].filter((entry) => entry.agentId === agentId).length;
 	if (needs.stopped.some(({ chats }) => chats.some((c) => c.agentId === agentId && c.signedOut)))
 		return { tone: 'bad', label: 'Signed out' };
 	if (needs.stopped.some(({ chats }) => chats.some((chat) => chat.agentId === agentId)))
