@@ -8,3 +8,10 @@ export const ASK_TOAST_TITLE = {
 const TITLES = new Set<string>(Object.values(ASK_TOAST_TITLE));
 
 export const isAskToastTitle = (title: string): boolean => TITLES.has(title);
+
+/**
+ * How a hand-over to the judging agent begins. Its turn is Pianola's own work: what
+ * matters to the user is the question or the answer, so its end raises no toast.
+ */
+export const JUDGE_HANDOFF_OPENING =
+	'A watched agent is waiting on a decision and no rule covers it.';

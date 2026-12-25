@@ -20,7 +20,7 @@ import type {
 } from './types';
 import { maxRisk, rateRisk } from './pianola-risk';
 import {
-	endsWithQuestionMark,
+	closesOnQuestion,
 	extractOptions,
 	lastQuestion,
 	looksLikeAsking,
@@ -179,7 +179,7 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 	const lower = content.toLowerCase();
 	// "trailing question mark only" means the message ends with '?', not that it
 	// contains one somewhere (diagnostic text often contains stray '?').
-	const endsWithQuestion = endsWithQuestionMark(content);
+	const endsWithQuestion = closesOnQuestion(content);
 	// A high-risk turn keeps every cue: a sign-off after "I'll drop the table"
 	// still has to reach the human.
 	const hasQuestionPhrase = containsAny(

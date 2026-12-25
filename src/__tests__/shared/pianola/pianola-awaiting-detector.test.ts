@@ -206,6 +206,29 @@ describe('offeredAnswers', () => {
 		]);
 	});
 
+	it('finds an open question that closes on its own list of answers', () => {
+		// Word for word what a real agent wrote.
+		const text = [
+			'How should `parse` treat empty fields, as in `a,,b`?',
+			'',
+			'1. Keep them as empty strings (current behavior)',
+			'2. Return them as `null`',
+			'3. Drop them from the result',
+		].join('\n');
+		expect(detectAwaitingInput(text)?.kind).toBe('choice');
+		expect(offeredAnswers(text)).toHaveLength(3);
+		const bullets = text.replace(/^\d\./gm, '-');
+		expect(classifyMessages([msg('assistant', bullets)]).kind).toBe('question');
+	});
+
+	it('does not take a heading over a list of changes for a question', () => {
+		const text = 'All done. What changed?\n1. The parser keeps quotes\n2. The README has a title';
+		expect(detectAwaitingInput(text)).toBeNull();
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('none');
+		const plan = 'Should I go ahead?\n1. Add package.json\n2. Add the tests';
+		expect(offeredAnswers(plan)).toEqual([]);
+	});
+
 	it('does not offer the steps of a plan as answers', () => {
 		const text =
 			'Plan\n1. Add package.json\n2. Add parser.test.js\n\nShould I go ahead with this plan?';

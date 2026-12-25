@@ -39,12 +39,29 @@ const QUESTION_INTENT_RE =
 /** Words that signal the text is inviting a choice/decision. */
 const CHOICE_CONTEXT_RE = /\b(choose|choice|which|option|options|prefer|proceed|select|pick|or)\b/i;
 
+const LIST_LINE_RE = /^\s*(?:\d+[.)]|[-*•])\s+\S/;
+
+/** Wording of a decision. "What changed?" above a list of changes is not one. */
+const DECISION_RE = /\b(should|shall|would|want|prefer|which|do you|can you|could you)\b/i;
+
+/** The question a message closes on when only its possible answers follow, as a list; else ''. */
+function questionOverList(content: string): string {
+	const lines = content.trimEnd().split('\n');
+	let end = lines.length;
+	while (end > 0 && (!lines[end - 1].trim() || LIST_LINE_RE.test(lines[end - 1]))) end -= 1;
+	const question = end > 0 && end < lines.length ? lines[end - 1] : '';
+	return endsWithQuestionMark(question) && DECISION_RE.test(question) ? question : '';
+}
+
+/** Whether the message closes on a question, the list of answers under it aside. */
+export function closesOnQuestion(content: string): boolean {
+	return endsWithQuestionMark(content) || questionOverList(content) !== '';
+}
+
 /** True if the text reads like it is asking the user to decide. */
 export function looksLikeAsking(content: string): boolean {
 	return (
-		endsWithQuestionMark(content) ||
-		QUESTION_INTENT_RE.test(content) ||
-		CHOICE_CONTEXT_RE.test(content)
+		closesOnQuestion(content) || QUESTION_INTENT_RE.test(content) || CHOICE_CONTEXT_RE.test(content)
 	);
 }
 
@@ -115,6 +132,9 @@ function extractPrompt(content: string): string | undefined {
 /** Wording that asks to pick from a list, as opposed to approving what the list describes. */
 const PICK_RE = /\b(which|prefer|choose|pick|select|either|options?|\d\s*(?:or|,|\/)\s*\d)\b/i;
 
+/** An open question, whose answer cannot be yes or no. */
+const OPEN_QUESTION_RE = /^[\s*_>#]*(?:how|what|where|when|who|which)\b/i;
+
 /**
  * Replies worth offering as buttons. A numbered list counts only when the
  * question asks to pick from it: the steps of a plan are not answers to "Should I
@@ -130,7 +150,9 @@ export function offeredAnswers(content: string): string[] {
 	}
 	if (lists.length === 0) return extractOptions(content);
 	const list = lists.at(-1)!;
-	return list.length > 1 && list.length <= 6 && PICK_RE.test(lastQuestion(content)) ? list : [];
+	const asksToPick =
+		PICK_RE.test(lastQuestion(content)) || OPEN_QUESTION_RE.test(questionOverList(content));
+	return list.length > 1 && list.length <= 6 && asksToPick ? list : [];
 }
 
 /** Bounded question cores for native enrollment, never a general text revision.

@@ -99,7 +99,7 @@ export function explainDecision(
 					life.delivery === 'rejected' && life.source.kind === 'human'
 						? 'Your last answer did not reach the agent. Nothing was sent, so you can try again.'
 						: life.source.kind === 'manager'
-							? `No rule fits this question. It was judged and left to you: ${decision.reason}`
+							? `No rule fits this question. It was judged and left to you: ${why}`
 							: life.phase === 'judgment'
 								? 'No rule fits this question, and it was not judged in time.'
 								: why,

@@ -40,7 +40,7 @@ import {
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
 import { stripMarkdown } from '../../shared/markdown';
-import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
+import { ASK_TOAST_TITLE, JUDGE_HANDOFF_OPENING } from '../../shared/pianola/ask-toast';
 import {
 	runWatchIteration,
 	initialWatchState,
@@ -198,7 +198,7 @@ export function buildPianolaHandoffPrompt(
 ): string {
 	const { target, classification, profile, context, promptText, options } = request;
 	const lines: string[] = [
-		"A watched agent is waiting on a decision and no rule covers it. Judge it using the user's decision profile and scoped advisory memory. Historical approvals, preferences, memories, and model confidence never grant authority.",
+		`${JUDGE_HANDOFF_OPENING} Judge it using the user's decision profile and scoped advisory memory. Historical approvals, preferences, memories, and model confidence never grant authority.`,
 		'',
 		`Agent: ${target.agentId}`,
 		`Tab: ${target.tabId}`,
