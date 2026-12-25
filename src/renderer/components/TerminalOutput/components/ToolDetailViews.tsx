@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { safeClipboardWrite } from '../../../utils/clipboard';
+import { studioCodeColor } from '../../../utils/studioTheme';
 import { splitOnMatches } from '../../../utils/highlightMatches';
 import { useAnsiConverter } from '../../../hooks/ui/useAnsiConverter';
 import { getCachedAnsiHtml } from '../../../utils/textProcessing';
@@ -121,14 +122,10 @@ const ClampableLines = React.memo(
 ClampableLines.displayName = 'ClampableLines';
 
 /** Tokenize an array of source lines with Maestro's shared Shiki highlighter. */
-function useShikiLines(
-	lines: string[],
-	language: string,
-	themeMode: Theme['mode']
-): string[] | null {
+function useShikiLines(lines: string[], language: string, theme: Theme): string[] | null {
 	const [highlightedLines, setHighlightedLines] = useState<string[] | null>(null);
 	const codeStr = useMemo(() => lines.join('\n'), [lines]);
-	const shikiTheme = themeNameForMode(themeMode);
+	const shikiTheme = themeNameForMode(theme.mode);
 
 	useEffect(() => {
 		if (!language || language === 'text' || !codeStr) {
@@ -159,7 +156,9 @@ function useShikiLines(
 								.replace(/&/g, '&amp;')
 								.replace(/</g, '&lt;')
 								.replace(/>/g, '&gt;');
-							return tok.color ? `<span style="color:${tok.color}">${escaped}</span>` : escaped;
+							return tok.color
+								? `<span style="color:${studioCodeColor(tok.color, theme)}">${escaped}</span>`
+								: escaped;
 						})
 						.join('')
 				);
@@ -171,7 +170,7 @@ function useShikiLines(
 		return () => {
 			cancelled = true;
 		};
-	}, [codeStr, language, shikiTheme]);
+	}, [codeStr, language, shikiTheme, theme]);
 
 	return highlightedLines;
 }
@@ -238,7 +237,7 @@ export const ToolCodeView = React.memo(
 			[lineNumbers, showAll, clampLines]
 		);
 
-		const highlightedLines = useShikiLines(visibleLines, language, theme.mode);
+		const highlightedLines = useShikiLines(visibleLines, language, theme);
 
 		const hasGutter = !!visibleNumbers && visibleNumbers.some((n) => n !== null);
 
@@ -320,7 +319,7 @@ const EditDiffTable = React.memo(
 	}) => {
 		const codeLines = useMemo(() => rows.map((r) => (r.kind === 'hunk' ? '' : r.text)), [rows]);
 		const lang = useMemo(() => languageFromFilePath(filePath), [filePath]);
-		const highlightedLines = useShikiLines(codeLines, lang, theme.mode);
+		const highlightedLines = useShikiLines(codeLines, lang, theme);
 		const hasOldGutter = rows.some((r) => r.oldLine !== undefined);
 		const hasNewGutter = rows.some((r) => r.newLine !== undefined);
 		const colCount = (hasOldGutter ? 1 : 0) + (hasNewGutter ? 1 : 0) + 1;

@@ -10,6 +10,8 @@ import {
 	AlignJustify,
 	MessageSquarePlus,
 	Compass,
+	Maximize2,
+	Minimize2,
 } from 'lucide-react';
 import type { Theme } from '../types';
 import type { CrewDiffAttributionMap } from '../../shared/crew/types';
@@ -981,6 +983,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	// Styling hook only (studio.css): Studio docks this viewer at the right edge
 	// and widens the Right Bar slot under it so the conversation reflows into the
 	// space that is left instead of disappearing behind the pane.
+	const [wide, setWide] = useState(false);
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.gitDiffOpen = '';
@@ -988,6 +991,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			delete root.dataset.gitDiffOpen;
 		};
 	}, []);
+	useEffect(() => {
+		if (!wide) return;
+		const root = document.documentElement;
+		root.dataset.gitDiffWide = '';
+		return () => {
+			delete root.dataset.gitDiffWide;
+		};
+	}, [wide]);
 
 	const hasFiles = parsedFiles.length > 0;
 	const activeFile = parsedFiles[safeActiveTab];
@@ -1055,17 +1066,30 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
 						>
 							{viewType === 'unified' ? (
-								<>
-									<Columns2 className="w-3.5 h-3.5" />
-									Side-by-side
-								</>
+								<Columns2 className="w-3.5 h-3.5" />
 							) : (
-								<>
-									<AlignJustify className="w-3.5 h-3.5" />
-									Unified
-								</>
+								<AlignJustify className="w-3.5 h-3.5" />
 							)}
+							{!studio && (viewType === 'unified' ? 'Side-by-side' : 'Unified')}
 						</button>
+						{studio && (
+							<button
+								type="button"
+								onClick={() => setWide((on) => !on)}
+								className="hidden md:flex items-center px-2.5 py-1 rounded text-xs"
+								style={{ color: theme.colors.textDim }}
+								data-studio-diff-wide
+								aria-pressed={wide}
+								aria-label={wide ? 'Show beside the thread' : 'Use the full width'}
+								title={wide ? 'Show beside the thread' : 'Use the full width'}
+							>
+								{wide ? (
+									<Minimize2 className="w-3.5 h-3.5" />
+								) : (
+									<Maximize2 className="w-3.5 h-3.5" />
+								)}
+							</button>
+						)}
 					</>
 				) : undefined
 			}

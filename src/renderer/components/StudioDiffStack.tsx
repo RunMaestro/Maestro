@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Diff, Hunk, type EventMap, type RenderGutter } from 'react-diff-view';
+import type { EventMap, RenderGutter } from 'react-diff-view';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../types';
 import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
@@ -10,6 +10,7 @@ import { projectFolderDisplayName } from '../utils/studioThreads';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { ConfirmModal } from './ConfirmModal';
+import { StudioFileDiff } from './StudioFileDiff';
 import { StudioCommitModal } from './StudioCommitModal';
 
 export interface StudioDiffReviewProps {
@@ -55,7 +56,10 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	review,
 }: StudioDiffStackProps) {
 	// Keyed by path: staging or reverting a file shifts every later index.
-	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+	// A deleted file starts folded: its header already says everything it changed.
+	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+		() => new Set(files.filter((file) => file.isDeletedFile).map((file) => file.oldPath))
+	);
 	const editingTargetFile = review?.editingTarget?.file;
 	const editingTargetSeq = review?.editingTarget?.seq;
 	useEffect(() => {
@@ -215,7 +219,15 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										transform: open ? 'rotate(90deg)' : undefined,
 									}}
 								/>
-								<span className="font-mono truncate">{path}</span>
+								{/* The folder gives way first, so the file name is never the part cut. */}
+								<span className="font-mono flex min-w-0" title={path}>
+									<span className="truncate" style={{ color: theme.colors.textDim }}>
+										{path.slice(0, path.lastIndexOf('/') + 1)}
+									</span>
+									<span className="shrink-0 max-w-full truncate">
+										{path.slice(path.lastIndexOf('/') + 1)}
+									</span>
+								</span>
 								{file.isNewFile && (
 									<span className="shrink-0" style={{ color: theme.colors.textDim }}>
 										new
@@ -284,19 +296,15 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 									Binary file changed
 								</p>
 							) : (
-								file.parsedDiff.map((diff, diffIndex) => (
-									<Diff
+								file.parsedDiff.map((_, diffIndex) => (
+									<StudioFileDiff
 										key={diffIndex}
+										file={file}
+										diffIndex={diffIndex}
+										theme={theme}
 										viewType={viewType}
-										diffType={diff.type}
-										hunks={diff.hunks}
-										widgets={review?.getWidgets(file)}
-										selectedChanges={review?.getSelectedChanges(file)}
-										gutterEvents={review?.getGutterEvents(file)}
-										renderGutter={review?.renderGutter}
-									>
-										{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
-									</Diff>
+										review={review}
+									/>
 								))
 							))}
 					</section>

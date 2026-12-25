@@ -457,6 +457,7 @@ import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
+import { StudioChangesCard } from './components/StudioChangesCard';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
@@ -539,6 +540,7 @@ export const TerminalOutput = memo(
 			onPublishMessageGist,
 			onSessionRecover,
 			isRecoveringSession,
+			onReviewChanges,
 			sessionRecoveryError,
 		} = props;
 		// An agent still moved onto a host holds its queue: its queued cards say why.
@@ -1819,6 +1821,17 @@ export const TerminalOutput = memo(
 								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
 							/>
 						)}
+						{studio &&
+							onReviewChanges &&
+							session.inputMode === 'ai' &&
+							activeTab?.state !== 'busy' &&
+							activeLogs.length > 0 && (
+								<StudioChangesCard
+									theme={theme}
+									sessionId={session.id}
+									onReview={onReviewChanges}
+								/>
+							)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (

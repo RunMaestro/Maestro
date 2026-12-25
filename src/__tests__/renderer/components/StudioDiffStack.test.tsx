@@ -114,11 +114,19 @@ describe('Studio diff actions', () => {
 
 	it('keeps a file collapsed when another file leaves the review', () => {
 		const { rerender } = render(<StudioDiffStack {...props} />);
-		const header = (name: string) => screen.getByText(name).closest('button');
-		fireEvent.click(screen.getByText('src/b.ts'));
+		const header = (path: string) => screen.getByTitle(path).closest('button')!;
+		fireEvent.click(header('src/b.ts'));
 		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
 		rerender(<StudioDiffStack {...props} files={parseGitDiff(patch('src/b.ts'))} />);
 		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
+	});
+
+	it('opens with a deleted file folded and the others open', () => {
+		const gone = `diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
+		render(<StudioDiffStack {...props} files={parseGitDiff(gone + patch('src/a.ts'))} />);
+		const header = (path: string) => screen.getByTitle(path).closest('button')!;
+		expect(header('src/gone.ts')).toHaveAttribute('aria-expanded', 'false');
+		expect(header('src/a.ts')).toHaveAttribute('aria-expanded', 'true');
 	});
 
 	it('opens message entry and commits only after a nonempty message is submitted', async () => {

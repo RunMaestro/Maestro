@@ -137,6 +137,7 @@ export interface MainPanelContentProps {
 	activeSession: Session;
 	activeTab: AITab | null;
 	theme: Theme;
+	onReviewChanges?: () => void;
 
 	// File preview props (from useFilePreviewHandlers)
 	activeFileTabId?: string | null;
@@ -376,6 +377,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		activeSession,
 		activeTab,
 		theme,
+		onReviewChanges,
 		activeFileTabId,
 		activeFileTab,
 		activeBrowserTabId,
@@ -1180,6 +1182,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								ref={terminalOutputRef}
 								session={activeSession}
 								theme={theme}
+								onReviewChanges={onReviewChanges}
 								fontFamily={chatFontFamily}
 								activeFocus={activeFocus}
 								outputSearchOpen={outputSearchOpen}
