@@ -40,13 +40,7 @@ import { NO_REACH, notePianolaReach } from '../../services/pianolaDriving';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import {
-	countNeeds,
-	deriveNeeds,
-	type NeedsData,
-	type StoppedChat,
-	type UnreadChat,
-} from './needs';
+import { deriveNeeds, type NeedsData, type StoppedChat, type UnreadChat } from './needs';
 import { derivePortfolio, type PortfolioData, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;

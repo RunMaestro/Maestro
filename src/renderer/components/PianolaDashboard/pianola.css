@@ -1188,6 +1188,14 @@ button.pnl-agent:hover {
 		padding: 0.5rem 1rem 0.75rem;
 	}
 
+	.pnl .pnl-tab,
+	.pnl .pnl-btn,
+	.pnl .pnl-line,
+	.pnl .pnl-field,
+	.pnl-who > summary {
+		min-height: 44px;
+	}
+
 	.pnl-log > summary {
 		grid-template-columns: minmax(0, 1fr) auto;
 		grid-template-areas: 'outcome when' 'ask ask';
