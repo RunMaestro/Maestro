@@ -290,6 +290,14 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		[localConfig, commitConfig]
 	);
 
+	const batteryField = cueEventCanHoldOnBattery(data.eventType) && (
+		<CueOnBatteryField
+			theme={theme}
+			value={localConfig.on_battery ?? null}
+			onChange={updateOnBattery}
+		/>
+	);
+
 	// Rendered under the event-specific fields of every trigger that can fire
 	// by itself (`wrapGated`, and the GitHub triggers' common fields).
 	// `cli.trigger` is left out: it only ever fires from a manual run, and a
@@ -323,13 +331,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 					onChange={updateInjectionScreen}
 				/>
 			)}
-			{cueEventCanHoldOnBattery(data.eventType) && (
-				<CueOnBatteryField
-					theme={theme}
-					value={localConfig.on_battery ?? null}
-					onChange={updateOnBattery}
-				/>
-			)}
+			{batteryField}
 		</div>
 	);
 
@@ -754,34 +756,37 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		case 'presence.leave': {
 			const isReturn = data.eventType === 'presence.return';
 			return wrap(
-				renderSchemaFields([
-					{
-						kind: 'number',
-						key: 'away_minutes',
-						label: isReturn ? 'Away at least N minutes' : 'Fire after N minutes away',
-						min: 1,
-						placeholder: String(DEFAULT_PRESENCE_AWAY_MINUTES),
-					},
-					...(isReturn
-						? [
-								{
-									kind: 'number' as const,
-									key: 'settle_minutes' as const,
-									label: 'Settle for N minutes (blank or 0 = fire immediately)',
-									min: 0,
-									placeholder: '0',
-									fractional: true,
-								},
-							]
-						: []),
-					{
-						kind: 'note',
-						italic: true,
-						text: isReturn
-							? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
-							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.',
-					},
-				])
+				<>
+					{renderSchemaFields([
+						{
+							kind: 'number',
+							key: 'away_minutes',
+							label: isReturn ? 'Away at least N minutes' : 'Fire after N minutes away',
+							min: 1,
+							placeholder: String(DEFAULT_PRESENCE_AWAY_MINUTES),
+						},
+						...(isReturn
+							? [
+									{
+										kind: 'number' as const,
+										key: 'settle_minutes' as const,
+										label: 'Settle for N minutes (blank or 0 = fire immediately)',
+										min: 0,
+										placeholder: '0',
+										fractional: true,
+									},
+								]
+							: []),
+						{
+							kind: 'note',
+							italic: true,
+							text: isReturn
+								? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
+								: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.',
+						},
+					])}
+					{batteryField}
+				</>
 			);
 		}
 		case 'app.startup':

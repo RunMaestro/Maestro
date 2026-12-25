@@ -73,6 +73,44 @@ describe('createCueDispatchService', () => {
 			expect(evaluateGate).not.toHaveBeenCalled();
 		});
 
+		it('does not hold a released event again, and says when its gate has answered', async () => {
+			const { deps, executeRun } = makeDeps();
+			let answer: (check: CueGateCheck) => void = () => {};
+			const evaluateGate = vi.fn<CueGateEvaluator>(
+				() => new Promise((resolve) => (answer = resolve))
+			);
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, evaluateGate, holdOnBattery });
+			const waitFor = vi.fn<(checks: Promise<void>) => void>();
+			const event = createCueEvent('time.heartbeat', 'my-sub');
+			const release = { waitFor };
+			const send = (sub: CueSubscription) =>
+				svc.dispatchSubscription(
+					'owner',
+					sub,
+					event,
+					'src',
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					release
+				);
+
+			send(makeSub());
+			expect(waitFor).not.toHaveBeenCalled();
+			expect(executeRun).toHaveBeenCalledTimes(1);
+
+			send(makeSub({ gate: 'there is new mail' }));
+			expect(waitFor).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(evaluateGate).toHaveBeenCalled(), { interval: 5 });
+			answer({ status: 'pass', reason: 'yes' });
+			await waitFor.mock.calls[0][0];
+			expect(executeRun).toHaveBeenCalledTimes(2);
+			expect(holdOnBattery).not.toHaveBeenCalled();
+		});
+
 		it('never holds a manual run', () => {
 			const { deps, executeRun } = makeDeps();
 			const holdOnBattery = vi.fn(() => true);

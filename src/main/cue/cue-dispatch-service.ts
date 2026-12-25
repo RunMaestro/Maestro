@@ -39,7 +39,7 @@ import { buildCueTemplateContext } from './cue-template-context-builder';
 import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
-import type { CueHoldableDispatch } from './cue-battery-hold';
+import type { CueBatteryRelease, CueHoldableDispatch } from './cue-battery-hold';
 
 export type { CueDispatchPolicyContext };
 
@@ -165,7 +165,7 @@ export interface CueDispatchServiceDeps {
 	 * Keep an event for later when its subscription waits for power (see
 	 * `cue-battery-hold.ts`). Returns whether it was kept. Asked before the gate
 	 * and the screen, so a held event loads no model on battery, and once: a
-	 * released event comes back with `skipBatteryHold`.
+	 * released event comes back with a {@link CueBatteryRelease}.
 	 */
 	holdOnBattery?: (dispatch: CueHoldableDispatch) => boolean;
 	/**
@@ -215,8 +215,8 @@ export interface CueDispatchService {
 		chainRootId?: string,
 		parentEventId?: string,
 		approval?: CueDispatchApproval,
-		/** The event has waited already, or a person asked for this run. */
-		skipBatteryHold?: boolean
+		/** Not held: the event has waited for power already, or a person released it. */
+		skipBatteryHold?: CueBatteryRelease | 'person'
 	): number;
 	/**
 	 * Quarantine every outside event whose screen has not answered, because
@@ -557,7 +557,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			chainRootId?: string,
 			parentEventId?: string,
 			approval?: CueDispatchApproval,
-			skipBatteryHold?: boolean
+			skipBatteryHold?: CueBatteryRelease | 'person'
 		): number {
 			if (!authorizePluginCueEvent(event, ownerSessionId, sub.name, false)) return 0;
 			// Durable fan-out has no atomic admission contract in this API version.
@@ -628,11 +628,15 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			// The checks are awaited, so the count reports the dispatch as
 			// accepted: its verdict (a run, or a `gated` or `blocked-injection`
 			// event) follows.
-			const waiting: CueUnansweredScreen | null = screen?.plan.outside
-				? { ownerSessionId, subscriptionName: sub.name, event, work: screen }
-				: null;
+			const release = typeof skipBatteryHold === 'object' ? skipBatteryHold : undefined;
+			// A released event is still saved with the held work until its checks
+			// answer, so a stop needs no second copy of it.
+			const waiting: CueUnansweredScreen | null =
+				screen?.plan.outside && !release
+					? { ownerSessionId, subscriptionName: sub.name, event, work: screen }
+					: null;
 			if (waiting) unanswered.add(waiting);
-			void checkQueue
+			const checks = checkQueue
 				.enqueue(`${ownerSessionId}\u0000${sub.name}`, () =>
 					dispatchThroughChecks(
 						condition,
@@ -664,6 +668,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 						`[CUE] "${sub.name}" could not be dispatched after its checks: ${error instanceof Error ? error.message : String(error)}`
 					);
 				});
+			release?.waitFor(checks);
 			return 1;
 		},
 		holdUnansweredScreens(): void {

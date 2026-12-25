@@ -36,6 +36,9 @@ let loaded = true;
 let queueRoom = true;
 let queueSize = 512;
 let overflowed: string[] = [];
+let deletedAgents: string[] = [];
+/** Set to make a released run wait for its gate. */
+let checks: Promise<void> | null = null;
 let dispatched: CueHoldableDispatch[] = [];
 let logs: Array<{ type?: string }> = [];
 let service: CueBatteryHold;
@@ -49,7 +52,11 @@ function make(): CueBatteryHold {
 		hasQueueRoom: () => queueRoom,
 		getQueueSize: () => queueSize,
 		onOverflow: (row) => overflowed.push(row.itemKey),
-		dispatch: (held) => dispatched.push(held),
+		agentExists: (id) => !deletedAgents.includes(id),
+		dispatch: (held, release) => {
+			dispatched.push(held);
+			if (checks) release.waitFor(checks);
+		},
 		onLog: (_level, _message, data) => logs.push((data ?? {}) as { type?: string }),
 	});
 }
@@ -90,6 +97,8 @@ beforeEach(() => {
 	queueRoom = true;
 	queueSize = 512;
 	overflowed = [];
+	deletedAgents = [];
+	checks = null;
 	dispatched = [];
 	logs = [];
 	resetPowerSourceForTests();
@@ -304,6 +313,48 @@ describe('restart', () => {
 		await setPower(false);
 		await pass(10 * 60_000);
 		expect(dispatched).toHaveLength(1);
+	});
+
+	it('keeps a released run saved until its gate answers', async () => {
+		const sub = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		send(sub);
+		let answer = () => {};
+		checks = new Promise<void>((resolve) => (answer = resolve));
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS + 60_000);
+		expect(dispatched).toHaveLength(1);
+		expect(service.getStatus().held).toEqual([]);
+		expect(rows.size).toBe(1);
+
+		// Cue stops before the gate answers, so the next start runs it.
+		service.stop();
+		answer();
+		await pass(0);
+		expect(rows.size).toBe(1);
+		checks = null;
+		service = make();
+		service.start();
+		await pass(5 * 60_000);
+		expect(dispatched).toHaveLength(2);
+		expect(rows.size).toBe(0);
+	});
+
+	it('drops the work of an agent deleted while Cue was off', async () => {
+		const sub = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		send(sub);
+		service.stop();
+		deletedAgents = ['session-1'];
+		loaded = false;
+		service = make();
+		service.start();
+		await setPower(false);
+		await pass(5 * 60_000);
+		expect(dispatched).toHaveLength(0);
+		expect(rows.size).toBe(0);
 	});
 
 	it('forgets an agent that is removed', async () => {

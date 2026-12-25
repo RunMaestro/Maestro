@@ -1,4 +1,5 @@
 import { CUE_EVENT_TYPES } from '../../shared/cue/contracts';
+import * as fs from 'fs';
 import { errorText } from '../../shared/serializeError';
 import { isDurableCueEvent } from './triggers/cue-plugin-trigger-source';
 /**
@@ -919,7 +920,8 @@ export class CueEngine {
 					queuedAt: dropped.heldSince,
 					outcome: 'oldest-evicted',
 				}),
-			dispatch: (held) => {
+			agentExists: (sessionId) => deps.hasStoredSession?.(sessionId) !== false,
+			dispatch: (held, release) => {
 				this.dispatchService.dispatchSubscription(
 					held.sessionId,
 					held.subscription,
@@ -930,7 +932,7 @@ export class CueEngine {
 					held.chainRootId,
 					held.parentEventId,
 					undefined, // approval
-					true
+					release
 				);
 			},
 			onLog: meteredOnLog,
@@ -1069,6 +1071,11 @@ export class CueEngine {
 			// the waiver again instead of running once on the old lift.
 			onSessionConfigRegistered: (sessionId) =>
 				this.runtimeGuards.clearGuardLiftsForSession(sessionId),
+			// Also covers a cue.yaml deleted while Cue was off. A project folder
+			// that is not there at all is more likely a drive not mounted yet.
+			onConfigMissing: (sessionId, projectRoot) => {
+				if (fs.existsSync(projectRoot)) this.batteryHold.clearSession(sessionId);
+			},
 			selfDestruct: (projectRoot, subscriptionName) =>
 				this.selfDestructSubscription(projectRoot, subscriptionName),
 			isSelfEditSuppressed: (projectRoot, cooldownMs) =>
@@ -1915,7 +1922,7 @@ export class CueEngine {
 			block.detector === 'injection-screen'
 				? { injectionContentHash: block.contentHash }
 				: undefined,
-			true // a person released it
+			'person'
 		);
 		return dispatched > 0;
 	}
@@ -2177,7 +2184,6 @@ export class CueEngine {
 			this.schedulePendingWebhookScoreReplay();
 		} else if (result.configRemoved) {
 			this.confirmedRemovedCueOwners.add(sessionId);
-			this.batteryHold.clearSession(sessionId);
 		}
 		this.retryPendingPluginEvents();
 		cueDebugLog('engine:refreshSession:result', {

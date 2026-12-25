@@ -63,6 +63,15 @@ export interface CueHoldableDispatch {
 	parentEventId?: string;
 }
 
+/** How a released event says that its run is not decided yet. */
+export interface CueBatteryRelease {
+	/**
+	 * A gate or an injection screen is still being asked. The event stays saved
+	 * until this resolves, so stopping Cue meanwhile does not lose it.
+	 */
+	waitFor(checks: Promise<void>): void;
+}
+
 /** A subscription some agent runs now. */
 export interface CueWiredSubscription {
 	sessionId: string;
@@ -83,8 +92,10 @@ export interface CueBatteryHoldDeps {
 	getQueueSize: (sessionId: string) => number;
 	/** The oldest held item was dropped to make room for a new one. */
 	onOverflow: (dropped: CueBatteryHoldRecord) => void;
+	/** False once the agent is deleted, also when that happened while Cue was off. */
+	agentExists: (sessionId: string) => boolean;
 	/** Start a held event. Must not come back to {@link CueBatteryHold.hold}. */
-	dispatch: (held: CueHoldableDispatch) => void;
+	dispatch: (held: CueHoldableDispatch, release: CueBatteryRelease) => void;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 }
 
@@ -109,6 +120,9 @@ function holdKey(row: Pick<CueBatteryHoldRecord, 'sessionId' | 'subscriptionName
 
 export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 	const held = new Map<string, CueBatteryHoldRecord>();
+	/** Released rows whose gate or screen has not answered: saved, but no longer waiting. */
+	const checking = new Set<CueBatteryHoldRecord>();
+	const waitingRows = () => [...held.values()].filter((row) => !checking.has(row));
 	let watching: AbortController | null = null;
 	/** The power source that counts: the live one once it has lasted. */
 	let onBattery = false;
@@ -163,7 +177,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				return;
 			}
 			announced = false;
-			const count = held.size;
+			const count = waitingRows().length;
 			const message =
 				count === 0
 					? 'Nothing was held.'
@@ -186,6 +200,18 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			sessionId: row.sessionId,
 			subscriptionName: row.subscriptionName,
 		} satisfies CueLogPayload);
+	}
+
+	/** Remove a released row once its checks answered, unless Cue stopped first. */
+	function removeAfter(checks: Promise<void>, row: CueBatteryHoldRecord): void {
+		const run = watching;
+		checking.add(row);
+		void checks.finally(() => {
+			if (watching !== run) return;
+			checking.delete(row);
+			// Unplugged again meanwhile, a newer fire may have taken its place.
+			if (held.get(holdKey(row)) === row) remove(row);
+		});
 	}
 
 	/** The subscription a row belongs to, as it is configured now. */
@@ -211,7 +237,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 
 	/** Drop the agent's oldest held items until one more fits in its queue size. */
 	function makeRoomForItem(sessionId: string): void {
-		const items = [...held.values()]
+		const items = waitingRows()
 			.filter((row) => row.sessionId === sessionId && row.itemKey !== '')
 			.sort((a, b) => a.heldSince - b.heldSince);
 		// At least one, so `queue_size: 0` (no buffering) still keeps the newest.
@@ -226,8 +252,12 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 	function releaseNext(): boolean {
 		let more = false;
 		let started = false;
-		const rows = [...held.values()].sort((a, b) => a.heldSince - b.heldSince);
+		const rows = waitingRows().sort((a, b) => a.heldSince - b.heldSince);
 		for (const row of rows) {
+			if (!deps.agentExists(row.sessionId)) {
+				remove(row);
+				continue;
+			}
 			// At boot the agents arrive after the engine starts.
 			if (!deps.isSessionLoaded(row.sessionId)) continue;
 			const sub = currentSubscription(row);
@@ -252,20 +282,28 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			);
 			// Dispatched before the row goes: a crash in between runs it twice,
 			// where the other order would lose it.
-			deps.dispatch({
-				sessionId: row.sessionId,
-				subscription: sub,
-				event: {
-					...event,
-					payload: { ...event.payload, heldOnBattery: { since: row.heldSince, fires: row.fires } },
+			let checks: Promise<void> | undefined;
+			deps.dispatch(
+				{
+					sessionId: row.sessionId,
+					subscription: sub,
+					event: {
+						...event,
+						payload: {
+							...event.payload,
+							heldOnBattery: { since: row.heldSince, fires: row.fires },
+						},
+					},
+					sourceSessionName: row.sourceSessionName,
+					chainDepth: row.chainDepth,
+					promptOverride: row.promptOverride,
+					chainRootId: row.chainRootId,
+					parentEventId: row.parentEventId,
 				},
-				sourceSessionName: row.sourceSessionName,
-				chainDepth: row.chainDepth,
-				promptOverride: row.promptOverride,
-				chainRootId: row.chainRootId,
-				parentEventId: row.parentEventId,
-			});
-			remove(row);
+				{ waitFor: (pending) => (checks = pending) }
+			);
+			if (checks) removeAfter(checks, row);
+			else remove(row);
 		}
 		return more;
 	}
@@ -277,7 +315,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 		scheduleSettle();
 		// Unplugged again, though not for long enough to count: start nothing
 		// more until it is known which way this goes.
-		if (releaseTimer || held.size === 0 || (isOnBattery() && !onBattery)) return;
+		if (releaseTimer || waitingRows().length === 0 || (isOnBattery() && !onBattery)) return;
 		if (releaseNext()) {
 			releaseTimer = setTimeout(() => {
 				releaseTimer = null;
@@ -329,6 +367,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			settleTimer = null;
 			releaseTimer = null;
 			held.clear();
+			checking.clear();
 			announced = false;
 		},
 
@@ -341,7 +380,9 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				subscriptionName: subscription.name,
 				itemKey: cueBatteryHoldItemKey(event),
 			};
-			const prior = held.get(holdKey(key));
+			const saved = held.get(holdKey(key));
+			// One whose checks are being asked has started: this is new work.
+			const prior = saved && !checking.has(saved) ? saved : undefined;
 			if (!waits(subscription)) {
 				// This run does the waiting one's work, so that one is not needed.
 				if (prior) remove(prior);
@@ -382,7 +423,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 
 		getStatus(): CueBatteryStatus {
 			const bySubscription = new Map<string, CueBatteryHeldSubscription>();
-			for (const row of held.values()) {
+			for (const row of waitingRows()) {
 				const key = holdKey({ ...row, itemKey: '' });
 				const entry = bySubscription.get(key);
 				if (entry) {

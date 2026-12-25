@@ -90,6 +90,15 @@ describe('CueSessionRuntimeService missing-config retry', () => {
 		runtime.clearAll();
 	});
 
+	it('reports a missing config for an agent that never loaded one', async () => {
+		const { session, deps, runtime } = createRuntime();
+		deps.onConfigMissing = vi.fn();
+		vi.mocked(loadCueConfigDetailed).mockReturnValue({ ok: false, reason: 'missing' });
+		await runtime.refreshSession(session.id, session.projectRoot);
+		expect(deps.onConfigMissing).toHaveBeenCalledWith(session.id, session.projectRoot);
+		runtime.clearAll();
+	});
+
 	it('reloads changed subscriptions when a missing config reappears', async () => {
 		const { session, registry, deps, runtime } = createRuntime();
 		await runtime.initSession(session, { reason: 'user-toggle' });

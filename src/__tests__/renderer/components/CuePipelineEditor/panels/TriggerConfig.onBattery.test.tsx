@@ -23,16 +23,21 @@ function renderTrigger(eventType: CueEventType, config: TriggerNodeData['config'
 		data: { eventType, label: 'Demo', config } as TriggerNodeData,
 	};
 	const onUpdateNode = vi.fn();
-	render(<TriggerConfig node={node} theme={THEMES['dracula']} onUpdateNode={onUpdateNode} />);
-	return onUpdateNode;
+	const { unmount } = render(
+		<TriggerConfig node={node} theme={THEMES['dracula']} onUpdateNode={onUpdateNode} />
+	);
+	return { onUpdateNode, unmount };
 }
 
 afterEach(() => __resetPendingEditsRegistryForTests());
 
 describe('TriggerConfig - On battery', () => {
 	it('is offered on an event that can wait', () => {
-		renderTrigger('time.heartbeat', { interval_minutes: 30 });
-		expect(screen.getByLabelText('On battery')).toBeTruthy();
+		for (const event of ['time.heartbeat', 'presence.return'] as const) {
+			const { unmount } = renderTrigger(event);
+			expect(screen.getByLabelText('On battery')).toBeTruthy();
+			unmount();
+		}
 	});
 
 	it('is not offered on an event that never waits', () => {
@@ -41,7 +46,7 @@ describe('TriggerConfig - On battery', () => {
 	});
 
 	it('stores a choice, and removes the key to follow the setting', () => {
-		const onUpdateNode = renderTrigger('time.heartbeat', {
+		const { onUpdateNode } = renderTrigger('time.heartbeat', {
 			interval_minutes: 30,
 			on_battery: 'hold',
 		});
