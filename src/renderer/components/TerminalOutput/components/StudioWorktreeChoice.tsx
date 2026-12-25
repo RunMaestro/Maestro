@@ -34,15 +34,7 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 
 	return (
 		<>
-			<button
-				ref={buttonRef}
-				type="button"
-				onClick={() => setOpen((v) => !v)}
-				aria-expanded={open}
-				className="inline-flex min-w-0 items-center gap-2 px-2 py-1 rounded-lg font-medium"
-				style={{ color: theme.colors.textMain, border: `1px solid ${theme.colors.border}` }}
-			>
-				<GitBranch size={15} className="shrink-0" aria-hidden="true" />
+			<button ref={buttonRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
 				<span className="truncate">Current checkout</span>
 				<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 			</button>

@@ -471,6 +471,42 @@ export const MainPanel = React.memo(
 			return () => registerFailedMessageRetry(null);
 		}, [retryFailedMessage]);
 
+		const { onShowAgentErrorModal, onClearAgentError: clearAgentError } = props;
+		// An archived thread is at rest: its error stays in the transcript.
+		const showsFailure = !!activeTabError && !(studio && isArchivedConversation(activeSession));
+		const canSignIn = studio && activeTabError?.type === 'auth_expired';
+		const failureNotice = useMemo(
+			() =>
+				showsFailure && activeTabError ? (
+					<AgentErrorBanner
+						error={activeTabError}
+						theme={theme}
+						retrying={activeTabRetrying}
+						onShowDetails={onShowAgentErrorModal ? () => onShowAgentErrorModal() : undefined}
+						onClear={clearAgentError}
+						onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
+						onSignIn={
+							canSignIn && activeSession?.id && activeTab?.id
+								? () => signInAfterError(activeSession.id, activeTab.id)
+								: undefined
+						}
+					/>
+				) : null,
+			[
+				showsFailure,
+				activeTabError,
+				theme,
+				activeTabRetrying,
+				onShowAgentErrorModal,
+				clearAgentError,
+				studio,
+				retryFailedMessage,
+				canSignIn,
+				activeSession?.id,
+				activeTab?.id,
+			]
+		);
+
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
 		// key off the union rather than aiTabs alone.
@@ -1555,27 +1591,7 @@ export const MainPanel = React.memo(
 							</ErrorBoundary>
 						) : (
 							<>
-								{/* Agent Error Banner */}
-								{/* An archived thread is at rest: its error stays in the transcript. */}
-								{activeTabError && !(studio && isArchivedConversation(activeSession)) && (
-									<AgentErrorBanner
-										error={activeTabError}
-										theme={theme}
-										retrying={activeTabRetrying}
-										onShowDetails={
-											props.onShowAgentErrorModal
-												? () => props.onShowAgentErrorModal?.()
-												: undefined
-										}
-										onClear={props.onClearAgentError}
-										onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
-										onSignIn={
-											studio && activeTabError.type === 'auth_expired' && activeSession && activeTab
-												? () => signInAfterError(activeSession.id, activeTab.id)
-												: undefined
-										}
-									/>
-								)}
+								{!studio && failureNotice}
 
 								{/* Content area */}
 								<MainPanelContent
@@ -1583,6 +1599,7 @@ export const MainPanel = React.memo(
 									activeTab={activeTab}
 									theme={theme}
 									onReviewChanges={handleViewGitDiff}
+									failureNotice={studio ? failureNotice : undefined}
 									activeFileTabId={activeFileTabId}
 									activeFileTab={activeFileTab}
 									activeBrowserTabId={activeBrowserTabId}

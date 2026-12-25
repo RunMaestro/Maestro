@@ -1,11 +1,13 @@
 import { memo, useCallback } from 'react';
-import { ChevronDown, Folder } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { getBasename } from '../../../../shared/formatters';
 import { pickDirectory } from '../../../services/pathPicker';
 import { changeConversationFolder } from '../../../services/studioProviderSwitch';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
+import { StudioStart } from './StudioStart';
 import { StudioWorktreeChoice } from './StudioWorktreeChoice';
 
 interface StudioEmptyStateProps {
@@ -18,6 +20,7 @@ interface StudioEmptyStateProps {
 	agentName: string;
 	toolType: string;
 	cwd: string;
+	onReview?: () => void;
 }
 
 /**
@@ -37,10 +40,12 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 	agentName,
 	toolType,
 	cwd,
+	onReview,
 }: StudioEmptyStateProps) {
 	// A thread in its own worktree still belongs to the project it was made from.
 	const worktreeOf = useSessionStore((s) => s.sessions.find((x) => x.id === sessionId)?.worktreeOf);
 	const folder = getBasename(worktreeOf ?? cwd);
+	const phone = usePhoneLayout();
 
 	const handleChangeFolder = useCallback(async () => {
 		if (!sessionId) return;
@@ -62,7 +67,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 			{isConversation && canChangeFolder && sessionId ? (
 				<div
 					data-studio-empty-subtitle
-					className="flex flex-wrap items-center gap-3 max-w-full"
+					className="flex flex-wrap items-center max-w-full"
 					style={{ color: theme.colors.textDim }}
 				>
 					<button
@@ -70,13 +75,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 						data-studio-empty-folder-picker
 						onClick={() => void handleChangeFolder()}
 						title={`Change folder (${cwd})`}
-						className="inline-flex min-w-0 items-center gap-2 px-2 py-1 rounded-lg font-medium transition-colors cursor-pointer"
-						style={{
-							color: theme.colors.textMain,
-							border: `1px solid ${theme.colors.border}`,
-						}}
 					>
-						<Folder size={16} className="shrink-0" aria-hidden="true" />
 						<span className="truncate">{folder || cwd}</span>
 						<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 					</button>
@@ -91,6 +90,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 					{folder ? `${getAgentDisplayName(toolType)} in ${folder}` : getAgentDisplayName(toolType)}
 				</p>
 			)}
+			{phone && sessionId && <StudioStart sessionId={sessionId} onReview={onReview} />}
 		</div>
 	);
 });

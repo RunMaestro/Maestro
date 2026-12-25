@@ -14,6 +14,7 @@ import { getActiveTab } from '../../utils/tabHelpers';
 import { MergeProgressOverlay } from '../MergeProgressOverlay';
 import { ExecutionQueueIndicator } from '../ExecutionQueueIndicator';
 import { StudioRequestDock } from '../PermissionPrompt/StudioRequest';
+import { StudioStart } from '../TerminalOutput/components/StudioStart';
 import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
@@ -397,6 +398,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		autoRunState,
 		onStopAutoRun,
 		onOpenQueueBrowser,
+		failureNotice,
+		onReviewChanges,
 		tabReadOnlyMode = false,
 		tabSaveToHistory = false,
 		onToggleTabSaveToHistory,
@@ -1003,296 +1006,310 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		);
 	}
 
+	const isFresh =
+		studio &&
+		!phone &&
+		session.inputMode === 'ai' &&
+		activeTab?.logs.length === 0 &&
+		!session.executionQueue?.length &&
+		!session.deferredContent?.tabIds.includes(activeTab.id);
+
 	return (
-		<ChatComposerFrame
-			theme={theme}
-			capabilities={composerCapabilities}
-			fold={composerFold}
-			isBusy={phoneHandleBusy}
-			hasDraft={phoneHandleHasDraft}
-			warningBorder={showQueueingBorder}
-			sendStop={sendStop}
-			queueMessage={queueMessage}
-			onInterrupt={
-				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
-			}
-			sendVisible={sendVisible}
-			// MainPanelContent registers the toast avoid zone around all of InputArea.
-			avoidToasts={false}
-			raised
-			aboveComposer={
-				<>
-					{session.inputMode === 'ai' && (
-						<InputAreaThinkingStrip
-							theme={theme}
-							sessionId={session.id}
-							activeTabId={session.activeTabId}
-							sourceTabId={activeTab?.id ?? getActiveTab(session)?.id}
-							studio={studio}
-							phone={phone}
-							sendStop={sendStop}
-							namedSessions={namedSessions}
-							onSessionClick={onSessionClick}
-							autoRunState={autoRunState}
-							onStopAutoRun={onStopAutoRun}
-							onInterrupt={handleInterrupt}
-						/>
-					)}
-
-					{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
-					{session.inputMode === 'ai' && onOpenQueueBrowser && (
-						<ExecutionQueueIndicator
-							session={queueStripSession}
-							theme={theme}
-							onClick={onOpenQueueBrowser}
-							onSwitchTab={onSessionClick}
-						/>
-					)}
-
-					{/* AgentTaskListBar - the agent's current checklist, pinned above the
-					    composer so it doesn't scroll away with the conversation. */}
-					{session.inputMode === 'ai' && (
-						<AgentTaskListBar
-							theme={theme}
-							logs={activeTab?.logs}
-							tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
-							onSteerTodoEdits={handleSteerTodoEdits}
-						/>
-					)}
-
-					{studio && session.inputMode === 'ai' && (
-						<StudioRequestDock theme={theme} session={session} tabId={activeTab?.id} />
-					)}
-
-					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
-					{session.inputMode === 'ai' &&
-						activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
-							<div className="flex items-center">
-								<div
-									data-studio-handoff-strip
-									className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
-									style={{
-										borderColor: theme.colors.border,
-										backgroundColor: theme.colors.bgSidebar,
-										color: theme.colors.textDim,
-									}}
-								>
-									<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
-									<span>
-										Continuing in{' '}
-										<strong style={{ color: theme.colors.textMain }}>
-											{getAgentDisplayName(session.toolType)}
-										</strong>{' '}
-										with prior thread context
-									</span>
-									<button
-										type="button"
-										data-studio-handoff-clear
-										onClick={() =>
-											updateAiTab(session.id, activeTab.id, (t) => ({
-												...t,
-												pendingProviderHandoff: undefined,
-											}))
-										}
-										title="Start fresh without prior thread context"
-										aria-label="Clear pending CLI handoff context"
-										className="p-0.5 rounded transition-colors"
-										style={{ color: theme.colors.textDim }}
-									>
-										<X className="w-3 h-3" />
-									</button>
-								</div>
-							</div>
+		<>
+			<ChatComposerFrame
+				theme={theme}
+				capabilities={composerCapabilities}
+				fold={composerFold}
+				isBusy={phoneHandleBusy}
+				hasDraft={phoneHandleHasDraft}
+				warningBorder={showQueueingBorder}
+				sendStop={sendStop}
+				queueMessage={queueMessage}
+				onInterrupt={
+					sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+				}
+				sendVisible={sendVisible}
+				// MainPanelContent registers the toast avoid zone around all of InputArea.
+				avoidToasts={false}
+				raised
+				aboveComposer={
+					<>
+						{session.inputMode === 'ai' && (
+							<InputAreaThinkingStrip
+								theme={theme}
+								sessionId={session.id}
+								activeTabId={session.activeTabId}
+								sourceTabId={activeTab?.id ?? getActiveTab(session)?.id}
+								studio={studio}
+								phone={phone}
+								sendStop={sendStop}
+								namedSessions={namedSessions}
+								onSessionClick={onSessionClick}
+								autoRunState={autoRunState}
+								onStopAutoRun={onStopAutoRun}
+								onInterrupt={handleInterrupt}
+							/>
 						)}
-				</>
-			}
-			overlays={
-				<>
-					<SlashCommandPopover
-						isOpen={slashCommandOpen}
-						commands={filteredSlashCommands}
-						inputValueLower={inputValueLower}
-						selectedIndex={safeSelectedIndex}
-						itemRefs={slashCommandItemRefs}
-						theme={theme}
-						setInputValue={setInputValue}
-						setSlashCommandOpen={setSlashCommandOpen}
-						setSelectedSlashCommandIndex={setSelectedSlashCommandIndex}
-						inputRef={inputRef}
-					/>
 
-					<CommandHistoryPopover
-						isOpen={commandHistoryOpen}
-						isTerminalMode={isTerminalMode}
-						filter={commandHistoryFilter}
-						selectedIndex={commandHistorySelectedIndex}
-						filteredHistory={filteredCommandHistory}
-						theme={theme}
-						setFilter={setCommandHistoryFilter}
-						setOpen={setCommandHistoryOpen}
-						setSelectedIndex={setCommandHistorySelectedIndex}
-						setInputValue={setInputValue}
-						inputRef={inputRef}
-					/>
+						{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
+						{session.inputMode === 'ai' && onOpenQueueBrowser && (
+							<ExecutionQueueIndicator
+								session={queueStripSession}
+								theme={theme}
+								onClick={onOpenQueueBrowser}
+								onSwitchTab={onSessionClick}
+							/>
+						)}
 
-					<TabCompletionPopover
-						isOpen={tabCompletionOpen}
-						isShellInput={isShellInput}
-						isGitRepo={session.isGitRepo}
-						suggestions={tabCompletionSuggestions}
-						selectedIndex={selectedTabCompletionIndex}
-						filter={tabCompletionFilter}
-						itemRefs={tabCompletionItemRefs}
-						theme={theme}
-						setInputValue={setInputValue}
-						setOpen={setTabCompletionOpen}
-						setFilter={setTabCompletionFilter}
-						setSelectedIndex={setSelectedTabCompletionIndex}
-						inputRef={inputRef}
-					/>
+						{/* AgentTaskListBar - the agent's current checklist, pinned above the
+					    composer so it doesn't scroll away with the conversation. */}
+						{session.inputMode === 'ai' && (
+							<AgentTaskListBar
+								theme={theme}
+								logs={activeTab?.logs}
+								tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
+								onSteerTodoEdits={handleSteerTodoEdits}
+							/>
+						)}
 
-					<AtMentionPopover
-						isOpen={atMentionOpen}
-						isTerminalMode={isTerminalMode}
-						items={atMentionItems}
-						counts={atMentionCounts}
-						category={atMentionCategory}
-						setCategory={setAtMentionCategory}
-						selectedIndex={selectedAtMentionIndex}
-						filter={atMentionFilter}
-						startIndex={atMentionStartIndex}
-						inputValue={inputValue}
-						itemRefs={atMentionItemRefs}
-						theme={theme}
-						setInputValue={setInputValue}
-						setOpen={setAtMentionOpen}
-						setFilter={setAtMentionFilter}
-						setStartIndex={setAtMentionStartIndex}
-						setSelectedIndex={setSelectedAtMentionIndex}
-						inputRef={inputRef}
-					/>
-				</>
-			}
-			inputHeader={
-				<>
-					{(isShellCommandDraft || isAiCommandDraft) && (
-						<CommandModeBar
+						{studio && session.inputMode === 'ai' && (
+							<>
+								{failureNotice}
+								<StudioRequestDock theme={theme} session={session} tabId={activeTab?.id} />
+							</>
+						)}
+
+						{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+						{session.inputMode === 'ai' &&
+							activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
+								<div className="flex items-center">
+									<div
+										data-studio-handoff-strip
+										className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+										style={{
+											borderColor: theme.colors.border,
+											backgroundColor: theme.colors.bgSidebar,
+											color: theme.colors.textDim,
+										}}
+									>
+										<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+										<span>
+											Continuing in{' '}
+											<strong style={{ color: theme.colors.textMain }}>
+												{getAgentDisplayName(session.toolType)}
+											</strong>{' '}
+											with prior thread context
+										</span>
+										<button
+											type="button"
+											data-studio-handoff-clear
+											onClick={() =>
+												updateAiTab(session.id, activeTab.id, (t) => ({
+													...t,
+													pendingProviderHandoff: undefined,
+												}))
+											}
+											title="Start fresh without prior thread context"
+											aria-label="Clear pending CLI handoff context"
+											className="p-0.5 rounded transition-colors"
+											style={{ color: theme.colors.textDim }}
+										>
+											<X className="w-3 h-3" />
+										</button>
+									</div>
+								</div>
+							)}
+					</>
+				}
+				overlays={
+					<>
+						<SlashCommandPopover
+							isOpen={slashCommandOpen}
+							commands={filteredSlashCommands}
+							inputValueLower={inputValueLower}
+							selectedIndex={safeSelectedIndex}
+							itemRefs={slashCommandItemRefs}
 							theme={theme}
-							mode={isAiCommandDraft ? 'ai' : 'shell'}
-							cwd={resolveCommandCwd(session)}
+							setInputValue={setInputValue}
+							setSlashCommandOpen={setSlashCommandOpen}
+							setSelectedSlashCommandIndex={setSelectedSlashCommandIndex}
+							inputRef={inputRef}
+						/>
+
+						<CommandHistoryPopover
+							isOpen={commandHistoryOpen}
+							isTerminalMode={isTerminalMode}
+							filter={commandHistoryFilter}
+							selectedIndex={commandHistorySelectedIndex}
+							filteredHistory={filteredCommandHistory}
+							theme={theme}
+							setFilter={setCommandHistoryFilter}
+							setOpen={setCommandHistoryOpen}
+							setSelectedIndex={setCommandHistorySelectedIndex}
+							setInputValue={setInputValue}
+							inputRef={inputRef}
+						/>
+
+						<TabCompletionPopover
+							isOpen={tabCompletionOpen}
+							isShellInput={isShellInput}
 							isGitRepo={session.isGitRepo}
-							model={aiCommandModel}
-							effort={aiCommandEffort}
-						/>
-					)}
-
-					{mentionRouting && (
-						<MentionRoutingBar
+							suggestions={tabCompletionSuggestions}
+							selectedIndex={selectedTabCompletionIndex}
+							filter={tabCompletionFilter}
+							itemRefs={tabCompletionItemRefs}
 							theme={theme}
-							routing={mentionRouting.routing}
-							inferredRouting={mentionRouting.inferredRouting}
-							explicit={mentionRouting.explicit}
-							agentNames={mentionRouting.agentNames}
-							onRoutingChange={setMentionRoutingOverride}
+							setInputValue={setInputValue}
+							setOpen={setTabCompletionOpen}
+							setFilter={setTabCompletionFilter}
+							setSelectedIndex={setSelectedTabCompletionIndex}
+							inputRef={inputRef}
 						/>
-					)}
 
-					{sideQuestionEntry && (
-						<SideQuestionCard
+						<AtMentionPopover
+							isOpen={atMentionOpen}
+							isTerminalMode={isTerminalMode}
+							items={atMentionItems}
+							counts={atMentionCounts}
+							category={atMentionCategory}
+							setCategory={setAtMentionCategory}
+							selectedIndex={selectedAtMentionIndex}
+							filter={atMentionFilter}
+							startIndex={atMentionStartIndex}
+							inputValue={inputValue}
+							itemRefs={atMentionItemRefs}
 							theme={theme}
-							entry={sideQuestionEntry}
-							onDismiss={() => dismissSideQuestion(session.id, sideQuestionEntry.tabId)}
+							setInputValue={setInputValue}
+							setOpen={setAtMentionOpen}
+							setFilter={setAtMentionFilter}
+							setStartIndex={setAtMentionStartIndex}
+							setSelectedIndex={setSelectedAtMentionIndex}
+							inputRef={inputRef}
 						/>
-					)}
+					</>
+				}
+				inputHeader={
+					<>
+						{(isShellCommandDraft || isAiCommandDraft) && (
+							<CommandModeBar
+								theme={theme}
+								mode={isAiCommandDraft ? 'ai' : 'shell'}
+								cwd={resolveCommandCwd(session)}
+								isGitRepo={session.isGitRepo}
+								model={aiCommandModel}
+								effort={aiCommandEffort}
+							/>
+						)}
 
-					{isAiCommandDraft && aiCommandEntry && (
-						<AiCommandProposal
-							theme={theme}
-							entry={aiCommandEntry}
-							onAccept={() => acceptAiCommand(session, aiCommandEntry)}
-							onDismiss={() => {
-								// Hand the request back so the user can refine it, and put the
-								// caret where they can: declining is nearly always "that is not
-								// what I meant", not "never mind".
-								setInputValue(dismissAiCommand(aiCommandEntry));
-								inputRef.current?.focus();
-							}}
-							onChoose={(choice) =>
-								setAiCommandChoice(aiCommandKey(session.id, aiCommandEntry.tabId), choice)
-							}
-						/>
-					)}
-				</>
-			}
-			textarea={
-				<InputTextarea
-					agentId={session.id}
-					agentName={session.name}
-					toolType={session.toolType}
-					theme={theme}
-					isTerminalMode={isTerminalMode}
-					isCommandModeDraft={isShellCommandDraft}
-					isAiCommandDraft={isAiCommandDraft}
-					awaitingAiCommand={!!aiCommandEntry}
-					inputValue={inputValue}
-					spellCheckEnabled={spellCheckEnabled}
-					inputRef={inputRef}
-					onInputFocus={onInputFocus}
-					onInputBlur={onInputBlur}
-					onChange={handleTextChange}
-					handleInputKeyDown={handleComposerKeyDown}
-					handlePaste={handlePaste}
-					handleDrop={handleDrop}
-				/>
-			}
-			// Context Warning Sash - AI mode only, appears below input when context usage is high
-			belowInput={
-				session.inputMode === 'ai' &&
-				contextWarningsEnabled &&
-				onSummarizeAndContinue && (
-					<LiveContextWarningSash
-						session={session}
-						activeTab={activeTab ?? null}
-						fallbackContextUsage={contextUsage}
+						{mentionRouting && (
+							<MentionRoutingBar
+								theme={theme}
+								routing={mentionRouting.routing}
+								inferredRouting={mentionRouting.inferredRouting}
+								explicit={mentionRouting.explicit}
+								agentNames={mentionRouting.agentNames}
+								onRoutingChange={setMentionRoutingOverride}
+							/>
+						)}
+
+						{sideQuestionEntry && (
+							<SideQuestionCard
+								theme={theme}
+								entry={sideQuestionEntry}
+								onDismiss={() => dismissSideQuestion(session.id, sideQuestionEntry.tabId)}
+							/>
+						)}
+
+						{isAiCommandDraft && aiCommandEntry && (
+							<AiCommandProposal
+								theme={theme}
+								entry={aiCommandEntry}
+								onAccept={() => acceptAiCommand(session, aiCommandEntry)}
+								onDismiss={() => {
+									// Hand the request back so the user can refine it, and put the
+									// caret where they can: declining is nearly always "that is not
+									// what I meant", not "never mind".
+									setInputValue(dismissAiCommand(aiCommandEntry));
+									inputRef.current?.focus();
+								}}
+								onChoose={(choice) =>
+									setAiCommandChoice(aiCommandKey(session.id, aiCommandEntry.tabId), choice)
+								}
+							/>
+						)}
+					</>
+				}
+				textarea={
+					<InputTextarea
+						agentId={session.id}
+						agentName={session.name}
+						toolType={session.toolType}
 						theme={theme}
-						yellowThreshold={contextWarningYellowThreshold}
-						redThreshold={contextWarningRedThreshold}
-						enabled={contextWarningsEnabled}
-						onSummarizeClick={onSummarizeAndContinue}
-						tabId={session.activeTabId}
+						isTerminalMode={isTerminalMode}
+						isCommandModeDraft={isShellCommandDraft}
+						isAiCommandDraft={isAiCommandDraft}
+						awaitingAiCommand={!!aiCommandEntry}
+						inputValue={inputValue}
+						spellCheckEnabled={spellCheckEnabled}
+						inputRef={inputRef}
+						onInputFocus={onInputFocus}
+						onInputBlur={onInputBlur}
+						onChange={handleTextChange}
+						handleInputKeyDown={handleComposerKeyDown}
+						handlePaste={handlePaste}
+						handleDrop={handleDrop}
 					/>
-				)
-			}
-			stagedImages={stagedImages}
-			stagedImagesVisible={session.inputMode === 'ai'}
-			belowStagedImages={
-				<DesignPickChips
-					isVisible={session.inputMode === 'ai'}
-					picks={stagedDesignPicks}
-					theme={theme}
-					onNoteChange={handleDesignPickNoteChange}
-					onRemove={handleRemoveDesignPick}
-				/>
-			}
-			setStagedImages={setStagedImages}
-			draftValue={inputValue}
-			onDraftChange={setInputValue}
-			setLightboxImage={setLightboxImage}
-			openAnnotator={openAnnotator}
-			enterToSend={enterToSend}
-			setEnterToSend={setEnterToSend}
-			voice={voiceBinding}
-			onUploadFiles={onUploadFiles}
-			// The prompt composer is an AI-mode affordance; terminal mode offers none.
-			onOpenPromptComposer={session.inputMode === 'ai' ? onOpenPromptComposer : undefined}
-			shortcuts={shortcuts}
-			showFlashNotification={showFlashNotification}
-			toolbarProps={toolbarProps}
-			toolbarExtras={crewToolbarExtra}
-			sheetExtras={crewSheetExtra}
-			onSend={processInput}
-			sendTitle={sendTitle}
-			sendMenu={sendMenu}
-		/>
+				}
+				// Context Warning Sash - AI mode only, appears below input when context usage is high
+				belowInput={
+					session.inputMode === 'ai' &&
+					contextWarningsEnabled &&
+					onSummarizeAndContinue && (
+						<LiveContextWarningSash
+							session={session}
+							activeTab={activeTab ?? null}
+							fallbackContextUsage={contextUsage}
+							theme={theme}
+							yellowThreshold={contextWarningYellowThreshold}
+							redThreshold={contextWarningRedThreshold}
+							enabled={contextWarningsEnabled}
+							onSummarizeClick={onSummarizeAndContinue}
+							tabId={session.activeTabId}
+						/>
+					)
+				}
+				stagedImages={stagedImages}
+				stagedImagesVisible={session.inputMode === 'ai'}
+				belowStagedImages={
+					<DesignPickChips
+						isVisible={session.inputMode === 'ai'}
+						picks={stagedDesignPicks}
+						theme={theme}
+						onNoteChange={handleDesignPickNoteChange}
+						onRemove={handleRemoveDesignPick}
+					/>
+				}
+				setStagedImages={setStagedImages}
+				draftValue={inputValue}
+				onDraftChange={setInputValue}
+				setLightboxImage={setLightboxImage}
+				openAnnotator={openAnnotator}
+				enterToSend={enterToSend}
+				setEnterToSend={setEnterToSend}
+				voice={voiceBinding}
+				onUploadFiles={onUploadFiles}
+				// The prompt composer is an AI-mode affordance; terminal mode offers none.
+				onOpenPromptComposer={session.inputMode === 'ai' ? onOpenPromptComposer : undefined}
+				shortcuts={shortcuts}
+				showFlashNotification={showFlashNotification}
+				toolbarProps={toolbarProps}
+				toolbarExtras={crewToolbarExtra}
+				sheetExtras={crewSheetExtra}
+				onSend={processInput}
+				sendTitle={sendTitle}
+				sendMenu={sendMenu}
+			/>
+			{isFresh && <StudioStart sessionId={session.id} onReview={onReviewChanges} />}
+		</>
 	);
 });

@@ -1067,6 +1067,16 @@ export const TerminalOutput = memo(
 			[filteredLogs, logStartIndex]
 		);
 
+		// Whether a step of the turn at the end is running: it carries the spinner and the time.
+		const stepIsRunning = useMemo(() => {
+			for (let i = visibleLogs.length - 1; i >= 0; i--) {
+				const { source, metadata } = visibleLogs[i];
+				if (source !== 'tool' && source !== 'thinking') return false;
+				if (metadata?.toolState?.status === 'running') return true;
+			}
+			return false;
+		}, [visibleLogs]);
+
 		// Studio: group consecutive activity rows (thinking + tool calls) into unified
 		// turn-level activity blocks. Blocks with 2+ steps fold behind one clean header
 		// ("Worked for 18s · Read 2 files · Edited calc.js"), open while live and
@@ -1686,6 +1696,15 @@ export const TerminalOutput = memo(
 									// Absolute index into filteredLogs - sibling lookups (echo stripping)
 									// and jump-to-message targeting must not see the window offset.
 									const index = logStartIndex + visibleIndex;
+									// Studio's notice above the message box is telling this failure now.
+									if (
+										studio &&
+										!isArchivedConversation(session) &&
+										log.agentError &&
+										log.agentError.timestamp === activeTab?.agentError?.timestamp
+									) {
+										return null;
+									}
 									return (
 										<LogItem
 											key={log.rowKey ?? log.id}
@@ -1734,15 +1753,7 @@ export const TerminalOutput = memo(
 													? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
 													: undefined
 											}
-											// Studio's bar above the thread already opens the failure it is showing.
-											onShowErrorDetails={
-												studio &&
-												!isArchivedConversation(session) &&
-												log.agentError &&
-												log.agentError.timestamp === activeTab?.agentError?.timestamp
-													? undefined
-													: onShowErrorDetails
-											}
+											onShowErrorDetails={onShowErrorDetails}
 											onSaveToFile={readOnly ? undefined : handleSaveToFile}
 											ghCliAvailable={ghCliAvailable}
 											onPublishGist={onPublishMessageGist}
@@ -1789,7 +1800,6 @@ export const TerminalOutput = memo(
 										return (
 											<StudioTurnActivityFold
 												key={block.key}
-												theme={theme}
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
@@ -1830,6 +1840,7 @@ export const TerminalOutput = memo(
 									agentName={session.name ?? ''}
 									toolType={session.toolType}
 									cwd={session.cwd}
+									onReview={onReviewChanges}
 								/>
 							)}
 
@@ -1838,23 +1849,26 @@ export const TerminalOutput = memo(
 						    work elsewhere). A request is docked there instead (StudioRequestDock). */}
 						{studio && session.inputMode === 'ai' && (
 							<>
-								{activeTab?.state === 'busy' && !requestId && (
-									<StudioWorkingLine
-										theme={theme}
-										label={
-											waitingForAnswer
-												? studioWaitingLabel(
-														activeLogs,
-														isWebDesktop() ? { computer: thisComputer } : undefined
-													)
-												: session.busySource === 'terminal'
-													? 'Running command'
-													: 'Working'
-										}
-										waiting={waitingForAnswer}
-										startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
-									/>
-								)}
+								{/* A step that runs is its own progress line, with its own time. */}
+								{activeTab?.state === 'busy' &&
+									!requestId &&
+									!(stepIsRunning && !waitingForAnswer) && (
+										<StudioWorkingLine
+											theme={theme}
+											label={
+												waitingForAnswer
+													? studioWaitingLabel(
+															activeLogs,
+															isWebDesktop() ? { computer: thisComputer } : undefined
+														)
+													: session.busySource === 'terminal'
+														? 'Running command'
+														: 'Working'
+											}
+											waiting={waitingForAnswer}
+											startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+										/>
+									)}
 							</>
 						)}
 						{studio &&
@@ -1863,7 +1877,6 @@ export const TerminalOutput = memo(
 							activeTab?.state !== 'busy' &&
 							activeLogs.length > 0 && (
 								<StudioChangesCard
-									theme={theme}
 									sessionId={session.id}
 									logs={activeLogs}
 									onReview={onReviewChanges}

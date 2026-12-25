@@ -138,6 +138,8 @@ export interface MainPanelContentProps {
 	activeTab: AITab | null;
 	theme: Theme;
 	onReviewChanges?: () => void;
+	/** Studio: why the thread stopped, docked where the person types, or above the content without one. */
+	failureNotice?: React.ReactNode;
 
 	// File preview props (from useFilePreviewHandlers)
 	activeFileTabId?: string | null;
@@ -380,6 +382,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		activeTab,
 		theme,
 		onReviewChanges,
+		failureNotice,
 		activeFileTabId,
 		activeFileTab,
 		activeBrowserTabId,
@@ -1004,6 +1007,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		     only the content area. Terminal sessions are mounted here regardless of whether
 		     file preview, AI output, or terminal is active. */
 		<div className="flex-1 min-h-0 overflow-hidden relative flex flex-col">
+			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
 			{/* Tiling drop-zone overlay: inert (click-through) until a tab drag begins,
 			    then hit-tests the panel to tile the dropped tab. Sits above the content
 			    (z-30) and below modal layers. Reads/writes only the tiling dataTransfer
@@ -1257,6 +1261,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{shouldShowInputArea && (
 				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
+						failureNotice={failureNotice}
+						onReviewChanges={onReviewChanges}
 						session={activeSession}
 						theme={theme}
 						setInputValue={setInputValue}
