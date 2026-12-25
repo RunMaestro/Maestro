@@ -26,13 +26,14 @@ import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceCon
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore } from '../../stores/sessionStore';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useListNavigation } from '../../hooks/keyboard';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
@@ -324,6 +325,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const sessions = useSessionStore((s) => s.sessions);
 	const groups = useSessionStore((s) => s.groups);
 	const pianola = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const studioPhone = usePhoneLayout() && studio;
 	const peers = usePeerMirrorStore((s) => s.peers);
 	const recallKeys = useSettingsStore((s) => s.shortcuts.recall?.keys);
 	// A query handed in by the opener (Cmd+K's "Search for ...").
@@ -805,7 +808,13 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								// the caret in the box, so Enter, Cmd+Enter and the arrows keep working.
 								tabIndex: -1,
 								onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
-								onClick: () => setSelectedIndex(index),
+								onClick: () => {
+									setSelectedIndex(index);
+									// A phone has no room for the preview, so a tap goes straight there.
+									if (!studioPhone) return;
+									if (row.kind === 'more') setScope('tabs');
+									else openItem(row.hit);
+								},
 								style: {
 									borderColor: theme.colors.border,
 									backgroundColor: isSelected ? theme.colors.accentDim : undefined,

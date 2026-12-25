@@ -708,7 +708,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					    truncates a name that had space to spare. `truncate` already lets
 					    flex shrink it to zero, so it is only cut when the pills need room. */}
 					{showAgentName && (
-						<span className="header-session-name truncate">{activeSession.name}</span>
+						<span
+							className="header-session-name truncate"
+							title={studio ? activeSession.name : undefined}
+						>
+							{activeSession.name}
+						</span>
 					)}
 					{activeSession.bookmarked && (
 						<Bookmark
@@ -719,10 +724,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						/>
 					)}
 					{/* The mode pill, the same one the Left Bar row draws: `LOCAL`, `REMOTE`, or `HOSTED`.
-					    On phone Studio, omit the default `LOCAL` stamp so the thread title has room to
-					    breathe, while keeping `REMOTE` and `HOSTED` visible. */}
+					    Studio omits the default `LOCAL` stamp, which says nothing, and keeps
+					    `REMOTE` and `HOSTED`. */}
 					{(!studio ||
-						!isPhone ||
 						Boolean(activeSession.liftedTo) ||
 						Boolean(activeSession.sessionSshRemoteConfig?.enabled)) && (
 						<AgentModePill theme={theme} session={activeSession} />

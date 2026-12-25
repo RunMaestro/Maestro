@@ -17,6 +17,7 @@ import {
 	ChevronRight,
 	ChevronDown,
 	X,
+	Search,
 	Radio,
 	Folder,
 	Menu,
@@ -1318,8 +1319,12 @@ function SessionListInner(props: SessionListProps) {
 				: [],
 		[renderStudioThreadsSection, sortedFilteredSessions]
 	);
+	const [showArchivedThreads, setShowArchivedThreads] = useState(false);
 	const archivedConversationSessions = useMemo(
-		() => sortedFilteredSessions.filter((s) => isArchivedConversation(s)),
+		() =>
+			sortedFilteredSessions
+				.filter((s) => isArchivedConversation(s))
+				.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
 		[sortedFilteredSessions]
 	);
 	const flatAgentSessions = useMemo(
@@ -1544,7 +1549,14 @@ function SessionListInner(props: SessionListProps) {
 			);
 		}
 		if (renderStudioThreadsSection) {
-			sections.push({ id: 'studioThreads', rows: [], collapsed: false });
+			sections.push({
+				id: 'studioThreads',
+				rows: [],
+				controlIds: archivedConversationSessions.length
+					? ['sidebar-archived-toggle', 'sidebar-add-project']
+					: ['sidebar-add-project'],
+				collapsed: false,
+			});
 			// A project's header and "+" come before its threads, as drawn. The
 			// header holds no rows, so the arrows can stop on a collapsed project.
 			for (const project of studioThreadGroups) {
@@ -1580,6 +1592,14 @@ function SessionListInner(props: SessionListProps) {
 						headerControlId,
 					}
 				);
+			}
+			if (showArchivedThreads) {
+				sections.push({
+					id: 'studioArchived',
+					rows: [],
+					controlIds: archivedConversationSessions.map((s) => `sidebar-archived:${s.id}`),
+					collapsed: false,
+				});
 			}
 		}
 		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
@@ -1647,6 +1667,8 @@ function SessionListInner(props: SessionListProps) {
 		renderStudioThreadsSection,
 		studioThreadGroups,
 		studioCollapsedProjects,
+		archivedConversationSessions,
+		showArchivedThreads,
 		activeVirtualGrouping,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
@@ -2404,6 +2426,21 @@ function SessionListInner(props: SessionListProps) {
 							/>
 						</div>
 					)}
+					{studio && sessionFilterOpen && sessionFilter.trim() && (
+						<button
+							type="button"
+							data-studio-search-conversations
+							onClick={() => {
+								useModalStore.getState().openModal('recall', { query: sessionFilter.trim() });
+								setSessionFilterOpen(false);
+								setSessionFilter('');
+							}}
+							style={{ color: theme.colors.textMain }}
+						>
+							<Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+							<span className="truncate">Search all messages</span>
+						</button>
+					)}
 
 					{isPhone && studioActions}
 
@@ -2493,6 +2530,8 @@ function SessionListInner(props: SessionListProps) {
 							renderWorktreeChildren={renderWorktreeChildren}
 							onToggleWorktreeExpanded={onToggleWorktreeExpanded}
 							archivedConversations={archivedConversationSessions}
+							showArchived={showArchivedThreads}
+							onShowArchivedChange={setShowArchivedThreads}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
 							showUnreadAgentsOnly={showUnreadAgentsOnly}

@@ -60,6 +60,8 @@ interface StudioProjectThreadsSectionProps {
 	activeFocus?: string;
 	sidebarExtraSelection?: { kind: string } | null;
 	getSessionJumpNumber?: (sessionId: string) => string | null;
+	showArchived: boolean;
+	onShowArchivedChange: (show: boolean) => void;
 }
 
 function focusComposerTextarea() {
@@ -88,6 +90,13 @@ const STATUS_LABELS: Record<ThreadStatus, string> = {
 	failed: 'Failed',
 	waiting: 'Waiting for you',
 	unread: 'Unread',
+};
+
+/** The states that take the age's place at the end of a row. */
+const STATUS_WORDS: Partial<Record<ThreadStatus, string>> = {
+	working: 'Working',
+	failed: 'Failed',
+	waiting: 'Needs you',
 };
 
 function ThreadStatusMark({ status, theme }: { status: ThreadStatus; theme: Theme }) {
@@ -136,9 +145,10 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	activeFocus,
 	sidebarExtraSelection,
 	getSessionJumpNumber,
+	showArchived,
+	onShowArchivedChange,
 }: StudioProjectThreadsSectionProps) {
 	const windowCtx = useWindowContextOptional();
-	const [showArchived, setShowArchived] = useState(false);
 	const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	useEffect(
 		() => () => {
@@ -235,10 +245,11 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 				</div>
 				{sortedArchivedThreads.length > 0 && (
 					<button
+						id="sidebar-archived-toggle"
 						type="button"
 						data-studio-archived-toggle
 						data-studio-hover-btn
-						onClick={() => setShowArchived((v) => !v)}
+						onClick={() => onShowArchivedChange(!showArchived)}
 						title={
 							showArchived
 								? 'Hide archived threads'
@@ -262,6 +273,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					</button>
 				)}
 				<button
+					id="sidebar-add-project"
 					type="button"
 					onClick={() => void handleAddProject()}
 					title="Add project folder"
@@ -475,10 +487,25 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 															{/* A closed tree still tells the reader how many branches it holds. */}
 															<span
 																data-studio-thread-time
+																data-status={status ?? undefined}
 																className="inline-flex items-center gap-1 tabular-nums shrink-0"
 																style={{ color: theme.colors.textDim }}
 															>
-																{!expanded && branches.length > 0 ? (
+																{status && STATUS_WORDS[status] ? (
+																	<span
+																		aria-hidden="true"
+																		style={{
+																			color:
+																				status === 'failed'
+																					? theme.colors.error
+																					: status === 'waiting'
+																						? theme.colors.warning
+																						: undefined,
+																		}}
+																	>
+																		{STATUS_WORDS[status]}
+																	</span>
+																) : !expanded && branches.length > 0 ? (
 																	<>
 																		<GitBranch size={13} aria-hidden="true" />
 																		{branches.length}
@@ -599,6 +626,7 @@ function ArchivedThreadsRows({
 						style={{ color: theme.colors.textMain }}
 					>
 						<button
+							id={`sidebar-archived:${thread.id}`}
 							type="button"
 							onClick={() => onSelectSession(thread.id)}
 							title={`${thread.name} (Archived) - ${projectLabel}`}

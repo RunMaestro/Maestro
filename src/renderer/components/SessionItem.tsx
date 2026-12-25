@@ -575,6 +575,7 @@ const SessionItemInner = memo(function SessionItemInner({
 						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
+							title={studio ? session.name : undefined}
 							style={{ color: theme.colors.textMain }}
 						>
 							{session.name}

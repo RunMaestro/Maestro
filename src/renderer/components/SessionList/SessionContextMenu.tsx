@@ -52,6 +52,7 @@ import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federat
 import { canMoveToHost } from '../../utils/peerMirrorView';
 import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import { sessionNoun } from '../../utils/sessionNoun';
 
 interface SessionContextMenuProps {
 	x: number;
@@ -137,6 +138,7 @@ export function SessionContextMenu({
 	// up first when there is none), and its reverse, Move Back from Host, for a hosted agent. Those
 	// are the only Federation rows: the host connection (reconnect) lives in Quick Actions, and its
 	// state rides the mode pill's color and hover card.
+	const noun = sessionNoun(session);
 	const federationStatus = useAgentFederationStatus(session);
 	// Move Back is offered for every moved agent, whatever the hosted-agents setting says.
 	const hosted = useMoveBackTarget(session);
@@ -250,7 +252,7 @@ export function SessionContextMenu({
 				style={{ color: theme.colors.textMain }}
 			>
 				<Settings className="w-3.5 h-3.5" />
-				Edit Agent...
+				Edit {noun}...
 			</button>
 
 			{duplicateAgentBlocker(session) === null && (
@@ -279,7 +281,7 @@ export function SessionContextMenu({
 					style={{ color: theme.colors.textMain }}
 				>
 					<PackageOpen className="w-3.5 h-3.5" />
-					Export Agent...
+					Export {noun}...
 				</button>
 			)}
 
@@ -835,7 +837,7 @@ export function SessionContextMenu({
 				style={{ color: theme.colors.textMain }}
 			>
 				<Fingerprint className="w-3.5 h-3.5" />
-				Copy Agent GUID to Clipboard
+				Copy {noun} GUID to Clipboard
 			</button>
 
 			{!session.parentSessionId && !session.isPianola && isConversationSession(session) ? (
