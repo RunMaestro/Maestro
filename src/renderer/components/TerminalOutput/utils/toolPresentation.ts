@@ -18,6 +18,8 @@ export interface ToolRowDescriptor {
 	target: string;
 	targetFilePath?: string;
 	facts: string[];
+	/** What the agent said the call is for. */
+	purpose?: string;
 	diffCounts?: { added: number; removed: number };
 	exitCode?: number;
 	errorSummary?: string;
@@ -56,6 +58,8 @@ export interface ParsedEditDiff {
 	removed: number;
 	rawPatch: string;
 	isVerifiedDiff: boolean;
+	/** The replaced text, when the rows count from its first line instead of the file's. */
+	replacement?: string;
 }
 
 export interface ParsedBashResult {
@@ -448,6 +452,34 @@ function diffLineArrays(oldLines: string[], newLines: string[]): DiffRow[] {
 	return rows;
 }
 
+/**
+ * The line of the file a replacement starts on. An edit names only its text, so the place comes
+ * from the numbered snippet some versions of the tool answer with, else from the file as it is
+ * now. Null when neither places it exactly once: no number is better than a wrong one.
+ */
+export function replacementStartLine(
+	replacement: string,
+	output: unknown,
+	fileText: string | null
+): number | null {
+	const wanted = replacement.split(/\r?\n/);
+	const numbered = (extractReadableToolOutput(output) ?? '')
+		.split(/\r?\n/)
+		.map((line) => /^\s*(\d+)(?:→|\t)(.*)$/.exec(line))
+		.filter((match): match is RegExpExecArray => match !== null);
+	const snippetAt = numbered.findIndex((_, i) =>
+		wanted.every((text, offset) => numbered[i + offset]?.[2] === text)
+	);
+	if (snippetAt !== -1) return Number(numbered[snippetAt][1]);
+
+	if (!fileText || !replacement.trim()) return null;
+	const text = fileText.replace(/\r\n/g, '\n');
+	const needle = wanted.join('\n');
+	const at = text.indexOf(needle);
+	if (at === -1 || text.indexOf(needle, at + 1) !== -1) return null;
+	return text.slice(0, at).split('\n').length;
+}
+
 /** Parse OMP hashline patches, unified diffs, or `old_string`/`new_string` into unified diff rows. */
 export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff | null {
 	if (input === undefined || input === null) return null;
@@ -469,6 +501,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			removed,
 			rawPatch: `--- before\n${oldStr}\n+++ after\n${newStr}`,
 			isVerifiedDiff: true,
+			replacement: newStr,
 		};
 	}
 
@@ -697,6 +730,13 @@ export function parseBashResult(input: unknown, output: unknown): ParsedBashResu
 		cleanOutput = (prefixBeforeLine + finalLine.slice(0, exitMatch.index)).trimEnd();
 	}
 
+	// Claude Code opens a failed command's output with its code instead.
+	const leadingExit = /^Exit code (\d+)(?:\r?\n|$)/.exec(cleanOutput);
+	if (leadingExit) {
+		exitCode ??= Number(leadingExit[1]);
+		cleanOutput = cleanOutput.slice(leadingExit[0].length);
+	}
+
 	const outputLines = cleanOutput ? cleanOutput.split(/\r?\n/) : [];
 	const firstErrorLine = outputLines.find((l) => l.trim().length > 0)?.trim();
 
@@ -888,9 +928,8 @@ export function parseTodoResult(input: unknown, output: unknown): ParsedTodoResu
 	return { op, targetSummary, items, doneCount, totalCount, rawText };
 }
 
-/** Compact a long shell command for the collapsed row without blindly cutting the end. */
-function formatBashRowTarget(command: string, description?: string): string {
-	if (description && description.length <= 80) return toSingleLine(description, 80);
+/** The first line of a shell command, for the collapsed row. */
+function formatBashRowTarget(command: string): string {
 	const firstLine =
 		command
 			.split(/\r?\n/)
@@ -994,7 +1033,8 @@ export function describeToolRow(
 			return {
 				archetype,
 				verb: isRunning ? 'Running' : isFailed ? 'Command failed' : 'Ran',
-				target: formatBashRowTarget(parsed.command, parsed.description),
+				target: formatBashRowTarget(parsed.command),
+				purpose: parsed.description,
 				facts,
 				exitCode: parsed.exitCode,
 				errorSummary: isFailed ? parsed.firstErrorLine : undefined,
@@ -1196,6 +1236,7 @@ export function summarizeTurnActivity(
 	let thinkingCount = 0;
 	let toolCount = 0;
 	let failedCount = 0;
+	let wasStopped = false;
 	let hasRunning = false;
 	let runningLabel: string | undefined;
 
@@ -1220,10 +1261,9 @@ export function summarizeTurnActivity(
 		if (status === 'running') {
 			hasRunning = true;
 			runningLabel = desc.target ? `${desc.verb} ${desc.target}` : `${desc.verb}...`;
-		} else if (
-			(status === 'failed' || status === 'error') &&
-			!log.metadata?.toolState?.interrupted
-		) {
+		} else if (log.metadata?.toolState?.interrupted) {
+			wasStopped = true;
+		} else if (status === 'failed' || status === 'error') {
 			failedCount++;
 		}
 
@@ -1310,7 +1350,12 @@ export function summarizeTurnActivity(
 		label = durStr ? `Thought for ${durStr}` : 'Thought';
 	} else {
 		const workText = parts.length > 0 ? parts.join(' · ') : `${toolCount} steps`;
-		label = durStr ? `Worked for ${durStr} · ${workText}` : workText;
+		// How long a stopped turn ran is not known here: its last row says when a call began.
+		label = wasStopped
+			? `Stopped · ${workText}`
+			: durStr
+				? `Worked for ${durStr} · ${workText}`
+				: workText;
 	}
 
 	const facts: string[] = [];

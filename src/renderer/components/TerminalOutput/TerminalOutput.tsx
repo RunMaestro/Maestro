@@ -457,6 +457,8 @@ import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
+import { stopTurnAndSendQueued } from '../../services/sendQueuedNow';
+import { StudioRequestSlot } from '../PermissionPrompt/StudioRequest';
 import { StudioChangesCard } from './components/StudioChangesCard';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
@@ -1713,7 +1715,14 @@ export const TerminalOutput = memo(
 													? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
 													: undefined
 											}
-											onShowErrorDetails={onShowErrorDetails}
+											// Studio's bar above the thread already opens the failure it is showing.
+											onShowErrorDetails={
+												studio &&
+												log.agentError &&
+												log.agentError.timestamp === activeTab?.agentError?.timestamp
+													? undefined
+													: onShowErrorDetails
+											}
 											onSaveToFile={readOnly ? undefined : handleSaveToFile}
 											ghCliAvailable={ghCliAvailable}
 											onPublishGist={onPublishMessageGist}
@@ -1805,23 +1814,27 @@ export const TerminalOutput = memo(
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere). */}
-						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
-							<StudioWorkingLine
-								theme={theme}
-								label={
-									waitingForAnswer
-										? studioWaitingLabel(
-												activeLogs,
-												isWebDesktop() ? { computer: thisComputer } : undefined
-											)
-										: session.busySource === 'terminal'
-											? 'Running command'
-											: 'Working'
-								}
-								waiting={waitingForAnswer}
-								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
-							/>
+						    work elsewhere), or the request it stopped on. */}
+						{studio && session.inputMode === 'ai' && (
+							<StudioRequestSlot theme={theme} session={session} tabId={activeTab?.id}>
+								{activeTab?.state === 'busy' && (
+									<StudioWorkingLine
+										theme={theme}
+										label={
+											waitingForAnswer
+												? studioWaitingLabel(
+														activeLogs,
+														isWebDesktop() ? { computer: thisComputer } : undefined
+													)
+												: session.busySource === 'terminal'
+													? 'Running command'
+													: 'Working'
+										}
+										waiting={waitingForAnswer}
+										startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+									/>
+								)}
+							</StudioRequestSlot>
 						)}
 						{studio &&
 							onReviewChanges &&
@@ -1851,6 +1864,11 @@ export const TerminalOutput = memo(
 								getForceSendContext={getForceSendContext}
 								getSteerContext={getSteerContext}
 								onSteerQueuedItem={onSteerQueuedItem}
+								onStopAndSendQueuedItem={
+									studio && activeTab?.state === 'busy'
+										? (itemId) => void stopTurnAndSendQueued(session.id, itemId)
+										: undefined
+								}
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}

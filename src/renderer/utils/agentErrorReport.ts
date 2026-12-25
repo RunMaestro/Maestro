@@ -8,8 +8,15 @@
  * raw process output.
  */
 
-import type { AgentError } from '../types';
+import type { AgentError, Session } from '../types';
 import { getErrorTitleForType } from '../hooks/agent/internal/helpers/errorTitles';
+import { stripJsonEventLines } from '../../shared/agentErrorPatterns';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { withoutFailureScreen } from '../../shared/failureScreen';
+import { stripAnsiCodes, tailLines } from '../../shared/stringUtils';
+
+/** Lines of a failed process's output the error details show. */
+const OUTPUT_TAIL_LINES = 40;
 
 export interface AgentErrorReportContext {
 	agentName?: string;
@@ -47,6 +54,7 @@ export function formatAgentErrorReport(
 	if (error.sessionId) facts.push(`Session: ${error.sessionId}`);
 	if (error.sshRemoteId) facts.push(`SSH remote: ${error.sshRemoteId}`);
 	if (error.raw?.exitCode !== undefined) facts.push(`Exit code: ${error.raw.exitCode}`);
+	if (error.raw?.command) facts.push(`Program: ${error.raw.command}`);
 	sections.push(facts.join('\n'));
 
 	if (error.parsedJson !== undefined) {
@@ -57,4 +65,43 @@ export function formatAgentErrorReport(
 	if (error.raw?.stdout) sections.push(`stdout:\n${error.raw.stdout}`);
 
 	return sections.join('\n\n');
+}
+
+/** What the process printed last, as a person reads it: no event lines, no color codes. */
+export function agentErrorOutput(error: AgentError): string {
+	const printed = [error.raw?.stderr, error.raw?.stdout]
+		.map((text) => stripJsonEventLines(stripAnsiCodes(text ?? ''), { dropMalformed: true }).trim())
+		.filter(Boolean)
+		.join('\n');
+	return tailLines(printed, OUTPUT_TAIL_LINES).content;
+}
+
+/**
+ * Why a turn failed, in one sentence. A crash Maestro only knows by its exit code is named by the
+ * last line the agent printed, which is where a CLI says what went wrong.
+ */
+export function agentErrorCause(error: AgentError): string {
+	const message = withoutFailureScreen(error.message).trim();
+	const exit = error.type === 'agent_crashed' && /exited with code (-?\d+)$/.exec(message);
+	if (!exit) return message;
+	const name = getAgentDisplayName(error.agentId);
+	const lastLine = agentErrorOutput(error).split('\n').pop();
+	return lastLine
+		? `${name} stopped: ${lastLine}`
+		: `${name} stopped with exit code ${exit[1]} and did not say why.`;
+}
+
+/** The last command the failed turn ran, when it got as far as running one. */
+export function lastCommandOfFailedTurn(
+	session: Pick<Session, 'aiTabs'> | null | undefined,
+	error: AgentError
+): string | undefined {
+	for (const { logs } of session?.aiTabs ?? []) {
+		const failedAt = logs.findIndex((log) => log.agentError?.timestamp === error.timestamp);
+		for (let i = failedAt - 1; i >= 0 && logs[i].source !== 'user'; i--) {
+			const input = logs[i].metadata?.toolState?.input as { command?: unknown } | undefined;
+			if (typeof input?.command === 'string') return input.command;
+		}
+	}
+	return undefined;
 }

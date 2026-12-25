@@ -450,6 +450,20 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const studio = useSettingsStore(selectStudioEnabled);
 	const phone = usePhoneLayout();
+	// Studio lists this thread's own queue at the end of its transcript; the strip above the
+	// composer is left for messages waiting in the agent's other tabs.
+	const queueStripSession = useMemo(
+		() =>
+			studio
+				? {
+						...session,
+						executionQueue: session.executionQueue?.filter(
+							(item) => item.tabId !== session.activeTabId
+						),
+					}
+				: session,
+		[studio, session]
+	);
 	// Narrow boolean subscription used ONLY for the non-Studio phone fold handle
 	// dot. Returns false immediately on desktop / Studio so background streaming
 	// causes 0 re-renders on InputArea.
@@ -1027,7 +1041,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
 					{session.inputMode === 'ai' && onOpenQueueBrowser && (
 						<ExecutionQueueIndicator
-							session={session}
+							session={queueStripSession}
 							theme={theme}
 							onClick={onOpenQueueBrowser}
 							onSwitchTab={onSessionClick}

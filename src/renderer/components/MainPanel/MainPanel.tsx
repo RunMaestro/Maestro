@@ -23,6 +23,7 @@ import { TabBar } from '../TabBar';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
 import { jumpToAgent } from '../../services/agentNavigation';
+import { signInAfterError } from '../../services/signInPrompt';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
@@ -1550,6 +1551,11 @@ export const MainPanel = React.memo(
 										}
 										onClear={props.onClearAgentError}
 										onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
+										onSignIn={
+											studio && activeTabError.type === 'auth_expired' && activeSession && activeTab
+												? () => signInAfterError(activeSession.id, activeTab.id)
+												: undefined
+										}
 									/>
 								)}
 

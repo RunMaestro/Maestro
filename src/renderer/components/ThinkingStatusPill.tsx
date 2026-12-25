@@ -36,6 +36,8 @@ import { useWindowContextOptional } from '../contexts/WindowContext';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { usePermissionRequestStore } from '../stores/permissionRequestStore';
+import { getBaseSessionId, parseSessionId } from '../utils/sessionIdParser';
 import { interruptTurnFromUI } from '../services/turnInterrupt';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
@@ -249,6 +251,7 @@ const ThinkingItemRow = memo(
 		onSessionClick,
 		hideUnnamedTab,
 		showSpinner,
+		waiting,
 	}: {
 		item: ThinkingItem;
 		theme: Theme;
@@ -256,6 +259,8 @@ const ThinkingItemRow = memo(
 		onSessionClick?: (sessionId: string, tabId?: string) => void;
 		hideUnnamedTab?: boolean;
 		showSpinner?: boolean;
+		/** The turn stopped on a question for the person. */
+		waiting?: boolean;
 	}) => {
 		const { session, tab } = item;
 		const tabDisplayName = getItemDisplayName(session, tab, namedSessions);
@@ -300,8 +305,9 @@ const ThinkingItemRow = memo(
 					className="flex items-center gap-2 shrink-0 text-xs"
 					style={{ color: theme.colors.textDim }}
 				>
-					{tokens > 0 && <span>{formatTokensCompact(tokens)}</span>}
-					{thinkingStartTime && (
+					{waiting && <span style={{ color: theme.colors.textMain }}>Needs you</span>}
+					{!waiting && tokens > 0 && <span>{formatTokensCompact(tokens)}</span>}
+					{!waiting && thinkingStartTime && (
 						<ElapsedTimeDisplay startTime={thinkingStartTime} textColor={theme.colors.textDim} />
 					)}
 				</div>
@@ -772,6 +778,17 @@ function ThinkingStatusPillInner({
 		},
 		[onLocalSessionClick]
 	);
+	const requests = usePermissionRequestStore((s) => s.queue);
+	const requestOf = (item: ThinkingItem) =>
+		requests.find((request) => {
+			const { baseSessionId, tabId } = parseSessionId(request.sessionId);
+			return baseSessionId === item.session.id && tabId === item.tab?.id;
+		});
+	// Opens the waiting thread with the keyboard on its request.
+	const openWaitingTurn = (item: ThinkingItem) => {
+		usePermissionRequestStore.setState({ focusRequestId: requestOf(item)?.requestId ?? null });
+		onSessionClick(item.session.id, item.tab?.id);
+	};
 	const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// A run whose loop this window cannot reach (another Maestro window's) gets no Stop.
 	const isReadOnlyRun = useIsMirroredBatchRun(activeSessionId);
@@ -883,23 +900,44 @@ function ThinkingStatusPillInner({
 	// The dropdown lists every other running process. A demoted AutoRun counts as one entry, so the
 	// +N badge and dropdown appear even when the focused tab is the only thinking item. Auto Runs
 	// on other agents count too: they never mark a tab busy, so they are not thinking items.
-	const extraCount =
-		thinkingItems.length - 1 + (demotedAutoRun ? 1 : 0) + backgroundAutoRuns.length;
+	const otherAutoRuns = (demotedAutoRun ? 1 : 0) + backgroundAutoRuns.length;
+	const extraCount = thinkingItems.length - 1 + otherAutoRuns;
 	const hasMultiple = extraCount > 0;
 	const mobileStudio = phone && studio;
-	const showRunList = hasMultiple || desktopStudio;
+	// Studio: this pill is about the OTHER threads. A turn that waits for the person leads and is
+	// never counted as running; the open thread shows its own state.
+	const elsewhere = studio
+		? thinkingItems.filter(
+				(item) =>
+					item.session.id !== activeSessionId || (item.tab !== null && item.tab.id !== activeTabId)
+			)
+		: thinkingItems;
+	const needsYou = studio
+		? elsewhere.filter(
+				(item) =>
+					item.session.state === 'waiting_input' &&
+					// The state is the whole agent's. Where the requests are here, they name the tab.
+					(!requests.some((request) => getBaseSessionId(request.sessionId) === item.session.id) ||
+						requestOf(item) !== undefined)
+			)
+		: [];
+	const runningElsewhere = elsewhere.length - needsYou.length + otherAutoRuns;
+	const listedItems = studio
+		? [...needsYou, ...elsewhere.filter((item) => !needsYou.includes(item))]
+		: thinkingItems;
+	const showRunList = studio ? runningElsewhere > 0 || needsYou.length > 1 : hasMultiple;
 	const turnsByAgent = studio && showRunList && isExpanded ? new Map<string, number>() : null;
 	if (turnsByAgent) {
-		for (const { session } of thinkingItems) {
+		for (const { session } of listedItems) {
 			turnsByAgent.set(session.id, (turnsByAgent.get(session.id) ?? 0) + 1);
 		}
 	}
 
 	const { session: primarySession, tab: primaryTab } = primaryItem;
-	// Studio desktop filters out the current tab. Its Stop belongs to the
-	// composer, never to a different turn in the background list.
+	// Studio's Stop only ever ends the open thread's turn: on desktop from the composer,
+	// on a phone from here, and not at all while that thread is idle.
 	const stopPrimary =
-		desktopStudio || !onInterrupt
+		desktopStudio || !onInterrupt || (mobileStudio && !focusedTabBusy)
 			? undefined
 			: mobileStudio
 				? () => void interruptTurnFromUI(primarySession.id, primaryTab?.id)
@@ -999,7 +1037,7 @@ function ThinkingStatusPillInner({
 					border: `1px solid ${theme.colors.border}`,
 				}}
 			>
-				{!desktopStudio && !(mobileStudio && focusedTabBusy) && (
+				{!studio && (
 					<>
 						{/* Thinking Pill - yellow live dot (static halo, see activeStatusHalo) */}
 						<div
@@ -1077,8 +1115,30 @@ function ThinkingStatusPillInner({
 				)}
 
 				{/* Additional thinking items indicator */}
+				{needsYou.length > 0 && (
+					<button
+						type="button"
+						data-studio-needs-you
+						aria-expanded={needsYou.length > 1 ? isExpanded : undefined}
+						onClick={() => {
+							if (needsYou.length > 1) setIsExpanded((open) => !open);
+							else openWaitingTurn(needsYou[0]);
+						}}
+					>
+						<span
+							data-studio-waiting-dot
+							style={{ backgroundColor: theme.colors.warning }}
+							aria-hidden="true"
+						/>
+						<span className="truncate">
+							{needsYou.length > 1
+								? `${needsYou.length} threads need you`
+								: `${needsYou[0].session.name} needs you`}
+						</span>
+					</button>
+				)}
 				{showRunList &&
-					(studio ? (
+					(studio && runningElsewhere === 0 ? null : studio ? (
 						<button
 							type="button"
 							data-studio-other-runs
@@ -1086,14 +1146,8 @@ function ThinkingStatusPillInner({
 							aria-expanded={isExpanded}
 							onClick={() => setIsExpanded((open) => !open)}
 						>
-							{desktopStudio ? (
-								<>
-									<span data-running-count>{extraCount + 1}</span>
-									{extraCount === 0 ? 'turn running elsewhere' : 'turns running elsewhere'}
-								</>
-							) : (
-								`${extraCount + 1} running`
-							)}
+							<span data-running-count>{runningElsewhere}</span>
+							{phone ? 'running' : 'running elsewhere'}
 							<ChevronUp size={14} aria-hidden="true" className={isExpanded ? 'rotate-180' : ''} />
 						</button>
 					) : (
@@ -1148,9 +1202,7 @@ function ThinkingStatusPillInner({
 								}}
 							>
 								{studio
-									? desktopStudio
-										? 'Switch to a running turn'
-										: 'Running now'
+									? 'Switch to a turn'
 									: demotedAutoRun || backgroundAutoRuns.length > 0
 										? 'Running Processes'
 										: 'All Thinking Sessions'}
@@ -1164,13 +1216,14 @@ function ThinkingStatusPillInner({
 									onStop={isReadOnlyRun ? undefined : onStopAutoRun}
 								/>
 							)}
-							{thinkingItems.map((item) => (
+							{listedItems.map((item) => (
 								<ThinkingItemRow
 									key={`${item.session.id}-${item.tab?.id ?? 'legacy'}`}
 									item={item}
 									theme={theme}
 									namedSessions={namedSessions}
-									showSpinner={desktopStudio}
+									showSpinner={studio && !needsYou.includes(item)}
+									waiting={needsYou.includes(item)}
 									hideUnnamedTab={
 										studio &&
 										!item.tab?.name &&
@@ -1179,7 +1232,9 @@ function ThinkingStatusPillInner({
 										] &&
 										turnsByAgent?.get(item.session.id) === 1
 									}
-									onSessionClick={onSessionClick}
+									onSessionClick={
+										needsYou.includes(item) ? () => openWaitingTurn(item) : onSessionClick
+									}
 								/>
 							))}
 							<BackgroundAutoRunRows

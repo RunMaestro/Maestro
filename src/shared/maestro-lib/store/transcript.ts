@@ -47,7 +47,7 @@ export const TURN_CANCELED_NOTE = 'Canceled by user';
 /** A tool call's progress, carried on `source: 'tool'` entries. */
 export interface LogEntryToolState extends UnknownFields {
 	status?: 'running' | 'completed' | 'error' | 'failed';
-	/** Stop ended this call; it did not fail on its own. */
+	/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
 	interrupted?: boolean;
 	input?: unknown;
 	output?: unknown;

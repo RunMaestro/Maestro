@@ -26,7 +26,7 @@ import {
 import { useTabStore } from '../../stores/tabStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useAgentStore } from '../../stores/agentStore';
-import { reportAuthFailure } from '../../stores/authOutageStore';
+import { signInAfterError } from '../../services/signInPrompt';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useQuitWhenIdleStore } from '../../stores/quitWhenIdleStore';
 import { useAgentErrorRecovery } from '../agent/useAgentErrorRecovery';
@@ -308,25 +308,6 @@ export function useModalHandlers(
 		[inputRef]
 	);
 
-	// Hand off to the re-authentication terminal rather than the bare terminal
-	// tab: the login flow finishes inside the modal, so the user never has to
-	// remember the provider's login command. Registering the failure first is
-	// what scopes the dialog to the provider and puts this agent on the list to
-	// resume - reached when the user opens a historical error by hand, so the
-	// outage may not exist yet.
-	const handleAuthenticateAfterError = useCallback((sessionId: string) => {
-		const session = selectSessionById(sessionId)(useSessionStore.getState());
-		const { providerKey } = reportAuthFailure({
-			sessionId,
-			message: session?.agentError?.message ?? 'The provider rejected the stored credentials.',
-			tabId: session?.agentErrorTabId,
-		});
-		useAgentStore.getState().authenticateAfterError(sessionId);
-		const store = useModalStore.getState();
-		store.closeModal('agentError');
-		if (providerKey) store.openModal('reauth', { providerKey });
-	}, []);
-
 	// The CLI never started, so the fix is an install, not a restart. The install
 	// runs in its own terminal dialog, which replays the failed turn on Retry.
 	const handleInstallAfterError = useCallback((sessionId: string) => {
@@ -366,9 +347,7 @@ export function useModalHandlers(
 				? () => handleRestartAgentAfterError(errorSession.id)
 				: undefined,
 		onAuthenticate:
-			!isHistorical && errorSession
-				? () => handleAuthenticateAfterError(errorSession.id)
-				: undefined,
+			!isHistorical && errorSession ? () => signInAfterError(errorSession.id) : undefined,
 		onInstall:
 			!isHistorical && errorSession ? () => handleInstallAfterError(errorSession.id) : undefined,
 		isRemote: isSessionRemote(errorSession),

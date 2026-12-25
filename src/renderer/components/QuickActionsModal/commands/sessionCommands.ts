@@ -189,7 +189,9 @@ export function buildSessionManagementCommands({
 			action: () => {
 				const { providerKey } = startManualReauth(activeSession.id);
 				setQuickActionOpen(false);
-				if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+				if (providerKey) {
+					useModalStore.getState().openModal('reauth', { providerKey, startLogin: true });
+				}
 			},
 		});
 	}

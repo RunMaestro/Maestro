@@ -48,6 +48,7 @@ import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-di
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { cleanupExitedTabLogs } from './helpers/exitTabCleanup';
+import { settleOpenToolCalls } from '../../../../shared/types';
 import { chooseNextQueuedItem, exitQueueHoldContext } from './helpers/exitDequeue';
 import { takeNextRunnableQueueItem } from '../../../utils/executionQueue';
 import { queueItemHeld } from '../../../utils/queueHolds';
@@ -671,7 +672,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 						const updatedAiTabs = s.aiTabs.map((tab) => {
 							if (tab.id === target.tabId) {
-								return markTabRunningQueuedItem(tab, nextItem, s);
+								const ended =
+									tab.id === tabIdFromSession
+										? { ...tab, logs: settleOpenToolCalls(tab.logs) }
+										: tab;
+								return markTabRunningQueuedItem(ended, nextItem, s);
 							}
 							if (tabIdFromSession && tab.id === tabIdFromSession) {
 								return {

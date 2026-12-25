@@ -105,5 +105,4 @@ export const RELAY_PERMISSION_PROMPT_TOOL = `mcp__${RELAY_MCP_SERVER_NAME}__${RE
 export const RELAY_SOCKET_ENV = 'MAESTRO_RELAY_SOCKET';
 export const RELAY_TOKEN_ENV = 'MAESTRO_RELAY_TOKEN';
 
-/** How long a request waits for a user decision before auto-denying (ms). */
-export const RELAY_DECISION_TIMEOUT_MS = 300_000;
+export { RELAY_DECISION_TIMEOUT_MS } from '../../shared/pendingPermissions';

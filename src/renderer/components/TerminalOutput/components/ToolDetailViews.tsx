@@ -29,6 +29,8 @@ import {
 	languageFromFilePath,
 	parseBashResult,
 	parseEditDiff,
+	replacementStartLine,
+	type ParsedEditDiff,
 	parseReadOutput,
 	parseSearchResult,
 	parseTodoResult,
@@ -296,6 +298,8 @@ export interface ToolDetailSurfaceProps {
 	theme: Theme;
 	ansiConverter?: Convert;
 	onFileClick?: (path: string) => void;
+	/** The remote the agent's files are on, when it works over SSH. */
+	sshRemoteId?: string;
 }
 
 /** Shiki syntax-highlighted diff table for a single file section of an Edit/Patch card. */
@@ -428,6 +432,57 @@ const EditDiffTable = React.memo(
 EditDiffTable.displayName = 'EditDiffTable';
 
 /**
+ * An edit as diff rows numbered by the lines of its file. An edit that only names its text is
+ * placed by `replacementStartLine()`; until it is, and when it cannot be, it shows no numbers.
+ */
+function useNumberedEdit(
+	isEdit: boolean,
+	input: unknown,
+	output: unknown,
+	sshRemoteId: string | undefined
+): ParsedEditDiff | null {
+	const parsed = useMemo(
+		() => (isEdit ? parseEditDiff(input, output) : null),
+		[isEdit, input, output]
+	);
+	const [fileText, setFileText] = useState<string | null>(null);
+	const replacement = parsed?.replacement;
+	const inOutput = useMemo(
+		() => (replacement === undefined ? null : replacementStartLine(replacement, output, null)),
+		[replacement, output]
+	);
+	const filePath = parsed?.filePath;
+	const readsFile = replacement !== undefined && inOutput === null && !!filePath;
+	useEffect(() => {
+		if (!readsFile || !filePath) return;
+		let cancelled = false;
+		window.maestro.fs
+			.readFile(filePath, sshRemoteId)
+			.then((text) => {
+				if (!cancelled) setFileText(text);
+			})
+			// The file is gone or out of reach: the diff stands without line numbers.
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [readsFile, filePath, sshRemoteId]);
+
+	return useMemo(() => {
+		if (!parsed || replacement === undefined) return parsed;
+		const start = inOutput ?? replacementStartLine(replacement, undefined, fileText);
+		const place = (line: number | undefined) =>
+			start === null || line === undefined ? undefined : line + start - 1;
+		const rows = parsed.rows.map((row) => ({
+			...row,
+			oldLine: place(row.oldLine),
+			newLine: place(row.newLine),
+		}));
+		return { ...parsed, rows, files: [{ ...parsed.files[0], rows }] };
+	}, [parsed, replacement, inOutput, fileText]);
+}
+
+/**
  * Purpose-built Studio detail view for each tool archetype:
  * - Bash: unified terminal surface ($ command + ANSI output + exit badge, calm 2px error rail)
  * - Read: clickable path + syntax-highlighted source with real line-number gutter
@@ -445,6 +500,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	theme,
 	ansiConverter,
 	onFileClick,
+	sshRemoteId,
 }: ToolDetailSurfaceProps) {
 	const isFailed = status === 'failed' || status === 'error';
 	const isRunning = status === 'running';
@@ -457,10 +513,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 		() => (archetype === 'bash' ? parseBashResult(input, output) : null),
 		[archetype, input, output]
 	);
-	const editParsed = useMemo(
-		() => (archetype === 'edit' ? parseEditDiff(input, output) : null),
-		[archetype, input, output]
-	);
+	const editParsed = useNumberedEdit(archetype === 'edit', input, output, sshRemoteId);
 	const bashOutputLines = useMemo(
 		() => (bashParsed?.cleanOutput ? bashParsed.cleanOutput.split(/\r?\n/) : []),
 		[bashParsed]
