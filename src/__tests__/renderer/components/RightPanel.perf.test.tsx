@@ -4,6 +4,7 @@ import { render, fireEvent, act, screen } from '@testing-library/react';
 import {
 	RightPanel,
 	FILE_EXPLORER_SCROLL_DEBOUNCE_MS,
+	type RightPanelHandle,
 } from '../../../renderer/components/RightPanel';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -98,9 +99,10 @@ describe('RightPanel performance isolation', () => {
 			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
 				useUIStore.setState({ activeRightTab: tab }),
 		});
+		const panel = React.createRef<RightPanelHandle>();
 		render(
 			<LayerStackProvider>
-				<RightPanel {...props} />
+				<RightPanel ref={panel} {...props} />
 			</LayerStackProvider>
 		);
 		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(100)));
@@ -114,9 +116,18 @@ describe('RightPanel performance isolation', () => {
 		fireEvent.keyDown(history, { key: 'ArrowRight' });
 		await settle();
 		expect(autorun).toHaveFocus();
+		fireEvent.keyDown(autorun, { key: 'ArrowLeft' });
+		await settle();
+		expect(history).toHaveFocus();
 
 		fireEvent.mouseDown(history);
 		fireEvent.click(history);
+		await settle();
+		expect(screen.getByTestId('history-panel')).toHaveFocus();
+
+		// A jump shortcut to the tab that is already active asks for the focus by name.
+		act(() => history.focus());
+		act(() => panel.current?.focusView('history'));
 		await settle();
 		expect(screen.getByTestId('history-panel')).toHaveFocus();
 	});

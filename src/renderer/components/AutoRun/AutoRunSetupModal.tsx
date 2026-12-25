@@ -155,6 +155,8 @@ export function AutoRunSetupModal({
 
 	const handleSelectFolder = async () => {
 		if (isPairedStation) return;
+		// A folder still being validated must not take the focus from the open picker.
+		focusContinueRef.current = false;
 		const folder = await pickDirectory({
 			sshRemoteId,
 			title: 'Select Auto Run Folder',

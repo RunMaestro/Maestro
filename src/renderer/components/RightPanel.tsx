@@ -84,6 +84,9 @@ import {
 } from '../hooks/batch/useAutoRunStateMirror';
 import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 
+/** The Right Bar views that take the focus when their tab is activated. */
+type FocusableView = 'history' | 'autorun';
+
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
 	focusAutoRun: () => void;
@@ -94,6 +97,11 @@ export interface RightPanelHandle {
 	 * the Files tab was focused.
 	 */
 	focusFileTree: () => void;
+	/**
+	 * Put real DOM focus on the History or Auto Run view. Needed when its tab is already
+	 * the active one: nothing changes then, so the switch effect does not run.
+	 */
+	focusView: (view: FocusableView) => void;
 	toggleAutoRunExpanded: () => void;
 	openAutoRunResetTasksModal: () => void;
 	getAutoRunCompletedTaskCount: () => number;
@@ -477,6 +485,39 @@ export const RightPanel = memo(
 		}, []);
 
 		// Expose methods to parent
+		// Track pending focus when switching to a lazy-loaded right-panel tab whose
+		// chunk has not finished mounting by the time the focus animation frame runs.
+		const pendingHistoryFocusRef = useRef(false);
+		const pendingAutoRunFocusRef = useRef(false);
+		// True while bare keys walk the tab strip: the panel a tab opens must not take the
+		// focus, or the next arrow never reaches the strip.
+		const walkingTabStripRef = useRef(false);
+
+		// Give the History or Auto Run view the focus once it is rendered. Returns the cancel.
+		const requestViewFocus = useCallback((view: FocusableView) => {
+			const panelRef = view === 'history' ? historyPanelRef : autoRunRef;
+			const pendingRef = view === 'history' ? pendingHistoryFocusRef : pendingAutoRunFocusRef;
+			pendingRef.current = true;
+			const rafId = requestAnimationFrame(() => {
+				if (panelRef.current) {
+					pendingRef.current = false;
+					panelRef.current.focus();
+				}
+			});
+			return () => {
+				cancelAnimationFrame(rafId);
+				pendingRef.current = false;
+			};
+		}, []);
+
+		// Focus the view when switching to its tab
+		useEffect(() => {
+			if (!rightPanelOpen || activeFocus !== 'right' || walkingTabStripRef.current) return;
+			if (activeRightTab === 'history' || activeRightTab === 'autorun') {
+				return requestViewFocus(activeRightTab);
+			}
+		}, [activeRightTab, rightPanelOpen, activeFocus, requestViewFocus]);
+
 		useImperativeHandle(
 			ref,
 			() => ({
@@ -493,6 +534,7 @@ export const RightPanel = memo(
 						fileTreeContainerRef.current?.focus();
 					});
 				},
+				focusView: requestViewFocus,
 				toggleAutoRunExpanded,
 				openAutoRunResetTasksModal: () => {
 					autoRunRef.current?.openResetTasksModal();
@@ -501,64 +543,8 @@ export const RightPanel = memo(
 					return autoRunRef.current?.getCompletedTaskCount() ?? 0;
 				},
 			}),
-			[toggleAutoRunExpanded]
+			[toggleAutoRunExpanded, requestViewFocus]
 		);
-
-		// Track pending focus when switching to a lazy-loaded right-panel tab whose
-		// chunk has not finished mounting by the time the focus animation frame runs.
-		const pendingHistoryFocusRef = useRef(false);
-		const pendingAutoRunFocusRef = useRef(false);
-		// True while bare keys walk the tab strip: the panel a tab opens must not take the
-		// focus, or the next arrow never reaches the strip.
-		const walkingTabStripRef = useRef(false);
-
-		// Focus the history panel when switching to history tab
-		useEffect(() => {
-			if (
-				activeRightTab === 'history' &&
-				rightPanelOpen &&
-				activeFocus === 'right' &&
-				!walkingTabStripRef.current
-			) {
-				pendingHistoryFocusRef.current = true;
-				// Small delay to ensure the panel is rendered
-				const rafId = requestAnimationFrame(() => {
-					if (historyPanelRef.current) {
-						pendingHistoryFocusRef.current = false;
-						historyPanelRef.current.focus();
-					}
-				});
-				return () => {
-					cancelAnimationFrame(rafId);
-					pendingHistoryFocusRef.current = false;
-				};
-			}
-			pendingHistoryFocusRef.current = false;
-		}, [activeRightTab, rightPanelOpen, activeFocus]);
-
-		// Focus the auto run panel when switching to autorun tab
-		useEffect(() => {
-			if (
-				activeRightTab === 'autorun' &&
-				rightPanelOpen &&
-				activeFocus === 'right' &&
-				!walkingTabStripRef.current
-			) {
-				pendingAutoRunFocusRef.current = true;
-				// Small delay to ensure the panel is rendered
-				const rafId = requestAnimationFrame(() => {
-					if (autoRunRef.current) {
-						pendingAutoRunFocusRef.current = false;
-						autoRunRef.current.focus();
-					}
-				});
-				return () => {
-					cancelAnimationFrame(rafId);
-					pendingAutoRunFocusRef.current = false;
-				};
-			}
-			pendingAutoRunFocusRef.current = false;
-		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		const studio = useSettingsStore(selectStudioEnabled);
 		const isPhone = usePhoneLayout();
@@ -739,7 +725,9 @@ export const RightPanel = memo(
 						className="flex flex-1 min-w-0"
 						onKeyDown={(e) => {
 							// A chord that jumps to a panel still hands that panel the focus.
-							walkingTabStripRef.current = !(e.metaKey || e.ctrlKey || e.altKey);
+							// So does Enter or Space on a tab: that activates it, like a click.
+							const activates = e.key === 'Enter' || e.key === ' ';
+							walkingTabStripRef.current = !(e.metaKey || e.ctrlKey || e.altKey || activates);
 							handleTablistKeyDown(e);
 						}}
 						onMouseDown={() => {
@@ -775,7 +763,16 @@ export const RightPanel = memo(
 										role="tab"
 										aria-selected={activeRightTab === tab}
 										tabIndex={activeRightTab === tab ? 0 : -1}
-										onClick={() => setActiveRightTab(tab as RightPanelTab)}
+										onClick={() => {
+											setActiveRightTab(tab as RightPanelTab);
+											if (
+												tab === activeRightTab &&
+												tab !== 'files' &&
+												!walkingTabStripRef.current
+											) {
+												requestViewFocus(tab);
+											}
+										}}
 										// This is the panel's HEADING - it names which of three views
 										// you are looking at - so it is the largest thing in the Right
 										// Bar header, not the smallest. Deliberately a different

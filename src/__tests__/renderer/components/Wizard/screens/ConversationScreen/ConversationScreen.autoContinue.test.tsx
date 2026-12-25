@@ -181,14 +181,20 @@ describe('ConversationScreen automatic continuation', () => {
 				},
 			};
 		});
-		render(
+		const screenAt = (visit: number) => (
 			<LayerStackProvider>
 				<WizardProvider>
-					<ScreenAtConversation existingDocsContinue />
+					<ScreenAtConversation existingDocsContinue visit={visit} />
 				</WizardProvider>
 			</LayerStackProvider>
 		);
+		const { rerender } = render(screenAt(1));
 
+		expect(await screen.findByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+		// Leaving the screen and coming back does not turn it into a retryable one.
+		rerender(screenAt(2));
 		expect(await screen.findByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 	});

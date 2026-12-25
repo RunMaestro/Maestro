@@ -388,6 +388,20 @@ describe('Design review UI/UX fixes', () => {
 		await settle();
 		expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
 
+		// A folder that validates while the picker is open again leaves the focus alone
+		const browse = screen.getByRole('button', { name: 'Browse folders' });
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce('/second/docs');
+		fireEvent.click(browse);
+		await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+		expect(input).toHaveValue('/second/docs');
+		vi.mocked(window.maestro.dialog.selectFolder).mockReturnValueOnce(new Promise(() => {}));
+		browse.focus();
+		fireEvent.click(browse);
+		await settle();
+		await settle();
+		expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+		expect(browse).toHaveFocus();
+
 		// Typing keeps the caret where the user types
 		input.focus();
 		fireEvent.change(input, { target: { value: '/typed/docs' } });
