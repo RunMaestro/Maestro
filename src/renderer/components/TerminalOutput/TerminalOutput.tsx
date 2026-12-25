@@ -473,6 +473,7 @@ import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThisComputerName } from '../../services/thisComputer';
+import { studioWaitingLabel } from '../../utils/studioWaiting';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -1810,9 +1811,10 @@ export const TerminalOutput = memo(
 								theme={theme}
 								label={
 									waitingForAnswer
-										? isWebDesktop()
-											? 'Waiting for your answer in the Maestro app'
-											: 'Waiting for your answer'
+										? studioWaitingLabel(
+												activeLogs,
+												isWebDesktop() ? { computer: thisComputer } : undefined
+											)
 										: session.busySource === 'terminal'
 											? 'Running command'
 											: 'Working'
