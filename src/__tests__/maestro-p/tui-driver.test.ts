@@ -2176,7 +2176,7 @@ describe('TuiDriver', () => {
 
 		it('closes the emoji picker with one Escape, then waits before the first Enter', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('Reply OK then :smile');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2194,7 +2194,7 @@ describe('TuiDriver', () => {
 			// Measured live (claude 2.1.353): Enter right after `\` is the editor's
 			// line-break key, so the run failed as prompt_truncated minus its `\`.
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('the path is C:\\temp\\');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);

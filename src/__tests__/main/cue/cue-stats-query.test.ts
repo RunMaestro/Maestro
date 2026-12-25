@@ -25,7 +25,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CueEventRecord } from '../../../main/cue/cue-db';
 import {
 	getSessionTokenSummaries,
-	sessionTokenLookupKey,
 	type SessionTokenSummary,
 } from '../../../main/cue/stats/cue-token-accessor';
 import type { UsageAccounting, UsageCost } from '../../../shared/types';
@@ -85,7 +84,7 @@ vi.mock('../../../main/cue/stats/cue-token-accessor', async (importOriginal) => 
 }));
 
 import { addLocalDays, toLocalYmd } from '../../../shared/localDay';
-import { emptyRunTotals } from '../../../main/cue/stats/cue-run-totals';
+import { emptyRunTotals, sessionTokenLookupKey } from '../../../main/cue/stats/cue-run-totals';
 import {
 	getCueStatsAggregation,
 	getCueStatsSourceTotals,

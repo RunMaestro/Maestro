@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { previewHistoryStep } from '../../../../renderer/components/DocumentGraph/previewHistoryKeys';
 
 const press = (key: string, modifiers: Partial<KeyboardEventInit> = {}) =>
-	previewHistoryStep(new KeyboardEvent('keydown', { key, ...modifiers }));
+	previewHistoryStep({ key, altKey: false, shiftKey: false, ...modifiers });
 
 describe('previewHistoryStep', () => {
 	it.each([
