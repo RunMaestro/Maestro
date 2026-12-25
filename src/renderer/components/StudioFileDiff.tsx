@@ -114,14 +114,16 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 	viewType,
 	review,
 	cwd,
+	sshRemoteId,
 }: {
 	file: ParsedFileDiff;
 	diffIndex: number;
 	theme: Theme;
 	viewType: GitDiffViewType;
 	review?: StudioDiffReviewProps;
-	/** Where the file's committed version can be read. Without it, hidden lines stay hidden. */
-	cwd?: string;
+	/** The folder the file's committed version is read from, on this machine or the remote. */
+	cwd: string;
+	sshRemoteId?: string;
 }) {
 	const diff = file.parsedDiff[diffIndex];
 	const [source, setSource] = useState<string>();
@@ -163,12 +165,12 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 	);
 
 	// The lines between two changes, read from the last commit when asked for.
-	const canExpand = cwd !== undefined && !file.isNewFile && !file.isDeletedFile;
+	const canExpand = !file.isNewFile && !file.isDeletedFile;
 	const sourceLines = source?.replace(/\n$/, '').split('\n').length;
 	const expand = async (from: number, to?: number) => {
 		let text = source;
-		if (text === undefined && cwd !== undefined) {
-			text = (await window.maestro.git.showFile(cwd, 'HEAD', file.oldPath)).content;
+		if (text === undefined) {
+			text = (await window.maestro.git.showFile(cwd, 'HEAD', file.oldPath, sshRemoteId)).content;
 			if (text === undefined) return;
 			setSource(text);
 		}

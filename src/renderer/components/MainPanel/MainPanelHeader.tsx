@@ -524,11 +524,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					{/* The mode pill, the same one the Left Bar row draws: `LOCAL`, `REMOTE`, or `HOSTED`.
 					    Studio omits the default `LOCAL` stamp, which says nothing, and keeps
 					    `REMOTE` and `HOSTED`. */}
-					{(!studio ||
-						Boolean(activeSession.liftedTo) ||
-						Boolean(activeSession.sessionSshRemoteConfig?.enabled)) && (
-						<AgentModePill theme={theme} session={activeSession} />
-					)}
+					<AgentModePill theme={theme} session={activeSession} omitLocal={studio} />
 					{studio && isArchivedConversation(activeSession) && (
 						<span
 							data-studio-archived-label

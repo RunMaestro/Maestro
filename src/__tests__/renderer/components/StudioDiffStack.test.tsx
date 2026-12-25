@@ -126,6 +126,21 @@ describe('Studio diff actions', () => {
 		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
 	});
 
+	it.each([undefined, 'remote'])(
+		'opens hidden lines where the files are (remote: %s)',
+		async (id) => {
+			const showFile = vi.fn().mockResolvedValue({ content: 'one\ntwo\nold\n' });
+			window.maestro.git.showFile = showFile;
+			const files = parseGitDiff(patch('src/a.ts').replace('@@ -1 +1 @@', '@@ -3 +3 @@'));
+			render(<StudioDiffStack {...props} files={files} sshRemoteId={id} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Show 2 hidden lines' }));
+			await waitFor(() => expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'src/a.ts', id));
+			await waitFor(() =>
+				expect(screen.queryByRole('button', { name: 'Show 2 hidden lines' })).toBeNull()
+			);
+		}
+	);
+
 	it('opens with a deleted file folded and the others open', () => {
 		const gone = `diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
 		render(<StudioDiffStack {...props} files={parseGitDiff(gone + patch('src/a.ts'))} />);
