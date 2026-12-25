@@ -7,6 +7,7 @@ import {
 	MODEL_MAP_ROLE_LABELS,
 	MODEL_MAP_ROLES,
 	isModelMapTaskRole,
+	modelMapSlotLabel,
 	modelMapSlotProblem,
 	parseModelMapSlotSpec,
 	SESSION_PROVIDER_SLOT,
@@ -25,7 +26,12 @@ import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
 import { CardWarning, SOURCE_COLUMN_CLASS } from './CardParts';
-import { buildModelMapSlotOptionGroups } from './assignmentOptions';
+import { CHOOSE_MODEL_LABEL } from './TaskModelPicker';
+import {
+	buildModelMapSlotSources,
+	modelMapSlotSourceValue,
+	type ModelMapSlotSource,
+} from './assignmentOptions';
 
 export interface ModelMapSettingsProps {
 	theme: Theme;
@@ -80,8 +86,9 @@ function useDetectedProviders(): DetectedProviders {
 /**
  * The Model Map: the Agent model and the Housekeeping model, the two models a
  * System Two task can point at instead of naming one of its own, and the Refusal
- * model, which answers what a tab's own model refused. Each slot is a provider
- * agent, an installed text model, or an endpoint model. The same map
+ * model, which answers what a tab's own model refused. Each slot is picked in two
+ * steps: where the model comes from (a provider agent, the installed models, or an
+ * endpoint), then the model. The same map
  * `maestro-cli models map` reads and writes.
  */
 export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsProps) {
@@ -176,6 +183,35 @@ function ProviderModelField({
 	);
 }
 
+interface SourceModelSelectProps {
+	theme: Theme;
+	slotLabel: string;
+	source: ModelMapSlotSource;
+	/** The slot's model spec, or empty while none of this source is chosen. */
+	value: string;
+	onChange: (spec: string) => void;
+}
+
+/** Which of a source's models a slot runs on. */
+function SourceModelSelect({ theme, slotLabel, source, value, onChange }: SourceModelSelectProps) {
+	return (
+		<select
+			aria-label={`${slotLabel} on ${source.label}`}
+			value={value}
+			onChange={(e) => onChange(e.target.value)}
+			className="w-full p-1.5 rounded border bg-transparent outline-none text-xs"
+			style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+		>
+			{!value && (
+				<option value="" disabled>
+					{CHOOSE_MODEL_LABEL}
+				</option>
+			)}
+			<AssignmentOptionElements groups={source.groups} />
+		</select>
+	);
+}
+
 interface ModelMapSlotFieldProps {
 	theme: Theme;
 	role: ModelMapRole;
@@ -199,9 +235,13 @@ function ModelMapSlotField({
 	usage,
 }: ModelMapSlotFieldProps) {
 	const [problem, setProblem] = useState<string | null>(null);
-	const groups = useMemo(
+	// A source picked before its model. A slot cannot hold a source alone, so the
+	// slot keeps what it had until a model is picked. Tied to that slot value: a
+	// change from elsewhere (the CLI, another window) drops it.
+	const [pending, setPending] = useState<{ source: string; slot: ModelMapSlot } | null>(null);
+	const sources = useMemo(
 		() =>
-			buildModelMapSlotOptionGroups(role, slot, {
+			buildModelMapSlotSources(role, slot, {
 				listings: models.listings,
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
@@ -209,12 +249,12 @@ function ModelMapSlotField({
 		[role, slot, models.listings, endpoints.endpoints, endpoints.models]
 	);
 	const agentId = slot.type === 'provider' ? slot.agentId : undefined;
-	// The provider option's value drops the model override, so the select still
-	// matches an option while the override is set below it.
-	const selected =
-		slot.type === 'provider'
-			? formatModelMapSlotSpec({ type: 'provider', agentId })
-			: formatModelMapSlotSpec(slot);
+	const pendingSource =
+		pending?.slot === slot ? sources.find((source) => source.value === pending.source) : undefined;
+	const source =
+		pendingSource ?? sources.find((candidate) => candidate.value === modelMapSlotSourceValue(slot));
+	// The first picker names where the model comes from, never the model itself.
+	const selected = source?.value ?? formatModelMapSlotSpec({ type: 'provider', agentId });
 
 	// A stored agent that matches no option would make the <select> render its
 	// FIRST option ("Session provider") while tasks route to the stored agent.
@@ -225,8 +265,28 @@ function ModelMapSlotField({
 	const unverifiedAgentId = providers.failed && agentId && !known ? agentId : null;
 	const unmatchedAgentId = missingAgentId ?? unverifiedAgentId;
 
+	function chooseSource(value: string) {
+		const next = sources.find((candidate) => candidate.value === value);
+		if (!next) {
+			choose(value);
+			return;
+		}
+		if (value === modelMapSlotSourceValue(slot)) {
+			setPending(null);
+			return;
+		}
+		const options = next.groups.flatMap((group) => group.options);
+		if (options.length === 1) {
+			choose(options[0].value);
+			return;
+		}
+		setProblem(null);
+		setPending({ source: value, slot });
+	}
+
 	function choose(spec: string) {
 		setProblem(null);
+		setPending(null);
 		const next = parseModelMapSlotSpec(spec);
 		const invalid = next ? modelMapSlotProblem(next) : `"${spec}" is not a model choice.`;
 		if (!next || invalid) {
@@ -259,14 +319,14 @@ function ModelMapSlotField({
 					<select
 						id={selectId}
 						value={selected}
-						onChange={(e) => choose(e.target.value)}
+						onChange={(e) => chooseSource(e.target.value)}
 						className="w-full p-1.5 rounded border bg-transparent outline-none text-xs"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					>
 						<option value={formatModelMapSlotSpec(SESSION_PROVIDER_SLOT)}>
 							{isTaskSlot ? 'Session provider (same as the tab)' : 'Not set'}
 						</option>
-						<optgroup label="Providers (pick one, then its model)">
+						<optgroup label="Providers">
 							{providers.agents.map((agent) => (
 								<option key={agent.id} value={`provider:${agent.id}`}>
 									{agent.name}
@@ -278,9 +338,32 @@ function ModelMapSlotField({
 								</option>
 							)}
 						</optgroup>
-						<AssignmentOptionElements groups={groups} />
+						{sources.length > 0 && (
+							<optgroup label="Model sources">
+								{sources.map((candidate) => (
+									<option key={candidate.value} value={candidate.value}>
+										{candidate.label}
+									</option>
+								))}
+							</optgroup>
+						)}
 					</select>
-					{slot.type === 'provider' && agentId && (
+					{source && (
+						<SourceModelSelect
+							theme={theme}
+							slotLabel={label}
+							source={source}
+							value={pendingSource ? '' : formatModelMapSlotSpec(slot)}
+							onChange={choose}
+						/>
+					)}
+					{pendingSource && (
+						<p className="text-xs opacity-70">
+							Until you pick a model, this stays on{' '}
+							{modelMapSlotLabel(slot, endpoints.endpoints, role)}.
+						</p>
+					)}
+					{!source && slot.type === 'provider' && agentId && (
 						<ProviderModelField
 							key={agentId}
 							theme={theme}

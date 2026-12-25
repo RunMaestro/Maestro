@@ -155,24 +155,25 @@ describe('LocalModelsAssignmentsSection', () => {
 		});
 	});
 
-	it('offers providers, installed text models and endpoints in each Model Map slot', async () => {
+	it('offers providers, the installed models and endpoints as the source of each Model Map slot', async () => {
 		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
 			{ id: 'codex', name: 'Codex', available: true },
 		] as never);
 		render(<Section />);
 		for (const slot of ['Agent model', 'Housekeeping model']) {
-			await waitFor(() => expect(optionLabels(slot)).toContain(qwenName));
-			await waitFor(() => expect(optionLabels(slot)).toContain('llama3.2:latest'));
+			await waitFor(() => expect(optionLabels(slot)).toContain('Local models'));
+			await waitFor(() => expect(optionLabels(slot)).toContain('Ollama'));
 			await waitFor(() => expect(optionLabels(slot)).toContain('Codex'));
 			expect(optionLabels(slot)).toContain('Session provider (same as the tab)');
-			expect(optionLabels(slot)).not.toContain(bgeName);
+			// The models are in the second picker.
+			expect(optionLabels(slot)).not.toContain(qwenName);
 			expect(optionLabels(slot)).not.toContain('Off');
 		}
 		expect(screen.getByLabelText('Housekeeping model')).toHaveValue('provider');
 
-		fireEvent.change(screen.getByLabelText('Housekeeping model'), {
-			target: { value: `local:${QWEN3_1_7B_ID}` },
-		});
+		// A source with one model needs no second pick.
+		fireEvent.change(screen.getByLabelText('Housekeeping model'), { target: { value: 'local' } });
+		expect(optionLabels('Housekeeping model on Local models')).toEqual([qwenName]);
 		expect(useSettingsStore.getState().modelMap).toEqual({
 			...DEFAULT_MODEL_MAP,
 			housekeeping: { type: 'local', modelId: QWEN3_1_7B_ID },
@@ -191,7 +192,7 @@ describe('LocalModelsAssignmentsSection', () => {
 		).toBeInTheDocument();
 
 		fireEvent.change(screen.getByLabelText('Housekeeping model'), {
-			target: { value: 'endpoint:ep-ollama:llama3.2:latest' },
+			target: { value: 'endpoint:ep-ollama' },
 		});
 		expect(useSettingsStore.getState().modelMap.housekeeping).toEqual({
 			type: 'endpoint',
@@ -218,7 +219,10 @@ describe('LocalModelsAssignmentsSection', () => {
 		});
 		// The model does not move the select off the provider's option.
 		expect(screen.getByLabelText('Agent model')).toHaveValue('provider:codex');
-		expect(screen.queryByLabelText(/^Housekeeping model on/)).toBeNull();
+		// The endpoint slot has one model picker: its own source's.
+		expect(screen.getByLabelText(/^Housekeeping model on/)).toBe(
+			screen.getByLabelText('Housekeeping model on Ollama')
+		);
 	});
 
 	it("lists the picked provider's models, and asks no other provider for its list", async () => {
@@ -249,6 +253,39 @@ describe('LocalModelsAssignmentsSection', () => {
 			type: 'provider',
 			agentId: 'codex',
 		});
+	});
+
+	it('keeps the slot as it was until a model of the new source is picked', async () => {
+		endpointsApi().listModels.mockResolvedValue({
+			ok: true,
+			models: [{ id: 'glm:cloud' }, { id: 'qwen3:14b' }],
+		});
+		const before = { type: 'provider' as const, agentId: 'codex' };
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: before } });
+		render(<Section />);
+		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Ollama'));
+
+		fireEvent.change(screen.getByLabelText('Refusal model'), {
+			target: { value: 'endpoint:ep-ollama' },
+		});
+		expect(screen.getByLabelText('Refusal model')).toHaveValue('endpoint:ep-ollama');
+		expect(optionLabels('Refusal model on Ollama')).toEqual([
+			'Choose a model',
+			'glm:cloud',
+			'qwen3:14b',
+		]);
+		expect(screen.getByText(/this stays on Codex/)).toBeInTheDocument();
+		expect(useSettingsStore.getState().modelMap.refusal).toEqual(before);
+
+		fireEvent.change(screen.getByLabelText('Refusal model on Ollama'), {
+			target: { value: 'endpoint:ep-ollama:qwen3:14b' },
+		});
+		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+			type: 'endpoint',
+			endpointId: 'ep-ollama',
+			model: 'qwen3:14b',
+		});
+		expect(screen.queryByText(/this stays on/)).toBeNull();
 	});
 
 	it('names the tasks that follow each slot, Summaries and Git drafts on the Agent model by default', () => {
@@ -314,10 +351,10 @@ describe('LocalModelsAssignmentsSection', () => {
 			},
 		});
 		render(<Section />);
-		expect(screen.getByLabelText('Housekeeping model')).toHaveValue('local:removed-model');
-		expect(
-			optionLabels('Housekeeping model').some((label) => label.includes('removed-model'))
-		).toBe(true);
+		expect(screen.getByLabelText('Housekeeping model')).toHaveValue('local');
+		const models = 'Housekeeping model on Local models';
+		expect(screen.getByLabelText(models)).toHaveValue('local:removed-model');
+		expect(optionLabels(models).some((label) => label.includes('removed-model'))).toBe(true);
 		const calls = api().taskReadiness.mock.calls.length;
 		fireEvent.change(screen.getByLabelText('Housekeeping model'), {
 			target: { value: 'provider' },

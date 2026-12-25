@@ -287,12 +287,14 @@ The **Model Map** card at the top of **Models -> System Two** holds the models M
 
 A task set to **Agent model** or **Housekeeping model** follows that slot, so changing a slot moves every task that uses it. Any task can also pick a model of its own instead. Under each slot, **Used by** lists the tasks that follow it.
 
-Each slot's picker offers:
+Each slot has two pickers: where the model comes from, then the model. The first offers:
 
 - **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for the Agent and Housekeeping models. The Refusal model shows **Not set** here instead.
-- A provider under **Providers**: every task on the slot runs on that provider. A model field then appears under the picker and lists that provider's models. Pick one, type a name, or leave it empty for the provider's default model.
-- An installed text model. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
-- A model on an enabled endpoint.
+- A provider under **Providers**: every task on the slot runs on that provider. The second picker lists that provider's models. Pick one, type a name, or leave it empty for the provider's default model.
+- **Local models**: the second picker lists the installed text models. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
+- An enabled endpoint, by its name: the second picker lists its models.
+
+Local models and endpoints need a model. The slot keeps its earlier choice until you pick one; a source with a single model picks it for you.
 
 Context grooming and transfer need tools, so they use the Housekeeping model only while it is a provider, and the session's provider otherwise. Summarize & Continue follows the slot that Summaries is on. If the provider a slot names is no longer installed, the card says so, and the tasks on that slot fail until you pick another one or return to **Session provider (same as the tab)**.
 

@@ -347,3 +347,52 @@ export function buildModelMapSlotOptionGroups(
 	}
 	return groups;
 }
+
+/** Where a slot's model comes from: the first of a slot's two pickers. Providers are listed apart. */
+export interface ModelMapSlotSource {
+	/** `local`, or `endpoint:<endpoint-id>`. */
+	value: string;
+	label: string;
+	/** The source's models: the second picker. */
+	groups: AssignmentOptionGroup[];
+}
+
+const LOCAL_SLOT_SOURCE = 'local';
+
+/** The source a slot's model comes from, as its {@link ModelMapSlotSource} value; `null` for a provider. */
+export function modelMapSlotSourceValue(slot: ModelMapSlot): string | null {
+	if (slot.type === 'provider') return null;
+	return slot.type === 'local' ? LOCAL_SLOT_SOURCE : `endpoint:${slot.endpointId}`;
+}
+
+/**
+ * {@link buildModelMapSlotOptionGroups}, split by where each model comes from:
+ * the built-in engine and each endpoint. The current model stays under its own
+ * source, also when that source no longer offers it.
+ */
+export function buildModelMapSlotSources(
+	role: ModelMapRole,
+	slot: ModelMapSlot,
+	sources: AssignmentOptionSources
+): ModelMapSlotSource[] {
+	const bySource = new Map<string, ModelMapSlotSource>();
+	for (const group of buildModelMapSlotOptionGroups(role, slot, sources)) {
+		// Every model of a group comes from one source.
+		const model = parseModelMapSlotSpec(group.options[0].value);
+		const value = model && modelMapSlotSourceValue(model);
+		if (!model || !value) continue;
+		let source = bySource.get(value);
+		if (!source) {
+			const label =
+				model.type === 'endpoint'
+					? (sources.endpoints.find((endpoint) => endpoint.id === model.endpointId)?.name ??
+						model.endpointId)
+					: LOCAL_MODELS_GROUP_LABEL;
+			source = { value, label, groups: [] };
+			bySource.set(value, source);
+		}
+		// A heading that repeats the source's name says nothing in its own picker.
+		source.groups.push(group.label === source.label ? { ...group, label: null } : group);
+	}
+	return [...bySource.values()];
+}
