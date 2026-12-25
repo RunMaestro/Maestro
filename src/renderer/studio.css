@@ -4199,14 +4199,13 @@ html[data-studio] [data-studio-session-menu] {
 		text-align: left;
 		outline: none;
 
-		&:is(:focus, [aria-expanded='true']):not(:disabled) {
+		&:is(:focus-visible, [aria-expanded='true']):not(:disabled) {
 			background-color: var(--studio-active);
 		}
 
-		@media (hover: hover) {
-			&:hover:not(:disabled) {
-				background-color: var(--studio-active);
-			}
+		/* A finger leaves hover and focus behind, which would mark a row nobody chose. */
+		html:not([data-phone]) &:is(:hover, :focus):not(:disabled) {
+			background-color: var(--studio-active);
 		}
 
 		&:disabled {
