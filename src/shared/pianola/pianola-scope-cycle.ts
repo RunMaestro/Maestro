@@ -438,6 +438,39 @@ function isHistoricalNativeQuestion(
 	);
 }
 
+/**
+ * An answer's own row makes its chat unreadable until the run it starts is bound to it.
+ * A census in that moment must not suspend the chat or move its boundary: the final
+ * spawn check would then refuse the very answer it saw arriving. Only for an admitted
+ * answer whose send is still open, and only while the host still names the run and turn
+ * of the question it answers. The spawn check itself stays as strict as ever.
+ */
+function isReplyBeingHandedOver(
+	saved: PianolaScopeCheckpointTab,
+	tab: PianolaScopeSnapshotTab,
+	decisions: readonly PianolaDecisionRecord[]
+): boolean {
+	const now = tab.turnBarrier;
+	if (tab.cursorAvailable || tab.busy || tab.paused || !now) return false;
+	if (saved.status !== 'active' || !saved.unresolvedIntent?.admitted) return false;
+	const { decisionId } = saved.unresolvedIntent;
+	const life = decisions.find((record) => record.id === decisionId)?.lifecycle;
+	const asked = life?.guard.cursor.native;
+	return (
+		life?.phase === 'answer' &&
+		life.status !== 'done' &&
+		life.status !== 'paused' &&
+		(life.delivery === 'intent' || life.delivery === 'unknown') &&
+		!!asked?.runId &&
+		!!asked.turnId &&
+		asked.runId === now.runId &&
+		asked.turnId === now.turnId &&
+		asked.generation === now.generation &&
+		asked.sourceGeneration === now.sourceGeneration &&
+		asked.createdAt === now.createdAt
+	);
+}
+
 function isPostHandoverTurn(
 	tab: PianolaScopeSnapshotTab,
 	handover: CurrentTurnRead['cursor']
@@ -732,6 +765,7 @@ export async function runPianolaScopeCycle(
 			delete saved.handover;
 			saved.status = 'suspended';
 		}
+		if (saved && isReplyBeingHandedOver(saved, tab, decisions)) continue;
 		const atHandover = saved?.handover;
 		const firstHandoverTurn = !!atHandover && isPostHandoverTurn(tab, atHandover);
 		if (tab.cursorAvailable && atHandover && !firstHandoverTurn) continue;
