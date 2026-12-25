@@ -1080,14 +1080,18 @@ export function useGitStatusPolling(
 
 	// Refresh ONLY the newly active session on switch instead of triggering a
 	// full-fleet poll across every background session.
-	const prevActiveSessionIdRef = useRef<string | undefined>(activeSessionId);
+	// A new thread opens before its folder is known to be a repository, so the
+	// switch alone would leave its branch loading; poll again once it is known.
+	const activeIsGitRepo = sessions.find((s) => s.id === activeSessionId)?.isGitRepo === true;
+	const prevActiveRef = useRef({ id: activeSessionId, isGitRepo: activeIsGitRepo });
 	useEffect(() => {
-		const prev = prevActiveSessionIdRef.current;
-		prevActiveSessionIdRef.current = activeSessionId;
-		if (activeSessionId && activeSessionId !== prev) {
+		const prev = prevActiveRef.current;
+		prevActiveRef.current = { id: activeSessionId, isGitRepo: activeIsGitRepo };
+		if (!activeSessionId) return;
+		if (activeSessionId !== prev.id || (activeIsGitRepo && !prev.isGitRepo)) {
 			void pollSingleSession(activeSessionId);
 		}
-	}, [activeSessionId, pollSingleSession]);
+	}, [activeSessionId, activeIsGitRepo, pollSingleSession]);
 
 	return {
 		gitStatusMap,
