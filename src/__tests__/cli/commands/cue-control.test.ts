@@ -39,6 +39,7 @@ import {
 	cueDisable,
 	cueEnable,
 	cueGate,
+	cueBattery,
 	cueScreen,
 	resolveSubscription,
 } from '../../../cli/commands/cue-control';
@@ -846,6 +847,114 @@ describe('cue gate', () => {
 			set_cue_subscription_gate: { type: 'error', message: 'Cue gate editing is not available' },
 		});
 		await expect(cueGate('on-pr', { clear: true })).rejects.toThrow('__exit__');
+	});
+});
+
+describe('cue battery', () => {
+	let logSpy: MockInstance;
+	const beat = {
+		id: 'a1::p::beat',
+		name: 'beat',
+		eventType: 'time.heartbeat',
+		sessionId: 'a1',
+		sessionName: 'One',
+		enabled: true,
+		onBattery: 'hold',
+		batteryWaiting: { waitingSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
+	};
+	const printed = () => logSpy.mock.calls.map((call) => String(call[0]));
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.spyOn(process, 'exit').mockImplementation(() => {
+			throw new Error('__exit__');
+		});
+	});
+
+	it('shows the choice and the waiting work without writing', async () => {
+		const sent = mockBridge({ get_cue_subscriptions: { subscriptions: [beat] } });
+		await cueBattery('beat', {});
+		expect(sent.map((frame) => frame.type)).toEqual(['get_cue_subscriptions']);
+		expect(printed()).toEqual([
+			'beat (One)',
+			'  on battery: hold (always waits for power)',
+			'  waiting: 1 run waiting (3 fires). Waiting for power.',
+		]);
+	});
+
+	it('sends auto as a removal and names every subscription changed', async () => {
+		const sent = mockBridge({
+			get_cue_subscriptions: { subscriptions: [beat] },
+			set_cue_subscription_on_battery: {
+				type: 'set_cue_subscription_on_battery_result',
+				success: true,
+				updated: ['beat', 'beat-chain-1'],
+			},
+		});
+		await cueBattery('beat', { mode: 'auto', json: true });
+		expect(sent[1]).toEqual({
+			type: 'set_cue_subscription_on_battery',
+			subscriptionId: 'a1::p::beat',
+			onBattery: null,
+		});
+		expect(JSON.parse(printed()[0])).toMatchObject({
+			updated: ['beat', 'beat-chain-1'],
+			onBattery: null,
+		});
+	});
+
+	it('lists every subscription with the reason, and the commands that still start agents', async () => {
+		const row = {
+			subscriptionId: 'a1::Reports::beat',
+			name: 'beat',
+			sessionId: 'a1',
+			sessionName: 'One',
+			pipelineName: 'Reports',
+			eventType: 'time.heartbeat',
+			action: 'prompt',
+			onBattery: null,
+			canWait: true,
+			waits: true,
+			reason: 'Agent work that starts by itself waits',
+			starts: [],
+			runs: 2,
+			runtimeMs: 120_000,
+		};
+		const command = {
+			...row,
+			subscriptionId: 'a1::Reports::collect',
+			name: 'collect',
+			action: 'command',
+			waits: false,
+			reason: 'A command keeps running',
+			startsAgents: 'Starts Write report',
+		};
+		const list = { saveBattery: false, onBattery: false, subscriptions: 0, rows: [row, command] };
+		const sent = mockBridge({ get_cue_battery: { type: 'cue_battery', list } });
+		await cueBattery(undefined, {});
+		expect(sent.map((frame) => frame.type)).toEqual(['get_cue_battery']);
+		const text = printed().join('\n');
+		expect(text).toContain('Save battery is off.');
+		expect(text).toMatch(/Reports\n {2}One\n {4}waits {2}beat/);
+		expect(text).toContain('! Starts Write report while on battery');
+
+		logSpy.mockClear();
+		await cueBattery(undefined, { json: true });
+		expect(JSON.parse(printed()[0])).toEqual(list);
+	});
+
+	it('refuses a mode with no subscription named', async () => {
+		const sent = mockBridge({});
+		await expect(cueBattery(undefined, { mode: 'hold' })).rejects.toThrow('__exit__');
+		expect(sent).toHaveLength(0);
+	});
+
+	it('refuses an unknown mode before connecting', async () => {
+		const sent = mockBridge({});
+		await expect(cueBattery('beat', { mode: 'never' })).rejects.toThrow('__exit__');
+		expect(sent).toHaveLength(0);
 	});
 });
 

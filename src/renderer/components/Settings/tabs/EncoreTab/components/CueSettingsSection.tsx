@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
 	AlertTriangle,
+	BatteryCharging,
 	ChevronDown,
 	ChevronRight,
 	ExternalLink,
@@ -67,6 +68,8 @@ function failModeLabel(mode: CueSusFactorFailMode): string {
 export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
+	const saveBattery = useSettingsStore((s) => s.cueSaveBattery);
+	const setSaveBattery = useSettingsStore((s) => s.setCueSaveBattery);
 	const webDesktop = isWebDesktop();
 	const effectivePreset: CueBoundaryPreset = cueState.presetState?.preset ?? 'balanced';
 	const presetConfig =
@@ -194,11 +197,10 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 		void cueState.handlePresetChange?.(next);
 	};
 
-	const openCueSafetyTab = () => {
-		launchFromSettings(() =>
-			useModalStore.getState().openModal('cueModal', { initialTab: 'safety' })
-		);
+	const openCueTab = (initialTab: 'safety' | 'battery') => {
+		launchFromSettings(() => useModalStore.getState().openModal('cueModal', { initialTab }));
 	};
+	const openCueSafetyTab = () => openCueTab('safety');
 	return (
 		<div data-setting-id="encore-cue" className="space-y-5">
 			{/* Section 1: Safety & Boundaries */}
@@ -642,6 +644,44 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 							</div>
 						</>
 					)}
+				</SectionCard>
+			</div>
+
+			{/* Section 3: Power. This computer's setting, never written to cue.yaml. */}
+			<div data-setting-id="encore-cue-save-battery">
+				<SettingsSectionHeading
+					icon={BatteryCharging}
+					description="What Maestro Cue does while this computer runs on battery."
+				>
+					Power
+				</SettingsSectionHeading>
+
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Save battery"
+						description="Heartbeat, scheduled and GitHub agent work waits until power returns. So does agent work that another Cue run starts with cue trigger. Shell commands, notices, one-time tasks, file and webhook triggers, chains, agents on another computer, and anything you start yourself still run."
+						checked={saveBattery}
+						onChange={setSaveBattery}
+						ariaLabel="Save battery"
+						clickableRow
+					/>
+					<div className="flex items-center justify-between gap-3">
+						<p className="text-xs opacity-70">
+							See what each subscription does on battery and why. Each one can choose for itself
+							there, or on its trigger in the pipeline editor.
+						</p>
+						<button
+							type="button"
+							onClick={() => openCueTab('battery')}
+							className="inline-flex items-center gap-1 text-xs font-medium hover:underline shrink-0 whitespace-nowrap cursor-pointer"
+							style={{ color: theme.colors.accent }}
+							data-testid="cue-settings-open-battery-btn"
+						>
+							<span>See what waits</span>
+							<ExternalLink className="w-3 h-3" />
+						</button>
+					</div>
 				</SectionCard>
 			</div>
 		</div>

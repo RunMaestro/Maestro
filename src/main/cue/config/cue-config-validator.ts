@@ -19,6 +19,9 @@ import {
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_INJECTION_THRESHOLD,
 	cueInjectionThresholdProblem,
+	CUE_ON_BATTERY,
+	cueEventCanHoldOnBattery,
+	parseCueOnBattery,
 	CUE_SHELL_ARG_MODES,
 	CUE_SUSFACTOR_FAIL_MODES,
 	MAX_CUE_CONCURRENT_COMMANDS,
@@ -535,6 +538,18 @@ export function validateSubscription(
 		errors.push(
 			`${prefix}: "injection_threshold" must be a number above 0 and at most 1 (omitted = ${DEFAULT_CUE_INJECTION_THRESHOLD})`
 		);
+	}
+
+	if (subRecord.on_battery !== undefined) {
+		if (!parseCueOnBattery(subRecord.on_battery)) {
+			errors.push(
+				`${prefix}: "on_battery" must be one of: ${CUE_ON_BATTERY.join(', ')} (omitted = follow the Save battery setting)`
+			);
+		} else if (typeof subRecord.event === 'string' && !cueEventCanHoldOnBattery(subRecord.event)) {
+			errors.push(
+				`${prefix}: "on_battery" is not supported on "${subRecord.event}", which never waits for power`
+			);
+		}
 	}
 
 	if (subRecord.filter !== undefined) {

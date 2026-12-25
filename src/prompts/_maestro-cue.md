@@ -441,6 +441,20 @@ GitHub issues, pull requests, comments, and webhook deliveries carry text other 
 {{MAESTRO_CLI_PATH}} models screen --file <path> --json      # score a text: exit 0 clean, 1 flagged, any other code no score
 ```
 
+### Battery (`on_battery`)
+
+The user can turn on Save battery for this computer. Agent work from `time.heartbeat`, `time.scheduled` and `github.*`, and agent work that a Cue run starts with `cue trigger`, then waits while the computer is on battery, and starts when power returns: one run for each clock subscription however many fires it missed, and one for each GitHub item. Commands, notices, `time.once`, webhooks, chains, file triggers, agents that run on another computer (SSH or hosted) and runs a person starts never wait.
+
+- Leave `on_battery` out to follow the setting. `run` never waits: use it for work with a deadline. `hold` always waits, also with the setting off: use it for a heavy shell command, or for an agent on another computer that should wait too. It is refused on `time.once` and `plugin.event`.
+- If a subscription did not fire when expected, check `cue status`: it lists waiting work and the reason. Do not edit cue.yaml to start it. `cue trigger` run for a person starts it now; from inside a Cue run it waits too and answers `waitingForPower`.
+
+```bash
+{{MAESTRO_CLI_PATH}} cue battery                              # what every subscription does on battery, and why
+{{MAESTRO_CLI_PATH}} cue battery <subscription>               # print the choice and any waiting work
+{{MAESTRO_CLI_PATH}} cue battery <subscription> --mode run    # never wait (hold, auto)
+{{MAESTRO_CLI_PATH}} cue settings set --save-battery true     # this computer's switch
+```
+
 ### CLI
 
 ```bash

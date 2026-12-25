@@ -2827,7 +2827,7 @@ maestro-cli cue list --json
 
 ## `maestro-cli cue status`
 
-Show whether the Cue engine is running, stopped, or blocked by a lease
+Show whether the Cue engine is running, stopped, or blocked by a lease, and what it holds for power
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -2915,6 +2915,22 @@ Show or set a subscription's prompt-injection screen (a local classifier scores 
 
 ```bash
 maestro-cli cue screen "PR opened" --mode on --threshold 0.8
+```
+
+## `maestro-cli cue battery [subscription]`
+
+List what waits for power while this computer is on battery, or show or set it for one subscription
+
+| Option             | Description                                                                              | Default |
+| ------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `--mode <mode>`    | run (never wait), hold (always wait), or auto (follow the Save battery setting; default) | -       |
+| `-a, --agent <id>` | Disambiguate a name several agents share, or list one agent only                         | -       |
+| `--json`           | Output as JSON (for scripting)                                                           | -       |
+
+```bash
+maestro-cli cue battery
+maestro-cli cue battery "Nightly review"
+maestro-cli cue battery "Deadline check" --mode run
 ```
 
 ## `maestro-cli cue pipelines`
@@ -3045,6 +3061,7 @@ Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 | `--keep-on-failure`               | Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)                                                                        | -       |
 | `--gate <condition>`              | Only run when a local model says the fire meets this condition (edit later with `cue gate`)                                                                                  | -       |
 | `--gate-on-unavailable <policy>`  | With --gate, when no model can answer: run (default) or skip                                                                                                                 | -       |
+| `--on-battery <mode>`             | Repeating tasks: run on battery, or hold until power returns (default: follow the Save battery setting; edit later with `cue battery`)                                       | -       |
 | `--data-dir <path>`               | Maestro data directory to use (overrides MAESTRO_USER_DATA)                                                                                                                  | -       |
 | `--json`                          | Output as JSON (for scripting)                                                                                                                                               | -       |
 | `--override <policy-id=value>`    | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                   | `[]`    |
@@ -3484,36 +3501,38 @@ maestro-cli cue settings get --json
 
 Update global Cue settings (policy-gated via CuePolicyService)
 
-| Option                                   | Description                                                                                                       | Default |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
-| `--timeout-minutes <n>`                  | Run timeout in minutes                                                                                            | -       |
-| `--timeout-on-fail <mode>`               | Fan-in timeout behavior: break or continue                                                                        | -       |
-| `--max-concurrent <n>`                   | Max concurrent runs per session                                                                                   | -       |
-| `--queue-size <n>`                       | Per-session queue capacity (0 = no buffering)                                                                     | -       |
-| `--max-global-concurrent <n>`            | Max concurrent Cue runs across all agents                                                                         | -       |
-| `--max-chain-depth <n>`                  | Max chain propagation hops from root trigger                                                                      | -       |
-| `--max-chain-runs <n>`                   | Max total runs spawned per chain root                                                                             | -       |
-| `--max-runs-per-hour <n>`                | Sliding-window runs per hour cap per subscription                                                                 | -       |
-| `--circuit-breaker-failures <n>`         | Consecutive failures before tripping circuit breaker                                                              | -       |
-| `--circuit-breaker-cooldown-minutes <n>` | Cooldown in minutes after circuit breaker trips                                                                   | -       |
-| `--max-cost-usd-per-day <usd>`           | Rolling 24h USD spend cap across Cue runs                                                                         | -       |
-| `--max-tokens-per-day <n>`               | Rolling 24h token cap fallback when USD is omitted                                                                | -       |
-| `--susfactor-enabled <bool>`             | Enable or disable 0DIN SusFactor scanning (true\|false)                                                           | -       |
-| `--susfactor-threshold <n>`              | SusFactor block threshold (0..1)                                                                                  | -       |
-| `--susfactor-fail-mode <mode>`           | SusFactor fail mode: open, closed, or escalate                                                                    | -       |
-| `--susfactor-max-chars <n>`              | Max characters scored and injected for external bodies                                                            | -       |
-| `--data-dir <path>`                      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                   | -       |
-| `--json`                                 | Output as JSON (for scripting)                                                                                    | -       |
-| `--override <policy-id=value>`           | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                        | `[]`    |
-| `--acknowledge-risk <policy-id>`         | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                    | `[]`    |
-| `--scope <scope>`                        | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once) | -       |
-| `--ttl <duration>`                       | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                               | -       |
-| `--reason <text>`                        | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                        | -       |
-| `--confirm-phrase <exact>`               | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -       |
-| `--policy-key-file <path>`               | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -       |
+| Option                                   | Description                                                                                                                                                                                                                  | Default |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--timeout-minutes <n>`                  | Run timeout in minutes                                                                                                                                                                                                       | -       |
+| `--timeout-on-fail <mode>`               | Fan-in timeout behavior: break or continue                                                                                                                                                                                   | -       |
+| `--max-concurrent <n>`                   | Max concurrent runs per session                                                                                                                                                                                              | -       |
+| `--queue-size <n>`                       | Per-session queue capacity (0 = no buffering)                                                                                                                                                                                | -       |
+| `--max-global-concurrent <n>`            | Max concurrent Cue runs across all agents                                                                                                                                                                                    | -       |
+| `--max-chain-depth <n>`                  | Max chain propagation hops from root trigger                                                                                                                                                                                 | -       |
+| `--max-chain-runs <n>`                   | Max total runs spawned per chain root                                                                                                                                                                                        | -       |
+| `--max-runs-per-hour <n>`                | Sliding-window runs per hour cap per subscription                                                                                                                                                                            | -       |
+| `--circuit-breaker-failures <n>`         | Consecutive failures before tripping circuit breaker                                                                                                                                                                         | -       |
+| `--circuit-breaker-cooldown-minutes <n>` | Cooldown in minutes after circuit breaker trips                                                                                                                                                                              | -       |
+| `--max-cost-usd-per-day <usd>`           | Rolling 24h USD spend cap across Cue runs                                                                                                                                                                                    | -       |
+| `--max-tokens-per-day <n>`               | Rolling 24h token cap fallback when USD is omitted                                                                                                                                                                           | -       |
+| `--susfactor-enabled <bool>`             | Enable or disable 0DIN SusFactor scanning (true\|false)                                                                                                                                                                      | -       |
+| `--susfactor-threshold <n>`              | SusFactor block threshold (0..1)                                                                                                                                                                                             | -       |
+| `--susfactor-fail-mode <mode>`           | SusFactor fail mode: open, closed, or escalate                                                                                                                                                                               | -       |
+| `--susfactor-max-chars <n>`              | Max characters scored and injected for external bodies                                                                                                                                                                       | -       |
+| `--save-battery <boolean>`               | On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone | -       |
+| `--data-dir <path>`                      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                                                                                                                              | -       |
+| `--json`                                 | Output as JSON (for scripting)                                                                                                                                                                                               | -       |
+| `--override <policy-id=value>`           | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                                                                   | `[]`    |
+| `--acknowledge-risk <policy-id>`         | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                                                                                                                               | `[]`    |
+| `--scope <scope>`                        | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once)                                                                                                            | -       |
+| `--ttl <duration>`                       | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                                                                                                                                          | -       |
+| `--reason <text>`                        | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                                                                                                                                   | -       |
+| `--confirm-phrase <exact>`               | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                                                                                                                                   | -       |
+| `--policy-key-file <path>`               | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                                                                                                                               | -       |
 
 ```bash
 maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15
+maestro-cli cue settings set --save-battery true
 ```
 
 ## `maestro-cli cue run`

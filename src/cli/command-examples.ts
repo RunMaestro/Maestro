@@ -474,6 +474,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli cue gate "PR opened" --clear',
 	],
 	'cue screen': ['maestro-cli cue screen "PR opened" --mode on --threshold 0.8'],
+	'cue battery': [
+		'maestro-cli cue battery',
+		'maestro-cli cue battery "Nightly review"',
+		'maestro-cli cue battery "Deadline check" --mode run',
+	],
 	'cue pipelines': ['maestro-cli cue pipelines --group <group-id>'],
 	'cue suspend': [
 		'maestro-cli cue suspend "Nightly review" "PR triage"',
@@ -526,7 +531,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'cue quarantine status': ['maestro-cli cue quarantine status --json'],
 	'cue settings get': ['maestro-cli cue settings get --json'],
-	'cue settings set': ['maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15'],
+	'cue settings set': [
+		'maestro-cli cue settings set --max-concurrent 2 --timeout-minutes 15',
+		'maestro-cli cue settings set --save-battery true',
+	],
 	'cue run list': ['maestro-cli cue run list --json'],
 	'cue run stop': ['maestro-cli cue run stop <run-id> --json'],
 	'cue run stop-all': ['maestro-cli cue run stop-all --json'],

@@ -1286,6 +1286,13 @@ export function createMockMaestro() {
 			getActivityLog: vi.fn().mockResolvedValue([]),
 			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getFleetSummary: vi.fn().mockResolvedValue(null),
+			getBatteryList: vi.fn().mockResolvedValue({
+				saveBattery: false,
+				onBattery: false,
+				subscriptions: 0,
+				rows: [],
+			}),
+			setSubscriptionOnBattery: vi.fn().mockResolvedValue({ ok: true, updated: [] }),
 			getFleetHourRuns: vi.fn().mockResolvedValue([]),
 			getLeaseBlockedReason: vi.fn().mockResolvedValue(null),
 			getScreenStatus: vi.fn().mockResolvedValue({

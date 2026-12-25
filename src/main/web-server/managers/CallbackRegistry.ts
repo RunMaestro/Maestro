@@ -131,7 +131,9 @@ import type {
 	ToggleCueSubscriptionCallback,
 	SetCueSubscriptionGateCallback,
 	SetCueSubscriptionInjectionScreenCallback,
+	SetCueSubscriptionOnBatteryCallback,
 	GetCueActivityCallback,
+	GetCueBatteryCallback,
 	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
 	CueParityActionCallback,
@@ -307,8 +309,10 @@ export interface WebServerCallbacks {
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	setCueSubscriptionGate: SetCueSubscriptionGateCallback | null;
 	setCueSubscriptionInjectionScreen: SetCueSubscriptionInjectionScreenCallback | null;
+	setCueSubscriptionOnBattery: SetCueSubscriptionOnBatteryCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	getCueFleet: GetCueFleetCallback | null;
+	getCueBattery: GetCueBatteryCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
 	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
@@ -558,7 +562,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	}),
 	tabContextOp: () => notConfigured('Context operations not configured'),
 	createGist: () => notConfigured('Gist creation not configured'),
-	getCueStatus: () => ({ enabled: false, leaseBlockedReason: null }),
+	getCueStatus: () => ({ enabled: false, leaseBlockedReason: null, battery: null }),
 	getCueSubscriptions: () => [],
 	toggleCueSubscription: () => false,
 	setCueSubscriptionGate: () => ({ ok: false, error: 'Cue gate editing is not available.' }),
@@ -566,9 +570,14 @@ const ASYNC_CALLBACK_FALLBACKS: {
 		ok: false,
 		error: 'Cue injection screen editing is not available.',
 	}),
+	setCueSubscriptionOnBattery: () => ({
+		ok: false,
+		error: 'Cue battery editing is not available.',
+	}),
 	getCueActivity: () => [],
 	getCueFleet: () => null,
-	triggerCueSubscription: () => false,
+	getCueBattery: () => null,
+	triggerCueSubscription: () => ({ success: false }),
 	getAchievements: () => [],
 	generateDirectorNotesSynopsis: () => ({
 		success: false,

@@ -16,6 +16,7 @@
  * the spring-forward day skips "02", which is what the clock did.
  */
 
+import type { CueBatteryStatus } from './battery-hold';
 import type { CueGraphSession, CueSubscription } from './contracts';
 import { pipelineKeyForSubscription } from './subscription-id';
 import { calculateNextScheduledTime } from './schedule-math';
@@ -158,6 +159,8 @@ export interface CueFleetSummary {
 	/** Every pipeline from its trigger down: read by Needs Attention, printed by `cue fleet`. */
 	flows: CueFleetFlows;
 	attention: CueAttentionGroup[];
+	/** What waits for power now. */
+	battery: CueBatteryStatus;
 }
 
 /** `maestro-cli cue fleet` request: the summary, plus one hour's runs when asked. */

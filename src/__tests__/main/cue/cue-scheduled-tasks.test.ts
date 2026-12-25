@@ -280,6 +280,23 @@ describe('cue-scheduled-tasks', () => {
 			expect(gated).not.toHaveProperty('gate_on_unavailable');
 		});
 
+		it('writes a battery choice on a repeating task and refuses it on a one-shot', () => {
+			const base = { agentId: agent.id, prompt: 'ping', onBattery: 'run' as const };
+			const [sub] = buildScheduledTaskSubscriptions(agent, {
+				...base,
+				kind: 'interval',
+				intervalMinutes: 30,
+			});
+			expect(sub.on_battery).toBe('run');
+			expect(() =>
+				buildScheduledTaskSubscriptions(agent, {
+					...base,
+					kind: 'once',
+					fireAt: new Date(Date.now() + 3_600_000).toISOString(),
+				})
+			).toThrow(/never waits for power/);
+		});
+
 		it('refuses a policy with no gate, and a gate the validator would reject', () => {
 			const base = {
 				agentId: agent.id,

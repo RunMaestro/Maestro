@@ -214,6 +214,10 @@ describe('stores/defaults', () => {
 		// The Cue prune reads this from the store at engine start, so the default
 		// has to be present here - not just in the renderer - or a fresh install
 		// prunes against `undefined`.
+		it('should leave the Cue battery hold off', () => {
+			expect(SETTINGS_DEFAULTS.cueSaveBattery).toBe(false);
+		});
+
 		it('should default cueHistoryRetentionDays to the shared retention constant', () => {
 			expect(SETTINGS_DEFAULTS.cueHistoryRetentionDays).toBe(DEFAULT_CUE_HISTORY_RETENTION_DAYS);
 		});

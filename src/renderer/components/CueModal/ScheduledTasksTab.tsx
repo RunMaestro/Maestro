@@ -104,6 +104,9 @@ function subtitleFor(task: ScheduledTask): string {
 	else if (task.action !== 'prompt') parts.push(task.action);
 	// A gate decides whether a fire runs at all, so the row says it has one.
 	if (task.gate) parts.push('gated');
+	if (task.onBattery) {
+		parts.push(task.onBattery === 'hold' ? 'waits for power' : 'runs on battery');
+	}
 	const model = formatCueTurnSettings(task);
 	if (model) parts.push(model);
 	if (!task.enabled) parts.push('paused');

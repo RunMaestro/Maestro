@@ -755,9 +755,11 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		getCueSubscriptions: vi.fn().mockResolvedValue([]),
 		toggleCueSubscription: vi.fn().mockResolvedValue(true),
 		setCueSubscriptionGate: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
+		setCueSubscriptionOnBattery: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		setCueSubscriptionInjectionScreen: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		getCueActivity: vi.fn().mockResolvedValue([]),
-		triggerCueSubscription: vi.fn().mockResolvedValue(true),
+		getCueBattery: vi.fn().mockResolvedValue(null),
+		triggerCueSubscription: vi.fn().mockResolvedValue({ success: true }),
 		listCuePipelines: vi.fn().mockResolvedValue({ pipelines: [] }),
 		getCuePipeline: vi.fn().mockResolvedValue(null),
 		setCuePipeline: vi.fn().mockResolvedValue({ ok: true }),
@@ -7408,6 +7410,24 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('get_cue_battery (maestro-cli cue battery)', () => {
+		it('sends the list, and an error when no engine runs', async () => {
+			const list = { saveBattery: true, onBattery: false, subscriptions: 0, rows: [] };
+			callbacks.getCueBattery = vi.fn().mockResolvedValueOnce(list).mockResolvedValueOnce(null);
+			handler.setCallbacks(callbacks);
+			const replies = () =>
+				(client.socket.send as any).mock.calls.map((call: [string]) => JSON.parse(call[0]));
+
+			handler.handleMessage(client, { type: 'get_cue_battery', requestId: 'r1' });
+			await vi.waitFor(() => expect(replies()).toHaveLength(1), { interval: 5 });
+			expect(replies()[0]).toMatchObject({ type: 'cue_battery', list, requestId: 'r1' });
+
+			handler.handleMessage(client, { type: 'get_cue_battery', requestId: 'r2' });
+			await vi.waitFor(() => expect(replies()).toHaveLength(2), { interval: 5 });
+			expect(replies()[1]).toMatchObject({ type: 'error', requestId: 'r2' });
+		});
+	});
+
 	describe('get_cue_fleet (maestro-cli cue fleet)', () => {
 		const summary = { generatedAtMs: 1, pipelineCount: 2, agentCount: 2 };
 		const hourRuns = [{ sessionId: 'alpha', subscriptionName: 'Nightly Digest', runs: 3 }];
@@ -7719,7 +7739,8 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					undefined,
-					'agent-xyz-123'
+					'agent-xyz-123',
+					undefined
 				);
 			});
 		});
@@ -7736,7 +7757,8 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					'custom prompt',
-					'agent-abc'
+					'agent-abc',
+					undefined
 				);
 			});
 		});
@@ -7751,8 +7773,33 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					undefined,
+					undefined,
 					undefined
 				);
+			});
+		});
+
+		it('passes on that a Cue run fired it, and answers that the run waits', async () => {
+			callbacks.triggerCueSubscription = vi
+				.fn()
+				.mockResolvedValue({ success: true, waitingForPower: true });
+			handler.setCallbacks(callbacks);
+			handler.handleMessage(client, {
+				type: 'trigger_cue_subscription',
+				subscriptionName: 'my-sub',
+				startedByCue: { runId: 'run-1' },
+			});
+
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled(), { interval: 5 });
+			expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
+				'my-sub',
+				undefined,
+				undefined,
+				{ runId: 'run-1' }
+			);
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0])).toMatchObject({
+				success: true,
+				waitingForPower: true,
 			});
 		});
 
@@ -9049,6 +9096,46 @@ describe('WebSocketMessageHandler', () => {
 				message: expect.stringContaining('Missing subscriptionId'),
 			});
 			expect(callbacks.setCueSubscriptionGate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Cue battery choice (maestro-cli cue battery)', () => {
+		const lastFrame = () =>
+			JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]) as Record<string, unknown>;
+		const send = (frame: Record<string, unknown>) =>
+			handler.handleMessage(client, { type: 'set_cue_subscription_on_battery', ...frame });
+
+		it('sets a choice, and removes it with null', async () => {
+			for (const onBattery of ['hold', null]) {
+				send({ subscriptionId: 'a1::Triage::Triage', onBattery });
+				await vi.waitFor(() =>
+					expect(callbacks.setCueSubscriptionOnBattery).toHaveBeenLastCalledWith(
+						'a1::Triage::Triage',
+						onBattery
+					)
+				);
+				await vi.waitFor(() =>
+					expect(lastFrame()).toMatchObject({
+						type: 'set_cue_subscription_on_battery_result',
+						success: true,
+						updated: ['Triage'],
+						onBattery,
+					})
+				);
+			}
+		});
+
+		it('refuses a dropped or unknown choice instead of reading it as a removal', () => {
+			send({ subscriptionId: 'a1::T::T' });
+			expect(lastFrame()).toMatchObject({
+				type: 'error',
+				message: expect.stringContaining('Invalid onBattery'),
+			});
+			send({ subscriptionId: 'a1::T::T', onBattery: 'auto' });
+			expect(lastFrame().type).toBe('error');
+			send({ onBattery: 'run' });
+			expect(lastFrame().type).toBe('error');
+			expect(callbacks.setCueSubscriptionOnBattery).not.toHaveBeenCalled();
 		});
 	});
 

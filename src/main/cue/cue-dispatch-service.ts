@@ -32,6 +32,7 @@ import {
 	type CueInjectionScreenPlan,
 	type CueInjectionTarget,
 } from '../../shared/cue/injection-screen';
+import { isStartedByCue } from '../../shared/cue/battery-hold';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { captureException } from '../utils/sentry';
 import { hashInjectionTargets, type CueInjectionQuarantine } from './cue-injection-quarantine';
@@ -39,6 +40,7 @@ import { buildCueTemplateContext } from './cue-template-context-builder';
 import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
+import type { CueBatteryRelease, CueHoldableDispatch } from './cue-battery-hold';
 
 export type { CueDispatchPolicyContext };
 
@@ -161,6 +163,13 @@ export interface CueDispatchServiceDeps {
 	 */
 	injectionQuarantine?: CueInjectionQuarantine;
 	/**
+	 * Keep an event for later when its subscription waits for power (see
+	 * `cue-battery-hold.ts`). Returns whether it was kept. Asked before the gate
+	 * and the screen, so a held event loads no model on battery, and once: a
+	 * released event comes back with a {@link CueBatteryRelease}.
+	 */
+	holdOnBattery?: (dispatch: CueHoldableDispatch) => boolean;
+	/**
 	 * Whether the engine is still running. A check is awaited, and the engine
 	 * can stop while one is in flight; the dispatch is dropped then rather
 	 * than starting a run on a stopped engine.
@@ -206,7 +215,9 @@ export interface CueDispatchService {
 		promptOverride?: string,
 		chainRootId?: string,
 		parentEventId?: string,
-		approval?: CueDispatchApproval
+		approval?: CueDispatchApproval,
+		/** Not held: the event has waited for power already, or a person released it. */
+		skipBatteryHold?: CueBatteryRelease | 'person'
 	): number;
 	/**
 	 * Quarantine every outside event whose screen has not answered, because
@@ -546,11 +557,32 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			promptOverride?: string,
 			chainRootId?: string,
 			parentEventId?: string,
-			approval?: CueDispatchApproval
+			approval?: CueDispatchApproval,
+			skipBatteryHold?: CueBatteryRelease | 'person'
 		): number {
 			if (!authorizePluginCueEvent(event, ownerSessionId, sub.name, false)) return 0;
 			// Durable fan-out has no atomic admission contract in this API version.
 			if (isDurableCueEvent(event) && sub.fan_out?.length) return 0;
+			// A held event counts as accepted: its source may record it as
+			// handled, and it runs (and is counted below) when power is back. A
+			// manual run is a person asking, unless another Cue run fired it.
+			if (
+				!skipBatteryHold &&
+				!approval &&
+				(event.payload.manual !== true || isStartedByCue(event)) &&
+				deps.holdOnBattery?.({
+					sessionId: ownerSessionId,
+					subscription: sub,
+					event,
+					sourceSessionName,
+					chainDepth,
+					promptOverride,
+					chainRootId,
+					parentEventId,
+				})
+			) {
+				return 1;
+			}
 			// Telemetry: one `trigger_fired` per subscription dispatch (not per
 			// fan-out target). Best-effort and gated on Encore flags inside the
 			// telemetry module - never throws into the dispatch path.
@@ -598,11 +630,15 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			// The checks are awaited, so the count reports the dispatch as
 			// accepted: its verdict (a run, or a `gated` or `blocked-injection`
 			// event) follows.
-			const waiting: CueUnansweredScreen | null = screen?.plan.outside
-				? { ownerSessionId, subscriptionName: sub.name, event, work: screen }
-				: null;
+			const release = typeof skipBatteryHold === 'object' ? skipBatteryHold : undefined;
+			// A released event is still saved with the held work until its checks
+			// answer, so a stop needs no second copy of it.
+			const waiting: CueUnansweredScreen | null =
+				screen?.plan.outside && !release
+					? { ownerSessionId, subscriptionName: sub.name, event, work: screen }
+					: null;
 			if (waiting) unanswered.add(waiting);
-			void checkQueue
+			const checks = checkQueue
 				.enqueue(`${ownerSessionId}\u0000${sub.name}`, () =>
 					dispatchThroughChecks(
 						condition,
@@ -634,6 +670,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 						`[CUE] "${sub.name}" could not be dispatched after its checks: ${error instanceof Error ? error.message : String(error)}`
 					);
 				});
+			release?.waitFor(checks);
 			return 1;
 		},
 		holdUnansweredScreens(): void {

@@ -2093,7 +2093,7 @@ registerSubcommands(
 		],
 		list: ['List all Cue subscriptions across agents', cueList],
 		status: [
-			'Show whether the Cue engine is running, stopped, or blocked by a lease',
+			'Show whether the Cue engine is running, stopped, or blocked by a lease, and what it holds for power',
 			undefined,
 			cueStatus,
 			{ dataDir: false },
@@ -2147,6 +2147,18 @@ registerSubcommands(
 				'-a, --agent <id>': 'Disambiguate a name several agents share',
 			},
 			cueCtrlCmd.cueScreen,
+			{ dataDir: false },
+		],
+		// The Cue modal's Battery tab, and the pipeline editor's On battery field.
+		// With a name and no flag it prints the choice and any work that waits now.
+		'battery [subscription]': [
+			'List what waits for power while this computer is on battery, or show or set it for one subscription',
+			{
+				'--mode <mode>':
+					'run (never wait), hold (always wait), or auto (follow the Save battery setting; default)',
+				'-a, --agent <id>': 'Disambiguate a name several agents share, or list one agent only',
+			},
+			cueCtrlCmd.cueBattery,
 			{ dataDir: false },
 		],
 		// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
@@ -2261,6 +2273,8 @@ registerSubcommands(
 					'Only run when a local model says the fire meets this condition (edit later with `cue gate`)',
 				'--gate-on-unavailable <policy>':
 					'With --gate, when no model can answer: run (default) or skip',
+				'--on-battery <mode>':
+					'Repeating tasks: run on battery, or hold until power returns (default: follow the Save battery setting; edit later with `cue battery`)',
 				'--data-dir <path>': 'Maestro data directory to use (overrides MAESTRO_USER_DATA)',
 				'--json': 'Output as JSON (for scripting)',
 			},
@@ -2568,6 +2582,8 @@ registerGroup(
 				'--susfactor-threshold <n>': 'SusFactor block threshold (0..1)',
 				'--susfactor-fail-mode <mode>': 'SusFactor fail mode: open, closed, or escalate',
 				'--susfactor-max-chars <n>': 'Max characters scored and injected for external bodies',
+				'--save-battery <boolean>':
+					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Agents on another computer keep running. Saved for this computer, not in cue.yaml; pass it alone',
 			},
 			cueSettingsSet,
 			{ wrap: addInlinePolicyOptions },

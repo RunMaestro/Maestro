@@ -135,6 +135,8 @@ import {
 	getSshRemoteById,
 	getLiveSessions,
 } from './stores';
+import { isSshRemoteSession } from './agents/quota-startup-shared';
+import { hostedTurnRunner } from './utils/hosted-launch-guard';
 import { createReadOnlyStoreView } from './stores/cached-reads';
 import { runSettingsMigrations } from './stores/migrations';
 import {
@@ -889,14 +891,23 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
 	// feature. The web handler reports the thrown message to the caller.
-	triggerCueSubscription: (subscriptionName, prompt, sourceAgentId) => {
+	triggerCueSubscription: (subscriptionName, prompt, sourceAgentId, origin) => {
 		requireEncoreFeature(store, 'maestroCue', CUE_DISABLED_MESSAGE);
-		if (!cueEngine) return false;
-		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
+		if (!cueEngine) return { success: false };
+		let waitingForPower = false;
+		const success = cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId, {
+			origin,
+			onWaiting: () => {
+				waitingForPower = true;
+			},
+		});
+		return waitingForPower ? { success, waitingForPower } : { success };
 	},
+	getCueBattery: () => (cueEngine?.isEnabled() ? cueEngine.getBatteryList() : null),
 	getCueStatus: () => ({
 		enabled: cueEngine?.isEnabled() ?? false,
 		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+		battery: cueEngine?.isEnabled() ? cueEngine.getBatteryStatus() : null,
 	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
@@ -914,6 +925,10 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	setCueSubscriptionInjectionScreen: async (subscriptionId, setting) => {
 		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
 		return cueEngine.setSubscriptionInjectionScreen(subscriptionId, setting);
+	},
+	setCueSubscriptionOnBattery: async (subscriptionId, onBattery) => {
+		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
+		return cueEngine.setSubscriptionOnBattery(subscriptionId, onBattery);
 	},
 	getCueActivityLog: () => {
 		if (!cueEngine) return [];
@@ -2029,6 +2044,8 @@ app
 				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
 			const { hostVisibleProjectRoot } =
 				require('../shared/hostVisibleProjectRoot') as typeof import('../shared/hostVisibleProjectRoot');
+			const { DEFAULT_CUE_SAVE_BATTERY } =
+				require('../shared/cue/battery-hold') as typeof import('../shared/cue/battery-hold');
 			const { DEFAULT_CUE_HISTORY_RETENTION_DAYS } =
 				require('../shared/cue/retention') as typeof import('../shared/cue/retention');
 			const { createSshRemoteStoreAdapter } =
@@ -2340,6 +2357,17 @@ app
 							if (delivered) cueBlockToastAt.set(key, Date.now());
 						}
 					}
+					if (payload?.type === 'batteryHoldStarted' || payload?.type === 'batteryHoldEnded') {
+						emitCueNotifyToast(mainWindow, {
+							agentId: payload.sessionId,
+							title:
+								payload.type === 'batteryHoldStarted'
+									? 'Cue is saving battery'
+									: 'Cue stopped saving battery',
+							message: payload.message,
+							clickAction: { kind: 'open-surface', surface: 'cue', tab: 'battery' },
+						});
+					}
 					const streakToast = failureStreakToast(payload);
 					if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
 					if (data) {
@@ -2363,6 +2391,12 @@ app
 				// Untrusted text a subscription substitutes is scored by the
 				// `injection-screen` Local Models task, injected the same way.
 				scoreInjection: scoreCueInjectionText,
+				// An SSH agent, or one hosted by another Maestro, works on that computer.
+				isAgentElsewhere: (id) => {
+					const agent = getLiveSessions().find((session) => session.id === id);
+					return Boolean(agent && (isSshRemoteSession(agent) || hostedTurnRunner(id)));
+				},
+				isSaveBatteryOn: () => store.get('cueSaveBattery', DEFAULT_CUE_SAVE_BATTERY) === true,
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
 				// Runs find their provider through the stats DB. Without it every token

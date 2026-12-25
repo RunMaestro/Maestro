@@ -7,6 +7,7 @@ import type { PluginJson } from '../plugins/primitives';
 
 import type { TaskSelectionMode, UsageStats } from '../types';
 import type { CueGateOnUnavailable } from './gate';
+import type { CueBatteryWaitingSubscription, CueOnBattery } from './battery-hold';
 import type { EffortLevel, ModelTier } from '../modelTiers';
 import type { RunOnTarget } from '../local-models/run-on';
 import type { CueFailureStreak } from './failure-streak';
@@ -521,6 +522,14 @@ export interface CueSubscription {
 	/** The score (above 0, at most 1) at or above which a screened value
 	 *  blocks the run. Absent means 0.8. */
 	injection_threshold?: number;
+	/** Whether this subscription waits for power while the computer runs on
+	 *  battery. Absent means it follows the app's Save battery setting, which
+	 *  holds agent work on a clock or a GitHub poll. `'run'` starts it on
+	 *  battery anyway (work with a deadline); `'hold'` makes it wait whatever
+	 *  the setting says (a heavy shell command). A manual run never waits. Not
+	 *  accepted on `time.once`, `cli.trigger` or `plugin.event`. See
+	 *  `src/shared/cue/battery-hold.ts`. */
+	on_battery?: CueOnBattery;
 	repo?: string;
 	poll_minutes?: number;
 	gh_state?: CueGitHubState;
@@ -942,6 +951,9 @@ export interface CueSessionStatus {
 	 *  alert threshold. Omitted when none are failing. The dashboard shows the
 	 *  agent as Failing (red) instead of Active while this is non-empty. */
 	failingSubscriptions?: CueFailureStreak[];
+	/** Subscriptions on this agent with work waiting for power. Omitted when
+	 *  none are. */
+	batteryWaiting?: CueBatteryWaitingSubscription[];
 }
 
 /** Session data with subscriptions for the Cue graph visualization */

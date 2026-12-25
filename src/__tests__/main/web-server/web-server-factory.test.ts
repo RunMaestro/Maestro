@@ -1601,11 +1601,50 @@ describe('web-server/web-server-factory', () => {
 			expect(getCueStatus).toHaveBeenCalledTimes(1);
 		});
 
-		it('falls back to { enabled: false, leaseBlockedReason: null } when getCueStatus is absent', async () => {
+		it('falls back to a stopped engine that holds nothing when getCueStatus is absent', async () => {
 			await expect(callbackOf('getCueStatus')()).resolves.toEqual({
 				enabled: false,
 				leaseBlockedReason: null,
+				battery: null,
 			});
+		});
+
+		it('names what waits for power on the subscription that holds it', async () => {
+			const waiting = {
+				sessionId: 'agent-1',
+				sessionName: 'Demo',
+				subscriptionName: 'Beat',
+				waitingSince: 1,
+				fires: 3,
+				runs: 1,
+				reason: 'Waiting for power.',
+			};
+			const callback = callbackOf('getCueSubscriptions', {
+				getCueGraphData: vi.fn().mockReturnValue([
+					cueSession('agent-1', 'Demo', [
+						{
+							name: 'Beat',
+							event: 'time.heartbeat',
+							enabled: true,
+							prompt: 'x',
+							on_battery: 'hold',
+						},
+						{ name: 'Other', event: 'time.heartbeat', enabled: true, prompt: 'x' },
+					]),
+				]),
+				getCueStatus: () => ({
+					enabled: true,
+					leaseBlockedReason: null,
+					battery: { saveBattery: true, onBattery: true, subscriptions: 1, waiting: [waiting] },
+				}),
+			});
+			const [beat, other] = await callback();
+			expect(beat).toMatchObject({
+				onBattery: 'hold',
+				batteryWaiting: { waitingSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
+			});
+			expect(other).not.toHaveProperty('onBattery');
+			expect(other).not.toHaveProperty('batteryWaiting');
 		});
 
 		it('flattens engine graph data into CueSubscriptionInfo[] without any IPC bounce', async () => {

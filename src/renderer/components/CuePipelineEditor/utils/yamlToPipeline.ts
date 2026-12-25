@@ -301,6 +301,7 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 	// The injection screen is read the same way, and is in `triggerGroupKey`
 	// for the same reason.
 	if (sub.screen_injection != null) config.screen_injection = sub.screen_injection;
+	if (sub.on_battery != null) config.on_battery = sub.on_battery;
 	if (sub.injection_threshold != null) config.injection_threshold = sub.injection_threshold;
 
 	switch (sub.event as CueEventType) {

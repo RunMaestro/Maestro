@@ -70,6 +70,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	safeUpdateCueEventStatus: vi.fn(),
 	persistQueuedEvent: vi.fn(),
 	removeQueuedEvent: vi.fn(),
+	getBatteryHolds: vi.fn(() => []),
 	getQueuedEvents: vi.fn(() => []),
 	clearPersistedQueue: vi.fn(),
 	safePersistQueuedEvent: vi.fn(),

@@ -1,4 +1,6 @@
 import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
+import type { CueBatteryList } from '../../../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../../../shared/cue/trigger-origin';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -102,6 +104,7 @@ import type { GroupSeededCreateReport } from '../../../../shared/groupAgentDefau
 import type { OpenUiSurfaceRequest } from '../../../../shared/uiSurfaces';
 import type { CreateGistResult } from '../../../../shared/gitUtils';
 import type { CueGateSetting, CueGateWriteResult } from '../../../../shared/cue/gate';
+import type { CueOnBattery, CueOnBatteryWriteResult } from '../../../../shared/cue/battery-hold';
 import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
@@ -533,13 +536,19 @@ export interface MessageHandlerCallbacks {
 		subscriptionId: string,
 		setting: CueInjectionScreenSetting
 	) => Promise<CueInjectionScreenWriteResult>;
+	setCueSubscriptionOnBattery: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;
 	getCueFleet?: (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 	triggerCueSubscription: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => Promise<boolean>;
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => Promise<CueTriggerOutcome>;
+	getCueBattery?: () => Promise<CueBatteryList | null>;
 	listCuePipelines: () => Promise<{ pipelines: unknown[] }>;
 	getCuePipeline: (identifier: string) => Promise<unknown | null>;
 	setCuePipeline: (
