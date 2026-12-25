@@ -445,6 +445,13 @@ export const MainPanel = React.memo(
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
 		const activeTabError = activeTab?.agentError;
 		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
+		const { onReplayMessage, onClearAgentError } = props;
+		const retryFailedMessage = useCallback(() => {
+			const failed = activeTab?.logs.filter((log) => log.source === 'user').pop();
+			if (!failed) return;
+			onClearAgentError?.();
+			onReplayMessage?.(failed.text, failed.images);
+		}, [activeTab?.logs, onClearAgentError, onReplayMessage]);
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -1542,6 +1549,7 @@ export const MainPanel = React.memo(
 												: undefined
 										}
 										onClear={props.onClearAgentError}
+										onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
 									/>
 								)}
 
@@ -1550,6 +1558,7 @@ export const MainPanel = React.memo(
 									activeSession={activeSession}
 									activeTab={activeTab}
 									theme={theme}
+									onReviewChanges={handleViewGitDiff}
 									activeFileTabId={activeFileTabId}
 									activeFileTab={activeFileTab}
 									activeBrowserTabId={activeBrowserTabId}

@@ -540,7 +540,11 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
 					...log,
 					metadata: {
 						...log.metadata,
-						toolState: { ...log.metadata.toolState, status: 'failed' as const },
+						toolState: {
+							...log.metadata.toolState,
+							status: 'failed' as const,
+							interrupted: true,
+						},
 					},
 				}
 			: log

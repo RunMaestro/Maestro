@@ -1220,7 +1220,10 @@ export function summarizeTurnActivity(
 		if (status === 'running') {
 			hasRunning = true;
 			runningLabel = desc.target ? `${desc.verb} ${desc.target}` : `${desc.verb}...`;
-		} else if (status === 'failed' || status === 'error') {
+		} else if (
+			(status === 'failed' || status === 'error') &&
+			!log.metadata?.toolState?.interrupted
+		) {
 			failedCount++;
 		}
 

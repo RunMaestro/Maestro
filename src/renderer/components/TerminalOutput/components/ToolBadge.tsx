@@ -80,7 +80,8 @@ export const ToolBadge = React.memo(
 		const toolOutput = log.metadata?.toolState?.output;
 		const taskList = extractAgentTaskList(toolInput);
 		const toolStatus = log.metadata?.toolState?.status;
-		const isFailed = toolStatus === 'failed' || toolStatus === 'error';
+		const wasStopped = studio && log.metadata?.toolState?.interrupted === true;
+		const isFailed = !wasStopped && (toolStatus === 'failed' || toolStatus === 'error');
 		const isRunning = toolStatus === 'running';
 		const isFinished = toolStatus === 'completed' || isFailed;
 
@@ -127,17 +128,19 @@ export const ToolBadge = React.memo(
 								data-studio-tool-verb
 								style={isFailed ? { color: theme.colors.error } : undefined}
 							>
-								{desc.archetype !== 'bash'
-									? desc.verb
-									: isFailed
-										? expanded
-											? 'Command failed'
-											: 'Failed'
-										: expanded
-											? isRunning
-												? 'Running command'
-												: 'Command output'
-											: desc.verb}
+								{wasStopped
+									? 'Stopped'
+									: desc.archetype !== 'bash'
+										? desc.verb
+										: isFailed
+											? expanded
+												? 'Command failed'
+												: 'Failed'
+											: expanded
+												? isRunning
+													? 'Running command'
+													: 'Command output'
+												: desc.verb}
 							</span>
 							{desc.target && !(expanded && desc.archetype === 'bash') && (
 								<span

@@ -12,6 +12,8 @@ interface AgentErrorBannerProps {
 	retrying?: boolean;
 	onShowDetails?: () => void;
 	onClear?: () => void;
+	/** Sends the failed message again. */
+	onRetry?: () => void;
 }
 
 export const AgentErrorBanner = React.memo(function AgentErrorBanner({
@@ -20,6 +22,7 @@ export const AgentErrorBanner = React.memo(function AgentErrorBanner({
 	retrying = false,
 	onShowDetails,
 	onClear,
+	onRetry,
 }: AgentErrorBannerProps) {
 	// A banner is two lines at most. The full message and the agent's last
 	// screen live behind View Details (the agent error modal).
@@ -47,6 +50,16 @@ export const AgentErrorBanner = React.memo(function AgentErrorBanner({
 				</span>
 			</div>
 			<div className="flex items-center gap-2 shrink-0">
+				{onRetry && (
+					<button
+						type="button"
+						onClick={onRetry}
+						className="px-2 py-1 text-xs font-medium rounded border hover:opacity-80 transition-opacity"
+						style={{ borderColor: theme.colors.error, color: theme.colors.error }}
+					>
+						Try Again
+					</button>
+				)}
 				{onShowDetails && (
 					<button
 						onClick={() => onShowDetails()}

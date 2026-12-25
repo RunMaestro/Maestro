@@ -248,6 +248,7 @@ export function AgentErrorModal({
 							key={action.id}
 							ref={action.primary || (!primaryAction && index === 0) ? primaryButtonRef : undefined}
 							type="button"
+							data-dialog-action={action.primary ? 'primary' : undefined}
 							onClick={action.onClick}
 							className={`w-full flex items-center gap-3 px-4 py-3 rounded border transition-colors text-left ${
 								action.primary ? 'hover:brightness-110' : 'hover:bg-white/5'
