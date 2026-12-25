@@ -177,7 +177,7 @@ describe('group-chat-turn-metrics', () => {
 		expect(getGroupChatTurnCount()).toBe(0);
 	});
 
-	it('estimates a charge its provider calls unknown instead of recording the partial sum', () => {
+	it('leaves the cost blank when its provider calls the charge unknown, and keeps the tokens', () => {
 		const session = `group-chat-${CHAT}-participant-Grok-1`;
 		beginGroupChatTurn(session, { toolType: 'grok' });
 		recordGroupChatTurnUsage(session, {
@@ -191,8 +191,9 @@ describe('group-chat-turn-metrics', () => {
 		});
 
 		const metrics = finishGroupChatTurn(CHAT, 'Grok');
-		expect(metrics.cost).toBeGreaterThan(0.01);
-		expect(metrics.costEstimated).toBe(true);
+		expect(metrics.tokenCount).toBe(1_000_000);
+		expect(metrics.cost).toBeUndefined();
+		expect(metrics.costEstimated).toBeUndefined();
 	});
 
 	it('does not price a turn whose agent is unknown', () => {

@@ -88,9 +88,10 @@ function turnKey(groupChatId: string, participantName: string): string {
  * the rate table; Codex also counts cache reads inside input, which a plain sum
  * of the buckets would count twice.
  *
- * A charge the ledger marks unknown is never passed on as a reported cost: the
- * sum it holds is partial. A turn whose agent is unknown keeps its reported cost
- * only, because there is no provider to price it for.
+ * A charge the ledger marks unknown leaves the cost blank: the sum it holds is
+ * partial, and the provider said it has no figure, so none is estimated. A turn
+ * whose agent is unknown keeps its reported cost only, because there is no
+ * provider to price it for.
  */
 function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
 	return resolveSessionRangeUsage(
@@ -101,7 +102,7 @@ function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
 			agentType: agent?.toolType ?? undefined,
 		},
 		agent,
-		{ estimate: !!agent }
+		{ estimate: !!agent && !usage.costUnknown }
 	);
 }
 
