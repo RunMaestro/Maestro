@@ -9,6 +9,7 @@ import {
 	ArrowUpRight,
 	Wand2,
 	Columns,
+	FileDiff,
 	GitBranch,
 	List,
 	Bookmark,
@@ -629,6 +630,26 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				},
 			});
 		}
+	}
+	// The phone header has no room for the branch chip, so its two Git views
+	// open from here.
+	if (studio && isPhone && activeSession.isGitRepo) {
+		studioMoreItems.unshift(
+			{
+				id: 'git-diff',
+				label: 'View Git Diff',
+				description: 'Review, stage and commit changes',
+				icon: FileDiff,
+				onSelect: () => void handleViewGitDiff(),
+			},
+			{
+				id: 'git-log',
+				label: 'View Git Log',
+				description: 'Browse commits on this branch',
+				icon: GitBranch,
+				onSelect: () => setGitLogOpen?.(true),
+			}
+		);
 	}
 	if (studio && isPhone && !ompWorkbenchEnabled) {
 		studioMoreItems.push({

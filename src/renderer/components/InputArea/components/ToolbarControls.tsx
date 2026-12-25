@@ -384,7 +384,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[140px] truncate transition-colors active:bg-white/10"
 								style={{
 									backgroundColor: `${theme.colors.textMain}0A`,
-									color: theme.colors.textDim,
+									color: theme.colors.textMain,
 								}}
 								title={modelLabel}
 							>
@@ -409,7 +409,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 											? theme.colors.accent
 											: currentPermissionMode === 'full'
 												? theme.colors.warning
-												: theme.colors.textDim,
+												: theme.colors.textMain,
 								}}
 								title={getPermissionModeTooltip(currentPermissionMode, agentId)}
 							>

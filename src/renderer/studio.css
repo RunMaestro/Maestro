@@ -5577,6 +5577,10 @@ html[data-studio][data-runtime='web-desktop'][data-phone='true']
 	min-height: 44px;
 }
 
+html[data-studio][data-phone='true'] [data-studio-draft-preview='empty'] {
+	color: var(--studio-muted) !important;
+}
+
 html[data-studio][data-phone='true'] [data-studio-draft-preview] {
 	font-size: 16px;
 }
@@ -5854,20 +5858,23 @@ html[data-studio][data-runtime='web-desktop'][data-bp='xs']
 	opacity: 0.85;
 }
 
-/* Import, Scratchpad, Feedback and the bell share a single thumb row. */
-html[data-studio][data-phone='true'] [data-sidebar-bottom]:has([data-studio-sidebar-dock]) {
+/* Feedback and the bell share a single thumb row, with Import and Scratchpad
+   ahead of them when the Workbench dock is on. */
+html[data-studio][data-phone='true'] [data-sidebar-bottom] {
 	display: grid;
-	grid-template-columns: 0.9fr 1.15fr 1fr 44px;
+	grid-template-columns: 1fr 44px;
 	align-items: center;
 	flex: none;
 	border-top: 1px solid var(--studio-line);
 	padding: 4px;
-}
 
-html[data-studio][data-phone='true']
-	[data-sidebar-bottom]:has([data-studio-sidebar-dock])
-	:is([data-studio-sidebar-dock], [data-panel-footer], .grid) {
-	display: contents;
+	&:has([data-studio-sidebar-dock]) {
+		grid-template-columns: 0.9fr 1.15fr 1fr 44px;
+	}
+
+	& :is([data-studio-sidebar-dock], [data-panel-footer], .grid) {
+		display: contents;
+	}
 }
 
 html[data-studio][data-phone='true']
