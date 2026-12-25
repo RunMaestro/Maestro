@@ -628,9 +628,9 @@ Things to know:
 
 - **A bumped cable does nothing.** The power source must stay changed for 2 minutes before Cue holds or releases anything. A change that happened while the computer slept counts at once.
 - **A run in progress finishes**, and so does work already in the queue.
-- **Missed fires become one run.** Eight missed heartbeats start one run on power. GitHub items are the exception: each pull request or issue is kept, because the poller reports it only once.
+- **Missed fires become one run.** Eight missed heartbeats start one run on power. GitHub items are the exception: each pull request or issue is kept, because the poller reports it only once. An agent keeps at most `queue_size` of them and drops the oldest first.
 - **Held runs start spread out**, oldest first, 15 seconds apart, and only when the agent has nothing queued.
-- **Held work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, its held work is dropped on release.
+- **Held work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, or change its filter or repo so that an item no longer matches, that held work is dropped on release.
 - **You can see what waits.** The Dashboard, `maestro-cli cue list` and `maestro-cli cue status` name each held subscription and the reason. Maestro shows one notice when the hold starts and one when it ends.
 - **The standalone engine never holds.** `maestro-cli cue engine` cannot read the power source, so it treats the computer as plugged in.
 

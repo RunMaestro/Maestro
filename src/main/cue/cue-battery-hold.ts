@@ -14,7 +14,9 @@
  * - **What is waiting is saved.** Each held event is a row in `cue.db`, so it
  *   survives a quit, a crash, and Cue being switched off, however long the
  *   computer stays on battery. A row goes away when its run is dispatched, when
- *   its subscription is gone or paused, or when its agent is removed.
+ *   its subscription is gone or paused or its filter or repo no longer lets the
+ *   event through, or when its agent is removed. Held GitHub items count against
+ *   the agent's `queue_size` like queued runs do.
  * - **Power does not start everything at once.** Held runs start one at a time,
  *   oldest first, {@link CUE_BATTERY_RELEASE_STAGGER_MS} apart, and one waits
  *   while its agent still has work queued. They then pass the usual checks and
@@ -35,6 +37,7 @@ import {
 import { formatCountNoun } from '../../shared/formatters';
 import { errorText } from '../../shared/serializeError';
 import { isOnBattery, whenPowerMayHaveChanged } from '../power-source';
+import { passesFilter } from './triggers/cue-trigger-filter';
 import {
 	getBatteryHolds,
 	safePersistBatteryHold,
@@ -76,6 +79,10 @@ export interface CueBatteryHoldDeps {
 	getSessionName: (sessionId: string) => string | undefined;
 	/** Whether every agent the subscription runs on has an empty queue. */
 	hasQueueRoom: (sessionId: string, sub: CueSubscription) => boolean;
+	/** The agent's `queue_size`: how many GitHub items it may have waiting. */
+	getQueueSize: (sessionId: string) => number;
+	/** The oldest held item was dropped to make room for a new one. */
+	onOverflow: (dropped: CueBatteryHoldRecord) => void;
 	/** Start a held event. Must not come back to {@link CueBatteryHold.hold}. */
 	dispatch: (held: CueHoldableDispatch) => void;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
@@ -191,6 +198,30 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			)?.subscription;
 	}
 
+	/**
+	 * Whether the subscription, as it is now, would still take this event. The
+	 * trigger checked it before the hold, and the user may have edited it since.
+	 */
+	function stillWanted(sub: CueSubscription, event: CueEvent): boolean {
+		const { repo } = event.payload;
+		if (sub.event !== event.type) return false;
+		if (sub.repo && repo !== undefined && repo !== sub.repo) return false;
+		return passesFilter(sub, event, deps.onLog);
+	}
+
+	/** Drop the agent's oldest held items until one more fits in its queue size. */
+	function makeRoomForItem(sessionId: string): void {
+		const items = [...held.values()]
+			.filter((row) => row.sessionId === sessionId && row.itemKey !== '')
+			.sort((a, b) => a.heldSince - b.heldSince);
+		// At least one, so `queue_size: 0` (no buffering) still keeps the newest.
+		const room = Math.max(1, deps.getQueueSize(sessionId));
+		for (const row of items.slice(0, Math.max(0, items.length - room + 1))) {
+			remove(row);
+			deps.onOverflow(row);
+		}
+	}
+
 	/** Start the oldest held run that may start. Returns whether any row is still to start. */
 	function releaseNext(): boolean {
 		let more = false;
@@ -201,10 +232,10 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			if (!deps.isSessionLoaded(row.sessionId)) continue;
 			const sub = currentSubscription(row);
 			const event = parseHeldEvent(row);
-			if (!sub || !event || sub.event !== event.type) {
+			if (!sub || !event || !stillWanted(sub, event)) {
 				deps.onLog(
 					'cue',
-					`[CUE] "${row.subscriptionName}" changed, was paused or was removed while it waited for power - its held run is dropped`
+					`[CUE] "${row.subscriptionName}" changed, was paused or was removed while it waited for power: its held run is dropped`
 				);
 				remove(row);
 				continue;
@@ -327,6 +358,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				heldSince: prior?.heldSince ?? Date.now(),
 				fires: (prior?.fires ?? 0) + 1,
 			};
+			if (!prior && row.itemKey !== '') makeRoomForItem(sessionId);
 			held.set(holdKey(row), row);
 			safePersistBatteryHold(row);
 			// One line per held run, not one per missed fire: a five-minute

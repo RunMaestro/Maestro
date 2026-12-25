@@ -34,6 +34,7 @@ import type { SessionInfo } from '../../shared/types';
 import type { CueAutoRunCompletion } from '../../shared/cue/contracts';
 import {
 	createCueEvent,
+	DEFAULT_CUE_SETTINGS,
 	type AgentCompletionData,
 	type CueCommand,
 	type CueConfig,
@@ -583,6 +584,13 @@ export class CueEngine {
 		}
 	);
 
+	private reportQueueOverflow(payload: QueueOverflowReport): void {
+		this.overflowCoalescer.record(
+			`${payload.sessionId}\0${payload.subscriptionName}\0${payload.outcome ?? ''}`,
+			payload
+		);
+	}
+
 	private meteredOnLog: CueEngineDeps['onLog'] = (level, message, data) => {
 		this.recordMetricFromPayload(data);
 		// Preserve original arity: omit `data` when it's undefined so vi.fn() mocks
@@ -864,12 +872,7 @@ export class CueEngine {
 			// A trigger storm can overflow hundreds of thousands of times; each
 			// report is a log line, an IPC send and a renderer toast, so bursts
 			// are coalesced per subscription and outcome.
-			onQueueOverflow: (payload) => {
-				this.overflowCoalescer.record(
-					`${payload.sessionId}\0${payload.subscriptionName}\0${payload.outcome ?? ''}`,
-					payload
-				);
-			},
+			onQueueOverflow: (payload) => this.reportQueueOverflow(payload),
 			// Phase 12A: queue rows survive app crash / quit.
 			queuePersistence: this.queuePersistence,
 			// Phase 01: gate cue_events stats lineage writes on the Encore flag.
@@ -906,6 +909,16 @@ export class CueEngine {
 					: [sessionId];
 				return targets.every((id) => !queued.get(id));
 			},
+			getQueueSize: (sessionId) =>
+				this.registry.get(sessionId)?.config.settings.queue_size ?? DEFAULT_CUE_SETTINGS.queue_size,
+			onOverflow: (dropped) =>
+				this.reportQueueOverflow({
+					sessionId: dropped.sessionId,
+					sessionName: dropped.sourceSessionName,
+					subscriptionName: dropped.subscriptionName,
+					queuedAt: dropped.heldSince,
+					outcome: 'oldest-evicted',
+				}),
 			dispatch: (held) => {
 				this.dispatchService.dispatchSubscription(
 					held.sessionId,

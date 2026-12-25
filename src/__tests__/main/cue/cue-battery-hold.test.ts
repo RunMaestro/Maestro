@@ -34,6 +34,8 @@ let saveBattery = true;
 let wired: CueWiredSubscription[] = [];
 let loaded = true;
 let queueRoom = true;
+let queueSize = 512;
+let overflowed: string[] = [];
 let dispatched: CueHoldableDispatch[] = [];
 let logs: Array<{ type?: string }> = [];
 let service: CueBatteryHold;
@@ -45,6 +47,8 @@ function make(): CueBatteryHold {
 		isSessionLoaded: () => loaded,
 		getSessionName: () => 'Demo agent',
 		hasQueueRoom: () => queueRoom,
+		getQueueSize: () => queueSize,
+		onOverflow: (row) => overflowed.push(row.itemKey),
 		dispatch: (held) => dispatched.push(held),
 		onLog: (_level, _message, data) => logs.push((data ?? {}) as { type?: string }),
 	});
@@ -84,6 +88,8 @@ beforeEach(() => {
 	wired = [];
 	loaded = true;
 	queueRoom = true;
+	queueSize = 512;
+	overflowed = [];
 	dispatched = [];
 	logs = [];
 	resetPowerSourceForTests();
@@ -175,6 +181,38 @@ describe('release', () => {
 		await setPower(false);
 		await pass(10 * 60_000);
 		expect(dispatched.map((d) => d.event.payload.number)).toEqual([1, 2]);
+	});
+
+	it('applies the filter and the repo as they are now, not as they were when held', async () => {
+		const sub = heartbeat('prs', { event: 'github.pull_request', repo: 'octo/demo' });
+		await onSettledBattery();
+		send(sub, { repo: 'octo/demo', number: 1, author: 'stranger' });
+		send(sub, { repo: 'octo/demo', number: 2, author: 'maintainer' });
+		send(sub, { repo: 'octo/old', number: 3, author: 'maintainer' });
+		wired = [
+			{ sessionId: 'session-1', subscription: { ...sub, filter: { author: 'maintainer' } } },
+		];
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched.map((d) => d.event.payload.number)).toEqual([2]);
+		expect(rows.size).toBe(0);
+	});
+
+	it('keeps no more GitHub items than the queue size, and never drops a clock run for one', async () => {
+		queueSize = 2;
+		const beat = heartbeat('beat');
+		const prs = heartbeat('prs', { event: 'github.pull_request' });
+		await onSettledBattery();
+		send(beat);
+		for (const number of [1, 2, 3]) {
+			await pass(1_000);
+			send(prs, { repo: 'octo/demo', number });
+		}
+		expect(overflowed).toHaveLength(1);
+		expect(rows.size).toBe(3);
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched.map((d) => d.event.payload.number)).toEqual([undefined, 2, 3]);
 	});
 
 	it('spreads the runs, oldest first, and waits for a full queue', async () => {
