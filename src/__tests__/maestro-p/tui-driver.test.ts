@@ -2405,6 +2405,84 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe("'login-expired' event", () => {
+		useFakeTimersLifecycle();
+
+		const startupHeader = (plan: string): string =>
+			` ▐▛███▛█   Claude Code v2.1.358\r\n▝▜██████▀  Haiku 5.5 · ${plan}\r\n`;
+		const loginDialog = inkRepaint(3, [
+			'  Login',
+			'',
+			'  Your login expired. Sign in again to continue.',
+			'',
+			'  Select login method:',
+			'',
+			'  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise',
+			'    2. Anthropic Console account · API usage billing',
+			'    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI',
+			'',
+			'  esc to cancel',
+		]);
+
+		async function startedDriver() {
+			const driver = await makeDriver();
+			return {
+				driver,
+				ready: onEvent(driver, 'ready'),
+				expired: onEvent(driver, 'login-expired'),
+				blocked: onEvent(driver, 'startup-dialog-blocked'),
+				timedOut: onEvent(driver, 'ready-timeout'),
+			};
+		}
+
+		it('stops before ready when the header says so, and types nothing', async () => {
+			const { ready, expired, timedOut } = await startedDriver();
+			feed(startupHeader('Login expired'));
+			feedEditor();
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(expired).toHaveBeenCalledTimes(1);
+			expect(ready).not.toHaveBeenCalled();
+			expect(timedOut).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+
+		it('stops at the next tap when Enter opens the login dialog, and never answers it', async () => {
+			const { driver, ready, expired, blocked } = await startedDriver();
+			feed(startupHeader('Claude Max'));
+			feedEditor();
+			expect(ready).toHaveBeenCalledTimes(1);
+
+			const sending = driver.send('hello');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			expect(writes()).toEqual(['hello', '\r']);
+
+			feed(loginDialog);
+			await vi.advanceTimersByTimeAsync(SUBMIT_ENTER_RETRY_INTERVAL_MS);
+			expect(expired).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MAX_MS);
+			driver.resubmit();
+			expect(writes()).toEqual(['hello', '\r']);
+			expect(expired).toHaveBeenCalledTimes(1);
+			expect(blocked).not.toHaveBeenCalled();
+		});
+
+		it('names a login dialog drawn at boot, and does not call it API billing', async () => {
+			const { driver, expired, blocked, timedOut } = await startedDriver();
+			const billing = onEvent(driver, 'api-billing');
+			feed(`${startupHeader('Login expired')}\r\n\r\n\r\n`);
+			feed(loginDialog);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(expired).toHaveBeenCalledTimes(1);
+			expect(billing).not.toHaveBeenCalled();
+			expect(blocked).not.toHaveBeenCalled();
+			expect(timedOut).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+	});
+
 	describe('a dialog no rule knows, after ready', () => {
 		useFakeTimersLifecycle();
 

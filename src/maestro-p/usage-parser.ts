@@ -216,6 +216,18 @@ interface SectionExtract {
 	unread?: true;
 }
 
+/** The snapshot of a config dir with no working login: placeholder zeros, marked as such. */
+export function unauthenticatedStatus(nowIso: string, configDir: string): StatusSnapshot {
+	return {
+		type: 'status',
+		auth_state: 'unauthenticated',
+		config_dir: configDir,
+		session: { percent: 0, resets_at: nowIso },
+		week_all_models: { percent: 0, resets_at: nowIso },
+		week_sonnet_only: { percent: 0, resets_at: nowIso },
+	};
+}
+
 export function parseUsage(raw: string, nowIso: string, configDir: string): StatusSnapshot | null {
 	// Read the screen itself when the panel was painted in the alternate
 	// screen: the bytes alone can omit text the diffing renderer left standing.
@@ -254,14 +266,7 @@ function parseUsageText(text: string, nowIso: string, configDir: string): Status
 	// (with placeholder zeros) lets the dashboard surface a "run /login"
 	// CTA for that account instead of silently dropping it.
 	if (lines.some((line) => NOT_LOGGED_IN_RE.test(compressedKey(line)))) {
-		return {
-			type: 'status',
-			auth_state: 'unauthenticated',
-			config_dir: configDir,
-			session: { percent: 0, resets_at: nowIso },
-			week_all_models: { percent: 0, resets_at: nowIso },
-			week_sonnet_only: { percent: 0, resets_at: nowIso },
-		};
+		return unauthenticatedStatus(nowIso, configDir);
 	}
 
 	const markers = findSectionMarkers(lines);

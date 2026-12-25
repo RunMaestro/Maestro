@@ -15,8 +15,10 @@ import { classifyCredentialKind } from '../shared/providerAuthIdentity';
 
 // Anchored on the header's `·` separator: the same screen carries resumed
 // history, which can mention the phrase in prose. `\s*` because cursor-addressed
-// paints lose their inter-word spaces once ANSI is stripped.
-const API_USAGE_BILLING_RE = /·\s*API\s*Usage\s*Billing/i;
+// paints lose their inter-word spaces once ANSI is stripped. The login dialog's
+// "Anthropic Console account · API usage billing" option is a choice on offer, not
+// the mode claude is in.
+const API_USAGE_BILLING_RE = /(?<!Console\s*account\s*)·\s*API\s*Usage\s*Billing/i;
 
 /** True when ANSI-stripped TUI text shows claude's API Usage Billing header. */
 export function showsApiUsageBilling(text: string): boolean {
