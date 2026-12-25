@@ -207,6 +207,9 @@ async function exists(abs: string): Promise<boolean> {
 	}
 }
 
+/** The writer put the digest off until there is power. The job goes back to the queue. */
+class DigestHeldError extends Error {}
+
 export class DigestScheduler {
 	private readonly deps: DigestSchedulerDeps;
 	private readonly now: () => number;
@@ -220,6 +223,7 @@ export class DigestScheduler {
 	private lastRollupFile: string | null = null;
 	private lastRollupAt: string | null = null;
 	private lastError: string | null = null;
+	private heldOnBattery = false;
 	private cancelSeq = 0;
 	private cancellations: Array<{ seq: number; sinceMs: number }> = [];
 
@@ -341,6 +345,7 @@ export class DigestScheduler {
 	status(): DigestStatus {
 		return {
 			pending: this.queue.length,
+			heldOnBattery: this.heldOnBattery && this.queue.length > 0,
 			last15mFile: this.last15mFile,
 			last15mAt: this.last15mAt,
 			lastRollupFile: this.lastRollupFile,
@@ -410,16 +415,37 @@ export class DigestScheduler {
 		return null;
 	}
 
+	/** The writer that may have to wait for power. A digest agent runs elsewhere, so it never does. */
+	private localWriter() {
+		return this.deps.getConfig().digests.source === 'local' ? this.deps.getLocalWriter() : null;
+	}
+
 	private async drain(): Promise<void> {
 		if (this.running) return;
 		this.running = true;
 		try {
 			while (!this.stopped && this.queue.length > 0) {
-				const job = this.queue.shift()!;
+				// The jobs stay queued; the next tick asks again.
+				const local = this.localWriter();
+				this.heldOnBattery = local ? await local.isHeld() : false;
+				if (this.heldOnBattery) return;
+				const job = this.queue.shift();
+				// History was cleared, or the scheduler stopped, during the check.
+				if (!job || this.stopped) return;
+				const startedAtSeq = this.cancelSeq;
 				try {
 					if (job.kind === '15m') await this.digest15m(job.entry, job.startMs);
 					else await this.rollup(job.blockStartMs);
 				} catch (error) {
+					if (error instanceof DigestHeldError) {
+						// The power went, or the machine that offered to write it did not.
+						const [startMs, lengthMs] =
+							job.kind === '15m' ? [job.startMs, SEGMENT_MS] : [job.blockStartMs, ROLLUP_MS];
+						if (this.stopped || this.cancelledSince(startedAtSeq, startMs, lengthMs)) continue;
+						this.queue.unshift(job);
+						this.heldOnBattery = true;
+						return;
+					}
 					this.lastError = error instanceof Error ? error.message : String(error);
 					this.deps.log?.('warn', `Computer History digest failed: ${this.lastError}`);
 				}
@@ -447,6 +473,7 @@ export class DigestScheduler {
 			if (!writer) return fail('Local Models is not available to write the digest');
 			// An unclassified engine failure throws; drain() records it.
 			const result = await writer.write(job.local);
+			if (!result.success && result.held) throw new DigestHeldError(result.error);
 			return result.success
 				? { answer: result.answer, writtenBy: result.writtenBy }
 				: fail(result.error);

@@ -43,6 +43,7 @@ import {
 	type LocalModelAssignments,
 	type LocalModelTaskId,
 } from './tasks';
+import { POOL_ENDPOINT_ID, POOL_NAME } from './pool';
 
 /**
  * The task whose rules a slot's choice is checked by. Any System Two text task
@@ -292,6 +293,10 @@ export function parseModelMapSlotSpec(spec: string): ModelMapSlot | null {
  */
 export function modelMapSlotProblem(slot: ModelMapSlot): string | null {
 	if (slot.type === 'provider') return null;
+	// A slot serves every task that points at it, and most may not leave this computer.
+	if (slot.type === 'endpoint' && slot.endpointId === POOL_ENDPOINT_ID) {
+		return `The Model Map cannot use the ${POOL_NAME}: assign it to a task that can run there.`;
+	}
 	return localModelAssignmentProblem(MODEL_MAP_REFERENCE_TASK, slot);
 }
 

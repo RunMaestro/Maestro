@@ -223,6 +223,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// Whether the semantic index includes Cue runs. Off: they are most of History
 	// by volume and mostly noise. Read by main (local-models/semantic-indexer.ts).
 	semanticIndexCue: false,
+	// Hold background local model work while on battery (local-models/battery-hold.ts).
+	localModelsHoldOnBattery: true,
 	// When a finished turn is spoken about. Off: speaking aloud is opt-in. Read
 	// by main (local-models/spoken-notices.ts). See shared/spokenNotices.ts.
 	spokenNotices: DEFAULT_SPOKEN_NOTICE_MODE,

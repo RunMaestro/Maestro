@@ -14,10 +14,11 @@
  * reporting on a command nobody ever runs. `SshRemoteManager` and the CLI verb
  * both call these, so a change to how Maestro dials a host reaches both at once.
  *
- * `pathUtils` is the only import beyond `sshOptions`, so this module stays safe
- * for the esbuild CLI bundle, which cannot link native modules.
+ * It imports only other plain `shared/` modules, so it stays safe for the esbuild
+ * CLI bundle, which cannot link native modules.
  */
 
+import { canonicalJson } from './canonicalJson';
 import { expandTilde } from './pathUtils';
 import { buildSshOptionArgs } from './sshOptions';
 import type { SshRemoteConfig } from './types';
@@ -287,4 +288,24 @@ export function readSshProbeOutput(stdout: string, agentProbed: boolean): SshPro
 		reading.agentFound = Boolean(lines[2]?.trim()) && lines[2].trim() !== SSH_PROBE_AGENT_MISSING;
 	}
 	return reading;
+}
+
+/** The fields that decide which machine and account an SSH remote reaches, and how. */
+type SshTarget = Pick<
+	SshRemoteConfig,
+	'host' | 'port' | 'username' | 'privateKeyPath' | 'useSshConfig' | 'sshOptions'
+>;
+
+/** Whether two records of an SSH remote reach the same place. A new name or color does not count. */
+export function sameSshTarget(a: SshTarget, b: SshTarget): boolean {
+	const target = (remote: SshTarget) =>
+		canonicalJson({
+			host: remote.host,
+			port: remote.port || 22,
+			username: remote.username,
+			privateKeyPath: remote.privateKeyPath,
+			useSshConfig: remote.useSshConfig === true,
+			sshOptions: remote.sshOptions ?? {},
+		});
+	return target(a) === target(b);
 }

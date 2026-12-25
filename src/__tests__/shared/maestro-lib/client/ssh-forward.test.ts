@@ -670,6 +670,22 @@ describe('SshForwardManager', () => {
 		await lease.release();
 	});
 
+	it('says where a running forward goes, which an edited remote changes at the next start', async () => {
+		const h = harness([running(4001), running(4001)]);
+		expect(h.manager.dialedRemote(remote.id)).toBeUndefined();
+		const first = h.manager.acquire(remote);
+		await first.ready();
+		const edited = { ...remote, host: 'other.local' };
+		const second = h.manager.acquire(edited);
+		expect(h.manager.dialedRemote(remote.id)).toEqual(remote);
+
+		second.restart();
+		await settle();
+		await second.ready();
+		expect(h.manager.dialedRemote(remote.id)).toEqual(edited);
+		await Promise.all([first.release(), second.release()]);
+	});
+
 	it('dispose stops every forward and refuses later acquires', async () => {
 		const h = harness([running(4001)]);
 		const lease = h.manager.acquire(remote);

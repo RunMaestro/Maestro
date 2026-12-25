@@ -11,6 +11,7 @@ import { getLocalModel } from './model-catalog';
 import { MODEL_SERVER_ENDPOINT_ID } from './model-server';
 import type { LocalModelEndpoint } from './endpoints';
 import type { LocalModelAssignment } from './tasks';
+import { POOL_ENDPOINT_ID } from './pool';
 
 /**
  * The context a long-input call asks for when its source can hold it. Every
@@ -46,5 +47,8 @@ export function sourceHoldsLargeContext(
 	}
 	if (source.type !== 'endpoint') return false;
 	if (source.endpointId === MODEL_SERVER_ENDPOINT_ID) return true;
+	if (source.endpointId === POOL_ENDPOINT_ID) {
+		return (getLocalModel(source.model)?.contextLength ?? 0) >= LARGE_CONTEXT_TOKENS;
+	}
 	return endpoints.find((e) => e.id === source.endpointId)?.kind === 'ollama';
 }

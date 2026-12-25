@@ -48,6 +48,13 @@ vi.mock('../../../main/local-models/server/server-endpoint', () => ({
 	testModelServer: vi.fn(),
 }));
 
+const pool = vi.hoisted(() => ({ runOnPool: vi.fn() }));
+vi.mock('../../../main/local-models/pool/pool-router', () => ({
+	runOnPool: pool.runOnPool,
+	listPoolModels: vi.fn(),
+	poolUnsupported: vi.fn(),
+}));
+
 import {
 	__setLocalTextEngine,
 	generateText,
@@ -949,6 +956,26 @@ describe('generateText', () => {
 			const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
 			expect(body.messages).toEqual([{ role: 'user', content: 'p' }]);
 			expect(body).not.toHaveProperty('response_format');
+		});
+
+		it('hands a Maestro Pool source to the pool and keeps the pool as its source', async () => {
+			const fetchMock = mockFetch('hi');
+			pool.runOnPool.mockResolvedValue({ text: 'from the studio', tokensOut: 3 });
+			const source = {
+				type: 'endpoint',
+				endpointId: 'maestro-pool',
+				model: QWEN3_1_7B_ID,
+			} as const;
+
+			await expect(
+				generateText({ source, prompt: 'p', system: 's', maxTokens: 4 })
+			).resolves.toMatchObject({ text: 'from the studio', source });
+			expect(pool.runOnPool).toHaveBeenCalledWith(
+				expect.objectContaining({ model: QWEN3_1_7B_ID, prompt: 'p', system: 's', maxTokens: 4 }),
+				expect.any(Function)
+			);
+			expect(pool.runOnPool.mock.calls[0][0]).not.toHaveProperty('source');
+			expect(fetchMock).not.toHaveBeenCalled();
 		});
 
 		it('refuses an endpoint id that is not saved, without sending anything', async () => {

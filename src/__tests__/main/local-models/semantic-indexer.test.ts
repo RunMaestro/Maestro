@@ -942,6 +942,38 @@ describe('SemanticIndexer', () => {
 		});
 	});
 
+	describe('on battery', () => {
+		it('waits for power before calling the model, says why, and then goes on', async () => {
+			let held = true;
+			let powerChanged = () => {};
+			const { indexer, embed, store } = harness(
+				[reader('history', { 'agent-a': [item('e1', 'alpha')] })],
+				{
+					isHeldOnBattery: () => held,
+					whenPowerMayHaveChanged: () => new Promise<void>((resolve) => (powerChanged = resolve)),
+				}
+			);
+			indexer.start();
+			const pass = indexer.runPass();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(indexer.getProgress()).toMatchObject({
+				state: 'paused',
+				reason: expect.stringContaining('battery'),
+			});
+
+			// A wake with no real change keeps waiting.
+			powerChanged();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(embed).not.toHaveBeenCalled();
+
+			held = false;
+			powerChanged();
+			await pass;
+			expect(store.ids()).toEqual(['e1']);
+			indexer.stop();
+		});
+	});
+
 	describe('a source that cannot run', () => {
 		it('reports a model that is not downloaded before reading any file', async () => {
 			const history = reader('history', { 'agent-a': [item('e1', 'alpha')] });

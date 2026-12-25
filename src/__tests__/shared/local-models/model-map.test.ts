@@ -371,6 +371,12 @@ describe('modelMapSlotProblem', () => {
 		expect(modelMapSlotProblem(ENDPOINT)).toBeNull();
 	});
 
+	it('refuses the Maestro Pool, since a slot serves tasks that must stay here', () => {
+		expect(
+			modelMapSlotProblem({ ...LOCAL, type: 'endpoint', endpointId: 'maestro-pool', model: 'm' })
+		).toMatch(/cannot use the Maestro Pool/);
+	});
+
 	it('refuses a model that is not a text model or not in the catalog', () => {
 		expect(modelMapSlotProblem({ type: 'local', modelId: BGE_SMALL_EN_ID })).toMatch(
 			/needs a text-gen model/

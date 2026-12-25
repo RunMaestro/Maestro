@@ -46,6 +46,8 @@ export interface ObserverProcessStatus {
 /** Digest scheduler state (15-minute digests and 6-hour roll-ups). */
 export interface DigestStatus {
 	pending: number;
+	/** The pending digests wait for power: this computer is on battery. */
+	heldOnBattery: boolean;
 	/** Store-relative path and ISO write time of the last 15-minute digest. */
 	last15mFile: string | null;
 	last15mAt: string | null;

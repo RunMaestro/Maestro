@@ -801,6 +801,19 @@ export function createMockMaestro() {
 				ensurePort: vi.fn().mockResolvedValue(48123),
 				block: vi.fn().mockResolvedValue(null),
 			},
+			pool: {
+				settings: vi.fn().mockResolvedValue({ share: false, members: [] }),
+				set: vi.fn().mockResolvedValue({ share: false, members: [] }),
+				onChanged: vi.fn().mockReturnValue(() => {}),
+				report: vi.fn().mockResolvedValue({
+					share: false,
+					onBattery: false,
+					holdOnBattery: true,
+					jobs: 0,
+					members: [],
+					models: [],
+				}),
+			},
 			server: {
 				report: vi.fn().mockResolvedValue({
 					status: {

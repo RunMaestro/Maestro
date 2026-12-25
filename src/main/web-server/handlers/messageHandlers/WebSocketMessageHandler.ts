@@ -82,6 +82,8 @@ import {
 	handleLocalModelsServerKey,
 	handleLocalModelsServerSet,
 	handleLocalModelsServerStart,
+	handleLocalModelsPoolSet,
+	handleLocalModelsPoolStatus,
 	handleLocalModelsServerStatus,
 	handleLocalModelsServerStop,
 	handleLocalModelsSearch,
@@ -107,6 +109,7 @@ import { MOVEMENT_HANDLERS } from './movement';
 import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
 import { PLUGINS_HANDLERS } from './plugins';
+import { POOL_HANDLERS } from './pool';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
 import { QUEUE_HANDLERS } from './queue';
@@ -201,6 +204,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...FILE_TREE_HANDLERS,
 	...NOTIFICATIONS_HANDLERS,
 	...MOVEMENT_HANDLERS,
+	...POOL_HANDLERS,
 	...PROFILING_HANDLERS,
 	...SSH_REACHABILITY_HANDLERS,
 	...SYSTEM_LOGS_HANDLERS,
@@ -268,6 +272,8 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	local_models_proxy_status: handleLocalModelsProxyStatus,
 	local_models_proxy_block: handleLocalModelsProxyBlock,
 	local_models_proxy_cache: handleLocalModelsProxyCache,
+	local_models_pool_status: handleLocalModelsPoolStatus,
+	local_models_pool_set: handleLocalModelsPoolSet,
 	local_models_server_status: handleLocalModelsServerStatus,
 	local_models_server_start: handleLocalModelsServerStart,
 	local_models_server_stop: handleLocalModelsServerStop,

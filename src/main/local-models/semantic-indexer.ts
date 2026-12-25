@@ -53,6 +53,8 @@ import { resolveLocalModelAssignment } from '../../shared/local-models/tasks';
 import type { HistoryEntry } from '../../shared/types';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
+import { whenPowerMayHaveChanged } from '../power-source';
+import { BATTERY_HOLD_REASON, isLocalWorkHeldOnBattery } from './battery-hold';
 import {
 	onDirectorNotesArchived,
 	readDirectorNotesArchive,
@@ -159,6 +161,10 @@ export interface SemanticIndexerDeps {
 	isInteractiveBusy: () => boolean;
 	/** Resolves when no interactive task is running. */
 	whenInteractiveIdle: () => Promise<void>;
+	/** Whether indexing on this source waits for power now. Defaults to never. */
+	isHeldOnBattery?: (source: LocalModelSource) => boolean;
+	/** Resolves when the power source may have changed, or `signal` fires. */
+	whenPowerMayHaveChanged?: (signal: AbortSignal) => Promise<void>;
 	/** Give the event loop a turn. Defaults to `setImmediate`. */
 	yieldToEventLoop?: () => Promise<void>;
 	/** Injected in tests; production uses an abortable timer between model calls. */
@@ -610,6 +616,21 @@ export class SemanticIndexer {
 		if (batch.length > 0) await this.embedBatch(batch, modelId, signal, done);
 	}
 
+	/** Hold the pass while this computer is on battery. A search embeds its own query and never waits. */
+	private async waitForPower(signal: AbortSignal, modelId: string): Promise<void> {
+		const { isHeldOnBattery, whenPowerMayHaveChanged: whenChanged } = this.deps;
+		if (!isHeldOnBattery || !whenChanged) return;
+		for (;;) {
+			this.throwIfStopped(signal, modelId);
+			const source = this.deps.resolveSource();
+			if (!source || !isHeldOnBattery(source)) return;
+			if (this.progress.reason !== BATTERY_HOLD_REASON) {
+				this.setState('paused', BATTERY_HOLD_REASON);
+			}
+			await whenChanged(signal);
+		}
+	}
+
 	/**
 	 * Bounded calls to the model, then one write per source. A source's chunks are
 	 * written together, so an interrupted pass never leaves half a source
@@ -642,6 +663,7 @@ export class SemanticIndexer {
 					release?.[Symbol.dispose]();
 				}
 			}
+			await this.waitForPower(signal, modelId);
 			this.throwIfStopped(signal, modelId);
 			if (this.progress.state !== 'indexing') this.setState('indexing');
 
@@ -918,6 +940,8 @@ export function startSemanticIndexer(options: StartSemanticIndexerOptions): Sema
 		],
 		isInteractiveBusy: isInteractiveLocalTaskRunning,
 		whenInteractiveIdle: whenNoInteractiveLocalTask,
+		isHeldOnBattery: isLocalWorkHeldOnBattery,
+		whenPowerMayHaveChanged,
 	});
 
 	// Everything the indexer's behavior depends on, as one string: the assigned

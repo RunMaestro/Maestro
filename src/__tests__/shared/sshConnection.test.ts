@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	sameSshTarget,
 	SSH_PROBE_AGENT_MISSING,
 	SSH_PROBE_MARKER,
 	buildSshConnectionArgs,
@@ -154,6 +155,26 @@ describe('describeSshConnectionError', () => {
 
 	it('returns undefined for empty stderr', () => {
 		expect(describeSshConnectionError('   \n ')).toBeUndefined();
+	});
+});
+
+describe('sameSshTarget', () => {
+	const remote = { host: 'studio', port: 22, username: 'me', privateKeyPath: '~/.ssh/id' };
+
+	it('is the same place under another name, and another place after any edit to how it is reached', () => {
+		expect(sameSshTarget({ ...remote, useSshConfig: false }, { ...remote, sshOptions: {} })).toBe(
+			true
+		);
+		for (const edit of [
+			{ host: 'attic' },
+			{ port: 2222 },
+			{ username: 'you' },
+			{ privateKeyPath: '~/.ssh/other' },
+			{ useSshConfig: true },
+			{ sshOptions: { ProxyJump: 'bastion' } },
+		]) {
+			expect(sameSshTarget(remote, { ...remote, ...edit })).toBe(false);
+		}
 	});
 });
 

@@ -150,6 +150,19 @@ describe('runLocalTask', () => {
 		vi.mocked(captureException).mockClear();
 	});
 
+	it('refuses the Maestro Pool for a task the pool does not run', async () => {
+		// A hand-edited setting: the picker and the CLI refuse this pair.
+		assign('ai-command', {
+			type: 'endpoint',
+			endpointId: 'maestro-pool',
+			model: QWEN3_1_7B_ID,
+		});
+		await expect(runLocalTask('ai-command', { prompt: 'list files' })).resolves.not.toMatchObject({
+			status: 'ok',
+		});
+		expect(generate.generateText).not.toHaveBeenCalled();
+	});
+
 	describe('assignments that run no model', () => {
 		it('answers off for a new task on its default, and records nothing', async () => {
 			await expect(runLocalTask('git-drafts', { prompt: 'diff' })).resolves.toEqual({
@@ -1093,8 +1106,8 @@ describe('interactive call tracking', () => {
 
 		const running = runLocalTask('history-digests', { prompt: 'a window', background: true });
 		expect(isInteractiveLocalTaskRunning()).toBe(false);
-		// The flag is the router's own: the model is never handed it.
-		expect(generate.generateText.mock.calls[0][0]).not.toHaveProperty('background');
+		// The text layer needs the flag: on the pool, this work waits for power.
+		expect(generate.generateText.mock.calls[0][0]).toHaveProperty('background', true);
 
 		call.resolve(okReply(LOCAL));
 		await expect(running).resolves.toMatchObject({ status: 'ok' });

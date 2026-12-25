@@ -95,7 +95,7 @@ const METHODS: Record<string, string> = {
 	// Credentials stay on the host: `server:key` reads the model server's key,
 	// `systemOne:setKey` / `clearKey` manage a stored engine key.
 	localModels:
-		'cancel dictation:cancel dictation:transcribe download draftPullRequest endpoints:detect endpoints:listModels endpoints:test footprint hardware hf:add hf:preview hf:remove list pause proxy:block proxy:ensurePort proxy:report remove remove-all resume routeTurn runOn:test runTask runtimes:footprint runtimes:install runtimes:list runtimes:remove-all search semanticIndex:browse semanticIndex:clear semanticIndex:status semanticIndex:storage server:installEngine server:report server:set server:start server:stop spokenNotices:agentFinished spokenNotices:speak suggestTabCleanup systemOne:agentAccess systemOne:ledger systemOne:report systemOne:set systemOne:test systemOne:usage taskReadiness tiers:options userModels verify',
+		'cancel dictation:cancel dictation:transcribe download draftPullRequest endpoints:detect endpoints:listModels endpoints:test footprint hardware hf:add hf:preview hf:remove list pause pool:report pool:settings proxy:block proxy:ensurePort proxy:report remove remove-all resume routeTurn runOn:test runTask runtimes:footprint runtimes:install runtimes:list runtimes:remove-all search semanticIndex:browse semanticIndex:clear semanticIndex:status semanticIndex:storage server:installEngine server:report server:set server:start server:stop spokenNotices:agentFinished spokenNotices:speak suggestTabCleanup systemOne:agentAccess systemOne:ledger systemOne:report systemOne:set systemOne:test systemOne:usage taskReadiness tiers:options userModels verify',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -166,7 +166,7 @@ const EVENTS: Record<string, string> = {
 	history: 'entryAdded externalChange',
 	// `dictation:interrupted` is absent: it goes to the one window recording.
 	localModels:
-		'progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
+		'pool:changed progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',

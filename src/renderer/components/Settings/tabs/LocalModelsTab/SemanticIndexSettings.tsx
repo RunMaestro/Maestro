@@ -92,7 +92,9 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 							>
 								{progress.state === 'idle' && (progress.indexed < progress.total || progress.reason)
 									? 'Waiting for next pass'
-									: STATE_LABELS[progress.state]}
+									: progress.state === 'paused' && progress.reason
+										? 'Paused'
+										: STATE_LABELS[progress.state]}
 							</span>
 							<span className="text-xs opacity-70">{semanticIndexSummary(progress)}</span>
 						</div>

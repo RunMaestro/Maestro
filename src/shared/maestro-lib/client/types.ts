@@ -36,6 +36,7 @@ import type { QueueSteerResult } from '../../chatSteering';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
+import type { PoolJob } from '../../local-models/pool';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
 import type { PeerAccess, PeerAgent } from '../../types';
@@ -133,6 +134,9 @@ export type ClientMethod =
 	| 'history.update'
 	| 'usage.projectTokens'
 	| 'crewMirror.getSnapshot'
+	| 'inference.offer'
+	| 'inference.generate'
+	| 'inference.cancel'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
 	| 'autoRun.stop'
@@ -1465,6 +1469,17 @@ export interface CrewMirrorApi {
 	}): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>>;
 }
 
+/**
+ * Maestro Pool: asking another of the user's desktops to run a text job. A reply
+ * is the host's own words, unread: the caller parses it (`parsePoolOffer()`,
+ * `parsePoolJobReply()`). A host with no pool answers `unsupported`.
+ */
+export interface InferencePoolApi {
+	offer(options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
+	generate(job: PoolJob, options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
+	cancel(jobId: string): Promise<ClientResult<unknown>>;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1479,6 +1494,8 @@ export interface MaestroClient {
 	readonly usage?: UsageApi;
 	/** Served by the WebSocket client for read-only Federation Crew mirroring (Floor #7). */
 	readonly crewMirror?: CrewMirrorApi;
+	/** Served by the WebSocket client: the Maestro Pool on another desktop. */
+	readonly inference?: InferencePoolApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

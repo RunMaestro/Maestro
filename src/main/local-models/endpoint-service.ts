@@ -9,12 +9,15 @@
  * list (`localModelEndpoints`) and Settings -> Environment (`shellEnvVars`),
  * the only place an endpoint's API key is resolved from.
  *
- * One endpoint is not in that list: the Maestro model server
+ * Two endpoints are not in that list. One is the Maestro model server
  * (`MODEL_SERVER_ENDPOINT_ID`), built in, keyed by Maestro, and started by the
  * call that needs it. Every function here hands a reference to it to
- * `server/server-endpoint.ts`, so the callers need no branch of their own.
+ * `server/server-endpoint.ts`, so the callers need no branch of their own. The
+ * other is the Maestro Pool (`POOL_ENDPOINT_ID`), answered by
+ * `pool/pool-router.ts`; `text-gen.ts` sends its generations there.
  */
 
+import { isPoolEndpointRef, POOL_ENDPOINT_ID, POOL_NAME } from '../../shared/local-models/pool';
 import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
 import {
 	findLocalModelEndpoint,
@@ -49,6 +52,7 @@ import {
 	refersToModelServer,
 	testModelServer,
 } from './server/server-endpoint';
+import { listPoolModels, poolUnsupported } from './pool/pool-router';
 
 /** The saved endpoints, read through the same validator that saves them. */
 export function getConfiguredLocalModelEndpoints(): LocalModelEndpoint[] {
@@ -91,6 +95,7 @@ export async function detectNewLocalModelEndpoints(): Promise<DetectedEndpoint[]
 /** The models one endpoint serves, by saved id or by record. */
 export async function listLocalModelEndpointModels(ref: unknown): Promise<EndpointModelsResult> {
 	if (refersToModelServer(ref)) return listModelServerModels();
+	if (isPoolEndpointRef(ref)) return listPoolModels();
 	const resolved = resolveEndpointRef(ref);
 	if (!resolved.ok) return resolved;
 	return listEndpointModelsResult(resolved.endpoint, { shellEnvVars: shellEnvVars() });
@@ -103,6 +108,15 @@ export async function testLocalModelEndpoint(
 ): Promise<EndpointTestResult> {
 	if (refersToModelServer(ref)) {
 		return testModelServer(typeof model === 'string' ? model : undefined);
+	}
+	if (isPoolEndpointRef(ref)) {
+		return {
+			ok: false,
+			error: {
+				kind: 'invalid',
+				message: `The ${POOL_NAME} has no test of its own. See which machines can answer with maestro-cli models pool status.`,
+			},
+		};
 	}
 	const resolved = resolveEndpointRef(ref);
 	if (!resolved.ok) return resolved;
@@ -180,6 +194,7 @@ export async function embedWithLocalModelEndpoint(
 	request: Omit<EndpointEmbedRequest, 'shellEnvVars'>
 ): Promise<EndpointEmbedResult> {
 	if (endpointId === MODEL_SERVER_ENDPOINT_ID) throw modelServerUnsupported('embeddings');
+	if (endpointId === POOL_ENDPOINT_ID) throw poolUnsupported('embeddings');
 	return endpointEmbed(requireUsableEndpoint(endpointId), {
 		...request,
 		shellEnvVars: shellEnvVars(),
@@ -192,6 +207,7 @@ export async function transcribeWithLocalModelEndpoint(
 	request: Omit<EndpointTranscribeRequest, 'shellEnvVars'>
 ): Promise<EndpointTranscribeResult> {
 	if (endpointId === MODEL_SERVER_ENDPOINT_ID) throw modelServerUnsupported('speech-to-text');
+	if (endpointId === POOL_ENDPOINT_ID) throw poolUnsupported('speech-to-text');
 	return endpointTranscribe(requireUsableEndpoint(endpointId), {
 		...request,
 		shellEnvVars: shellEnvVars(),

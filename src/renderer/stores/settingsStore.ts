@@ -529,6 +529,8 @@ const corePersistedSettings = createPersistedSettings({
 	 * of History by volume and mostly repeat. Read by the main-process indexer.
 	 */
 	semanticIndexCue: persistedSetting(false, { hydrate: (raw) => raw === true }),
+	/** Hold background local model work on battery. On unless the user turned it off. */
+	localModelsHoldOnBattery: persistedSetting(true, { hydrate: (raw) => raw !== false }),
 	ghPath: '',
 	/** Playback speed for audio/video in the file preview. Sticky across files. */
 	mediaPlaybackRate: persistedSetting(1, {

@@ -531,6 +531,44 @@ describe('buildAssignmentOptionGroups', () => {
 		]);
 	});
 
+	it('offers the Maestro Pool only to a task that may leave this computer', () => {
+		const withPool = {
+			...sources,
+			endpointModels: {
+				...sources.endpointModels,
+				'maestro-pool': { ok: true as const, models: [{ id: QWEN3_1_7B_ID }] },
+			},
+		};
+		const poolGroup = (taskId: LocalModelTaskId) =>
+			buildAssignmentOptionGroups(LOCAL_MODEL_TASKS[taskId], { type: 'off' }, withPool).find(
+				(group) => group.label === 'Maestro Pool'
+			);
+		expect(poolGroup('git-drafts')?.options).toEqual([
+			{
+				value: `endpoint:maestro-pool:${QWEN3_1_7B_ID}`,
+				label: getLocalModel(QWEN3_1_7B_ID)!.displayName,
+			},
+		]);
+		expect(poolGroup('injection-screen')).toBeUndefined();
+		// A Model Map slot serves tasks that must stay here, so it never offers the pool.
+		expect(
+			buildModelMapSlotOptionGroups('housekeeping', { type: 'provider' }, withPool).map(
+				(group) => group.label
+			)
+		).not.toContain('Maestro Pool');
+	});
+
+	it('keeps an assigned pool model that no member offers now', () => {
+		const options = buildAssignmentOptionGroups(
+			LOCAL_MODEL_TASKS['git-drafts'],
+			{ type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID },
+			sources
+		).flatMap((group) => group.options);
+		expect(options.map(({ label }) => label)).toContainEqual(
+			expect.stringMatching(/on Maestro Pool \(not offered now\)$/)
+		);
+	});
+
 	it('names what each Model Map slot runs on when the map is passed', () => {
 		const head = buildAssignmentOptionGroups(
 			LOCAL_MODEL_TASKS['tab-naming'],

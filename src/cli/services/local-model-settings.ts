@@ -19,6 +19,11 @@ import {
 } from '../../shared/local-models/tasks';
 import { setUserLocalModels } from '../../shared/local-models/model-catalog';
 import { readModelMap, type ModelMap } from '../../shared/local-models/model-map';
+import {
+	parsePoolSettings,
+	POOL_SETTINGS_FILE,
+	type PoolSettings,
+} from '../../shared/local-models/pool';
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
 import {
 	USER_LOCAL_MODELS_FILE,
@@ -51,6 +56,29 @@ export function readLocalModelAssignments(): LocalModelAssignments {
 /** Write the assignments back; the settings watcher reloads every window. */
 export function writeLocalModelAssignments(assignments: LocalModelAssignments): void {
 	writeSettingValue('localModelAssignments', assignments);
+}
+
+/**
+ * A JSON file the desktop keeps in its data folder on this machine. Undefined when
+ * there is none, or it is not JSON (the desktop moves that aside when it reads it).
+ */
+function readMachineFile(name: string): unknown {
+	try {
+		return JSON.parse(fs.readFileSync(path.join(getConfigDir(), name), 'utf-8'));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) {
+			return undefined;
+		}
+		throw error;
+	}
+}
+
+/**
+ * This computer's Maestro Pool settings, through the parser the desktop reads them
+ * with. The desktop owns the file: a change goes through it, never straight here.
+ */
+export function readPoolSettings(): PoolSettings {
+	return parsePoolSettings(readMachineFile(POOL_SETTINGS_FILE));
 }
 
 /**
@@ -94,15 +122,6 @@ export function writeHarnessTierDefaults(defaults: HarnessTierDefaults): void {
  * means no added models.
  */
 export function loadUserLocalModels(): void {
-	let raw: unknown;
-	try {
-		raw = JSON.parse(fs.readFileSync(path.join(getConfigDir(), USER_LOCAL_MODELS_FILE), 'utf-8'));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) {
-			setUserLocalModels([]);
-			return;
-		}
-		throw error;
-	}
-	setUserLocalModels(parseUserLocalModels(raw).entries);
+	const raw = readMachineFile(USER_LOCAL_MODELS_FILE);
+	setUserLocalModels(raw === undefined ? [] : parseUserLocalModels(raw).entries);
 }

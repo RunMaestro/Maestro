@@ -532,6 +532,20 @@ maestro-cli models server key [--json]
 - `start` and `stop` wait until the server answers or exits. A running server restarts to apply any `set`. `--bind network` needs the key; `--rotate-key` invalidates whatever used the old one. `start` turns start-on-launch on and `stop` turns it off, so a server left running starts again with Maestro; `--start-on-launch` changes only that and restarts nothing.
 - `status` exits non-zero only when the server is `failed` (could not start, or crashed repeatedly); a stopped server is not a failure. `key` prints the key a harness sends, made on first use.
 
+### `models pool status|set|add|remove`
+
+The Maestro Pool, the card in Settings -> Models -> Sources. Implemented in `src/cli/commands/models-pool.ts`.
+
+```bash
+maestro-cli models pool status [--json]
+maestro-cli models pool set [--share on|off] [--hold-on-battery on|off] [--json]
+maestro-cli models pool add <ssh-remote> [--json]
+maestro-cli models pool remove <ssh-remote> [--json]
+```
+
+- `status` asks every member through the desktop (`getPoolReport()`), which can dial them first, so it can take minutes with several members asleep.
+- `set --share`, `add` and `remove` go through the desktop (`local_models_pool_set`, `changePoolSettings()`, which the card also calls), because the choice belongs to this machine and not to the settings file. `set --hold-on-battery` writes the settings file, so it works with Maestro closed. `remove` also takes the id of an SSH remote that was deleted.
+
 ### `models tiers list|options|suggest|set|reset`
 
 The harness tier defaults: which model a `low`, `medium` or `high` task launches on, per harness (Settings -> Models -> System Two). Implemented in `src/cli/commands/models-tiers.ts`.

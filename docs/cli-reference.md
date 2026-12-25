@@ -7980,6 +7980,61 @@ Print the API key a harness sends to the model server, made on first use (requir
 maestro-cli models server key
 ```
 
+## `maestro-cli models pool`
+
+The Maestro Pool: your own computers running background text tasks for each other on the same local model
+
+## `maestro-cli models pool status`
+
+What each computer in the pool offers now, and every model the pool can run (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models pool status --json
+```
+
+## `maestro-cli models pool set`
+
+Share this computer with your others, or hold background model work on battery
+
+| Option                        | Description                                                                                    | Default |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- | ------- |
+| `--share <on\|off>`           | Whether your other computers may use this one's models (default off; requires the desktop app) | -       |
+| `--hold-on-battery <on\|off>` | Whether digests and semantic indexing wait for power (default on)                              | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                 | -       |
+
+```bash
+maestro-cli models pool set --share on
+maestro-cli models pool set --hold-on-battery off
+```
+
+## `maestro-cli models pool add <ssh-remote>`
+
+Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models pool add studio
+```
+
+## `maestro-cli models pool remove <ssh-remote>`
+
+Stop asking an SSH remote to run tasks (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models pool remove studio
+```
+
 ## `maestro-cli models tiers`
 
 Harness tier defaults: which model a low, medium or high task launches on, per harness

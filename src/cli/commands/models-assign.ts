@@ -14,6 +14,7 @@
 // desktop cannot be asked it still lists the assignments, and says why the
 // readiness column is empty.
 
+import { isPoolEndpointRef, POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import { withMaestroClient } from '../services/maestro-client';
 import {
 	readLocalModelAssignments,
@@ -101,7 +102,9 @@ export function resolveAssignmentSpec(
 	// and stores the full id, which is what the router looks up.
 	let assignment: LocalModelAssignment = parsed;
 	let endpointEnabled = true;
-	if (parsed.type === 'endpoint') {
+	if (parsed.type === 'endpoint' && isPoolEndpointRef(parsed.endpointId)) {
+		assignment = { ...parsed, endpointId: POOL_ENDPOINT_ID };
+	} else if (parsed.type === 'endpoint') {
 		const lookup = findLocalModelEndpoint(readLocalModelEndpoints(), parsed.endpointId);
 		if (!lookup.ok) return { ok: false, message: lookup.message };
 		assignment = { ...parsed, endpointId: lookup.endpoint.id };
@@ -247,7 +250,9 @@ export function resolveModelMapSlotSpec(
 	const parsed = parseModelMapSlotSpec(spec);
 	if (!parsed) return { ok: false, message: `A slot must be ${SLOT_SPEC_FORMS}. Got "${spec}".` };
 	let slot = parsed;
-	if (parsed.type === 'endpoint') {
+	if (parsed.type === 'endpoint' && isPoolEndpointRef(parsed.endpointId)) {
+		slot = { ...parsed, endpointId: POOL_ENDPOINT_ID };
+	} else if (parsed.type === 'endpoint') {
 		const lookup = findLocalModelEndpoint(readLocalModelEndpoints(), parsed.endpointId);
 		if (!lookup.ok) return { ok: false, message: lookup.message };
 		slot = { ...parsed, endpointId: lookup.endpoint.id };

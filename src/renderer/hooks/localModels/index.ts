@@ -47,6 +47,8 @@ export { useRunOnSources } from './useRunOnSources';
 export type { RunOnSourceProblem, RunOnSourcesState } from './useRunOnSources';
 export { useHarnessTierOptions } from './useHarnessTierOptions';
 export type { HarnessTierOptionsState } from './useHarnessTierOptions';
+export { useModelPool } from './useModelPool';
+export type { ModelPoolHookState } from './useModelPool';
 export { useSystemOne } from './useSystemOne';
 export type { SystemOneBusy, SystemOneHookState } from './useSystemOne';
 export { useSystemOneLedger } from './useSystemOneLedger';

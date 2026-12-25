@@ -156,6 +156,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'integrations',
 	},
+	localModelsHoldOnBattery: {
+		description:
+			'Hold background local model work while this computer runs on battery: Computer History digests on a local model, and semantic indexing. On by default. The work waits and continues when power returns. A task you started always runs, and work that another computer does is never held.',
+		type: 'boolean',
+		default: true,
+		category: 'integrations',
+	},
 	directorNotesSettings: {
 		description:
 			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state.",

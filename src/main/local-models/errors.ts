@@ -35,6 +35,8 @@ export type LocalModelErrorCode =
 	| 'model-unsupported'
 	| 'model-not-installed'
 	| 'generation-failed'
+	/** Background work that waits for power (`battery-hold.ts`). Nothing ran. */
+	| 'held-on-battery'
 	| 'cancelled';
 
 export interface LocalModelErrorOptions {

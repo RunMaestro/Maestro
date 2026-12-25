@@ -234,6 +234,8 @@ export interface MaestroSettings {
 	// Include Cue runs in the semantic index. Declared explicitly because the
 	// main process reads it (local-models/semantic-index-startup.ts).
 	semanticIndexCue: boolean;
+	// Hold background local model work while on battery (local-models/battery-hold.ts).
+	localModelsHoldOnBattery: boolean;
 	// When a finished turn is spoken about (off, unfocused, always). Declared
 	// explicitly because the main process reads it (local-models/spoken-notices.ts).
 	spokenNotices: SpokenNoticeMode;

@@ -125,6 +125,24 @@ beforeEach(() => {
 });
 
 describe('resolveTaskReadiness', () => {
+	it('reads the Maestro Pool as ready, unreachable or missing the model', async () => {
+		const read = (readPoolModel: NonNullable<ResolveTaskReadinessOptions['readPoolModel']>) => {
+			settings.set('localModelAssignments', {
+				'git-drafts': { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID },
+			});
+			return resolveTaskReadiness('git-drafts', healthy({ readPoolModel }));
+		};
+		await expect(
+			read(async () => ({ ok: true, detail: 'Runs on STUDIO.' }))
+		).resolves.toMatchObject({ state: 'ready', detail: 'Runs on STUDIO.' });
+		await expect(
+			read(async () => ({ ok: false, known: true, message: 'STUDIO is on battery.' }))
+		).resolves.toMatchObject({ state: 'unavailable', reason: 'endpoint-unreachable' });
+		await expect(
+			read(async () => ({ ok: false, known: false, message: 'Not served.' }))
+		).resolves.toMatchObject({ state: 'unavailable', reason: 'endpoint-model-missing' });
+	});
+
 	it('checks the mapped local model for inherited tasks and honors explicit overrides', async () => {
 		settings.set('modelMap', {
 			agent: { type: 'provider' },

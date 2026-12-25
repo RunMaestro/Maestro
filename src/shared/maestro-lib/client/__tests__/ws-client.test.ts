@@ -1549,6 +1549,29 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		describe('inference', () => {
+			it('sends the pool requests and answers unsupported from a host with no pool', async () => {
+				await expect(client.inference!.offer()).resolves.toMatchObject({
+					ok: false,
+					error: { code: 'unsupported' },
+				});
+				bridge.typed.set('pool_generate', reply('pool_generate_result', { ok: true, text: 'hi' }));
+				const job = {
+					jobId: 'j1',
+					model: 'm',
+					digest: 'd',
+					prompt: 'p',
+					maxTokens: 4,
+					temperature: 0,
+				};
+				await expect(client.inference!.generate(job)).resolves.toMatchObject({
+					ok: true,
+					value: { text: 'hi' },
+				});
+				expect(bridge.sent('pool_generate')[0]).toMatchObject({ job });
+			});
+		});
+
 		describe('usage.projectTokens', () => {
 			const projects = [{ provider: 'claude-code', projectPath: '/srv/app' }];
 			const record = {

@@ -98,6 +98,9 @@ import { routeTurnRequest } from '../../../local-models/route-turn';
 import { recordModelRoutingCorrectionRequest } from '../../../local-models/model-routing-corrections';
 import { testAgentRunOn } from '../../../local-models/run-on-test';
 import { listHarnessTierOptionsRequest } from '../../../local-models/tier-options';
+import { runningPoolJobs } from '../../../local-models/pool/pool-host';
+import { getPoolReport } from '../../../local-models/pool/pool-router';
+import { changePoolSettings } from '../../../local-models/pool/pool-settings';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -469,6 +472,40 @@ export function handleLocalModelsProxyCache(
 			return { usage: pruned.usage, pruned };
 		}
 		return { usage: await getTokenProxyCacheUsage() };
+	});
+}
+
+/**
+ * Handle local_models_pool_status - the Maestro Pool: whether this computer
+ * shares, what each member offers now, and every model the pool can run
+ * (`maestro-cli models pool status`). The same report the Maestro Pool card
+ * reads; it asks every member again and changes nothing.
+ */
+export function handleLocalModelsPoolStatus(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_pool_status_result', async () => ({
+		report: await getPoolReport(runningPoolJobs()),
+	}));
+}
+
+/**
+ * Handle local_models_pool_set - share this computer, or change which machines it
+ * may ask (`maestro-cli models pool set|add|remove`), through the function the
+ * card calls. CLI only: a browser reads the pool and never changes it.
+ */
+export function handleLocalModelsPoolSet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_pool_set_result', async () => {
+		if (client.cli !== true) {
+			throw new Error('The Maestro Pool is changed on the desktop app or with maestro-cli.');
+		}
+		return { settings: await changePoolSettings(message.change) };
 	});
 }
 

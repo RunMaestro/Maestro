@@ -17,6 +17,8 @@ let dir: string;
 let config: ComputerHistoryConfig;
 /** Whether the `history-digests` task is assigned a model. */
 let hasModel: boolean;
+/** Whether local work waits for power. */
+let held: boolean;
 const T0 = Date.parse('2026-10-03T14:15:00.000Z');
 const entry = {
 	file: 'segments/2026-10-03/1415Z.jsonl',
@@ -31,6 +33,7 @@ beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-digests-'));
 	config = defaultComputerHistoryConfig();
 	hasModel = true;
+	held = false;
 	// The segment a digest describes must still exist when it is written.
 	fs.mkdirSync(path.join(dir, 'segments', '2026-10-03'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'segments', '2026-10-03', '1415Z.jsonl'), '{}\n');
@@ -42,7 +45,9 @@ function scheduler(consult: ReturnType<typeof vi.fn>, localWriter?: ReturnType<t
 		getConfig: () => config,
 		getConsult: () => consult as never,
 		getLocalWriter: () =>
-			localWriter ? ({ hasModel: () => hasModel, write: localWriter } as never) : null,
+			localWriter
+				? ({ hasModel: () => hasModel, isHeld: async () => held, write: localWriter } as never)
+				: null,
 	});
 	s.start();
 	return s;
@@ -113,6 +118,56 @@ describe('DigestScheduler', () => {
 		await vi.waitFor(() => expect(s.status().lastError).toBe('Qwen3 1.7B is not downloaded.'));
 		expect(consult).not.toHaveBeenCalled();
 		expect(fs.existsSync(path.join(dir, 'digests'))).toBe(false);
+	});
+
+	it('keeps local digests queued on battery, and writes them once there is power', async () => {
+		config.digests = { enabled: true, source: 'local', agentId: null, rollup: false };
+		held = true;
+		const local = vi.fn(async () => ({
+			success: true,
+			answer: '# digest',
+			writtenBy: 'local model `m`',
+		}));
+		const s = scheduler(vi.fn(), local);
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().heldOnBattery).toBe(true), { interval: 5 });
+		expect(s.status().pending).toBe(1);
+		expect(local).not.toHaveBeenCalled();
+
+		held = false;
+		// A later segment starts the queue again, as the tick does.
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().pending).toBe(0), { interval: 5 });
+		expect(local).toHaveBeenCalled();
+		expect(s.status().heldOnBattery).toBe(false);
+	});
+
+	it('keeps a digest the writer had to hold after all, and writes it later', async () => {
+		config.digests = { enabled: true, source: 'local', agentId: null, rollup: false };
+		const local = vi
+			.fn()
+			.mockResolvedValueOnce({ success: false, held: true, error: 'Waiting for power.' })
+			.mockResolvedValue({ success: true, answer: '# digest', writtenBy: 'local model `m`' });
+		const s = scheduler(vi.fn(), local);
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().heldOnBattery).toBe(true), { interval: 5 });
+		expect(s.status()).toMatchObject({ pending: 1, lastError: null });
+
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().pending).toBe(0), { interval: 5 });
+		await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'digests'))).toBe(true), {
+			interval: 5,
+		});
+	});
+
+	it('never holds a digest an agent writes', async () => {
+		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1', rollup: false };
+		held = true;
+		const consult = vi.fn(async () => ({ success: true, answer: '# digest' }));
+		const s = scheduler(consult, vi.fn());
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalled(), { interval: 5 });
+		expect(s.status().heldOnBattery).toBe(false);
 	});
 
 	it('the local source with no model assigned asks nobody, like an agent source with no agent', async () => {

@@ -470,6 +470,9 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 						{config.digests.enabled && status?.digests && (
 							<p className="text-xs-plus opacity-55">
 								{`Last 15-minute digest: ${status.digests.last15mAt ? new Date(status.digests.last15mAt).toLocaleString() : 'none yet'}. Last roll-up: ${status.digests.lastRollupAt ? new Date(status.digests.lastRollupAt).toLocaleString() : 'none yet'}.`}
+								{status.digests.heldOnBattery
+									? ` ${status.digests.pending} waiting until this computer has power.`
+									: ''}
 								{status.digests.lastError ? ` Last error: ${status.digests.lastError}` : ''}
 							</p>
 						)}
