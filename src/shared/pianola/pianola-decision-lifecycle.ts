@@ -21,16 +21,50 @@ export interface PianolaDecisionResolution {
 /** `nextAction` of an ask the human closed without replying. */
 export const PIANOLA_DISMISSED_ACTION = 'Dismissed by the human without a reply';
 
+/** A delivery or a handoff is only worth raising once nothing has settled it for this long. */
+const SETTLE_GRACE_MS = 15_000;
+/** How long a manager gets when the handoff never recorded its own deadline. */
+const HANDOFF_DEADLINE_MS = 60_000;
+
 /**
- * Whether a tracked decision needs the human now: an open question, or an answer
- * whose arrival nobody can confirm. The status is authoritative; the recorded
- * reason keeps saying "handed off" after a manager let the deadline pass.
+ * Whether a tracked decision needs the human now: an open question, or one whose
+ * answer or handoff stalled. The status is authoritative; the recorded reason
+ * keeps saying "handed off" after a manager let the deadline pass. A lapsed
+ * handoff counts even before the worker notices, because the worker may be gone.
  */
-export function isAwaitingHuman(record: PianolaDecisionRecord): boolean {
+export function isAwaitingHuman(record: PianolaDecisionRecord, now: number): boolean {
 	const life = record.lifecycle;
 	if (!life || record.dryRun) return false;
+	const updatedAt = Date.parse(life.updatedAt);
+	switch (life.status) {
+		case 'waiting_human':
+			return true;
+		case 'mira_processing':
+			return now > (life.deadlineAt ?? updatedAt + HANDOFF_DEADLINE_MS) + SETTLE_GRACE_MS;
+		case 'blocked':
+			// An accepted answer waits on the agent, not on the human.
+			return (
+				!(life.phase === 'answer' && life.delivery === 'accepted') &&
+				now > updatedAt + SETTLE_GRACE_MS
+			);
+		default:
+			return false;
+	}
+}
+
+/** A question parked by pausing the watch or its chat. Nobody has answered it. */
+export function isParkedAsk({ lifecycle: life, dryRun }: PianolaDecisionRecord): boolean {
+	return !dryRun && life?.status === 'paused' && !life.acknowledgedAt;
+}
+
+/** Whether the human may close it unanswered: open, and no answer possibly on its way. */
+export function isDismissible({ lifecycle: life, dryRun }: PianolaDecisionRecord): boolean {
 	return (
-		life.status === 'waiting_human' || (life.status === 'blocked' && life.delivery === 'unknown')
+		!!life &&
+		!dryRun &&
+		life.status !== 'done' &&
+		!life.acknowledgedAt &&
+		(life.phase !== 'answer' || life.delivery === 'rejected')
 	);
 }
 

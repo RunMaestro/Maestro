@@ -14,6 +14,7 @@ import {
 	type PianolaScopeDeliveryResult,
 } from '../../shared/pianola/pianola-scope-cycle';
 import {
+	isDismissible,
 	PIANOLA_DISMISSED_ACTION,
 	updatePianolaDecision,
 	type PianolaDecisionActor,
@@ -370,11 +371,7 @@ async function dismissPianolaDecision(
 	const life = record?.lifecycle;
 	if (!record || !life || record.dryRun || life.status === 'done' || life.acknowledgedAt)
 		throw new Error('Decision is no longer pending');
-	if (
-		!['waiting_human', 'paused'].includes(life.status) ||
-		(life.phase === 'answer' && life.delivery !== 'rejected')
-	)
-		throw new Error('An answer to this ask is already on its way');
+	if (!isDismissible(record)) throw new Error('An answer to this ask is already on its way');
 	const now = new Date().toISOString();
 	await (store.appendDecisionAsync ?? store.appendDecision)(
 		updatePianolaDecision(

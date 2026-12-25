@@ -46,13 +46,23 @@ const QUESTION_PHRASES = [
 ];
 
 /**
- * A sign-off that ends finished work ("Let me know if you need anything else.").
- * It invites, it does not ask, so it must not turn every completed turn into an
- * escalation. Only the generic object is matched: "let me know if you want me to
- * delete it" and "let me know how to proceed" still read as questions.
+ * The whole last sentence of a message, when it is one of a few stock sign-offs
+ * ("Let me know if you need anything else."). Nothing may follow the generic
+ * object: "any questions about the schema" or "anything else before I merge"
+ * still read as questions.
  */
-const COURTESY_CLOSER_RE =
-	/\blet me know if (?:you(?:'d| would)? (?:need|want|have|like)|there(?:'s| is)) (?:any|anything|something)\b[^.?!\n]*[.!]?/g;
+const SIGN_OFF_RE =
+	/(?:^|[.!?\n])\s*(?:please )?let me know if (?:you(?:['’]d| would)? (?:need|want|have|like)|there(?:['’]s| is)) (?:anything else|any (?:(?:other|further|more) )?questions)[.!]*\s*$/;
+
+/**
+ * Drop a stock sign-off, so that finished work does not escalate. When anything
+ * before it might be an ask, the text stays whole: a dropped question costs the
+ * user more than an extra one.
+ */
+function withoutSignOff(lower: string): string {
+	const rest = lower.replace(SIGN_OFF_RE, '');
+	return rest.includes('?') || looksLikeAsking(rest) ? lower : rest;
+}
 
 /** Phrases that suggest the agent is blocked / cannot proceed without the user. */
 const BLOCKED_PHRASES = [
@@ -164,7 +174,7 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 	// A high-risk turn keeps every cue: a sign-off after "I'll drop the table"
 	// still has to reach the human.
 	const hasQuestionPhrase = containsAny(
-		turnRisk === 'high' ? lower : lower.replace(COURTESY_CLOSER_RE, ''),
+		turnRisk === 'high' ? lower : withoutSignOff(lower),
 		QUESTION_PHRASES
 	);
 	const hasBlockedPhrase = containsAny(lower, BLOCKED_PHRASES);

@@ -221,6 +221,7 @@ describe('portfolio derivation', () => {
 				status: 'waiting_human',
 				phase: 'none',
 				delivery: 'not_sent',
+				updatedAt: decision.timestamp,
 				...lifecycle,
 			} as PianolaDecisionRecord['lifecycle'],
 		});
@@ -240,7 +241,34 @@ describe('portfolio derivation', () => {
 					phase: 'answer',
 					delivery: 'unknown',
 				}),
-				tracked('manager-deciding', { status: 'mira_processing', phase: 'judgment' }),
+				tracked('manager-deciding', {
+					status: 'mira_processing',
+					phase: 'judgment',
+					deadlineAt: Date.parse(now) + 1000,
+				}),
+				tracked('manager-gone', {
+					status: 'mira_processing',
+					phase: 'judgment',
+					deadlineAt: Date.parse(now) - 60_000,
+				}),
+				{ ...tracked('chat-was-away', { status: 'blocked' }), timestamp: now },
+				{ ...tracked('watch-paused', { status: 'paused' }), timestamp: now },
+				{
+					...tracked('rule-answer-refused', {
+						status: 'blocked',
+						phase: 'answer',
+						delivery: 'rejected',
+					}),
+					timestamp: now,
+				},
+				{
+					...tracked('rule-answer-accepted', {
+						status: 'blocked',
+						phase: 'answer',
+						delivery: 'accepted',
+					}),
+					timestamp: now,
+				},
 				tracked('answered-in-chat', { status: 'agent_running' }),
 				tracked('settled', { status: 'done' }),
 				{ ...tracked('dry-run', {}), dryRun: true },
@@ -252,6 +280,10 @@ describe('portfolio derivation', () => {
 			'old-but-open',
 			'manager-let-it-lapse',
 			'delivery-unconfirmed',
+			'manager-gone',
+			'chat-was-away',
+			'watch-paused',
+			'rule-answer-refused',
 		]);
 	});
 });

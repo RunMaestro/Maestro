@@ -25,6 +25,7 @@ function setup(life: Partial<PianolaDecisionLifecycle> = {}) {
 				nextActor: 'human',
 				phase: 'none',
 				delivery: 'not_sent',
+				updatedAt: '2026-01-01T00:00:00.000Z',
 				source: { kind: 'unknown' },
 				...life,
 			},
@@ -50,6 +51,14 @@ describe('dismissing an ask', () => {
 		['an open ask', {}],
 		['an ask whose answer the chat refused', { phase: 'answer', delivery: 'rejected' }],
 		['an ask from a paused watch', { status: 'paused' }],
+		[
+			'a rule answer that never got through',
+			{ status: 'blocked', phase: 'answer', delivery: 'rejected' },
+		],
+		[
+			'an ask the manager never settled',
+			{ status: 'mira_processing', phase: 'judgment', delivery: 'accepted' },
+		],
 	] as const)('closes %s as the human and sends nothing', async (_name, life) => {
 		const { records, executeCommand, dismiss } = setup(life);
 		await expect(dismiss()).resolves.toEqual({ status: 'accepted' });
@@ -57,7 +66,7 @@ describe('dismissing an ask', () => {
 			status: 'done',
 			source: { kind: 'human', actorId: 'desktop' },
 		});
-		expect(isAwaitingHuman(records[0])).toBe(false);
+		expect(isAwaitingHuman(records[0], Date.now())).toBe(false);
 		expect(executeCommand).not.toHaveBeenCalled();
 		await expect(dismiss()).rejects.toThrow('no longer pending');
 	});
@@ -70,6 +79,6 @@ describe('dismissing an ask', () => {
 		await expect(open.dismiss(human, { answer: 'Yes' })).rejects.toThrow('no answer');
 		const sent = setup({ status: 'blocked', phase: 'answer', delivery: 'unknown' });
 		await expect(sent.dismiss()).rejects.toThrow('already on its way');
-		expect(isAwaitingHuman(sent.records[0])).toBe(true);
+		expect(isAwaitingHuman(sent.records[0], Date.now())).toBe(true);
 	});
 });

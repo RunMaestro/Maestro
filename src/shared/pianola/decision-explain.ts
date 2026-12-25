@@ -78,13 +78,17 @@ export function explainDecision(
 		if (life.status === 'done' && life.source.kind === 'human' && !answered)
 			return { outcome: 'dismissed', why: 'You closed it without a reply.' };
 		if (life.status === 'mira_processing') return { outcome: 'deciding', why };
-		if (life.status === 'blocked' && life.delivery === 'unknown')
+		if (
+			life.status === 'blocked' &&
+			life.phase === 'answer' &&
+			(life.delivery === 'unknown' || life.delivery === 'intent')
+		)
 			return {
 				outcome: 'unconfirmed',
 				why: 'An answer was sent, but nothing confirms it arrived. Check the chat before you reply again.',
 				...(answered ? { sent: decision.answer } : {}),
 			};
-		if (life.status === 'waiting_human')
+		if (life.status === 'waiting_human' || (life.status === 'blocked' && life.phase !== 'answer'))
 			return {
 				outcome: 'waiting',
 				why:

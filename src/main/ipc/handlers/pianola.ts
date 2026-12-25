@@ -351,7 +351,13 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const all = store.readDecisions();
 			if (limit === undefined || limit < 0 || all.length <= limit) return all;
 			const cut = all.length - limit;
-			return [...all.slice(0, cut).filter(lifecycle.isAwaitingHuman), ...all.slice(cut)];
+			const now = Date.now();
+			const open = all
+				.slice(0, cut)
+				.filter(
+					(record) => lifecycle.isAwaitingHuman(record, now) || lifecycle.isParkedAsk(record)
+				);
+			return [...open, ...all.slice(cut)];
 		}
 	);
 	const wrappedGetSuggestions = withIpcErrorLogging(

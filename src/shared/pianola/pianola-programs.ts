@@ -4,7 +4,7 @@ import type { PianolaSupervisedTarget } from './storage';
 import type { ProgramLoopMemo } from './pianola-program-loop';
 import type { AgentRun } from '../agent-run/types';
 import { isRecord } from '../typeGuards';
-import { isAwaitingHuman } from './pianola-decision-lifecycle';
+import { isAwaitingHuman, isParkedAsk } from './pianola-decision-lifecycle';
 
 export type PianolaProgramStatus = 'active' | 'paused';
 export interface PianolaProgramRole {
@@ -316,14 +316,20 @@ export function derivePianolaBrief(
 					completedAt: run.completedAt ?? generatedAt,
 				});
 		}
-	for (const decision of decisions)
-		if (
-			decision.lifecycle
-				? isAwaitingHuman(decision)
-				: decision.decision.action === 'escalate' &&
-					!/handed off/i.test(decision.decision.reason) &&
-					Date.parse(decision.timestamp) >= since
-		)
+	const now = Date.parse(generatedAt);
+	for (const decision of decisions) {
+		const recent = Date.parse(decision.timestamp) >= since;
+		const { lifecycle: life } = decision;
+		// A blocked ask may belong to a chat that is closed for good, and a parked one
+		// may have been answered unseen, so those two age out. An open question never does.
+		const open = !life
+			? recent &&
+				decision.decision.action === 'escalate' &&
+				!/handed off/i.test(decision.decision.reason)
+			: isAwaitingHuman(decision, now)
+				? recent || life.status !== 'blocked' || life.delivery === 'unknown'
+				: recent && isParkedAsk(decision);
+		if (open)
 			needsMe.push({
 				kind: 'escalation',
 				id: decision.id,
@@ -334,6 +340,7 @@ export function derivePianolaBrief(
 				detail: decision.decision.reason,
 				since: decision.timestamp,
 			});
+	}
 	return {
 		generatedAt,
 		needsMe,

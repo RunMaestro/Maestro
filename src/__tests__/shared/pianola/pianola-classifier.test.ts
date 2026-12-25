@@ -426,7 +426,8 @@ describe('classifyMessages - sign-offs', () => {
 	it.each([
 		'The guide is finished. Let me know if you want anything else.',
 		'All green. Let me know if you have any questions!',
-		"Shipped the fix. Let me know if there's anything to change.",
+		"Shipped the fix. Please let me know if there's anything else.",
+		'Shipped the fix. Let me know if you have any further questions.',
 	])('does not read a finished turn as a question: %s', (text) => {
 		expect(classifyMessages([msg('assistant', text)]).kind).toBe('none');
 	});
@@ -435,6 +436,20 @@ describe('classifyMessages - sign-offs', () => {
 		'Let me know if you want me to remove the old module.',
 		'Let me know how to proceed.',
 		'Should I also update the docs? Let me know if you need anything else.',
+		"Shipped the fix. Let me know if there's anything to change.",
+		'Let me know if you want any of these changes applied.',
+		'I drafted two options, A and B. Let me know if you have any preference between them.',
+		'Here is the plan. Let me know if you have any concerns and I will start.',
+		'Let me know if you want something different before I merge this.',
+		'Let me know if you would like any of the old modules removed.',
+		"Let me know if there's anything you want changed before I continue.",
+		// A stock sign-off counts only as the whole last sentence, with nothing asked before it.
+		'Let me know if you have any questions about the schema.',
+		'Let me know if you need anything else before I merge this.',
+		'Let me know if you have any questions. I will start on the migration after that.',
+		'Is Friday fine? I can move it. Let me know if you need anything else.',
+		'Tell me which one to use. Let me know if you have any questions.',
+		'Pick a name and let me know if you have any questions.',
 	])('still reads a real invitation to decide as a question: %s', (text) => {
 		expect(classifyMessages([msg('assistant', text)]).kind).toBe('question');
 	});
@@ -442,7 +457,7 @@ describe('classifyMessages - sign-offs', () => {
 	it('keeps a sign-off after high-risk intent in front of the human', () => {
 		const c = classifyMessages([
 			msg('assistant', 'I will run DROP DATABASE shop next.'),
-			msg('assistant', 'Let me know if you want anything changed.'),
+			msg('assistant', 'Let me know if you need anything else.'),
 		]);
 		expect(decide(c, []).action).toBe('escalate');
 		expect(c.risk).toBe('high');
