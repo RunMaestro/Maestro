@@ -16,6 +16,9 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 import { isStudioProjectThread } from '../../utils/studioThreads';
 import { withFoldedWorktreeChildren } from '../../utils/sidebarRowOrder';
+import { STUDIO_STATUS_WORDS, studioStatus, type StudioStatus } from '../../utils/studioStatus';
+import { StudioStatusMark, StudioStatusWord } from './StudioStatus';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
 /**
  * How much of the status color the initials badge is filled with. The active
@@ -34,6 +37,9 @@ interface SkinnySessionTooltipProps {
 	isInBatch: boolean;
 	contextWarningYellowThreshold: number;
 	contextWarningRedThreshold: number;
+	/** Studio: the badge's state, named. The rail itself has no room for the word. */
+	status: StudioStatus | null;
+	provider?: string;
 }
 
 function SkinnySessionTooltip({
@@ -43,6 +49,8 @@ function SkinnySessionTooltip({
 	gitFileCount,
 	groupName,
 	isInBatch,
+	status,
+	provider,
 	contextWarningYellowThreshold,
 	contextWarningRedThreshold,
 }: SkinnySessionTooltipProps) {
@@ -69,12 +77,22 @@ function SkinnySessionTooltip({
 				...elevatedSurfaceStyle(theme),
 			}}
 		>
+			{status && (
+				<div
+					className="flex items-center gap-1.5 mb-1.5 text-xs font-medium"
+					style={{ color: theme.colors.textMain }}
+				>
+					<StudioStatusMark status={status} theme={theme} />
+					<StudioStatusWord status={status} theme={theme} />
+				</div>
+			)}
 			<SessionTooltipContent
 				session={session}
 				theme={theme}
 				gitFileCount={gitFileCount}
 				groupName={groupName}
 				isInBatch={isInBatch}
+				provider={provider}
 				contextWarningYellowThreshold={contextWarningYellowThreshold}
 				contextWarningRedThreshold={contextWarningRedThreshold}
 			/>
@@ -169,6 +187,9 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 						: getStatusColor(session.state, theme);
 				const shouldPulse = session.state === 'busy' || isBusyOffState;
 				const isActive = activeSessionId === session.id;
+				const status = projectThreads
+					? studioStatus(session, { isActive, working: isBusyOffState })
+					: null;
 				// Hollow means "no provider session yet": an outline, never a fill.
 				const isHollow = isUnboundClaude && !isBusyOffState;
 				const statusTitle =
@@ -201,7 +222,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 						data-rail-divider={(index > 0 && index === firstAgent) || undefined}
 						role="button"
 						tabIndex={0}
-						aria-label={`Switch to ${session.name}`}
+						aria-label={`Switch to ${session.name}${status ? `, ${STUDIO_STATUS_WORDS[status]}` : ''}`}
 						onMouseEnter={(e) => setHovered({ sessionId: session.id, anchor: e.currentTarget })}
 						onMouseLeave={() =>
 							setHovered((prev) => (prev?.sessionId === session.id ? null : prev))
@@ -299,6 +320,8 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 								gitFileCount={getFileCount(session.id)}
 								groupName={groups.find((g) => g.id === session.groupId)?.name}
 								isInBatch={isInBatch}
+								status={status}
+								provider={projectThreads ? getAgentDisplayName(session.toolType) : undefined}
 								contextWarningYellowThreshold={contextWarningYellowThreshold}
 								contextWarningRedThreshold={contextWarningRedThreshold}
 							/>

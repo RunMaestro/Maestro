@@ -23,6 +23,8 @@ export interface AnchoredMenuPopoverProps extends Omit<
 	gap?: number;
 	placement?: AnchoredMenuPlacement;
 	align?: AnchoredMenuAlign;
+	/** See `AnchoredMenuOptions.clearOf`. */
+	clearOf?: string;
 	minWidth?: number | string;
 	maxWidth?: number | string;
 	children: React.ReactNode;
@@ -43,6 +45,7 @@ export function AnchoredMenuPopover({
 	gap = 4,
 	placement = 'below',
 	align = 'end',
+	clearOf,
 	minWidth,
 	maxWidth,
 	className,
@@ -56,6 +59,7 @@ export function AnchoredMenuPopover({
 		placement,
 		align,
 		contentKey,
+		clearOf,
 	});
 
 	useEventListener(

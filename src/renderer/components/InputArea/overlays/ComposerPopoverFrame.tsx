@@ -19,6 +19,8 @@ export interface ComposerPopoverFrameProps {
 	listStyle?: React.CSSProperties;
 	/** Optional header rendered above the scrollable list (tabs, title, filter input). */
 	header?: ReactNode;
+	/** Optional line under the scrollable list, always in view. */
+	footer?: ReactNode;
 	children: ReactNode;
 }
 
@@ -28,6 +30,7 @@ export function ComposerPopoverFrame({
 	listClassName = 'overflow-y-auto max-h-56 scrollbar-thin',
 	listStyle,
 	header,
+	footer,
 	children,
 }: ComposerPopoverFrameProps) {
 	// A menu that opens under a resting pointer must not take its selection from
@@ -45,6 +48,7 @@ export function ComposerPopoverFrame({
 			<div className={listClassName} style={listStyle}>
 				{children}
 			</div>
+			{footer}
 		</div>
 	);
 }

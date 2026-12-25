@@ -434,6 +434,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels = NO_OPTIONS,
 		daybreak,
 		onDaybreakChange,
@@ -889,6 +891,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentModel,
 		currentEffort,
 		lastReportedModel: activeTab?.lastReportedModel,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,

@@ -102,6 +102,51 @@ html[data-studio] [data-composer-popover][data-pointer-idle] {
 	pointer-events: none;
 }
 
+/* Commands sit under the name of where they come from, which stays in view
+   while its group scrolls; the line below says how many there are. */
+html[data-studio] [data-studio-slash-source] {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 8px 12px 4px;
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+	background-color: inherit;
+}
+
+html[data-studio] [data-composer-popover] :has(> [data-studio-slash-source]) {
+	background-color: inherit;
+
+	& > button {
+		scroll-margin-top: 32px;
+	}
+}
+
+html[data-studio] [data-studio-slash-origin] {
+	float: right;
+	font: 400 var(--studio-label)/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-slash-footer] {
+	padding: 6px 12px;
+	border-top: 1px solid var(--studio-line);
+	font: 400 var(--studio-label)/1.4 var(--studio-ui);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-model-menu-portal] button[aria-label='Refresh model list'] {
+	color: var(--studio-muted) !important;
+	opacity: 1;
+}
+
+/* The "Default" row says what it stands for, or who decides. */
+html[data-studio] [data-studio-default-note] {
+	flex: none;
+	font-size: var(--studio-label);
+	color: var(--studio-muted);
+}
+
 html[data-studio]
 	:is([data-panel], [data-composer], [data-studio-empty], [data-studio-mobile-composer-dock])
 	button:focus-visible {
@@ -210,7 +255,8 @@ html[data-studio] [data-panel-header] button svg {
    typeface. Use the same scale for the menu as for its trigger. */
 html[data-studio]:not([data-phone])
 	:is(
-		[data-studio-header-more-menu],
+		[data-testid='session-context-menu'],
+		[data-testid='session-context-flyout'],
 		[data-studio-tab-overflow-menu],
 		[data-new-tab-menu],
 		[data-studio-composer-options],
@@ -581,12 +627,6 @@ html[data-studio] .session-row:not([data-row-active]) [data-row-recent-tab] {
 	display: none;
 }
 
-/* An agent with news: its name at full text color beside the dot (one marker
-   for unread, not bold as well). */
-html[data-studio] .session-row:has([data-unread-badge]) .row-name {
-	color: var(--text-main) !important;
-}
-
 html[data-studio] .session-row .row-title {
 	flex: 0 1 auto;
 	min-width: 0;
@@ -603,11 +643,13 @@ html[data-studio] .session-row .row-actions {
 	grid-row: 1;
 }
 
-/* Hover swaps the date for the row's badges and bookmark toggle in the same
-   slot at the right edge, so nothing else in the row moves; the status dot
-   (the last action) stays put either way. */
-html[data-studio] .session-row:not(:hover) .row-actions > :not(:last-child),
-html[data-studio] .session-row:hover [data-row-recent-at] {
+/* Hover swaps the date for the row's badges and its menu button in the same
+   slot at the right edge. A state's word stays: it matters more than the date. */
+html[data-studio]:not([data-phone])
+	[data-panel='left']
+	[data-nav-key]:not(:hover, :focus-within)
+	> .row-actions,
+html[data-studio] .session-row:is(:hover, :focus-within) [data-row-recent-at] {
 	display: none;
 }
 
@@ -616,26 +658,12 @@ html[data-studio] .session-row[data-row-active] {
 	box-shadow: inset 2px 0 0 var(--accent-color);
 }
 
-html[data-studio] .session-row:not([data-row-active]) .row-name {
+html[data-studio] .session-row:not([data-row-active], :has([data-row-status])) .row-name {
 	color: var(--studio-muted) !important;
 }
 
 html[data-studio] .session-row:not([data-row-active]):hover .row-name {
 	color: var(--text-main) !important;
-}
-
-/* One meaning per dot. A ready agent shows none; busy, waiting, and error keep
-   their theme color (and busy keeps its pulse); unread is a single accent dot
-   in the same spot, the way Codex marks a thread with news. */
-html[data-studio] [data-status-rest] {
-	visibility: hidden;
-}
-
-html[data-studio] [data-unread-badge] {
-	inset: 0 !important;
-	width: 0.5rem !important;
-	height: 0.5rem !important;
-	background-color: var(--accent-color) !important;
 }
 
 /* Section labels (groups, Starred, Group Chats): keep custom group headers
@@ -2196,18 +2224,15 @@ html[data-studio] [data-composer-card] [data-composer-pickers]:empty {
 	display: none;
 }
 
-/* These live in the "+" menu (StudioComposerMenu) while Studio is on, except
-   the Thinking toggle when active (live or sticky) so the user always sees
-   when reasoning display is enabled and can cycle it in one click. */
+/* These live in the "+" menu (StudioComposerMenu) while Studio is on. The
+   Thinking pill stays on the row in every state: it is the one switch for it. */
 html[data-studio]
 	[data-composer-card]:has([data-studio-composer-menu])
-	:is([data-composer-tool], [data-composer-toggle]:not([data-thinking-active='true'])) {
+	:is([data-composer-tool], [data-composer-toggle]:not([data-composer-toggle='thinking'])) {
 	display: none !important;
 }
 
-html[data-studio]
-	[data-composer-card]
-	[data-composer-toggle='thinking'][data-thinking-active='true'] {
+html[data-studio] [data-composer-card] [data-composer-toggle='thinking'] {
 	order: 4;
 	font-size: var(--studio-label);
 	opacity: 1;
@@ -2431,15 +2456,6 @@ html[data-studio][data-phone='true'] {
 		border-bottom-color: var(--studio-line-strong) !important;
 		border-radius: 12px !important;
 	}
-}
-
-/* The menu's first line says which row it acts on. */
-html[data-studio] [data-testid='session-context-menu'] > div:first-child {
-	font: 600 var(--studio-label)/1.4 var(--studio-ui);
-	letter-spacing: normal;
-	text-transform: none;
-	opacity: 1;
-	color: var(--studio-muted) !important;
 }
 
 /* The busy line docks to the top edge of the composer card like a tab
@@ -2815,26 +2831,10 @@ html[data-studio] [data-tour='tab-bar'] [data-tab-label] {
 	text-overflow: ellipsis;
 }
 
-/* Working, not erroring: a busy agent's dot becomes a small accent ring that
-   spins, so it cannot be mistaken for the red of an error. */
 @keyframes studio-spin {
 	to {
 		transform: rotate(360deg);
 	}
-}
-
-html[data-studio] [data-status-busy] {
-	width: 0.6875rem !important;
-	height: 0.6875rem !important;
-	background-color: transparent !important;
-	box-shadow: none !important;
-	border: 2px solid var(--accent-color);
-	border-top-color: transparent;
-	animation: studio-spin 0.9s linear infinite;
-}
-
-html[data-studio] .session-row .animate-ping {
-	display: none;
 }
 
 /* The running tool call: its pulse dot becomes the same spinner; the working
@@ -3092,7 +3092,8 @@ html[data-studio]
 		gap: 0.25rem;
 	}
 
-	html[data-studio]:not([data-phone]) [data-studio-thread-time]:not(:has(svg)),
+	html[data-studio]:not([data-phone])
+		[data-studio-thread-time]:not(:has(svg, [data-studio-status-word])),
 	html[data-studio] .session-row [data-row-recent-at] {
 		display: none;
 	}
@@ -3102,53 +3103,43 @@ html[data-studio]
    LEFT BAR DETAILS
    --------------------------------------------------------------------------- */
 
-/* One status column. Every agent row keeps a fixed slot before its name for
-   the agent's single status mark, so names start on one edge and the marks
-   line up down the list: a spinner while it works, the waiting or error color
-   when it needs you, an accent dot when it has news, nothing when it is idle.
-   The slot lines up with the leading icons of the starred and group chat rows
-   below. (The unread badge's own corner dot is not needed: the status mark
-   carries it.) */
-html[data-studio] .session-row {
-	position: relative;
-	padding-left: 1.5rem;
-}
-
-html[data-studio] .session-row .row-actions > :last-child {
-	position: absolute !important;
-	left: 0.6875rem;
-	top: 0.875rem;
-	margin: 0 !important;
-}
-
-/* The status takes the agent icon's slot instead of squeezing a second
-   symbol between the active edge and the icon. */
-html[data-studio]:not([data-phone]) .session-row:has([data-studio-agent-icon]) {
+/* One leading slot per row, on the same edge as the icons of the threads
+   above: what the row is at rest, or its state. The state's word sits where
+   the date was, so no mark has to be learned. */
+html[data-studio]:not([data-phone]) .session-row {
 	padding-left: 6.5px;
 	padding-block: 6px;
 }
 
-html[data-studio]:not([data-phone]) .session-row [data-studio-agent-icon] svg {
+html[data-studio] [data-nav-key] [data-studio-agent-icon] {
 	width: 15px;
 	height: 15px;
 }
 
-html[data-studio]:not([data-phone])
-	.session-row:is(:has([data-unread-badge]), :not(:has([data-status-rest])))
-	[data-studio-agent-icon] {
-	visibility: hidden;
+html[data-studio] [data-nav-key] [data-studio-agent-icon] > .lucide-bot {
+	width: 15px;
+	height: 15px;
 }
 
-html[data-studio]:not([data-phone])
-	.session-row:has([data-studio-agent-icon])
-	.row-actions
-	> :last-child {
-	left: 6.5px;
-	top: 6px;
-	width: 15px;
-	height: 20px;
-	display: grid;
-	place-items: center;
+html[data-studio] [data-nav-key] > .row-main {
+	display: flex;
+	align-items: center;
+	column-gap: 0.5rem;
+}
+
+html[data-studio] [data-nav-key] > .row-main > .row-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+
+html[data-studio] [data-row-status] {
+	order: 2;
+	flex: none;
+	margin-left: auto;
+	font-size: var(--studio-label);
+	line-height: 1.4;
+	white-space: nowrap;
+	color: var(--studio-muted);
 }
 
 html[data-studio]:not([data-phone]) .session-row .row-title {
@@ -3162,24 +3153,11 @@ html[data-studio]:not([data-phone]) .session-row .row-main {
 }
 
 /* Preserve the identity before the optional tab subtitle. */
-html[data-studio]:not([data-phone]) .session-row[data-row-active] .row-title {
+html[data-studio]:not([data-phone])
+	.session-row[data-row-active]:not(:has([data-row-status]))
+	.row-title {
 	flex: none;
 	max-width: 68%;
-}
-
-html[data-studio]:not([data-phone]) .session-row [data-status-busy] {
-	width: 12px !important;
-	height: 12px !important;
-}
-
-html[data-studio] .session-row [data-unread-badge] {
-	display: none;
-}
-
-html[data-studio] .session-row:has([data-unread-badge]) [data-status-rest] {
-	visibility: visible;
-	border: 0 !important;
-	background-color: var(--accent-color) !important;
 }
 
 /* The Pinned label above it already says what the manager agent is. */
@@ -3283,11 +3261,7 @@ html[data-studio][data-theme-mode='light'] .status-pill-container :is(span, butt
 }
 
 html[data-studio][data-theme-mode='light']
-	:is(
-		[data-status-busy],
-		[data-log-activity] .animate-pulse,
-		.status-pill-container .animate-pulse
-	) {
+	:is([data-log-activity] .animate-pulse, .status-pill-container .animate-pulse) {
 	border-width: 2.5px !important;
 }
 
@@ -3444,6 +3418,12 @@ html[data-studio] [data-panel='left'] [title='Unread messages'] {
    The active tab's progress at the end of the transcript: the Left Bar's
    spinner, a label with a soft moving sheen, and the elapsed time.
    --------------------------------------------------------------------------- */
+
+/* The label can take two lines on a phone; the clock keeps to one. */
+html[data-studio] [data-studio-working] > [data-studio-working-label] + * {
+	flex: none;
+	white-space: nowrap;
+}
 
 html[data-studio] [data-studio-spinner] {
 	width: 0.75rem;
@@ -4085,7 +4065,8 @@ html[data-studio] [data-composer-card] {
 		gap: 3px;
 	}
 
-	html[data-studio]:not([data-phone]) [data-composer-pickers] button > svg:first-child {
+	html[data-studio]:not([data-phone]) [data-composer-pickers] button > svg:first-child,
+	html[data-studio]:not([data-phone]) [data-studio-pill-tail] {
 		display: none;
 	}
 
@@ -4128,10 +4109,67 @@ html[data-studio] [data-header-tool][aria-expanded='true'] svg {
 	color: var(--text-main) !important;
 }
 
-/* Menu rows take the Studio wash on hover and on keyboard focus; the white
-   wash they carry otherwise cannot show on a light theme. */
-html[data-studio] [data-studio-header-more-menu] > [role='menuitem']:is(:hover, :focus) {
-	background-color: var(--studio-hover) !important;
+/* The thread and agent menu, from a row or from the header: three short
+   groups, with the rarer actions one level down. */
+html[data-studio] [data-studio-session-menu] {
+	font: 500 var(--studio-name)/1.4 var(--studio-ui);
+
+	& button[role='menuitem'] {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		width: 100%;
+		padding: 6px 12px;
+		text-align: left;
+		outline: none;
+
+		&:is(:focus, [aria-expanded='true']):not(:disabled) {
+			background-color: var(--studio-active);
+		}
+
+		@media (hover: hover) {
+			&:hover:not(:disabled) {
+				background-color: var(--studio-active);
+			}
+		}
+
+		&:disabled {
+			opacity: 0.45;
+			cursor: default;
+		}
+	}
+
+	& [data-menu-trailing] {
+		flex: none;
+		margin-left: 12px;
+		font-size: var(--studio-label);
+		color: var(--studio-muted);
+	}
+
+	& [data-studio-menu-title] {
+		max-width: 16rem;
+		padding: 5px 12px 7px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--studio-label);
+		color: var(--studio-muted);
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-session-menu] {
+	padding-block: 6px;
+
+	& button[role='menuitem'] {
+		min-height: 48px;
+		padding-inline: 18px;
+		gap: 14px;
+	}
+
+	& [data-menu-second-level] button {
+		min-height: 44px;
+		padding-left: 46px;
+	}
 }
 
 /* Match the selector edges across both color modes. */
@@ -4141,7 +4179,7 @@ html[data-studio]
 	> button,
 html[data-studio]
 	[data-composer-card]
-	:is([data-permission-mode], [data-composer-toggle='thinking'][data-thinking-active='true']) {
+	:is([data-permission-mode], [data-composer-toggle='thinking']) {
 	border: 1px solid var(--studio-line-strong) !important;
 }
 
@@ -4762,8 +4800,16 @@ html[data-studio]
 }
 
 html[data-studio]
-	[data-studio-thread]:is(:hover, :has([data-studio-thread-actions]:focus-within))
+	[data-studio-thread]:not([data-status]):is(
+		:hover,
+		:has([data-studio-thread-actions]:focus-within)
+	)
 	[data-studio-thread-time] {
+	display: none;
+}
+
+/* A state keeps its word on hover, so its row offers the menu alone. */
+html[data-studio] [data-studio-thread][data-status] [data-studio-thread-archive] {
 	display: none;
 }
 
@@ -4844,10 +4890,85 @@ html[data-studio][data-phone='true'] :is([data-row-active], [data-thread-active]
 	scroll-margin-block: 72px;
 }
 
-/* A collapsed project keeps the mark and the fill of what it hides. */
-html[data-studio] [data-studio-project-summary] {
+/* On a pale canvas the amber and red of the state words need more ink. */
+html[data-studio][data-theme-mode='light'] {
+	& [data-studio-status-word='waiting'],
+	& [data-studio-status-word='retrying'] {
+		color: color-mix(in srgb, var(--warning) 65%, var(--text-main)) !important;
+	}
+
+	& [data-studio-status-word='failed'] {
+		color: color-mix(in srgb, var(--error) 65%, var(--text-main)) !important;
+	}
+}
+
+/* A closed project counts its threads, and says under its name which of them
+   need something. The count and the state never share a line. */
+html[data-studio] [data-studio-project-header] button[aria-expanded] {
+	flex-wrap: wrap;
+	row-gap: 0;
+}
+
+html[data-studio] [data-studio-project-count] {
 	font-size: var(--studio-label);
 	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-studio-status-summary] {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	font-size: var(--studio-label);
+	line-height: 1.5;
+	color: var(--studio-muted);
+
+	& > span {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		white-space: nowrap;
+	}
+}
+
+/* A closed project's "+" stays level with its name. */
+html[data-studio] [data-studio-project-header]:has([data-studio-status-summary]) {
+	align-items: flex-start;
+
+	& > button:not([aria-expanded]) {
+		margin-top: 5px;
+	}
+}
+
+html[data-studio][data-phone='true']
+	[data-studio-project-header]:has([data-studio-status-summary])
+	> button:not([aria-expanded]) {
+	margin-top: -7px;
+}
+
+html[data-studio] [data-studio-status-summary] svg {
+	width: 12px !important;
+	height: 12px !important;
+}
+
+html[data-studio] [data-studio-project-header] [data-studio-status-summary] {
+	flex: 0 0 100%;
+	padding: 0 0 5px 40px;
+}
+
+html[data-studio] [data-studio-group-summary] {
+	padding: 0 12px 5px 18px;
+	cursor: pointer;
+}
+
+/* The difference between the two lists, beside their names. */
+html[data-studio] [data-studio-heading-note] {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--studio-label);
+	font-weight: 400;
+	color: var(--studio-faint);
 }
 
 html[data-studio] [data-studio-project-header][data-contains-active] {
@@ -4867,14 +4988,12 @@ html[data-studio] [data-studio-threads-section] [data-studio-archived-thread][da
 		inset 0 0 0 1px var(--studio-line-strong);
 }
 
-html[data-studio] [data-studio-threads-section] [data-studio-thread-promote],
 html[data-studio] [data-studio-threads-section] [data-studio-thread-archive],
 html[data-studio] [data-studio-threads-section] [data-studio-thread-restore],
 html[data-studio] [data-studio-threads-section] [data-studio-thread-delete-permanent] {
 	color: var(--studio-muted) !important;
 }
 
-html[data-studio] [data-studio-threads-section] [data-studio-thread-promote]:hover,
 html[data-studio] [data-studio-threads-section] [data-studio-thread-archive]:hover {
 	color: var(--text-main) !important;
 	background-color: var(--studio-active);
@@ -5826,6 +5945,14 @@ html[data-studio][data-phone='true']
 	margin: -44px auto 0;
 }
 
+/* Another turn's card fills the space the handle's touch area reaches into, so
+   there the handle itself is as tall as a finger needs. */
+html[data-studio][data-phone='true']
+	.status-pill-container
+	+ [data-studio-composer-collapse-handle] {
+	min-height: 44px;
+}
+
 html[data-studio][data-phone='true'] [data-studio-composer-collapse-handle] > span[aria-hidden] {
 	background-color: var(--studio-muted) !important;
 	height: 4px;
@@ -5881,12 +6008,21 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-studio-mobile-status-row] {
 	gap: 6px !important;
-	padding: 4px 10px 2px !important;
+	padding: 4px 10px !important;
+
+	& > button::after {
+		content: '';
+		position: absolute;
+		inset: -4px 0;
+	}
 }
 
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-studio-mobile-status-row]
 	> button {
+	position: relative;
+	/* The chip's touch area reaches past its edge; its label truncates itself. */
+	overflow: visible;
 	min-height: 36px !important;
 	padding: 0 10px !important;
 	font-size: 12px !important;
@@ -6570,7 +6706,6 @@ html[data-studio][data-phone='true']
 html[data-studio][data-phone='true']
 	:is(
 		[data-studio-archived-toggle],
-		[data-testid='starred-copy-link'],
 		[data-testid='code-copy-button'],
 		[data-testid='code-fence'] > div > button,
 		.prose code[role='button']
@@ -6586,25 +6721,43 @@ html[data-studio][data-phone='true']
 	}
 }
 
-/* On a phone, as on desktop, an agent's status takes its icon's place, so
-   every row reads from the same edge as the threads above. */
-html[data-studio][data-phone='true']
-	[data-panel='left']
-	[data-nav-key]:has([data-studio-agent-icon]):is(
-		:has([data-unread-badge]),
-		:not(:has([data-status-rest]))
-	) {
-	position: relative;
+/* Pinned tabs and pinned rows share one edge on a phone too. */
+html[data-studio][data-phone='true'] [data-group-body] [data-nav-key^='starred:'] {
+	padding-left: 19px;
 
-	& [data-studio-agent-icon] {
-		visibility: hidden;
+	& > span.text-sm {
+		gap: 7.5px;
+	}
+}
+
+/* The composer's settings sheet reads as words, not as colored code. */
+html[data-studio][data-phone='true'] [data-testid='composer-options-sheet'] button {
+	& > .font-mono {
+		font-family: var(--studio-ui) !important;
+		font-size: var(--studio-label) !important;
+		color: var(--studio-muted) !important;
 	}
 
-	& .row-actions > :last-child {
-		position: absolute;
-		left: 18.5px;
-		top: calc(50% - 4px);
-		margin: 0;
+	& > svg:first-child {
+		color: var(--studio-muted) !important;
+	}
+
+	&[aria-pressed='true'] {
+		color: var(--text-main) !important;
+	}
+}
+
+/* A phone row ends with its state or its age, like the threads above it. */
+html[data-studio][data-phone='true'] [data-nav-key] {
+	& [data-row-recent] {
+		margin: 0 0 0 auto;
+		flex: none;
+		font-size: var(--studio-label);
+		color: var(--studio-faint);
+	}
+
+	& [data-row-recent-tab] {
+		display: none;
 	}
 }
 

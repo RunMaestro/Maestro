@@ -63,6 +63,12 @@ export interface AnchoredMenuOptions {
 	contentKey?: unknown;
 	/** Reserve this footprint for a saved smaller surface to grow/reset in place. */
 	minPlacementSize?: Partial<ModalSize>;
+	/**
+	 * For `below`/`above` only: a selector for a container of the anchor the menu
+	 * must not cover. The menu still lines up with the anchor sideways, but opens
+	 * past the container's edge (a composer's menus must not hide the draft).
+	 */
+	clearOf?: string;
 }
 
 export interface AnchoredMenuPosition {
@@ -104,6 +110,7 @@ export function useAnchoredMenuPosition(
 		flip = false,
 		contentKey,
 		minPlacementSize,
+		clearOf,
 	} = resolved;
 	const minWidth = minPlacementSize?.width ?? 0;
 	const minHeight = minPlacementSize?.height ?? 0;
@@ -116,13 +123,13 @@ export function useAnchoredMenuPosition(
 	// is the normal case: these menus open in response to a click or hover on an
 	// anchor that has been on screen for a while. Reading it here avoids
 	// painting a frame at the wrong spot.
-	const [anchor, setAnchor] = useState<AnchorRect | null>(() => measureAnchor(anchorRef));
+	const [anchor, setAnchor] = useState<AnchorRect | null>(() => measureAnchor(anchorRef, clearOf));
 
 	// Fallback for the case where the anchor mounts in the same commit as the
 	// menu - refs aren't attached yet during render, so measure after layout.
 	useLayoutEffect(() => {
 		if (anchor && contentKey === undefined) return;
-		const measured = measureAnchor(anchorRef);
+		const measured = measureAnchor(anchorRef, clearOf);
 		if (measured)
 			setAnchor((prev) =>
 				prev &&
@@ -133,7 +140,7 @@ export function useAnchoredMenuPosition(
 					? prev
 					: measured
 			);
-	}, [anchor, anchorRef, contentKey]);
+	}, [anchor, anchorRef, clearOf, contentKey]);
 
 	// A menu that grows up or leftwards has to know its own size before it can be
 	// placed, so it takes one extra pass at opacity 0. Growing down-right needs
@@ -190,12 +197,24 @@ export function useAnchoredMenuPosition(
 	// Stay "not ready" until everything the placement depends on is known, so
 	// callers keep the menu at opacity 0 rather than flashing it in a corner.
 	const ready = position.ready && anchor !== null && (!needsMenuSize || menuSize !== null);
-	return ready ? position : { ...position, ready: false };
+	// A menu taller than the room above the container scrolls instead of being
+	// clamped back down over it.
+	const maxHeight =
+		clearOf && anchor && placement === 'above'
+			? Math.min(position.maxHeight, Math.max(120, anchor.top - gap - 8))
+			: position.maxHeight;
+	return { ...position, maxHeight, ready };
 }
 
-function measureAnchor(anchorRef: RefObject<HTMLElement | null>): AnchorRect | null {
-	const rect = anchorRef.current?.getBoundingClientRect();
-	return rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : null;
+function measureAnchor(
+	anchorRef: RefObject<HTMLElement | null>,
+	clearOf: string | undefined
+): AnchorRect | null {
+	const el = anchorRef.current;
+	if (!el) return null;
+	const { left, right, top, bottom } = el.getBoundingClientRect();
+	const box = clearOf ? el.closest(clearOf)?.getBoundingClientRect() : undefined;
+	return { left, right, top: box?.top ?? top, bottom: box?.bottom ?? bottom };
 }
 
 /**

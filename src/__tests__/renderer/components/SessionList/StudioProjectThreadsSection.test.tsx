@@ -26,6 +26,7 @@ const renderSection = (conversations: Session[], activeSessionId = 'none') =>
 			getWorktreeChildren={() => []}
 			worktreeChildrenFor={() => []}
 			renderWorktreeChildren={() => null}
+			attention={{ batchSessionIds: new Set(), stuckOutageIds: new Set() }}
 			activeSessionId={activeSessionId}
 			activeGroupChatId={null}
 			onSelectSession={vi.fn()}
@@ -39,7 +40,7 @@ beforeEach(() => {
 describe('StudioProjectThreadsSection', () => {
 	it('says a thread failed even while its failure is unread', () => {
 		renderSection([thread('Rotate keys', { state: 'error' })]);
-		const row = screen.getByRole('button', { name: /^Failed ?Rotate keys/ });
+		const row = screen.getByRole('button', { name: /^Rotate keys ?Failed/ });
 		expect(within(row).queryByText('Unread')).not.toBeInTheDocument();
 	});
 
@@ -50,20 +51,27 @@ describe('StudioProjectThreadsSection', () => {
 				aiTabs: [createMockAITab({ id: 'rebase-tab', state: 'busy' })],
 			}),
 		]);
-		expect(screen.getByRole('button', { name: /^Waiting for you ?Rebase/ })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /^Rebase ?Needs you/ })).toBeInTheDocument();
 	});
 
-	it('keeps the most urgent hidden state on a collapsed project', () => {
+	it('names unread news in words, and only while the thread is not open', () => {
+		renderSection([thread('Export'), thread('Notes')], 'Notes');
+		expect(screen.getByRole('button', { name: /^Export ?Unread/ })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: /^Notes ?Unread/ })).not.toBeInTheDocument();
+	});
+
+	it('says every hidden state on a collapsed project, apart from its thread count', () => {
 		renderSection([
-			thread('Export', {}),
+			thread('Export'),
 			thread('Rotate keys', { state: 'error' }),
-			thread('Tests', { state: 'busy' }),
+			thread('Migrate', { state: 'error' }),
+			thread('Rebase', { state: 'waiting_input' }),
 		]);
 		fireEvent.click(screen.getByRole('button', { name: 'billing' }));
 		expect(screen.queryByText('Rotate keys')).not.toBeInTheDocument();
-		expect(screen.getByRole('button', { name: /billing ?Failed ?3/ })).toHaveAttribute(
-			'aria-expanded',
-			'false'
-		);
+		const header = screen.getByRole('button', {
+			name: /billing ?4 threads ?Needs you ?2 ?Failed ?Unread/,
+		});
+		expect(header).toHaveAttribute('aria-expanded', 'false');
 	});
 });

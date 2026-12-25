@@ -12,7 +12,7 @@ import { useAgentStore } from '../stores/agentStore';
 import { useStudioThreadsStore } from '../stores/studioThreadsStore';
 import { resolveDefaultConversationProvider } from '../utils/studioThreads';
 import type { PermissionMode } from './InputArea/components/ComposerOptionsSheet';
-import { ACCESS_EXPLANATIONS } from './InputArea/components/StudioAccessMenu';
+import { ACCESS_EXPLANATIONS } from './InputArea/components/accessExplanations';
 import { Spinner } from './ui/Spinner';
 
 /** Nothing exists yet: one step to a working thread, and the way to a full agent. */
