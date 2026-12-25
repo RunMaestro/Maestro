@@ -1983,6 +1983,7 @@ html[data-studio] [data-scroll-to-bottom] {
 	color: var(--text-main) !important;
 	border: 1px solid var(--studio-line-strong) !important;
 	box-shadow: var(--studio-shadow);
+	animation: none !important;
 	z-index: 20;
 }
 
@@ -3407,6 +3408,15 @@ html[data-studio]
 	[data-composer-send]:not([data-composer-stop]) {
 	background-color: var(--studio-active) !important;
 	color: var(--text-dim) !important;
+}
+
+/* While the agent waits for an answer, the request above is alone in color. */
+html[data-studio]
+	[data-composer-row]:has(textarea[data-studio-waiting])
+	:is([data-composer-send], [data-composer-stop]) {
+	background-color: var(--studio-active) !important;
+	color: var(--text-main) !important;
+	box-shadow: none;
 }
 
 /* While Stop is in the composer, the busy tab above it (other work, when it
