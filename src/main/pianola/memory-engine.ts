@@ -37,7 +37,7 @@ import { MemoryDatabase, MEMORY_SPACE } from './memory-database';
 import { MemoryModels, EXTRACTION_VERSION, ExtractionOutputError } from './memory-models';
 import { redactSecrets } from '../../shared/agent-run/redact';
 import type { MemoryTransportScope } from './memory-transport';
-import { prepareMemoryCliLaunch } from './memory-transport';
+import { assertMemoryCliLaunch } from './memory-transport';
 import { memoryCliInvocation } from './memory-cli';
 import {
 	shortlistMemoryCandidates,
@@ -508,7 +508,7 @@ export class MemoryEngine {
 			this.enabledSource(job.source, this.database.config()) &&
 			this.eligibleJob(job);
 		// Deterministic CLI/Windows refusals happen before the durable sent checkpoint.
-		if (job.config.mode === 'cli') prepareMemoryCliLaunch(memoryCliInvocation(job.config, input));
+		if (job.config.mode === 'cli') assertMemoryCliLaunch(memoryCliInvocation(job.config, input));
 		// Permit, budget, rate and sent checkpoint commit together before provider I/O.
 		while (true) {
 			const ready = this.database.db

@@ -45,6 +45,8 @@ import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { takeAutoRunEndedOnAgentError, useBatchStore } from '../../../stores/batchStore';
+import { clearAutoResume, useAutoRunResumeStore } from '../../../stores/autoRunResumeStore';
+import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
 import {
 	noteAutoRunStatsId,
 	trackAutoRunLaunch,
@@ -385,6 +387,7 @@ export function useGoalRunner({
 				// A steering note belongs to the run it was typed during. Anything left
 				// over from a previous run must not open this run's first iteration.
 				clearSteeringNotes(sessionId);
+				clearAutoResume(sessionId);
 
 				// Goal mode expresses progress as a percent, so we model it as 100 "tasks".
 				// Empty documents/lockedDocuments arrays mark this as a document-less run.
@@ -407,6 +410,7 @@ export function useGoalRunner({
 						cumulativeTaskTimeMs: 0,
 						accumulatedElapsedMs: carriedElapsedMs,
 						lastActiveTimestamp: goalStartTime,
+						autoResumePolicy: resolveAutoResumePolicy(runConfig),
 					},
 				});
 
@@ -652,6 +656,7 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
+				const resumesBefore = useAutoRunResumeStore.getState().entries[sessionId]?.attempts ?? 0;
 				// The programme's pass time comes off the run's own clock, as its running
 				// time does, so machine sleep in the pass never outgrows the run.
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
@@ -683,35 +688,64 @@ export function useGoalRunner({
 					break;
 				}
 
-				// Limit pause: if this iteration's spawn hit a token/API/credit or rate
-				// limit, do NOT consume the iteration. The agent-error listener has
-				// already parked the batch on the error (`batchRunStates[id].error`; a
-				// `-batch-` failure is kept off the session's own `agentError` so it
-				// cannot block the chat tab); here we mirror the spec-driven runner by awaiting an
-				// unblock signal on the shared errorResolution promise. On resume we retry
-				// the SAME iteration with the same prompt. Restart durability is out of
-				// scope (Phase 4): the loop is still alive in memory, it just parks here.
+				const countUsage = () => {
+					totalInputTokens += result.usageStats?.inputTokens || 0;
+					totalOutputTokens += result.usageStats?.outputTokens || 0;
+					totalCost += result.usageStats?.totalCostUsd || 0;
+				};
+
+				// Error pause: if this iteration's spawn hit a token/API/credit or rate
+				// limit, or an ordinary error that auto-resume has scheduled a retry for,
+				// do NOT consume the iteration. An ordinary error nothing will resume (the
+				// run opted out, or its attempts are used up) is a failed iteration.
+				//
+				// The agent-error listener has already parked the batch on the error
+				// (`batchRunStates[id].error`; a `-batch-` failure is kept off the
+				// session's own `agentError` so it cannot block the chat tab); here we
+				// mirror the spec-driven runner by awaiting an unblock signal on the shared
+				// errorResolution promise. On resume we retry the SAME iteration with the
+				// same prompt. Restart durability is out of scope (Phase 4): the loop is
+				// still alive in memory, it just parks here.
 				if (!result.success) {
-					// The limit error arrives via a separate IPC event (agent-error) that
+					// The error arrives via a separate IPC event (agent-error) that
 					// the listener commits to the store. That event and this spawn's invoke
 					// reply race; if the reply settled first, the store isn't stamped yet.
-					// Re-read across a few short ticks before concluding this wasn't a limit
+					// Re-read across a few short ticks before concluding this wasn't an error
 					// pause, so detection is order-independent. Guard on the timestamp so a
 					// stale agentError from an earlier iteration can't be mistaken for this
-					// spawn's failure. Bounded so a genuine non-limit failure still falls
+					// spawn's failure. Bounded so a failure with no pause still falls
 					// through quickly to regular failure handling.
-					const readLimitError = () => {
+					const readPausingError = () => {
+						const resumeScheduled =
+							useAutoRunResumeStore.getState().entries[sessionId]?.nextResumeAt != null;
 						const batchErr = useBatchStore.getState().batchRunStates[sessionId]?.error;
 						const sessionErr = selectSessionById(sessionId)(useSessionStore.getState())?.agentError;
 						return [batchErr, sessionErr].find(
-							(err) => err && isLimitError(err) && err.timestamp >= iterationStart
+							(err) =>
+								err && err.timestamp >= iterationStart && (isLimitError(err) || resumeScheduled)
 						);
 					};
-					let pausedError = readLimitError();
+					let pausedError = readPausingError();
 					for (let attempt = 0; !pausedError && attempt < 5; attempt++) {
 						await new Promise((resolve) => setTimeout(resolve, 10));
-						pausedError = readLimitError();
+						pausedError = readPausingError();
 					}
+					// The turn can settle after its auto-resume already fired (it waits for a
+					// manual queue to drain). The pause and its promise are gone by then; the
+					// attempt the resume counted is what is left of it.
+					const resumeEntry = useAutoRunResumeStore.getState().entries[sessionId];
+					const batchNow = useBatchStore.getState().batchRunStates[sessionId];
+					const alreadyResumed =
+						!pausedError &&
+						!!resumeEntry &&
+						resumeEntry.attempts > resumesBefore &&
+						!resumeEntry.exhausted &&
+						!batchNow?.errorPaused &&
+						!batchNow?.isStopping;
+					// A limit-paused attempt is left out of the totals, an ordinary failed one is
+					// not: it did its work before it failed. Counted before the wait, which the
+					// user can end by stopping the run.
+					if (pausedError ? !isLimitError(pausedError) : alreadyResumed) countUsage();
 					if (pausedError) {
 						// Ensure an unblock promise exists. The agent-error listener usually
 						// creates it via pauseBatchOnError (the goal batch is "running"), but
@@ -745,7 +779,8 @@ export function useGoalRunner({
 							});
 							break;
 						}
-
+					}
+					if (pausedError || alreadyResumed) {
 						// Resume: retry the SAME iteration. Revert the counter so the limited
 						// attempt is not counted, then loop back to re-spawn the same prompt.
 						iteration--;
@@ -764,11 +799,7 @@ export function useGoalRunner({
 							logger.error('[GoalRunner] Failed to register session origin:', undefined, err)
 						);
 				}
-				if (result.usageStats) {
-					totalInputTokens += result.usageStats.inputTokens || 0;
-					totalOutputTokens += result.usageStats.outputTokens || 0;
-					totalCost += result.usageStats.totalCostUsd || 0;
-				}
+				countUsage();
 
 				// A failed or cancelled Grok turn finished nothing: whatever it streamed
 				// before the failure is a preamble, not a report. Its markers must not
@@ -1120,6 +1151,7 @@ export function useGoalRunner({
 
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);
+			clearAutoResume(sessionId);
 			dispatch({ type: 'COMPLETE_BATCH', sessionId, finalSessionIds: agentSessionIds });
 			broadcastAutoRunState(sessionId, null);
 

@@ -13,11 +13,7 @@ import {
 	windowsCommandLineLength,
 	promptExceedsArgvLimit,
 } from '../../shared/maestro-lib/launch/prompt-delivery';
-import { escapeCmdArgs } from '../../shared/maestro-lib/launch/windows-shell-escape';
-import {
-	cmdShellArgsRefusal,
-	quoteCommandForCmdShell,
-} from '../../shared/maestro-lib/launch/windows-command';
+import { cmdShellArgsRefusal } from '../../shared/maestro-lib/launch/windows-command';
 import type { MemoryCliInvocation } from './memory-cli';
 import type {
 	MemoryTransportActivation,
@@ -694,24 +690,19 @@ export class MemoryTransport {
 	}
 }
 
-/** Validate and escape a CLI launch without allowing prompt text to become shell syntax. */
-export function prepareMemoryCliLaunch(invocation: MemoryCliInvocation): {
-	command: string;
-	args: string[];
-} {
+/**
+ * Refuse a CLI launch the operating system cannot carry intact, before anything is
+ * submitted. `execFileNoThrow()` quotes and escapes for cmd.exe; do not do it here too.
+ */
+export function assertMemoryCliLaunch(invocation: MemoryCliInvocation): void {
 	for (const prompt of invocation.promptArgs ?? [])
 		if (promptExceedsArgvLimit(prompt, isWindows()))
 			throw new Error('Prompt exceeds the operating system command-line limit');
 	if (isWindows() && windowsCommandLineLength(invocation.command, invocation.args) > 32_767)
 		throw new Error('Windows command line exceeds the 32767-character limit');
-	if (!isWindows() || !needsWindowsShell(invocation.command))
-		return { command: invocation.command, args: invocation.args };
+	if (!isWindows() || !needsWindowsShell(invocation.command)) return;
 	const refusal = cmdShellArgsRefusal(invocation.args, new Set(invocation.promptArgs ?? []));
 	if (refusal) throw new Error(refusal);
-	return {
-		command: quoteCommandForCmdShell(invocation.command),
-		args: escapeCmdArgs(invocation.args),
-	};
 }
 
 /** Build the expanded spawn PATH and apply account overrides and blank unsets in order. */
@@ -743,13 +734,13 @@ export class MemoryTransportScope {
 		operation: string
 	): Promise<string> {
 		if (this.open || this.ended) throw new Error('Transport scope is not available');
-		const launch = prepareMemoryCliLaunch(invocation);
+		assertMemoryCliLaunch(invocation);
 		const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-cli-'));
 		let request: string | undefined;
 		try {
 			request = this.controller.startRequest(this.id, operation, this.authority);
 			this.open = true;
-			const result = await execFileNoThrow(launch.command, launch.args, workspace, {
+			const result = await execFileNoThrow(invocation.command, invocation.args, workspace, {
 				input: invocation.input,
 				timeout: timeoutMs,
 				env: memoryCliEnvironment(invocation),

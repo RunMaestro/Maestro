@@ -31,8 +31,8 @@ import {
 	getCachePath,
 	writeCache,
 	SymphonyHandlerDependencies,
-	SYMPHONY_GITHUB_API_TIMEOUT_MS,
 	SYMPHONY_DOCUMENT_FETCH_TIMEOUT_MS,
+	fetchSymphonyGitHubApi,
 } from './shared';
 
 /**
@@ -220,16 +220,7 @@ async function fetchStarCounts(repoSlugs: string[]): Promise<Record<string, numb
 		const batch = repoSlugs.slice(i, i + CONCURRENCY);
 		const results = await Promise.allSettled(
 			batch.map(async (slug) => {
-				const response = await fetchWithTimeout(
-					`${GITHUB_API_BASE}/repos/${slug}`,
-					{
-						headers: {
-							Accept: 'application/vnd.github.v3+json',
-							'User-Agent': 'Maestro-Symphony',
-						},
-					},
-					SYMPHONY_GITHUB_API_TIMEOUT_MS
-				);
+				const response = await fetchSymphonyGitHubApi(`${GITHUB_API_BASE}/repos/${slug}`);
 				if (!response.ok) return { slug, stars: 0 };
 				const data = (await response.json()) as { stargazers_count?: number };
 				return { slug, stars: data.stargazers_count ?? 0 };
@@ -255,16 +246,7 @@ async function enrichIssuesWithPRStatus(repoSlug: string, issues: SymphonyIssue[
 	try {
 		// Fetch open PRs for the repository
 		const prsUrl = `${GITHUB_API_BASE}/repos/${repoSlug}/pulls?state=open&per_page=100`;
-		const response = await fetchWithTimeout(
-			prsUrl,
-			{
-				headers: {
-					Accept: 'application/vnd.github.v3+json',
-					'User-Agent': 'Maestro-Symphony',
-				},
-			},
-			SYMPHONY_GITHUB_API_TIMEOUT_MS
-		);
+		const response = await fetchSymphonyGitHubApi(prsUrl);
 
 		if (!response.ok) {
 			logger.warn(`Failed to fetch PRs for issue status: ${response.status}`, LOG_CONTEXT);
@@ -323,16 +305,7 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 
 	try {
 		const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open`;
-		const response = await fetchWithTimeout(
-			url,
-			{
-				headers: {
-					Accept: 'application/vnd.github.v3+json',
-					'User-Agent': 'Maestro-Symphony',
-				},
-			},
-			SYMPHONY_GITHUB_API_TIMEOUT_MS
-		);
+		const response = await fetchSymphonyGitHubApi(url);
 
 		if (!response.ok) {
 			throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
@@ -348,10 +321,14 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 			created_at: string;
 			updated_at: string;
 			labels: Array<{ name: string; color: string }>;
+			/** Present only on a pull request, which this endpoint lists as an issue too. */
+			pull_request?: unknown;
 		}>;
 
-		// Transform to SymphonyIssue format (initially all as available)
-		const issues: SymphonyIssue[] = rawIssues.map((issue) => ({
+		// Issues only, as `fetchIssueCounts()` counts them. Transform to SymphonyIssue
+		// format (initially all as available).
+		const onlyIssues = rawIssues.filter((issue) => !issue.pull_request);
+		const issues: SymphonyIssue[] = onlyIssues.map((issue) => ({
 			number: issue.number,
 			title: issue.title,
 			body: issue.body || '',
@@ -393,9 +370,10 @@ async function fetchIssueCounts(repoSlugs: string[]): Promise<Record<string, num
 
 	logger.info(`Fetching issue counts for ${repoSlugs.length} repos via Search API`, LOG_CONTEXT);
 
-	// Build query: label:runmaestro.ai state:open repo:A repo:B repo:C ...
+	// Build query: is:issue label:runmaestro.ai state:open repo:A repo:B repo:C ...
+	// GitHub refuses a search with a GitHub App user token (422) unless it says is:issue.
 	const repoQualifiers = repoSlugs.map((s) => `repo:${s}`).join('+');
-	const query = `label:${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}+state:open+${repoQualifiers}`;
+	const query = `is:issue+label:${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}+state:open+${repoQualifiers}`;
 	// Initialize all slugs to 0, then count from paginated results
 	const counts: Record<string, number> = {};
 	for (const slug of repoSlugs) {
@@ -405,16 +383,7 @@ async function fetchIssueCounts(repoSlugs: string[]): Promise<Record<string, num
 	let page = 1;
 	while (true) {
 		const url = `${GITHUB_API_BASE}/search/issues?q=${query}&per_page=100&page=${page}`;
-		const response = await fetchWithTimeout(
-			url,
-			{
-				headers: {
-					Accept: 'application/vnd.github.v3+json',
-					'User-Agent': 'Maestro-Symphony',
-				},
-			},
-			SYMPHONY_GITHUB_API_TIMEOUT_MS
-		);
+		const response = await fetchSymphonyGitHubApi(url);
 
 		if (!response.ok) {
 			throw new SymphonyError(`Search API failed: ${response.status}`, 'github_api');

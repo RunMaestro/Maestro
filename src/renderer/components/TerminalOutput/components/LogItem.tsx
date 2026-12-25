@@ -959,48 +959,50 @@ const LogItemInner = memo(
 							durationMs={thinkingDurationMs}
 							inline={inlineThinking}
 						>
-							<div
-								className="px-4 py-2 text-sm font-mono border-l-2"
-								data-log-activity
-								style={{
-									color: theme.colors.textMain,
-									borderColor: theme.colors.accent,
-								}}
-							>
-								<div className="flex items-center gap-2 mb-1">
-									<span
-										className="text-2xs px-1.5 py-0.5 rounded"
-										data-log-tag
-										style={{
-											backgroundColor: `${theme.colors.accent}30`,
-											color: theme.colors.accent,
-										}}
-									>
-										thinking
-									</span>
+							{() => (
+								<div
+									className="px-4 py-2 text-sm font-mono border-l-2"
+									data-log-activity
+									style={{
+										color: theme.colors.textMain,
+										borderColor: theme.colors.accent,
+									}}
+								>
+									<div className="flex items-center gap-2 mb-1">
+										<span
+											className="text-2xs px-1.5 py-0.5 rounded"
+											data-log-tag
+											style={{
+												backgroundColor: `${theme.colors.accent}30`,
+												color: theme.colors.accent,
+											}}
+										>
+											thinking
+										</span>
+									</div>
+									<div className="whitespace-pre-wrap text-sm break-words">
+										{isAIMode && !markdownEditMode ? (
+											<MarkdownRenderer
+												content={log.text}
+												theme={theme}
+												onCopy={copyToClipboard}
+												enableBionifyReadingMode={bionifyReadingMode}
+												bionifyIntensity={bionifyIntensity}
+												bionifyAlgorithm={bionifyAlgorithm}
+												fileTree={fileTree}
+												cwd={cwd}
+												projectRoot={projectRoot}
+												onFileClick={onFileClick}
+												sshRemoteId={sshRemoteId}
+												chatLineBreaks
+												chatMath
+											/>
+										) : (
+											log.text
+										)}
+									</div>
 								</div>
-								<div className="whitespace-pre-wrap text-sm break-words">
-									{isAIMode && !markdownEditMode ? (
-										<MarkdownRenderer
-											content={log.text}
-											theme={theme}
-											onCopy={copyToClipboard}
-											enableBionifyReadingMode={bionifyReadingMode}
-											bionifyIntensity={bionifyIntensity}
-											bionifyAlgorithm={bionifyAlgorithm}
-											fileTree={fileTree}
-											cwd={cwd}
-											projectRoot={projectRoot}
-											onFileClick={onFileClick}
-											sshRemoteId={sshRemoteId}
-											chatLineBreaks
-											chatMath
-										/>
-									) : (
-										log.text
-									)}
-								</div>
-							</div>
+							)}
 						</StudioThinkingFold>
 					)}
 					{isHiddenProgressEntry(log) && (

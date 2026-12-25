@@ -603,7 +603,7 @@ it('records a completed CLI process as terminal transport evidence', async () =>
 });
 
 it.skipIf(process.platform !== 'win32')(
-	'quotes a Windows shim and escapes fixed arguments without touching stdin',
+	'hands a Windows shim over unescaped, since execFileNoThrow escapes it, without touching stdin',
 	async () => {
 		const f = await fixture(1);
 		const item = stage(f.db, f.runtime, 'cli-windows-shim')!;
@@ -619,8 +619,8 @@ it.skipIf(process.platform !== 'win32')(
 			'cli-extract'
 		);
 		const [command, args, , options] = vi.mocked(execFileNoThrow).mock.calls[0];
-		expect(command).toBe('"C:\\Program Files\\Codex\\codex.cmd"');
-		expect(args).toEqual(['--flag', '"fixed value"']);
+		expect(command).toBe('C:\\Program Files\\Codex\\codex.cmd');
+		expect(args).toEqual(['--flag', 'fixed value']);
 		expect(options).toMatchObject({ input: '{"memories":[]}' });
 		expect(options.env?.PATH).toContain('C:\\Program Files\\Codex');
 		release(f.db, item);
