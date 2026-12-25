@@ -357,6 +357,17 @@ export const TOKEN_PROXY_ESTIMATE_NOTE =
 	'Token counts are estimates at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings.';
 
 /**
+ * A share as a percentage. Under 10% it keeps a decimal, and a share too small
+ * for one is `<0.1%`: `0%` means nothing was saved, never "a little".
+ */
+function describeShare(part: number, whole: number): string {
+	if (part === 0 || whole <= 0) return '0%';
+	const percent = (part / whole) * 100;
+	if (percent > 0 && percent < 0.1) return '<0.1%';
+	return `${Number(percent.toFixed(Math.abs(percent) < 10 ? 1 : 0))}%`;
+}
+
+/**
  * Tokens saved, with the share of what arrived: `10,000 (25%)`. A dash when
  * the proxy read no request body in the range, because a passthrough request
  * is counted and nothing else. The figure is an estimate: show
@@ -366,9 +377,7 @@ export function describeTokensSaved(
 	totals: Pick<ProxyRequestTotals, 'compressRequests' | 'originalTokens' | 'tokensSaved'>
 ): string {
 	if (totals.compressRequests === 0) return '-';
-	const share =
-		totals.originalTokens > 0 ? Math.round((totals.tokensSaved / totals.originalTokens) * 100) : 0;
-	return `${formatCount(totals.tokensSaved)} (${share}%)`;
+	return `${formatCount(totals.tokensSaved)} (${describeShare(totals.tokensSaved, totals.originalTokens)})`;
 }
 
 /**

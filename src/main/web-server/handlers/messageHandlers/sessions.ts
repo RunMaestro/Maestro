@@ -600,7 +600,8 @@ export function handleListDesktopSessions(
 	// A missing callback is distinct from a valid snapshot with no open tabs.
 	// Treating both as an empty list could retire a scoped watch's baselines.
 	const capturedAt = Date.now();
-	const snapshot = ctx.callbacks.listDesktopSessions?.();
+	const awaitTabId = typeof message.awaitTabId === 'string' ? message.awaitTabId : undefined;
+	const snapshot = ctx.callbacks.listDesktopSessions?.(awaitTabId ? { awaitTabId } : undefined);
 	if (!snapshot) {
 		ctx.send(client, {
 			type: 'desktop_sessions_list',

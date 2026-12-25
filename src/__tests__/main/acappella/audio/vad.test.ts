@@ -504,6 +504,102 @@ describe('VoiceActivityDetector - noise floor', () => {
 	});
 });
 
+describe('VoiceActivityDetector - background sound under an open utterance', () => {
+	const types = (results: VadFrameResult[]) => events(results).map((e) => e.type);
+	const level = (vad: VoiceActivityDetector, rms: number, count: number): VadFrameResult[] =>
+		Array.from({ length: count }, () => vad.processMeasurement(rms, 0.05));
+	/** Syllables: loud frames with the dips that real speech always has. */
+	const speech = (vad: VoiceActivityDetector, rms: number, count: number): VadFrameResult[] =>
+		Array.from({ length: count }, (_, i) =>
+			vad.processMeasurement(i % 10 < 7 ? rms : rms * 0.05, 0.05)
+		);
+	/** Calibrated before anyone speaks, so the room is measured and not the voice. */
+	const inQuietRoom = (): VoiceActivityDetector => {
+		const vad = createVoiceActivityDetector();
+		level(vad, 0.001, 20);
+		return vad;
+	};
+
+	it('ends on a steady noise that started after the first word', () => {
+		const vad = inQuietRoom();
+		speech(vad, 0.15, 50);
+		// Above both absolute thresholds, so it used to hold the floor for ever.
+		const results = level(vad, 0.028, 150);
+
+		expect(types(results)).toContain('speech-end');
+		expect(vad.state).toBe('silence');
+	});
+
+	it('ends on a steady noise louder than the tracked floor may go', () => {
+		const vad = inQuietRoom();
+		speech(vad, 0.15, 50);
+
+		// No dip in over a second, at a level the speaker-relative bar allows.
+		expect(types(level(vad, 0.1, 150))).toContain('speech-end');
+		expect(vad.noiseFloor).toBeLessThanOrEqual(DEFAULT_VAD_CONFIG.maxNoiseFloor);
+	});
+
+	it('ends on a quieter voice in the background', () => {
+		const vad = inQuietRoom();
+		speech(vad, 0.15, 50);
+
+		expect(types(speech(vad, 0.02, 60))).toContain('speech-end');
+		// And that voice does not open an utterance of its own straight after.
+		expect(vad.state).toBe('silence');
+	});
+
+	it('keeps a speaker whose voice drops by 10 dB', () => {
+		const vad = inQuietRoom();
+		speech(vad, 0.15, 50);
+
+		expect(types(speech(vad, 0.047, 100))).toEqual([]);
+		expect(vad.state).toBe('speech');
+	});
+
+	it('hears a softer follow-up sentence', () => {
+		const vad = inQuietRoom();
+		speech(vad, 0.15, 50);
+		level(vad, 0.001, 60);
+
+		expect(types(speech(vad, 0.05, 10))).toEqual(['speech-start']);
+	});
+
+	describe('rejectAsNoise', () => {
+		it('does nothing with no utterance open', () => {
+			expect(createVoiceActivityDetector().rejectAsNoise()).toBeNull();
+		});
+
+		it('ends the utterance and stays shut against the same noise, not against louder speech', () => {
+			const vad = inQuietRoom();
+			speech(vad, 0.1, 100);
+
+			expect(vad.rejectAsNoise()).toMatchObject({ type: 'speech-end', startedAtMs: 400 });
+			expect(vad.state).toBe('silence');
+			expect(types(level(vad, 0.07, 10))).toEqual([]);
+			expect(types(level(vad, 0.2, 10))).toEqual(['speech-start']);
+		});
+
+		it('lets the bar fade, so quieter words are heard once the noise is gone', () => {
+			const vad = inQuietRoom();
+			speech(vad, 0.1, 100);
+			vad.rejectAsNoise();
+			level(vad, 0.001, 300);
+
+			expect(types(level(vad, 0.05, 10))).toEqual(['speech-start']);
+		});
+
+		it('refuses while someone has just started to talk over the noise', () => {
+			const vad = inQuietRoom();
+			level(vad, 0.04, 4);
+			speech(vad, 0.05, 60);
+			level(vad, 0.2, 15);
+
+			expect(vad.rejectAsNoise()).toBeNull();
+			expect(vad.state).toBe('speech');
+		});
+	});
+});
+
 describe('VoiceActivityDetector - lifecycle', () => {
 	it('reset clears the open utterance and the frame clock', () => {
 		const vad = fixed({ enterFrames: 2 });
@@ -578,6 +674,11 @@ describe('resolveVadConfig', () => {
 		const config = resolveVadConfig({ endpointSilenceMs: Number.NaN, enterRms: Number.NaN });
 		expect(config.endpointSilenceMs).toBe(DEFAULT_VAD_CONFIG.endpointSilenceMs);
 		expect(config.enterRms).toBe(DEFAULT_VAD_CONFIG.enterRms);
+	});
+
+	it('never lets a sound open an utterance it could not sustain', () => {
+		const config = resolveVadConfig({ foregroundExitRatio: 0.4, foregroundEnterRatio: 0.1 });
+		expect(config.foregroundEnterRatio).toBe(0.4);
 	});
 
 	it('never lets the endpoint fall below a single frame', () => {

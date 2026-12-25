@@ -1671,7 +1671,8 @@ export class VoiceSessionService {
 	 * consequences (a flush, then a transcript) rather than the moment itself.
 	 *
 	 * @param ending `early` when {@link endsAtPause} ended the utterance at a
-	 *   pause, `silence` when the detector heard the full endpoint silence.
+	 *   pause, `silence` when the detector heard the full endpoint silence, `noise`
+	 *   when sound went on with no new words in it.
 	 */
 	noteSpeechEnd(ending: SpeechEnding): void {
 		// Quiet again: a thought held for sending counts down from here.

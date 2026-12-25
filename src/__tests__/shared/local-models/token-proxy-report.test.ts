@@ -146,6 +146,12 @@ describe('describeAddedLatency', () => {
 	it('leaves the saved-token description as it was', () => {
 		expect(describeTokensSaved(TOTALS)).toBe('10,000 (25%)');
 		expect(describeTokensSaved({ ...TOTALS, compressRequests: 0 })).toBe('-');
+		// A small share is said, never rounded to a 0% that reads as "nothing".
+		const share = (tokensSaved: number) =>
+			describeTokensSaved({ compressRequests: 1, originalTokens: 100_000, tokensSaved });
+		expect(share(300)).toBe('300 (0.3%)');
+		expect(share(20)).toBe('20 (<0.1%)');
+		expect(share(0)).toBe('0 (0%)');
 	});
 });
 

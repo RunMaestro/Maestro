@@ -686,6 +686,22 @@ describe('read opportunities: ambiguous identity and history', () => {
 		}
 	);
 
+	it('analyzes a request that asks the provider to clear only thinking', () => {
+		const clearThinking = { type: 'clear_thinking_20251015', keep: 'all' };
+		const reads = [read(numbered(LINES)), read(numbered(LINES))];
+		const report = analyze('anthropic-messages', reads, {
+			extra: { context_management: { edits: [clearThinking] } },
+		});
+		expect(reasons(report)).toEqual(['first', 'repeat']);
+
+		const mixed = analyze('anthropic-messages', reads, {
+			extra: {
+				context_management: { edits: [clearThinking, { type: 'clear_tool_uses_20250919' }] },
+			},
+		});
+		expect(reasons(mixed)).toEqual(['managed-context', 'managed-context']);
+	});
+
 	it('analyzes a request whose context_management is null', () => {
 		const report = analyze('anthropic-messages', [read(numbered(LINES)), read(numbered(LINES))], {
 			extra: { context_management: null },

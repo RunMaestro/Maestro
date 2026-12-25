@@ -127,6 +127,12 @@ describe('the utterance ending row', () => {
 		expect(describeTurn({ ...base, ending: 'silence' }).endingRow?.formatted).toBe('on silence');
 	});
 
+	it('reads an ending forced by sound with no words in it', () => {
+		expect(describeTurn({ ...base, ending: 'noise' }).endingRow?.formatted).toBe(
+			'over background noise'
+		);
+	});
+
 	it('is null for a turn with no ending, and the text then has no such line', () => {
 		const breakdown = describeTurn(base);
 		expect(breakdown.endingRow).toBeNull();

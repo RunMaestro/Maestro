@@ -127,12 +127,26 @@ describe('ONNX worker session', () => {
 		await session.release();
 	});
 
-	it('releases model resources and rejects pending work on unload', async () => {
+	it('rejects pending work on unload, but ends the worker only once inference finished', async () => {
 		const session = await OnnxWorkerSession.open('/runtime.js', '/model.onnx');
 		const run = session.run({});
 		const rejected = expect(run).rejects.toThrow('ONNX worker session was released');
-		await session.release();
+		const released = session.release();
 		await rejected;
+		// Ending a thread inside native inference aborts the process.
+		expect(worker.terminate).not.toHaveBeenCalled();
+
+		worker.emit('message', { id: 1, type: 'result', outputs: {} });
+		await released;
 		expect(worker.terminate).toHaveBeenCalledOnce();
+	});
+
+	it('finishes a release whose worker exits during inference', async () => {
+		const session = await OnnxWorkerSession.open('/runtime.js', '/model.onnx');
+		const rejected = expect(session.run({})).rejects.toThrow('was released');
+		const released = session.release();
+		worker.emit('exit', 1);
+		await released;
+		await rejected;
 	});
 });

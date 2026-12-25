@@ -88,6 +88,13 @@ audio -> mel -> embedding -> [ pretrained ONNX classifier | enrolled matcher ] -
          \__ wake-front-end.ts __/
 ```
 
+Every ONNX graph in the chain runs in its own worker thread
+(`loadOnnxWorkerRuntime()`). The runtime infers on the thread that calls it, even
+through its promise API, and these graphs run every 80 ms for as long as
+hands-free is on. When a worker dies, the scorer drops its last scores and opens
+new graphs after 2 seconds, doubling the wait up to 5 minutes while it keeps
+failing.
+
 The matcher is nearest-example, not a trained head. A logistic or MLP head
 fitted to a user-sized data set learns "is not the 30 seconds of other speech I
 was shown" and fires on the first sentence it has not heard. On four synthetic

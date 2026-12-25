@@ -447,10 +447,28 @@ export function registerSessionCallbacks(
 		// `maestro-cli session list` - flatten all open AI tabs into addressable
 		// entries. Reads straight from the persisted session store, then reconciles
 		// it with live managed-process and CLI-activity evidence.
-		listDesktopSessions: () => {
+		listDesktopSessions: (options) => {
 			const capturedAt = Date.now();
-			const pendingQuestions = getPendingQuestionsSnapshot();
 			const sessions = readLiveSessions();
+			const { awaitTabId } = options ?? {};
+			if (
+				awaitTabId &&
+				!sessions.some(
+					(s) =>
+						Array.isArray(s.aiTabs) &&
+						s.aiTabs.some((tab: { id?: unknown } | null) => tab?.id === awaitTabId)
+				)
+			) {
+				return {
+					supervisionVersion: 1,
+					complete: false,
+					capturedAt,
+					owners: [],
+					sessions: [],
+					tabs: [],
+				};
+			}
+			const pendingQuestions = getPendingQuestionsSnapshot();
 			const byId = new Map(sessions.map((session) => [session.id, session]));
 			const processManager = getProcessManager();
 			let complete = !!processManager;
