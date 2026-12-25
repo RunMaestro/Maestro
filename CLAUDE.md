@@ -243,7 +243,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Shell tab completion:** `useTabCompletion()` in `src/renderer/hooks/input/useTabCompletion.ts` serves BOTH the terminal composer and command mode, told apart by its third `commandMode` argument (the text can't say which - a command line looks the same either way).
 - **Right-click menu on an image:** already done app-wide by `<ImageContextMenuHost>` in `src/renderer/components/ImageContextMenuHost.tsx` (one delegated listener; opt a surface out with `data-no-image-menu`).
 - **Font zoom on a reading pane:** `useFontScale(storageKey)` in `src/renderer/hooks/ui/useFontScale.ts` + `<FontScaleControl>` in `src/renderer/components/ui/FontScaleControl.tsx` (`variant="inline"` for a toolbar, `variant="floating"` for a pill over a scrolling pane).
-- **Pan and zoom a diagram or image:** `usePanZoom()`, `fitToView` in `src/renderer/hooks/ui/usePanZoom.ts`.
+- **Pan and zoom a diagram or image:** `usePanZoom()`, `fitToView` in `src/renderer/hooks/ui/usePanZoom.ts`; a lightbox's image is `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`.
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`, over any `useScalePreference` control, with the keys named in the buttons' tooltips via `<ScaleControl shortcutHint>`.
 - **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`.
 - **Who asked for this turn (interactive vs automation):** `QUERY_SOURCE_ENV_VAR` / `QuerySource` / `DEFAULT_QUERY_SOURCE` in `src/shared/querySource.ts`.

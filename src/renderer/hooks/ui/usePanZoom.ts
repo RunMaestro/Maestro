@@ -36,6 +36,8 @@ export interface UsePanZoomReturn {
 	/** Attach to the element that receives wheel and drag input. */
 	containerRef: React.RefObject<HTMLDivElement>;
 	zoom: number;
+	/** True only when zoom is 1 and both offsets are zero: nothing displaced to pan or recover. */
+	fitted: boolean;
 	offset: { x: number; y: number };
 	dragging: boolean;
 	/** CSS transform for the content wrapper (use with `transformOrigin: center`). */
@@ -76,6 +78,8 @@ export function usePanZoom({
 
 	useEffect(() => {
 		setView(FITTED);
+		// A drag begun on the previous image must not carry over to the new one.
+		setDragging(false);
 	}, [resetKey]);
 
 	/** Scale by `factor` about (cx, cy), measured from the container center. */
@@ -144,6 +148,7 @@ export function usePanZoom({
 		containerRef,
 		zoom: view.zoom,
 		offset: { x: view.x, y: view.y },
+		fitted: view.zoom === FITTED.zoom && view.x === FITTED.x && view.y === FITTED.y,
 		dragging,
 		transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
 		onMouseDown,
