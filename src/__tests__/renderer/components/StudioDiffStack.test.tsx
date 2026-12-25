@@ -94,7 +94,8 @@ describe('Studio diff actions', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Stage src/a.ts' }));
 		await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
 		expect(gitService.stage).toHaveBeenCalledWith('/repo', ['src/a.ts'], 'remote');
-		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		fireEvent.click(screen.getByRole('button', { name: 'More for these changes' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Stage all' }));
 		await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2));
 		expect(gitService.stage).toHaveBeenLastCalledWith('/repo', ['src/a.ts', 'src/b.ts'], 'remote');
 	});
@@ -201,7 +202,8 @@ describe('Studio diff actions', () => {
 			/>
 		);
 		fireEvent.click(screen.getByRole('button', { name: 'This thread 1' }));
-		fireEvent.click(screen.getByRole('button', { name: 'Stage these' }));
+		fireEvent.click(screen.getByRole('button', { name: 'More for these changes' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Stage these' }));
 		await waitFor(() =>
 			expect(gitService.stage).toHaveBeenCalledWith('/repo', ['src/a.ts'], 'remote')
 		);
@@ -211,21 +213,23 @@ describe('Studio diff actions', () => {
 		const { promise, resolve: finish } = Promise.withResolvers<{ success: boolean }>();
 		vi.mocked(gitService.stage).mockReturnValue(promise);
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
-		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
-		for (const name of ['Stage all', 'Commit...', 'Stage src/a.ts']) {
+		fireEvent.click(screen.getByRole('button', { name: 'More for these changes' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Stage all' }));
+		for (const name of ['Commit...', 'Stage src/a.ts']) {
 			expect(screen.getByRole('button', { name })).toBeDisabled();
 		}
 		await act(async () => {
 			finish({ success: true });
 		});
-		expect(screen.getByRole('button', { name: 'Stage all' })).not.toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Commit...' })).not.toBeDisabled();
 	});
 
 	it('reports failures and refreshes even when git rejects an action', async () => {
 		vi.mocked(gitService.stage).mockResolvedValue({ success: false, error: 'index locked' });
 		const refresh = vi.fn().mockResolvedValue(undefined);
 		render(<StudioDiffStack {...props} onRefresh={refresh} />);
-		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		fireEvent.click(screen.getByRole('button', { name: 'More for these changes' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Stage all' }));
 		await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({ color: 'red', message: 'index locked' })
@@ -234,7 +238,8 @@ describe('Studio diff actions', () => {
 
 	it('refreshes the live pane and centralized git status after an action', async () => {
 		render(<StudioWorkingDiff {...props} diffText={diffText} />);
-		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		fireEvent.click(screen.getByRole('button', { name: 'More for these changes' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Stage all' }));
 		await waitFor(() => expect(screen.getByText('0 files changed')).toBeInTheDocument());
 		expect(gitService.getReviewDiff).toHaveBeenCalledWith('/repo', 'remote');
 		expect(refreshGitStatus).toHaveBeenCalledOnce();
@@ -243,7 +248,9 @@ describe('Studio diff actions', () => {
 
 	it('keeps historical or synthetic diff stacks read-only', () => {
 		render(<StudioDiffStack {...props} />);
-		expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'More for these changes' })
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'More for these changes' })
 		).not.toBeInTheDocument();
@@ -263,11 +270,9 @@ describe('Studio diff actions', () => {
 			/>
 		);
 		if (studio) {
-			expect(screen.getByRole('button', { name: 'Stage all' })).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: 'More for these changes' })).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: 'Commit...' })).toBeInTheDocument();
 		} else {
-			expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
 			expect(
 				screen.queryByRole('button', { name: 'More for these changes' })
 			).not.toBeInTheDocument();

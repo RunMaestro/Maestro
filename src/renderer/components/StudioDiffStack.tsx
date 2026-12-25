@@ -8,7 +8,7 @@ import {
 	type ReactNode,
 } from 'react';
 import type { EventMap, RenderGutter } from 'react-diff-view';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, List } from 'lucide-react';
 import type { Theme } from '../types';
 import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { ImageDiffViewer } from './ImageDiffViewer';
@@ -224,10 +224,6 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 		].filter((note): note is string => Boolean(note));
 	const addColor = colorBlindMode ? '#0077BB' : '#22c55e';
 	const delColor = colorBlindMode ? '#CC3311' : '#ef4444';
-	// Small counts need more contrast than the row tints: the theme's own pair
-	// is picked for its canvas.
-	const addText = colorBlindMode ? addColor : theme.colors.success;
-	const delText = colorBlindMode ? delColor : theme.colors.error;
 	const statsByFile = useMemo(
 		() => new Map(allFiles.map((file) => [file, getDiffStats(file.parsedDiff)])),
 		[allFiles]
@@ -236,9 +232,9 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	const totalAdded = files.reduce((sum, file) => sum + statsOf(file).additions, 0);
 	const totalRemoved = files.reduce((sum, file) => sum + statsOf(file).deletions, 0);
 	const counts = (additions: number, deletions: number) => (
-		<span className="shrink-0 flex items-center gap-1.5 tabular-nums">
-			<span style={{ color: addText }}>+{additions}</span>
-			<span style={{ color: delText }}>-{deletions}</span>
+		<span data-studio-diff-counts>
+			<span>+{additions}</span>
+			<span>-{deletions}</span>
 		</span>
 	);
 
@@ -252,99 +248,84 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 
 	return (
 		<div data-studio-diff-stack ref={stackRef} style={diffColors}>
-			<div
-				className="flex items-center gap-2 text-xs"
-				data-studio-diff-summary
-				style={{ color: theme.colors.textDim }}
-			>
-				<button
-					type="button"
-					onClick={() => setListOpen((open) => !open)}
-					aria-expanded={listOpen}
-					aria-controls="studio-diff-files"
-					title={listOpen ? 'Hide the file list' : 'Show the file list'}
-					data-studio-diff-list-toggle
-					style={{ color: theme.colors.textMain }}
-				>
-					<ChevronRight
-						className="w-3.5 h-3.5 shrink-0"
-						style={{
-							color: theme.colors.textDim,
-							transform: listOpen ? 'rotate(90deg)' : undefined,
-						}}
-					/>
-					{files.length} {files.length === 1 ? 'file' : 'files'} changed
-				</button>
+			<div data-studio-diff-summary>
+				{scopes.length > 1 ? (
+					<div role="group" aria-label="Changes to show" data-studio-diff-scopes>
+						{scopes.map(({ id, count }) => (
+							<button
+								key={id}
+								type="button"
+								aria-pressed={scope === id}
+								onClick={() => setScope(id)}
+							>
+								{SCOPE_LABELS[id]} {count}
+							</button>
+						))}
+					</div>
+				) : (
+					<span>
+						{files.length} {files.length === 1 ? 'file' : 'files'} changed
+					</span>
+				)}
 				{counts(totalAdded, totalRemoved)}
+				{branch && <span data-studio-diff-branch>on {branch}</span>}
 				{viewedCount > 0 && (
 					<span>
 						{viewedCount} of {files.length} viewed
 					</span>
 				)}
 				{notice && (
-					<span role="status" style={{ color: theme.colors.success }}>
+					<span role="status" data-studio-diff-notice>
 						{notice}
 					</span>
 				)}
-				{onRefresh && (
-					<div className="ml-auto flex items-center gap-2" data-studio-diff-actions>
-						{!phone && (
+				<div data-studio-diff-actions>
+					<button
+						type="button"
+						onClick={() => setListOpen((open) => !open)}
+						aria-expanded={listOpen}
+						aria-controls="studio-diff-files"
+						aria-label={listOpen ? 'Hide the file list' : 'Show the file list'}
+						title={listOpen ? 'Hide the file list' : 'Show the file list'}
+						data-studio-diff-list-toggle
+					>
+						<List size={16} aria-hidden="true" />
+					</button>
+					{onRefresh && (
+						<>
+							<StudioDiffMenu
+								theme={theme}
+								label="More for these changes"
+								items={[
+									{
+										label: `Stage ${bulk}`,
+										disabled: busy || paths.length === 0,
+										onSelect: () => void act('stage', paths),
+									},
+									{
+										label: `Revert ${bulk}...`,
+										disabled: busy || paths.length === 0,
+										danger: true,
+										onSelect: () => setRevertPaths(paths),
+									},
+								]}
+							/>
 							<button
 								type="button"
 								disabled={busy || paths.length === 0}
-								onClick={() => void act('stage', paths)}
+								data-primary
+								onClick={() => setCommitOpen(true)}
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
 							>
-								Stage {bulk}
+								Commit...
 							</button>
-						)}
-						<button
-							type="button"
-							disabled={busy || paths.length === 0}
-							data-primary
-							onClick={() => setCommitOpen(true)}
-							style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
-						>
-							Commit...
-						</button>
-						<StudioDiffMenu
-							theme={theme}
-							label="More for these changes"
-							items={[
-								...(phone
-									? [
-											{
-												label: `Stage ${bulk}`,
-												disabled: busy || paths.length === 0,
-												onSelect: () => void act('stage', paths),
-											},
-										]
-									: []),
-								{
-									label: `Revert ${bulk}...`,
-									disabled: busy || paths.length === 0,
-									danger: true,
-									onSelect: () => setRevertPaths(paths),
-								},
-							]}
-						/>
-					</div>
-				)}
-			</div>
-			{scopes.length > 1 && (
-				<div role="group" aria-label="Changes to show" data-studio-diff-scopes>
-					{scopes.map(({ id, count }) => (
-						<button
-							key={id}
-							type="button"
-							aria-pressed={scope === id}
-							onClick={() => setScope(id)}
-							style={{ color: scope === id ? theme.colors.textMain : theme.colors.textDim }}
-						>
-							{SCOPE_LABELS[id]} {count}
-						</button>
-					))}
+						</>
+					)}
 				</div>
-			)}
+			</div>
 			<div data-studio-diff-body>
 				<nav
 					id="studio-diff-files"
@@ -382,7 +363,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						})}
 					</ul>
 				</nav>
-				<div className="min-w-0 flex flex-col gap-3">
+				<div className="min-w-0">
 					{files.map((file, index) => {
 						const stats = statsOf(file);
 						const path = pathOf(file);
@@ -392,54 +373,45 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						const stageLabel = fullyStaged ? 'Unstage' : 'Stage';
 						return (
 							<section key={path || `file-${index}`} data-diff-file data-studio-diff-card={path}>
-								<div
-									className="flex items-center gap-2 px-3 py-2 text-xs"
-									data-studio-diff-header
-									style={{ color: theme.colors.textMain }}
-								>
+								<div data-studio-diff-header data-viewed={isViewed(file) || undefined}>
 									<button
 										type="button"
 										onClick={() => setOpen(path, !open)}
 										aria-expanded={open}
-										className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
 										title={open ? 'Collapse' : 'Expand'}
 									>
 										<ChevronRight
-											className="w-3.5 h-3.5 shrink-0 transition-transform"
-											style={{
-												color: theme.colors.textDim,
-												transform: open ? 'rotate(90deg)' : undefined,
-											}}
+											size={14}
+											className="shrink-0"
+											style={{ transform: open ? 'rotate(90deg)' : undefined }}
+											aria-hidden="true"
 										/>
 										{/* The folder gives way first, so the file name is never the part cut. */}
-										<span className="font-mono flex min-w-0" title={path}>
-											<span className="truncate" style={{ color: theme.colors.textDim }}>
-												{path.slice(0, path.lastIndexOf('/') + 1)}
-											</span>
+										<span className="flex min-w-0" title={path}>
+											<small className="truncate">{path.slice(0, path.lastIndexOf('/') + 1)}</small>
 											<span className="shrink-0 max-w-full truncate">
 												{path.slice(path.lastIndexOf('/') + 1)}
 											</span>
 										</span>
 										{notesOf(file).map((note) => (
-											<span key={note} className="shrink-0" style={{ color: theme.colors.textDim }}>
+											<small key={note} className="shrink-0">
 												{note}
-											</span>
+											</small>
 										))}
 									</button>
 									{!file.isBinary && counts(stats.additions, stats.deletions)}
 									{onRefresh && !phone && (
-										<div className="shrink-0" data-studio-diff-actions>
-											<button
-												type="button"
-												disabled={busy}
-												aria-label={`${stageLabel} ${path}`}
-												onClick={() => void act(stageAction, [path])}
-											>
-												{stageLabel}
-											</button>
-										</div>
+										<button
+											type="button"
+											data-studio-diff-stage
+											disabled={busy}
+											aria-label={`${stageLabel} ${path}`}
+											onClick={() => void act(stageAction, [path])}
+										>
+											{stageLabel}
+										</button>
 									)}
-									<label data-studio-diff-viewed style={{ color: theme.colors.textDim }}>
+									<label data-studio-diff-viewed>
 										<input
 											type="checkbox"
 											checked={isViewed(file)}
