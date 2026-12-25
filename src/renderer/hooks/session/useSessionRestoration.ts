@@ -37,7 +37,7 @@ import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
-import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
+import { applyLiveAiTurns, settleEndedToolCalls } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
 import {
@@ -321,8 +321,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					queueChanged = true;
 					return { ...session, executionQueue };
 				});
-				if (!queueChanged && owned.length === 0) return prev;
-				return applyLiveAiTurns(released, owned);
+				const settled = settleEndedToolCalls(queueChanged ? released : prev, turns);
+				return owned.length === 0 ? settled : applyLiveAiTurns(settled, owned);
 			});
 		},
 		[ownedGate]

@@ -6,6 +6,8 @@ import { canExportAgent } from '../../../utils/agentBundles';
 import type { Session } from '../../../types';
 import { sessionJumpShortcut } from '../../../utils/sessionJumpSlots';
 import { getRunningJumpTab } from '../../../utils/tabHelpers';
+import { getSessionActivityTimestamp } from '../../../utils/studioThreads';
+import { getBasename } from '../../../../shared/formatters';
 import type { QuickAction } from '../types';
 import { alphabetizeKey } from '../utils/quickActionSorting';
 import { makeAgentJumpAction, type GetSessionWindow } from './agentJumpAction';
@@ -19,6 +21,8 @@ interface BuildSessionCommandsArgs {
 	getSessionWindow?: GetSessionWindow;
 	/** Agent ID -> Opt+Cmd+# digit, for agents in the Left Bar's first ten slots. */
 	jumpSlots?: Map<string, string>;
+	/** Names threads plainly, with their folder, and orders them by recency. */
+	studio?: boolean;
 }
 
 interface BuildSessionManagementCommandsArgs {
@@ -43,10 +47,13 @@ export function buildSessionJumpCommands({
 	revealJumpTarget,
 	getSessionWindow,
 	jumpSlots,
+	studio = false,
 }: BuildSessionCommandsArgs): QuickAction[] {
 	return sessions.map((session) => {
 		let label: string;
-		if (session.parentSessionId) {
+		if (studio) {
+			label = session.name;
+		} else if (session.parentSessionId) {
 			const parentSession = sessions.find((p) => p.id === session.parentSessionId);
 			const parentName = parentSession?.name || 'Unknown';
 			label = `Jump to ${parentName} subagent: ${session.name}`;
@@ -66,8 +73,9 @@ export function buildSessionJumpCommands({
 				getSessionWindow,
 				tabId: getRunningJumpTab(session)?.id,
 			}),
-			subtext: session.state.toUpperCase(),
+			subtext: studio ? getBasename(session.cwd) : session.state.toUpperCase(),
 			bookmarked: !!session.bookmarked,
+			...(studio ? { recentAt: getSessionActivityTimestamp(session) } : {}),
 			agentSortKey: alphabetizeKey(session.name),
 		};
 	});
@@ -181,7 +189,9 @@ export function buildSessionManagementCommands({
 			action: () => {
 				const { providerKey } = startManualReauth(activeSession.id);
 				setQuickActionOpen(false);
-				if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+				if (providerKey) {
+					useModalStore.getState().openModal('reauth', { providerKey, startLogin: true });
+				}
 			},
 		});
 	}

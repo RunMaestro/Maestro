@@ -15,8 +15,13 @@ import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
-import { formatModelDisplayName } from '../../../utils/modelFamily';
+import {
+	studioEffortName,
+	studioModelName,
+	studioResolvedModelName,
+} from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 
 function AnchoredDropdownPortal({
 	theme,
@@ -25,6 +30,7 @@ function AnchoredDropdownPortal({
 	ariaLabel,
 	portalAttr,
 	placement = 'above',
+	clearOf,
 	className,
 	children,
 }: {
@@ -35,6 +41,7 @@ function AnchoredDropdownPortal({
 	portalAttr: 'model' | 'effort';
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
 	placement?: 'above' | 'below';
+	clearOf?: string;
 	className?: string;
 	children: ReactNode;
 }) {
@@ -47,6 +54,7 @@ function AnchoredDropdownPortal({
 		align,
 		gap: 6,
 		contentKey,
+		clearOf,
 	});
 	return createPortal(
 		<div
@@ -91,6 +99,9 @@ interface ModelEffortPillsProps {
 	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
 	providerShownBeside?: boolean;
 	lastReportedModel?: string;
+	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels: string[];
 	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;
@@ -140,6 +151,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	provider,
 	providerShownBeside = false,
 	lastReportedModel,
+	cliDefaultModel,
+	cliDefaultEffort,
 	availableModels,
 	hiddenModelsNote,
 	daybreak,
@@ -237,16 +250,24 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
-	const displayedModel = currentModel || lastReportedModel;
+	const clearOf = studio ? COMPOSER_CARD : undefined;
+	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
+	const inheritedModel = lastReportedModel || cliDefaultModel;
+	const displayedModel = currentModel || inheritedModel;
+	const displayedEffort = currentEffort || cliDefaultEffort;
 	const modelLabel = studio
 		? displayedModel
-			? formatModelDisplayName(displayedModel)
+			? studioResolvedModelName(currentModel, inheritedModel)
 			: providerShownBeside
-				? 'Default model'
+				? // Nothing known: the pill says the CLI decides, below.
+					''
 				: provider
-					? `${getAgentDisplayName(provider)} default`
+					? `${cliName} default`
 					: 'Provider default'
 		: currentModel || 'default';
+	// What the "Default" row stands for, and who decides it when Maestro cannot know.
+	const inheritedNote = (name: string | undefined, what: string) =>
+		name ? `${name}, set by ${cliName}` : `${cliName} picks the ${what}`;
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15
@@ -255,228 +276,259 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 
 	return (
 		<>
-			{onModelChange && (availableModels.length > 0 || showModelPillWhenEmpty) && (
-				<div className="relative" ref={modelMenuRef} data-tour="model-selector">
-					<button
-						ref={modelTriggerRef}
-						type="button"
-						onClick={() => {
-							setModelMenuOpen(!modelMenuOpen);
-							setEffortMenuOpen(false);
-						}}
-						aria-haspopup="menu"
-						aria-expanded={modelMenuOpen}
-						className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
-						style={{
-							backgroundColor: `${theme.colors.accent}10`,
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}25`,
-						}}
-						title={`${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
-					>
-						<Sparkles className="w-3 h-3 shrink-0" />
-						{suffixLength ? (
-							<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
-								<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
-								<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
-							</span>
-						) : (
-							<span className="max-w-[140px] truncate">{modelLabel}</span>
-						)}
-					</button>
-					{modelMenuOpen && (
-						<AnchoredDropdownPortal
-							theme={theme}
-							anchorRef={modelTriggerRef}
-							contentKey={displayedModels.length}
-							ariaLabel="Choose model"
-							portalAttr="model"
-							placement={menuPlacement}
-							className={
-								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
+			{onModelChange &&
+				(availableModels.length > 0 || showModelPillWhenEmpty || (studio && !!displayedModel)) && (
+					<div className="relative" ref={modelMenuRef} data-tour="model-selector">
+						<button
+							ref={modelTriggerRef}
+							type="button"
+							onClick={() => {
+								setModelMenuOpen(!modelMenuOpen);
+								setEffortMenuOpen(false);
+							}}
+							aria-haspopup="menu"
+							aria-expanded={modelMenuOpen}
+							className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
+							style={{
+								backgroundColor: `${theme.colors.accent}10`,
+								color: theme.colors.accent,
+								border: `1px solid ${theme.colors.accent}25`,
+							}}
+							title={
+								studio
+									? `${
+											currentModel
+												? `This chat runs ${currentModel}`
+												: inheritedModel
+													? `${cliName} chose ${inheritedModel}`
+													: `${cliName} picks the model from its own settings`
+										}. ${modelPillTitle}${shortcutSuffix(shortcutKeys)}`
+									: `${modelPillTitle}${shortcutSuffix(shortcutKeys)}`
 							}
 						>
-							<ShortcutHint
-								theme={theme}
-								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Model:'}
-								variant="row"
-								trailing={
-									onRefreshModels && (
-										<button
-											type="button"
-											onClick={onRefreshModels}
-											disabled={refreshingModels}
-											className="flex items-center gap-1 font-sans rounded px-1 shrink-0 transition-opacity opacity-80 hover:opacity-100 disabled:cursor-default"
-											style={{ color: theme.colors.accent }}
-											title="Re-read the model list (picks up newly installed models)"
-											aria-label="Refresh model list"
-											aria-busy={refreshingModels}
-										>
-											<RefreshCw className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`} />
-											<span>Refresh</span>
-										</button>
-									)
-								}
-							/>
-							{daybreak && (
-								<DaybreakSwitchRow
-									theme={theme}
-									on={daybreak.on}
-									onToggle={daybreakSwitch.toggle}
-									refusal={daybreakSwitch.refusal}
-									className="border-b px-3 py-2"
-								/>
+							<Sparkles className="w-3 h-3 shrink-0" />
+							{suffixLength ? (
+								<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+									<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
+									<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
+								</span>
+							) : (
+								<span className="max-w-[140px] truncate">
+									{modelLabel || (
+										<>
+											Model: CLI<span data-studio-pill-tail> default</span>
+										</>
+									)}
+								</span>
 							)}
-							<div
-								className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
-								style={{ borderColor: theme.colors.border }}
+						</button>
+						{modelMenuOpen && (
+							<AnchoredDropdownPortal
+								theme={theme}
+								anchorRef={modelTriggerRef}
+								contentKey={displayedModels.length}
+								ariaLabel="Choose model"
+								portalAttr="model"
+								placement={menuPlacement}
+								clearOf={clearOf}
+								className={
+									studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
+								}
 							>
-								<Search
-									className="w-3 h-3 shrink-0 opacity-50"
-									style={{ color: theme.colors.textDim }}
-								/>
-								<input
-									ref={modelFilterInputRef}
-									type="text"
-									value={typedModel}
-									onChange={(e) => setTypedModel(e.target.value)}
-									onKeyDown={(e) => {
-										e.stopPropagation();
-										if (e.key === 'Escape') {
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-											return;
-										}
-										if (e.key === 'ArrowDown') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev < displayedModels.length - 1 ? prev + 1 : 0
-											);
-											return;
-										}
-										if (e.key === 'ArrowUp') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev > 0 ? prev - 1 : displayedModels.length - 1
-											);
-											return;
-										}
-										if (e.key !== 'Enter') return;
-										if (isImeComposing(e)) return;
-										if (highlightedModelIdx >= 0 && highlightedModelIdx < displayedModels.length) {
-											e.preventDefault();
-											onModelChange(displayedModels[highlightedModelIdx]);
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-											return;
-										}
-										const next = typedModel.trim();
-										if (!next) return;
-										// If filter narrowed to an exact or single match, pick it; otherwise apply typed ID.
-										const target =
-											filteredModels.length === 1 && filteredModels[0] !== ''
-												? filteredModels[0]
-												: next;
-										onModelChange(target);
-										setTypedModel('');
-										setModelMenuOpen(false);
-										modelTriggerRef.current?.focus();
-									}}
-									placeholder={
-										allModelOptions.length > 15
-											? `Filter ${allModelOptions.length} models or type ID...`
-											: 'Filter or type a model ID...'
+								<ShortcutHint
+									theme={theme}
+									keys={shortcutKeys ?? []}
+									label={studio ? 'Model' : 'Model:'}
+									variant="row"
+									trailing={
+										onRefreshModels && (
+											<button
+												type="button"
+												onClick={onRefreshModels}
+												disabled={refreshingModels}
+												className="flex items-center gap-1 font-sans rounded px-1 shrink-0 transition-opacity opacity-80 hover:opacity-100 disabled:cursor-default"
+												style={{ color: theme.colors.accent }}
+												title="Re-read the model list (picks up newly installed models)"
+												aria-label="Refresh model list"
+												aria-busy={refreshingModels}
+											>
+												<RefreshCw
+													className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`}
+												/>
+												<span>Refresh</span>
+											</button>
+										)
 									}
-									aria-label="Filter models or enter a custom model ID"
-									className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
-									style={{ color: theme.colors.textMain }}
 								/>
-							</div>
-							<div
-								ref={modelListRef}
-								className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
-							>
-								{displayedModels.map((model, idx) => {
-									const isSelected = model === (currentModel || '');
-									const isHighlighted = idx === highlightedModelIdx;
-									return (
+								{daybreak && (
+									<DaybreakSwitchRow
+										theme={theme}
+										on={daybreak.on}
+										onToggle={daybreakSwitch.toggle}
+										refusal={daybreakSwitch.refusal}
+										className="border-b px-3 py-2"
+									/>
+								)}
+								<div
+									className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
+									style={{ borderColor: theme.colors.border }}
+								>
+									<Search
+										className="w-3 h-3 shrink-0 opacity-50"
+										style={{ color: theme.colors.textDim }}
+									/>
+									<input
+										ref={modelFilterInputRef}
+										type="text"
+										value={typedModel}
+										onChange={(e) => setTypedModel(e.target.value)}
+										onKeyDown={(e) => {
+											e.stopPropagation();
+											if (e.key === 'Escape') {
+												setTypedModel('');
+												setModelMenuOpen(false);
+												modelTriggerRef.current?.focus();
+												return;
+											}
+											if (e.key === 'ArrowDown') {
+												if (displayedModels.length === 0) return;
+												e.preventDefault();
+												setHighlightedModelIdx((prev) =>
+													prev < displayedModels.length - 1 ? prev + 1 : 0
+												);
+												return;
+											}
+											if (e.key === 'ArrowUp') {
+												if (displayedModels.length === 0) return;
+												e.preventDefault();
+												setHighlightedModelIdx((prev) =>
+													prev > 0 ? prev - 1 : displayedModels.length - 1
+												);
+												return;
+											}
+											if (e.key !== 'Enter') return;
+											if (isImeComposing(e)) return;
+											if (
+												highlightedModelIdx >= 0 &&
+												highlightedModelIdx < displayedModels.length
+											) {
+												e.preventDefault();
+												onModelChange(displayedModels[highlightedModelIdx]);
+												setTypedModel('');
+												setModelMenuOpen(false);
+												modelTriggerRef.current?.focus();
+												return;
+											}
+											const next = typedModel.trim();
+											if (!next) return;
+											// If filter narrowed to an exact or single match, pick it; otherwise apply typed ID.
+											const target =
+												filteredModels.length === 1 && filteredModels[0] !== ''
+													? filteredModels[0]
+													: next;
+											onModelChange(target);
+											setTypedModel('');
+											setModelMenuOpen(false);
+											modelTriggerRef.current?.focus();
+										}}
+										placeholder={
+											allModelOptions.length > 15
+												? `Filter ${allModelOptions.length} models or type ID...`
+												: 'Filter or type a model ID...'
+										}
+										aria-label="Filter models or enter a custom model ID"
+										className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
+										style={{ color: theme.colors.textMain }}
+									/>
+								</div>
+								<div
+									ref={modelListRef}
+									className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
+								>
+									{displayedModels.map((model, idx) => {
+										const isSelected = model === (currentModel || '');
+										const isHighlighted = idx === highlightedModelIdx;
+										return (
+											<button
+												key={model || '__default__'}
+												type="button"
+												role="menuitemradio"
+												aria-checked={isSelected}
+												data-model-option-idx={idx}
+												onMouseEnter={() => setHighlightedModelIdx(idx)}
+												onClick={() => {
+													onModelChange(model);
+													setModelMenuOpen(false);
+												}}
+												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
+												style={{
+													color: isSelected ? theme.colors.accent : theme.colors.textMain,
+													backgroundColor:
+														isSelected || isHighlighted
+															? 'var(--studio-active, var(--bg-hover-wash))'
+															: undefined,
+												}}
+												title={model || '(default)'}
+											>
+												<span className="w-3.5 shrink-0 flex items-center justify-center">
+													{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
+												</span>
+												<span
+													className={
+														studio && isSelected
+															? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
+															: 'truncate flex-1'
+													}
+													style={{ opacity: daybreakNameOpacity(daybreak, model) }}
+												>
+													{studio ? studioModelName(model) : model || '(default)'}
+												</span>
+												{studio && !model && (
+													<span data-studio-default-note>
+														{inheritedNote(
+															inheritedModel && studioModelName(inheritedModel),
+															'model'
+														)}
+													</span>
+												)}
+												<DaybreakModelMark theme={theme} control={daybreak} model={model} />
+											</button>
+										);
+									})}
+									{filteredModels.length > displayedModels.length && (
+										<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
+											Showing {displayedModels.length} of {filteredModels.length} models. Type to
+											filter.
+										</div>
+									)}
+									{filteredModels.length === 0 && typedModel.trim() && (
 										<button
-											key={model || '__default__'}
 											type="button"
-											role="menuitemradio"
-											aria-checked={isSelected}
-											data-model-option-idx={idx}
-											onMouseEnter={() => setHighlightedModelIdx(idx)}
 											onClick={() => {
-												onModelChange(model);
+												onModelChange(typedModel.trim());
+												setTypedModel('');
 												setModelMenuOpen(false);
 											}}
-											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-											style={{
-												color: isSelected ? theme.colors.accent : theme.colors.textMain,
-												backgroundColor:
-													isSelected || isHighlighted
-														? 'var(--studio-active, var(--bg-hover-wash))'
-														: undefined,
-											}}
-											title={model || '(default)'}
+											className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
+											style={{ color: theme.colors.accent }}
 										>
-											<span className="w-3.5 shrink-0 flex items-center justify-center">
-												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-											</span>
-											<span
-												className={
-													studio && isSelected
-														? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
-														: 'truncate flex-1'
-												}
-												style={{ opacity: daybreakNameOpacity(daybreak, model) }}
-											>
-												{model || '(default)'}
-											</span>
-											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
+											Use custom ID: {typedModel.trim()}
 										</button>
-									);
-								})}
-								{filteredModels.length > displayedModels.length && (
-									<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-										Showing {displayedModels.length} of {filteredModels.length} models. Type to
-										filter.
-									</div>
-								)}
-								{filteredModels.length === 0 && typedModel.trim() && (
-									<button
-										type="button"
-										onClick={() => {
-											onModelChange(typedModel.trim());
-											setTypedModel('');
-											setModelMenuOpen(false);
-										}}
-										className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-										style={{ color: theme.colors.accent }}
+									)}
+								</div>
+								{hiddenModelsNote && (
+									<p
+										className="border-t px-3 py-1.5 text-2xs"
+										style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+										data-testid="hidden-models-note"
 									>
-										Use custom ID: {typedModel.trim()}
-									</button>
+										{hiddenModelsNote}
+									</p>
 								)}
-							</div>
-							{hiddenModelsNote && (
-								<p
-									className="border-t px-3 py-1.5 text-2xs"
-									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-									data-testid="hidden-models-note"
-								>
-									{hiddenModelsNote}
-								</p>
-							)}
-						</AnchoredDropdownPortal>
-					)}
-				</div>
-			)}
+							</AnchoredDropdownPortal>
+						)}
+					</div>
+				)}
 			{onEffortChange && availableEfforts.some((e) => e !== '') && (
 				<div className="relative" ref={effortMenuRef} data-tour="effort-selector">
 					<button
@@ -494,10 +546,27 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.warning,
 							border: `1px solid ${theme.colors.warning}25`,
 						}}
-						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
+						title={`${
+							studio && !displayedEffort
+								? `${cliName} picks the effort from its own settings. `
+								: ''
+						}Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3 shrink-0" />
-						<span>{currentEffort || (studio ? 'Effort' : 'default')}</span>
+						<span>
+							{!studio ? (
+								currentEffort || 'default'
+							) : displayedEffort ? (
+								<>
+									{studioEffortName(displayedEffort)}
+									<span data-studio-pill-tail> effort</span>
+								</>
+							) : (
+								<>
+									Effort: CLI<span data-studio-pill-tail> default</span>
+								</>
+							)}
+						</span>
 					</button>
 					{effortMenuOpen && (
 						<AnchoredDropdownPortal
@@ -507,12 +576,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
 							placement={menuPlacement}
-							className={studio ? 'w-[244px]' : 'w-[196px]'}
+							clearOf={clearOf}
+							className={studio ? 'w-[272px]' : 'w-[196px]'}
 						>
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Effort:'}
+								label={studio ? 'Effort' : 'Effort:'}
 								variant="row"
 							/>
 							<div
@@ -579,7 +649,17 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											<span className="w-3.5 shrink-0 flex items-center justify-center">
 												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
 											</span>
-											<span className="truncate flex-1">{effort || '(default)'}</span>
+											<span className="truncate flex-1">
+												{studio ? studioEffortName(effort) : effort || '(default)'}
+											</span>
+											{studio && !effort && (
+												<span data-studio-default-note>
+													{inheritedNote(
+														cliDefaultEffort && studioEffortName(cliDefaultEffort),
+														'effort'
+													)}
+												</span>
+											)}
 										</button>
 									);
 								})}

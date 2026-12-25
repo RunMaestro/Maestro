@@ -28,7 +28,7 @@ import {
 } from './hostedLinkLoss';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
-import { logsKeptAtTurnEnd } from '../../shared/types';
+import { logsKeptAtTurnEnd, settleOpenToolCalls } from '../../shared/types';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
@@ -345,7 +345,7 @@ export async function interruptTurn(
 	const aiInScope = endedTurn || consultsCanceled > 0;
 	const settle = (note: LogEntry, startQueued: boolean) => {
 		if (!aiInScope) return;
-		if (scopedTab) settleStoppedTabs(sessionId, [scopedTab.id], note);
+		if (scopedTab) settleStoppedTabs(sessionId, [scopedTab.id], note, session);
 		else settleStoppedAgent(sessionId, note, startQueued, consults.tabIds, endedTurn);
 	};
 
@@ -526,25 +526,9 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * A stopped tab: idle, applying the tab's thinking-mode retention policy.
- * Non-sticky tabs strip transient thinking/tool rows; sticky tabs preserve
- * prior thinking/tool history and settle any in-flight running tool row so it
- * stops pulsing once canceled.
- */
+/** A stopped tab: idle, its transcript kept as at any turn end (`logsKeptAtTurnEnd()`). */
 function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
-	const retained = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
-	const logs = retained.map((log) =>
-		log.source === 'tool' && log.metadata?.toolState?.status === 'running'
-			? {
-					...log,
-					metadata: {
-						...log.metadata,
-						toolState: { ...log.metadata.toolState, status: 'failed' as const },
-					},
-				}
-			: log
-	);
+	const logs = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
 	return {
 		...tab,
 		state: 'idle',
@@ -558,8 +542,17 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
  * idle each, with `note`, and recompute the agent from what is still running. The queue is left
  * to the exit listener and the idle drain, exactly as when a turn ends on its own. An orphan is
  * only signalled: the exit listener retires it.
+ *
+ * That drain can win: by the time a browser hears that its Stop went through, the host may have
+ * started the next queued message on the same tab. `before` is the agent as Stop found it; where a
+ * later message is already running, the tab stays busy and `note` closes the turn above it.
  */
-function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: LogEntry): void {
+function settleStoppedTabs(
+	sessionId: string,
+	tabIds: Iterable<string>,
+	note: LogEntry,
+	before?: Session
+): void {
 	const ids = new Set(tabIds);
 	for (const id of ids) {
 		cancelPendingToolUpdates(sessionId, id);
@@ -568,7 +561,18 @@ function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: Lo
 		if (!s.aiTabs.some((t) => ids.has(t.id))) return s;
 		return syncAgentStateToTabs({
 			...s,
-			aiTabs: s.aiTabs.map((t) => (ids.has(t.id) ? idleStoppedTab(t, note) : t)),
+			aiTabs: s.aiTabs.map((tab) => {
+				if (!ids.has(tab.id)) return tab;
+				const known = before?.aiTabs.find((old) => old.id === tab.id)?.logs;
+				const nextTurnAt = known
+					? tab.logs.findIndex(
+							(log) => log.source === 'user' && !known.some((old) => old.id === log.id)
+						)
+					: -1;
+				if (nextTurnAt === -1) return idleStoppedTab(tab, note);
+				const stopped = idleStoppedTab({ ...tab, logs: tab.logs.slice(0, nextTurnAt) }, note);
+				return { ...tab, logs: [...stopped.logs, ...tab.logs.slice(nextTurnAt)] };
+			}),
 		});
 	});
 }
@@ -722,7 +726,9 @@ function settleStoppedAgent(
 				aiTabs: s.aiTabs.map((tab) => {
 					// The next message runs on a tab whose consult Stop ended: the line first.
 					if (tab.id === target.tabId) {
-						const settled = consultTabIds.has(tab.id) ? idleStoppedTab(tab, note) : tab;
+						const settled = consultTabIds.has(tab.id)
+							? idleStoppedTab(tab, note)
+							: { ...tab, logs: settleOpenToolCalls(tab.logs) };
 						return markTabRunningQueuedItem(settled, nextItem, s);
 					}
 					return tab.state === 'busy' || consultTabIds.has(tab.id)

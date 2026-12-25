@@ -8,6 +8,7 @@ import {
 	parseReadOutput,
 	parseSearchResult,
 	parseTodoResult,
+	replacementStartLine,
 	summarizeTurnActivity,
 } from '../../../../renderer/components/TerminalOutput/utils/toolPresentation';
 import type { LogEntry } from '../../../../renderer/types';
@@ -123,6 +124,31 @@ describe('toolPresentation', () => {
 		expect(diff?.added).toBe(1);
 		expect(diff?.removed).toBe(1);
 		expect(diff?.rows.map((r) => r.kind)).toEqual(['context', 'remove', 'add', 'context']);
+	});
+
+	it('places a replacement by the lines of its file, or not at all', () => {
+		const file = 'a\r\nb\r\nmarkSent(id);\r\nb\r\n';
+		expect(replacementStartLine('markSent(id);\nb', undefined, file)).toBe(3);
+		// Twice in the file: either number could be wrong.
+		expect(replacementStartLine('b', undefined, file)).toBeNull();
+		expect(replacementStartLine('gone', undefined, file)).toBeNull();
+		// The numbered snippet some versions answer with wins over the file, which moves on.
+		expect(replacementStartLine('b', 'Updated. Snippet:\n    41\ta\n    42\tb', file)).toBe(42);
+	});
+
+	it('names a failed command, its code and its first line of output', () => {
+		const row = describeToolRow(
+			'Bash',
+			{ command: 'npm run lint', description: 'Lint the change' },
+			'Exit code 2\ndeliver.ts:4 error Missing return type',
+			'failed'
+		);
+		expect(row).toMatchObject({
+			target: 'npm run lint',
+			purpose: 'Lint the change',
+			facts: ['exit 2'],
+			errorSummary: 'deliver.ts:4 error Missing return type',
+		});
 	});
 
 	it('extracts exit code from bash output and strips trailing blank lines', () => {
@@ -284,6 +310,25 @@ describe('toolPresentation', () => {
 		expect(turn.label).toBe('Worked for 14s · Read 1 file · Edited calc.js · Ran 1 command');
 		expect(turn.facts).toEqual(['1 failed']);
 		expect(turn.failedCount).toBe(1);
+	});
+
+	it('says a turn was stopped instead of counting its open call as a failure', () => {
+		const turn = summarizeTurnActivity(
+			[
+				{
+					id: 't-1',
+					timestamp: 1000,
+					source: 'tool',
+					text: 'Bash',
+					metadata: {
+						toolState: { status: 'failed', interrupted: true, input: { command: 'npm test' } },
+					},
+				},
+			],
+			{ durationMs: 14_000 }
+		);
+		expect(turn.label).toBe('Stopped · Ran 1 command');
+		expect(turn.facts).toEqual([]);
 	});
 
 	it('reads each finished step of a turn once, and a changed step again', () => {

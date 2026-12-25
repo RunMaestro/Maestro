@@ -170,6 +170,7 @@ describe('QueuedItemEditModal Daybreak', () => {
 			],
 			daybreakDefault: true,
 			defaultModel: 'gpt-6-sol',
+			defaultEffort: null,
 		};
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({

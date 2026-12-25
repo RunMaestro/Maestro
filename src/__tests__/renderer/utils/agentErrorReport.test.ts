@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatAgentErrorReport } from '../../../renderer/utils/agentErrorReport';
+import { agentErrorCause, formatAgentErrorReport } from '../../../renderer/utils/agentErrorReport';
 import type { AgentError } from '../../../renderer/types';
 
 const LONG_MESSAGE =
@@ -16,6 +16,33 @@ function makeError(overrides: Partial<AgentError> = {}): AgentError {
 		...overrides,
 	};
 }
+
+describe('agentErrorCause', () => {
+	const crash = (raw: AgentError['raw']) =>
+		makeError({
+			type: 'agent_crashed',
+			agentId: 'claude-code',
+			message: 'Agent exited with code 1',
+			raw: { exitCode: 1, ...raw },
+		});
+
+	it('names a crash by the last line the agent printed', () => {
+		expect(
+			agentErrorCause(
+				crash({
+					stderr: 'starting\n\u001b[31mAPI Error: 500 Internal server error\u001b[0m\n',
+					stdout: '{"type":"system","subtype":"init"}\n',
+				})
+			)
+		).toBe('Claude Code stopped: API Error: 500 Internal server error');
+	});
+
+	it('says so when the agent printed no reason', () => {
+		expect(agentErrorCause(crash({ stdout: '{"type":"system"}' }))).toBe(
+			'Claude Code stopped with exit code 1 and did not say why.'
+		);
+	});
+});
 
 describe('formatAgentErrorReport', () => {
 	it('includes title, context, time, message and classification', () => {

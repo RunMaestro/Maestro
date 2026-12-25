@@ -11,6 +11,8 @@ import {
 	FolderTree,
 	ChevronRight,
 	Crown,
+	MessageSquare,
+	MoreHorizontal,
 	Pin,
 	Terminal,
 } from 'lucide-react';
@@ -37,7 +39,13 @@ import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { isImeComposing } from '../utils/ime';
 import { getTabDisplayName, hasUnreadVisibleTab } from '../utils/tabHelpers';
 import { abbreviateGroupName } from '../../shared/formatters';
-import { studioActivityAge } from '../utils/studioThreads';
+import {
+	isConversationSession,
+	projectFolderDisplayName,
+	studioActivityAge,
+} from '../utils/studioThreads';
+import { studioStatus } from '../utils/studioStatus';
+import { StudioStatusMark, StudioStatusWord } from './SessionList/StudioStatus';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
@@ -54,7 +62,7 @@ function studioRecent(session: Session): { tabName: string; at: number | null } 
 	const tabs = session.aiTabs ?? [];
 	const tab = tabs.find((t) => t.id === session.activeTabId) ?? tabs[0];
 	if (!tab) return null;
-	let at: number | null = null;
+	let at: number | null = session.deferredContent?.lastActivityAt ?? null;
 	for (const t of tabs) {
 		const last = t.logs[t.logs.length - 1]?.timestamp;
 		if (last !== undefined && (at === null || last > at)) at = last;
@@ -79,15 +87,6 @@ export function hasNoClaudeProviderSession(session: Session): boolean {
 	if (session.agentSessionId) return false;
 	return !session.aiTabs?.some((tab) => tab.agentSessionId);
 }
-
-/** Status labels from getEnhancedStatusColor that mean "an agent is working". */
-const STUDIO_BUSY_LABELS: Record<string, true> = {
-	'Auto Run active': true,
-	'Answering a consult': true,
-	'Running headless turn': true,
-	Thinking: true,
-	'Running command': true,
-};
 
 /**
  * Maps session state (plus batch / disconnected overrides) to a status color,
@@ -421,6 +420,23 @@ const SessionItemInner = memo(function SessionItemInner({
 	);
 	const isDisconnected =
 		!isInBatch && !isBeingConsulted && !hasHeadlessActivity && hasNoClaudeProviderSession(session);
+	const status = !studio
+		? null
+		: autoRunErrorPaused
+			? 'failed'
+			: studioStatus(session, {
+					isActive,
+					working: isInBatch || isBeingConsulted || hasHeadlessActivity,
+					retrying: hasActiveOutage,
+					unread: reviewWaiting,
+				});
+	const isThread = studio && isConversationSession(session);
+	// A tooltip that says what the row is and, for a pinned one, where it came from.
+	const studioTitle = !studio
+		? undefined
+		: isThread
+			? `${session.name}, thread in ${projectFolderDisplayName(session.projectRoot || session.cwd)}`
+			: `${session.name}, ${getAgentDisplayName(session.toolType)} agent${group ? ` in ${group.name}` : ''}`;
 
 	// Determine container styling based on variant
 	const getContainerClassName = () => {
@@ -531,8 +547,13 @@ const SessionItemInner = memo(function SessionItemInner({
 							</span>
 						)}
 						{/* Branch icon for worktree children */}
-						{variant === 'worktree' && (
+						{variant === 'worktree' && !status && (
 							<GitBranch className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+						)}
+						{variant === 'worktree' && status && (
+							<span className="w-3 shrink-0 inline-flex justify-center">
+								<StudioStatusMark status={status} theme={theme} />
+							</span>
 						)}
 						{/* Parent agent indicator: shown for sessions that have spawned worktree children */}
 						{variant !== 'worktree' && session.worktreeConfig && (
@@ -566,12 +587,20 @@ const SessionItemInner = memo(function SessionItemInner({
 								<Crown size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
-						{/* Studio agent glyph: visually distinguishes long-lasting Agents from
-						    lightweight project Threads at a glance. */}
-						{studio && variant !== 'worktree' && !session.isPianola && !isPrimaryAgent && (
-							<span className="shrink-0 inline-flex" data-studio-agent-icon aria-hidden="true">
-								{session.toolType === 'terminal' ? (
+						{/* Studio's leading slot: the row's state, or at rest what it is. A
+						    chat bubble is a thread, as in Threads; a robot is an agent. */}
+						{studio && variant !== 'worktree' && (
+							<span
+								className="shrink-0 inline-flex items-center justify-center"
+								data-studio-agent-icon
+								aria-hidden="true"
+							>
+								{status ? (
+									<StudioStatusMark status={status} theme={theme} />
+								) : session.toolType === 'terminal' ? (
 									<Terminal className="w-3.5 h-3.5" />
+								) : isThread ? (
+									<MessageSquare className="w-3 h-3" />
 								) : (
 									<Bot className="w-3.5 h-3.5" />
 								)}
@@ -579,6 +608,7 @@ const SessionItemInner = memo(function SessionItemInner({
 						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
+							title={studioTitle}
 							style={{ color: theme.colors.textMain }}
 						>
 							{session.name}
@@ -668,13 +698,29 @@ const SessionItemInner = memo(function SessionItemInner({
 						<AgentModePill theme={theme} session={session} />
 					</div>
 				)}
-				{studio && recent && variant !== 'worktree' && !phone && (
-					<div className="row-recent text-2xs" data-row-recent>
-						<span data-row-recent-tab title={recent.tabName}>
-							{recent.tabName}
-						</span>
-						{recent.at !== null && <span data-row-recent-at>{studioActivityAge(recent.at)}</span>}
-					</div>
+				{status ? (
+					<span
+						data-row-status
+						title={
+							session.agentError
+								? inlineErrorText(session.agentError.message)
+								: status === 'unread'
+									? undefined
+									: statusInfo.label
+						}
+					>
+						<StudioStatusWord status={status} theme={theme} />
+					</span>
+				) : (
+					recent &&
+					variant !== 'worktree' && (
+						<div className="row-recent text-2xs" data-row-recent>
+							<span data-row-recent-tab title={recent.tabName}>
+								{recent.tabName}
+							</span>
+							{recent.at !== null && <span data-row-recent-at>{studioActivityAge(recent.at)}</span>}
+						</div>
+					)
 				)}
 				{/* Host-owned secondary actions stay outside session identity and SSH/status indicators. */}
 				{variant !== 'worktree' && <PluginUiItemsSlot surface="sessionRowBadge" className="mt-1" />}
@@ -730,7 +776,7 @@ const SessionItemInner = memo(function SessionItemInner({
 				)}
 
 				{/* AUTO Mode Indicator */}
-				{isInBatch && (
+				{isInBatch && !studio && (
 					<div
 						className="flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
 						style={{
@@ -745,7 +791,7 @@ const SessionItemInner = memo(function SessionItemInner({
 				)}
 
 				{/* Agent Error Indicator */}
-				{session.agentError && (
+				{session.agentError && !studio && (
 					<div
 						className="flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
 						style={{ backgroundColor: theme.colors.error + '30', color: theme.colors.error }}
@@ -758,7 +804,8 @@ const SessionItemInner = memo(function SessionItemInner({
 
 				{/* Bookmark toggle - hidden for worktree children (they inherit from parent)
 				    and on a phone, where the row keeps only the name and the status dot. */}
-				{!session.parentSessionId &&
+				{!studio &&
+					!session.parentSessionId &&
 					!phone &&
 					(variant !== 'bookmark' ? (
 						<button
@@ -791,53 +838,60 @@ const SessionItemInner = memo(function SessionItemInner({
 							/>
 						</GhostIconButton>
 					))}
+				{studio && !phone && (
+					<GhostIconButton
+						onClick={onContextMenu}
+						padding="p-1"
+						title="More actions"
+						ariaLabel={`More actions for ${session.name}`}
+						color={theme.colors.textDim}
+					>
+						<MoreHorizontal className="w-3.5 h-3.5" />
+					</GhostIconButton>
+				)}
 
-				{/* AI Status Indicator with Unread Badge */}
-				<div className="relative w-2 h-2 ml-auto">
-					{/* Core status dot: filled by default, hollow when Claude has no provider session.
-					    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
-					<div
-						className="relative w-2 h-2 rounded-full"
-						// A resting dot (ready, or not yet bound) carries no news; Studio fades it.
-						data-status-rest={
-							isDisconnected || (session.state === 'idle' && !statusInfo.active) || undefined
-						}
-						// Working (not stuck, connecting, or waiting on the user); Studio draws a spinner ring.
-						data-status-busy={STUDIO_BUSY_LABELS[statusInfo.label] || undefined}
-						style={
-							isDisconnected
-								? {
-										border: `1.5px solid ${theme.colors.textDim}`,
-										backgroundColor: 'transparent',
-									}
-								: {
-										backgroundColor: statusInfo.color,
-										// Static, never a looping ring: one `animate-ping` per busy
-										// row was 30,102 style recalcs in a 45s idle trace.
-										boxShadow: statusInfo.active ? activeStatusHalo(statusInfo.color) : undefined,
-									}
-						}
-						title={
-							session.state === 'busy' && session.cliActivity && !isInBatch
-								? `CLI: Running playbook "${session.cliActivity.playbookName}"`
-								: statusInfo.label
-						}
-					/>
-					{/* Unread Notification Badge: unread messages, or a finished Auto Run's review waiting */}
-					{!isActive && (reviewWaiting || hasUnreadVisibleTab(session.aiTabs)) && (
+				{/* AI Status Indicator with Unread Badge. Studio's leading slot carries both. */}
+				{!studio && (
+					<div className="relative w-2 h-2 ml-auto">
+						{/* Core status dot: filled by default, hollow when Claude has no provider session.
+						    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
 						<div
-							className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
-							style={{ backgroundColor: theme.colors.error }}
-							title={
-								reviewWaiting
-									? 'Auto Run finished: its programme opens when you select this agent'
-									: 'Unread messages'
+							className="relative w-2 h-2 rounded-full"
+							style={
+								isDisconnected
+									? {
+											border: `1.5px solid ${theme.colors.textDim}`,
+											backgroundColor: 'transparent',
+										}
+									: {
+											backgroundColor: statusInfo.color,
+											// Static, never a looping ring: one `animate-ping` per busy
+											// row was 30,102 style recalcs in a 45s idle trace.
+											boxShadow: statusInfo.active ? activeStatusHalo(statusInfo.color) : undefined,
+										}
 							}
-							data-unread-badge
-							data-review-waiting={reviewWaiting || undefined}
+							title={
+								session.state === 'busy' && session.cliActivity && !isInBatch
+									? `CLI: Running playbook "${session.cliActivity.playbookName}"`
+									: statusInfo.label
+							}
 						/>
-					)}
-				</div>
+						{/* Unread Notification Badge: unread messages, or a finished Auto Run's review waiting */}
+						{!isActive && (reviewWaiting || hasUnreadVisibleTab(session.aiTabs)) && (
+							<div
+								className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
+								style={{ backgroundColor: theme.colors.error }}
+								title={
+									reviewWaiting
+										? 'Auto Run finished: its programme opens when you select this agent'
+										: 'Unread messages'
+								}
+								data-unread-badge
+								data-review-waiting={reviewWaiting || undefined}
+							/>
+						)}
+					</div>
+				)}
 			</div>
 		</LongPressable>
 	);

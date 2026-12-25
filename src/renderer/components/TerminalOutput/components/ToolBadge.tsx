@@ -67,11 +67,14 @@ export const ToolBadge = React.memo(
 		theme,
 		ansiConverter,
 		onFileClick,
+		sshRemoteId,
 	}: {
 		log: LogEntry;
 		theme: Theme;
 		ansiConverter?: Convert;
 		onFileClick?: (path: string) => void;
+		/** The remote the agent's files are on, when it works over SSH. */
+		sshRemoteId?: string;
 	}) => {
 		const studio = useSettingsStore(selectStudioEnabled);
 		const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
@@ -80,7 +83,8 @@ export const ToolBadge = React.memo(
 		const toolOutput = log.metadata?.toolState?.output;
 		const taskList = extractAgentTaskList(toolInput);
 		const toolStatus = log.metadata?.toolState?.status;
-		const isFailed = toolStatus === 'failed' || toolStatus === 'error';
+		const wasStopped = studio && log.metadata?.toolState?.interrupted === true;
+		const isFailed = !wasStopped && (toolStatus === 'failed' || toolStatus === 'error');
 		const isRunning = toolStatus === 'running';
 		const isFinished = toolStatus === 'completed' || isFailed;
 
@@ -104,6 +108,8 @@ export const ToolBadge = React.memo(
 			}
 
 			const desc = row!;
+			// Beside what ran: why it failed, else what the agent said it is for.
+			const note = isFailed ? desc.errorSummary : desc.purpose;
 			return (
 				<div
 					className="w-full min-w-0"
@@ -127,28 +133,39 @@ export const ToolBadge = React.memo(
 								data-studio-tool-verb
 								style={isFailed ? { color: theme.colors.error } : undefined}
 							>
-								{desc.archetype !== 'bash'
-									? desc.verb
-									: isFailed
-										? expanded
-											? 'Command failed'
-											: 'Failed'
-										: expanded
-											? isRunning
-												? 'Running command'
-												: 'Command output'
-											: desc.verb}
+								{wasStopped
+									? 'Stopped'
+									: desc.archetype !== 'bash'
+										? desc.verb
+										: isFailed
+											? expanded
+												? 'Command failed'
+												: 'Failed'
+											: expanded
+												? isRunning
+													? 'Running command'
+													: 'Command output'
+												: desc.verb}
 							</span>
 							{desc.target && !(expanded && desc.archetype === 'bash') && (
 								<span
-									className="flex-1 min-w-0 truncate text-xs font-mono"
+									className={`${!expanded && note ? 'shrink' : 'flex-1'} min-w-0 truncate text-xs font-mono`}
 									data-studio-tool-preview
 									title={desc.target}
 								>
 									<bdi dir="ltr">{desc.target}</bdi>
 								</span>
 							)}
-							{(!desc.target || (expanded && desc.archetype === 'bash')) && (
+							{!expanded && note && (
+								<span
+									className="flex-1 min-w-0 truncate text-xs"
+									data-studio-tool-note
+									title={note}
+								>
+									{note}
+								</span>
+							)}
+							{(expanded ? desc.archetype === 'bash' || !desc.target : !desc.target && !note) && (
 								<span className="flex-1" />
 							)}
 							{desc.diffCounts && (
@@ -211,6 +228,7 @@ export const ToolBadge = React.memo(
 								theme={theme}
 								ansiConverter={ansiConverter}
 								onFileClick={onFileClick}
+								sshRemoteId={sshRemoteId}
 							/>
 						</div>
 					)}

@@ -107,7 +107,8 @@ export function studioActivityAge(timestamp: number): string {
 
 /** Most recent activity timestamp for a session (last log message or creation time). */
 export function getSessionActivityTimestamp(session: Session): number {
-	let latest = session.createdAt || 0;
+	// A browser client boots without transcripts; the host sends their last time.
+	let latest = Math.max(session.createdAt || 0, session.deferredContent?.lastActivityAt ?? 0);
 	for (const tab of session.aiTabs ?? []) {
 		if (tab.createdAt && tab.createdAt > latest) latest = tab.createdAt;
 		const lastLog = tab.logs?.[tab.logs.length - 1];
@@ -284,7 +285,7 @@ export function collectProjectFolders(
 		if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId || session.liftedTo) {
 			continue;
 		}
-		const root = session.projectRoot || session.cwd;
+		const root = session.worktreeOf || session.projectRoot || session.cwd;
 		if (!root) continue;
 		const entry = ensureEntry(root, false);
 		if (!entry) continue;
@@ -334,7 +335,7 @@ export function groupConversationsByProject(
 
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
-		const rawPath = thread.projectRoot || thread.cwd || '';
+		const rawPath = thread.worktreeOf || thread.projectRoot || thread.cwd || '';
 		const baseKey = projectFolderKey(rawPath) || '__workspace__';
 		const hostedHostId = thread.liftedTo?.peer;
 		const sshRemoteId =

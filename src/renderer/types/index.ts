@@ -333,6 +333,8 @@ export interface LogEntry {
 	metadata?: {
 		toolState?: {
 			status?: 'running' | 'completed' | 'error' | 'failed';
+			/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+			interrupted?: boolean;
 			input?: unknown;
 			output?: unknown;
 		};
@@ -1590,6 +1592,8 @@ export interface Session {
 	// Worktree child indicator (only set on worktree child sessions)
 	parentSessionId?: string; // Links back to parent agent session
 	worktreeBranch?: string; // The git branch this worktree is checked out to
+	/** Studio: the checkout a thread's own worktree was made from, whose project it stays listed under. */
+	worktreeOf?: string;
 	// Whether worktree children are expanded in the sidebar (only on parent sessions)
 	worktreesExpanded?: boolean;
 	// Legacy: Worktree parent path for auto-discovery (will be migrated to worktreeConfig)

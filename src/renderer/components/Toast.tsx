@@ -6,7 +6,7 @@ import {
 	type Toast as ToastType,
 	type ToastColor,
 } from '../stores/notificationStore';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
@@ -438,6 +438,24 @@ const TOAST_MEDIA_PLAYER_GAP = 8;
 /** The phone stack is pinned `left-3 right-3`, so its gutter is 0.75rem. */
 const TOAST_PHONE_GUTTER = 12;
 
+/**
+ * Where the conversation starts: past the Left Bar and under its header, tabs
+ * and any failure bar. A review that covers the window has its buttons at the
+ * top, so there the lane is its lower left corner instead.
+ */
+function conversationLane(): { left: number; top: number | null } {
+	const sidebar = document.querySelector('[data-panel="left"]')?.getBoundingClientRect().right ?? 0;
+	const review = document
+		.querySelector('[data-modal-resize-key="git-diff"]')
+		?.getBoundingClientRect().left;
+	if (review !== undefined && review < sidebar) return { left: review, top: null };
+	let scroller = document.querySelector('[data-transcript-rows]')?.parentElement;
+	while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
+		scroller = scroller.parentElement;
+	}
+	return { left: sidebar, top: scroller?.getBoundingClientRect().top ?? 48 };
+}
+
 export const ToastContainer = memo(function ToastContainer({
 	theme,
 	onSessionClick,
@@ -452,6 +470,7 @@ export const ToastContainer = memo(function ToastContainer({
 	// drags the side bar on the toast's side; ignored by the fixed presets.
 	const leftSidebarWidth = useSettingsStore((s) => s.leftSidebarWidth);
 	const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
+	const studio = useSettingsStore(selectStudioEnabled);
 	// Phone: every width preset is wider than the screen (small starts at 320px
 	// plus the gutter, on a 390px viewport), so the stack spans the width
 	// instead and each toast fills it. A phone stack stays pinned to the bottom
@@ -461,14 +480,26 @@ export const ToastContainer = memo(function ToastContainer({
 	// On ALL phone layouts, anchor toasts cleanly at the top edge below `--maestro-top-inset`
 	// so they never float mid-screen above the composer/keyboard and never cover the tab switcher.
 	const studioMobileTopToast = phone;
-	const stackAtTop = studioMobileTopToast || (isTop && !phone);
-	const stackAtLeft = isLeft && !phone;
+	// Studio's right edge holds the review's buttons and the Files panel, and the
+	// end of a conversation is what is being read, so its toasts stand at the top
+	// left of the transcript, over the oldest text on screen. A corner the user
+	// picked is kept.
+	const studioLane =
+		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0
+			? conversationLane()
+			: null;
+	const studioLeft = studioLane ? studioLane.left : null;
+	const stackAtTop =
+		studioMobileTopToast || (studioLane ? studioLane.top !== null : isTop && !phone);
+	const stackAtLeft = studioLeft !== null || (isLeft && !phone);
 	const widthDimensions = phone
 		? null
-		: getToastWidthDimensions(
-				toastWidth,
-				toastSidePanel(toastPosition, { leftSidebarWidth, rightPanelWidth }).width
-			);
+		: studioLeft !== null
+			? { minWidth: 280, maxWidth: 360 }
+			: getToastWidthDimensions(
+					toastWidth,
+					toastSidePanel(toastPosition, { leftSidebarWidth, rightPanelWidth }).width
+				);
 
 	// In a bottom corner, lift the stack above the composer when it would cover
 	// it (side bar closed or narrower than the toast). Width falls back to the
@@ -480,7 +511,9 @@ export const ToastContainer = memo(function ToastContainer({
 		useElementWidth(stackRef, toasts.length > 0) ||
 		(widthDimensions ? widthDimensions.maxWidth : window.innerWidth - 2 * TOAST_PHONE_GUTTER);
 	const stackGutter = phone ? TOAST_PHONE_GUTTER : TOAST_VIEWPORT_GUTTER;
-	const stackLeft = stackAtLeft ? stackGutter : window.innerWidth - stackGutter - stackWidth;
+	const stackLeft = stackAtLeft
+		? (studioLeft ?? 0) + stackGutter
+		: window.innerWidth - stackGutter - stackWidth;
 	const bottomInset = stackAtTop
 		? 0
 		: toastBottomInset(
@@ -527,11 +560,13 @@ export const ToastContainer = memo(function ToastContainer({
 	// the stack. Every other stack only has to clear the title bar. Interactive
 	// toasts over the strip swallowed the clicks meant for its tabs.
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
-	const topOffset = studioMobileTopToast
-		? 56
-		: !stackAtLeft && rightPanelOpen
-			? TOAST_TAB_STRIP_CLEARANCE
-			: TOAST_TOP_OFFSET;
+	const topOffset = studioLane?.top
+		? studioLane.top + TOAST_STACK_GAP
+		: studioMobileTopToast
+			? 56
+			: !stackAtLeft && rightPanelOpen
+				? TOAST_TAB_STRIP_CLEARANCE
+				: TOAST_TOP_OFFSET;
 	const bottomOffset = TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift);
 	// The scroller is padded (one stack gap above and below, the gutter at the
 	// sides) and pulled back out by the same negative margin, so the toasts sit
@@ -539,11 +574,13 @@ export const ToastContainer = memo(function ToastContainer({
 	// window edge rather than at the toast. The cap is a border-box height that
 	// includes that padding, so the toasts themselves never rise into the
 	// clearance band (bottom stack) or run past the bottom offset (top stack).
-	const maxHeight = studioMobileTopToast
+	const roomHeight = studioMobileTopToast
 		? '42dvh'
 		: stackAtTop
 			? `calc(100vh - ${topOffset - TOAST_STACK_GAP}px)`
 			: `calc(100vh - ${bottomOffset + topOffset - 2 * TOAST_STACK_GAP}px)`;
+	// A burst of toasts scrolls inside a short stack instead of filling the panel.
+	const maxHeight = studio && !phone ? `min(${roomHeight}, 20rem)` : roomHeight;
 
 	// A bottom stack puts the newest toast last, so once it overflows, scroll
 	// to the end to keep that toast in view. A top stack renders reversed, so
@@ -590,10 +627,12 @@ export const ToastContainer = memo(function ToastContainer({
 				...(phone
 					? { left: TOAST_PHONE_GUTTER, right: TOAST_PHONE_GUTTER }
 					: stackAtLeft
-						? { left: TOAST_VIEWPORT_GUTTER }
+						? { left: (studioLeft ?? 0) + TOAST_VIEWPORT_GUTTER }
 						: { right: TOAST_VIEWPORT_GUTTER }),
 				pointerEvents: 'none',
-				zIndex: Z_LAYERS.TOAST,
+				// Over a conversation, an open menu draws above a toast. Over a dialog the
+				// toast stays on top, since it may be about what the dialog just did.
+				zIndex: studioLane?.top && !document.querySelector('.modal-overlay') ? 45 : Z_LAYERS.TOAST,
 				fontFamily,
 				paddingBottom: phone
 					? `calc(env(safe-area-inset-bottom, 0px) + ${TOAST_STACK_GAP}px)`

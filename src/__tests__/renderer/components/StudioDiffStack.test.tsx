@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StudioDiffStack } from '../../../renderer/components/StudioDiffStack';
 import { StudioWorkingDiff } from '../../../renderer/components/StudioWorkingDiff';
 import { GitDiffViewer } from '../../../renderer/components/GitDiffViewer';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { gitService } from '../../../renderer/services/git';
-import { useModalStore } from '../../../renderer/stores/modalStore';
 import { parseGitDiff } from '../../../renderer/utils/gitDiffParser';
 import { mockTheme } from '../../helpers/mockTheme';
 
@@ -20,6 +19,8 @@ vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast }));
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: {
 		stage: vi.fn(),
+		unstage: vi.fn(),
+		getStatus: vi.fn(),
 		revert: vi.fn(),
 		commitAll: vi.fn(),
 		getReviewDiff: vi.fn(),
@@ -77,10 +78,10 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	vi.mocked(gitService.stage).mockResolvedValue({ success: true });
 	vi.mocked(gitService.revert).mockResolvedValue({ success: true });
+	vi.mocked(gitService.getStatus).mockResolvedValue({ files: [] });
 	vi.mocked(gitService.commitAll).mockResolvedValue({ success: true, committed: true });
 	vi.mocked(gitService.getReviewDiff).mockResolvedValue({ diff: '' });
 	refreshGitStatus.mockResolvedValue(undefined);
-	useModalStore.getState().closeModal('confirm');
 	useSettingsStore.setState({
 		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: false },
 	});
@@ -105,25 +106,74 @@ describe('Studio diff actions', () => {
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
 		fireEvent.click(screen.getByRole('button', { name: label as string }));
 		expect(gitService.revert).not.toHaveBeenCalled();
-		const confirm = useModalStore.getState().getData('confirm')!;
-		for (const file of paths) expect(confirm.message).toContain(file);
-		expect(confirm.message).toContain('New files will be deleted');
-		expect(confirm.message).toContain('changes will be discarded');
+		const dialog = screen.getByRole('dialog', { name: 'Revert changes?' });
+		for (const file of paths) expect(within(dialog).getByText(file)).toBeInTheDocument();
+		expect(dialog).toHaveTextContent('new files are deleted');
 		await act(async () => {
-			confirm.onConfirm();
+			fireEvent.click(within(dialog).getByRole('button', { name: /^Revert files?$/ }));
 		});
 		expect(gitService.revert).toHaveBeenCalledWith('/repo', paths, 'remote');
+	});
+
+	it('keeps a file collapsed when another file leaves the review', () => {
+		const { rerender } = render(<StudioDiffStack {...props} />);
+		const header = (path: string) =>
+			document.querySelector(`[data-studio-diff-card="${path}"] button[aria-expanded]`)!;
+		fireEvent.click(header('src/b.ts'));
+		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
+		rerender(<StudioDiffStack {...props} files={parseGitDiff(patch('src/b.ts'))} />);
+		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
+	});
+
+	it('opens with a deleted file folded and the others open', () => {
+		const gone = `diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
+		render(<StudioDiffStack {...props} files={parseGitDiff(gone + patch('src/a.ts'))} />);
+		const header = (path: string) =>
+			document.querySelector(`[data-studio-diff-card="${path}"] button[aria-expanded]`)!;
+		expect(header('src/gone.ts')).toHaveAttribute('aria-expanded', 'false');
+		expect(header('src/a.ts')).toHaveAttribute('aria-expanded', 'true');
 	});
 
 	it('opens message entry and commits only after a nonempty message is submitted', async () => {
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
 		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
 		expect(gitService.commitAll).not.toHaveBeenCalled();
-		expect(screen.getByRole('button', { name: 'Commit' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Commit 2 files' })).toBeDisabled();
 		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Fix review' } });
-		fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Commit 2 files' }));
 		await waitFor(() =>
-			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Fix review', 'remote')
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Fix review', 'remote', undefined)
+		);
+	});
+
+	it('offers the staged files first and commits exactly the ones left checked', async () => {
+		render(
+			<StudioDiffStack
+				{...props}
+				staged={new Map([['src/b.ts', 'staged']])}
+				onRefresh={vi.fn().mockResolvedValue(undefined)}
+			/>
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Only b' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit 1 file' }));
+		await waitFor(() =>
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Only b', 'remote', ['src/b.ts'])
+		);
+	});
+
+	it('limits the bulk actions to the changes on screen', async () => {
+		render(
+			<StudioDiffStack
+				{...props}
+				threadPaths={new Set(['src/a.ts'])}
+				onRefresh={vi.fn().mockResolvedValue(undefined)}
+			/>
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'This thread 1' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Stage these' }));
+		await waitFor(() =>
+			expect(gitService.stage).toHaveBeenCalledWith('/repo', ['src/a.ts'], 'remote')
 		);
 	});
 

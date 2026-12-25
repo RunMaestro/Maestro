@@ -151,7 +151,7 @@ const InputAreaThinkingStrip = React.memo(function InputAreaThinkingStrip({
 	onInterrupt: () => void;
 }) {
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const thinkingItems = useThinkingItems(ownsSession);
+	const thinkingItems = useThinkingItems(ownsSession, studio);
 	const hasConcertoTracks = useConcertoCreationActivityStore((s) => s.tracks.length > 0);
 	const pillItems = useMemo(
 		() =>
@@ -434,6 +434,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels = NO_OPTIONS,
 		daybreak,
 		onDaybreakChange,
@@ -448,6 +450,20 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const studio = useSettingsStore(selectStudioEnabled);
 	const phone = usePhoneLayout();
+	// Studio lists this thread's own queue at the end of its transcript; the strip above the
+	// composer is left for messages waiting in the agent's other tabs.
+	const queueStripSession = useMemo(
+		() =>
+			studio
+				? {
+						...session,
+						executionQueue: session.executionQueue?.filter(
+							(item) => item.tabId !== session.activeTabId
+						),
+					}
+				: session,
+		[studio, session]
+	);
 	// Narrow boolean subscription used ONLY for the non-Studio phone fold handle
 	// dot. Returns false immediately on desktop / Studio so background streaming
 	// causes 0 re-renders on InputArea.
@@ -889,6 +905,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentModel,
 		currentEffort,
 		lastReportedModel: activeTab?.lastReportedModel,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,
@@ -1023,7 +1041,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					{/* ExecutionQueueIndicator - show when items are queued in AI mode */}
 					{session.inputMode === 'ai' && onOpenQueueBrowser && (
 						<ExecutionQueueIndicator
-							session={session}
+							session={queueStripSession}
 							theme={theme}
 							onClick={onOpenQueueBrowser}
 							onSwitchTab={onSessionClick}

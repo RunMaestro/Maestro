@@ -7,6 +7,7 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { revealActiveProps, useRevealActiveItem } from '../../../hooks/ui/useRevealActiveItem';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 
@@ -30,6 +31,7 @@ function ProviderMenuPortal({
 		align: 'end',
 		gap: 6,
 		contentKey,
+		clearOf: COMPOSER_CARD,
 	});
 	return createPortal(
 		<div

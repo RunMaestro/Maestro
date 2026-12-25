@@ -2378,6 +2378,18 @@ describe('useInputProcessing', () => {
 			expect(updated.executionQueue[0].text).toBe('where is my answer');
 		});
 
+		it('keeps an agent waiting on the user when a message is queued behind its question', async () => {
+			const session = createMockSession({ state: 'waiting_input' });
+			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([
+				makeActiveProcess(session),
+			]);
+			await runInput({ activeSession: session, inputValue: 'then the docs' });
+
+			const updated = getFirstUpdatedSession(session);
+			expect(updated.state).toBe('waiting_input');
+			expect(updated.executionQueue).toHaveLength(1);
+		});
+
 		it('queues when active process reconciliation fails', async () => {
 			const session = makeTabSession({ readOnlyMode: true }, { state: 'idle' });
 			vi.mocked(window.maestro.process.getActiveProcesses).mockRejectedValue(

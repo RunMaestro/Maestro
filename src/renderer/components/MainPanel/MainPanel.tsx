@@ -23,6 +23,7 @@ import { TabBar } from '../TabBar';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
 import { jumpToAgent } from '../../services/agentNavigation';
+import { signInAfterError } from '../../services/signInPrompt';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
@@ -426,6 +427,13 @@ export const MainPanel = React.memo(
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
 		const activeTabError = activeTab?.agentError;
 		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
+		const { onReplayMessage, onClearAgentError } = props;
+		const retryFailedMessage = useCallback(() => {
+			const failed = activeTab?.logs.filter((log) => log.source === 'user').pop();
+			if (!failed) return;
+			onClearAgentError?.();
+			onReplayMessage?.(failed.text, failed.images);
+		}, [activeTab?.logs, onClearAgentError, onReplayMessage]);
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -1521,6 +1529,12 @@ export const MainPanel = React.memo(
 												: undefined
 										}
 										onClear={props.onClearAgentError}
+										onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
+										onSignIn={
+											studio && activeTabError.type === 'auth_expired' && activeSession && activeTab
+												? () => signInAfterError(activeSession.id, activeTab.id)
+												: undefined
+										}
 									/>
 								)}
 
@@ -1529,6 +1543,7 @@ export const MainPanel = React.memo(
 									activeSession={activeSession}
 									activeTab={activeTab}
 									theme={theme}
+									onReviewChanges={handleViewGitDiff}
 									activeFileTabId={activeFileTabId}
 									activeFileTab={activeFileTab}
 									activeBrowserTabId={activeBrowserTabId}
@@ -1689,6 +1704,8 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
+									cliDefaultModel={pillCodexAccess?.defaultModel ?? undefined}
+									cliDefaultEffort={pillCodexAccess?.defaultEffort ?? undefined}
 									// With the switch on screen every model is listed: it says what
 									// picking one does, so nothing needs hiding.
 									availableModels={pillDaybreak?.models ?? pillModels}

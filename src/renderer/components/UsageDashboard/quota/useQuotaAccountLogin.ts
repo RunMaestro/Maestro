@@ -112,7 +112,7 @@ export function useQuotaAccountLogin(
 				);
 				const { providerKey } = startAccountReauth(toolType);
 				pendingRef.current = true;
-				useModalStore.getState().openModal('reauth', { providerKey, host });
+				useModalStore.getState().openModal('reauth', { providerKey, host, startLogin: true });
 			};
 			const cached = getHomeDir();
 			if (cached) {

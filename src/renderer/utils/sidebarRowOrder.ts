@@ -34,6 +34,8 @@ export interface SidebarNavigationSection {
 	controlIds?: string[];
 	collapsed: boolean;
 	setCollapsed?: (collapsed: boolean) => boolean;
+	/** The header control that takes the cursor when ArrowLeft hides its row. */
+	headerControlId?: string;
 }
 
 /** The render context a session row is drawn in; it decides the row's navKey. */

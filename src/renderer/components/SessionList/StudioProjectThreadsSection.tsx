@@ -2,28 +2,29 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
 	Archive,
 	ArchiveRestore,
-	ArrowUpRight,
 	ChevronDown,
 	ChevronRight,
 	Folder,
 	GitBranch,
 	MessageSquare,
+	MoreHorizontal,
 	Plus,
 	Trash2,
 	X,
 } from 'lucide-react';
-import { Spinner } from '../ui/Spinner';
 import type { Session, Theme } from '../../types';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
+import { studioStatusIn } from '../../utils/studioStatus';
+import type { AttentionContext } from '../../utils/sessionAttention';
+import { StudioStatusMark, StudioStatusSummary, StudioStatusWord } from './StudioStatus';
+import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { revealActiveProps } from '../../hooks/ui/useRevealActiveItem';
 import { pickDirectory } from '../../services/pathPicker';
 import {
 	archiveConversation,
 	archiveConversationBlocker,
 	createQuickConversation,
-	promoteConversationToAgent,
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import {
@@ -50,6 +51,8 @@ interface StudioProjectThreadsSectionProps {
 	activeSessionId: string;
 	activeGroupChatId: string | null;
 	showUnreadAgentsOnly?: boolean;
+	/** Work outside the Session record, for the row states. */
+	attention: AttentionContext;
 	onSelectSession: (sessionId: string) => void;
 	onArchiveSession?: (sessionId: string) => void;
 	onDeleteArchivedSession?: (sessionId: string) => void;
@@ -60,6 +63,8 @@ interface StudioProjectThreadsSectionProps {
 	activeFocus?: string;
 	sidebarExtraSelection?: { kind: string } | null;
 	getSessionJumpNumber?: (sessionId: string) => string | null;
+	showArchived: boolean;
+	onShowArchivedChange: (show: boolean) => void;
 }
 
 function focusComposerTextarea() {
@@ -85,6 +90,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	activeSessionId,
 	activeGroupChatId,
 	showUnreadAgentsOnly = false,
+	attention,
 	onSelectSession,
 	onArchiveSession,
 	onDeleteArchivedSession,
@@ -95,9 +101,10 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	activeFocus,
 	sidebarExtraSelection,
 	getSessionJumpNumber,
+	showArchived,
+	onShowArchivedChange,
 }: StudioProjectThreadsSectionProps) {
 	const windowCtx = useWindowContextOptional();
-	const [showArchived, setShowArchived] = useState(false);
 	const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	useEffect(
 		() => () => {
@@ -190,15 +197,16 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1 min-w-0"
 					style={{ color: theme.colors.textDim }}
 				>
-					<MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
 					<span>Threads</span>
+					<span data-studio-heading-note>one chat each</span>
 				</div>
 				{sortedArchivedThreads.length > 0 && (
 					<button
+						id="sidebar-archived-toggle"
 						type="button"
 						data-studio-archived-toggle
 						data-studio-hover-btn
-						onClick={() => setShowArchived((v) => !v)}
+						onClick={() => onShowArchivedChange(!showArchived)}
 						title={
 							showArchived
 								? 'Hide archived threads'
@@ -222,6 +230,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					</button>
 				)}
 				<button
+					id="sidebar-add-project"
 					type="button"
 					onClick={() => void handleAddProject()}
 					title="Add project folder"
@@ -238,13 +247,26 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 			<div className="flex flex-col gap-0.5">
 				{projectGroups.map((project) => {
 					const isCollapsed = !!collapsedProjects[project.key];
+					const isActiveThread = (id: string) =>
+						activeSessionId === id &&
+						!activeGroupChatId &&
+						sidebarExtraSelection?.kind !== 'starred';
+					const hidden = isCollapsed
+						? project.threads.flatMap((thread) => [thread, ...worktreeChildrenFor(thread)])
+						: [];
+					const rowStatus = (session: Session) =>
+						studioStatusIn(session, attention, isActiveThread(session.id));
 					return (
 						<div key={project.key} data-studio-project={project.name} className="flex flex-col">
 							<div
 								data-studio-project-header
+								data-contains-active={
+									hidden.some((session) => isActiveThread(session.id)) || undefined
+								}
 								className="group/proj mx-2 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors"
 							>
 								<button
+									id={`sidebar-header:studioProject:${project.key}`}
 									type="button"
 									aria-expanded={!isCollapsed}
 									onClick={() => toggleProjectCollapsed(project.key)}
@@ -271,6 +293,19 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 									>
 										{project.name}
 									</span>
+									{isCollapsed && (
+										<>
+											<span
+												data-studio-project-count
+												className="shrink-0 tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												{project.threads.length}{' '}
+												{project.threads.length === 1 ? 'thread' : 'threads'}
+											</span>
+											<StudioStatusSummary statuses={hidden.map(rowStatus)} theme={theme} />
+										</>
+									)}
 								</button>
 
 								{project.threads.length === 0 && project.saved && (
@@ -289,6 +324,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 
 								{project.canCreateQuickThread && (
 									<button
+										id={`sidebar-new-thread:${project.key}`}
 										type="button"
 										data-studio-project-new-thread={project.name}
 										data-studio-hover-btn
@@ -317,10 +353,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 										</button>
 									) : (
 										project.threads.map((thread) => {
-											const isActive =
-												activeSessionId === thread.id &&
-												!activeGroupChatId &&
-												sidebarExtraSelection?.kind !== 'starred';
+											const isActive = isActiveThread(thread.id);
 											const navKey = sidebarNavKey('flat', thread.id);
 											const globalIdx =
 												navIndexMap?.get(navKey) ?? sortedSessionIndexById?.get(thread.id) ?? -1;
@@ -330,11 +363,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 												globalIdx >= 0 &&
 												globalIdx === selectedSidebarIndex;
 											const jumpNumber = getSessionJumpNumber?.(thread.id) ?? null;
-											const isBusy =
-												thread.state === 'busy' || thread.aiTabs.some((t) => t.state === 'busy');
-											const hasUnread = !isActive && hasUnreadVisibleTab(thread.aiTabs);
-											const isError = thread.state === 'error' || !!thread.agentError;
-											const isWaiting = thread.state === 'waiting_input';
+											const status = rowStatus(thread);
 											const lastActivity = getSessionActivityTimestamp(thread);
 											const branches = worktreeChildrenFor(thread);
 											const archiveBlocker = archiveConversationBlocker(
@@ -345,13 +374,17 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 
 											return (
 												<Fragment key={thread.id}>
-													<div
+													<LongPressable
 														data-studio-thread={thread.id}
+														data-status={status ?? undefined}
 														data-thread-active={isActive || undefined}
 														{...revealActiveProps(isActive)}
 														data-thread-keyboard-selected={isKeyboardSelected || undefined}
 														data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
 														onContextMenu={(e) => onContextMenu?.(e, thread)}
+														onLongPress={(rect) =>
+															onContextMenu?.(longPressMouseEvent(rect), thread)
+														}
 														onMouseEnter={() => scheduleThreadPrefetch(thread, isActive)}
 														onMouseLeave={cancelThreadPrefetch}
 														className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
@@ -382,23 +415,8 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														>
 															{/* Leading status slot aligned with Studio's status column */}
 															<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-																{isBusy ? (
-																	<Spinner size={12} color={theme.colors.accent} decorative />
-																) : hasUnread ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.accent }}
-																	/>
-																) : isError ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.error }}
-																	/>
-																) : isWaiting ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.warning }}
-																	/>
+																{status ? (
+																	<StudioStatusMark status={status} theme={theme} />
 																) : (
 																	<MessageSquare
 																		className="w-3 h-3"
@@ -430,7 +448,9 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 																className="inline-flex items-center gap-1 tabular-nums shrink-0"
 																style={{ color: theme.colors.textDim }}
 															>
-																{!expanded && branches.length > 0 ? (
+																{status ? (
+																	<StudioStatusWord status={status} theme={theme} />
+																) : !expanded && branches.length > 0 ? (
 																	<>
 																		<GitBranch size={13} aria-hidden="true" />
 																		{branches.length}
@@ -442,17 +462,6 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														</button>
 
 														<span data-studio-thread-actions className="flex items-center shrink-0">
-															<button
-																type="button"
-																data-studio-thread-promote
-																onClick={() => promoteConversationToAgent(thread.id)}
-																title="Promote to long-lasting agent"
-																aria-label={`Promote ${thread.name} to agent`}
-																className="rounded transition-colors"
-																style={{ color: theme.colors.textDim }}
-															>
-																<ArrowUpRight size={15} />
-															</button>
 															<button
 																type="button"
 																data-studio-thread-archive
@@ -468,8 +477,22 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 															>
 																<Archive size={14} />
 															</button>
+															{onContextMenu && (
+																<button
+																	type="button"
+																	data-studio-row-menu
+																	onClick={(e) => onContextMenu(e, thread)}
+																	title="More actions"
+																	aria-label={`More actions for ${thread.name}`}
+																	aria-haspopup="menu"
+																	className="rounded transition-colors"
+																	style={{ color: theme.colors.textDim }}
+																>
+																	<MoreHorizontal size={15} />
+																</button>
+															)}
 														</span>
-													</div>
+													</LongPressable>
 													{branches.length > 0 &&
 														onToggleWorktreeExpanded &&
 														expanded &&
@@ -551,6 +574,7 @@ function ArchivedThreadsRows({
 						style={{ color: theme.colors.textMain }}
 					>
 						<button
+							id={`sidebar-archived:${thread.id}`}
 							type="button"
 							onClick={() => onSelectSession(thread.id)}
 							title={`${thread.name} (Archived) - ${projectLabel}`}

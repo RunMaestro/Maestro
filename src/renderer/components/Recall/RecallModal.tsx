@@ -26,13 +26,14 @@ import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceCon
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore } from '../../stores/sessionStore';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useListNavigation } from '../../hooks/keyboard';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
@@ -105,6 +106,9 @@ type RecallRow =
 	| { kind: 'tab'; key: string; hit: RecallTabHit }
 	| { kind: 'more'; key: string; count: number }
 	| { kind: 'message'; key: string; hit: RecallHit };
+
+/** The conversation a match belongs to. */
+const threadOf = (hit: RecallHit) => `${hit.agentId}:${hit.tabId ?? hit.agentSessionId ?? ''}`;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Matches marked in the preview pane; past this the text still shows, unmarked. */
@@ -324,6 +328,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const sessions = useSessionStore((s) => s.sessions);
 	const groups = useSessionStore((s) => s.groups);
 	const pianola = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const studioPhone = usePhoneLayout() && studio;
 	const peers = usePeerMirrorStore((s) => s.peers);
 	const recallKeys = useSettingsStore((s) => s.shortcuts.recall?.keys);
 	// A query handed in by the opener (Cmd+K's "Search for ...").
@@ -435,9 +441,20 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		if (scope === 'all' && result.totalTabMatches > ALL_SCOPE_TAB_ROWS) {
 			list.push({ kind: 'more', key: 'recall:more-tabs', count: result.totalTabMatches });
 		}
-		for (const hit of result.hits) list.push({ kind: 'message', key: hit.key, hit });
+		let messages = result.hits;
+		if (studio) {
+			// Matches of one conversation stand together, in the order of its newest.
+			const byThread = new Map<string, RecallHit[]>();
+			for (const hit of messages) {
+				const thread = byThread.get(threadOf(hit));
+				if (thread) thread.push(hit);
+				else byThread.set(threadOf(hit), [hit]);
+			}
+			messages = [...byThread.values()].flat();
+		}
+		for (const hit of messages) list.push({ kind: 'message', key: hit.key, hit });
 		return list;
-	}, [result, scope]);
+	}, [result, scope, studio]);
 
 	const openItem = useCallback(
 		(item: RecallItem) => {
@@ -627,13 +644,15 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			testId="recall-modal"
 			contentClassName="flex-1 min-h-0 flex flex-col"
 		>
-			<RecallTimeline
-				model={trimmedQuery ? timeline : null}
-				window={timeWindow}
-				onChange={setTimeWindow}
-				readout={trimmedQuery ? countText : ''}
-				theme={theme}
-			/>
+			{!studio && (
+				<RecallTimeline
+					model={trimmedQuery ? timeline : null}
+					window={timeWindow}
+					onChange={setTimeWindow}
+					readout={trimmedQuery ? countText : ''}
+					theme={theme}
+				/>
+			)}
 			<div ref={bodyRef} className="flex flex-1 min-h-0 select-none" data-testid="recall-body">
 				{/* Facet rail */}
 				<aside
@@ -793,7 +812,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									? previous === undefined && row.kind === 'message'
 										? null
 										: row.kind === 'tab'
-											? 'Tabs'
+											? studio
+												? 'Titles'
+												: 'Tabs'
 											: 'Messages'
 									: null;
 							const rowProps = {
@@ -805,7 +826,13 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								// the caret in the box, so Enter, Cmd+Enter and the arrows keep working.
 								tabIndex: -1,
 								onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
-								onClick: () => setSelectedIndex(index),
+								onClick: () => {
+									setSelectedIndex(index);
+									// A phone has no room for the preview, so a tap goes straight there.
+									if (!studioPhone) return;
+									if (row.kind === 'more') setScope('tabs');
+									else openItem(row.hit);
+								},
 								style: {
 									borderColor: theme.colors.border,
 									backgroundColor: isSelected ? theme.colors.accentDim : undefined,
@@ -857,14 +884,18 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 												theme={theme}
 												className="truncate text-xs"
 											/>
-											<MiniBadge
-												theme={theme}
-												label={RECALL_TAB_STATE_LABELS[tab.tabState]}
-												title={RECALL_TAB_STATE_TITLES[tab.tabState]}
-											/>
-											<span className="truncate" style={{ color: theme.colors.textDim }}>
-												{tab.agentName}
-											</span>
+											{(!studio || tab.tabState !== 'open') && (
+												<MiniBadge
+													theme={theme}
+													label={RECALL_TAB_STATE_LABELS[tab.tabState]}
+													title={RECALL_TAB_STATE_TITLES[tab.tabState]}
+												/>
+											)}
+											{(!studio || tab.agentName !== tab.tabName) && (
+												<span className="truncate" style={{ color: theme.colors.textDim }}>
+													{tab.agentName}
+												</span>
+											)}
 											<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
 												{tab.timestamp > 0 ? formatRelativeTime(tab.timestamp) : ''}
 											</span>
@@ -875,7 +906,17 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 							const message = row.hit;
 							return (
 								<div key={row.key}>
-									{sectionLabel}
+									{!studio
+										? sectionLabel
+										: (previous?.kind !== 'message' ||
+												threadOf(previous.hit) !== threadOf(message)) && (
+												<div data-studio-search-thread style={{ color: theme.colors.textMain }}>
+													{message.agentName}
+													{message.tabName !== message.agentName && (
+														<span style={{ color: theme.colors.textDim }}>{message.tabName}</span>
+													)}
+												</div>
+											)}
 									<button
 										{...rowProps}
 										data-testid="recall-hit"
@@ -884,15 +925,19 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 									>
 										<div className="flex items-center gap-2 text-xs min-w-0">
-											<span
-												className="font-medium truncate"
-												style={{ color: theme.colors.textMain }}
-											>
-												{message.agentName}
-											</span>
-											<span className="truncate" style={{ color: theme.colors.textDim }}>
-												{message.tabName}
-											</span>
+											{!studio && (
+												<>
+													<span
+														className="font-medium truncate"
+														style={{ color: theme.colors.textMain }}
+													>
+														{message.agentName}
+													</span>
+													<span className="truncate" style={{ color: theme.colors.textDim }}>
+														{message.tabName}
+													</span>
+												</>
+											)}
 											{message.closed && (
 												<MiniBadge
 													theme={theme}

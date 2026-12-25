@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
-import { formatModelDisplayName } from '../../../utils/modelFamily';
+import { studioEffortName, studioResolvedModelName } from '../../../utils/modelFamily';
 import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import {
 	getAgentDisplayName,
@@ -39,6 +39,7 @@ import {
 	type PermissionMode,
 } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { StudioAccessMenu } from './StudioAccessMenu';
 import { ProviderPickerPill } from './ProviderPickerPill';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 import { StudioComposerMenu } from './StudioComposerMenu';
@@ -119,6 +120,8 @@ export interface ToolbarControlsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	lastReportedModel?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
@@ -183,6 +186,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	currentModel,
 	currentEffort,
 	lastReportedModel,
+	cliDefaultModel,
+	cliDefaultEffort,
 	availableModels = NO_OPTIONS,
 	daybreak,
 	onDaybreakChange,
@@ -204,6 +209,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const phone = usePhoneLayout();
 	const [toolbarExpanded, setToolbarExpanded] = useState(false);
 	const [optionsSheetOpen, setOptionsSheetOpen] = useState(false);
+	const [accessMenuOpen, setAccessMenuOpen] = useState(false);
+	const accessButtonRef = useRef<HTMLButtonElement>(null);
 	const [optionsSheetSection, setOptionsSheetSection] = useState<ComposerOptionsSectionKey | null>(
 		null
 	);
@@ -333,21 +340,25 @@ export const ToolbarControls = memo(function ToolbarControls({
 		const activeToolType = session?.toolType ?? agentId;
 		const providerLabel = activeToolType ? getAgentDisplayName(activeToolType) : null;
 		const canPickModel = capabilities.modelEffort && !!onModelChange && availableModels.length > 0;
-		const explicitModelRaw = currentModel || lastReportedModel || null;
-		const explicitModelLabel = explicitModelRaw ? formatModelDisplayName(explicitModelRaw) : null;
-		const modelLabel = showProviderPicker
-			? canPickModel && explicitModelLabel && explicitModelLabel !== providerLabel
-				? explicitModelLabel
-				: null
-			: explicitModelLabel || providerLabel;
+		const inheritedModel = lastReportedModel || cliDefaultModel;
+		const modelLabel =
+			currentModel || inheritedModel
+				? studioResolvedModelName(currentModel, inheritedModel)
+				: canPickModel
+					? 'Model: CLI default'
+					: showProviderPicker
+						? null
+						: providerLabel;
+		const effortLabel = availableEfforts.some((effort) => effort !== '')
+			? currentEffort || cliDefaultEffort
+			: undefined;
 		const permissionLabel = capabilities.permission
 			? getPermissionModeLabel(currentPermissionMode, agentId)
 			: null;
-		const thinkingActive = capabilities.thinking && tabShowThinking && tabShowThinking !== 'off';
 		const showStudioStatusRow =
 			studio &&
 			!isTerminalMode &&
-			(showProviderPicker || Boolean(modelLabel) || Boolean(permissionLabel) || thinkingActive);
+			(showProviderPicker || Boolean(modelLabel) || Boolean(permissionLabel));
 
 		return (
 			<>
@@ -384,11 +395,16 @@ export const ToolbarControls = memo(function ToolbarControls({
 								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[140px] truncate transition-colors active:bg-white/10"
 								style={{
 									backgroundColor: `${theme.colors.textMain}0A`,
-									color: theme.colors.textDim,
+									color: theme.colors.textMain,
 								}}
-								title={modelLabel}
+								title={effortLabel ? `${modelLabel}, ${effortLabel} effort` : modelLabel}
 							>
-								<span className="truncate">{modelLabel}</span>
+								<span className="truncate">
+									{modelLabel}
+									{effortLabel && (
+										<span className="opacity-65"> {studioEffortName(effortLabel)}</span>
+									)}
+								</span>
 								<ChevronDown className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
 							</button>
 						)}
@@ -409,26 +425,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 											? theme.colors.accent
 											: currentPermissionMode === 'full'
 												? theme.colors.warning
-												: theme.colors.textDim,
+												: theme.colors.textMain,
 								}}
 								title={getPermissionModeTooltip(currentPermissionMode, agentId)}
 							>
 								<span>{permissionLabel}</span>
-							</button>
-						)}
-						{thinkingActive && (
-							<button
-								type="button"
-								onClick={() => showOptionsButton && openOptionsSheet('thinking')}
-								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 transition-colors active:opacity-80"
-								style={{
-									backgroundColor: `${theme.colors.accent}16`,
-									color: theme.colors.accent,
-								}}
-								title="Thinking enabled"
-							>
-								<Brain className="w-3 h-3 shrink-0" />
-								<span>Thinking</span>
 							</button>
 						)}
 					</div>
@@ -603,11 +604,13 @@ export const ToolbarControls = memo(function ToolbarControls({
 						tabShowThinking={tabShowThinking}
 						onThinkingModeChange={onToggleTabShowThinking ? onThinkingModeChange : undefined}
 						currentModel={currentModel}
+						inheritedModel={inheritedModel}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
 						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
 						currentEffort={currentEffort}
+						inheritedEffort={cliDefaultEffort}
 						availableEfforts={availableEfforts}
 						onEffortChange={capabilities.modelEffort ? onEffortChange : undefined}
 						extraRows={sheetExtras}
@@ -646,8 +649,6 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onOpenPromptComposer={onOpenPromptComposer}
 						saveToHistory={tabSaveToHistory}
 						onToggleSaveToHistory={onToggleTabSaveToHistory}
-						showThinking={tabShowThinking}
-						onToggleShowThinking={capabilities.thinking ? onToggleTabShowThinking : undefined}
 						enterToSend={enterToSend}
 						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
 						shortcuts={{ ...shortcuts, ...tabShortcuts }}
@@ -724,6 +725,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 						provider={session?.toolType ?? agentId}
 						providerShownBeside={showProviderPicker}
 						lastReportedModel={lastReportedModel}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
@@ -797,10 +800,16 @@ export const ToolbarControls = memo(function ToolbarControls({
 					)}
 					{showPermissionToggle && (
 						<button
+							ref={accessButtonRef}
+							data-studio-access={studio || undefined}
+							aria-haspopup={studio ? 'menu' : undefined}
+							aria-expanded={studio ? accessMenuOpen : undefined}
 							onClick={() =>
-								onPermissionModeChange(
-									nextPermissionMode(currentPermissionMode, hasStandardCapability)
-								)
+								studio
+									? setAccessMenuOpen((open) => !open)
+									: onPermissionModeChange(
+											nextPermissionMode(currentPermissionMode, hasStandardCapability)
+										)
 							}
 							data-permission-mode={currentPermissionMode}
 							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
@@ -833,10 +842,22 @@ export const ToolbarControls = memo(function ToolbarControls({
 							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
 						>
 							<Eye className="w-3.5 h-3.5" />
+							{studio && <ChevronDown className="order-last w-3 h-3" aria-hidden="true" />}
 							{toggleLabelsFit && (
 								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
 							)}
 						</button>
+					)}
+					{accessMenuOpen && (
+						<StudioAccessMenu
+							theme={theme}
+							anchorRef={accessButtonRef}
+							agentId={agentId}
+							current={currentPermissionMode}
+							hasStandard={hasStandardCapability}
+							onSelect={onPermissionModeChange}
+							onClose={() => setAccessMenuOpen(false)}
+						/>
 					)}
 					{showThinkingToggle && (
 						<button
@@ -878,7 +899,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 							}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
 						>
 							<Brain className="w-3.5 h-3.5" />
-							{toggleLabelsFit && <span>Thinking</span>}
+							{toggleLabelsFit && (
+								<span>{studio && tabShowThinking === 'off' ? 'Thinking off' : 'Thinking'}</span>
+							)}
 							{tabShowThinking === 'sticky' && (
 								<Pin className={`w-2.5 h-2.5 ${toggleLabelsFit ? '' : 'absolute right-0 top-0'}`} />
 							)}

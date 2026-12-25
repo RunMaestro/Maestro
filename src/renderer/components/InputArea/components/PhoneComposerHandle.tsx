@@ -141,7 +141,7 @@ export function PhoneComposerHandle({
 						style={{ color: theme.colors.textDim }}
 					>
 						<span
-							data-studio-draft-preview
+							data-studio-draft-preview={hasDraft ? 'draft' : 'empty'}
 							className="flex-1 text-base truncate"
 							style={{
 								color: hasDraft ? theme.colors.textMain : theme.colors.textDim,

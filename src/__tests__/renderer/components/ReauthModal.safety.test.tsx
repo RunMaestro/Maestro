@@ -1,7 +1,8 @@
 import React from 'react';
-import { render as rtlRender, screen, act } from '@testing-library/react';
+import { render as rtlRender, screen, act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ReauthModal } from '../../../renderer/components/ReauthModal';
+import type { Session } from '../../../renderer/types';
 import type { AuthOutage } from '../../../renderer/stores/authOutageStore';
 import { providerAuthKey } from '../../../shared/providerAuthIdentity';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -84,11 +85,32 @@ beforeEach(() => {
 });
 
 describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
+	const openLogin = (session: Session, startLogin = true) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage()}
+				session={session}
+				startLogin={startLogin}
+				onClose={vi.fn()}
+			/>
+		);
+
+	// `claude /login` rewrites the credentials every agent shares, so a failed turn opening the
+	// dialog must not run it.
+	it('starts no login for a failed turn until Sign in is pressed', async () => {
+		openLogin(createMockSession({ id: 'sess-1', toolType: 'claude-code' }), false);
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByTestId('reauth-sign-in'));
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+	});
+
 	it('kills the login shell when the modal unmounts so no orphan PTY leaks', async () => {
 		const session = createMockSession({ id: 'sess-1' });
-		const { unmount } = render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		const { unmount } = openLogin(session);
 		await flushSpawn();
 		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
 
@@ -99,9 +121,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 
 	it('uses an isolated reauth PTY key and holds the login command until the shell speaks', async () => {
 		const session = createMockSession({ id: 'sess-1', toolType: 'claude-code' });
-		render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		openLogin(session);
 		await flushSpawn();
 
 		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
@@ -122,9 +142,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 			remoteCwd: '/srv/project',
 		} as any);
-		render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		openLogin(session);
 		await flushSpawn();
 
 		expect(mockSpawnTerminalTab.mock.calls[0][0].sessionSshRemoteConfig).toMatchObject({

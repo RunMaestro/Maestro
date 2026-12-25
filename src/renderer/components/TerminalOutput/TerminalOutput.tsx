@@ -457,6 +457,9 @@ import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
+import { stopTurnAndSendQueued } from '../../services/sendQueuedNow';
+import { StudioRequestSlot } from '../PermissionPrompt/StudioRequest';
+import { StudioChangesCard } from './components/StudioChangesCard';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
@@ -472,6 +475,7 @@ import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThisComputerName } from '../../services/thisComputer';
+import { studioWaitingLabel } from '../../utils/studioWaiting';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -539,6 +543,7 @@ export const TerminalOutput = memo(
 			onPublishMessageGist,
 			onSessionRecover,
 			isRecoveringSession,
+			onReviewChanges,
 			sessionRecoveryError,
 		} = props;
 		// An agent still moved onto a host holds its queue: its queued cards say why.
@@ -757,6 +762,11 @@ export const TerminalOutput = memo(
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const studio = useSettingsStore(selectStudioEnabled);
+		// The agent is asking for permission or an answer. The state is the whole
+		// agent's, so it only speaks for this tab while no other tab is running.
+		const waitingForAnswer =
+			session.state === 'waiting_input' &&
+			!session.aiTabs?.some((tab) => tab.id !== activeTab?.id && tab.state === 'busy');
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
 
 		// Resolve transcript collapse, turn durations, tool filtering, and subagent
@@ -1705,7 +1715,14 @@ export const TerminalOutput = memo(
 													? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
 													: undefined
 											}
-											onShowErrorDetails={onShowErrorDetails}
+											// Studio's bar above the thread already opens the failure it is showing.
+											onShowErrorDetails={
+												studio &&
+												log.agentError &&
+												log.agentError.timestamp === activeTab?.agentError?.timestamp
+													? undefined
+													: onShowErrorDetails
+											}
 											onSaveToFile={readOnly ? undefined : handleSaveToFile}
 											ghCliAvailable={ghCliAvailable}
 											onPublishGist={onPublishMessageGist}
@@ -1797,14 +1814,40 @@ export const TerminalOutput = memo(
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere). */}
-						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
-							<StudioWorkingLine
-								theme={theme}
-								label={session.busySource === 'terminal' ? 'Running command' : 'Working'}
-								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
-							/>
+						    work elsewhere), or the request it stopped on. */}
+						{studio && session.inputMode === 'ai' && (
+							<StudioRequestSlot theme={theme} session={session} tabId={activeTab?.id}>
+								{activeTab?.state === 'busy' && (
+									<StudioWorkingLine
+										theme={theme}
+										label={
+											waitingForAnswer
+												? studioWaitingLabel(
+														activeLogs,
+														isWebDesktop() ? { computer: thisComputer } : undefined
+													)
+												: session.busySource === 'terminal'
+													? 'Running command'
+													: 'Working'
+										}
+										waiting={waitingForAnswer}
+										startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+									/>
+								)}
+							</StudioRequestSlot>
 						)}
+						{studio &&
+							onReviewChanges &&
+							session.inputMode === 'ai' &&
+							activeTab?.state !== 'busy' &&
+							activeLogs.length > 0 && (
+								<StudioChangesCard
+									theme={theme}
+									sessionId={session.id}
+									logs={activeLogs}
+									onReview={onReviewChanges}
+								/>
+							)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (
@@ -1821,6 +1864,11 @@ export const TerminalOutput = memo(
 								getForceSendContext={getForceSendContext}
 								getSteerContext={getSteerContext}
 								onSteerQueuedItem={onSteerQueuedItem}
+								onStopAndSendQueuedItem={
+									studio && activeTab?.state === 'busy'
+										? (itemId) => void stopTurnAndSendQueued(session.id, itemId)
+										: undefined
+								}
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}

@@ -182,6 +182,7 @@ export type TranscriptViewSession = Pick<
 			Session,
 			| 'name'
 			| 'sessionKind'
+			| 'state'
 			| 'busySource'
 			| 'thinkingStartTime'
 			| 'projectRoot'
@@ -196,6 +197,8 @@ export type TranscriptViewSession = Pick<
 
 export interface TerminalOutputProps {
 	session: TranscriptViewSession;
+	/** Opens Git Diff. Given only where this device can review the agent's folder. */
+	onReviewChanges?: () => void;
 	/**
 	 * Show the transcript without any action that writes: no message pins, no
 	 * save to file, and no paging of older history from local provider files.
