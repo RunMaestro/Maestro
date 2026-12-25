@@ -74,6 +74,14 @@ const oneLine = (text: string, max: number): string => {
 	return line.length > max ? `${line.slice(0, max - 3)}...` : line;
 };
 
+/** A long command line says no more than its first part. */
+const shortProof = (proof: string): string => {
+	const command = /^`([^`]+)`/.exec(proof)?.[1];
+	if (!command || command.length <= 60) return proof;
+	const first = command.split(/\s*(?:&&|;|\||\n)\s*/)[0];
+	return `\`${first.length > 60 ? `${first.slice(0, 57)}...` : first}\`${proof.slice(command.length + 2)}`;
+};
+
 /** The choices made in a chat, each with the first thing the agent said after it. */
 function decidedIn(tab: AITab, sent: readonly PianolaDecisionRecord[]): DecidedForYou[] {
 	return sent.flatMap((record): DecidedForYou[] => {
@@ -110,7 +118,10 @@ export function deriveDriving(
 	const moving: MovingChat[] = [];
 	const finished: FinishedChat[] = [];
 	for (const session of sessions) {
-		for (const tab of visibleAiTabs(session.aiTabs)) {
+		// A worker of an outcome runs in a chat outside the tab strip. It is work all the same.
+		const shown = new Set(visibleAiTabs(session.aiTabs));
+		for (const tab of session.aiTabs) {
+			if (!shown.has(tab) && !byTab.has(tab.id)) continue;
 			const records = byTab.get(tab.id) ?? [];
 			const last = records.at(-1);
 			const reading =
@@ -147,7 +158,7 @@ export function deriveDriving(
 				...subject,
 				id: closed.id,
 				reason: closed.drive.reason,
-				...(closed.drive.proof ? { proof: closed.drive.proof } : {}),
+				...(closed.drive.proof ? { proof: shortProof(closed.drive.proof) } : {}),
 				unchecked: !closed.drive.proof && own.some((record) => record.drive?.edited),
 				steps: sent.length,
 				decided: decidedIn(tab, sent),

@@ -26,6 +26,11 @@ import {
 	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import {
+	flushSessionPersistenceNow,
+	flushSessionTranscriptNow,
+} from '../../services/sessionPersistenceFlush';
 import { takeTurnPrompt } from '../../services/turnPrompt';
 import { useUIStore } from '../../stores/uiStore';
 import {
@@ -1039,6 +1044,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						text: promptToSend,
 						automated: true,
 					});
+				}
+
+				// The host learns of a chat made a moment ago with the next save. Pianola can only
+				// follow a turn of a chat that the host knew when it started.
+				if (!tabAgentSessionId && useSettingsStore.getState().encoreFeatures.pianola) {
+					try {
+						await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+						await flushSessionTranscriptNow(sessionId, dispatchTabId, userLogEntry.id);
+					} catch (error) {
+						// The message still goes out. Only Pianola does not follow this first turn.
+						logger.warn('[Remote] Chat not saved before its first turn', undefined, error);
+					}
 				}
 
 				if (disposed || targetLifetime.removed) throw new Error('DispatchTargetUnavailable');

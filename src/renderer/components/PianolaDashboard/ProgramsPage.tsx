@@ -41,7 +41,7 @@ function ProgramRow({
 	onShowNeeds,
 }: {
 	program: PianolaBriefProgram;
-	/** Its cards under "Needs you". */
+	/** Its cards under "Only you". */
 	needing: number;
 	onShowNeeds: () => void;
 }) {

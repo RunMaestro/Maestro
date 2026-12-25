@@ -1184,6 +1184,10 @@ button.pnl-agent:hover {
 		padding: 1rem 1rem 3rem;
 	}
 
+	.pnl-composer {
+		padding: 0.5rem 1rem 0.75rem;
+	}
+
 	.pnl-log > summary {
 		grid-template-columns: minmax(0, 1fr) auto;
 		grid-template-areas: 'outcome when' 'ask ask';

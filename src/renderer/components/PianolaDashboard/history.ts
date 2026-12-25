@@ -134,7 +134,7 @@ export function deriveHistory(
 	}: {
 		rules?: readonly PianolaRule[];
 		programs?: readonly PianolaProgram[];
-		/** Decisions "Needs you" still lists. A record alone cannot tell: a reply typed in the chat is not written back to every kind of record. */
+		/** Decisions "Only you" still lists. A record alone cannot tell: a reply typed in the chat is not written back to every kind of record. */
 		openIds?: ReadonlySet<string>;
 	} = {}
 ): HistoryRow[] {

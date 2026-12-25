@@ -193,7 +193,7 @@ const haltOf = (
 	return program.loop.supervised ? undefined : 'stopped';
 };
 
-/** How many of a program's cards wait on the user, counted the way "Needs you" lists them. */
+/** How many of a program's cards wait on the user, counted the way "Only you" lists them. */
 export const programNeeds = (
 	{ asks, stuckTasks }: Pick<PortfolioData, 'asks' | 'stuckTasks'>,
 	programId: string

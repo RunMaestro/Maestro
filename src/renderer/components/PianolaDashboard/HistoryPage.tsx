@@ -60,7 +60,7 @@ function LogEntry({
 	onEditRule,
 }: {
 	row: HistoryRow;
-	/** "Needs you" still lists it, so it can be answered there. */
+	/** "Only you" still lists it, so it can be answered there. */
 	waiting: boolean;
 	onAnswer: (id: string) => void;
 	onOpen: (agentId: string, tabId?: string) => void;
@@ -119,7 +119,7 @@ function LogEntry({
 						{row.outcome === 'failed' &&
 							(row.movedOn
 								? ' The chat has moved on since, so it was not sent again.'
-								: ' It is under Needs you.')}
+								: ' It is under Only you.')}
 					</div>
 					{question !== classification.topic && (
 						<div>
@@ -155,7 +155,7 @@ function LogEntry({
 					<div className="pnl-actions -ml-2">
 						{waiting && (
 							<PnlButton className="ml-2" onClick={() => onAnswer(row.id)}>
-								{row.outcome === 'unconfirmed' ? 'Show it under Needs you' : 'Answer it'}
+								{row.outcome === 'unconfirmed' ? 'Show it under Only you' : 'Answer it'}
 							</PnlButton>
 						)}
 						{row.canOpen && (
@@ -206,7 +206,7 @@ export function HistoryPage({
 	decisions: readonly PianolaDecisionRecord[];
 	rules: readonly PianolaRule[];
 	programs: readonly PianolaProgram[];
-	/** Decisions "Needs you" still lists. */
+	/** Decisions "Only you" still lists. */
 	openIds: ReadonlySet<string>;
 	/** The log could not be read, so an empty one proves nothing. */
 	incomplete: boolean;
