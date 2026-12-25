@@ -7024,3 +7024,26 @@ html[data-studio][data-phone='true']
 	min-width: 44px;
 	min-height: 44px;
 }
+
+/* Every checkbox and radio here is reached through its whole label. */
+html[data-studio][data-phone='true'] {
+	& [data-studio-diff-files] li > label {
+		display: grid;
+		width: 44px;
+		min-height: 44px;
+		place-items: center;
+	}
+
+	& [data-studio-diff-files] li {
+		padding-left: 0;
+	}
+
+	& [data-studio-diff-viewed] {
+		padding-inline: 14px 6px;
+	}
+
+	& :is([data-studio-commit] li label, [data-studio-first-run] label) {
+		min-height: 46px;
+		padding-left: 15px;
+	}
+}

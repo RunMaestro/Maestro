@@ -330,14 +330,15 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 							const stats = statsOf(file);
 							return (
 								<li key={path}>
-									<input
-										type="checkbox"
-										checked={isViewed(file)}
-										onChange={(e) => markViewed(file, e.target.checked)}
-										aria-label={`Viewed ${path}`}
-										title="Viewed"
-										style={{ accentColor: theme.colors.accent }}
-									/>
+									<label title="Viewed">
+										<input
+											type="checkbox"
+											checked={isViewed(file)}
+											onChange={(e) => markViewed(file, e.target.checked)}
+											aria-label={`Viewed ${path}`}
+											style={{ accentColor: theme.colors.accent }}
+										/>
+									</label>
 									<button type="button" onClick={() => jumpTo(path)} title={path}>
 										<span style={{ color: theme.colors.textMain }}>
 											{path.slice(path.lastIndexOf('/') + 1)}

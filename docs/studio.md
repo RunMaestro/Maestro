@@ -73,11 +73,34 @@ The composer's model pill shows your configured model first (tab, then agent, th
 
 Studio restyles the desktop main window and the browser build at desktop widths. A phone keeps its own composer layout. Modals other than Git Diff, the Usage Dashboard, Group Chat, and the other full-window surfaces keep their usual look.
 
+## Starting a thread
+
+The first time you open Studio with nothing in it, choose what the first thread may do, then open a project folder. The choices are the ones your CLI supports, and you can change them under the message box at any time.
+
+A new thread works in the project's current checkout, together with every other thread there. To keep it apart, open **Current checkout** under the greeting, name a branch, and choose **Use a new worktree**. The thread gets its own copy of the files on that branch and stays listed under the same project. This is only possible before the first message.
+
+## Finding a thread or a message
+
+`Ctrl+K` (`Cmd+K`) opens on the threads you worked in last, then the actions used most, then everything else. Type part of a name to put matching threads first. Actions that close, clear or delete something have no number key.
+
+**Search** looks through every message. Matches stand under the thread they came from.
+
 ## Reviewing and committing changes
 
-Open **View Git Diff** from an agent's Git menu. Studio includes staged, unstaged, and new files. **Stage** acts on that file; **Stage all** acts on the files in the review. The combined diff does not distinguish fully staged files, so the per-file action remains **Stage**, not **Unstage**.
+When a turn ends, a card under the reply lists the files this thread edited that are not committed yet. Other changes in the same folder are counted separately. Files changed by a shell command are not listed, because Maestro cannot tell which thread ran them.
 
-**Revert** and **Revert all** always show a confirmation naming the selected files. Reverting discards both staged and working-tree changes and deletes selected new files, including staged additions. Files outside the selection and ignored files are left alone. **Commit...** asks for a message, then stages and commits all pending changes in the repository, including new files. Controls are disabled while an action runs; the diff and Git status refresh afterward, and a toast reports the result. Local and SSH agents use the same operations.
+**Review** on that card, or **View Git Diff** in the Git menu, opens the changes beside the thread. Studio includes staged, unstaged, and new files.
+
+- **All changes**, **This thread**, **Last turn** and **Staged** choose which files are shown. The buttons at the top act on the files shown.
+- The file count opens a list of files. At full width the list stays beside the diff. Choose a file to jump to it, and mark it **Viewed** to fold it. A file that changes again is no longer marked.
+- **Stage** becomes **Unstage** once a file is fully staged. A file with later edits says **partly staged**.
+- Choose a line number to write a comment. Comments belong to the thread you wrote them in. The button names where they go: this thread, another tab, or a new one.
+
+**Commit...** shows the branch and every changed file with a checkbox. Staged files are checked if you staged any; otherwise all of them are. Each checked file is committed as it is on disk, and anything else you staged stays staged. The dialog says so if review comments are still unsent.
+
+With nothing left to commit, the pane offers **Push** and **Create pull request**.
+
+**Revert** always shows a confirmation naming the selected files. Reverting discards both staged and working-tree changes and deletes selected new files, including staged additions. Files outside the selection and ignored files are left alone. Controls are disabled while an action runs. Local and SSH agents use the same operations.
 
 The CLI uses the same implementation and works with the desktop closed:
 
