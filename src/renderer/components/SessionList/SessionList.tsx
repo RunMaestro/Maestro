@@ -139,6 +139,7 @@ import {
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isMacOSPlatform } from '../../utils/platformUtils';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
@@ -689,6 +690,42 @@ function SessionListInner(props: SessionListProps) {
 		[groupChats, groupChatBusySnapshot]
 	);
 
+	/** The drawn row the keyboard cursor is on. */
+	const cursorRowElement = useCallback((): HTMLElement | null => {
+		const cursor = navCursorRef.current;
+		let navKey: string | null = null;
+		if (cursor.sidebarExtraSelection?.kind === 'starred') {
+			navKey = `starred:${cursor.sidebarExtraSelection.key}`;
+		} else if (cursor.sidebarExtraSelection?.kind === 'groupChat') {
+			navKey = `groupchat:${cursor.sidebarExtraSelection.id}`;
+		} else if (cursor.activeGroupChatId) {
+			navKey = `groupchat:${cursor.activeGroupChatId}`;
+		} else if (cursor.selectedSidebarIndex >= 0) {
+			navKey = `idx:${cursor.selectedSidebarIndex}`;
+		}
+		if (!navKey) return null;
+		return (
+			listScrollRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(navKey)}"]`) ??
+			null
+		);
+	}, []);
+
+	const openCursorRowMenu = (): boolean => {
+		const row = cursorRowElement();
+		if (!row) return false;
+		row.scrollIntoView({ block: 'nearest' });
+		const { left, bottom } = row.getBoundingClientRect();
+		row.dispatchEvent(
+			new MouseEvent('contextmenu', {
+				bubbles: true,
+				cancelable: true,
+				clientX: left + 24,
+				clientY: bottom,
+			})
+		);
+		return true;
+	};
+
 	// Bring the keyboard cursor into view whenever the active agent or group chat
 	// changes, or when a caller asks (`requestSidebarReveal`) - except when the
 	// switch came from a click in the Left Bar itself, where the user is already
@@ -717,25 +754,10 @@ function SessionListInner(props: SessionListProps) {
 		const clicked = switched && takeLeftBarPointerInput();
 		if (!requested && (!switched || clicked)) return;
 		const frame = requestAnimationFrame(() => {
-			const container = listScrollRef.current;
-			if (!container) return;
-			const cursor = navCursorRef.current;
-			let navKey: string | null = null;
-			if (cursor.sidebarExtraSelection?.kind === 'starred') {
-				navKey = `starred:${cursor.sidebarExtraSelection.key}`;
-			} else if (cursor.sidebarExtraSelection?.kind === 'groupChat') {
-				navKey = `groupchat:${cursor.sidebarExtraSelection.id}`;
-			} else if (cursor.activeGroupChatId) {
-				navKey = `groupchat:${cursor.activeGroupChatId}`;
-			} else if (cursor.selectedSidebarIndex >= 0) {
-				navKey = `idx:${cursor.selectedSidebarIndex}`;
-			}
-			if (!navKey) return;
-			const el = container.querySelector(`[data-nav-key="${CSS.escape(navKey)}"]`);
-			el?.scrollIntoView({ block: 'nearest' });
+			cursorRowElement()?.scrollIntoView({ block: 'nearest' });
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [revealToken, activeSessionId, activeGroupChatId]);
+	}, [revealToken, activeSessionId, activeGroupChatId, cursorRowElement]);
 
 	// Track where the user's latest input went, so a switch made by clicking a
 	// Left Bar row is not re-aimed. Window capture runs before React's root
@@ -920,6 +942,8 @@ function SessionListInner(props: SessionListProps) {
 		x: number;
 		y: number;
 		sessionId: string;
+		/** Opened from the keyboard: the menu takes focus and hands it back. */
+		fromKeyboard?: boolean;
 	} | null>(null);
 	const contextMenuSession = contextMenu
 		? sessions.find((s) => s.id === contextMenu.sessionId)
@@ -1042,11 +1066,21 @@ function SessionListInner(props: SessionListProps) {
 	);
 
 	// Context menu handlers - memoized to prevent SessionItem re-renders
-	const handleContextMenu = useCallback((e: React.MouseEvent, sessionId: string) => {
-		e.preventDefault();
-		e.stopPropagation();
-		setContextMenu({ x: e.clientX, y: e.clientY, sessionId });
-	}, []);
+	const handleContextMenu = useCallback(
+		(e: React.MouseEvent, sessionId: string) => {
+			e.preventDefault();
+			e.stopPropagation();
+			// The menu key fires a contextmenu event with no pointer behind it.
+			const pointer = e.button === 2 || !!(e.nativeEvent as PointerEvent | undefined)?.pointerType;
+			setContextMenu({
+				x: e.clientX,
+				y: e.clientY,
+				sessionId,
+				fromKeyboard: studio && !pointer,
+			});
+		},
+		[studio]
+	);
 
 	const handleGroupContextMenu = useCallback((e: React.MouseEvent, groupId: string) => {
 		e.preventDefault();
@@ -1330,13 +1364,6 @@ function SessionListInner(props: SessionListProps) {
 			studioSavedProjects,
 		]
 	);
-	const visibleStudioThreads = useMemo(
-		() =>
-			studioThreadGroups.flatMap((project) =>
-				studioCollapsedProjects[project.key] ? [] : project.threads
-			),
-		[studioThreadGroups, studioCollapsedProjects]
-	);
 
 	// The rail has no project expanders. Keep every thread reachable, in
 	// project order, with the same branches beneath it as the full Left Bar.
@@ -1517,7 +1544,43 @@ function SessionListInner(props: SessionListProps) {
 			);
 		}
 		if (renderStudioThreadsSection) {
-			addAgentSection('studioThreads', { variant: 'flat', sessions: visibleStudioThreads });
+			sections.push({ id: 'studioThreads', rows: [], collapsed: false });
+			// A project's header and "+" come before its threads, as drawn. The
+			// header holds no rows, so the arrows can stop on a collapsed project.
+			for (const project of studioThreadGroups) {
+				const id = `studioProject:${project.key}`;
+				const headerControlId = `sidebar-header:${id}`;
+				const collapsed = !!studioCollapsedProjects[project.key];
+				const setCollapsed = (next: boolean) => {
+					useStudioThreadsStore.getState().setProjectCollapsed(project.key, next);
+					return true;
+				};
+				sections.push(
+					{
+						id,
+						parentSectionId: 'studioThreads',
+						rows: [],
+						controlIds: project.canCreateQuickThread
+							? [headerControlId, `sidebar-new-thread:${project.key}`]
+							: [headerControlId],
+						collapsed,
+						setCollapsed,
+					},
+					{
+						id: `studioProjectThreads:${project.key}`,
+						parentSectionId: id,
+						rows: buildSidebarRowOrder({
+							starredItems: [],
+							sections: [{ variant: 'flat', sessions: project.threads }],
+							drawnWorktreeChildren,
+							groupChats: [],
+						}),
+						collapsed,
+						setCollapsed,
+						headerControlId,
+					}
+				);
+			}
 		}
 		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
 			addAgentSection(
@@ -1582,7 +1645,8 @@ function SessionListInner(props: SessionListProps) {
 		bookmarksCollapsed,
 		sortedBookmarkedSessions,
 		renderStudioThreadsSection,
-		visibleStudioThreads,
+		studioThreadGroups,
+		studioCollapsedProjects,
 		activeVirtualGrouping,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
@@ -2027,9 +2091,21 @@ function SessionListInner(props: SessionListProps) {
 				} as React.CSSProperties
 			}
 			onPointerDownCapture={markLeftBarPointerInput}
+			onContextMenu={(e) => {
+				// The menu key fires on the focused element, which is this container
+				// while the arrows walk the rows, so pass it on to the cursor's row.
+				if (studio && e.target === e.currentTarget && e.button !== 2 && openCursorRowMenu()) {
+					e.preventDefault();
+				}
+			}}
 			onClick={() => setActiveFocus('sidebar')}
 			onFocus={() => setActiveFocus('sidebar')}
 			onKeyDown={(e) => {
+				// macOS has no menu key event; everywhere else Shift+F10 raises one.
+				if (studio && isMacOSPlatform() && e.shiftKey && e.key === 'F10' && openCursorRowMenu()) {
+					e.preventDefault();
+					return;
+				}
 				// Open (or re-focus) the session filter with Cmd+F when the sidebar
 				// has focus. If the filter is already open and the user has moved
 				// focus elsewhere (e.g. arrow-key navigation through agents), pull
@@ -3312,6 +3388,7 @@ function SessionListInner(props: SessionListProps) {
 				<SessionContextMenu
 					x={contextMenu.x}
 					y={contextMenu.y}
+					focusOnOpen={contextMenu.fromKeyboard}
 					theme={theme}
 					session={contextMenuSession}
 					groups={groups}

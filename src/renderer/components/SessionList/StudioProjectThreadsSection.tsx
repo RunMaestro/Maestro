@@ -299,6 +299,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 								className="group/proj mx-2 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors"
 							>
 								<button
+									id={`sidebar-header:studioProject:${project.key}`}
 									type="button"
 									aria-expanded={!isCollapsed}
 									onClick={() => toggleProjectCollapsed(project.key)}
@@ -354,6 +355,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 
 								{project.canCreateQuickThread && (
 									<button
+										id={`sidebar-new-thread:${project.key}`}
 										type="button"
 										data-studio-project-new-thread={project.name}
 										data-studio-hover-btn

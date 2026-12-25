@@ -73,6 +73,8 @@ interface SessionContextMenuProps {
 	onRestore?: () => void;
 	onPromoteToAgent?: () => void;
 	onDismiss: () => void;
+	/** Focus the first item and take the arrow keys (opened from the keyboard). */
+	focusOnOpen?: boolean;
 	onCreatePR?: () => void;
 	onQuickCreateWorktree?: () => void;
 	onConfigureWorktrees?: () => void;
@@ -118,6 +120,7 @@ export function SessionContextMenu({
 	onRestore,
 	onPromoteToAgent,
 	onDismiss,
+	focusOnOpen,
 	onCreatePR,
 	onQuickCreateWorktree,
 	onConfigureWorktrees,
@@ -208,6 +211,7 @@ export function SessionContextMenu({
 			excludeRefs={[moveToGroup.flyoutRef, moveToWindow.flyoutRef]}
 			zIndex={50}
 			testId="session-context-menu"
+			focusOnOpen={focusOnOpen}
 		>
 			{/* Names the agent this menu acts on. Right-clicking a row in a long
 			    Left Bar pops the menu away from that row, so without it the
@@ -885,7 +889,7 @@ export function SessionContextMenu({
 							disabled={hasWorktreeChildren}
 							title={
 								hasWorktreeChildren
-									? 'Remove worktree children before archiving this thread'
+									? "Remove this thread's worktrees before archiving it"
 									: undefined
 							}
 							onClick={() => {

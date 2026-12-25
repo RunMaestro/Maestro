@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { nextMenuRow } from '../../utils/menuFocus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import {
 	useAnchoredMenuPosition,
@@ -92,13 +93,11 @@ export function AnchoredMenuPopover({
 			const rows = Array.from(
 				menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []
 			);
-			if (rows.length === 0) return;
-			const current = rows.indexOf(document.activeElement as HTMLElement);
-			let next = -1;
-			if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % rows.length;
-			else if (e.key === 'ArrowUp') next = current <= 0 ? rows.length - 1 : current - 1;
-			else if (e.key === 'Home') next = 0;
-			else if (e.key === 'End') next = rows.length - 1;
+			const next = nextMenuRow(
+				e.key,
+				rows.indexOf(document.activeElement as HTMLElement),
+				rows.length
+			);
 			if (next < 0) return;
 			e.preventDefault();
 			rows[next].focus();

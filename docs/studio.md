@@ -47,6 +47,12 @@ A dot on the **hidden** tab count means there are unread messages outside the vi
 
 Creating a worktree from a thread keeps the conversation in **Threads**. Expand the arrow beside the thread to open its branches. Collapsing the project hides the thread and its branches together. A collapsed project shows how many threads it holds and marks the state that most needs you: failed, waiting, working, then unread. Use **Promote to agent** if you want to move the conversation to **Agents**.
 
+With the Left Bar focused, the arrow keys stop on each project's header and its **+** as well as on every thread. Left on a thread collapses its project, and Right or Left on the header opens or closes it. Press the menu key or Shift+F10 on a row to open its menu, then use the arrow keys and Enter.
+
+When an agent needs permission or has a question, its row shows an amber dot and the transcript says **Waiting for your answer**. The prompt itself opens in the Maestro app, so a browser or phone tells you to answer it there.
+
+An archived thread you open says **Archived** in the header, with **Restore** beside it on desktop. Sending it a message also restores it. A thread that still has worktrees can't be archived until you remove them.
+
 On desktop, the **turns running elsewhere** count lists work in other tabs and agents. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn. **Jobs** counts background jobs and workers separately.
 
 When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it. On a touch screen, a tap on **Queue** always queues; long-press it for the menu.
