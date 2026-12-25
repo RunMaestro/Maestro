@@ -1,62 +1,21 @@
 import React, { useMemo, useState } from 'react';
 import type Convert from 'ansi-to-html';
-import {
-	AlertCircle,
-	ChevronRight,
-	FileCode2,
-	FileDiff,
-	FilePlus2,
-	ListChecks,
-	Search,
-	Terminal,
-	Wrench,
-} from 'lucide-react';
+import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry, Theme } from '../../../types';
 import { summarizeToolInput, summarizeToolOutput } from '../utils/toolSummaries';
-import { describeToolRow, type ToolArchetype } from '../utils/toolPresentation';
+import { describeToolRow } from '../utils/toolPresentation';
 import { ToolDetailSurface } from './ToolDetailViews';
+import { ElapsedTimeDisplay } from '../../ThinkingStatusPill';
 import { AgentTaskListCard } from '../../AgentTaskListCard';
 import { extractAgentTaskList } from '../../../utils/agentTaskList';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
-
-function ToolArchetypeIcon({
-	archetype,
-	isFailed,
-	theme,
-}: {
-	archetype: ToolArchetype;
-	isFailed: boolean;
-	theme: Theme;
-}) {
-	if (isFailed) {
-		return <AlertCircle className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />;
-	}
-	const style = { color: theme.colors.textDim };
-	switch (archetype) {
-		case 'read':
-			return <FileCode2 className="w-3.5 h-3.5 shrink-0" style={style} />;
-		case 'edit':
-			return <FileDiff className="w-3.5 h-3.5 shrink-0" style={style} />;
-		case 'write':
-			return <FilePlus2 className="w-3.5 h-3.5 shrink-0" style={style} />;
-		case 'bash':
-		case 'eval':
-			return <Terminal className="w-3.5 h-3.5 shrink-0" style={style} />;
-		case 'search':
-			return <Search className="w-3.5 h-3.5 shrink-0" style={style} />;
-		case 'todo':
-			return <ListChecks className="w-3.5 h-3.5 shrink-0" style={style} />;
-		default:
-			return <Wrench className="w-3.5 h-3.5 shrink-0" style={style} />;
-	}
-}
 
 /**
  * The compact tool-execution badge:
  *
  * In Studio mode, renders a human-readable work row ("Read package.json  L1-12",
  * "Edited calc.js  +4 -0", "Ran git status -sb") with hover-revealed chevron,
- * quiet tool icon, and purpose-built detail views (terminal, syntax-highlighted
+ * and purpose-built detail views (terminal, syntax-highlighted
  * file reader, unified diff, grouped search, result-first eval).
  *
  * In Classic mode, preserves the original inline badge layout.
@@ -133,14 +92,10 @@ export const ToolBadge = React.memo(
 							aria-expanded={expanded}
 							aria-label={desc.target ? `${desc.verb} ${desc.target}` : desc.verb}
 							data-studio-tool-toggle
-							className="group/row flex items-center gap-2 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-left transition-colors cursor-pointer"
 						>
-							<ToolArchetypeIcon archetype={desc.archetype} isFailed={isFailed} theme={theme} />
-							<span
-								className={`shrink-0 text-xs-plus font-medium ${isRunning && !awaitsApproval ? 'studio-shimmer' : ''}`}
-								data-studio-tool-verb
-								style={isFailed ? { color: theme.colors.error } : undefined}
-							>
+							{isRunning && !awaitsApproval && <span data-studio-spinner aria-hidden="true" />}
+							{isFailed && <X size={13} className="shrink-0 self-center" aria-hidden="true" />}
+							<span className="shrink-0 text-xs-plus" data-studio-tool-verb>
 								{awaitsApproval
 									? 'Waiting for approval'
 									: wasStopped
@@ -189,13 +144,12 @@ export const ToolBadge = React.memo(
 								</span>
 							)}
 							{desc.facts.length > 0 && (
-								<span
-									className="text-2xs tabular-nums shrink-0"
-									data-studio-tool-facts
-									style={isFailed ? { color: theme.colors.error } : undefined}
-								>
-									{desc.facts.join(' · ')}
+								<span className="text-2xs tabular-nums shrink-0" data-studio-tool-facts>
+									{desc.facts.join(', ')}
 								</span>
+							)}
+							{isRunning && !awaitsApproval && (
+								<ElapsedTimeDisplay startTime={log.timestamp} textColor="inherit" />
 							)}
 							<ChevronRight
 								className="w-3.5 h-3.5 shrink-0 transition-all"
@@ -208,12 +162,7 @@ export const ToolBadge = React.memo(
 						</button>
 					) : (
 						<div className="flex items-center gap-2 w-full min-w-0 py-1">
-							<ToolArchetypeIcon archetype={desc.archetype} isFailed={isFailed} theme={theme} />
-							<span
-								className={`shrink-0 text-xs-plus font-medium ${isRunning ? 'studio-shimmer' : ''}`}
-								data-studio-tool-verb
-								style={isFailed ? { color: theme.colors.error } : undefined}
-							>
+							<span className="shrink-0 text-xs-plus" data-studio-tool-verb>
 								{desc.verb}
 							</span>
 							{desc.target && (

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
@@ -60,11 +60,10 @@ import {
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { StudioHeaderMoreMenu } from './StudioHeaderMoreMenu';
-import { isArchivedConversation } from '../../utils/studioThreads';
+import { isArchivedConversation, projectFolderDisplayName } from '../../utils/studioThreads';
 import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
-import { SkeletonBox } from '../ui/SkeletonBox';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
@@ -219,7 +218,8 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				: 'ok';
 	const { isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
-	const [mobileContextSheetOpen, setMobileContextSheetOpen] = useState(false);
+	const mobileContextSheetOpen = useUIStore((s) => s.contextSheetOpen);
+	const setMobileContextSheetOpen = useUIStore.getState().setContextSheetOpen;
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
 	// index.css), so the collapsed sidebar has no visible affordance to reopen
 	// it. Surface the inline hamburger in that case too - not just when the
@@ -455,6 +455,8 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		setActiveAgentSessionId(null);
 		setAgentSessionsOpen(true);
 	};
+	// Where the agent works. A worktree still belongs to the project it was made from.
+	const runsIn = projectFolderDisplayName(activeSession.worktreeOf || activeSession.cwd);
 	const rightPanelToggleLabel = `${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel`;
 	return (
 		<div
@@ -555,7 +557,26 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						>
 							{/* The branch pill, drawn the same for a git repo in every mode. A non-git agent has
 							    none: where it runs is the mode pill's job, not this one's. */}
-							{activeSession.isGitRepo && (
+							{studio && !activeSession.isGitRepo && (
+								<span data-studio-where title={activeSession.cwd}>
+									{runsIn}
+								</span>
+							)}
+							{studio && activeSession.isGitRepo && (
+								<button
+									type="button"
+									data-studio-where
+									onClick={handleGitPillClick}
+									title={activeSession.cwd}
+									aria-label={`Git menu: ${runsIn}${gitInfo?.branch ? ` on ${gitInfo.branch}` : ''}`}
+									aria-haspopup="menu"
+									aria-expanded={gitMenuOpen}
+								>
+									{runsIn}
+									{gitInfo?.branch && ` on ${gitInfo.branch}`}
+								</button>
+							)}
+							{!studio && activeSession.isGitRepo && (
 								<button
 									className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20"
 									onClick={handleGitPillClick}
@@ -566,13 +587,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 								>
 									<GitBranch className="w-3 h-3 shrink-0" />
 									{/* Hide branch name text at narrow widths via CSS container query */}
-									{studio && !gitInfo ? (
-										<SkeletonBox theme={theme} className="w-24 h-3" />
-									) : (
-										<span className="header-git-branch-text truncate">
-											{gitInfo?.branch || 'GIT'}
-										</span>
-									)}
+									<span className="header-git-branch-text truncate">
+										{gitInfo?.branch || 'GIT'}
+									</span>
 								</button>
 							)}
 							{gitPillMenu}
@@ -580,8 +597,8 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					)}
 				</div>
 
-				{/* Git Status Widget - omitted on Studio phone so its -1rem margin never clips the thread title */}
-				{!(studio && isPhone) && (
+				{/* Studio counts changed files where they can be reviewed: at the end of the thread. */}
+				{!studio && (
 					<GitStatusWidget
 						sessionId={activeSession.id}
 						isGitRepo={activeSession.isGitRepo}
@@ -712,7 +729,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{/* Context Window Widget with Tooltip - only show on non-phone viewports
 				    when context window is configured and agent supports usage stats. Phone
 				    portrait & landscape render the dedicated mobile pill + sheet below. */}
+				{/* Studio names the usage once it is getting full; until then the thread's menu holds it. */}
 				{!isPhone &&
+					contextLevel !== 'ok' &&
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
 					(activeTab?.agentSessionId || activeTabUsageStats) &&
@@ -1139,48 +1158,44 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
 					activeTabContextWindow > 0 &&
-					(activeTabContextUsage > 0 || Boolean(activeTabUsageStats)) &&
 					hasCapability('supportsUsageStats') && (
 						<>
-							<button
-								type="button"
-								data-studio-mobile-context
-								onClick={() => setMobileContextSheetOpen(true)}
-								className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium tabular-nums shrink-0 transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))]"
-								style={{
-									color:
-										contextLevel === 'high'
-											? theme.colors.error
-											: contextLevel === 'warn'
-												? theme.colors.warning
-												: theme.colors.textDim,
-									backgroundColor: `${theme.colors.textMain}08`,
-								}}
-								title={`Context ${activeTabContextUsage}%${(activeTabUsageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}` : ''}`}
-								aria-label={`Context usage ${activeTabContextUsage} percent`}
-							>
-								<svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
-									<circle
-										cx="18"
-										cy="18"
-										r="16"
-										stroke="currentColor"
-										strokeWidth="2"
-										opacity="0.18"
-									/>
-									<circle
-										cx="18"
-										cy="18"
-										r="16"
-										pathLength="100"
-										stroke={contextLevel === 'ok' ? theme.colors.accent : 'currentColor'}
-										strokeWidth="2"
-										strokeDasharray={`${Math.min(100, Math.max(0, activeTabContextUsage))} 100`}
-										transform="rotate(-90 18 18)"
-									/>
-								</svg>
-								<span className="absolute">{activeTabContextUsage}%</span>
-							</button>
+							{contextLevel !== 'ok' && (
+								<button
+									type="button"
+									data-studio-mobile-context
+									onClick={() => setMobileContextSheetOpen(true)}
+									className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium tabular-nums shrink-0 transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))]"
+									style={{
+										color: contextLevel === 'high' ? theme.colors.error : theme.colors.warning,
+										backgroundColor: `${theme.colors.textMain}08`,
+									}}
+									title={`Context ${activeTabContextUsage}%${(activeTabUsageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}` : ''}`}
+									aria-label={`Context usage ${activeTabContextUsage} percent`}
+								>
+									<svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
+										<circle
+											cx="18"
+											cy="18"
+											r="16"
+											stroke="currentColor"
+											strokeWidth="2"
+											opacity="0.18"
+										/>
+										<circle
+											cx="18"
+											cy="18"
+											r="16"
+											pathLength="100"
+											stroke="currentColor"
+											strokeWidth="2"
+											strokeDasharray={`${Math.min(100, Math.max(0, activeTabContextUsage))} 100`}
+											transform="rotate(-90 18 18)"
+										/>
+									</svg>
+									<span className="absolute">{activeTabContextUsage}%</span>
+								</button>
+							)}
 							<PhoneBottomSheet
 								open={mobileContextSheetOpen}
 								onClose={() => setMobileContextSheetOpen(false)}

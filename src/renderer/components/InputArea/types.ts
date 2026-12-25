@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type React from 'react';
 import type {
 	TabCompletionFilter,
@@ -31,6 +32,10 @@ export interface AtMentionSuggestion {
 }
 
 export interface InputAreaProps {
+	/** Studio: why the thread stopped, and what to do about it. */
+	failureNotice?: ReactNode;
+	/** Studio: opens the review from an empty thread. */
+	onReviewChanges?: () => void;
 	session: Session;
 	theme: Theme;
 	setInputValue: (value: string) => void;
