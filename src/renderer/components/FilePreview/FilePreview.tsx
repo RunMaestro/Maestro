@@ -3395,6 +3395,7 @@ export const FilePreview = React.memo(
 						onClose={() => setShowUnsavedChangesModal(false)}
 						width={450}
 						zIndex={10000}
+						portal
 						headerIcon={
 							<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.warning }} />
 						}

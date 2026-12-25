@@ -27,7 +27,13 @@ import type { SshRemoteConfig } from '../../types';
 import { federationOffMessage, peerIdFor } from '../client/peer-connection';
 import { isFederationRemote } from '../../federationRemote';
 import { LIFT_HOST_TOO_OLD } from '../../federationCommands';
-import type { ClientError, ClientResult, HostCapability, MaestroClient } from '../client/types';
+import type {
+	AgentImportReceipt,
+	ClientError,
+	ClientResult,
+	HostCapability,
+	MaestroClient,
+} from '../client/types';
 import type { AgentRecord } from '../store/records';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
@@ -121,10 +127,16 @@ export interface LiftRunDeps {
 	/** A failed host call as the error to throw. Default: `LIFT_HOST_FAILED` naming the peer. */
 	hostCallError?(peer: string, error: Pick<ClientError, 'code' | 'message'>): Error;
 	/**
-	 * Make the local agent a pointer and take the moved queue items off its queue. Throws on failure,
-	 * and `LiftUnsettledError` when it cannot tell whether that was saved.
+	 * Make the local agent a pointer and take the moved queue items off its queue. The items the host
+	 * did not take (`keptQueueItemIds`) stay, held (`queueAfterLift()`). Throws on failure, and
+	 * `LiftUnsettledError` when it cannot tell whether that was saved.
 	 */
-	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	setPointer(
+		agentId: string,
+		pointer: LiftedToPointer,
+		movedQueueItemIds: string[],
+		keptQueueItemIds?: string[]
+	): Promise<void>;
 	/**
 	 * The agent records on disk, with every pending save written first. Only this can show that an
 	 * unsettled pointer was NOT saved. Without it, one that `readAgents()` does not show stays unsettled.
@@ -538,6 +550,20 @@ function movedQueueChange(
 	return `${changed.length} queued message(s) of "${agent.name}" were held, resumed, or removed while the move was planned. Nothing changed; move it again.`;
 }
 
+/**
+ * The planned queue items the host did not take, by its receipt. A host that sends only a count
+ * (`queued`) cannot say which ones are missing, so all of them count as not taken: each stays here,
+ * held, and the person decides.
+ */
+function queueItemsNotTaken(
+	plannedItemIds: readonly string[],
+	receipt: AgentImportReceipt
+): string[] {
+	const refused = receipt.refusedQueue;
+	if (refused) return plannedItemIds.filter((_, place) => refused.includes(place));
+	return receipt.queued < plannedItemIds.length ? [...plannedItemIds] : [];
+}
+
 /** Whether the agent has a message the person held (paused) in its queue. */
 function hasHeldQueuedMessage(agent: AgentRecord): boolean {
 	const queue = Array.isArray(agent.executionQueue) ? (agent.executionQueue as unknown[]) : [];
@@ -701,6 +727,17 @@ export async function runLift(
 		}
 		const { agentId: hostAgentId, queued } = imported.value;
 		const notices = [...(imported.value.notices ?? [])];
+		const kept = queueItemsNotTaken(plan.movedQueueItemIds, imported.value);
+		const moved = plan.movedQueueItemIds.filter((id) => !kept.includes(id));
+		if (kept.length > 0) {
+			notices.push(
+				`${kept.length} queued message(s) stay in the queue on this machine, held. Resume one to send it to the host.${
+					queued > 0 && !imported.value.refusedQueue
+						? ` The host took ${queued} of them and did not say which: check the tab before you resume one.`
+						: ''
+				}`
+			);
+		}
 		// The settings an import cannot carry go right after it, so the hosted copy starts whole
 		// and the first settings sync finds nothing to ask about. A refusal or a timeout here does
 		// not undo the lift: the host has the agent on disk (`import-durable`), its moved messages may
@@ -722,7 +759,7 @@ export async function runLift(
 		};
 
 		try {
-			await deps.setPointer(agent.id, pointer, plan.movedQueueItemIds);
+			await deps.setPointer(agent.id, pointer, moved, ...(kept.length > 0 ? [kept] : []));
 		} catch (error) {
 			const saved =
 				error instanceof LiftUnsettledError

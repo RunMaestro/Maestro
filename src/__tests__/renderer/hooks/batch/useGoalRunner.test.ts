@@ -22,6 +22,8 @@ import {
 	clearCapabilitiesCache,
 	DEFAULT_CAPABILITIES,
 } from '../../../../renderer/hooks/agent/useAgentCapabilities';
+import { scheduleAutoResume } from '../../../../renderer/stores/autoRunResumeStore';
+import { registerBatchResumer } from '../../../../renderer/services/batchResumer';
 import { useAutoRunSteeringStore } from '../../../../renderer/stores/autoRunSteeringStore';
 import {
 	runRemoteSteeringCommand,
@@ -1150,9 +1152,10 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 	});
 
 	it('reports failed when the run runs out with an agent error that is not a limit still standing', async () => {
-		// Only a limit error parks the goal loop. Any other agent error pauses the
-		// batch state while the loop goes on to its exit, so the run ends with the
-		// error unresolved: that is not a completed run.
+		// Only a limit error, or one auto-resume will retry, parks the goal loop.
+		// Any other agent error pauses the batch state while the loop goes on to
+		// its exit, so the run ends with the error unresolved: that is not a
+		// completed run.
 		let pause: ((err: AgentError) => void) | undefined;
 		mockOnSpawnAgent.mockImplementation(async () => {
 			pause?.({
@@ -1180,6 +1183,178 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(mockOnComplete).toHaveBeenCalledWith(
 			expect.objectContaining({ wasStopped: false, failed: true })
 		);
+	});
+
+	it.each([
+		['before its auto-resume fires', 0],
+		['after its auto-resume has fired', 300],
+	])('retries the same iteration when the failed turn settles %s', async (_when, settleAfterMs) => {
+		const usage = (inputTokens: number) => ({
+			inputTokens,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		});
+		let pause: ((err: AgentError) => void) | undefined;
+		let spawnCalls = 0;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			spawnCalls++;
+			if (spawnCalls === 1) {
+				pause?.({
+					type: 'agent_crashed',
+					message: 'boom',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				});
+				await new Promise((resolve) => setTimeout(resolve, settleAfterMs));
+				return { success: false, error: 'boom', usageStats: usage(5) };
+			}
+			return {
+				success: true,
+				agentSessionId: 'goal-agent',
+				response: progressResponse(100, 'done'),
+				usageStats: usage(7),
+			};
+		});
+
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		registerBatchResumer((id) => result.current.resumeAfterError(id));
+		// The agent-error listener pauses the run, then schedules the resume.
+		pause = (err) => {
+			result.current.pauseBatchOnError(SESSION_ID, err, 0);
+			scheduleAutoResume(SESSION_ID, { delayMs: 200, maxAttempts: 2 }, err);
+		};
+
+		try {
+			// One iteration allowed: a crash that consumed it would end the run.
+			await act(async () => {
+				await result.current.startBatchRun(
+					SESSION_ID,
+					goalConfig('Capped goal', 'Done when X', 1),
+					'/test/folder'
+				);
+			});
+		} finally {
+			registerBatchResumer(null);
+		}
+
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+		expect(mockOnComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ completedTasks: 100, wasStopped: false, failed: false })
+		);
+		// The attempt that failed was paid for too.
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: 12 });
+	});
+
+	it('retries the same iteration when the user resumes a limit pause before the turn settles', async () => {
+		const usage = (inputTokens: number) => ({
+			inputTokens,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		});
+		let pauseThenResume: (() => void) | undefined;
+		let spawnCalls = 0;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			spawnCalls++;
+			if (spawnCalls === 1) {
+				pauseThenResume?.();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				return { success: false, error: 'Usage limit reached', usageStats: usage(5) };
+			}
+			return {
+				success: true,
+				agentSessionId: 'goal-agent',
+				response: progressResponse(100, 'done'),
+				usageStats: usage(7),
+			};
+		});
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		pauseThenResume = () => {
+			result.current.pauseBatchOnError(
+				SESSION_ID,
+				{
+					type: 'rate_limited',
+					message: 'Usage limit reached',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				},
+				0
+			);
+			result.current.resumeAfterError(SESSION_ID);
+		};
+
+		// One iteration allowed: an attempt that consumed it would end the run.
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Capped goal', 'Done when X', 1),
+				'/test/folder'
+			);
+		});
+
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+		// The limit-paused attempt stays out of the totals.
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({
+			completedTasks: 100,
+			failed: false,
+			inputTokens: 7,
+		});
+	});
+
+	it('counts what a failed attempt used when the user aborts while its resume is pending', async () => {
+		let pause: (() => void) | undefined;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			pause?.();
+			return {
+				success: false,
+				error: 'boom',
+				usageStats: {
+					inputTokens: 5,
+					outputTokens: 0,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0,
+					contextWindow: 0,
+				},
+			};
+		});
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		registerBatchResumer((id) => result.current.resumeAfterError(id));
+		pause = () => {
+			const err: AgentError = {
+				type: 'agent_crashed',
+				message: 'boom',
+				recoverable: true,
+				agentId: 'claude-code',
+				timestamp: Date.now(),
+			};
+			result.current.pauseBatchOnError(SESSION_ID, err, 0);
+			scheduleAutoResume(SESSION_ID, { delayMs: 60_000, maxAttempts: 2 }, err);
+			setTimeout(() => result.current.abortBatchOnError(SESSION_ID), 100);
+		};
+
+		try {
+			await act(async () => {
+				await result.current.startBatchRun(
+					SESSION_ID,
+					goalConfig('Capped goal', 'Done when X', 1),
+					'/test/folder'
+				);
+			});
+		} finally {
+			registerBatchResumer(null);
+		}
+
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+		expect(mockOnComplete).toHaveBeenCalledTimes(1);
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ wasStopped: true, inputTokens: 5 });
 	});
 
 	it('does not report failed for a run whose error pause was resumed', async () => {
@@ -1811,6 +1986,36 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
 			expect(mockOnSpawnAgent.mock.calls[0][1]).toContain(validCrewPrompt);
+		});
+
+		it('stores autoResumePolicy on batch state during a Goal-Driven run', async () => {
+			let capturedPolicy: unknown;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				const { useBatchStore } = await import('../../../../renderer/stores/batchStore');
+				capturedPolicy = useBatchStore.getState().batchRunStates[SESSION_ID]?.autoResumePolicy;
+				return {
+					success: true,
+					agentSessionId: 'goal-agent-autoresume',
+					response: progressResponse(100, 'done'),
+				};
+			});
+
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			const configWithAutoResume: BatchRunConfig = {
+				...goalConfig('Recover automatically', 'All checks green', 2),
+				autoResumeOnError: true,
+				autoResumeAfterMin: 10,
+				maxAutoResumes: 4,
+			};
+
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, configWithAutoResume, '/test/folder');
+			});
+
+			expect(capturedPolicy).toEqual({
+				delayMs: 10 * 60_000,
+				maxAttempts: 4,
+			});
 		});
 	});
 });

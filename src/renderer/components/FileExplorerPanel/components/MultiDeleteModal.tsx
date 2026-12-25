@@ -27,6 +27,7 @@ export function MultiDeleteModal({
 			title={`Delete ${modal.nodes.length} items`}
 			priority={MODAL_PRIORITIES.CONFIRM}
 			onClose={guardedClose}
+			portal
 			headerIcon={<Trash2 className="w-4 h-4" style={{ color: theme.colors.error }} />}
 			footer={
 				<ModalFooter

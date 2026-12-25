@@ -2014,10 +2014,14 @@ class WsMaestroClient implements MaestroClient {
 				const notices = Array.isArray(reply.notices)
 					? reply.notices.filter((notice): notice is string => typeof notice === 'string')
 					: [];
+				const refusedQueue = Array.isArray(reply.refusedQueue)
+					? reply.refusedQueue.filter((place): place is number => Number.isInteger(place))
+					: undefined;
 				return ok({
 					agentId,
 					queued: typeof reply.queued === 'number' ? reply.queued : 0,
 					...(notices.length > 0 ? { notices } : {}),
+					...(refusedQueue ? { refusedQueue } : {}),
 				});
 			},
 			{ timeoutMs: Math.max(this.requestTimeoutMs, IMPORT_TIMEOUT_MS) }

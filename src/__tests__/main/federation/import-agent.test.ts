@@ -336,6 +336,7 @@ describe('importAgentIntoDesktop', () => {
 		expect(result.receipt.notices).toEqual([
 			'A queued message for tab tA was not queued: Session not found',
 		]);
+		expect(result.receipt.refusedQueue).toEqual([0]);
 		expect(d.stored()).toHaveLength(1);
 	});
 

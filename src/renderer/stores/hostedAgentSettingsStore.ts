@@ -126,7 +126,8 @@ export const useHostedAgentSettingsStore = create<
 
 	clearResolutions: (key, ids) => {
 		const existing = get().resolutions[key];
-		if (!existing || ids.length === 0) return;
+		// A new object wakes the settings sync, so write only when a pick goes away.
+		if (!existing || !ids.some((id) => id in existing)) return;
 		const next = { ...existing };
 		for (const id of ids) delete next[id];
 		const resolutions = { ...get().resolutions };

@@ -12,6 +12,7 @@
 
 import type { Session } from '../types';
 import { getSessionById } from '../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import {
@@ -130,12 +131,17 @@ export async function runRemoteDiffReviewCommand(
 			key: repo.key,
 			resultMeta: { cwd: repo.cwd },
 			getStore: () => useDiffReviewStore.getState(),
-			loadSnapshot: async () => ({
-				ok: true,
-				snapshot: parseGitDiff(
-					(await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId)).diff
-				),
-			}),
+			loadSnapshot: async () => {
+				const studio =
+					selectStudioEnabled(useSettingsStore.getState()) &&
+					typeof gitService.getReviewDiff === 'function';
+				const { diff } = studio
+					? await gitService.getReviewDiff(repo.cwd, repo.sshRemoteId)
+					: await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId);
+				// Read the paths the way the viewer that draws this diff does, or a
+				// quoted name (`é.ts`) is not found and its comments read as outdated.
+				return { ok: true, snapshot: parseGitDiff(diff, studio) };
+			},
 			createComment: (files) => {
 				const resolved = anchorForLines(
 					files,

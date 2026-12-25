@@ -46,6 +46,7 @@ import { HoverTooltip } from './ui/HoverTooltip';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
+import { handleTablistKeyDown, isTablistKey } from '../utils/tablistKeys';
 import { useAutoRunAutoFollow } from '../hooks/batch/useAutoRunAutoFollow';
 import { useUIStore } from '../stores/uiStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
@@ -83,6 +84,9 @@ import {
 } from '../hooks/batch/useAutoRunStateMirror';
 import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 
+/** The Right Bar views that take the focus when their tab is activated. */
+type FocusableView = 'history' | 'autorun';
+
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
 	focusAutoRun: () => void;
@@ -93,6 +97,11 @@ export interface RightPanelHandle {
 	 * the Files tab was focused.
 	 */
 	focusFileTree: () => void;
+	/**
+	 * Put real DOM focus on the History or Auto Run view. Needed when its tab is already
+	 * the active one: nothing changes then, so the switch effect does not run.
+	 */
+	focusView: (view: FocusableView) => void;
 	toggleAutoRunExpanded: () => void;
 	openAutoRunResetTasksModal: () => void;
 	getAutoRunCompletedTaskCount: () => number;
@@ -476,6 +485,46 @@ export const RightPanel = memo(
 		}, []);
 
 		// Expose methods to parent
+		// Track pending focus when switching to a lazy-loaded right-panel tab whose
+		// chunk has not finished mounting by the time the focus animation frame runs.
+		const pendingHistoryFocusRef = useRef(false);
+		const pendingAutoRunFocusRef = useRef(false);
+		// True while arrow keys walk the tab strip: the panel a tab opens must not take the
+		// focus, or the next arrow never reaches the strip.
+		const walkingTabStripRef = useRef(false);
+
+		// Give the History or Auto Run view the focus once it is rendered. One request at a
+		// time: a new one, or leaving the view, cancels the last. Returns the cancel.
+		const cancelViewFocusRef = useRef<() => void>(() => {});
+		const requestViewFocus = useCallback((view: FocusableView) => {
+			cancelViewFocusRef.current();
+			const panelRef = view === 'history' ? historyPanelRef : autoRunRef;
+			const pendingRef = view === 'history' ? pendingHistoryFocusRef : pendingAutoRunFocusRef;
+			pendingRef.current = true;
+			const rafId = requestAnimationFrame(() => {
+				if (panelRef.current) {
+					pendingRef.current = false;
+					panelRef.current.focus();
+				}
+			});
+			cancelViewFocusRef.current = () => {
+				cancelAnimationFrame(rafId);
+				pendingRef.current = false;
+			};
+			return cancelViewFocusRef.current;
+		}, []);
+
+		// Focus the view when switching to its tab
+		useEffect(() => {
+			if (!rightPanelOpen || activeFocus !== 'right' || walkingTabStripRef.current) {
+				cancelViewFocusRef.current();
+				return;
+			}
+			if (activeRightTab === 'history' || activeRightTab === 'autorun') {
+				return requestViewFocus(activeRightTab);
+			}
+		}, [activeRightTab, rightPanelOpen, activeFocus, requestViewFocus]);
+
 		useImperativeHandle(
 			ref,
 			() => ({
@@ -492,6 +541,7 @@ export const RightPanel = memo(
 						fileTreeContainerRef.current?.focus();
 					});
 				},
+				focusView: requestViewFocus,
 				toggleAutoRunExpanded,
 				openAutoRunResetTasksModal: () => {
 					autoRunRef.current?.openResetTasksModal();
@@ -500,51 +550,8 @@ export const RightPanel = memo(
 					return autoRunRef.current?.getCompletedTaskCount() ?? 0;
 				},
 			}),
-			[toggleAutoRunExpanded]
+			[toggleAutoRunExpanded, requestViewFocus]
 		);
-
-		// Track pending focus when switching to a lazy-loaded right-panel tab whose
-		// chunk has not finished mounting by the time the focus animation frame runs.
-		const pendingHistoryFocusRef = useRef(false);
-		const pendingAutoRunFocusRef = useRef(false);
-
-		// Focus the history panel when switching to history tab
-		useEffect(() => {
-			if (activeRightTab === 'history' && rightPanelOpen && activeFocus === 'right') {
-				pendingHistoryFocusRef.current = true;
-				// Small delay to ensure the panel is rendered
-				const rafId = requestAnimationFrame(() => {
-					if (historyPanelRef.current) {
-						pendingHistoryFocusRef.current = false;
-						historyPanelRef.current.focus();
-					}
-				});
-				return () => {
-					cancelAnimationFrame(rafId);
-					pendingHistoryFocusRef.current = false;
-				};
-			}
-			pendingHistoryFocusRef.current = false;
-		}, [activeRightTab, rightPanelOpen, activeFocus]);
-
-		// Focus the auto run panel when switching to autorun tab
-		useEffect(() => {
-			if (activeRightTab === 'autorun' && rightPanelOpen && activeFocus === 'right') {
-				pendingAutoRunFocusRef.current = true;
-				// Small delay to ensure the panel is rendered
-				const rafId = requestAnimationFrame(() => {
-					if (autoRunRef.current) {
-						pendingAutoRunFocusRef.current = false;
-						autoRunRef.current.focus();
-					}
-				});
-				return () => {
-					cancelAnimationFrame(rafId);
-					pendingAutoRunFocusRef.current = false;
-				};
-			}
-			pendingAutoRunFocusRef.current = false;
-		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		const studio = useSettingsStore(selectStudioEnabled);
 		const isPhone = usePhoneLayout();
@@ -719,48 +726,79 @@ export const RightPanel = memo(
 					style={{ borderColor: theme.colors.border }}
 					data-panel-header
 				>
-					{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
-						const label =
-							tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
-						// Each of these three tabs has its own chord. Surfacing it on the
-						// header the user is already clicking is the cheapest place to
-						// teach it.
-						const jumpShortcut =
-							tab === 'files'
-								? shortcuts.goToFiles
-								: tab === 'history'
-									? shortcuts.goToHistory
-									: shortcuts.goToAutoRun;
-						return (
-							<HoverTooltip
-								key={tab}
-								theme={theme}
-								label={label}
-								shortcut={jumpShortcut?.keys}
-								triggerClassName="flex flex-1"
-								closeOnClick
-							>
-								<button
-									onClick={() => setActiveRightTab(tab as RightPanelTab)}
-									// This is the panel's HEADING - it names which of three views
-									// you are looking at - so it is the largest thing in the Right
-									// Bar header, not the smallest. Deliberately a different
-									// constant from the filter pills below it: a heading sits above
-									// its content, a control that labels rows sits below them.
-									className="flex-1 font-bold border-b-2 transition-colors"
-									style={{
-										fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
-										lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
-										borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
-										color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
-									}}
-									data-tour={`${tab}-tab`}
+					<div
+						role="tablist"
+						aria-label="Right panel views"
+						className="flex flex-1 min-w-0"
+						onKeyDown={(e) => {
+							// Any other key hands the view the focus: a jump shortcut, or Enter
+							// or Space on a tab, which activates it like a click.
+							walkingTabStripRef.current = isTablistKey(e);
+							handleTablistKeyDown(e);
+						}}
+						onMouseDown={() => {
+							walkingTabStripRef.current = false;
+						}}
+						onBlur={(e) => {
+							if (!e.currentTarget.contains(e.relatedTarget)) walkingTabStripRef.current = false;
+						}}
+					>
+						{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
+							const label =
+								tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
+							// Each of these three tabs has its own chord. Surfacing it on the
+							// header the user is already clicking is the cheapest place to
+							// teach it.
+							const jumpShortcut =
+								tab === 'files'
+									? shortcuts.goToFiles
+									: tab === 'history'
+										? shortcuts.goToHistory
+										: shortcuts.goToAutoRun;
+							return (
+								<HoverTooltip
+									key={tab}
+									theme={theme}
+									label={label}
+									shortcut={jumpShortcut?.keys}
+									triggerClassName="flex flex-1"
+									closeOnClick
 								>
-									{label}
-								</button>
-							</HoverTooltip>
-						);
-					})}
+									<button
+										type="button"
+										role="tab"
+										aria-selected={activeRightTab === tab}
+										tabIndex={activeRightTab === tab ? 0 : -1}
+										onClick={() => {
+											setActiveRightTab(tab as RightPanelTab);
+											if (
+												tab === activeRightTab &&
+												tab !== 'files' &&
+												!walkingTabStripRef.current
+											) {
+												requestViewFocus(tab);
+											}
+										}}
+										// This is the panel's HEADING - it names which of three views
+										// you are looking at - so it is the largest thing in the Right
+										// Bar header, not the smallest. Deliberately a different
+										// constant from the filter pills below it: a heading sits above
+										// its content, a control that labels rows sits below them.
+										className="flex-1 font-bold border-b-2 transition-colors"
+										style={{
+											fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
+											lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
+											borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
+											color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
+										}}
+										data-tour={`${tab}-tab`}
+									>
+										{label}
+									</button>
+								</HoverTooltip>
+							);
+						})}
+					</div>
 
 					<PluginUiItemsSlot surface="rightPanelTab" className="px-1 shrink-0" />
 
@@ -773,8 +811,9 @@ export const RightPanel = memo(
 							closeOnClick
 						>
 							<button
+								type="button"
 								onClick={() => setRightPanelOpen(!rightPanelOpen)}
-								className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-11 h-11 shrink-0"
+								className="flex items-center justify-center p-2 rounded hover:bg-[var(--bg-hover-wash)] transition-colors w-11 h-11 shrink-0"
 								aria-label={toggleLabel}
 							>
 								{studio && isPhone ? (
@@ -865,6 +904,7 @@ export const RightPanel = memo(
 										if (
 											handle &&
 											pendingHistoryFocusRef.current &&
+											!walkingTabStripRef.current &&
 											activeRightTab === 'history' &&
 											rightPanelOpen &&
 											activeFocus === 'right'
@@ -897,6 +937,7 @@ export const RightPanel = memo(
 										if (
 											handle &&
 											pendingAutoRunFocusRef.current &&
+											!walkingTabStripRef.current &&
 											activeRightTab === 'autorun' &&
 											rightPanelOpen &&
 											activeFocus === 'right'

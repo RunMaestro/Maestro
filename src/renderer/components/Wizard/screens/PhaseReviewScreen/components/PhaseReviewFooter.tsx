@@ -131,7 +131,7 @@ export function PhaseReviewFooter({
 					<Keycap theme={theme} size="sm">
 						Esc
 					</Keycap>
-					Go back
+					Exit
 				</span>
 			</div>
 		</div>
