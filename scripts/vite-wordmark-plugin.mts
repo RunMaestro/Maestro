@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Plugin } from 'vite';
 import { wordmarkSvg } from '../src/shared/wordmark';
 
@@ -9,12 +10,15 @@ const PLACEHOLDER = /<!-- @wordmark tracking="([\d.]+)" -->/;
  * A splash paints before any JavaScript runs, so it cannot import the mark. It
  * holds `<!-- @wordmark tracking="0.25" -->` where the mark goes. A page without
  * the placeholder fails the build, because the alternative is a splash with no
- * name on it.
+ * name on it. `pagesWithoutSplash` names the pages of a build that have no
+ * splash at all, by file path.
  */
-export function wordmarkPlugin(): Plugin {
+export function wordmarkPlugin(pagesWithoutSplash: readonly string[] = []): Plugin {
+	const exempt = new Set(pagesWithoutSplash.map((page) => path.resolve(page)));
 	return {
 		name: 'maestro-wordmark',
 		transformIndexHtml(html, ctx) {
+			if (exempt.has(path.resolve(ctx.filename))) return html;
 			if (!PLACEHOLDER.test(html)) {
 				throw new Error(`No @wordmark placeholder in ${ctx.filename}`);
 			}
