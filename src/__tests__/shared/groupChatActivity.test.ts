@@ -122,6 +122,16 @@ describe('computeGroupChatActivity', () => {
 		expect(totals.totalTurns).toBe(3);
 	});
 
+	it('does not count the user messages as turns', () => {
+		const totals = computeGroupChatActivity([
+			entry({ timestamp: T0, type: 'user', participantName: 'You' }),
+			entry({ timestamp: T0 + MIN, elapsedTimeMs: MIN, cost: 0.1, costEstimated: true }),
+		]);
+		expect(totals.totalTurns).toBe(1);
+		expect(totals.measuredTurns).toBe(1);
+		expect(totals.turnsWithEstimatedCost).toBe(1);
+	});
+
 	it('reports no token coverage when nothing recorded usage', () => {
 		const totals = computeGroupChatActivity([entry({ timestamp: T0 }), entry({ timestamp: T0 })]);
 		expect(totals.turnsWithTokens).toBe(0);

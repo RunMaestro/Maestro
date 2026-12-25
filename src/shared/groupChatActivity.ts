@@ -38,7 +38,7 @@ export interface GroupChatActivityTotals {
 	workingTimeMs: number;
 	/** Turns that reported a measured duration. */
 	measuredTurns: number;
-	/** Turns considered, measured or not. */
+	/** Agent turns considered, measured or not. The user's messages are not turns. */
 	totalTurns: number;
 	/** Sum of per-turn token counts. Meaningless unless `turnsWithTokens > 0`. */
 	tokenCount: number;
@@ -48,6 +48,8 @@ export interface GroupChatActivityTotals {
 	costUsd: number;
 	/** Turns that reported a cost. */
 	turnsWithCost: number;
+	/** Turns whose cost includes a rate-table estimate. */
+	turnsWithEstimatedCost: number;
 }
 
 const EMPTY: GroupChatActivityTotals = {
@@ -58,6 +60,7 @@ const EMPTY: GroupChatActivityTotals = {
 	turnsWithTokens: 0,
 	costUsd: 0,
 	turnsWithCost: 0,
+	turnsWithEstimatedCost: 0,
 };
 
 /**
@@ -72,7 +75,10 @@ export function computeGroupChatActivity(
 ): GroupChatActivityTotals {
 	if (!entries.length) return { ...EMPTY };
 
-	const totals: GroupChatActivityTotals = { ...EMPTY, totalTurns: entries.length };
+	const totals: GroupChatActivityTotals = {
+		...EMPTY,
+		totalTurns: entries.filter((entry) => entry.type !== 'user').length,
+	};
 
 	const intervals: Array<{ start: number; end: number }> = [];
 	for (const entry of entries) {
@@ -93,6 +99,7 @@ export function computeGroupChatActivity(
 		if (typeof entry.cost === 'number' && entry.cost > 0) {
 			totals.costUsd += entry.cost;
 			totals.turnsWithCost += 1;
+			if (entry.costEstimated) totals.turnsWithEstimatedCost += 1;
 		}
 	}
 

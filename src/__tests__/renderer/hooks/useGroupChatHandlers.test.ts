@@ -1547,6 +1547,19 @@ describe('useGroupChatHandlers', () => {
 			});
 		});
 
+		it('drops the moderator usage of the chat being left', () => {
+			useGroupChatStore.setState({
+				activeGroupChatId: 'gc-1',
+				moderatorUsage: { contextUsage: 50, totalCost: 0.01, tokenCount: 100 },
+			});
+			renderHook(() => useGroupChatHandlers());
+			expect(useGroupChatStore.getState().moderatorUsage).not.toBeNull();
+
+			act(() => useGroupChatStore.setState({ activeGroupChatId: 'gc-2' }));
+
+			expect(useGroupChatStore.getState().moderatorUsage).toBeNull();
+		});
+
 		it('onModeratorUsage preserves previous context when contextUsage is -1', () => {
 			useGroupChatStore.setState({
 				activeGroupChatId: 'gc-1',
