@@ -433,6 +433,17 @@ Measured: `background-position` stripes on a single 240x12px progress bar drove
 **744 main-thread frames in 4 seconds** (~186fps of pointless work) against a
 27-frame idle floor. The rewritten `transform` version measured at the floor.
 
+### A Composited Loop Still Draws Every Frame: Step It
+
+Moving a loop to the compositor frees the main thread, but the compositor and
+the GPU process still draw a frame on every vsync, 120 a second on a ProMotion
+display, for as long as the loop runs. A slow decorative loop does not need
+that. `steps()` timing draws only when the value changes. The step count applies
+to each keyframe interval, not to the whole loop.
+
+Measured on the header wand at 60 Hz: 60 frames a second with `ease-in-out`,
+20 with `steps(12)` on the breathe and `steps(6)` on the three glints.
+
 ### When the Repaint Is Unavoidable, Confine It
 
 Some effects cannot be expressed in `opacity` and `transform` alone. A
