@@ -35,13 +35,10 @@ function failure(result: { stderr: string; stdout: string }, operation: string):
 	};
 }
 
-export async function runGitPathAction(
-	target: GitActionTarget,
-	action: GitPathAction,
-	paths: string[]
-): Promise<GitActionResult> {
+/** The paths as Git takes them, or why one was refused. */
+function repositoryPaths(target: GitActionTarget, paths: string[]): string[] | string {
 	if (!Array.isArray(paths) || paths.length === 0) {
-		return { success: false, error: 'Select at least one repository-relative path' };
+		return 'Select at least one repository-relative path';
 	}
 	const normalized: string[] = [];
 	for (const file of paths) {
@@ -53,11 +50,20 @@ export async function runGitPathAction(
 			((target.sshRemote || process.platform !== 'win32') && file.includes('\\')) ||
 			relative.split('/').some((part) => part.toLowerCase() === '.git')
 		) {
-			return { success: false, error: `Invalid repository-relative path: ${String(file)}` };
+			return `Invalid repository-relative path: ${String(file)}`;
 		}
 		normalized.push(relative || '.');
 	}
-	const selected = [...new Set(normalized)];
+	return [...new Set(normalized)];
+}
+
+export async function runGitPathAction(
+	target: GitActionTarget,
+	action: GitPathAction,
+	paths: string[]
+): Promise<GitActionResult> {
+	const selected = repositoryPaths(target, paths);
+	if (typeof selected === 'string') return { success: false, error: selected };
 	if (action !== 'revert') {
 		const result = await run(
 			target,
@@ -234,6 +240,47 @@ async function commitGitAllRemote(
 	if (firstPass !== null) return firstPass;
 	const secondPass = await runCommitBatch(false);
 	return secondPass ?? { success: false, committed: false, error: 'git commit failed' };
+}
+
+/**
+ * Commit only these files, each as it is on disk now. Whatever else is staged
+ * stays staged and out of the commit.
+ */
+export async function commitGitPaths(
+	target: GitActionTarget,
+	message: string,
+	paths: string[]
+): Promise<GitActionResult & { committed: boolean; commitHash?: string }> {
+	if (typeof message !== 'string' || !message.trim()) {
+		return { success: false, committed: false, error: 'A commit message is required' };
+	}
+	const selected = repositoryPaths(target, paths);
+	if (typeof selected === 'string') return { success: false, committed: false, error: selected };
+	// `commit -- paths` takes tracked files straight from disk, but Git has to be
+	// told about new ones first. Adding only those also keeps a staged deletion
+	// working: its path no longer matches anything `add` could find.
+	const untracked = await run(target, [
+		'ls-files',
+		'--others',
+		'--exclude-standard',
+		'-z',
+		'--',
+		...selected,
+	]);
+	if (untracked.exitCode !== 0) return { ...failure(untracked, 'ls-files'), committed: false };
+	const newFiles = untracked.stdout.split('\0').filter(Boolean);
+	if (newFiles.length) {
+		const add = await run(target, ['add', '--', ...newFiles]);
+		if (add.exitCode !== 0) return { ...failure(add, 'add'), committed: false };
+	}
+	const commit = await run(target, ['commit', '-m', message, '--', ...selected]);
+	if (commit.exitCode !== 0) return { ...failure(commit, 'commit'), committed: false };
+	const hash = await run(target, ['rev-parse', '--short', 'HEAD']);
+	return {
+		success: true,
+		committed: true,
+		commitHash: hash.exitCode === 0 ? hash.stdout.trim() : undefined,
+	};
 }
 
 export async function commitGitAll(

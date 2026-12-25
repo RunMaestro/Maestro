@@ -131,14 +131,19 @@ export const gitService = {
 	 * @param cwd Working directory path
 	 * @param message Commit message
 	 * @param sshRemoteId Optional SSH remote ID for remote execution
+	 * @param paths Only these repo-relative files; everything else stays as it is
 	 */
 	async commitAll(
 		cwd: string,
 		message: string,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		paths?: string[]
 	): Promise<{ success: boolean; committed: boolean; commitHash?: string; error?: string }> {
 		return createIpcMethod({
-			call: () => window.maestro.git.commitAll(cwd, message, sshRemoteId),
+			call: () =>
+				paths
+					? window.maestro.git.commitAll(cwd, message, sshRemoteId, undefined, paths)
+					: window.maestro.git.commitAll(cwd, message, sshRemoteId),
 			errorContext: 'Git commitAll',
 			defaultValue: { success: false, committed: false, error: 'git commit failed' },
 		});
