@@ -821,6 +821,29 @@ describe('Symphony IPC handlers', () => {
 			expect(result.fromCache).toBe(false);
 		});
 
+		it('leaves out the pull requests GitHub lists among the issues', async () => {
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
+			const listed = (number: number, extra = {}) => ({
+				number,
+				title: `Item ${number}`,
+				body: '',
+				url: `https://api.github.com/repos/owner/repo/issues/${number}`,
+				html_url: `https://github.com/owner/repo/issues/${number}`,
+				user: { login: 'user' },
+				created_at: '2024-01-01',
+				updated_at: '2024-01-01',
+				...extra,
+			});
+			mockFetch
+				.mockResolvedValueOnce(
+					mockGitHubJson([listed(1), listed(2, { pull_request: { url: 'x' } })])
+				)
+				.mockResolvedValueOnce(mockGitHubJson([]));
+
+			const result = await ipc.invoke('symphony:getIssues', 'owner/repo', false);
+			expect(result.issues.map((issue: { number: number }) => issue.number)).toEqual([1]);
+		});
+
 		it('should update cache after fresh fetch', async () => {
 			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 

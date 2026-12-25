@@ -742,6 +742,10 @@ export function useGoalRunner({
 						!resumeEntry.exhausted &&
 						!batchNow?.errorPaused &&
 						!batchNow?.isStopping;
+					// A limit-paused attempt is left out of the totals, an ordinary failed one is
+					// not: it did its work before it failed. Counted before the wait, which the
+					// user can end by stopping the run.
+					if (pausedError ? !isLimitError(pausedError) : alreadyResumed) countUsage();
 					if (pausedError) {
 						// Ensure an unblock promise exists. The agent-error listener usually
 						// creates it via pauseBatchOnError (the goal batch is "running"), but
@@ -777,9 +781,6 @@ export function useGoalRunner({
 						}
 					}
 					if (pausedError || alreadyResumed) {
-						// A limit-paused attempt is left out of the totals, an ordinary failed one
-						// is not: it did its work before it failed.
-						if (!pausedError || !isLimitError(pausedError)) countUsage();
 						// Resume: retry the SAME iteration. Revert the counter so the limited
 						// attempt is not counted, then loop back to re-spawn the same prompt.
 						iteration--;

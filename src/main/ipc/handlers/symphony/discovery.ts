@@ -321,10 +321,14 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 			created_at: string;
 			updated_at: string;
 			labels: Array<{ name: string; color: string }>;
+			/** Present only on a pull request, which this endpoint lists as an issue too. */
+			pull_request?: unknown;
 		}>;
 
-		// Transform to SymphonyIssue format (initially all as available)
-		const issues: SymphonyIssue[] = rawIssues.map((issue) => ({
+		// Issues only, as `fetchIssueCounts()` counts them. Transform to SymphonyIssue
+		// format (initially all as available).
+		const onlyIssues = rawIssues.filter((issue) => !issue.pull_request);
+		const issues: SymphonyIssue[] = onlyIssues.map((issue) => ({
 			number: issue.number,
 			title: issue.title,
 			body: issue.body || '',
