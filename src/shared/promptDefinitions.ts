@@ -465,6 +465,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'system',
 	},
 	{
+		id: 'acappella-handoff',
+		filename: 'acappella-handoff.md',
+		description:
+			'A Cappella hand-off: gives a spoken request about Maestro itself to an agent that carries it out with maestro-cli',
+		category: 'system',
+	},
+	{
 		id: 'acappella-translator',
 		filename: 'acappella-translator.md',
 		description:
@@ -709,6 +716,7 @@ export const PROMPT_IDS = {
 	DIRECTOR_NOTES: 'director-notes',
 	DIRECTOR_NOTES_LOCAL: 'director-notes-local',
 	ACAPPELLA_ROUTER: 'acappella-router',
+	ACAPPELLA_HANDOFF: 'acappella-handoff',
 	ACAPPELLA_TRANSLATOR: 'acappella-translator',
 	FEEDBACK: 'feedback',
 	FEEDBACK_CONVERSATION: 'feedback-conversation',

@@ -57,6 +57,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Cutting a microphone stream into bursts of speech:** `SpeechBurstSegmenter` in `src/main/acappella/audio/speech-burst.ts` (lead-in, cap, one hand-over per burst; do not hand-roll another burst buffer beside a `VoiceActivityDetector`)
 - **Tap-vs-hold on a microphone button:** `usePressAndHold()` in `src/renderer/hooks/utils/usePressAndHold.ts`
 - **Moving around the interface from outside the renderer:** `runNavigateCommand()`, `registerCycleAgent()`, `registerDismissTopLayer()` in `src/renderer/services/interfaceNavigation.ts`; `parseNavigateRequest()` in `src/shared/interfaceNavigation.ts`
+- **A question about Maestro itself ("how many unread tabs do I have"), read and answered with no model:** `matchWorkspaceQuestion()`, `answerWorkspaceQuestion()` in `src/shared/acappella/workspace-questions.ts`
+- **One spoken request for many agents ("ask every agent with worktrees to ..."):** `matchFleetRequest()`, `briefFleetRequest()`, `fleetResultLine()` in `src/shared/acappella/fleet-request.ts`
+- **Ordering agents by what a spoken request can be about:** `prioritizeRoster()` in `src/shared/acappella/roster-priority.ts`
+- **Whether an open microphone heard the user or the room:** `voiceAddressedSystemOneRequest()`, `addressedProbability()` in `src/shared/acappella/voice-routing-system-one.ts`; `createSystemOneAddressedJudge()` in `src/main/acappella/providers/system-one-brain.ts`
+- **Every agent and tab with its state (unread, working, drafts, queue) as one report:** `readWorkspaceOverview()` in `src/renderer/services/workspaceOverview.ts`; `WorkspaceOverview`, `describeWorkspaceOverview()` in `src/shared/workspaceOverview.ts`
 - **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
 - **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`

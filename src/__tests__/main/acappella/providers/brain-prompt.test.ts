@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	NAVIGATE_WHERE_QUESTION,
 	ROUTE_SYSTEM_PROMPT,
+	buildHandoffPrompt,
 	buildRouteUserPrompt,
 	limitSpokenReply,
 	parseRouteDecision,
@@ -39,6 +40,33 @@ it('removes emoji before counting the spoken sentence budget', () => {
 	expect(limitSpokenReply('🎉. ✅ **Pedro Sidián** is ready. More.', 1)).toBe(
 		'Pedro Sidián is ready.'
 	);
+});
+
+it('hands a request over in the words it was said in', () => {
+	// A `$&` is what a string replace would expand.
+	const prompt = buildHandoffPrompt('  rename this tab to $& and star it ');
+	expect(prompt).toContain('\nrename this tab to $& and star it\n');
+	expect(prompt).not.toContain('{{');
+	expect(prompt).toContain('maestro-cli');
+});
+
+it('tells the agent it hands over to what "this one" and "the others" can mean', () => {
+	const prompt = buildHandoffPrompt('now do the same for the others', {
+		front: {
+			agentSessionId: 'agent-backend',
+			agentName: 'Backend',
+			tabId: 'tab-auth',
+			tabName: 'Auth',
+			busy: false,
+			opening: null,
+			recent: [],
+			latestReply: null,
+		},
+		earlier: ['Star the busy tabs on Backend'],
+	});
+	expect(prompt).toContain('agent Backend [agent-backend], tab "Auth" [tab-auth]');
+	expect(prompt).toContain('"Star the busy tabs on Backend"');
+	expect(prompt).not.toContain('{{');
 });
 
 describe('parseRouteDecision', () => {
@@ -213,6 +241,15 @@ describe('buildRouteUserPrompt', () => {
 		expect(prompt).toContain('"intent": "operate"');
 		expect(prompt).toContain('- Git: View Diff\n- Git: View Log');
 		expect(buildRouteUserPrompt('what changed', CONTEXT)).not.toContain('Maestro controls');
+	});
+
+	it('shows Maestro as it stands, so a question about it is answered in any mode', () => {
+		const prompt = buildRouteUserPrompt('how busy is it', {
+			...CONTEXT,
+			overview: ['3 agents, 1 working', 'Working: Backend'],
+		});
+		expect(prompt).toContain('- 3 agents, 1 working\n- Working: Backend');
+		expect(buildRouteUserPrompt('how busy is it', CONTEXT)).not.toContain('Maestro right now');
 	});
 
 	it('shows the tab in front as already read, with its latest messages', () => {

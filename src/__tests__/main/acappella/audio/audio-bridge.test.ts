@@ -519,10 +519,18 @@ describe('VoiceAudioBridge microphone state', () => {
 });
 
 describe('VoiceAudioBridge barge-in', () => {
-	it('cuts the assistant off when the user talks over it', () => {
+	/** A reply over a microphone open long enough (1 s) to be talked over. */
+	function speakingOverOpenMic(): Harness {
 		const h = harness();
 		ready(h);
+		h.push(silence(), 50);
+		h.commands.length = 0;
 		h.session.state = 'speaking';
+		return h;
+	}
+
+	it('cuts the assistant off when the user talks over it', () => {
+		const h = speakingOverOpenMic();
 
 		h.push(tone(), 12);
 
@@ -531,9 +539,7 @@ describe('VoiceAudioBridge barge-in', () => {
 	});
 
 	it('ducks on suspicion before it is sure', () => {
-		const h = harness();
-		ready(h);
-		h.session.state = 'speaking';
+		const h = speakingOverOpenMic();
 
 		h.push(tone(), 1);
 

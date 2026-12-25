@@ -14,6 +14,10 @@
  *   - the side panels, a file by name, and the browser tab in front
  *   - what is on screen: a scroll, and a press of something by its name
  *     (`operator-gestures.ts`)
+ *   - a question about Maestro itself, "how many unread tabs do I have"
+ *     (`workspace-questions.ts`)
+ *   - one request for many agents, "ask every idle agent to run the tests"
+ *     (`fleet-request.ts`)
  *
  * ## The rule that keeps it honest
  *
@@ -70,8 +74,10 @@ import {
 	matchScroll,
 	matchSeenTab,
 } from './operator-gestures';
+import { agentAudienceKey, matchFleetRequest } from './fleet-request';
 import type { RosterAgent } from './protocol';
 import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
+import { matchWorkspaceQuestion, workspaceQuestionKey } from './workspace-questions';
 
 /** Everything a sentence can be matched against, as of now. */
 export interface OperatorIntentContext {
@@ -169,6 +175,10 @@ function operatorActionKey(action: OperatorAction): string {
 			return `composer:${action.submit ? 'send:' : ''}${action.text}`;
 		case 'terminal-input':
 			return `terminal:${action.submit ? 'run' : 'type'}:${action.text}`;
+		case 'answer':
+			return `answer:${workspaceQuestionKey(action.question)}`;
+		case 'ask-agents':
+			return `ask-agents:${agentAudienceKey(action.audience)}:${action.prompt}`;
 		default:
 			return action.kind;
 	}
@@ -1043,6 +1053,10 @@ function namesSurfaceOnTop(tokens: Tokens, context: OperatorIntentContext): bool
 	return onTop.length === 0 || onTop.some((id) => named.includes(id!));
 }
 
+/** A sentence that opens like an order and is a question: "show me how many ...", "give me a count of ...". */
+const ASKS_FOR_AN_ANSWER =
+	/^(?:show|give)\s+(?:me\s+)?(?:(?:how|what|which|who|when|why|where)\b|(?:the\s+|a\s+)?(?:number|count|total)\b)/;
+
 /** A partial fit must explain at least this share of the sentence to be offered. */
 const MIN_TENTATIVE_SAID = 0.6;
 
@@ -1071,6 +1085,9 @@ function planTentative(
 			true
 		);
 	}
+	// "Show me how many ..." asks for an answer, not for a control. One that no
+	// question above could read goes to whoever can answer it, never to "no control".
+	if (ASKS_FOR_AN_ANSWER.test(text)) return null;
 	if (tokens.content.some((word) => INTERFACE_NOUNS.has(word))) {
 		return { kind: 'refuse', spoken: OPERATOR_NO_CONTROL, tentative: true };
 	}
@@ -1098,6 +1115,9 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 	if (exact) return { kind: 'run', actions: [exact] };
 
 	if (!text || text.split(' ').length > MAX_COMMAND_WORDS) return null;
+
+	const question = matchWorkspaceQuestion(text, context.roster);
+	if (question) return { kind: 'run', actions: [{ kind: 'answer', question }] };
 
 	const scroll = matchScroll(text);
 	if (scroll) return { kind: 'run', actions: [scroll] };
@@ -1203,6 +1223,11 @@ export function planOperatorIntent(
 	// send it" is one line to type, never "looks good" then a "send it" step.
 	const typed = matchDictation(utterance);
 	if (typed) return { kind: 'run', actions: [typed] };
+
+	// Read whole for the same reason: its commas and "and"s belong to the request,
+	// and it may be far longer than a command.
+	const fleet = matchFleetRequest(utterance);
+	if (fleet) return { kind: 'run', actions: [{ kind: 'ask-agents', ...fleet }] };
 
 	// "Again" is a command only when what it repeats is known and safe to repeat.
 	if (AGAIN.test(normalizeCommandText(utterance))) return planAgain(context.lastActions);
@@ -1418,6 +1443,9 @@ function isInstantAction(action: OperatorAction): boolean {
 		case 'close-tab':
 		case 'composer-input':
 		case 'terminal-input':
+		case 'answer':
+		case 'ask-agents':
+			// A question may go on: "how many tabs ... are unread". So may a request.
 			return false;
 		default: {
 			// A new action kind is decided here before it builds.
@@ -1499,6 +1527,16 @@ function reachesPaletteRow(plan: OperatorPlan): boolean {
 }
 
 /**
+ * Whether a plan answers a question about Maestro. A longer sentence that would
+ * is not counted as growth: the only whole command that opens like a question is
+ * "who is working", and the word that would make it another one ("who is working
+ * tabs") is a word nobody adds.
+ */
+function answersQuestion(plan: OperatorPlan): boolean {
+	return plan.kind === 'run' && plan.actions.some((action) => action.kind === 'answer');
+}
+
+/**
  * Every name a sentence can stop partway into: each agent and named tab, and
  * each surface by every name it answers to, with its deep-linkable tabs.
  *
@@ -1554,6 +1592,7 @@ function couldGrow(
 			grown !== null &&
 			!grown.tentative &&
 			!reachesPaletteRow(grown) &&
+			!answersQuestion(grown) &&
 			operatorPlanKey(grown) !== key
 		);
 	};

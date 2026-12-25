@@ -247,6 +247,11 @@ export class VoiceAudioBridge {
 		this.send({ kind: 'duck', gain, ms });
 	}
 
+	/** Speech handed to the host is still being heard. */
+	isPlaybackActive(): boolean {
+		return this.pipeline.isPlaybackActive;
+	}
+
 	/** Discard audio already queued in the host. Audio the user talked over. */
 	flushPlayback(): void {
 		this.send({ kind: 'flush' });

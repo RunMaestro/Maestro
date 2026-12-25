@@ -27,6 +27,10 @@
  *   - `terminal-input`  `send-terminal`, or `open-terminal` (with the command
  *                       for a run) when the agent has no terminal yet
  *   - `report-working`  read in main from the same busy rule a send obeys
+ *   - `answer`          `maestro-cli nav overview`: a question about Maestro
+ *                       ("how many unread tabs do I have"), answered out loud
+ *   - `ask-agents`      `maestro-cli dispatch --new-tab --background`, once per
+ *                       agent, after a yes to a question that names them
  *
  * The result carries the one line the Operator says back. Failures the user
  * should hear are `VoiceDispatchError`s, which the session service announces.
@@ -54,6 +58,12 @@ import {
 	type OperatorTerminalTarget,
 } from '../../../shared/acappella/operator';
 import type { RosterAgent } from '../../../shared/acappella/protocol';
+import {
+	briefFleetRequest,
+	fleetResultLine,
+	type FleetDelivery,
+} from '../../../shared/acappella/fleet-request';
+import { answerWorkspaceQuestion } from '../../../shared/acappella/workspace-questions';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
 	describeDismissed,
@@ -75,7 +85,12 @@ import {
 	surfaceEncoreRefusal,
 	type OpenUiSurfaceRequest,
 } from '../../../shared/uiSurfaces';
+import type { WorkspaceOverview } from '../../../shared/workspaceOverview';
+import { mapWithConcurrency } from '../../utils/concurrency';
+import { logger } from '../../utils/logger';
+import { requestNewAITabWithPrompt } from '../../utils/new-ai-tab-request';
 import { isWebContentsAvailable } from '../../utils/safe-send';
+import type { NewAITabWithPromptResult } from '../../web-server/types';
 import { createNavigateRequester } from '../../web-server/callbacks/navigateCallbacks';
 import { createRendererBridge } from '../../web-server/callbacks/remoteRequest';
 import {
@@ -95,6 +110,8 @@ import {
 export interface VoiceOperatorBridge {
 	/** `remote:navigateCommand` - `maestro-cli nav`. */
 	navigate(request: NavigateRequest): Promise<NavigateResult>;
+	/** `maestro-cli nav overview`. A read, so it raises no window. Null when none can answer. */
+	readOverview(): Promise<WorkspaceOverview | null>;
 	/** `remote:openModal` - open a surface, already validated. */
 	openSurface(request: OpenUiSurfaceRequest): void;
 	/** `remote:notifyCenterFlash` - the on-screen acknowledgement of a quiet action. */
@@ -112,6 +129,8 @@ export interface VoiceOperatorBridge {
 	closeAiTab(sessionId: string, tabId: string): Promise<boolean>;
 	/** `maestro-cli close-browser`. */
 	closeBrowserTab(tabId: string): Promise<boolean>;
+	/** `maestro-cli dispatch --new-tab --background`. Raises no window and moves no view. */
+	askInBackground(sessionId: string, prompt: string): Promise<NewAITabWithPromptResult>;
 }
 
 /**
@@ -136,6 +155,7 @@ export function createRendererOperatorBridge(
 
 	return {
 		navigate,
+		readOverview: createOverviewReader(getWindow),
 		openSurface(request) {
 			const win = raisedWindow();
 			if (!win) throw new VoiceDispatchError('No renderer is available to open a surface');
@@ -157,11 +177,16 @@ export function createRendererOperatorBridge(
 		writeTerminalTab: tabs.writeTerminalTab,
 		closeAiTab: (sessionId, tabId) => requestCloseAiTab(bridge, sessionId, tabId),
 		closeBrowserTab: tabs.closeBrowserTab,
+		askInBackground: (sessionId, prompt) =>
+			requestNewAITabWithPrompt(getWindow, sessionId, prompt, true),
 	};
 }
 
 /** How long a quiet action's acknowledgement stays on screen. */
 const QUIET_FLASH_MS = 1100;
+
+/** How many agents are handed a request at once: each one is a tab the window builds. */
+const FLEET_SENDS_AT_ONCE = 4;
 
 /**
  * Reads the command palette's rows for the Operator's planner, over the same
@@ -177,6 +202,17 @@ export function createPaletteCommandReader(
 		const result = await navigate({ action: 'commands' });
 		return result.success ? (result.commands ?? null) : null;
 	};
+}
+
+/**
+ * Reads every agent and tab with its state (`maestro-cli nav overview`), for a
+ * question about Maestro. Never raises the window.
+ */
+export function createOverviewReader(
+	getWindow: () => BrowserWindow | null
+): () => Promise<WorkspaceOverview | null> {
+	const navigate = createNavigateRequester(getWindow);
+	return async () => (await navigate({ action: 'overview' })).overview ?? null;
 }
 
 /**
@@ -307,6 +343,8 @@ export function createVoiceOperatorExecutor(
 				return quiet(`Opened ${result.file?.name ?? request.query}`);
 			case 'browse':
 				return quiet(hostOf(result.url ?? request.address));
+			case 'overview':
+				return { ok: true, spoken: `${result.overview?.agents.length ?? 0} agents.` };
 			case 'commands':
 				return { ok: true, spoken: `${result.commands?.length ?? 0} commands.` };
 			case 'dismiss':
@@ -530,7 +568,47 @@ export function createVoiceOperatorExecutor(
 				const names = roster
 					.filter((agent) => options.isAgentWorking(agent.sessionId))
 					.map((agent) => agent.name);
-				return { ok: true, spoken: operatorWorkingLine(names) };
+				return { ok: true, spoken: operatorWorkingLine(names), answer: true };
+			}
+
+			case 'answer': {
+				const overview = await bridge.readOverview();
+				if (!overview) throw new VoiceDispatchError('Maestro did not answer. Try again.');
+				return {
+					ok: true,
+					spoken: answerWorkspaceQuestion(action.question, overview),
+					answer: true,
+				};
+			}
+
+			case 'ask-agents': {
+				if (!action.members) {
+					const overview = await bridge.readOverview();
+					if (!overview) throw new VoiceDispatchError('Maestro did not answer. Try again.');
+					const briefing = briefFleetRequest(action.audience, overview);
+					if (briefing.kind === 'refuse') return { ok: false, spoken: briefing.spoken };
+					return {
+						ok: false,
+						spoken: briefing.question,
+						confirm: { ...action, members: briefing.members },
+					};
+				}
+				const deliveries = await mapWithConcurrency(
+					action.members,
+					FLEET_SENDS_AT_ONCE,
+					async ({ id, name }): Promise<FleetDelivery> => {
+						const sent = await bridge.askInBackground(id, action.prompt);
+						return sent.success ? { name } : { name, error: sent.error ?? 'It did not answer' };
+					}
+				);
+				for (const { name, error } of deliveries) {
+					if (error) logger.warn(`Voice request did not reach '${name}': ${error}`, 'ACappella');
+				}
+				return {
+					ok: deliveries.some((delivery) => !delivery.error),
+					spoken: fleetResultLine(deliveries),
+					answer: true,
+				};
 			}
 		}
 	};

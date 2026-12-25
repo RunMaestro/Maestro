@@ -124,7 +124,8 @@ export const VOICE_FEED_LIMIT = 60;
  * The state the service is in immediately AFTER emitting each event. Events
  * absent from the map do not move the state: `speak-end` and `barge-in` are
  * always followed by a `listen-start` that says where the floor went, and
- * inventing a state for them here would race that event.
+ * inventing a state for them here would race that event. The one `speak-end`
+ * with no `listen-start` behind it says so (`replyOpen`), and is read below.
  */
 const EVENT_STATE: Partial<Record<VoiceEvent['type'], VoiceSessionState>> = {
 	wake: 'arming',
@@ -409,6 +410,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					if (base.speech?.utteranceId === event.utteranceId) {
 						patch.speech = { ...base.speech, endedReason: event.reason };
 					}
+					if (event.replyOpen) patch.state = 'dispatching';
 					break;
 				case 'audio-level':
 					patch.audioLevel = event.level;

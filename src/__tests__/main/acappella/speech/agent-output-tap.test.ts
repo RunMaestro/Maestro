@@ -44,7 +44,8 @@ function harness(options: { minChunkChars?: number; hangMs?: number } = {}) {
 	return {
 		tap,
 		chunks,
-		spoken: () => chunks.map((chunk) => chunk.text),
+		// The end mark of a turn carries no words when they were all sent already.
+		spoken: () => chunks.map((chunk) => chunk.text).filter(Boolean),
 		data: (text: string) => source.emit('data', PROCESS_ID, text),
 		complete: () => source.emit('query-complete', PROCESS_ID, {}),
 		fail: (message: string) => source.emit('agent-error', PROCESS_ID, { message }),
@@ -135,8 +136,24 @@ describe('AgentOutputTap', () => {
 		h.data('Working on it.\n');
 		h.fail('rate limited by the API');
 
-		expect(h.spoken()).toEqual(['Working on it.', 'It hit an error: rate limited by the API']);
-		expect(h.chunks[1].kind).toBe('status');
+		// The end mark comes last: it closes the reply to anything said after it.
+		expect(h.chunks.map(({ kind, text }) => [kind, text])).toEqual([
+			['text', 'Working on it.'],
+			['status', 'It hit an error: rate limited by the API'],
+			['final', ''],
+		]);
+	});
+
+	it('ends every turn once, also when all of it was already sent', () => {
+		const h = harness({ minChunkChars: 20 });
+		h.data('The first completed thought is here.\n\n');
+		h.complete();
+		h.exit(0);
+
+		expect(h.chunks.map(({ kind, text }) => [kind, text])).toEqual([
+			['text', 'The first completed thought is here.'],
+			['final', ''],
+		]);
 	});
 
 	it('says something when the agent goes quiet, once', () => {
@@ -145,9 +162,17 @@ describe('AgentOutputTap', () => {
 		h.fireHang();
 		h.fireHang();
 
-		expect(h.spoken().filter((text) => text.includes('still working'))).toEqual([
+		expect(h.chunks.filter(({ kind }) => kind === 'waiting').map(({ text }) => text)).toEqual([
 			'It is still working on that one.',
 		]);
+	});
+
+	it('does not count the waiting notice as an answer', () => {
+		const h = harness({ hangMs: 5_000 });
+		h.fireHang();
+		h.exit(1);
+
+		expect(h.spoken()).toContain('It stopped without answering, exit code 1.');
 	});
 
 	it('reports an agent that exited without answering', () => {

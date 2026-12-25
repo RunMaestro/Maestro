@@ -660,7 +660,7 @@ The text may be at most 600 characters. Empty or longer text exits with code 2. 
 
 ### Voice routing
 
-**Voice routing** is the Conductor Brain of [A Cappella](./voice-mode): the model that decides which agent and tab a spoken request is for. Assign it a model on this machine or on one of your [endpoints](#endpoints) and that model routes. Assign it **System One** and the [System One engine](#the-tasks-system-one-answers) picks the agent and tab, while the Brain chosen in A Cappella still writes what is spoken. Picking a model is the same choice as the **Conductor Brain** picker in **Settings > Plugins > A Cappella > Voice Providers**: picking an endpoint model there assigns it here, and an assignment made here shows there. There is one setting, not two.
+**Voice routing** is the Conductor Brain of [A Cappella](./voice-mode): the model that decides which agent and tab a spoken request is for. Assign it a model on this machine or on one of your [endpoints](#endpoints) and that model routes. Assign it **System One** and the [System One engine](#the-tasks-system-one-answers) picks the agent and tab, while the Brain chosen in A Cappella still writes what is spoken. System One also recognises a follow-up to the last answer, and [talk in the room](./voice-mode#talk-in-the-room) that was not meant for Maestro. For both it is sent the end of the last answer you heard (up to 600 characters, with secrets redacted). Picking a model is the same choice as the **Conductor Brain** picker in **Settings > Plugins > A Cappella > Voice Providers**: picking an endpoint model there assigns it here, and an assignment made here shows there. There is one setting, not two.
 
 **Off** (the default) means the Brain is the one chosen in A Cappella: the built-in keyword router, or a hosted model. Picking one of those in the Conductor Brain picker sets this task back to Off.
 
@@ -776,14 +776,14 @@ The last two are read-only fallbacks for Jev. An OpenJev server is only ever sen
 
 Six tasks can run on System One. Each asks its question in a fixed shape and keeps the thresholds and the output it had when a model answered, so nothing downstream can tell which engine decided except the [ledger](#the-decision-ledger) and the engine's name in the reason.
 
-| Task                        | What it asks                                                                                              | When there is no answer                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| **Cue gate**                | Yes or no: should this run proceed? About the gate's condition and the event                              | The [fail policy](#when-there-is-no-answer), `open` by default |
-| **Prompt-injection screen** | Yes or no: does this text hold instructions aimed at an AI agent? It reads the whole text, uncut          | The fail policy, `closed` by default                           |
-| **Secret screen**           | Yes or no: is there a credential here a pattern would miss? Extra coverage only                           | A note. It never blocks: the pattern scan already ran          |
-| **Tab cleanup**             | One pick per tab: close, snooze or keep. Each tab's facts are in its own question                         | The run fails with the reason. Nothing is suggested            |
-| **Voice routing**           | Which agent, which tab, and is it clear. Picked by id, never by position in a list                        | Refused by name. The Brain is not asked to route instead       |
-| **Model routing**           | How much model and how much effort, as two ratings. See [Model routing and Auto](#model-routing-and-auto) | The turn runs at the agent's default. Not an error             |
+| Task                        | What it asks                                                                                                                                                                | When there is no answer                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| **Cue gate**                | Yes or no: should this run proceed? About the gate's condition and the event                                                                                                | The [fail policy](#when-there-is-no-answer), `open` by default |
+| **Prompt-injection screen** | Yes or no: does this text hold instructions aimed at an AI agent? It reads the whole text, uncut                                                                            | The fail policy, `closed` by default                           |
+| **Secret screen**           | Yes or no: is there a credential here a pattern would miss? Extra coverage only                                                                                             | A note. It never blocks: the pattern scan already ran          |
+| **Tab cleanup**             | One pick per tab: close, snooze or keep. Each tab's facts are in its own question                                                                                           | The run fails with the reason. Nothing is suggested            |
+| **Voice routing**           | Which agent, which tab, is it clear, is it for Maestro itself, does it follow the last answer, and was it said to Maestro at all. Picked by id, never by position in a list | Refused by name. The Brain is not asked to route instead       |
+| **Model routing**           | How much model and how much effort, as two ratings. See [Model routing and Auto](#model-routing-and-auto)                                                                   | The turn runs at the agent's default. Not an error             |
 
 Four things hold for all of them:
 

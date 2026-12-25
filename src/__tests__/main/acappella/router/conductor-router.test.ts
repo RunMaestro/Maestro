@@ -199,6 +199,24 @@ describe('createConductorRouter - decisions', () => {
 		]);
 		expect(brain.calls[0].roster[0].tabs[0].topic).toBe('rewrite the auth middleware');
 	});
+
+	it('puts the agent the request names where every Brain reads it', async () => {
+		const fleet = Array.from({ length: 60 }, (_, index) => ({
+			...roster()[1],
+			sessionId: `agent-${index}`,
+			name: `Project ${index}`,
+			tabs: [],
+		}));
+		const named = { ...roster()[1], sessionId: 'agent-last', name: 'Payments', tabs: [] };
+		const agents = [...fleet, named];
+		const brain = fakeBrain(decision());
+		const { router } = makeRouter(brain, { agents });
+
+		await router.route('ask payments to run the tests', context({ roster: agents }));
+
+		expect(brain.calls[0].roster).toHaveLength(61);
+		expect(brain.calls[0].roster[0].sessionId).toBe('agent-last');
+	});
 });
 
 // ---------------------------------------------------------------------------

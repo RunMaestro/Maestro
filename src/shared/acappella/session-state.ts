@@ -57,7 +57,13 @@ export const VOICE_STATE_TRANSITIONS: Record<VoiceSessionState, readonly VoiceSe
 	routing: ['dispatching', 'speaking', 'idle', 'error'],
 	/** Back to `listening` when the dispatch produced no reply worth speaking. */
 	dispatching: ['speaking', 'listening', 'idle', 'error'],
-	speaking: ['interrupted', 'listening', 'idle', 'error'],
+	/**
+	 * Back to `dispatching` when what was said did not end the reply: the agent
+	 * still has the request (a "still working" line, or a lull in a reply it is
+	 * still writing), so the session waits on it again rather than sitting in
+	 * `speaking` with nothing being said.
+	 */
+	speaking: ['interrupted', 'dispatching', 'listening', 'idle', 'error'],
 	/** Barge-in retains the floor, so the only forward path is back to listening. */
 	interrupted: ['listening', 'idle', 'error'],
 	error: ['idle'],

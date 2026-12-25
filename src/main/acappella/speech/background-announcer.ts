@@ -24,6 +24,14 @@ export interface BackgroundCompletion {
 	tabId?: string;
 	/** One line of what it finished, from the synopsis the history manager wrote. */
 	summary?: string;
+	/**
+	 * What the agent answered, in spoken form, when the user asked it out loud and
+	 * the session took other requests meanwhile. Spoken whole, and news even while
+	 * the same agent is working on something newer.
+	 */
+	reply?: string;
+	/** The whole answer, for "tell me more". */
+	detail?: string;
 }
 
 export interface BackgroundAnnouncement extends BackgroundCompletion {
@@ -78,7 +86,12 @@ export class BackgroundAnnouncer {
 		if (!shouldSpeakBackgroundCompletions(this.options.getSetting(), this.options.getScope())) {
 			return null;
 		}
-		if (this.options.getForegroundAgentSessionId?.() === completion.agentSessionId) return null;
+		if (
+			completion.reply === undefined &&
+			this.options.getForegroundAgentSessionId?.() === completion.agentSessionId
+		) {
+			return null;
+		}
 
 		const announcement: BackgroundAnnouncement = {
 			...completion,
@@ -127,6 +140,8 @@ export function createBackgroundAnnouncer(
  */
 export function announcementText(completion: BackgroundCompletion): string {
 	const name = completion.agentName.trim() || 'another agent';
+	const reply = completion.reply?.trim();
+	if (reply) return `From ${name}: ${reply}`;
 	const summary = completion.summary?.replace(/\s+/g, ' ').trim();
 	const article = /\bagent\b/i.test(name) ? name : `the ${name} agent`;
 	return summary ? `${article} finished ${lowerFirst(summary)}` : `${article} finished.`;

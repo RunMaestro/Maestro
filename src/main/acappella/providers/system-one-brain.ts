@@ -38,13 +38,17 @@ import type {
 } from '../../../shared/acappella/providers';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
+	addressedProbability,
 	routeDecisionFromSystemOne,
 	thoughtCompleteProbability,
+	voiceAddressedSystemOneRequest,
 	voiceThoughtEndSystemOneRequest,
+	type VoiceAddressedInput,
 	type VoiceRoutingSystemOneInput,
 } from '../../../shared/acappella/voice-routing-system-one';
 import { THOUGHT_JUDGE_TIMEOUT_MS } from '../../../shared/acappella/voice-controls';
 import type {
+	SystemOneAnswers,
 	SystemOneErrorCode,
 	SystemOneTaskRequest,
 } from '../../../shared/local-models/system-one';
@@ -139,7 +143,7 @@ function failureKindFor(
  */
 export type ThoughtEndJudge = (text: string, signal: AbortSignal) => Promise<number | null>;
 
-export interface SystemOneThoughtJudgeOptions {
+export interface SystemOneJudgeOptions {
 	/** Injected in tests; production goes through the task router. */
 	runQuestion?: (
 		request: SystemOneTaskRequest,
@@ -160,8 +164,50 @@ export interface SystemOneThoughtJudgeOptions {
  * changes nothing: the words alone already set the wait.
  */
 export function createSystemOneThoughtJudge(
-	options: SystemOneThoughtJudgeOptions = {}
+	options: SystemOneJudgeOptions = {}
 ): ThoughtEndJudge | undefined {
+	return createSystemOneJudge(
+		voiceThoughtEndSystemOneRequest,
+		thoughtCompleteProbability,
+		THOUGHT_JUDGE_TIMEOUT_MS,
+		options
+	);
+}
+
+/**
+ * The calibrated probability that speech an open microphone picked up was meant
+ * for Maestro, or `null` when there is no answer. Handed to the voice session as
+ * `judgeAddressed`.
+ */
+export type AddressedJudge = (
+	input: VoiceAddressedInput,
+	signal: AbortSignal
+) => Promise<number | null>;
+
+/**
+ * Slower than this and the words are sent. It runs beside the routing question on
+ * the same engine, so it costs a turn no time of its own while both answer.
+ */
+const ADDRESSED_JUDGE_TIMEOUT_MS = 1_500;
+
+/** The overheard-speech judge, under the same rules as the thought-end judge. */
+export function createSystemOneAddressedJudge(
+	options: SystemOneJudgeOptions = {}
+): AddressedJudge | undefined {
+	return createSystemOneJudge(
+		voiceAddressedSystemOneRequest,
+		addressedProbability,
+		ADDRESSED_JUDGE_TIMEOUT_MS,
+		options
+	);
+}
+
+function createSystemOneJudge<Input>(
+	buildRequest: (input: Input) => SystemOneTaskRequest,
+	readAnswer: (answers: SystemOneAnswers) => number | null,
+	timeoutMs: number,
+	options: SystemOneJudgeOptions
+): ((input: Input, signal: AbortSignal) => Promise<number | null>) | undefined {
 	const isRoutingOnSystemOne =
 		options.isRoutingOnSystemOne ?? (() => isAssignedToSystemOne(TASK_ID));
 	if (!isRoutingOnSystemOne()) return undefined;
@@ -169,11 +215,8 @@ export function createSystemOneThoughtJudge(
 		options.runQuestion ??
 		((request, taskOptions) => runSystemOneTaskQuestion(TASK_ID, request, taskOptions));
 
-	return async (text, signal) => {
-		const judged = await runQuestion(voiceThoughtEndSystemOneRequest(text), {
-			signal,
-			timeoutMs: THOUGHT_JUDGE_TIMEOUT_MS,
-		});
-		return judged.status === 'ok' ? thoughtCompleteProbability(judged.answers) : null;
+	return async (input, signal) => {
+		const judged = await runQuestion(buildRequest(input), { signal, timeoutMs });
+		return judged.status === 'ok' ? readAnswer(judged.answers) : null;
 	};
 }

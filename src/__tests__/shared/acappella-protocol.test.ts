@@ -88,6 +88,10 @@ describe('VOICE_STATE_TRANSITIONS', () => {
 		}
 	});
 
+	it('should go back to waiting when what was said did not end the reply', () => {
+		expect(canTransitionVoiceState('speaking', 'dispatching')).toBe(true);
+	});
+
 	it('should keep the floor on barge-in: speaking -> interrupted -> listening', () => {
 		expect(canTransitionVoiceState('speaking', 'interrupted')).toBe(true);
 		expect(canTransitionVoiceState('interrupted', 'listening')).toBe(true);

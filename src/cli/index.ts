@@ -1139,6 +1139,14 @@ registerGroup(
 				json: 'Output as JSON (moved, location, filters, panels, modal: surface, label, tab, tabs, under; null when none is open)',
 			},
 		],
+		overview: [
+			'Read every agent and tab with its state: working, errors, unread, starred, snoozed, drafts, queued messages',
+			undefined,
+			navCmd.navOverview,
+			{
+				json: 'Output as JSON (activeAgentId, agents: id, name, state, queued, tabs, snoozed; groups; groupChats)',
+			},
+		],
 		'unread [direction]': [
 			'Go to the next (or previous) unread tab, like Next Unread Tab',
 			navCmd.navUnread,

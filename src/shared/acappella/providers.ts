@@ -178,6 +178,12 @@ export interface VoiceRouteContext {
 	 */
 	operatorCommands?: string[];
 	/**
+	 * Maestro as it stands: how many agents and tabs, and which are working, in
+	 * error or unread (`describeWorkspaceOverview()`). Present only in Conductor
+	 * mode, so a question about Maestro is answered rather than sent to an agent.
+	 */
+	overview?: string[];
+	/**
 	 * The turn the user is answering.
 	 *
 	 * Set on the turn AFTER the router asked a disambiguation out loud, so the

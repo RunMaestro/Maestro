@@ -51,7 +51,9 @@ import {
 	type VoiceRouteExecutor,
 	COUNT_TOP_UP_WINDOW_MS,
 	OPERATOR_MODEL_MULTI_REFUSAL,
+	OPERATOR_NO_HANDOFF_AGENT,
 	OPERATOR_QUESTION_DROPPED,
+	OVERHEARD_LINE,
 	OPERATOR_REMOTE_REFUSAL,
 } from '../../../main/acappella/voice-session-service';
 import {
@@ -261,6 +263,11 @@ function makeHarness(
 		getAdaptiveSendWait?: () => boolean;
 		getHoldUntilSend?: () => boolean;
 		judgeThoughtEnd?: (text: string, signal: AbortSignal) => Promise<number | null>;
+		judgeAddressed?: (input: {
+			utterance: string;
+			lastReply?: string | null;
+		}) => Promise<number | null>;
+		onOverheard?: (routed: boolean) => void;
 		getEarlyCommands?: () => boolean;
 		getCommandsInEveryMode?: () => boolean;
 		getCommandSounds?: () => boolean;
@@ -273,6 +280,8 @@ function makeHarness(
 		isDispatchTargetBusy?: (target: { agentSessionId: string; tabId: string }) => boolean;
 		/** Roster override, for the tests that need more than one agent running. */
 		getRoster?: () => RosterAgent[];
+		getHandoffAgentSessionId?: () => string | null;
+		getRoutedOutsideBrain?: () => boolean;
 		getListenMode?: () => VoiceListenMode;
 		persistListenMode?: (mode: VoiceListenMode) => void;
 		getWakePhrase?: () => string;
@@ -327,6 +336,8 @@ function makeHarness(
 		getHoldUntilSend: overrides.getHoldUntilSend,
 		// Absent unless a test asks: only a System One Brain is handed one.
 		judgeThoughtEnd: overrides.judgeThoughtEnd,
+		judgeAddressed: overrides.judgeAddressed,
+		onOverheard: overrides.onOverheard,
 		getEarlyCommands: overrides.getEarlyCommands,
 		// Absent reads as the shipped default: certain commands run in Tab and
 		// Agent mode too.
@@ -342,6 +353,8 @@ function makeHarness(
 		getHoldWhileBusy: overrides.getHoldWhileBusy,
 		isScopeBusy: overrides.isScopeBusy,
 		isDispatchTargetBusy: overrides.isDispatchTargetBusy,
+		getHandoffAgentSessionId: overrides.getHandoffAgentSessionId,
+		getRoutedOutsideBrain: overrides.getRoutedOutsideBrain,
 		getListenMode: overrides.getListenMode,
 		persistListenMode: overrides.persistListenMode,
 		getWakePhrase: overrides.getWakePhrase,
@@ -1325,19 +1338,95 @@ describe('VoiceSessionService Operator', () => {
 		expect(h.executor).not.toHaveBeenCalled();
 	});
 
-	it('asks about an unsupported interface action and never forwards it as chat', async () => {
-		const { h, operate } = operatorHarness();
-		h.brain.decision = {
+	describe('a request about Maestro that no command covers', () => {
+		const REARRANGE: RouteDecision = {
 			target: 'conductor',
 			tabAction: 'current',
 			prompt: 'rearrange every window',
 			confidence: 0.9,
 			intent: 'operate',
 		};
+
+		it('goes whole to the agent chosen for it, in a tab of its own', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>();
+			const h = makeHarness({ operate, getHandoffAgentSessionId: () => 'agent-backend' });
+			h.brain.decision = REARRANGE;
+			await start(h);
+			h.service.submitUtterance('Rearrange my workspace and star the busy tabs');
+			await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+			expect(h.executor.mock.calls[0][0]).toMatchObject({
+				target: { sessionId: 'agent-backend' },
+				tabAction: 'new',
+				prompt: expect.stringContaining('Rearrange my workspace and star the busy tabs'),
+			});
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('shares one tab with the request before it, unless that tab is working', async () => {
+			let busy = false;
+			const h = makeHarness({
+				operate: vi.fn<VoiceOperatorExecutor>(),
+				getHandoffAgentSessionId: () => 'agent-backend',
+				isDispatchTargetBusy: () => busy,
+			});
+			h.brain.decision = REARRANGE;
+			await start(h);
+			const ask = async (text: string, nth: number) => {
+				h.service.submitUtterance(text);
+				await vi.waitFor(() => expect(h.executor).toHaveBeenCalledTimes(nth));
+				await vi.waitFor(() => expect(h.service.getState()).toBe('dispatching'));
+				return h.executor.mock.calls[nth - 1][0] as RouteDecision;
+			};
+
+			await ask('Rearrange my workspace', 1);
+			const second = await ask('Now do the same for the others', 2);
+			expect(second).toMatchObject({ tabAction: 'recall', tabId: 'tab-1' });
+			expect(second.prompt).toContain('"Rearrange my workspace"');
+
+			busy = true;
+			expect(await ask('And star the busy ones', 3)).toMatchObject({ tabAction: 'new' });
+		});
+
+		it.each([
+			['none is chosen', null],
+			['the one chosen is gone', 'agent-gone'],
+		])('is refused by name when %s, and sent to nobody', async (_why, id) => {
+			const operate = vi.fn<VoiceOperatorExecutor>();
+			const h = makeHarness({ operate, getHandoffAgentSessionId: () => id });
+			h.brain.decision = REARRANGE;
+			await start(h);
+			h.service.submitUtterance('Rearrange my workspace');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+			const said = h.events.flatMap((e) => (e.type === 'speak-sentence' ? [e.text] : []));
+			expect(OPERATOR_NO_HANDOFF_AGENT).toContain(said[0]);
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+	});
+
+	it('asks many agents only after a yes, and never asks the Brain', async () => {
+		const members = [{ id: 'agent-backend', name: 'Backend' }];
+		const operate = vi.fn<VoiceOperatorExecutor>(async (action) =>
+			action.kind === 'ask-agents' && !action.members
+				? { ok: false, spoken: 'Say yes to ask them.', confirm: { ...action, members } }
+				: { ok: true, spoken: 'Asked 1 agent.', answer: true }
+		);
+		const h = makeHarness({ operate });
 		await start(h);
-		h.service.submitUtterance('Rearrange my workspace');
-		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
-		expect(operate).not.toHaveBeenCalled();
+		h.service.submitUtterance('Ask every agent with work trees to clean up the finished ones.');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+		h.service.submitUtterance('Okay.');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+		expect(operate.mock.calls[1][0]).toEqual({
+			kind: 'ask-agents',
+			audience: { state: 'worktrees' },
+			prompt: 'Clean up the finished ones.',
+			members,
+		});
+		expect(h.brain.contexts).toHaveLength(0);
 		expect(h.executor).not.toHaveBeenCalled();
 	});
 
@@ -1443,6 +1532,23 @@ describe('VoiceSessionService Operator', () => {
 				{ kind: 'panel', side: 'left', mode: 'close' },
 				{ kind: 'panel', side: 'right', mode: 'open' },
 			]);
+		});
+
+		it('says every answer when several questions are asked in one breath', async () => {
+			const answers = ['3 unread tabs, on Backend.', '1 working agent: Backend.'];
+			const operate = vi
+				.fn<VoiceOperatorExecutor>()
+				.mockResolvedValueOnce({ ok: true, spoken: answers[0], answer: true })
+				.mockResolvedValueOnce({ ok: true, spoken: answers[1], answer: true });
+			const h = makeHarness({ operate, getPaletteCommands: async () => PALETTE });
+			await start(h);
+
+			h.service.submitUtterance('how many unread tabs do I have and how many agents are working');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(spoken(h)).toBe(answers.join(' '));
+			expect(h.executor).not.toHaveBeenCalled();
 		});
 
 		it('repeats the last walk on "again"', async () => {
@@ -3136,6 +3242,75 @@ describe('VoiceSessionService thought judge', () => {
 	});
 });
 
+describe('VoiceSessionService talk in the room', () => {
+	/** A recogniser that hears a room, and a judge the test scores. */
+	async function roomHarness(
+		probability: number | null | Error,
+		mode: VoiceListenMode = 'hands-free'
+	) {
+		const flash = vi.fn();
+		const onOverheard = vi.fn();
+		const judgeAddressed = vi.fn(async () => {
+			if (probability instanceof Error) throw probability;
+			return probability;
+		});
+		const h = makeHarness({
+			judgeAddressed,
+			onOverheard,
+			flash,
+			getListenMode: () => mode,
+			getUtteranceComposerConfig: () => ({ settleMs: 0 }),
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		await start(h);
+		const hear = (text: string) => {
+			h.service.noteSpeechEnd('silence');
+			h.stt.callbacks?.onFinal(text, 0.9);
+		};
+		return { h, hear, flash, onOverheard, judgeAddressed };
+	}
+
+	it('sends none of it, says so, and keeps listening', async () => {
+		const { h, hear, flash, onOverheard } = await roomHarness(0.1);
+		hear('did you feed the dog already');
+		await vi.waitFor(() => expect(flash).toHaveBeenCalledWith(OVERHEARD_LINE));
+
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(onOverheard).toHaveBeenCalledWith(true);
+		expect(h.service.getState()).toBe('listening');
+	});
+
+	it('sends the same words when they are said again', async () => {
+		const { h, hear, flash } = await roomHarness(0.1);
+		hear('did you feed the dog already');
+		await vi.waitFor(() => expect(flash).toHaveBeenCalled());
+		hear('Did you feed the dog already?');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalledTimes(1));
+	});
+
+	it.each([
+		['it was meant for Maestro', 0.9],
+		['nothing answered', null],
+		['the check failed', new Error('engine down')],
+	])('sends the words when %s', async (_label, probability) => {
+		const { h, hear } = await roomHarness(probability);
+		hear('run the tests');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalledTimes(1));
+	});
+
+	it('asks nothing about typed text, or once a wake phrase says who is meant', async () => {
+		const typed = await roomHarness(0.1);
+		typed.h.service.submitUtterance('did you feed the dog already');
+		await vi.waitFor(() => expect(typed.h.executor).toHaveBeenCalled());
+		expect(typed.judgeAddressed).not.toHaveBeenCalled();
+
+		const woken = await roomHarness(0.1, 'wake-word');
+		woken.hear('did you feed the dog already');
+		await vi.waitFor(() => expect(woken.h.executor).toHaveBeenCalled());
+		expect(woken.judgeAddressed).not.toHaveBeenCalled();
+	});
+});
+
 describe('VoiceSessionService microphone gate', () => {
 	/** A recogniser that listens to a room, so finals go through the composer. */
 	function listeningHarness(settleMs: number): Harness {
@@ -3755,6 +3930,7 @@ const DRIVEN_EDGES = [
 	'dispatching -> error',
 	'speaking -> interrupted',
 	'speaking -> listening',
+	'speaking -> dispatching',
 	'speaking -> idle',
 	'speaking -> error',
 	'interrupted -> listening',
@@ -3912,6 +4088,22 @@ describe('VoiceSessionService state machine', () => {
 		});
 
 		expect(takeEdges()).toEqual(['dispatching -> speaking', 'speaking -> listening']);
+	});
+
+	it('speaking -> dispatching when it only said the agent is still working', async () => {
+		h = makeHarness({ agentReplyStream: makeReplyStream() });
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+		h.service.submitUtterance('what changed');
+		await vi.waitFor(() => expect(h.service.getState()).toBe('dispatching'));
+		takeEdges();
+
+		h.service.pushAgentOutput(chunk({ kind: 'waiting', text: 'It is still working on that one.' }));
+		await vi.waitFor(() =>
+			expect(takeEdges()).toEqual(['dispatching -> speaking', 'speaking -> dispatching'])
+		);
 	});
 
 	it('dispatching -> listening when the reply is not worth speaking', async () => {
@@ -4407,6 +4599,20 @@ describe('VoiceSessionService streamed agent output', () => {
 
 		expect(h.events).toHaveLength(0);
 		expect(h.service.getState()).toBe('dispatching');
+	});
+
+	it('takes the next request while an agent works, then reads its answer out by name', async () => {
+		const { h } = await dispatched({ getHoldWhileBusy: () => false });
+		// The user moved on before the answer came.
+		h.brain.decision = { ...h.brain.decision, clarify: 'Backend, or API?' };
+		h.service.submitUtterance('and the other thing');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+		h.events.length = 0;
+
+		h.service.pushAgentOutput(chunk({ kind: 'final', text: 'Tests pass.' }));
+		await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+		const spoken = h.events.flatMap((e) => (e.type === 'speak-sentence' ? [e.text] : []));
+		expect(spoken.join(' ')).toBe('From Backend: Tests pass.');
 	});
 
 	it('stops following the tab when the session ends', async () => {

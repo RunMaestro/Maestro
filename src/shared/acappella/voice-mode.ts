@@ -180,6 +180,10 @@ export function operatorPlanActs(plan: OperatorPlan | null, reach: OperatorReach
 function actsWhileTalkingToAnAgent(action: OperatorAction): boolean {
 	if (action.kind === 'composer-input') return action.dictated === true;
 	if (action.kind === 'press') return action.seen === true;
+	// "How many tabs are there" said to an agent is about what it is working on.
+	if (action.kind === 'answer') return false;
+	// Nor is "ask every agent to ...": there, speaking to the fleet is Conductor mode's.
+	if (action.kind === 'ask-agents') return false;
 	return !OPERATOR_TYPING_KINDS.has(action.kind);
 }
 

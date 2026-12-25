@@ -32,6 +32,8 @@ import type {
 	NavigateRequest,
 	NavigateResult,
 } from '../../../../shared/interfaceNavigation';
+import type { WorkspaceOverview } from '../../../../shared/workspaceOverview';
+import type { NewAITabWithPromptResult } from '../../../../main/web-server/types';
 
 const ROSTER: RosterAgent[] = [
 	{
@@ -52,6 +54,22 @@ const ROSTER: RosterAgent[] = [
 		tabs: [{ id: 't-readme', name: 'Readme', lastActiveAt: null }],
 	},
 ];
+
+const OVERVIEW: WorkspaceOverview = {
+	activeAgentId: 'a-backend',
+	agents: [
+		{
+			id: 'a-backend',
+			name: 'Backend',
+			state: 'idle',
+			queued: 0,
+			tabs: [{ id: 't-auth', kind: 'ai', name: 'Auth bug', unread: true }],
+			snoozed: [],
+		},
+	],
+	groups: [],
+	groupChats: [],
+};
 
 const AT_AUTH: NavigateLocation = {
 	agentId: 'a-backend',
@@ -93,6 +111,7 @@ function setup(
 				...options.navigated,
 			})
 		),
+		readOverview: vi.fn(async (): Promise<WorkspaceOverview | null> => OVERVIEW),
 		openSurface: vi.fn(),
 		flash: vi.fn(),
 		openTerminalTab: vi.fn(async () => ({ success: true, tabId: 'term-1' })),
@@ -100,6 +119,12 @@ function setup(
 		writeTerminalTab: vi.fn(async () => options.wrote ?? { success: true, tabName: 'Terminal 1' }),
 		closeAiTab: vi.fn(async () => true),
 		closeBrowserTab: vi.fn(async () => true),
+		askInBackground: vi.fn(
+			async (_sessionId: string, _prompt: string): Promise<NewAITabWithPromptResult> => ({
+				success: true,
+				tabId: 't-new',
+			})
+		),
 	};
 	const operate = createVoiceOperatorExecutor({
 		navigate,
@@ -394,6 +419,89 @@ describe('createVoiceOperatorExecutor: report-working', () => {
 		expect((await both.operate({ kind: 'report-working' }, { roster: ROSTER })).spoken).toBe(
 			'Backend and Docs are working.'
 		);
+	});
+});
+
+describe('createVoiceOperatorExecutor: answer', () => {
+	const question = { ask: 'count', subject: 'tab', state: 'unread' } as const;
+
+	it('answers out loud from a read that raises no window', async () => {
+		const { operate, bridge } = setup();
+		expect(await operate({ kind: 'answer', question }, { roster: ROSTER })).toEqual({
+			ok: true,
+			spoken: '1 unread tab, on Backend.',
+			answer: true,
+		});
+		expect(bridge.navigate).not.toHaveBeenCalled();
+	});
+
+	it('fails out loud rather than saying zero when the window does not answer', async () => {
+		const { operate, bridge } = setup();
+		bridge.readOverview.mockResolvedValueOnce(null);
+		await expect(operate({ kind: 'answer', question }, { roster: ROSTER })).rejects.toBeInstanceOf(
+			VoiceDispatchError
+		);
+	});
+});
+
+describe('createVoiceOperatorExecutor: ask-agents', () => {
+	const fleet: WorkspaceOverview = {
+		...OVERVIEW,
+		agents: [
+			{ ...OVERVIEW.agents[0], worktrees: 2 },
+			{ id: 'a-docs', name: 'Docs', state: 'idle', queued: 0, tabs: [], snoozed: [], worktrees: 1 },
+			{ id: 'a-site', name: 'Site', state: 'idle', queued: 0, tabs: [], snoozed: [] },
+		],
+	};
+	const request = {
+		kind: 'ask-agents' as const,
+		audience: { state: 'worktrees' as const },
+		prompt: 'Clean up any finished work trees.',
+	};
+	const members = [
+		{ id: 'a-backend', name: 'Backend' },
+		{ id: 'a-docs', name: 'Docs' },
+	];
+
+	it('names the agents and sends nothing until a yes', async () => {
+		const { operate, bridge } = setup();
+		bridge.readOverview.mockResolvedValueOnce(fleet);
+		expect(await operate(request, { roster: ROSTER })).toEqual({
+			ok: false,
+			spoken: '2 agents with worktrees: Backend and Docs. Say yes to ask them.',
+			confirm: { ...request, members },
+		});
+		expect(bridge.askInBackground).not.toHaveBeenCalled();
+	});
+
+	it('sends the request to exactly the agents that were named', async () => {
+		const { operate, bridge } = setup();
+		expect(await operate({ ...request, members }, { roster: ROSTER })).toMatchObject({
+			ok: true,
+			spoken: 'Asked 2 agents.',
+		});
+		expect(bridge.askInBackground.mock.calls).toEqual([
+			['a-backend', request.prompt],
+			['a-docs', request.prompt],
+		]);
+		expect(bridge.readOverview).not.toHaveBeenCalled();
+	});
+
+	it('names an agent that did not take it', async () => {
+		const { operate, bridge } = setup();
+		bridge.askInBackground.mockResolvedValueOnce({ success: false, error: 'No such agent' });
+		expect(await operate({ ...request, members }, { roster: ROSTER })).toMatchObject({
+			ok: true,
+			spoken: 'Asked 1 agent. I got no answer from Backend.',
+		});
+	});
+
+	it('says there are none instead of asking for a yes', async () => {
+		const { operate } = setup();
+		expect(await operate(request, { roster: ROSTER })).toEqual({
+			ok: false,
+			spoken: 'No agents with worktrees.',
+		});
 	});
 });
 

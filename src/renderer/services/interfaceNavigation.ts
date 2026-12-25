@@ -10,6 +10,7 @@
  *                      or by its name
  *   - `unread-filter`  `setUnreadFilter`, the bell's and the tab bar's filters
  *   - `where`          a read of where the window is, and of the modal on top
+ *   - `overview`       a read of every agent and tab (`readWorkspaceOverview`)
  *   - `panel`          the Left Bar and Right Bar, through the UI store's own setters
  *   - `commands`       the command palette's rows (`paletteCommandRegistry`)
  *   - `command`        one of those rows, run by id
@@ -93,6 +94,7 @@ import {
 import { describePaletteCommands, requestPaletteCommands } from './paletteCommandRegistry';
 import { readUnreadFilters, setUnreadFilter } from './unreadFilters';
 import { goToUnread } from './unreadNavigation';
+import { readWorkspaceOverview } from './workspaceOverview';
 
 /**
  * The agent walk App owns: a step (Cmd+] / Cmd+[) and a jump to one row of the
@@ -645,6 +647,8 @@ export function runNavigateCommand(
 	switch (request.action) {
 		case 'where':
 			return answer(false);
+		case 'overview':
+			return answer(false, { overview: readWorkspaceOverview() });
 		case 'unread':
 			return answer(goToUnread(request.direction).jumped);
 		case 'agent':

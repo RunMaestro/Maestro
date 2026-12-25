@@ -154,7 +154,11 @@ export class ConversationalTranslator {
 		// A status line is the tap speaking for itself about an error or a stall. It
 		// is already one honest spoken sentence, and handing it to a model would buy
 		// a round trip and a chance of the failure being softened into ambiguity.
-		if (request.kind === 'status' || this.isAlreadyConversational(source)) {
+		if (
+			request.kind === 'status' ||
+			request.kind === 'waiting' ||
+			this.isAlreadyConversational(source)
+		) {
 			this.passthroughs += 1;
 			for (const sentence of splitIntoSpokenSentences(prepareSpeechText(source))
 				.map(prepareSpeechText)

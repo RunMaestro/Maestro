@@ -46,12 +46,17 @@ export interface AgentOutputSource {
  * What kind of thing the chunk is.
  *
  *   - `text`   - a completed thought from the middle of a reply.
- *   - `final`  - the tail, flushed when the agent finished its turn.
- *   - `status` - the tap speaking for itself: an error, or an agent gone quiet.
- *                Never model output, so the translator passes it straight
- *                through rather than paying a hop to rephrase a failure.
+ *   - `final`  - the end of the turn, with whatever tail was left to say. Sent
+ *                exactly once per turn, and with empty text when everything was
+ *                already sent: it is what closes the reply, and a turn that never
+ *                closed kept the session waiting on it for good.
+ *   - `status` - the tap speaking for itself about a failure. Never model output,
+ *                so the translator passes it straight through rather than paying a
+ *                hop to rephrase a failure.
+ *   - `waiting` - the agent has gone quiet and still has the turn. NOT part of the
+ *                reply: it answers nothing and ends nothing.
  */
-export type AgentOutputChunkKind = 'text' | 'final' | 'status';
+export type AgentOutputChunkKind = 'text' | 'final' | 'status' | 'waiting';
 
 export interface AgentOutputChunk {
 	agentSessionId: string;
@@ -98,8 +103,10 @@ interface WatchEntry {
 	speech: string;
 	/** Inside a fenced code block, which can span many `data` events. */
 	inFence: boolean;
-	/** Something has been emitted for this turn, so a hang notice is not the first word. */
+	/** Part of an answer has been emitted, so a failed exit is not "without answering". */
 	emitted: boolean;
+	/** The turn's one `final` has been sent. */
+	finished: boolean;
 	hangTimer: ReturnType<typeof setTimeout> | null;
 	hangAnnounced: boolean;
 }
@@ -150,6 +157,7 @@ export class AgentOutputTap {
 			speech: '',
 			inFence: false,
 			emitted: false,
+			finished: false,
 			hangTimer: null,
 			hangAnnounced: false,
 		};
@@ -194,21 +202,25 @@ export class AgentOutputTap {
 		entry.partialLine = lines.pop() ?? '';
 
 		for (const line of lines) this.consumeLine(entry, line);
-		this.drain(entry, false);
+		this.drain(entry);
 	}
 
 	private handleError(processSessionId: string, message?: string): void {
 		const entry = this.watched.get(processSessionId);
 		if (!entry) return;
 		// The agent's own failure text, said plainly. Going silent here is the
-		// worst option: the user has no screen and would wait forever.
-		this.flush(entry);
+		// worst option: the user has no screen and would wait forever. Before the
+		// `final`, which closes the reply to anything said after it.
+		this.flushTail(entry);
+		const said = entry.speech.trim();
+		entry.speech = '';
+		if (said) this.emit(entry, 'text', said);
 		this.emit(
 			entry,
 			'status',
 			message?.trim() ? `It hit an error: ${oneLine(message)}` : 'It hit an error.'
 		);
-		this.stopEntry(entry);
+		this.finishTurn(entry);
 	}
 
 	private handleTurnEnd(processSessionId: string): void {
@@ -221,21 +233,32 @@ export class AgentOutputTap {
 		const entry = this.watched.get(processSessionId);
 		if (!entry) return;
 
-		this.finishTurn(entry);
-		if (code !== 0 && !entry.emitted) {
+		this.flushTail(entry);
+		if (code !== 0 && !entry.finished && !entry.emitted && !entry.speech.trim()) {
 			this.emit(entry, 'status', `It stopped without answering, exit code ${code}.`);
 		}
-		this.watched.delete(processSessionId);
+		this.finishTurn(entry);
+		// A listener may already have re-watched the tab from inside the `final`.
+		if (this.watched.get(processSessionId) === entry) this.watched.delete(processSessionId);
 	}
 
 	/** Flush the tail, close the turn, and stop the hang clock. */
 	private finishTurn(entry: WatchEntry): void {
-		if (entry.partialLine) {
-			this.consumeLine(entry, entry.partialLine);
-			entry.partialLine = '';
-		}
-		this.flush(entry);
+		this.flushTail(entry);
 		this.stopEntry(entry);
+		// `query-complete` and `exit` both arrive for one turn.
+		if (entry.finished) return;
+		entry.finished = true;
+		const text = entry.speech.trim();
+		entry.speech = '';
+		this.emit(entry, 'final', text);
+	}
+
+	/** The last line of a turn has no newline after it to complete it. */
+	private flushTail(entry: WatchEntry): void {
+		if (!entry.partialLine) return;
+		this.consumeLine(entry, entry.partialLine);
+		entry.partialLine = '';
 	}
 
 	// -- Filtering -----------------------------------------------------------
@@ -285,14 +308,7 @@ export class AgentOutputTap {
 	 * `minChunkChars` with no paragraph in sight is cut at its last sentence
 	 * boundary instead: an agent writing one long block should not buy silence.
 	 */
-	private drain(entry: WatchEntry, final: boolean): void {
-		if (final) {
-			const text = entry.speech.trim();
-			entry.speech = '';
-			if (text) this.emit(entry, 'final', text);
-			return;
-		}
-
+	private drain(entry: WatchEntry): void {
 		let boundary = entry.speech.indexOf('\n\n');
 		while (boundary !== -1) {
 			const piece = entry.speech.slice(0, boundary).trim();
@@ -310,12 +326,8 @@ export class AgentOutputTap {
 		if (piece) this.emit(entry, 'text', piece);
 	}
 
-	private flush(entry: WatchEntry): void {
-		this.drain(entry, true);
-	}
-
 	private emit(entry: WatchEntry, kind: AgentOutputChunkKind, text: string): void {
-		entry.emitted = true;
+		if (kind !== 'waiting' && text) entry.emitted = true;
 		this.options.onChunk({
 			agentSessionId: entry.agentSessionId,
 			tabId: entry.tabId,
@@ -343,7 +355,7 @@ export class AgentOutputTap {
 			// already fired can still be held by whoever scheduled it.
 			if (entry.hangAnnounced) return;
 			entry.hangAnnounced = true;
-			this.emit(entry, 'status', 'It is still working on that one.');
+			this.emit(entry, 'waiting', 'It is still working on that one.');
 		}, this.hangMs);
 	}
 

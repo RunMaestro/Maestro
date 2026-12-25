@@ -1245,6 +1245,19 @@ Read the agent and tab in front, the unread filters, which side panels are open,
 maestro-cli nav where --json
 ```
 
+## `maestro-cli nav overview`
+
+Read every agent and tab with its state: working, errors, unread, starred, snoozed, drafts, queued messages
+
+| Option   | Description                                                                                        | Default |
+| -------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `--json` | Output as JSON (activeAgentId, agents: id, name, state, queued, tabs, snoozed; groups; groupChats) | -       |
+
+```bash
+maestro-cli nav overview
+maestro-cli nav overview --json
+```
+
 ## `maestro-cli nav unread [direction]`
 
 Go to the next (or previous) unread tab, like Next Unread Tab

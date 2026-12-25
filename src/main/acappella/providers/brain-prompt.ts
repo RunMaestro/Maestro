@@ -21,7 +21,7 @@ import type { VoiceConverseContext, VoiceRouteContext } from '../../../shared/ac
 import type { RouteDecision, RouteTabAction } from '../../../shared/acappella/route-decision';
 import { ROUTE_TAB_ACTIONS } from '../../../shared/acappella/route-decision';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
-import { serializeTabBriefing } from '../../../shared/acappella/tab-briefing';
+import { serializeTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
 import {
 	VOICE_ROUTE_MAX_AGENTS,
 	VOICE_ROUTE_MAX_TABS_PER_AGENT,
@@ -57,11 +57,78 @@ export function routeSystemPrompt(): string {
 	return ROUTE_SYSTEM_PROMPT;
 }
 
+/**
+ * What an agent is sent when the Conductor hands it a request about Maestro
+ * itself that no interface command covers. `src/prompts/acappella-handoff.md` is
+ * the editable text; the built-in line stands in where the store cannot answer.
+ */
+export function buildHandoffPrompt(utterance: string, context: HandoffContext = {}): string {
+	let template = HANDOFF_PROMPT;
+	try {
+		template = getPrompt(PROMPT_IDS.ACAPPELLA_HANDOFF).trim() || HANDOFF_PROMPT;
+	} catch {
+		/* prompts not initialised, or the id was removed: use the built-in text */
+	}
+	// An edit that dropped the variable must not drop the request.
+	if (!template.includes(VOICE_REQUEST_VARIABLE)) template += `\n\n${VOICE_REQUEST_VARIABLE}`;
+	const facts = describeHandoffContext(context);
+	return (
+		template
+			// With nothing to tell, the variable's own line goes too.
+			.split(facts ? VOICE_CONTEXT_VARIABLE : `${VOICE_CONTEXT_VARIABLE}\n\n`)
+			.join(facts)
+			.split(VOICE_CONTEXT_VARIABLE)
+			.join('')
+			// Last, so nothing the user said is read as a variable.
+			.split(VOICE_REQUEST_VARIABLE)
+			.join(utterance.trim())
+			.trim()
+	);
+}
+
+/** What "this one" and "the others" can mean in a request handed to an agent. */
+export interface HandoffContext {
+	/** The tab the user is on, or heard from last. */
+	front?: TabBriefing | null;
+	/** What they said before this, oldest first. */
+	earlier?: readonly string[];
+}
+
+function describeHandoffContext({ front, earlier = [] }: HandoffContext): string {
+	const lines: string[] = [];
+	if (front) {
+		const tab = `${front.tabName ? `"${front.tabName}" ` : ''}[${front.tabId}]`;
+		lines.push(
+			`- In front of them: agent ${front.agentName} [${front.agentSessionId}], tab ${tab}.`
+		);
+	}
+	if (earlier.length > 0) {
+		lines.push(`- Said just before this: ${earlier.map((line) => `"${line}"`).join(', then ')}.`);
+	}
+	if (lines.length === 0) return '';
+	return ['For what "this", "that one" or "the others" means:', ...lines].join('\n');
+}
+
+const VOICE_REQUEST_VARIABLE = '{{VOICE_REQUEST}}';
+const VOICE_CONTEXT_VARIABLE = '{{VOICE_CONTEXT}}';
+
+const HANDOFF_PROMPT = [
+	"The user said this out loud to Maestro's voice Conductor. It is a request about Maestro itself, not about your project:",
+	'',
+	VOICE_REQUEST_VARIABLE,
+	'',
+	VOICE_CONTEXT_VARIABLE,
+	'',
+	'Carry out the whole request with `maestro-cli`, in the background. Ask before you delete, close, stop, or publish something the user did not name. Your reply is read out loud: say in one or two plain sentences what you did.',
+].join('\n');
+
 export const ROUTE_SYSTEM_PROMPT = [
 	'You route spoken instructions inside Maestro, a desktop app that runs several AI coding agents at once.',
 	'Given one utterance and the list of running agents, decide which agent it is for, what to do with tabs, and what prompt to actually send.',
 	'',
-	'- For interface control, set "intent": "operate" and "prompt" to ONE command, in plain words: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, go to <agent or tab name>, open/close the left panel, open/close the right panel, show files, show history, show auto run, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, navigate the browser tab to <URL>, open the file <name>, close this tab, type <text> into the current input, or the exact name of a listed Maestro control. These actions control Maestro and must never be sent as agent chat. For an interface action none of these covers, ask with "clarify" instead of sending it to an agent.',
+	'- For interface control, set "intent": "operate" and "prompt" to ONE command, in plain words: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, go to <agent or tab name>, open/close the left panel, open/close the right panel, show files, show history, show auto run, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, navigate the browser tab to <URL>, open the file <name>, close this tab, type <text> into the current input, or the exact name of a listed Maestro control. These actions control Maestro and must never be sent as agent chat.',
+	'- One request for several agents is also "operate", with "prompt" in this shape: ask every <idle, working, or nothing> agent <with worktrees, with unread tabs, or in the NAME group, or nothing> to <the request>. Never pick one agent for a request the user gave to many.',
+	'- Anything else the user wants done to Maestro itself (several steps, agents, tabs, groups, schedules, settings) is "operate" too, with "prompt" the whole request in the user\'s own words. Maestro hands it to an agent that can do it. A request to change the code of an app is not this: it goes to the agent for that project.',
 	'Rules:',
 	'- Answer with ONE JSON object and nothing else. No prose, no code fence.',
 	'- "target" is either the string "conductor" or {"sessionId": "<an id from the roster>"}. Never invent an id.',
@@ -70,9 +137,10 @@ export const ROUTE_SYSTEM_PROMPT = [
 	'- "prompt" is what the agent should receive: the request itself, with the routing words removed. Keep the user\'s own wording.',
 	'- "confidence" is 0 to 1. Be honest: a guess is 0.4, hearing an agent name by name is 0.9.',
 	'- "intent" is "navigate" when the user wants to GO somewhere ("take me to the backend agent", "back to the auth tab", "show me the migration conversation") and nothing should be sent. Leave it out to send "prompt".',
+	'- A question about Maestro itself (how many tabs are unread, which agents are working) is answered with "reply" from the "Maestro right now" section, whatever the mode. When the answer is not there, use "conductor" and send the question: that agent can look it up. Never say that Maestro has no control for a question.',
 	'- Words about "this", "it", "here", or "this tab" are for the agent the user is looking at, with tabAction "current".',
 	'',
-	'Talking versus sending (only when the conversation section below says you may reply):',
+	'Talking versus sending (apart from the Maestro questions above, only when the conversation section below says you may reply):',
 	'- "reply" is one short spoken line back to the user. Setting it means you are TALKING: no agent is contacted, and the floor stays with the user.',
 	'- Reply while the user is still thinking out loud, describing a problem, or has said something that is not yet a doable task.',
 	'- Do NOT reply once one concrete, doable thing has been stated. Send it instead. An agent can work out the details; your job is to notice that there is a job.',
@@ -182,6 +250,15 @@ export function buildRouteUserPrompt(input: string, context: VoiceRouteContext):
 	}
 
 	if (context.frontTab) lines.push('', ...serializeTabBriefing(context.frontTab));
+
+	const overview = context.overview ?? [];
+	if (overview.length > 0) {
+		lines.push(
+			'',
+			'Maestro right now. Answer a question about these facts with "reply", in any mode:'
+		);
+		for (const line of overview) lines.push(`- ${line}`);
+	}
 
 	const controls = context.operatorCommands ?? [];
 	if (controls.length > 0) {

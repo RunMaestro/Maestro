@@ -23,6 +23,7 @@ vi.mock('../../../../main/local-models/task-router', () => ({
 }));
 
 import {
+	createSystemOneAddressedJudge,
 	createSystemOneThoughtJudge,
 	withSystemOneRouting,
 } from '../../../../main/acappella/providers/system-one-brain';
@@ -257,6 +258,28 @@ describe('withSystemOneRouting', () => {
 			chunks.push(chunk);
 		}
 		expect(chunks).toEqual(['spoken ', 'in pieces']);
+	});
+});
+
+describe('createSystemOneAddressedJudge', () => {
+	it("is absent unless System One routes, and then asks on the routing task's engine", async () => {
+		const ask = vi.mocked(runSystemOneTaskQuestion);
+		const assigned = vi.mocked(isAssignedToSystemOne);
+		assigned.mockReset().mockReturnValue(false);
+		expect(createSystemOneAddressedJudge()).toBeUndefined();
+
+		assigned.mockReturnValue(true);
+		ask.mockReset().mockResolvedValue({
+			status: 'ok',
+			engineLabel: JEV,
+			answers: { addressed: { type: 'noul', probability: 0.12 } },
+		} as unknown as SystemOneTaskResult);
+		const signal = new AbortController().signal;
+
+		expect(await createSystemOneAddressedJudge()?.({ utterance: 'pass the salt' }, signal)).toBe(
+			0.12
+		);
+		expect(ask.mock.calls[0][0]).toBe('voice-routing');
 	});
 });
 

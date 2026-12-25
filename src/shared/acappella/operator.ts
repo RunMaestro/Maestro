@@ -29,6 +29,8 @@
 import type { RosterAgent } from './protocol';
 import { isConductorTarget, type RouteDecision } from './route-decision';
 import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
+import type { AgentAudience, FleetMember } from './fleet-request';
+import type { WorkspaceQuestion } from './workspace-questions';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
 import type { PressRequest } from '../interfaceGestures';
 import {
@@ -123,7 +125,16 @@ export type OperatorAction =
 	 */
 	| { kind: 'press'; request: PressRequest; seen?: true }
 	/** Say which agents are working right now. */
-	| { kind: 'report-working' };
+	| { kind: 'report-working' }
+	/** Answer a question about Maestro ("how many unread tabs do I have"), from `maestro-cli nav overview`. */
+	| { kind: 'answer'; question: WorkspaceQuestion }
+	/**
+	 * Send one request to many agents ("ask every agent with worktrees to ..."),
+	 * each in a new background tab, as `maestro-cli dispatch --new-tab` does. It
+	 * is performed twice: without `members` it finds the agents and comes back as
+	 * a question that names them, and a yes performs it with them.
+	 */
+	| { kind: 'ask-agents'; audience: AgentAudience; prompt: string; members?: FleetMember[] };
 
 export type OperatorActionKind = OperatorAction['kind'];
 
@@ -155,6 +166,11 @@ export interface OperatorResult {
 	 * floor for a second the user wanted for the next command.
 	 */
 	quiet?: boolean;
+	/**
+	 * The line is what the user asked for, so it is said even when more actions
+	 * follow in the same breath. An acknowledgement is not: the last step speaks.
+	 */
+	answer?: true;
 	landing?: OperatorLanding;
 	/** Set by a `terminal-input`: the tab the text went to. */
 	terminal?: OperatorTerminalTarget;

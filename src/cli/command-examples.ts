@@ -327,6 +327,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 
 	// Windows, snoozes, sessions
 	'nav where': ['maestro-cli nav where --json'],
+	'nav overview': ['maestro-cli nav overview', 'maestro-cli nav overview --json'],
 	'nav unread': ['maestro-cli nav unread', 'maestro-cli nav unread previous'],
 	'nav agent': [
 		'maestro-cli nav agent next',

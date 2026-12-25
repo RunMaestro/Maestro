@@ -20,6 +20,7 @@ import {
 	lastRoutingTurn,
 	loadRoutingLog,
 	MAX_ENTRIES,
+	noteOverheardTurn,
 	noteRoutingOutcome,
 	readRoutingLog,
 	recordRoutingTurn,
@@ -138,6 +139,15 @@ describe('routingQuality', () => {
 
 		expect(quality).toMatchObject({ turns: 3, dispatched: 2, corrected: 1 });
 		expect(quality.hitRate).toBeCloseTo(2 / 3);
+	});
+
+	it('keeps talk in the room out of the hit rate, and its words out of the log', () => {
+		record('turn-1');
+		record('turn-2');
+		noteOverheardTurn();
+
+		expect(routingQuality()).toMatchObject({ dispatched: 1, overheard: 1, hitRate: 1 });
+		expect(readRoutingLog()[1]).toMatchObject({ outcome: 'overheard', utterance: '' });
 	});
 
 	it('excludes clarifications from the hit rate entirely', () => {

@@ -337,6 +337,41 @@ export const COMMAND_LINES: CommandLine[] = [
 	{ line: "Who's working right now?", expect: 'report-working' },
 	{ line: 'Who is working?', expect: 'report-working' },
 	{ line: 'Who is busy?', expect: 'report-working' },
+	// Questions about Maestro, answered from what the window holds.
+	{ line: 'How many unread tabs do I have?', expect: 'answer:count:tab:unread' },
+	{ line: 'Show me how many unread tabs I have.', expect: 'answer:count:tab:unread' },
+	{ line: 'Can you tell me how many tabs are unread?', expect: 'answer:count:tab:unread' },
+	{ line: "What's the number of unread tabs in Maestro?", expect: 'answer:count:tab:unread' },
+	{ line: 'Do I have any unread messages?', expect: 'answer:count:message:unread' },
+	{ line: 'Which agents have unread tabs?', expect: 'answer:list:agent:unread' },
+	{ line: 'What are my unread tabs?', expect: 'answer:list:tab:unread' },
+	{ line: 'How many agents do I have?', expect: 'answer:count:agent' },
+	{ line: 'How many agents are working right now?', expect: 'answer:count:agent:working' },
+	{ line: 'Which agents are idle?', expect: 'answer:list:agent:idle' },
+	{ line: 'Which agents have worktrees?', expect: 'answer:list:agent:worktrees' },
+	{ line: 'Do I have any drafts?', expect: 'answer:count:message:draft' },
+	{ line: 'How many Auto Runs are running?', expect: 'answer:count:agent:auto-run' },
+	{ line: 'How many browser tabs are open?', expect: 'answer:count:browser' },
+	{ line: 'How many group chats do I have?', expect: 'answer:count:group-chat' },
+	{ line: 'How many tabs are open on this agent?', expect: 'answer:count:tab@front' },
+	{ line: 'How many tabs does Backend API have?', expect: 'answer:count:tab@a-backend-api' },
+	{
+		line: 'How many snoozed tabs on the Maestro agent?',
+		expect: 'answer:count:tab:snoozed@a-main',
+	},
+	{
+		line: 'How many unread tabs do I have, and how many agents are working?',
+		expect: 'answer:count:tab:unread + answer:count:agent:working',
+	},
+	// One request for many agents: read whole, with its own commas and "and"s.
+	{
+		line: 'Go to every agent that has work trees and ask the agent to clean up any finished work trees.',
+		expect: 'ask-agents:worktrees:Clean up any finished work trees.',
+	},
+	{
+		line: 'Ask every idle agent to run the tests, and then commit.',
+		expect: 'ask-agents:idle:Run the tests, and then commit.',
+	},
 	{ line: 'Next tab and next tab.', expect: 'nav:tab:next + nav:tab:next' },
 	{ line: 'Next tab and then next unread.', expect: 'nav:tab:next + nav:unread:next' },
 	{ line: 'Close this tab and go to the next unread.', expect: 'close-tab + nav:unread:next' },
@@ -625,6 +660,17 @@ export const REQUEST_LINES: string[] = [
 	// Room talk that names a control without opening with it.
 	'Is it unread?',
 	'Right on.',
+	// Questions with a word Maestro cannot account for are somebody else's.
+	'How many tabs does the settings page have?',
+	'How many files are there?',
+	'How many files did you change?',
+	'Show me how many browser windows the test opens.',
+	'What are you working on?',
+	'Which agent wrote the parser?',
+	// Names agents without asking them all, or narrows them past what can be read.
+	'Fix the bug where all agents show as idle.',
+	'Ask all agents except Backend API to commit.',
+	'Count to ten.',
 	// What people say to an agent, not to a box or a terminal.
 	'Type errors show up here.',
 	'Enter key does nothing in the search box.',

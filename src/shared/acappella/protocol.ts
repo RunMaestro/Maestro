@@ -364,6 +364,11 @@ export interface SpeakEndEvent extends VoiceEventBase {
 	type: 'speak-end';
 	utteranceId: string;
 	reason: SpeakEndReason;
+	/**
+	 * The agent is still working on this reply, so the session is back in
+	 * `dispatching` and no `listen-start` follows. Another `speak-start` may.
+	 */
+	replyOpen?: boolean;
 }
 
 export type InterruptSource = 'voice' | 'client-button';
