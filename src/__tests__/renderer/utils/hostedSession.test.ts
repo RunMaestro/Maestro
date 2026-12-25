@@ -560,6 +560,24 @@ describe('projectHostedSession', () => {
 		expect(answered.aiTabs.find((tab) => tab.id === 't2')?.hasUnread).toBe(true);
 	});
 
+	// A tab opened from here is drawn before its host reports it, with no date: `session list` read
+	// "Dec 31" for it for good (2026-12-25).
+	it("takes the host's creation date for a tab opened here, and keeps a date the tab has", () => {
+		const session = hostedRow([
+			createMockAITab({ id: 't1', createdAt: 0 }),
+			createMockAITab({ id: 't2', createdAt: 5 }),
+		]);
+		const agent = host({
+			aiTabs: [
+				{ id: 't1', createdAt: 42 },
+				{ id: 't2', createdAt: 43 },
+			],
+		});
+		const next = projectHostedSession(session, { agent });
+		expect(next.aiTabs.map((tab) => tab.createdAt)).toEqual([42, 5]);
+		expect(projectHostedSession(next, { agent })).toBe(next);
+	});
+
 	it("takes the host's name, star, provider session, and busy state onto the matching tab", () => {
 		const session = hostedRow();
 		const next = projectHostedSession(session, {
