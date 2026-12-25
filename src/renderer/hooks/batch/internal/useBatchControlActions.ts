@@ -21,6 +21,8 @@ export interface UseBatchControlActionsDeps {
 	broadcastAutoRunState: (sessionId: string, state: BatchRunState | null) => void;
 	dispatch: (action: BatchAction) => void;
 	errorResolutionRefs: MutableRefObject<Record<string, ErrorResolutionEntry>>;
+	/** The error the last resume cleared, for a goal turn that settles only after it. */
+	resumedErrorRefs: MutableRefObject<Record<string, AgentError>>;
 	stopRequestedRefs: MutableRefObject<Record<string, boolean>>;
 	isMountedRef: MutableRefObject<boolean>;
 	/** A paused run is not running: its clock stops until resume or skip. */
@@ -53,6 +55,7 @@ export function useBatchControlActions({
 	broadcastAutoRunState,
 	dispatch,
 	errorResolutionRefs,
+	resumedErrorRefs,
 	stopRequestedRefs,
 	isMountedRef,
 	timeTracking,
@@ -215,6 +218,9 @@ export function useBatchControlActions({
 			// `clear` - see autoRunResumeStore.
 			cancelPendingAutoResume(sessionId);
 
+			const resumedError = useBatchStore.getState().batchRunStates[sessionId]?.error;
+			if (resumedError) resumedErrorRefs.current[sessionId] = resumedError;
+
 			resumeTracking(sessionId);
 			dispatch({ type: 'CLEAR_ERROR', sessionId });
 			const currentState = useBatchStore.getState().batchRunStates[sessionId];
@@ -234,7 +240,14 @@ export function useBatchControlActions({
 				delete errorResolutionRefs.current[sessionId];
 			}
 		},
-		[broadcastAutoRunState, dispatch, errorResolutionRefs, isMountedRef, resumeTracking]
+		[
+			broadcastAutoRunState,
+			dispatch,
+			errorResolutionRefs,
+			isMountedRef,
+			resumeTracking,
+			resumedErrorRefs,
+		]
 	);
 
 	/**

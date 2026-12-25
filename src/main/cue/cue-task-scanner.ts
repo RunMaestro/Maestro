@@ -14,6 +14,7 @@ import * as path from 'path';
 import picomatch from 'picomatch';
 import { cueGlobIgnored, staticWatchBase } from './cue-file-watcher';
 import { createCueEvent, type CueEvent } from './cue-types';
+import { forEachMarkdownLine } from '../../shared/markdownTaskScan';
 
 /** Hard cap on matched files scanned per pass (prevents event-loop / I/O exhaustion). */
 export const TASK_SCANNER_MAX_FILES = 500;
@@ -51,23 +52,22 @@ export interface PendingTask {
 }
 
 /**
- * Parse a markdown file's content and extract all unchecked tasks.
- * Returns the list of pending tasks with line numbers and text.
+ * Parse a markdown file's content and extract all unchecked tasks outside
+ * fenced code blocks. Returns the list of pending tasks with 1-based line
+ * numbers and text.
  */
 export function extractPendingTasks(content: string): PendingTask[] {
 	const tasks: PendingTask[] = [];
-	const lines = content.split('\n');
 
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
+	forEachMarkdownLine(content, (line, index) => {
 		// Match: optional whitespace, list marker (- * +), space, [ ], space, then task text
 		if (/^\s*[-*+]\s+\[ \]/.test(line)) {
 			const text = line.replace(/^\s*[-*+]\s+\[ \]\s*/, '').trim();
 			if (text.length > 0) {
-				tasks.push({ line: i + 1, text });
+				tasks.push({ line: index + 1, text });
 			}
 		}
-	}
+	});
 
 	return tasks;
 }
