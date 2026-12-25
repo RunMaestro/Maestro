@@ -7304,8 +7304,8 @@ html[data-studio][data-phone='true'] [data-studio-choose-folder] {
 
 /* ---------------------------------------------------------------------------
    REQUEST (StudioRequest)
-   What the agent asks, in its thread. It keeps to the end of the transcript and
-   to the bottom of the view, so scrolling up for context never loses it.
+   What the agent asks, docked between its thread and the composer. It takes its
+   own room, so no text it depends on is ever behind it.
    --------------------------------------------------------------------------- */
 html[data-studio] [data-studio-request] {
 	padding: 14px 16px;
@@ -7319,11 +7319,10 @@ html[data-studio] [data-studio-request] {
 	}
 
 	&:not([role]) {
-		position: sticky;
-		bottom: 12px;
-		z-index: 2;
-		width: min(var(--studio-measure), 100%);
-		margin: 8px auto 20px;
+		width: min(var(--studio-column), 100%);
+		max-height: 60vh;
+		overflow-y: auto;
+		margin: 4px auto 10px;
 	}
 
 	&[role='dialog'] {
@@ -7410,6 +7409,12 @@ html[data-studio] [data-studio-request-body] {
 
 	& [data-studio-request-actions] > input {
 		flex: 1 1 14rem;
+	}
+
+	& input::placeholder {
+		color: var(--studio-muted) !important;
+		font-style: normal;
+		opacity: 1;
 	}
 
 	/* The question picker draws its own parts: here they take the card's type and row. */
@@ -7586,4 +7591,73 @@ html[data-studio] [data-testid='toast-stack'] span:is(.rounded, .rounded-full).p
 
 html[data-studio][data-phone='true'] [data-studio-queued-actions] > button {
 	min-width: 44px;
+}
+
+/* A call held for approval has not run: nothing moves, and all of it can be read. */
+html[data-studio] [data-awaits-approval] [data-studio-tool-toggle] {
+	align-items: flex-start;
+
+	& > svg {
+		margin-top: 3px;
+	}
+
+	& [data-studio-tool-preview] {
+		white-space: pre-wrap;
+		overflow: visible;
+		overflow-wrap: anywhere;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-awaits-approval] [data-studio-tool-toggle] {
+	flex-wrap: wrap;
+
+	& > [data-studio-tool-verb] {
+		flex: 1;
+	}
+
+	& > [data-studio-tool-preview] {
+		order: 1;
+		flex: 1 0 100%;
+		padding-left: 22px;
+	}
+}
+
+/* Opened code wraps: a line cut at the edge hides what it says. */
+html[data-studio] :is([data-studio-code-view], [data-studio-tool-diff]) td.whitespace-pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+html[data-studio] [data-studio-queue-held] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 12px;
+	margin-bottom: 10px;
+	font: 400 max(14px, 0.95rem)/1.5 var(--studio-ui);
+
+	& button {
+		min-height: 32px;
+		padding-inline: 14px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		font-weight: 600;
+
+		&:hover {
+			background-color: var(--studio-hover);
+		}
+
+		&:focus-visible {
+			outline: 2px solid var(--accent-color);
+			outline-offset: 2px;
+		}
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-queue-held] {
+	margin-inline: var(--studio-gutter);
+
+	& button {
+		min-height: 44px;
+	}
 }

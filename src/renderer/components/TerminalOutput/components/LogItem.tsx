@@ -257,6 +257,7 @@ const LogItemInner = memo(
 		userMessageAlignment,
 		responseDurationMs,
 		steerRunContinues,
+		awaitsApproval,
 		showSender,
 		codexDirectives,
 		codexFollowupTabId,
@@ -1066,6 +1067,7 @@ const LogItemInner = memo(
 								ansiConverter={ansiConverter}
 								onFileClick={onFileClick}
 								sshRemoteId={sshRemoteId}
+								awaitsApproval={awaitsApproval}
 							/>
 							{/* Subagent tool calls (claude-code Task): collapsed behind a
 							    count, expanded in place under the parent badge. */}
@@ -1544,6 +1546,7 @@ const LogItemInner = memo(
 			// neighbor's verdict changes whether this row's connector runs on.
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
+			prevProps.awaitsApproval === nextProps.awaitsApproval &&
 			prevProps.showSender === nextProps.showSender &&
 			prevProps.log.sentFrom === nextProps.log.sentFrom &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
