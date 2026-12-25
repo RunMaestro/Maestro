@@ -153,8 +153,8 @@ async function readActivityGroup<T>(
  * one that fails or holds nothing is omitted and the rest still go.
  *
  * The weeks come through `weeksCache`: reading them loads every Cue run of the
- * window on the main thread (209k rows blocked it for 1.6s), and a busy install
- * submits every couple of minutes. The site keeps the highest value it saw per
+ * window (over 200k rows on a busy install), and a busy install submits every
+ * couple of minutes. The site keeps the highest value it saw per
  * week and each read covers past weeks again, so a late figure corrects itself.
  */
 async function readLeaderboardActivityFields(
@@ -168,7 +168,7 @@ async function readLeaderboardActivityFields(
 	if (tokenUsage) fields.tokenUsage = tokenUsage;
 	const activityWeeks = await readActivityGroup('activity weeks', () =>
 		weeksCache.get('weeks', async () =>
-			leaderboardActivityWeeks(getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, Date.now()))
+			leaderboardActivityWeeks(await getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, Date.now()))
 		)
 	);
 	if (activityWeeks && activityWeeks.length > 0) fields.activityWeeks = activityWeeks;

@@ -102,14 +102,14 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
  * Cue-heavy install. Group chat turns record no interval anywhere and are not
  * included.
  */
-export function getAgentActivityWeeks(
+export async function getAgentActivityWeeks(
 	weeks: number,
 	now: number = Date.now()
-): AgentActivityWeek[] {
+): Promise<AgentActivityWeek[]> {
 	const windowStart = addLocalIsoWeeks(startOfLocalIsoWeek(now), -(Math.max(1, weeks) - 1));
 	const intervals = [
 		...getStatsDB().getQueryBusyIntervals(windowStart),
-		...getCueRunIntervals(windowStart),
+		...(await getCueRunIntervals(windowStart, now)),
 	];
 	return summarizeAgentActivityWeeks(intervals, now, weeks);
 }

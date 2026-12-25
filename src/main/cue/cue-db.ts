@@ -27,6 +27,7 @@ import type {
 } from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
+import { yieldToEventLoop } from '../utils/concurrency';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
 import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import {
@@ -1775,6 +1776,9 @@ function rolledUpRunTotalsByDay(
 	return rows.map((row) => ({ date: row.day, count: row.count, durationMs: row.duration_ms }));
 }
 
+/** Start-time span one step of {@link getCueRunIntervals} reads. */
+const RUN_INTERVAL_SLICE_MS = 6 * 60 * 60 * 1000;
+
 /**
  * Every finished Cue run that overlaps `[sinceMs, now)`, as a busy interval on
  * the agent it ran on. Any terminal status counts: a run that failed or timed
@@ -1784,33 +1788,46 @@ function rolledUpRunTotalsByDay(
  * (`resolveCueHistoryRetentionDays()`, 14 days by default) and older weeks
  * read low; the leaderboard keeps the highest value it saw per week.
  *
+ * Read in slices of start time, with a yield after each: a busy install holds
+ * over 200k runs, and one query for all of them froze the app for more than a
+ * second.
+ *
  * Returns an empty list when the DB hasn't been initialized.
  */
-export function getCueRunIntervals(
-	sinceMs: number
-): Array<{ agentKey: string; startMs: number; endMs: number }> {
+export async function getCueRunIntervals(
+	sinceMs: number,
+	now: number = Date.now()
+): Promise<Array<{ agentKey: string; startMs: number; endMs: number }>> {
 	if (!db) return [];
-	const rows = db
-		.prepare(
-			`SELECT session_id, created_at, completed_at
-			 FROM cue_events
-			 WHERE created_at >= ?
-			   AND completed_at IS NOT NULL
-			   AND completed_at > created_at
-			   AND completed_at > ?`
-		)
-		// A day of slack lets the created_at index bound the scan while still
-		// finding a run that started before the window and ran into it.
-		.all(sinceMs - 24 * 60 * 60 * 1000, sinceMs) as Array<{
-		session_id: string;
-		created_at: number;
-		completed_at: number;
-	}>;
-	return rows.map((row) => ({
-		agentKey: row.session_id,
-		startMs: row.created_at,
-		endMs: row.completed_at,
-	}));
+	const statement = db.prepare(
+		`SELECT session_id, created_at, completed_at
+		 FROM cue_events
+		 WHERE created_at >= ?
+		   AND created_at < ?
+		   AND completed_at IS NOT NULL
+		   AND completed_at > created_at
+		   AND completed_at > ?`
+	);
+	const intervals: Array<{ agentKey: string; startMs: number; endMs: number }> = [];
+	// A day of slack lets the created_at index bound the scan while still
+	// finding a run that started before the window and ran into it.
+	for (let from = sinceMs - 24 * 60 * 60 * 1000; from < now; from += RUN_INTERVAL_SLICE_MS) {
+		const to = Math.min(from + RUN_INTERVAL_SLICE_MS, now);
+		const rows = statement.all(from, to, sinceMs) as Array<{
+			session_id: string;
+			created_at: number;
+			completed_at: number;
+		}>;
+		for (const row of rows) {
+			intervals.push({
+				agentKey: row.session_id,
+				startMs: row.created_at,
+				endMs: row.completed_at,
+			});
+		}
+		await yieldToEventLoop();
+	}
+	return intervals;
 }
 
 /**
