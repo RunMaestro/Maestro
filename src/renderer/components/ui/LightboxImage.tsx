@@ -18,6 +18,7 @@ import { Maximize, ZoomIn, ZoomOut } from 'lucide-react';
 import { usePanZoom } from '../../hooks/ui/usePanZoom';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useScaleShortcuts } from '../../hooks/ui/useScaleShortcuts';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 /** Pointer travel, in pixels, past which a press is a drag and not a click. */
 const DRAG_THRESHOLD = 4;
@@ -34,9 +35,14 @@ interface LightboxImageProps {
 
 export function LightboxImage({ src, alt, layerPriority }: LightboxImageProps) {
 	const panZoom = usePanZoom({ resetKey: src });
-	const { containerRef, zoom, dragging, transform, zoomIn, zoomOut, fitToView } = panZoom;
-	const pressRef = useRef({ x: 0, y: 0 });
-	const zoomed = zoom !== 1;
+	const { containerRef, zoom, fitted, dragging, transform, zoomIn, zoomOut, fitToView } = panZoom;
+	// One press, from mousedown to mouseup: where it started, whether the view was
+	// zoomed when it started, and whether the pointer ever travelled past the threshold.
+	const pressRef = useRef({ x: 0, y: 0, pressing: false, wasZoomed: false, moved: false });
+	// Set when a pan ends, so the click the browser fires on the common ancestor
+	// (the lightbox root, which closes on click) is swallowed. Cleared on the next tick.
+	const suppressClickRef = useRef(false);
+	const zoomed = !fitted;
 
 	useScaleShortcuts(
 		{
@@ -50,18 +56,53 @@ export function LightboxImage({ src, alt, layerPriority }: LightboxImageProps) {
 	);
 
 	const handlePress = (e: React.MouseEvent) => {
-		pressRef.current = { x: e.clientX, y: e.clientY };
+		pressRef.current = {
+			x: e.clientX,
+			y: e.clientY,
+			pressing: true,
+			wasZoomed: zoomed,
+			moved: false,
+		};
 		// At the fitted size there is nothing to pan, so the browser's own
 		// drag-the-image-out gesture keeps working.
 		if (zoomed) panZoom.onMouseDown(e);
 	};
 
-	// A backdrop click closes the lightbox, and a pan that ends off the image
-	// also arrives as a click here. Only a press that stayed put may close it.
-	const handleStageClick = (e: React.MouseEvent) => {
-		const moved = Math.hypot(e.clientX - pressRef.current.x, e.clientY - pressRef.current.y);
-		if (zoomed && moved > DRAG_THRESHOLD) e.stopPropagation();
-	};
+	// Watch the whole press on window, so a pan that wanders off the stage and
+	// comes back still counts as a drag.
+	useEventListener('mousemove', (event) => {
+		const press = pressRef.current;
+		if (!press.pressing || press.moved) return;
+		const e = event as MouseEvent;
+		if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_THRESHOLD) press.moved = true;
+	});
+
+	useEventListener('mouseup', () => {
+		const press = pressRef.current;
+		if (!press.pressing) return;
+		press.pressing = false;
+		if (press.wasZoomed && press.moved) {
+			suppressClickRef.current = true;
+			// If no click follows (the release landed outside the window), drop the flag.
+			setTimeout(() => {
+				suppressClickRef.current = false;
+			}, 0);
+		}
+	});
+
+	// A pan that ends on the image, the toolbar, a nav button or the backdrop is
+	// delivered as a click to a common ancestor, which would close the lightbox.
+	// Capture on window so the click is stopped before any of them sees it.
+	useEventListener(
+		'click',
+		(event) => {
+			if (!suppressClickRef.current) return;
+			suppressClickRef.current = false;
+			event.stopPropagation();
+			event.preventDefault();
+		},
+		{ capture: true }
+	);
 
 	return (
 		<>
@@ -70,7 +111,6 @@ export function LightboxImage({ src, alt, layerPriority }: LightboxImageProps) {
 				className="absolute inset-0 overflow-hidden"
 				style={{ cursor: dragging ? 'grabbing' : zoomed ? 'grab' : undefined }}
 				onMouseDown={handlePress}
-				onClick={handleStageClick}
 				data-testid="lightbox-stage"
 			>
 				<div
