@@ -89,6 +89,22 @@ describe('dismissing an ask', () => {
 		await expect(dismiss()).rejects.toThrow();
 	});
 
+	it('settles a question whose chat went on unanswered, but never one with an answer on record', async () => {
+		const closed = (life: object) => {
+			const entry = setup({ status: 'done', acknowledgedAt: '2026-01-01T00:01:00.000Z', ...life });
+			entry.records[0].decision = { action: 'escalate', matchedRuleId: null, reason: 'high risk' };
+			return entry;
+		};
+		const open = closed({});
+		await expect(open.dismiss()).resolves.toEqual({ status: 'accepted' });
+		expect(open.records[0].lifecycle).toMatchObject({ status: 'done', source: { kind: 'human' } });
+		expect(open.executeCommand).not.toHaveBeenCalled();
+		await expect(open.dismiss()).rejects.toThrow('no longer pending');
+		await expect(closed({ answerMessageId: 'reply' }).dismiss()).rejects.toThrow(
+			'no longer pending'
+		);
+	});
+
 	it('is refused to the manager agent, and while an answer may still arrive', async () => {
 		const open = setup();
 		await expect(

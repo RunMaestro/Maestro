@@ -200,11 +200,9 @@ export function MemorySetup({
 	const reader = readerOf(config.mode);
 	const cliReady = cliProviders.some((cli) => cli.id === config.cliProvider);
 	const hasCredential = preset.credentialEnv.some((name) => state.apiCredentials?.[name]);
-	const missing = missingStep(
-		config,
-		cliReady,
-		reader === 'api' && state.apiCredentials && !hasCredential ? preset.credentialEnv : null
-	);
+	const keyMissing = reader === 'api' && !!state.apiCredentials && !hasCredential;
+	const readerReady = reader === 'cli' ? cliReady : !keyMissing;
+	const missing = missingStep(config, cliReady, keyMissing ? preset.credentialEnv : null);
 
 	const choose = (id: MemoryProviderId): void =>
 		onChange(withMemoryProvider(config, id, cliProviders));
@@ -287,9 +285,11 @@ export function MemorySetup({
 						current={reader}
 						title="A CLI you are signed in to"
 						detail={
-							cliProviders.length > 0
-								? 'Uses your existing account. Excerpts of your chats are sent to it.'
-								: 'None is installed on this device.'
+							reader === 'cli' && !cliReady
+								? `${preset.label} was not found on this device${cliProviders.length > 0 ? '. Choose another one' : ', and no other one was'}.`
+								: cliProviders.length > 0
+									? 'Uses your existing account. Excerpts of your chats are sent to it.'
+									: 'None was found on this device.'
 						}
 						disabled={cliProviders.length === 0}
 						onSelect={() => choose(cliProviders[0].id)}
@@ -300,7 +300,7 @@ export function MemorySetup({
 							value={cliReady ? config.cliProvider : ''}
 							onChange={(event) => choose(event.target.value as MemoryProviderId)}
 						>
-							{!cliReady && <option value="">Choose a CLI</option>}
+							{!cliReady && <option value="">{preset.label} (not found)</option>}
 							{cliProviders.map((cli) => (
 								<option key={cli.id} value={cli.id}>
 									{cli.name}
@@ -312,7 +312,11 @@ export function MemorySetup({
 						value="api"
 						current={reader}
 						title="An API key"
-						detail="Pay per use. Excerpts of your chats are sent to the provider."
+						detail={
+							keyMissing
+								? `No key for ${preset.label} was found. Set ${preset.credentialEnv.join(' or ')} first.`
+								: 'Pay per use. Excerpts of your chats are sent to the provider.'
+						}
 						onSelect={() => choose('openai')}
 					>
 						<select
@@ -344,7 +348,14 @@ export function MemorySetup({
 						</label>
 					</ReaderChoice>
 				</div>
-				{reader !== 'device' && (
+				{reader !== 'device' && !readerReady && (
+					<p className="pnl-soft mt-2">
+						{config.hostedConsent
+							? 'Nothing is sent while it is missing. What you allowed for it earlier applies again once it is back.'
+							: 'Nothing is sent. You are asked for permission once it can work.'}
+					</p>
+				)}
+				{reader !== 'device' && readerReady && (
 					<label className="pnl-check pnl-card mt-2">
 						<input
 							type="checkbox"

@@ -12,6 +12,7 @@ import type { PianolaProgram } from '../../../shared/pianola/pianola-programs';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import type { Session } from '../../types';
+import { logLeavesOpen } from './needs';
 import { ruleTitle } from './ruleText';
 
 /** A program-loop tick: which program, and what the loop did. */
@@ -173,7 +174,7 @@ export function deriveHistory(
 			...explained,
 			outcome,
 			...(loop ? {} : { reply: describeReply(outcome, explained, rule, typed) }),
-			unaccounted: outcome === 'moved-on' && !typed && record.classification.risk === 'high',
+			unaccounted: outcome === 'moved-on' && !typed && logLeavesOpen(record),
 			movedOn: !open && (outcome === 'moved-on' || outcome === 'failed'),
 			...(loop ? { loop } : {}),
 		});

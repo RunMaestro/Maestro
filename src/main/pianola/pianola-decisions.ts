@@ -384,9 +384,12 @@ async function dismissPianolaDecision(
 		throw new Error('A dismissed ask carries no answer');
 	const record = store.readDecisions().find((candidate) => candidate.id === request.decisionId);
 	const life = record?.lifecycle;
-	if (!record || record.dryRun || life?.status === 'done' || life?.acknowledgedAt)
-		throw new Error('Decision is no longer pending');
-	if (!isDismissible(record)) throw new Error('An answer to this ask is already on its way');
+	if (!record || !isDismissible(record))
+		throw new Error(
+			!record || record.dryRun || life?.status === 'done' || life?.acknowledgedAt
+				? 'Decision is no longer pending'
+				: 'An answer to this ask is already on its way'
+		);
 	const now = new Date().toISOString();
 	if (!life) {
 		await (store.appendDecisionAsync ?? store.appendDecision)({

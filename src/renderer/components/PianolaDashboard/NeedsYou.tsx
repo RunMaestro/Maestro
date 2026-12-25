@@ -21,10 +21,17 @@ import { useNotificationStore } from '../../stores/notificationStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { ConfirmRow, Kind, Notice, PnlButton, Section } from './controls';
-import type { EarlierReply, NeedsData, OpenQuestion, Stoppage, WaitingChat } from './needs';
+import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import type {
+	EarlierReply,
+	NeedsData,
+	OpenQuestion,
+	Stoppage,
+	UnaccountedQuestion,
+	WaitingChat,
+} from './needs';
 import type { AskRow, StuckTaskRow } from './programs';
-import { AskCard, StuckTaskCard } from './ProgramItems';
+import { AskCard, StuckTaskCard, usePianolaAction } from './ProgramItems';
 import { explainHighRisk } from './riskText';
 import { startManualReauth } from '../../stores/authOutageStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -430,6 +437,60 @@ function StoppedCard({
 	);
 }
 
+/** A risky question that ended without an answer anybody can see. It asks to be looked at, not answered. */
+function UnaccountedCard({
+	question: { id, agentId, tabId, agentName, text, since },
+	onOpen,
+}: {
+	question: UnaccountedQuestion;
+	onOpen: (agentId: string, tabId?: string) => void;
+}) {
+	const { busy, error, run } = usePianolaAction();
+	const textId = useId();
+	return (
+		<article className="pnl-card" aria-labelledby={textId}>
+			<div className="pnl-card-head">
+				<Kind tone="bad" icon={ShieldAlert}>
+					Check what happened
+				</Kind>
+				<strong>{agentName}</strong>
+				<span className="pnl-meta">{formatRelativeTime(since)}</span>
+			</div>
+			<div id={textId} className="pnl-quote">
+				{text}
+			</div>
+			<p className="pnl-soft mt-2">
+				High risk, and no answer is on record. The chat may have gone on without one. Pianola sends
+				nothing here.
+			</p>
+			<div className="pnl-actions mt-3">
+				<PnlButton onClick={() => onOpen(agentId, tabId)}>Open chat</PnlButton>
+				<PnlButton
+					kind="quiet"
+					disabled={busy}
+					title="You looked into it. It stays in History as closed by you."
+					onClick={() =>
+						void run(async () => {
+							const result = await window.maestro.pianola.resolveDecision({
+								decisionId: id,
+								dismiss: true,
+							});
+							if (result.status !== 'accepted') throw new Error(result.error);
+						})
+					}
+				>
+					Dismiss
+				</PnlButton>
+			</div>
+			{error && (
+				<div className="mt-3">
+					<FailureNotice what="Not dismissed" error={error} />
+				</div>
+			)}
+		</article>
+	);
+}
+
 function ChatRow({
 	chat,
 	onOpen,
@@ -486,7 +547,7 @@ export function NeedsYou({
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 	onEditRule: (rule: PianolaRule) => void;
 }) {
-	const { questions, prompts, stopped, earlier } = needs;
+	const { questions, unaccounted, prompts, stopped, earlier } = needs;
 	const card = (question: OpenQuestion): ReactNode => (
 		<QuestionCard
 			key={question.id}
@@ -512,6 +573,9 @@ export function NeedsYou({
 				) : (
 					<div className="pnl-stack">
 						{questions.filter((question) => question.highRisk).map(card)}
+						{unaccounted.map((question) => (
+							<UnaccountedCard key={question.id} question={question} onOpen={onOpen} />
+						))}
 						{stopped.map((stoppage) => (
 							<StoppedCard key={stoppage.key} stoppage={stoppage} onOpen={onOpen} />
 						))}

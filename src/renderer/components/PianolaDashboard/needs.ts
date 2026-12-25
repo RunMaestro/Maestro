@@ -13,7 +13,11 @@ import {
 	offeredAnswers,
 } from '../../../shared/pianola/pianola-awaiting-detector';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
-import { isAwaitingHuman, isParkedAsk } from '../../../shared/pianola/pianola-decision-lifecycle';
+import {
+	closedWithoutAnswer,
+	isAwaitingHuman,
+	isParkedAsk,
+} from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { AITab, LogEntry, Session } from '../../types';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -88,6 +92,8 @@ export interface NeedsData {
 	prompts: WaitingChat[];
 	/** Agents that cannot go on by themselves, one entry per thing to fix. */
 	stopped: Stoppage[];
+	/** High-risk questions whose chat went on without any answer on record. */
+	unaccounted: UnaccountedQuestion[];
 	/** Agents whose reply is written and goes out when their current turn ends. */
 	queuedAgentIds: ReadonlySet<string>;
 	/** Agents still waiting for a reply although Pianola closed the question. */
@@ -112,6 +118,16 @@ export interface StoppedChat {
 	since: number;
 }
 
+export interface UnaccountedQuestion {
+	/** The decision id, for dismissing it. */
+	id: string;
+	agentId: string;
+	tabId: string;
+	agentName: string;
+	text: string;
+	since: number;
+}
+
 /** One cause and everybody it stops. Agents behind one sign-in share an entry. */
 export interface Stoppage {
 	key: string;
@@ -128,6 +144,25 @@ export interface UnreadChat {
  * has been quiet for this long, the question is the user's again.
  */
 const UNTRACKED_GRACE_MS = 120_000;
+
+/** How far back an unaccounted question is still raised. History keeps showing older ones. */
+export const UNACCOUNTED_DAYS = 7;
+
+/**
+ * Whether the log leaves open how a high-risk question ended. A prompt held by a
+ * running process is left out: it only closes when somebody answers it, and that
+ * answer is never written to the chat.
+ */
+export function logLeavesOpen(record: PianolaDecisionRecord): boolean {
+	const { classification, decision, dryRun, lifecycle: life } = record;
+	return (
+		!dryRun &&
+		classification.risk === 'high' &&
+		classification.kind !== 'none' &&
+		decision.action === 'escalate' &&
+		(!life || (closedWithoutAnswer(record) && !life.guard.nativeQuestion))
+	);
+}
 
 /** Asks to be allowed or told to do something. */
 const PERMISSION_RE =
@@ -219,8 +254,8 @@ function lastReply(tab: AITab): LogEntry | null {
 }
 
 /** What the badge counts. Questions from before watching began are listed but not counted. */
-export const countNeeds = ({ questions, prompts, stopped }: NeedsData): number =>
-	questions.length + prompts.length + stopped.length;
+export const countNeeds = ({ questions, prompts, stopped, unaccounted }: NeedsData): number =>
+	questions.length + prompts.length + stopped.length + unaccounted.length;
 
 export function deriveNeeds(
 	sessions: readonly Session[],
@@ -315,6 +350,28 @@ export function deriveNeeds(
 	const questions = [...open.values()].sort(
 		(a, b) => Number(b.highRisk) - Number(a.highRisk) || a.since - b.since
 	);
+	// By chat and wording, newest wins: the same question asked twice is one thing to check.
+	const unaccounted = new Map<string, UnaccountedQuestion>();
+	for (const record of decisions) {
+		const since = Date.parse(record.timestamp);
+		if (open.has(record.id) || now - since > UNACCOUNTED_DAYS * 86_400_000) continue;
+		if (!logLeavesOpen(record)) continue;
+		const session = byId.get(record.agentId);
+		const tab = session?.aiTabs?.find((entry) => entry.id === record.tabId);
+		if (!session || !tab || session.executionQueue?.some((item) => item.tabId === tab.id)) continue;
+		// Unread text proves nothing yet; it is fetched and looked at on the next pass.
+		const read = withText(session, tab);
+		if (!read || repliedSince(read, since)) continue;
+		const text = stripMarkdown(record.classification.questionText ?? record.classification.topic);
+		unaccounted.set(`${tab.id}\n${text}`, {
+			id: record.id,
+			agentId: session.id,
+			tabId: tab.id,
+			agentName: session.name,
+			text,
+			since,
+		});
+	}
 	const askingTabs = new Set(questions.map((question) => question.tabId));
 	// A question held by a running process also puts its agent in `waiting_input`.
 	const holding = new Set(
@@ -368,6 +425,7 @@ export function deriveNeeds(
 		questions,
 		prompts,
 		stopped: [...stopped.values()],
+		unaccounted: [...unaccounted.values()].sort((a, b) => a.since - b.since),
 		queuedAgentIds,
 		unansweredAgentIds,
 		earlier,

@@ -278,6 +278,47 @@ describe('deriveNeeds', () => {
 		]);
 	});
 
+	it('keeps a high-risk question to check until an answer or the user settles it', () => {
+		const high = (over: Partial<PianolaDecisionRecord> = {}): PianolaDecisionRecord => {
+			const record = recorded(over);
+			return { ...record, classification: { ...record.classification, risk: 'high' } };
+		};
+		const wentOn: LogEntry = {
+			...ask,
+			id: 'later',
+			timestamp: at(3),
+			text: 'The backups are gone.',
+		};
+		const check = (record: PianolaDecisionRecord, logs: LogEntry[], now = at(4)) =>
+			deriveNeeds([session({ id: 'lead', aiTabs: [{ ...origin, logs }] })], [record], { now });
+		const closed = (over: object = {}) =>
+			high({ lifecycle: lifecycle({ status: 'done', ...over } as never) });
+
+		const needs = check(high(), [ask, wentOn]);
+		expect(needs.unaccounted).toMatchObject([{ agentId: 'lead', tabId: 'origin' }]);
+		// Nothing to answer any more, but it counts.
+		expect(needs.questions).toEqual([]);
+		expect(countNeeds(needs)).toBe(1);
+		expect(check(closed(), [ask, wentOn]).unaccounted).toHaveLength(1);
+
+		const settled = [
+			check(high(), [ask, reply, wentOn]),
+			check(closed({ answerMessageId: 'answer' }), [ask, wentOn]),
+			check(closed({ source: { kind: 'human' } }), [ask, wentOn]),
+			// A prompt held by the process closes only by being answered, unseen by the chat.
+			check(closed({ guard: { nativeQuestion: { options: [] } } }), [ask, wentOn]),
+			check(recorded(), [ask, wentOn]),
+			// An old install must not wake up to everything it ever asked.
+			check(high(), [ask, wentOn], at(4) + 8 * 86_400_000),
+		];
+		expect(settled.map(({ unaccounted }) => unaccounted.length)).toEqual([0, 0, 0, 0, 0, 0]);
+		// Still open is a question to answer, not one to look into.
+		expect(check(high(), [ask])).toMatchObject({
+			questions: [{ highRisk: true }],
+			unaccounted: [],
+		});
+	});
+
 	it('does not offer a question again whose reply waits for the agent to be free', () => {
 		const sessions = (queue: object[]) => [
 			session({ id: 'lead', aiTabs: [origin], executionQueue: queue as never }),
