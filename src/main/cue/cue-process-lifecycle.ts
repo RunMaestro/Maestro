@@ -21,6 +21,12 @@ import type {
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { captureException } from '../utils/sentry';
 import { stripAnsiCodes } from '../../shared/stringUtils';
+import {
+	describeUnapprovedToolCalls,
+	unapprovedCallFromClaudeEvent,
+	unapprovedCallFromStderrLine,
+	type UnapprovedToolCall,
+} from '../../shared/unapprovedToolCalls';
 import { resolveTurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { cueStatusForTurn } from './cue-turn-status';
 import { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
@@ -147,6 +153,9 @@ export interface ProcessRunOptions {
 /** Map of active Cue processes by runId */
 const activeProcesses = new Map<string, CueActiveProcess>();
 
+/** Longest unfinished stderr line kept while waiting for its line break. */
+const CUE_STDERR_PARTIAL_LINE_MAX_CHARS = 8 * 1024;
+
 /** The reason a Grok run that wrote no native terminal record failed (as the CLI words it). */
 const GROK_NO_TERMINAL_MESSAGE =
 	'Grok exited without a native terminal record. Any response is incomplete.';
@@ -223,6 +232,9 @@ class CueRunStreamCapture {
 	 * this the exit code alone settled those runs as completed.
 	 */
 	inBandError: AgentError | undefined;
+	/** Tool calls refused because this run had no one to approve them. */
+	readonly unapprovedCalls: UnapprovedToolCall[] = [];
+	private stderrPartialLine = '';
 
 	constructor(private readonly toolType: string) {
 		// A fresh instance per run, never the shared registry parser: parsers keep
@@ -254,10 +266,26 @@ class CueRunStreamCapture {
 		this.rawFallback.append(chunk);
 	}
 
+	/** A raw stderr chunk: maestro-p reports each refused permission prompt there. */
+	pushStderr(chunk: string): void {
+		if (this.toolType !== 'claude-code') return;
+		const lines = (this.stderrPartialLine + chunk).split(/\r?\n/);
+		this.stderrPartialLine = (lines.pop() ?? '').slice(0, CUE_STDERR_PARTIAL_LINE_MAX_CHARS);
+		for (const line of lines) {
+			const refused = unapprovedCallFromStderrLine(line);
+			if (refused) this.unapprovedCalls.push(refused);
+		}
+	}
+
 	/** One event from the run layer, which frames and parses the stream. */
 	handleEvent(event: ParsedEvent): void {
 		const parser = this.parser;
 		if (!parser) return;
+
+		if (this.toolType === 'claude-code') {
+			const refused = unapprovedCallFromClaudeEvent(event.raw);
+			if (refused) this.unapprovedCalls.push(refused);
+		}
 
 		// The same classifier desktop chat runs on every line. An in-turn API
 		// error notice is skipped: the provider may retry past it, and when it
@@ -638,6 +666,7 @@ export async function runProcess(
 				},
 				onStderr: (text) => {
 					stderrBuf.append(text);
+					capture.pushStderr(text);
 					if (stderrHead.length < EARLY_HEAD_MAX_CHARS) {
 						stderrHead += text.slice(0, EARLY_HEAD_MAX_CHARS - stderrHead.length);
 					}
@@ -841,6 +870,20 @@ export async function runProcess(
 		if (!stderrText.includes(GROK_NO_TERMINAL_MESSAGE)) {
 			stderrText += `${stderrText ? '\n' : ''}${GROK_NO_TERMINAL_MESSAGE}`;
 		}
+	}
+	// Claude refuses a call nobody can approve, answers, and exits 0. The work the
+	// run was for did not happen, so it is a failure, and the reason goes first:
+	// the failure alert shows only the head of this text. A read-only run whose
+	// file write was refused did what its mode asks for (plan mode can refuse even
+	// its own plan file), so that alone does not fail it.
+	const unapproved = capture.unapprovedCalls.filter(
+		(call) => !(spec.permissionMode === 'readonly' && call.writesFile)
+	);
+	if (status === 'completed' && unapproved.length > 0) {
+		status = 'failed';
+		const reason = describeUnapprovedToolCalls(unapproved);
+		onLog('error', `[CUE] Run ${runId}: ${reason}`);
+		stderrText = stderrText ? `${reason}\n${stderrText}` : reason;
 	}
 	// An in-band failure has no stderr of its own, so name it there: that is
 	// where a failed run's reason is read from.
