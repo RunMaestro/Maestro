@@ -457,6 +457,7 @@ import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
+import { StudioQueueJump } from './components/StudioQueueJump';
 import { stopTurnAndSendQueued } from '../../services/sendQueuedNow';
 import { resumeQueue } from '../../services/queueHold';
 import { useThreadRequestId } from '../PermissionPrompt/StudioRequest';
@@ -772,6 +773,7 @@ export const TerminalOutput = memo(
 			!session.aiTabs?.some((tab) => tab.id !== activeTab?.id && tab.state === 'busy');
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
 		const requestId = useThreadRequestId(session.id, activeTab?.id);
+		const tabQueue = (session.executionQueue ?? []).filter((item) => item.tabId === activeTab?.id);
 		// The one call held back for the person's approval. With several open, any may be the one.
 		const heldCallId = useMemo(() => {
 			if (!studio || !waitingForAnswer) return undefined;
@@ -1920,6 +1922,16 @@ export const TerminalOutput = memo(
 						hasNewMessages={hasNewMessages}
 						newMessageCount={newMessageCount}
 						onClick={scrollToBottomAndResume}
+					/>
+				)}
+
+				{studio && session.inputMode === 'ai' && tabQueue.length > 0 && (
+					<StudioQueueJump
+						key={derivationLruKey}
+						theme={theme}
+						items={tabQueue}
+						scrollerRef={scrollContainerRef}
+						onJump={scrollToBottomAndResume}
 					/>
 				)}
 

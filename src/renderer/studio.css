@@ -8081,3 +8081,38 @@ html[data-studio][data-phone='true'] [role='dialog'][aria-label='Settings'] {
 		inset: -14px -6px;
 	}
 }
+
+/* What waits in the queue, while the queue is scrolled out of view. It sits beside the
+   way back to the latest message, clear of the text that starts each line. */
+html[data-studio] [data-studio-queue-jump] {
+	position: absolute;
+	right: calc(max(1.25rem, calc((100% - var(--studio-column)) / 2 + 0.5rem)) + 42px);
+	bottom: 1.15rem;
+	z-index: 20;
+	min-height: 32px;
+	padding-inline: 12px;
+	border: 1px solid var(--studio-line-strong);
+	border-radius: var(--studio-radius);
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	box-shadow: var(--studio-shadow);
+
+	&:hover {
+		border-color: var(--studio-muted);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--accent-color);
+		outline-offset: 2px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-queue-jump] {
+	right: calc(var(--studio-gutter) + 52px);
+	min-height: 44px;
+}
+
+/* A hint a person has to read is text: the shared faded one falls to about 1.8:1. */
+html[data-studio] :is(input, textarea)::placeholder {
+	color: var(--studio-muted) !important;
+	opacity: 1 !important;
+}
