@@ -111,6 +111,7 @@ import {
 	type PermissionToolDecision,
 } from './permission-tool';
 import { canonicalJson } from '../shared/canonicalJson';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../shared/unapprovedToolCalls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
 	addToCostState,
@@ -1558,7 +1559,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		process.stderr.write(
 			permissionTool
 				? `maestro-p: refused a permission prompt mid-turn, as the permission prompt tool decided: ${heading}\n`
-				: `maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+				: `${UNAPPROVED_PROMPT_STDERR_PREFIX}${heading}\n`
 		);
 	});
 	driver.on('permission-approved', (heading: string, callId?: string) => {

@@ -810,6 +810,12 @@ export type CueRunStatus =
 export interface CueRunResult {
 	/** False only when the real executor proves no child was launched. */
 	executionStarted?: boolean;
+	/**
+	 * True when the provider finished the turn, and the run is `failed` only
+	 * because it refused tool calls nobody could approve. The credentials worked,
+	 * so the output of such a run is never read for a sign-in failure.
+	 */
+	failedOnlyOnRefusedCalls?: boolean;
 	runId: string;
 	sessionId: string;
 	sessionName: string;

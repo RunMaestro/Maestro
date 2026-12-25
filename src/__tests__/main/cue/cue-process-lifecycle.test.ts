@@ -11,6 +11,7 @@ import type { ChildProcess } from 'child_process';
 import type { SpawnSpec } from '../../../main/cue/cue-spawn-builder';
 import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../../../shared/unapprovedToolCalls';
 import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
 
 // ─── Mocks ───────────────────────────────────────────────────────────────────
@@ -1402,6 +1403,107 @@ describe('cue-process-lifecycle', () => {
 						cost: { status: 'unknown' },
 					},
 				});
+			});
+		});
+
+		// Claude refuses a call nobody can approve, explains that in its answer and
+		// exits 0, so the exit code alone read the run as completed.
+		describe('Claude tool calls nobody could approve', () => {
+			afterEach(() => mockGetOutputParser.mockReturnValue(null));
+
+			const line = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+			const answer = line({
+				type: 'result',
+				subtype: 'success',
+				is_error: false,
+				result: 'The gate command was refused.',
+				session_id: 'claude-run',
+			});
+			const denied = (fields: Record<string, unknown>) =>
+				line({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', ...fields });
+			const needsApproval = denied({
+				decision_reason_type: 'other',
+				message: 'This command requires approval',
+			});
+			const refusedPrompt = (heading: string) => `${UNAPPROVED_PROMPT_STDERR_PREFIX}${heading}\n`;
+
+			async function runClaude(
+				output: { stdout?: string[]; stderr?: string[] },
+				spec: Partial<SpawnSpec> = {},
+				options = {}
+			) {
+				mockGetOutputParser.mockReturnValue(new ClaudeOutputParser());
+				const pending = runProcess('claude-run', createSpec(spec), createOptions(options));
+				await vi.advanceTimersByTimeAsync(0);
+				for (const chunk of output.stderr ?? []) mockChild.stderr.emit('data', chunk);
+				for (const chunk of [...(output.stdout ?? []), answer]) {
+					mockChild.stdout.emit('data', chunk);
+				}
+				mockChild.emit('close', 0);
+				return pending;
+			}
+
+			it('fails a print-mode run and names the refused tool', async () => {
+				const onLog = vi.fn();
+				const result = await runClaude({ stdout: [needsApproval] }, {}, { onLog });
+
+				expect(result.status).toBe('failed');
+				expect(result.exitCode).toBe(0);
+				expect(result.stdout).toBe('The gate command was refused.');
+				expect(result.stderr).toBe(
+					'1 tool call was refused because this unattended run had no one to approve it (Bash).'
+				);
+				expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('1 tool call was'));
+			});
+
+			it('fails a TUI run whose refusal line arrives in pieces, reason first', async () => {
+				const refusal = refusedPrompt('Do you want to proceed?');
+				const result = await runClaude({
+					stderr: ['maestro-p: warming up\n', refusal.slice(0, 30), refusal.slice(30)],
+				});
+
+				expect(result.status).toBe('failed');
+				expect(result.stderr).toMatch(
+					/^1 tool call was refused because this unattended run had no one to approve it \(Do you want to proceed\?\)\.\nmaestro-p: warming up/
+				);
+			});
+
+			it.each([
+				['a deny rule', { decision_reason_type: 'rule', message: 'WebFetch denied access.' }],
+				[
+					'a deny rule on a shell command',
+					{
+						decision_reason_type: 'subcommandResults',
+						message: 'Permission to use Bash with command node x.js has been denied.',
+					},
+				],
+			])('keeps a run completed when %s blocked the call', async (_label, fields) => {
+				const result = await runClaude({ stdout: [denied(fields)] });
+
+				expect(result.status).toBe('completed');
+				expect(result.stderr).toBe('');
+			});
+
+			it('keeps a run completed when the agent only quotes a refusal', async () => {
+				const quoted = line({
+					type: 'assistant',
+					message: { content: [{ type: 'text', text: needsApproval }] },
+				});
+				const result = await runClaude({ stdout: [quoted] });
+
+				expect(result.status).toBe('completed');
+			});
+
+			it('lets a read-only run refuse file writes, but not commands', async () => {
+				const readonly = { permissionMode: 'readonly' as const };
+				const writes = {
+					stdout: [denied({ tool_name: 'Write', decision_reason_type: 'safetyCheck' })],
+					stderr: [refusedPrompt('Do you want to create plan.md?')],
+				};
+
+				expect((await runClaude(writes, readonly)).status).toBe('completed');
+				expect((await runClaude(writes)).status).toBe('failed');
+				expect((await runClaude({ stdout: [needsApproval] }, readonly)).status).toBe('failed');
 			});
 		});
 
