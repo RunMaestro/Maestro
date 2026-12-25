@@ -17,6 +17,7 @@ import { canonicalJson } from '../canonicalJson';
 import type { DesktopSessionsSnapshot } from '../desktopTabs';
 import type { PianolaFsStore } from './fs-store';
 import {
+	isPianolaWatchSelection,
 	resolvePianolaScopeOwnership,
 	type PianolaScopeCandidate,
 	type PianolaScopeOwner,
@@ -155,11 +156,13 @@ export function pianolaScopeConfigurationFingerprint(scope: PianolaScopeCandidat
 							}
 						: {}),
 				}
-			: {
-					projectRoots: [...selection.projectRoots].sort(),
-					ownerRoots: selection.ownerRoots,
-					includeWorktrees: selection.includeWorktrees,
-				}),
+			: selection.mode === 'everything'
+				? { excludedGroupIds: [...selection.excludedGroupIds].sort() }
+				: {
+						projectRoots: [...selection.projectRoots].sort(),
+						ownerRoots: selection.ownerRoots,
+						includeWorktrees: selection.includeWorktrees,
+					}),
 		excludedAgentIds: [...selection.excludedAgentIds].sort(),
 	});
 }
@@ -394,7 +397,8 @@ export function pianolaScopeBindingFingerprint(
 	}
 	return fingerprint({
 		managerAgentId: scope.managerAgentId,
-		mode: scope.selection.mode,
+		// Widening a list to all of Maestro leaves the same owner of the same chat.
+		mode: isPianolaWatchSelection(scope.selection) ? 'agents-and-groups' : scope.selection.mode,
 		chain,
 	});
 }
@@ -608,7 +612,7 @@ export async function runPianolaScopeCycle(
 		}
 		return result;
 	}
-	if (scope.selection.mode !== 'agents-and-groups') {
+	if (!isPianolaWatchSelection(scope.selection)) {
 		// Do not infer consent from old directory roots or replay its checkpoint
 		// under a broader whole-agent selection. Explicit reconfiguration follows.
 		if (checkpoint) {
@@ -810,7 +814,7 @@ export async function runPianolaScopeCycle(
 			(scope.legacyMigration !== undefined && tab.createdAt <= scope.legacyMigration.completedAt) ||
 			// A late/imported future identity is not evidence of a new current ask.
 			// Only tabs created after the last native census may expose first work.
-			(scope.selection.futureLocalAgents === true &&
+			((scope.selection.mode === 'everything' || scope.selection.futureLocalAgents === true) &&
 				!saved &&
 				tab.createdAt <= (checkpoint.lastSnapshotAt ?? checkpoint.activatedAt)) ||
 			// A host-prepared historical baseline stays historical on resume, even
@@ -1347,6 +1351,7 @@ export async function runPianolaScopeCycle(
 				},
 				{
 					...options,
+					drive: scope.drive === true,
 					canActOnMessage: (messageId) => actionableIds.has(messageId),
 					observedRisk: tab.cursor?.native
 						? maxRisk(
@@ -1495,7 +1500,7 @@ export function validatePianolaScopeDelivery(
 	);
 	if (
 		!scope?.enabled ||
-		scope.selection.mode !== 'agents-and-groups' ||
+		!isPianolaWatchSelection(scope.selection) ||
 		pianolaScopeConfigurationFingerprint(scope) !== guard.configurationFingerprint ||
 		!tab ||
 		(tab.busy && !guard.nativeQuestion) ||
@@ -1595,7 +1600,8 @@ export function admitPianolaScopeReply(
 			!record.lifecycle ||
 			record.lifecycle.phase !== 'judgment' ||
 			record.lifecycle.delivery !== 'intent' ||
-			record.classification.risk === 'high'
+			// A driven turn is rated by what comes next, when it is read.
+			(record.classification.risk === 'high' && !record.drive)
 		)
 			throw new Error('Missing eligible judgment intent');
 	} else {

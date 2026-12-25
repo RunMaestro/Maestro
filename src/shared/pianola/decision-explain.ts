@@ -21,6 +21,7 @@ export type PianolaOutcome =
 	| 'failed'
 	| 'dismissed'
 	| 'ignored'
+	| 'finished'
 	| 'dry-run';
 
 export interface PianolaDecisionExplanation {
@@ -78,7 +79,8 @@ export function explainDecision(
 		};
 	if (decision.reason === PIANOLA_DISMISSED_ACTION)
 		return { outcome: 'dismissed', why: 'You closed it without a reply.' };
-	if (decision.action === 'ignore') return { outcome: 'ignored', why };
+	if (decision.action === 'ignore')
+		return { outcome: record.drive?.outcome === 'done' ? 'finished' : 'ignored', why };
 
 	if (life) {
 		const answered = decision.action === 'auto_answer';
@@ -111,10 +113,12 @@ export function explainDecision(
 			const sent = decision.answer;
 			if (life.source.kind === 'human')
 				return { outcome: 'answered-by-you', why: 'You answered it here.', sent };
-			if (life.source.kind === 'manager')
+			if (record.drive || life.source.kind === 'manager')
 				return {
 					outcome: 'answered-by-pianola',
-					why: 'No rule fits this question. Pianola answered it from your decision profile.',
+					why:
+						record.drive?.reason ??
+						'No rule fits this question. Pianola answered it from your decision profile.',
 					sent,
 				};
 			if (life.source.kind === 'rule')

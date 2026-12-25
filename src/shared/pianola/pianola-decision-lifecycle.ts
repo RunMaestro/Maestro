@@ -252,12 +252,15 @@ export function reconcilePianolaDecision(
 	)
 		return updatePianolaDecision(
 			record,
-			{
-				status: 'waiting_human',
-				nextActor: 'human',
-				nextAction:
-					'The manager did not settle the ask before the deadline; decide the original question',
-			},
+			record.drive && record.classification.kind === 'none'
+				? // Nobody read it, and it asked nothing. The work just ended there.
+					{ status: 'done', nextActor: 'none', nextAction: 'The turn ended' }
+				: {
+						status: 'waiting_human',
+						nextActor: 'human',
+						nextAction:
+							'The manager did not settle the ask before the deadline; decide the original question',
+					},
 			now
 		);
 	if (life.status === 'paused') {
