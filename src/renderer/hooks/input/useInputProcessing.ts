@@ -1552,7 +1552,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							...s,
 							...(processStateRequiresQueue &&
 								!processState.probeFailed && {
-									state: 'busy' as SessionState,
+									// The live turn may be stopped on a question for the user.
+									state: s.state === 'waiting_input' ? s.state : ('busy' as SessionState),
 									busySource: 'ai' as const,
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
