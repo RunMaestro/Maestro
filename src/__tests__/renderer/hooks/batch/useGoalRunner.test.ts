@@ -1249,6 +1249,65 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: 12 });
 	});
 
+	it('retries the same iteration when the user resumes a limit pause before the turn settles', async () => {
+		const usage = (inputTokens: number) => ({
+			inputTokens,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		});
+		let pauseThenResume: (() => void) | undefined;
+		let spawnCalls = 0;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			spawnCalls++;
+			if (spawnCalls === 1) {
+				pauseThenResume?.();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				return { success: false, error: 'Usage limit reached', usageStats: usage(5) };
+			}
+			return {
+				success: true,
+				agentSessionId: 'goal-agent',
+				response: progressResponse(100, 'done'),
+				usageStats: usage(7),
+			};
+		});
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		pauseThenResume = () => {
+			result.current.pauseBatchOnError(
+				SESSION_ID,
+				{
+					type: 'rate_limited',
+					message: 'Usage limit reached',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				},
+				0
+			);
+			result.current.resumeAfterError(SESSION_ID);
+		};
+
+		// One iteration allowed: an attempt that consumed it would end the run.
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Capped goal', 'Done when X', 1),
+				'/test/folder'
+			);
+		});
+
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
+		// The limit-paused attempt stays out of the totals.
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({
+			completedTasks: 100,
+			failed: false,
+			inputTokens: 7,
+		});
+	});
+
 	it('counts what a failed attempt used when the user aborts while its resume is pending', async () => {
 		let pause: (() => void) | undefined;
 		mockOnSpawnAgent.mockImplementation(async () => {

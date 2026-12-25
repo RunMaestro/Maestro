@@ -304,14 +304,7 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 	logger.info(`Fetching issues for ${repoSlug}`, LOG_CONTEXT);
 
 	try {
-		const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open`;
-		const response = await fetchSymphonyGitHubApi(url);
-
-		if (!response.ok) {
-			throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
-		}
-
-		const rawIssues = (await response.json()) as Array<{
+		const rawIssues: Array<{
 			number: number;
 			title: string;
 			body: string | null;
@@ -323,7 +316,20 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 			labels: Array<{ name: string; color: string }>;
 			/** Present only on a pull request, which this endpoint lists as an issue too. */
 			pull_request?: unknown;
-		}>;
+		}> = [];
+		// Every page, up to the 1,000 results the count stops at too.
+		for (let page = 1; page <= 10; page++) {
+			const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open&per_page=100&page=${page}`;
+			const response = await fetchSymphonyGitHubApi(url);
+
+			if (!response.ok) {
+				throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
+			}
+
+			const pageIssues = (await response.json()) as typeof rawIssues;
+			rawIssues.push(...pageIssues);
+			if (pageIssues.length < 100) break;
+		}
 
 		// Issues only, as `fetchIssueCounts()` counts them. Transform to SymphonyIssue
 		// format (initially all as available).
