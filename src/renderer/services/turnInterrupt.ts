@@ -50,6 +50,7 @@ import {
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
 import { parseSessionId } from '../utils/sessionIdParser';
 import { canAppendToLogEntry } from '../utils/logEntries';
+import { withCanceledNote } from '../utils/canceledNote';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
@@ -82,6 +83,22 @@ export interface TurnInterruptDeps {
 }
 
 let turnInterruptDeps: TurnInterruptDeps | null = null;
+
+/** Processes a Stop in this window signalled, whose exit has not come yet. */
+const stopsRunHere = new Set<string>();
+
+/** A Stop in this window that signals `processId` itself, outside {@link interruptTurn}. */
+export function noteStopRunHere(processId: string): void {
+	stopsRunHere.add(processId);
+}
+
+/**
+ * Whether this window's own Stop ended the process that just exited. That Stop settles the tab and
+ * writes its line; one pressed in a browser leaves both to the window that hears the exit.
+ */
+export function takeStopRunHere(processId: string): boolean {
+	return stopsRunHere.delete(processId);
+}
 
 /**
  * Wire the hook-owned deps. Null until registered (app still mounting, or a
@@ -353,9 +370,14 @@ export async function interruptTurn(
 	// no drain can start another one in between: a Federation client of this desktop learns which
 	// of its waiting messages was the stopped turn, where this host's queue frames trail (M27).
 	stoppedItemIds = queuedItemsOfRunningTurns(sessionId, stoppedTabIds);
+	targets.forEach(noteStopRunHere);
 	const results = await Promise.allSettled(
 		targets.map((id) => window.maestro.process.interrupt(id))
 	);
+	// Nothing was signalled there, so no exit will come to take the mark.
+	results.forEach((result, i) => {
+		if (result.status === 'rejected' || result.value !== true) stopsRunHere.delete(targets[i]);
+	});
 	if (results[0].status === 'fulfilled') {
 		interrupted = interrupted || results.some((r) => r.status === 'fulfilled' && r.value === true);
 		settle(systemLog(TURN_CANCELED_NOTE), true);
@@ -533,7 +555,11 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
 		...tab,
 		state: 'idle',
 		thinkingStartTime: undefined,
-		logs: note ? [...logs, note] : logs,
+		logs: !note
+			? logs
+			: note.text === TURN_CANCELED_NOTE
+				? withCanceledNote(logs)
+				: [...logs, note],
 	};
 }
 

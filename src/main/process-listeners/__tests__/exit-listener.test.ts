@@ -138,6 +138,22 @@ describe('Exit Listener', () => {
 			expect(mockDeps.safeSend).toHaveBeenCalledWith('process:exit', 'regular-session-123', 0, 9);
 		});
 
+		it('tells the renderer when a person stopped the turn', () => {
+			setupListener();
+			const handler = eventHandlers.get('exit');
+
+			handler?.('agent-ai-tab', 0, undefined, { outcome: 'interrupted', answerCaptured: false });
+
+			expect(mockDeps.safeSend).toHaveBeenCalledWith(
+				'process:exit',
+				'agent-ai-tab',
+				0,
+				undefined,
+				false,
+				true
+			);
+		});
+
 		it('should remove power block for non-group-chat sessions', () => {
 			setupListener();
 			const handler = eventHandlers.get('exit');
