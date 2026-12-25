@@ -34,6 +34,7 @@ import {
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
 import { stripMarkdown } from '../../shared/markdown';
+import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
 import {
 	runWatchIteration,
 	initialWatchState,
@@ -130,11 +131,9 @@ export function pianolaEnabledNow(): boolean {
 export function buildNotifyToastCommand(event: PianolaNotifyEvent): Record<string, unknown> {
 	const topic = stripMarkdown(event.classification.topic) || 'It is waiting for a decision.';
 	const title =
-		event.kind === 'handoff_failed'
-			? 'Pianola could not answer. This needs you'
-			: event.kind === 'handoff_timeout'
-				? 'Pianola did not decide in time. This needs you'
-				: 'Waiting for your answer';
+		event.kind === 'handoff_failed' || event.kind === 'handoff_timeout'
+			? ASK_TOAST_TITLE[event.kind]
+			: ASK_TOAST_TITLE.waiting;
 	return {
 		type: 'notify_toast',
 		title,

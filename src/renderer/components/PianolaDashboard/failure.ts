@@ -13,6 +13,10 @@ const REMEDIES: readonly [RegExp, string][] = [
 		/transport admission closed/i,
 		'Another copy of Maestro is still using memory. Close it, then try again.',
 	],
+	[
+		/not a database|disk image is malformed/i,
+		"Its file is damaged. Quit Maestro, rename pianola-memory.sqlite in Maestro's data folder, then start again with an empty memory.",
+	],
 	[/ENOSPC/, 'The disk is full. Free some space, then try again.'],
 	[
 		/EACCES|EPERM|EBUSY/,
@@ -20,7 +24,7 @@ const REMEDIES: readonly [RegExp, string][] = [
 	],
 	[
 		/EISDIR|ENOTDIR|JSON|Unexpected token|Invalid .* (checkpoint|file)/i,
-		"A Pianola file in Maestro's data folder is damaged. The details name it. Rename it, then try again.",
+		"A Pianola file in Maestro's data folder is damaged. Rename it, then try again.",
 	],
 	[
 		/timed? ?out|not connected|disconnected|bridge|transport/i,

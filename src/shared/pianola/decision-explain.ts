@@ -50,8 +50,10 @@ function explainReason(record: PianolaDecisionRecord, rule: string): string {
 		return 'No rule covers this ask, and Pianola did not decide in time.';
 	if (reason.startsWith('handoff to Pianola failed'))
 		return 'No rule covers this ask, and Pianola could not be reached to judge it.';
-	// A manager's own words when it hands the question on.
-	return reason;
+	// A manager's own words when it hands the question on, often ending on the
+	// question itself, which every surface already shows.
+	const { topic } = record.classification;
+	return (topic && reason.endsWith(topic) && reason.slice(0, -topic.length).trim()) || reason;
 }
 
 /**

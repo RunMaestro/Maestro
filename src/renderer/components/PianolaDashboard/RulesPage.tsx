@@ -119,117 +119,119 @@ export function RulesPage({
 				</Section>
 			)}
 
-			<Section
-				title="Rules"
-				action={
-					<PnlButton
-						kind={rules.length === 0 ? 'primary' : undefined}
-						disabled={malformed || !state.loaded}
-						onClick={() => onEdit(newRule(rules), true)}
-					>
-						<Plus className="w-4 h-4" aria-hidden="true" /> New rule
-					</PnlButton>
-				}
-			>
-				{!malformed && (
-					<p className="pnl-soft mb-3">
-						{rules.length === 0
-							? 'With no rules, Pianola never replies on its own. Write one when you notice you keep giving the same answer.'
-							: 'Tried from the top. The first rule that fits decides.'}
-					</p>
-				)}
-				<ol className="pnl-chain">
-					{rules.map((rule, index) => {
-						const used = usage.get(rule.id);
-						const title = ruleTitle(rule);
-						return (
-							<li
-								key={rule.id}
-								data-does={rule.enabled ? rule.action : undefined}
-								data-off={!rule.enabled || undefined}
-							>
-								<div className="pnl-rule">
-									<div className="pnl-rule-text">
-										{rule.description && !rule.id.startsWith('suggested:') && (
-											<div className="font-medium">{rule.description}</div>
-										)}
-										<div>
-											When {ruleWhere(rule, names)} {ruleWhen(rule)}, {ruleThen(rule)}
+			{!(state.error && rules.length === 0) && (
+				<Section
+					title="Rules"
+					action={
+						<PnlButton
+							kind={rules.length === 0 ? 'primary' : undefined}
+							disabled={malformed || !state.loaded}
+							onClick={() => onEdit(newRule(rules), true)}
+						>
+							<Plus className="w-4 h-4" aria-hidden="true" /> New rule
+						</PnlButton>
+					}
+				>
+					{!malformed && (
+						<p className="pnl-soft mb-3">
+							{rules.length === 0
+								? 'With no rules, Pianola never replies on its own. Write one when you notice you keep giving the same answer.'
+								: 'Tried from the top. The first rule that fits decides.'}
+						</p>
+					)}
+					<ol className="pnl-chain">
+						{rules.map((rule, index) => {
+							const used = usage.get(rule.id);
+							const title = ruleTitle(rule);
+							return (
+								<li
+									key={rule.id}
+									data-does={rule.enabled ? rule.action : undefined}
+									data-off={!rule.enabled || undefined}
+								>
+									<div className="pnl-rule">
+										<div className="pnl-rule-text">
+											{rule.description && !rule.id.startsWith('suggested:') && (
+												<div className="font-medium">{rule.description}</div>
+											)}
+											<div>
+												When {ruleWhere(rule, names)} {ruleWhen(rule)}, {ruleThen(rule)}
+											</div>
+											<div className="pnl-meta">
+												{!rule.enabled && 'Off. '}
+												{used
+													? `Used ${used.count} ${used.count === 1 ? 'time' : 'times'}, last ${formatRelativeTime(used.last)}`
+													: 'Not used yet'}
+											</div>
 										</div>
-										<div className="pnl-meta">
-											{!rule.enabled && 'Off. '}
-											{used
-												? `Used ${used.count} ${used.count === 1 ? 'time' : 'times'}, last ${formatRelativeTime(used.last)}`
-												: 'Not used yet'}
+										<div className="pnl-rule-tools">
+											<ToggleSwitch
+												theme={theme}
+												checked={rule.enabled}
+												disabled={malformed}
+												ariaLabel={`Rule on: ${title}`}
+												onChange={(enabled) => void state.setRuleEnabled(rule.id, enabled)}
+											/>
+											<button
+												type="button"
+												className="pnl-icon ml-2"
+												disabled={malformed || index === 0}
+												aria-label={`Try earlier: ${title}`}
+												title="Try earlier"
+												onClick={() => void state.moveRule(rule.id, -1)}
+											>
+												<ArrowUp className="w-4 h-4" />
+											</button>
+											<button
+												type="button"
+												className="pnl-icon"
+												disabled={malformed || index === rules.length - 1}
+												aria-label={`Try later: ${title}`}
+												title="Try later"
+												onClick={() => void state.moveRule(rule.id, 1)}
+											>
+												<ArrowDown className="w-4 h-4" />
+											</button>
+											<button
+												type="button"
+												className="pnl-icon"
+												disabled={malformed}
+												aria-label={`Edit rule: ${title}`}
+												title="Edit"
+												onClick={() => onEdit(rule, false)}
+											>
+												<Pencil className="w-4 h-4" />
+											</button>
+											<button
+												type="button"
+												className="pnl-icon"
+												disabled={malformed}
+												aria-label={`Delete rule: ${title}`}
+												title="Delete"
+												onClick={() =>
+													openConfirmModal(
+														`Delete the rule "${title}"? Asks it answered will come to you again.`,
+														() => void state.deleteRule(rule.id)
+													)
+												}
+											>
+												<Trash2 className="w-4 h-4" />
+											</button>
 										</div>
 									</div>
-									<div className="pnl-rule-tools">
-										<ToggleSwitch
-											theme={theme}
-											checked={rule.enabled}
-											disabled={malformed}
-											ariaLabel={`Rule on: ${title}`}
-											onChange={(enabled) => void state.setRuleEnabled(rule.id, enabled)}
-										/>
-										<button
-											type="button"
-											className="pnl-icon ml-2"
-											disabled={malformed || index === 0}
-											aria-label={`Try earlier: ${title}`}
-											title="Try earlier"
-											onClick={() => void state.moveRule(rule.id, -1)}
-										>
-											<ArrowUp className="w-4 h-4" />
-										</button>
-										<button
-											type="button"
-											className="pnl-icon"
-											disabled={malformed || index === rules.length - 1}
-											aria-label={`Try later: ${title}`}
-											title="Try later"
-											onClick={() => void state.moveRule(rule.id, 1)}
-										>
-											<ArrowDown className="w-4 h-4" />
-										</button>
-										<button
-											type="button"
-											className="pnl-icon"
-											disabled={malformed}
-											aria-label={`Edit rule: ${title}`}
-											title="Edit"
-											onClick={() => onEdit(rule, false)}
-										>
-											<Pencil className="w-4 h-4" />
-										</button>
-										<button
-											type="button"
-											className="pnl-icon"
-											disabled={malformed}
-											aria-label={`Delete rule: ${title}`}
-											title="Delete"
-											onClick={() =>
-												openConfirmModal(
-													`Delete the rule "${title}"? Asks it answered will come to you again.`,
-													() => void state.deleteRule(rule.id)
-												)
-											}
-										>
-											<Trash2 className="w-4 h-4" />
-										</button>
-									</div>
-								</div>
-							</li>
-						);
-					})}
-					<li data-does="you">
-						<div className="font-medium">Everything else comes to you</div>
-						<div className="pnl-soft">
-							High-risk asks, like deploying, pushing or deleting data, skip the rules and always
-							end here.
-						</div>
-					</li>
-				</ol>
-			</Section>
+								</li>
+							);
+						})}
+						<li data-does="you">
+							<div className="font-medium">Everything else comes to you</div>
+							<div className="pnl-soft">
+								High-risk asks, like deploying, pushing or deleting data, skip the rules and always
+								end here.
+							</div>
+						</li>
+					</ol>
+				</Section>
+			)}
 
 			<ProfileSuggestion suggestions={suggestions} onApply={state.applyProfile} />
 		</>

@@ -34,6 +34,8 @@ import {
 	sameCurrentTurnCursor,
 } from '../../shared/currentTurn';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { stripMarkdown } from '../../shared/markdown';
+import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
 
 type NativeCallbacks = Partial<
 	Pick<
@@ -494,13 +496,12 @@ export async function resolvePianolaDecision(
 			)
 		);
 		await callbacks.notifyToast?.({
-			title: 'Pianola',
-			message: text,
+			title: ASK_TOAST_TITLE.waiting,
+			message: stripMarkdown(classification.topic) || text,
 			color: classification.risk === 'high' ? 'red' : 'orange',
 			dismissible: classification.risk === 'high',
 			sessionId: record.agentId,
 			tabId: record.tabId,
-			sourceAgent: 'Pianola',
 			clickAction: { kind: 'jump-session', sessionId: record.agentId, tabId: record.tabId },
 		});
 		return { status: 'accepted' };

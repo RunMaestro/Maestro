@@ -131,6 +131,7 @@ export function HistoryPage({
 	rules,
 	programs,
 	openIds,
+	incomplete,
 	onOpen,
 	onMakeRule,
 	onEditRule,
@@ -141,6 +142,8 @@ export function HistoryPage({
 	programs: readonly PianolaProgram[];
 	/** Decisions "Needs you" still lists. */
 	openIds: ReadonlySet<string>;
+	/** The log could not be read, so an empty one proves nothing. */
+	incomplete: boolean;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 	onEditRule: (rule: PianolaRule) => void;
@@ -156,7 +159,7 @@ export function HistoryPage({
 	const pager = usePagination(shown, PAGE_SIZE, `${filter}:${query}`);
 
 	if (rows.length === 0)
-		return (
+		return incomplete ? null : (
 			<p className="pnl-soft">
 				Nothing here yet. Every question Pianola sees from a watched agent is recorded with what it
 				did and why.

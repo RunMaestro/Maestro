@@ -256,10 +256,12 @@ export function deriveNeeds(
 	return { questions, prompts, stopped, earlier, unread: [...unread.values()] };
 }
 
+const SAME_FAILURE_MS = 1000;
+
 /**
- * The agent's newest entry, when that is an error nobody has moved past. A CLI may
- * print its refusal after the error, which clears the error from the chat, so an
- * expired sign-in is also taken from the record Maestro keeps of it.
+ * What the agent's newest entry says stopped it, if nobody has moved past that. A CLI
+ * may print its refusal just after the error, so what follows that closely is the same
+ * failure. No reply comes that fast.
  */
 function stoppedChat(
 	session: Session,
@@ -268,26 +270,30 @@ function stoppedChat(
 	withText: (session: Session, tab: AITab) => AITab | null
 ): StoppedChat | null {
 	if (session.state === 'busy') return null;
-	let newest: { tabId: string; log: LogEntry } | null = null;
+	let newest: { tabId: string; log: LogEntry; logs: LogEntry[] } | null = null;
 	for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
-		const log = withText(session, tab)
-			?.logs.filter((entry) => entry.source !== 'system')
-			.at(-1);
-		if (log && (!newest || log.timestamp > newest.log.timestamp)) newest = { tabId: tab.id, log };
+		const logs = withText(session, tab)?.logs.filter((entry) => entry.source !== 'system') ?? [];
+		const log = logs.at(-1);
+		if (log && (!newest || log.timestamp > newest.log.timestamp))
+			newest = { tabId: tab.id, log, logs };
 	}
 	if (!newest) return null;
-	const { agentError, source, text, timestamp } = newest.log;
-	const signedOut = agentError?.type === 'auth_expired' || signedOutTabIds.has(newest.tabId);
-	if (source !== 'error' && !signedOut) return null;
+	const { tabId, log, logs } = newest;
+	const refusedSignIn = logs.some(
+		(entry) =>
+			entry.agentError?.type === 'auth_expired' && log.timestamp - entry.timestamp < SAME_FAILURE_MS
+	);
+	const signedOut = refusedSignIn || signedOutTabIds.has(tabId);
+	if (log.source !== 'error' && !signedOut) return null;
 	return {
 		agentId: session.id,
-		tabId: newest.tabId,
+		tabId,
 		agentName: session.name,
 		provider: getAgentDisplayName(session.toolType),
 		signedOut,
-		text: agentError?.message ?? text,
+		text: log.agentError?.message ?? log.text,
 		judges,
-		since: timestamp,
+		since: log.timestamp,
 	};
 }
 

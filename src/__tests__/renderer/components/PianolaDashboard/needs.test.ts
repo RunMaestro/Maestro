@@ -240,9 +240,15 @@ describe('deriveNeeds', () => {
 		// The next good turn is all it takes, unless the CLI only printed its refusal late.
 		const later = { ...failed(), logs: [...failed().logs, { ...ask, timestamp: at(5) }] };
 		const stopped = (over: object) =>
-			deriveNeeds([session({ id: 'lead', aiTabs: [later] })], [], { ...options, ...over }).stopped;
+			deriveNeeds([session({ id: 'lead', toolType: 'claude-code', aiTabs: [later] })], [], {
+				...options,
+				...over,
+			}).stopped;
 		expect(stopped({})).toEqual([]);
 		expect(stopped({ signedOutTabIds: new Set(['failed']) })).toMatchObject([{ signedOut: true }]);
+		// Printed milliseconds after the error, it is the same failure.
+		later.logs[later.logs.length - 1].timestamp = at(4) + 8;
+		expect(stopped({})).toMatchObject([{ signedOut: true }]);
 	});
 
 	it('separates questions asked before watching began, for watched agents only', () => {

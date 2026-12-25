@@ -343,6 +343,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							rules={rules.rules}
 							programs={snapshot.programs}
 							openIds={openIds}
+							incomplete={!!readError}
 							onOpen={onJumpToAgent}
 							onMakeRule={makeRule}
 							onEditRule={editRule}

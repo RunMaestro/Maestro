@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { ShieldAlert, ShieldQuestion } from 'lucide-react';
+import { isAskToastTitle } from '../../../shared/pianola/ask-toast';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
 import { highRiskEvidence } from '../../../shared/pianola/pianola-risk';
 import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycle';
@@ -11,6 +12,7 @@ import { ruleTitle } from './ruleText';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { Notice, PnlButton, Section } from './controls';
@@ -32,6 +34,13 @@ import { refreshPianolaFeed } from './usePianolaFeed';
 const LIST_MARKER = /^\s*(?:[-*•]|\(?[\dA-Za-z][.)])\s+/;
 /** Past this the message is folded; most asks are a few lines. */
 const LONG_TEXT = 420;
+
+/** A high-risk ask leaves a toast up until it is closed. Settling the ask closes it. */
+function withdrawToast(tabId: string): void {
+	const { toasts, removeToast } = useNotificationStore.getState();
+	for (const toast of toasts)
+		if (toast.tabId === tabId && isAskToastTitle(toast.title)) removeToast(toast.id);
+}
 
 /** Delivery refusals, in words that say what to do next. */
 function explainRefusal(error: string): string {
@@ -76,8 +85,10 @@ function QuestionCard({
 				decisionId: question.id,
 				...resolution,
 			});
-			if (result.status === 'accepted') notifyCenterFlash({ message: done, color: 'theme' });
-			else setError(explainRefusal(result.error));
+			if (result.status === 'accepted') {
+				notifyCenterFlash({ message: done, color: 'theme' });
+				withdrawToast(question.tabId);
+			} else setError(explainRefusal(result.error));
 			await refreshPianolaFeed();
 		} catch (cause) {
 			setError(explainRefusal(ipcErrorMessage(cause)));
@@ -94,9 +105,10 @@ function QuestionCard({
 			return;
 		}
 		const { agentId, tabId } = question;
-		if (enqueuePromptForTab({ sessionId: agentId, tabId, text, expandCommands: true }))
+		if (enqueuePromptForTab({ sessionId: agentId, tabId, text, expandCommands: true })) {
 			notifyCenterFlash({ message: done, color: 'theme' });
-		else setError('Not sent: that chat is closed.');
+			withdrawToast(tabId);
+		} else setError('Not sent: that chat is closed.');
 	};
 
 	const mention = question.highRisk ? highRiskEvidence(question.text) : null;
