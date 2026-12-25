@@ -758,7 +758,8 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		setCueSubscriptionOnBattery: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		setCueSubscriptionInjectionScreen: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		getCueActivity: vi.fn().mockResolvedValue([]),
-		triggerCueSubscription: vi.fn().mockResolvedValue(true),
+		getCueBattery: vi.fn().mockResolvedValue(null),
+		triggerCueSubscription: vi.fn().mockResolvedValue({ success: true }),
 		listCuePipelines: vi.fn().mockResolvedValue({ pipelines: [] }),
 		getCuePipeline: vi.fn().mockResolvedValue(null),
 		setCuePipeline: vi.fn().mockResolvedValue({ ok: true }),
@@ -7409,6 +7410,24 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('get_cue_battery (maestro-cli cue battery)', () => {
+		it('sends the list, and an error when no engine runs', async () => {
+			const list = { saveBattery: true, onBattery: false, subscriptions: 0, rows: [] };
+			callbacks.getCueBattery = vi.fn().mockResolvedValueOnce(list).mockResolvedValueOnce(null);
+			handler.setCallbacks(callbacks);
+			const replies = () =>
+				(client.socket.send as any).mock.calls.map((call: [string]) => JSON.parse(call[0]));
+
+			handler.handleMessage(client, { type: 'get_cue_battery', requestId: 'r1' });
+			await vi.waitFor(() => expect(replies()).toHaveLength(1), { interval: 5 });
+			expect(replies()[0]).toMatchObject({ type: 'cue_battery', list, requestId: 'r1' });
+
+			handler.handleMessage(client, { type: 'get_cue_battery', requestId: 'r2' });
+			await vi.waitFor(() => expect(replies()).toHaveLength(2), { interval: 5 });
+			expect(replies()[1]).toMatchObject({ type: 'error', requestId: 'r2' });
+		});
+	});
+
 	describe('get_cue_fleet (maestro-cli cue fleet)', () => {
 		const summary = { generatedAtMs: 1, pipelineCount: 2, agentCount: 2 };
 		const hourRuns = [{ sessionId: 'alpha', subscriptionName: 'Nightly Digest', runs: 3 }];
@@ -7720,7 +7739,8 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					undefined,
-					'agent-xyz-123'
+					'agent-xyz-123',
+					undefined
 				);
 			});
 		});
@@ -7737,7 +7757,8 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					'custom prompt',
-					'agent-abc'
+					'agent-abc',
+					undefined
 				);
 			});
 		});
@@ -7752,8 +7773,33 @@ describe('WebSocketMessageHandler', () => {
 				expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
 					'my-sub',
 					undefined,
+					undefined,
 					undefined
 				);
+			});
+		});
+
+		it('passes on that a Cue run fired it, and answers that the run waits', async () => {
+			callbacks.triggerCueSubscription = vi
+				.fn()
+				.mockResolvedValue({ success: true, waitingForPower: true });
+			handler.setCallbacks(callbacks);
+			handler.handleMessage(client, {
+				type: 'trigger_cue_subscription',
+				subscriptionName: 'my-sub',
+				startedByCue: { runId: 'run-1' },
+			});
+
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled(), { interval: 5 });
+			expect(callbacks.triggerCueSubscription).toHaveBeenCalledWith(
+				'my-sub',
+				undefined,
+				undefined,
+				{ runId: 'run-1' }
+			);
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0])).toMatchObject({
+				success: true,
+				waitingForPower: true,
 			});
 		});
 

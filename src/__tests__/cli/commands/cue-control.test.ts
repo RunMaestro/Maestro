@@ -860,7 +860,7 @@ describe('cue battery', () => {
 		sessionName: 'One',
 		enabled: true,
 		onBattery: 'hold',
-		batteryHeld: { heldSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
+		batteryWaiting: { waitingSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
 	};
 	const printed = () => logSpy.mock.calls.map((call) => String(call[0]));
 
@@ -873,14 +873,14 @@ describe('cue battery', () => {
 		});
 	});
 
-	it('shows the choice and the held work without writing', async () => {
+	it('shows the choice and the waiting work without writing', async () => {
 		const sent = mockBridge({ get_cue_subscriptions: { subscriptions: [beat] } });
 		await cueBattery('beat', {});
 		expect(sent.map((frame) => frame.type)).toEqual(['get_cue_subscriptions']);
 		expect(printed()).toEqual([
 			'beat (One)',
 			'  on battery: hold (always waits for power)',
-			'  held: 3 fires held, 1 run on power. Waiting for power.',
+			'  waiting: 1 run waiting (3 fires). Waiting for power.',
 		]);
 	});
 
@@ -903,6 +903,52 @@ describe('cue battery', () => {
 			updated: ['beat', 'beat-chain-1'],
 			onBattery: null,
 		});
+	});
+
+	it('lists every subscription with the reason, and the commands that still start agents', async () => {
+		const row = {
+			subscriptionId: 'a1::Reports::beat',
+			name: 'beat',
+			sessionId: 'a1',
+			sessionName: 'One',
+			pipelineName: 'Reports',
+			eventType: 'time.heartbeat',
+			action: 'prompt',
+			onBattery: null,
+			canWait: true,
+			waits: true,
+			reason: 'Agent work that starts by itself waits',
+			starts: [],
+			runs: 2,
+			runtimeMs: 120_000,
+		};
+		const command = {
+			...row,
+			subscriptionId: 'a1::Reports::collect',
+			name: 'collect',
+			action: 'command',
+			waits: false,
+			reason: 'A command keeps running',
+			startsAgents: 'Starts Write report',
+		};
+		const list = { saveBattery: false, onBattery: false, subscriptions: 0, rows: [row, command] };
+		const sent = mockBridge({ get_cue_battery: { type: 'cue_battery', list } });
+		await cueBattery(undefined, {});
+		expect(sent.map((frame) => frame.type)).toEqual(['get_cue_battery']);
+		const text = printed().join('\n');
+		expect(text).toContain('Save battery is off.');
+		expect(text).toMatch(/Reports\n {2}One\n {4}waits {2}beat/);
+		expect(text).toContain('! Starts Write report while on battery');
+
+		logSpy.mockClear();
+		await cueBattery(undefined, { json: true });
+		expect(JSON.parse(printed()[0])).toEqual(list);
+	});
+
+	it('refuses a mode with no subscription named', async () => {
+		const sent = mockBridge({});
+		await expect(cueBattery(undefined, { mode: 'hold' })).rejects.toThrow('__exit__');
+		expect(sent).toHaveLength(0);
 	});
 
 	it('refuses an unknown mode before connecting', async () => {

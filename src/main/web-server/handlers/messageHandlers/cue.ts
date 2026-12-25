@@ -3,8 +3,8 @@
  *
  * Handles: get_cue_status, get_cue_subscriptions, toggle_cue_subscription,
  * set_cue_subscription_gate, set_cue_subscription_injection_screen,
- * set_cue_subscription_on_battery, get_cue_activity, get_cue_fleet, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
- * cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
+ * set_cue_subscription_on_battery, get_cue_battery, get_cue_activity, get_cue_fleet,
+ * trigger_cue_subscription, cue_pipeline_*, cue_bundle_*, cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
  */
 
 import { logger } from '../../../utils/logger';
@@ -22,6 +22,7 @@ import {
 	type CueInjectionScreenSetting,
 } from '../../../../shared/cue/injection-screen';
 import { CUE_ON_BATTERY, parseCueOnBattery } from '../../../../shared/cue/battery-hold';
+import { parseCueTriggerOrigin } from '../../../../shared/cue/trigger-origin';
 
 export function handleGetCueStatus(
 	ctx: MessageHandlerContext,
@@ -291,6 +292,34 @@ export function handleSetCueSubscriptionOnBattery(
 }
 
 /**
+ * Handle get_cue_battery message - what every subscription does on battery, and
+ * why (`maestro-cli cue battery`).
+ */
+export function handleGetCueBattery(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const reply = { requestId: message.requestId };
+	if (!ctx.callbacks.getCueBattery) {
+		ctx.sendError(client, 'Cue battery list not available', reply);
+		return;
+	}
+	ctx.callbacks
+		.getCueBattery()
+		.then((list) => {
+			if (!list) {
+				ctx.sendError(client, 'Cue engine is not running in the app', reply);
+				return;
+			}
+			ctx.send(client, { type: 'cue_battery', list, ...reply, timestamp: Date.now() });
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to get the Cue battery list: ${error.message}`, reply);
+		});
+}
+
+/**
  * Handle get_cue_activity message - fetch Cue activity log
  */
 export function handleGetCueActivity(
@@ -389,8 +418,13 @@ export function handleTriggerCueSubscription(
 		notConfigured: 'Cue trigger not available',
 		replyType: 'trigger_cue_subscription_result',
 		invoke: (cb) =>
-			cb(subscriptionName, prompt as string | undefined, rawSourceAgentId as string | undefined),
-		formatReply: (success) => ({ success, subscriptionName, timestamp: Date.now() }),
+			cb(
+				subscriptionName,
+				prompt as string | undefined,
+				rawSourceAgentId as string | undefined,
+				parseCueTriggerOrigin(message.startedByCue)
+			),
+		formatReply: (outcome) => ({ ...outcome, subscriptionName, timestamp: Date.now() }),
 		errorPrefix: 'Failed to trigger Cue subscription',
 		logErrorContext: 'WebSocket',
 	});
@@ -702,6 +736,7 @@ export const CUE_HANDLERS: Record<string, MessageHandlerFn> = {
 	set_cue_subscription_injection_screen: handleSetCueSubscriptionInjectionScreen,
 	set_cue_subscription_on_battery: handleSetCueSubscriptionOnBattery,
 	get_cue_activity: handleGetCueActivity,
+	get_cue_battery: handleGetCueBattery,
 	get_cue_fleet: handleGetCueFleet,
 	trigger_cue_subscription: handleTriggerCueSubscription,
 	cue_pipeline_list: handleCuePipelineList,

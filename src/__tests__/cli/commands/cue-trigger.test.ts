@@ -8,7 +8,7 @@
  * - sourceAgentId is omitted from JSON output when not provided
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
@@ -194,6 +194,37 @@ describe('cueTrigger command', () => {
 			expect(spies.consoleSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Triggered Cue subscription "my-sub"')
 			);
+		});
+	});
+
+	describe('a trigger fired by a Cue run', () => {
+		afterEach(() => vi.unstubAllEnvs());
+
+		async function triggerAs(source: string, reply: Record<string, unknown>) {
+			vi.stubEnv('MAESTRO_QUERY_SOURCE', source);
+			vi.stubEnv('CUE_RUN_ID', 'run-1');
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'trigger_cue_subscription_result',
+				success: true,
+				subscriptionName: 'my-sub',
+				...reply,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (fn) => fn({ sendCommand } as any));
+			await cueTrigger('my-sub', {});
+			return sendCommand.mock.calls[0][0];
+		}
+
+		it('names the run that fired it, and says that the work waits for power', async () => {
+			const sent = await triggerAs('cue', { waitingForPower: true });
+			expect(sent.startedByCue).toEqual({ runId: 'run-1' });
+			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('waits for power'));
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('says nothing about a run for a person', async () => {
+			const sent = await triggerAs('user', {});
+			expect(sent.startedByCue).toBeUndefined();
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Triggered Cue subscription "my-sub"');
 		});
 	});
 

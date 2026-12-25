@@ -7,7 +7,7 @@ import type { PluginJson } from '../plugins/primitives';
 
 import type { TaskSelectionMode, UsageStats } from '../types';
 import type { CueGateOnUnavailable } from './gate';
-import type { CueBatteryHeldSubscription, CueOnBattery } from './battery-hold';
+import type { CueBatteryWaitingSubscription, CueOnBattery } from './battery-hold';
 import type { EffortLevel, ModelTier } from '../modelTiers';
 import type { RunOnTarget } from '../local-models/run-on';
 import type { CueFailureStreak } from './failure-streak';
@@ -953,7 +953,7 @@ export interface CueSessionStatus {
 	failingSubscriptions?: CueFailureStreak[];
 	/** Subscriptions on this agent with work waiting for power. Omitted when
 	 *  none are. */
-	batteryHeld?: CueBatteryHeldSubscription[];
+	batteryWaiting?: CueBatteryWaitingSubscription[];
 }
 
 /** Session data with subscriptions for the Cue graph visualization */

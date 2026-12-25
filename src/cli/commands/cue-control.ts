@@ -43,9 +43,9 @@ import {
 import {
 	CUE_ON_BATTERY,
 	cueEventCanHoldOnBattery,
-	describeCueBatteryHeld,
+	describeCueBatteryWaiting,
 	parseCueOnBattery,
-	type CueBatteryHeldSubscription,
+	type CueBatteryWaitingSubscription,
 	type CueOnBattery,
 } from '../../shared/cue/battery-hold';
 import { isCueOutsideEventType } from '../../shared/cue/outside-text';
@@ -62,6 +62,7 @@ import {
 } from '../../main/cue/cue-activity-entries';
 import type { CueActivityEntry } from '../../main/web-server/types';
 import { readCueEngineLock } from '../../main/cue/cue-engine-lock';
+import { printCueBatteryList } from './cue-battery-list';
 import { readCueSubscriptionsFromDisk } from './cue-list';
 
 interface CueSubscriptionSummary {
@@ -76,7 +77,10 @@ interface CueSubscriptionSummary {
 	screenInjection?: boolean;
 	injectionThreshold?: number;
 	onBattery?: CueOnBattery;
-	batteryHeld?: Pick<CueBatteryHeldSubscription, 'heldSince' | 'fires' | 'runs' | 'reason'>;
+	batteryWaiting?: Pick<
+		CueBatteryWaitingSubscription,
+		'waitingSince' | 'fires' | 'runs' | 'reason'
+	>;
 }
 
 interface ToggleOptions {
@@ -423,11 +427,13 @@ function describeOnBattery(value: CueOnBattery | null): string {
 }
 
 /**
- * `cue battery <subscription>` - show or set whether a subscription waits for
- * power while the computer is on battery, and what it holds now. The CLI half
- * of the On battery field on a trigger in the pipeline editor.
+ * `cue battery [subscription]` - what waits for power while the computer is on
+ * battery. Bare, it lists every subscription with the reason (the Battery tab);
+ * with a name it shows or sets that one's choice. The CLI half of the On battery
+ * field on a trigger in the pipeline editor.
  *
- *   cue battery <sub>                  show the choice, and any held work
+ *   cue battery                        list what every subscription does, and why
+ *   cue battery <sub>                  show the choice, and any waiting work
  *   cue battery <sub> --mode run       run on battery
  *   cue battery <sub> --mode hold      wait for power
  *   cue battery <sub> --mode auto      follow the Save battery setting
@@ -435,14 +441,21 @@ function describeOnBattery(value: CueOnBattery | null): string {
  * Like `cue gate`, a write lands on every subscription of the named trigger
  * and reports each name it changed.
  */
-export async function cueBattery(target: string, options: BatteryOptions): Promise<void> {
+export async function cueBattery(
+	target: string | undefined,
+	options: BatteryOptions
+): Promise<void> {
 	const json = options.json;
 	const writing = options.mode !== undefined;
 	const choice = parseCueOnBattery(options.mode);
 	if (writing && !choice && options.mode !== ON_BATTERY_AUTO) {
 		failCommand(`--mode must be one of: ${[...CUE_ON_BATTERY, ON_BATTERY_AUTO].join(', ')}`, json);
 	}
+	if (target === undefined && writing) {
+		failCommand('Name the subscription to change: cue battery "<name>" --mode <mode>', json);
+	}
 	const agentId = options.agent ? resolveAgentOrFail(options.agent, json) : undefined;
+	if (target === undefined) return printCueBatteryList({ agentId, json });
 
 	let outcome: { sub: CueSubscriptionSummary; reply?: Record<string, unknown> };
 	try {
@@ -465,25 +478,27 @@ export async function cueBattery(target: string, options: BatteryOptions): Promi
 
 	const { sub, reply } = outcome;
 	if (!reply) {
-		const canHold = cueEventCanHoldOnBattery(sub.eventType);
+		const canWait = cueEventCanHoldOnBattery(sub.eventType);
 		if (json) {
 			console.log(
 				JSON.stringify({
 					subscriptionId: sub.id,
 					name: sub.name,
 					onBattery: sub.onBattery ?? null,
-					canHold,
-					held: sub.batteryHeld ?? null,
+					canWait,
+					waiting: sub.batteryWaiting ?? null,
 				})
 			);
 			return;
 		}
 		console.log(`${sub.name} (${sub.sessionName})`);
 		console.log(
-			`  on battery: ${canHold ? describeOnBattery(sub.onBattery ?? null) : `runs (${sub.eventType} never waits for power)`}`
+			`  on battery: ${canWait ? describeOnBattery(sub.onBattery ?? null) : `runs (${sub.eventType} never waits for power)`}`
 		);
-		if (sub.batteryHeld) {
-			console.log(`  held: ${describeCueBatteryHeld(sub.batteryHeld)}. ${sub.batteryHeld.reason}`);
+		if (sub.batteryWaiting) {
+			console.log(
+				`  waiting: ${describeCueBatteryWaiting(sub.batteryWaiting)}. ${sub.batteryWaiting.reason}`
+			);
 		}
 		return;
 	}

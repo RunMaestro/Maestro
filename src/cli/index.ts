@@ -2141,14 +2141,14 @@ registerSubcommands(
 			cueCtrlCmd.cueScreen,
 			{ dataDir: false },
 		],
-		// The pipeline editor's On battery field. With no flag it prints the choice
-		// and anything the subscription holds now.
-		'battery <subscription>': [
-			'Show or set whether a subscription waits for power while this computer is on battery',
+		// The Cue modal's Battery tab, and the pipeline editor's On battery field.
+		// With a name and no flag it prints the choice and any work that waits now.
+		'battery [subscription]': [
+			'List what waits for power while this computer is on battery, or show or set it for one subscription',
 			{
 				'--mode <mode>':
 					'run (never wait), hold (always wait), or auto (follow the Save battery setting; default)',
-				'-a, --agent <id>': 'Disambiguate a name several agents share',
+				'-a, --agent <id>': 'Disambiguate a name several agents share, or list one agent only',
 			},
 			cueCtrlCmd.cueBattery,
 			{ dataDir: false },
@@ -2575,7 +2575,7 @@ registerGroup(
 				'--susfactor-fail-mode <mode>': 'SusFactor fail mode: open, closed, or escalate',
 				'--susfactor-max-chars <n>': 'Max characters scored and injected for external bodies',
 				'--save-battery <boolean>':
-					'On battery, hold heartbeat, scheduled and GitHub agent work until power returns. Saved for this computer, not in cue.yaml; pass it alone',
+					'On battery, heartbeat, scheduled and GitHub agent work, and agent work another Cue run triggers, waits until power returns. Saved for this computer, not in cue.yaml; pass it alone',
 			},
 			cueSettingsSet,
 			{ wrap: addInlinePolicyOptions },

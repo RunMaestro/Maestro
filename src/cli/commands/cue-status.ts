@@ -4,7 +4,7 @@
 
 import { withMaestroClient } from '../services/maestro-client';
 import { exitIfMaestroNotRunning } from '../services/session-command';
-import { describeCueBatteryHeld, type CueBatteryStatus } from '../../shared/cue/battery-hold';
+import { describeCueBatteryWaiting, type CueBatteryStatus } from '../../shared/cue/battery-hold';
 import { formatCountNoun } from '../../shared/formatters';
 import { isCueStartFailureReason } from '../../shared/cue/lease-reason';
 
@@ -24,11 +24,14 @@ function printBattery(battery: CueBatteryStatus): void {
 	console.log(
 		`Save battery: ${battery.saveBattery ? 'on' : 'off'} (this computer is ${battery.onBattery ? 'on battery' : 'plugged in'})`
 	);
-	if (battery.held.length === 0) return;
-	console.log(`Held: ${formatCountNoun(battery.held.length, 'subscription')}`);
-	for (const held of battery.held) {
+	if (battery.subscriptions > 0) {
 		console.log(
-			`  ${held.subscriptionName} (${held.sessionName}): ${describeCueBatteryHeld(held)}. ${held.reason}`
+			`Waiting for power: ${formatCountNoun(battery.subscriptions, 'subscription')} (see \`cue battery\`)`
+		);
+	}
+	for (const waiting of battery.waiting) {
+		console.log(
+			`  ${waiting.subscriptionName} (${waiting.sessionName}): ${describeCueBatteryWaiting(waiting)}. ${waiting.reason}`
 		);
 	}
 }

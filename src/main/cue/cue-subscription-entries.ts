@@ -16,7 +16,7 @@ import { composeCueSubscriptionId } from '../../shared/cue/subscription-id';
 import { cueTurnSettingsOf } from '../../shared/cue/turn-settings';
 import { readCueGateSetting } from '../../shared/cue/gate';
 import type { CueGraphSession } from '../../shared/cue/contracts';
-import type { CueBatteryHeldSubscription } from '../../shared/cue/battery-hold';
+import type { CueBatteryWaitingSubscription } from '../../shared/cue/battery-hold';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import type { CueSubscriptionInfo } from '../web-server/types';
 import type { CueSubscriptionTriggerStat } from './cue-db';
@@ -69,7 +69,7 @@ export function formatCueSchedule(sub: {
  * subscription and its base name, so each fan-out target reports its own
  * health. A reader without the engine passes none and every row reads "ok".
  *
- * `batteryHeld` is what the engine keeps waiting for power
+ * `batteryWaiting` is what the engine keeps waiting for power
  * (`getBatteryStatus()`), keyed by the agent whose trigger fired.
  */
 export function toCueSubscriptionInfos(
@@ -77,7 +77,7 @@ export function toCueSubscriptionInfos(
 	sessionId?: string,
 	triggerStats: readonly CueSubscriptionTriggerStat[] = [],
 	failureStreaks: readonly CueFailureStreak[] = [],
-	batteryHeld: readonly CueBatteryHeldSubscription[] = []
+	batteryWaiting: readonly CueBatteryWaitingSubscription[] = []
 ): CueSubscriptionInfo[] {
 	const filtered =
 		typeof sessionId === 'string' && sessionId.length > 0
@@ -91,9 +91,9 @@ export function toCueSubscriptionInfos(
 	for (const streak of failureStreaks) {
 		streaksByKey.set(`${streak.sessionId}\u0000${streak.subscriptionName}`, streak);
 	}
-	const heldByKey = new Map<string, CueBatteryHeldSubscription>();
-	for (const held of batteryHeld) {
-		heldByKey.set(`${held.sessionId}\u0000${held.subscriptionName}`, held);
+	const waitingByKey = new Map<string, CueBatteryWaitingSubscription>();
+	for (const waiting of batteryWaiting) {
+		waitingByKey.set(`${waiting.sessionId}\u0000${waiting.subscriptionName}`, waiting);
 	}
 	const subs: CueSubscriptionInfo[] = [];
 	for (const session of filtered) {
@@ -101,7 +101,7 @@ export function toCueSubscriptionInfos(
 			const gate = readCueGateSetting(sub);
 			const stat = statsByKey.get(`${session.sessionId}\u0000${sub.name}`);
 			const streak = streaksByKey.get(`${session.sessionId}\u0000${sub.name}`);
-			const held = heldByKey.get(`${session.sessionId}\u0000${sub.name}`);
+			const waiting = waitingByKey.get(`${session.sessionId}\u0000${sub.name}`);
 			subs.push({
 				// No stable per-subscription id in YAML; compose one from
 				// session + pipeline + name. Names are unique within a
@@ -128,13 +128,13 @@ export function toCueSubscriptionInfos(
 					? { injectionThreshold: sub.injection_threshold }
 					: {}),
 				...(sub.on_battery ? { onBattery: sub.on_battery } : {}),
-				...(held
+				...(waiting
 					? {
-							batteryHeld: {
-								heldSince: held.heldSince,
-								fires: held.fires,
-								runs: held.runs,
-								reason: held.reason,
+							batteryWaiting: {
+								waitingSince: waiting.waitingSince,
+								fires: waiting.fires,
+								runs: waiting.runs,
+								reason: waiting.reason,
 							},
 						}
 					: {}),

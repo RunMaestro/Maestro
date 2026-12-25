@@ -1610,11 +1610,11 @@ describe('web-server/web-server-factory', () => {
 		});
 
 		it('names what waits for power on the subscription that holds it', async () => {
-			const held = {
+			const waiting = {
 				sessionId: 'agent-1',
 				sessionName: 'Demo',
 				subscriptionName: 'Beat',
-				heldSince: 1,
+				waitingSince: 1,
 				fires: 3,
 				runs: 1,
 				reason: 'Waiting for power.',
@@ -1635,16 +1635,16 @@ describe('web-server/web-server-factory', () => {
 				getCueStatus: () => ({
 					enabled: true,
 					leaseBlockedReason: null,
-					battery: { saveBattery: true, onBattery: true, held: [held] },
+					battery: { saveBattery: true, onBattery: true, subscriptions: 1, waiting: [waiting] },
 				}),
 			});
 			const [beat, other] = await callback();
 			expect(beat).toMatchObject({
 				onBattery: 'hold',
-				batteryHeld: { heldSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
+				batteryWaiting: { waitingSince: 1, fires: 3, runs: 1, reason: 'Waiting for power.' },
 			});
 			expect(other).not.toHaveProperty('onBattery');
-			expect(other).not.toHaveProperty('batteryHeld');
+			expect(other).not.toHaveProperty('batteryWaiting');
 		});
 
 		it('flattens engine graph data into CueSubscriptionInfo[] without any IPC bounce', async () => {

@@ -474,6 +474,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'cue screen': ['maestro-cli cue screen "PR opened" --mode on --threshold 0.8'],
 	'cue battery': [
+		'maestro-cli cue battery',
 		'maestro-cli cue battery "Nightly review"',
 		'maestro-cli cue battery "Deadline check" --mode run',
 	],

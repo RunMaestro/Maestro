@@ -39,12 +39,13 @@ describe('cueStatus command', () => {
 					battery: {
 						saveBattery: true,
 						onBattery: true,
-						held: [
+						subscriptions: 4,
+						waiting: [
 							{
 								sessionId: 'a1',
 								sessionName: 'Demo',
 								subscriptionName: 'Beat',
-								heldSince: 1,
+								waitingSince: 1,
 								fires: 3,
 								runs: 1,
 								reason: 'Waiting for power.',
@@ -59,8 +60,8 @@ describe('cueStatus command', () => {
 		expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 			'Cue engine: running',
 			'Save battery: on (this computer is on battery)',
-			'Held: 1 subscription',
-			'  Beat (Demo): 3 fires held, 1 run on power. Waiting for power.',
+			'Waiting for power: 4 subscriptions (see `cue battery`)',
+			'  Beat (Demo): 1 run waiting (3 fires). Waiting for power.',
 		]);
 	});
 

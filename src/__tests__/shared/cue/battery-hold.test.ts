@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	cueBatteryHoldItemKey,
 	cueWaitsForPower,
-	describeCueBatteryHeld,
+	describeCueBatteryWaiting,
 	parseCueOnBattery,
 	writeCueOnBatteryField,
 } from '../../../shared/cue/battery-hold';
@@ -35,7 +35,6 @@ describe('cueWaitsForPower', () => {
 
 	it.each<CueEventType>([
 		'time.once',
-		'cli.trigger',
 		'webhook.received',
 		'agent.completed',
 		'file.changed',
@@ -54,7 +53,16 @@ describe('cueWaitsForPower', () => {
 
 	it('never holds an event that must run when it fires, whatever is written', () => {
 		expect(waits({ event: 'time.once', on_battery: 'hold' })).toBe(false);
-		expect(waits({ event: 'cli.trigger', on_battery: 'hold' })).toBe(false);
+		expect(waits({ event: 'plugin.event', on_battery: 'hold' })).toBe(false);
+	});
+
+	it('covers agent work that a Cue run started by name, whatever its event', () => {
+		const started = (sub: Policy, saveBattery = true) => cueWaitsForPower(sub, saveBattery, true);
+		expect(started({ event: 'cli.trigger' })).toBe(true);
+		expect(started({ event: 'file.changed' })).toBe(true);
+		expect(started({ event: 'cli.trigger' }, false)).toBe(false);
+		expect(started({ event: 'cli.trigger', on_battery: 'run' })).toBe(false);
+		expect(started({ event: 'cli.trigger', action: 'command' })).toBe(false);
 	});
 });
 
@@ -71,6 +79,14 @@ describe('cueBatteryHoldItemKey', () => {
 			key('github.pull_request', { repo: 'octo/demo', number }, id);
 		expect(pr(1, 'a')).not.toBe(pr(2, 'b'));
 		expect(pr(1, 'a')).toBe(pr(1, 'c'));
+	});
+
+	it('makes two triggers one run only when they carry the same prompt', () => {
+		const trigger = (cliPrompt?: string) =>
+			key('cli.trigger', { manual: true, ...(cliPrompt ? { cliPrompt } : {}) }, `${Math.random()}`);
+		expect(trigger()).toBe(trigger());
+		expect(trigger('a')).toBe(trigger('a'));
+		expect(trigger('a')).not.toBe(trigger('b'));
 	});
 
 	it('keeps events it knows nothing about apart', () => {
@@ -92,6 +108,7 @@ describe('on_battery', () => {
 	});
 
 	it('says how many fires became how many runs', () => {
-		expect(describeCueBatteryHeld({ fires: 3, runs: 1 })).toBe('3 fires held, 1 run on power');
+		expect(describeCueBatteryWaiting({ fires: 3, runs: 1 })).toBe('1 run waiting (3 fires)');
+		expect(describeCueBatteryWaiting({ fires: 2, runs: 2 })).toBe('2 runs waiting');
 	});
 });

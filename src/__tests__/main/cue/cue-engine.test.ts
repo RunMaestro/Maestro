@@ -3671,6 +3671,40 @@ describe('CueEngine', () => {
 		});
 	});
 
+	describe('triggerSubscription from a Cue run', () => {
+		it('records which subscription fired it, and leaves a person out', async () => {
+			mockLoadCueConfig.mockReturnValue(
+				createMockConfig({
+					settings: makeSettings({ max_concurrent: 3 }),
+					subscriptions: [
+						{ name: 'caller', event: 'cli.trigger', enabled: true, prompt: 'x' },
+						{ name: 'started', event: 'cli.trigger', enabled: true, prompt: 'x' },
+					],
+				})
+			);
+			const onCueRun = vi.fn(() => new Promise<never>(() => {}));
+			const engine = new CueEngine(createMockDeps({ onCueRun }));
+			await engine.start();
+
+			engine.triggerSubscription('caller');
+			const { runId, sessionId } = engine.getActiveRuns()[0];
+			engine.triggerSubscription('started', undefined, undefined, { origin: { runId } });
+			engine.triggerSubscription('started', undefined, undefined, { origin: { runId: 'gone' } });
+
+			const origins = onCueRun.mock.calls.map(
+				(call: unknown[]) =>
+					(call[0] as { event: { payload: Record<string, unknown> } }).event.payload.startedByCue
+			);
+			expect(origins).toEqual([
+				undefined,
+				{ runId, sessionId, subscriptionName: 'caller' },
+				{ runId: 'gone' },
+			]);
+
+			engine.stop();
+		});
+	});
+
 	describe('triggerSubscription with sourceAgentId', () => {
 		it('should include sourceAgentId in the event payload', async () => {
 			const config = createMockConfig({

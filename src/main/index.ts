@@ -889,11 +889,19 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
 	// feature. The web handler reports the thrown message to the caller.
-	triggerCueSubscription: (subscriptionName, prompt, sourceAgentId) => {
+	triggerCueSubscription: (subscriptionName, prompt, sourceAgentId, origin) => {
 		requireEncoreFeature(store, 'maestroCue', CUE_DISABLED_MESSAGE);
-		if (!cueEngine) return false;
-		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
+		if (!cueEngine) return { success: false };
+		let waitingForPower = false;
+		const success = cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId, {
+			origin,
+			onWaiting: () => {
+				waitingForPower = true;
+			},
+		});
+		return waitingForPower ? { success, waitingForPower } : { success };
 	},
+	getCueBattery: () => (cueEngine?.isEnabled() ? cueEngine.getBatteryList() : null),
 	getCueStatus: () => ({
 		enabled: cueEngine?.isEnabled() ?? false,
 		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
@@ -2355,7 +2363,7 @@ app
 									? 'Cue is saving battery'
 									: 'Cue stopped saving battery',
 							message: payload.message,
-							clickAction: { kind: 'open-surface', surface: 'cue' },
+							clickAction: { kind: 'open-surface', surface: 'cue', tab: 'battery' },
 						});
 					}
 					const streakToast = failureStreakToast(payload);

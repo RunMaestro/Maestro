@@ -2,6 +2,8 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
 } from '../../shared/group-chat-workflow-types';
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../shared/cue/trigger-origin';
 import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
 import type { PianolaQueueControl } from '../../shared/pianola/pianola-dispatch';
 import type {
@@ -131,7 +133,7 @@ import type {
 	CueGateWriteResult,
 } from '../../shared/cue/gate';
 import type {
-	CueBatteryHeldSubscription,
+	CueBatteryWaitingSubscription,
 	CueBatteryStatus,
 	CueOnBattery,
 	CueOnBatteryWriteResult,
@@ -1960,7 +1962,10 @@ export interface CueSubscriptionInfo {
 	 *  setting. Set with `set_cue_subscription_on_battery`. */
 	onBattery?: CueOnBattery;
 	/** Present while this subscription has work waiting for power. */
-	batteryHeld?: Pick<CueBatteryHeldSubscription, 'heldSince' | 'fires' | 'runs' | 'reason'>;
+	batteryWaiting?: Pick<
+		CueBatteryWaitingSubscription,
+		'waitingSince' | 'fires' | 'runs' | 'reason'
+	>;
 	lastTriggered?: number;
 	triggerCount: number;
 	/** The run's model choice, when the subscription sets one. */
@@ -2042,8 +2047,12 @@ export type GetCueActivityCallback = (
 export type TriggerCueSubscriptionCallback = (
 	subscriptionName: string,
 	prompt?: string,
-	sourceAgentId?: string
-) => Promise<boolean>;
+	sourceAgentId?: string,
+	/** Set when a Cue run fired the trigger, not a person. */
+	origin?: CueTriggerOrigin
+) => Promise<CueTriggerOutcome>;
+/** What every Cue subscription does on battery. Null when the engine is not running. */
+export type GetCueBatteryCallback = () => Promise<CueBatteryList | null>;
 export type CueParityActionCallback = (
 	action: string,
 	payload: Record<string, unknown>,

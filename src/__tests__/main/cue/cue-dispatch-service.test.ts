@@ -111,7 +111,22 @@ describe('createCueDispatchService', () => {
 			expect(holdOnBattery).not.toHaveBeenCalled();
 		});
 
-		it('never holds a manual run', () => {
+		it('asks about a run that another Cue run fired by name', () => {
+			const { deps, executeRun } = makeDeps();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, holdOnBattery });
+			const event = createCueEvent('cli.trigger', 'my-sub', {
+				manual: true,
+				startedByCue: { runId: 'run-1' },
+			});
+
+			expect(svc.dispatchSubscription('owner', makeSub(), event, 'src')).toBe(1);
+
+			expect(holdOnBattery).toHaveBeenCalledTimes(1);
+			expect(executeRun).not.toHaveBeenCalled();
+		});
+
+		it('never holds a run a person asked for', () => {
 			const { deps, executeRun } = makeDeps();
 			const holdOnBattery = vi.fn(() => true);
 			const svc = createCueDispatchService({ ...deps, holdOnBattery });

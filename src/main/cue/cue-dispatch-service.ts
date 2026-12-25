@@ -32,6 +32,7 @@ import {
 	type CueInjectionScreenPlan,
 	type CueInjectionTarget,
 } from '../../shared/cue/injection-screen';
+import { isStartedByCue } from '../../shared/cue/battery-hold';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { captureException } from '../utils/sentry';
 import { hashInjectionTargets, type CueInjectionQuarantine } from './cue-injection-quarantine';
@@ -563,11 +564,12 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			// Durable fan-out has no atomic admission contract in this API version.
 			if (isDurableCueEvent(event) && sub.fan_out?.length) return 0;
 			// A held event counts as accepted: its source may record it as
-			// handled, and it runs (and is counted below) when power is back.
+			// handled, and it runs (and is counted below) when power is back. A
+			// manual run is a person asking, unless another Cue run fired it.
 			if (
 				!skipBatteryHold &&
 				!approval &&
-				event.payload.manual !== true &&
+				(event.payload.manual !== true || isStartedByCue(event)) &&
 				deps.holdOnBattery?.({
 					sessionId: ownerSessionId,
 					subscription: sub,

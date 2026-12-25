@@ -31,7 +31,8 @@ import {
 	CUE_BATTERY_RELEASE_REASON,
 	cueBatteryHoldItemKey,
 	cueWaitsForPower,
-	type CueBatteryHeldSubscription,
+	isStartedByCue,
+	type CueBatteryWaitingSubscription,
 	type CueBatteryStatus,
 } from '../../shared/cue/battery-hold';
 import { formatCountNoun } from '../../shared/formatters';
@@ -111,6 +112,8 @@ export interface CueBatteryHold {
 	hold(dispatch: CueHoldableDispatch): boolean;
 	/** Drop what an agent has waiting: it, or its cue.yaml, is gone. */
 	clearSession(sessionId: string): void;
+	/** Whether this event is one of those waiting. */
+	isWaiting(eventId: string): boolean;
 	getStatus(): CueBatteryStatus;
 }
 
@@ -153,18 +156,23 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 		lastLookAt = now;
 	}
 
-	function waits(sub: CueSubscription): boolean {
-		return onBattery && cueWaitsForPower(sub, deps.isSaveBatteryOn());
+	/** Without an event: whether the subscription's own trigger waits. */
+	function waits(sub: CueSubscription, event?: CueEvent | null): boolean {
+		return (
+			onBattery &&
+			cueWaitsForPower(sub, deps.isSaveBatteryOn(), event ? isStartedByCue(event) : false)
+		);
 	}
+
+	const waitingSubscriptions = () =>
+		onBattery ? deps.getWiredSubscriptions().filter(({ subscription }) => waits(subscription)) : [];
 
 	/** Tell the user once when a hold starts and once when it ends. */
 	function announce(): void {
-		const waiting = onBattery
-			? deps.getWiredSubscriptions().filter(({ subscription }) => waits(subscription))
-			: [];
+		const waiting = waitingSubscriptions();
 		if (waiting.length > 0 && !announced) {
 			announced = true;
-			const message = `${formatCountNoun(waiting.length, 'subscription')} will wait for power. What they miss starts when this computer is plugged in again.`;
+			const message = `${formatCountNoun(waiting.length, 'subscription')} wait for power. What they miss starts when this computer is plugged in again.`;
 			deps.onLog('cue', `[CUE] On battery: ${message}`, {
 				type: 'batteryHoldStarted',
 				sessionId: waiting[0].sessionId,
@@ -180,8 +188,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			const count = waitingRows().length;
 			const message =
 				count === 0
-					? 'Nothing was held.'
-					: `${formatCountNoun(count, 'held run')} will start, spread out.`;
+					? 'Nothing was waiting.'
+					: `${formatCountNoun(count, 'waiting run')} will start, spread out.`;
 			const sessionId =
 				held.values().next().value?.sessionId ?? deps.getWiredSubscriptions()[0]?.sessionId ?? '';
 			deps.onLog('cue', `[CUE] Battery hold ended: ${message}`, {
@@ -196,7 +204,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 		held.delete(holdKey(row));
 		safeRemoveBatteryHold(row);
 		deps.onLog('cue', `[CUE] "${row.subscriptionName}" is no longer waiting for power`, {
-			type: 'batteryHeldChanged',
+			type: 'batteryWaitingChanged',
 			sessionId: row.sessionId,
 			subscriptionName: row.subscriptionName,
 		} satisfies CueLogPayload);
@@ -231,6 +239,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 	function stillWanted(sub: CueSubscription, event: CueEvent): boolean {
 		const { repo } = event.payload;
 		if (sub.event !== event.type) return false;
+		// A trigger by name skipped the filter, and has nothing to filter on.
+		if (event.payload.manual === true) return true;
 		if (sub.repo && repo !== undefined && repo !== sub.repo) return false;
 		return passesFilter(sub, event, deps.onLog);
 	}
@@ -265,12 +275,12 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			if (!sub || !event || !stillWanted(sub, event)) {
 				deps.onLog(
 					'cue',
-					`[CUE] "${row.subscriptionName}" changed, was paused or was removed while it waited for power: its held run is dropped`
+					`[CUE] "${row.subscriptionName}" changed, was paused or was removed while it waited for power: its waiting run is dropped`
 				);
 				remove(row);
 				continue;
 			}
-			if (waits(sub)) continue;
+			if (waits(sub, event)) continue;
 			if (started || !deps.hasQueueRoom(row.sessionId, sub)) {
 				more = true;
 				continue;
@@ -278,7 +288,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			started = true;
 			deps.onLog(
 				'cue',
-				`[CUE] Starting "${row.subscriptionName}", held on battery (${formatCountNoun(row.fires, 'fire')} as one run)`
+				`[CUE] Starting "${row.subscriptionName}", which waited for power (${formatCountNoun(row.fires, 'fire')} as one run)`
 			);
 			// Dispatched before the row goes: a crash in between runs it twice,
 			// where the other order would lose it.
@@ -383,7 +393,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			const saved = held.get(holdKey(key));
 			// One whose checks are being asked has started: this is new work.
 			const prior = saved && !checking.has(saved) ? saved : undefined;
-			if (!waits(subscription)) {
+			if (!waits(subscription, event)) {
 				// This run does the waiting one's work, so that one is not needed.
 				if (prior) remove(prior);
 				return false;
@@ -405,8 +415,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			// One line per held run, not one per missed fire: a five-minute
 			// heartbeat would otherwise write twelve an hour that say nothing new.
 			if (!prior) {
-				deps.onLog('cue', `[CUE] "${subscription.name}" held: ${CUE_BATTERY_HOLD_REASON}`, {
-					type: 'batteryHeldChanged',
+				deps.onLog('cue', `[CUE] "${subscription.name}": ${CUE_BATTERY_HOLD_REASON}`, {
+					type: 'batteryWaitingChanged',
 					sessionId,
 					subscriptionName: subscription.name,
 				} satisfies CueLogPayload);
@@ -421,24 +431,28 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			}
 		},
 
+		isWaiting(eventId: string): boolean {
+			return waitingRows().some((row) => parseHeldEvent(row)?.id === eventId);
+		},
+
 		getStatus(): CueBatteryStatus {
-			const bySubscription = new Map<string, CueBatteryHeldSubscription>();
+			const bySubscription = new Map<string, CueBatteryWaitingSubscription>();
 			for (const row of waitingRows()) {
 				const key = holdKey({ ...row, itemKey: '' });
 				const entry = bySubscription.get(key);
 				if (entry) {
 					entry.fires += row.fires;
 					entry.runs += 1;
-					entry.heldSince = Math.min(entry.heldSince, row.heldSince);
+					entry.waitingSince = Math.min(entry.waitingSince, row.heldSince);
 					continue;
 				}
 				const sub = currentSubscription(row);
-				const waiting = sub ? waits(sub) : onBattery;
+				const waiting = sub ? waits(sub, parseHeldEvent(row)) : onBattery;
 				bySubscription.set(key, {
 					sessionId: row.sessionId,
 					sessionName: deps.getSessionName(row.sessionId) ?? row.sessionId,
 					subscriptionName: row.subscriptionName,
-					heldSince: row.heldSince,
+					waitingSince: row.heldSince,
 					fires: row.fires,
 					runs: 1,
 					reason: waiting ? CUE_BATTERY_HOLD_REASON : CUE_BATTERY_RELEASE_REASON,
@@ -447,7 +461,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			return {
 				saveBattery: deps.isSaveBatteryOn(),
 				onBattery,
-				held: [...bySubscription.values()].sort((a, b) => a.heldSince - b.heldSince),
+				subscriptions: waitingSubscriptions().length,
+				waiting: [...bySubscription.values()].sort((a, b) => a.waitingSince - b.waitingSince),
 			};
 		},
 	};

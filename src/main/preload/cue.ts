@@ -27,6 +27,8 @@ import type {
 	ScheduledTaskCreateInput,
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
+import type { CueOnBattery, CueOnBatteryWriteResult } from '../../shared/cue/battery-hold';
+import type { CueBatteryList } from '../../shared/cue/battery-list';
 import type { CueScreenStatus } from '../../shared/cue/screen-status';
 import type { CueLogPayload } from '../../shared/cue-log-types';
 import type { CueMetrics } from '../cue/cue-metrics';
@@ -101,6 +103,16 @@ export function createCueApi() {
 
 		// Fleet summary for the Dashboard tab (runs by hour, upcoming, chains, attention)
 		getFleetSummary: invoke<[], CueFleetSummary>('getFleetSummary'),
+
+		// What every subscription does on battery, and why (the Battery tab)
+		getBatteryList: invoke<[], CueBatteryList>('getBatteryList'),
+
+		// Set a subscription's `on_battery`; null follows the Save battery setting
+		setSubscriptionOnBattery: (
+			subscriptionId: string,
+			onBattery: CueOnBattery | null
+		): Promise<CueOnBatteryWriteResult> =>
+			ipcRenderer.invoke('cue:setSubscriptionOnBattery', { subscriptionId, onBattery }),
 
 		// What ran in one window of the fleet chart
 		getFleetHourRuns: invoke<

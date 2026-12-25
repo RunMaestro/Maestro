@@ -133,6 +133,7 @@ import type {
 	SetCueSubscriptionInjectionScreenCallback,
 	SetCueSubscriptionOnBatteryCallback,
 	GetCueActivityCallback,
+	GetCueBatteryCallback,
 	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
 	CueParityActionCallback,
@@ -311,6 +312,7 @@ export interface WebServerCallbacks {
 	setCueSubscriptionOnBattery: SetCueSubscriptionOnBatteryCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	getCueFleet: GetCueFleetCallback | null;
+	getCueBattery: GetCueBatteryCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
 	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
@@ -574,7 +576,8 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	}),
 	getCueActivity: () => [],
 	getCueFleet: () => null,
-	triggerCueSubscription: () => false,
+	getCueBattery: () => null,
+	triggerCueSubscription: () => ({ success: false }),
 	getAchievements: () => [],
 	generateDirectorNotesSynopsis: () => ({
 		success: false,

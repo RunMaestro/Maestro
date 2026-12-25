@@ -683,8 +683,8 @@ describe('validateSubscription - on_battery', () => {
 
 	it('refuses it on an event that never waits, where it would do nothing', () => {
 		expect(
-			errs({ name: 'cli', event: 'cli.trigger', prompt: 'x', on_battery: 'hold' }).join('\n')
-		).toMatch(/"on_battery" is not supported on "cli.trigger"/);
+			errs({ name: 'once', event: 'time.once', prompt: 'x', on_battery: 'hold' }).join('\n')
+		).toMatch(/"on_battery" is not supported on "time.once"/);
 	});
 });
 

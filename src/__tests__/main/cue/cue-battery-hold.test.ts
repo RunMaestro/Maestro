@@ -153,7 +153,7 @@ describe('settling on battery', () => {
 		const sub = heartbeat('beat', { on_battery: 'hold' });
 		await pass(CUE_BATTERY_SETTLE_MS * 3);
 		expect(send(sub)).toBe(false);
-		expect(service.getStatus()).toMatchObject({ onBattery: false, held: [] });
+		expect(service.getStatus()).toMatchObject({ onBattery: false, waiting: [] });
 		expect(notices()).toEqual([]);
 	});
 });
@@ -168,7 +168,7 @@ describe('release', () => {
 		const sub = heartbeat('beat');
 		await onSettledBattery();
 		for (let i = 0; i < 8; i++) expect(send(sub)).toBe(true);
-		expect(service.getStatus().held).toMatchObject([{ fires: 8, runs: 1 }]);
+		expect(service.getStatus().waiting).toMatchObject([{ fires: 8, runs: 1 }]);
 
 		await setPower(false);
 		await pass(CUE_BATTERY_SETTLE_MS - 1_000);
@@ -176,9 +176,34 @@ describe('release', () => {
 		await pass(10 * 60_000);
 		expect(dispatched).toHaveLength(1);
 		expect(dispatched[0].event.payload.heldOnBattery).toMatchObject({ fires: 8 });
-		expect(service.getStatus().held).toEqual([]);
+		expect(service.getStatus().waiting).toEqual([]);
 		expect(rows.size).toBe(0);
 		expect(notices()).toEqual(['batteryHoldStarted', 'batteryHoldEnded']);
+	});
+
+	it('releases what a Cue run triggered with the prompt it was given, past its filter', async () => {
+		const sub = heartbeat('report', { event: 'cli.trigger', filter: { repo: 'octo/demo' } });
+		await onSettledBattery();
+		const triggered = {
+			sessionId: 'session-1',
+			subscription: sub,
+			event: createEvent({
+				id: 'evt-triggered',
+				type: 'cli.trigger',
+				payload: { manual: true, cliPrompt: 'Week 12', startedByCue: { runId: 'run-1' } },
+			}),
+			sourceSessionName: 'Demo agent',
+			promptOverride: 'Week 12',
+		};
+		expect(service.hold(triggered)).toBe(true);
+		expect(service.isWaiting('evt-triggered')).toBe(true);
+		expect(service.isWaiting('evt-other')).toBe(false);
+		expect(service.getStatus()).toMatchObject({ subscriptions: 1, waiting: [{ runs: 1 }] });
+
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched).toMatchObject([{ promptOverride: 'Week 12' }]);
+		expect(service.isWaiting('evt-triggered')).toBe(false);
 	});
 
 	it('keeps every pull request, because the poller reports each only once', async () => {
@@ -186,7 +211,7 @@ describe('release', () => {
 		await onSettledBattery();
 		send(sub, { repo: 'octo/demo', number: 1 });
 		send(sub, { repo: 'octo/demo', number: 2 });
-		expect(service.getStatus().held).toMatchObject([{ fires: 2, runs: 2 }]);
+		expect(service.getStatus().waiting).toMatchObject([{ fires: 2, runs: 2 }]);
 		await setPower(false);
 		await pass(10 * 60_000);
 		expect(dispatched.map((d) => d.event.payload.number)).toEqual([1, 2]);
@@ -255,7 +280,7 @@ describe('release', () => {
 		await setPower(true);
 		await pass(10 * 60_000);
 		expect(dispatched).toHaveLength(1);
-		expect(service.getStatus().held).toHaveLength(1);
+		expect(service.getStatus().waiting).toHaveLength(1);
 	});
 
 	it('releases on battery when the setting is switched off', async () => {
@@ -305,7 +330,7 @@ describe('restart', () => {
 		service.start();
 		await pass(5 * 60_000);
 		loaded = true;
-		expect(service.getStatus().held).toMatchObject([{ subscriptionName: 'beat', fires: 1 }]);
+		expect(service.getStatus().waiting).toMatchObject([{ subscriptionName: 'beat', fires: 1 }]);
 		await pass(5 * 60_000);
 		expect(notices()).toEqual(['batteryHoldStarted']);
 		expect(dispatched).toHaveLength(0);
@@ -325,7 +350,7 @@ describe('restart', () => {
 		await setPower(false);
 		await pass(CUE_BATTERY_SETTLE_MS + 60_000);
 		expect(dispatched).toHaveLength(1);
-		expect(service.getStatus().held).toEqual([]);
+		expect(service.getStatus().waiting).toEqual([]);
 		expect(rows.size).toBe(1);
 
 		// Cue stops before the gate answers, so the next start runs it.
@@ -364,6 +389,6 @@ describe('restart', () => {
 		send(sub);
 		service.clearSession('session-1');
 		expect(rows.size).toBe(0);
-		expect(service.getStatus().held).toEqual([]);
+		expect(service.getStatus().waiting).toEqual([]);
 	});
 });

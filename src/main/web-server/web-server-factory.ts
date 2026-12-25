@@ -4,6 +4,8 @@ import type { ConfirmQueueItem, ReleaseQueueItem } from '../stores/queue-item-re
  * Extracted from main/index.ts for better modularity.
  */
 
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../shared/cue/trigger-origin';
 import { randomUUID } from 'crypto';
 import { BrowserWindow } from 'electron';
 import { WebServer, type WebServerOptions } from './WebServer';
@@ -103,8 +105,11 @@ export interface WebServerFactoryDependencies {
 	triggerCueSubscription?: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => boolean;
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => CueTriggerOutcome;
+	/** What every subscription does on battery, for `maestro-cli cue battery`. Null when the engine is off. */
+	getCueBattery?: () => CueBatteryList | null;
 	/** Direct CUE engine status (enabled, leaseBlockedReason, battery hold) - bypasses renderer IPC round-trip. */
 	getCueStatus?: () => {
 		enabled: boolean;

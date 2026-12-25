@@ -180,6 +180,7 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline', label: 'Pipeline Graph' },
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
+	{ id: 'battery', label: 'Battery' },
 	{ id: 'backup', label: 'Backup' },
 	{ id: 'safety', label: 'Safety' },
 ];
@@ -190,6 +191,7 @@ export type CueSurfaceTabId =
 	| 'pipeline'
 	| 'pipeline-list'
 	| 'activity'
+	| 'battery'
 	| 'backup'
 	| 'safety';
 

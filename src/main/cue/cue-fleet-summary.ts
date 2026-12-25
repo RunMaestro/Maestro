@@ -10,6 +10,12 @@
 
 import type { CueGraphSession, CueRunStatus, CueSessionStatus } from '../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
+import type { CueBatteryStatus } from '../../shared/cue/battery-hold';
+import {
+	buildCueBatteryList,
+	CUE_BATTERY_LIST_DAYS,
+	type CueBatteryList,
+} from '../../shared/cue/battery-list';
 import {
 	CUE_FLEET_OBSERVED_EDGE_DAYS,
 	CUE_FLEET_PAST_HOURS,
@@ -36,6 +42,7 @@ import {
 	getCueFleetRunBuckets,
 	getCueFleetSubscriptionRuns,
 	getCueObservedChainEdges,
+	getCueObservedTriggers,
 	getCueSubscriptionTriggerStats,
 } from './cue-db';
 
@@ -67,6 +74,8 @@ export interface CueFleetSources {
 	getAgents: () => ReadonlyArray<{ id: string; name: string; projectRoot?: string }>;
 	/** The engine's next fire for one subscription on its owner, or null when it has none. */
 	getNextFireAt: (sessionId: string, subscriptionName: string) => number | null;
+	/** What waits for power now (the engine's `getBatteryStatus()`). */
+	getBatteryStatus: () => CueBatteryStatus;
 	/** Whether run history can be read (the engine's connection, or a read-only one while Cue is off). */
 	isHistoryAvailable: () => boolean;
 }
@@ -265,7 +274,49 @@ export function getCueFleetSummary(
 		chains,
 		flows: applyCueAttentionToFlows(flows, attention),
 		attention,
+		battery: sources.getBatteryStatus(),
 	};
+}
+
+/** Subscriptions a week of run time is read for: far more than any fleet has. */
+const BATTERY_LIST_RUN_LIMIT = 5000;
+
+/**
+ * What every subscription does on battery, and why. Shares the fleet's view of
+ * who owns a subscription, which agents it runs on and what it chains to.
+ */
+export function getCueBatteryList(
+	sources: Pick<CueFleetSources, 'getStatus' | 'getGraphData' | 'getAgents' | 'getBatteryStatus'>,
+	nowMs: number = Date.now()
+): CueBatteryList {
+	const graph = sources.getGraphData();
+	const agents = fleetAgents(sources.getStatus(), graph, sources.getAgents());
+	const sinceMs = nowMs - CUE_BATTERY_LIST_DAYS * DAY_MS;
+	const runs = new Map<string, { runs: number; runtimeMs: number }>();
+	for (const row of getCueFleetSubscriptionRuns({
+		sinceMs,
+		untilMs: nowMs + 1,
+		includeHeartbeats: true,
+		limit: BATTERY_LIST_RUN_LIMIT,
+	})) {
+		// The output phase is the same run's second half: its time counts, a run does not.
+		const name = row.outputPhase
+			? baseSubscriptionName(row.subscriptionName)
+			: row.subscriptionName;
+		const key = cueRunKey(row.sessionId, name);
+		const total = runs.get(key) ?? { runs: 0, runtimeMs: 0 };
+		runs.set(key, {
+			runs: total.runs + (row.outputPhase ? 0 : row.runs),
+			runtimeMs: total.runtimeMs + row.runtimeMs,
+		});
+	}
+	return buildCueBatteryList({
+		fleetSubs: resolveCueFleetSubscriptions(graph, agents),
+		agents,
+		status: sources.getBatteryStatus(),
+		runs,
+		triggers: getCueObservedTriggers(sinceMs),
+	});
 }
 
 /**

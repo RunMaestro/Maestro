@@ -1,4 +1,6 @@
 import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
+import type { CueBatteryList } from '../../../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../../../shared/cue/trigger-origin';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -543,8 +545,10 @@ export interface MessageHandlerCallbacks {
 	triggerCueSubscription: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => Promise<boolean>;
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => Promise<CueTriggerOutcome>;
+	getCueBattery?: () => Promise<CueBatteryList | null>;
 	listCuePipelines: () => Promise<{ pipelines: unknown[] }>;
 	getCuePipeline: (identifier: string) => Promise<unknown | null>;
 	setCuePipeline: (

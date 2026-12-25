@@ -20,6 +20,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
 import type { CueRunStatus } from '../../shared/cue/contracts';
+import type { CueObservedTrigger } from '../../shared/cue/battery-list';
 import type {
 	CuePendingEscalationStatus,
 	CuePolicyChokePoint,
@@ -2138,6 +2139,44 @@ export function getCueObservedChainEdges(sinceMs: number): Array<{
 		runs: row.runs,
 		lastAtMs: row.last_at,
 	}));
+}
+
+/**
+ * Every subscription a Cue run started with `cue trigger` since `sinceMs`, with
+ * the subscription that fired it. The engine writes `startedByCue` on the event,
+ * so a trigger fired from inside a script is seen too. `instr` keeps the JSON
+ * parse to the few rows that carry it.
+ */
+export function getCueObservedTriggers(sinceMs: number): CueObservedTrigger[] {
+	const reader = historyDb();
+	if (!reader) return [];
+	const caller = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.startedByCue.sessionId') END`;
+	const callerSub = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.startedByCue.subscriptionName') END`;
+	const rows = reader
+		.prepare(
+			`SELECT DISTINCT ${caller} AS caller_session, ${callerSub} AS caller_sub,
+				session_id, subscription_name
+			FROM cue_events
+			WHERE created_at >= ? AND instr(payload, '"startedByCue":') > 0`
+		)
+		.all(sinceMs) as Array<{
+		caller_session: string | null;
+		caller_sub: string | null;
+		session_id: string;
+		subscription_name: string;
+	}>;
+	return rows.flatMap((row) =>
+		row.caller_session && row.caller_sub
+			? [
+					{
+						callerSessionId: row.caller_session,
+						callerSubscription: row.caller_sub,
+						startedSessionId: row.session_id,
+						startedSubscription: row.subscription_name,
+					},
+				]
+			: []
+	);
 }
 
 /**

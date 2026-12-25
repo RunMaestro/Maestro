@@ -30,6 +30,7 @@ import {
 	getCueFleetRunBuckets,
 	getCueFleetSubscriptionRuns,
 	getCueObservedChainEdges,
+	getCueObservedTriggers,
 	getCueSubscriptionTriggerStats,
 	isCueHistoryReadable,
 } from '../../../main/cue/cue-db';
@@ -430,6 +431,36 @@ describe.skipIf(!canLoadNodeSqlite())('Cue fleet reads (real SQLite)', () => {
 		it('searches by the window rather than walking the table', () => {
 			const plan = planOf(() => getCueFleetSubscriptionRuns(window), [0, 1, 500]);
 			expect(plan).toMatch(/SEARCH cue_events USING (COVERING )?INDEX/);
+		});
+	});
+
+	describe('getCueObservedTriggers', () => {
+		it('names each caller once per subscription it started, inside the window', () => {
+			const by = (subscriptionName?: string) =>
+				JSON.stringify({
+					manual: true,
+					startedByCue: {
+						runId: 'r',
+						...(subscriptionName && { sessionId: 'alpha', subscriptionName }),
+					},
+				});
+			const started = { type: 'cli.trigger', sessionId: 'bravo', subscriptionName: 'Report' };
+			seed({ ...started, id: 'old', at: BASE_MS - DAY, payload: by('Old caller') });
+			seed({ ...started, id: 'one', at: BASE_MS, payload: by('Collect') });
+			seed({ ...started, id: 'two', at: BASE_MS + MIN, payload: by('Collect') });
+			// The run had ended before the engine could name it.
+			seed({ ...started, id: 'nameless', at: BASE_MS + MIN, payload: by() });
+			seed({ ...started, id: 'person', at: BASE_MS + MIN, payload: '{"manual":true}' });
+			seed({ ...started, id: 'broken', at: BASE_MS + MIN, payload: '{"startedByCue":' });
+
+			expect(getCueObservedTriggers(BASE_MS)).toEqual([
+				{
+					callerSessionId: 'alpha',
+					callerSubscription: 'Collect',
+					startedSessionId: 'bravo',
+					startedSubscription: 'Report',
+				},
+			]);
 		});
 	});
 

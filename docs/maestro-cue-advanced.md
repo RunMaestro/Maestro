@@ -593,17 +593,25 @@ Cue also limits failures in a row, runs per chain, chain depth, runs per hour, r
 
 ## Saving battery
 
-Cue can hold agent work while your computer runs on battery and start it when power returns. It is off by default. Turn on **Save battery** in Settings > Plugins > Maestro Cue, or run:
+Cue can make agent work wait while your computer runs on battery and start it when power returns. It is off by default. Turn on **Save battery** in Settings > Plugins > Maestro Cue, or run:
 
 ```bash
 maestro-cli cue settings set --save-battery true
 ```
 
-The setting belongs to this computer. Cue never writes `cue.yaml` to hold or release work.
+The setting belongs to this computer. Cue never writes `cue.yaml` to make work wait or to start it.
 
-| Waits for power                                                                    | Still runs                                                                                                                                                    |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent prompts and Auto Runs from `time.heartbeat`, `time.scheduled` and `github.*` | `command` and `notify` actions, `time.once`, `cli.trigger`, webhooks, `agent.completed` chains, file and task triggers, presence events, and every manual run |
+| Waits for power                                                                                                                                       | Still runs                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent prompts and Auto Runs from `time.heartbeat`, `time.scheduled` and `github.*`, and any agent work that another Cue run starts with `cue trigger` | `command` and `notify` actions, `time.once`, webhooks, `agent.completed` chains, file and task triggers, presence events, and every run you start yourself |
+
+**Check the list before you rely on it.** The **Battery** tab of the Cue window shows every subscription, grouped by pipeline and agent: whether it waits, why, and how long it ran in the last 7 days. It works while plugged in and with Save battery off, and you can change a subscription's choice there. **See what waits** in the settings opens it. The CLI prints the same list:
+
+```bash
+maestro-cli cue battery
+```
+
+**A command can start an agent.** Commands keep running on battery, so the list marks each one that still starts agent work: it sends an agent a message, a subscription chained to it runs an agent, its text calls `maestro-cli dispatch`, `send` or `ask`, or one of its runs fired `cue trigger` in the last 7 days. Work that a command starts with `cue trigger` waits like any other agent work; the command itself does not. A script that starts an agent in another way is not detected, so look at the run time too.
 
 **One subscription can choose for itself** with `on_battery`:
 
@@ -622,17 +630,18 @@ The setting belongs to this computer. Cue never writes `cue.yaml` to hold or rel
   on_battery: hold # always waits, also while Save battery is off
 ```
 
-In the pipeline editor this is the **On battery** field on the trigger. From the CLI it is `maestro-cli cue battery <sub> --mode run|hold|auto`.
+You can set it in the Battery tab, or in the pipeline editor with the **On battery** field on the trigger. From the CLI it is `maestro-cli cue battery <sub> --mode run|hold|auto`.
 
 Things to know:
 
-- **A bumped cable does nothing.** The power source must stay changed for 2 minutes before Cue holds or releases anything. A change that happened while the computer slept counts at once.
+- **A bumped cable does nothing.** The power source must stay changed for 2 minutes before anything waits or starts. A change that happened while the computer slept counts at once.
 - **A run in progress finishes**, and so does work already in the queue.
 - **Missed fires become one run.** Eight missed heartbeats start one run on power. GitHub items are the exception: each pull request or issue is kept, because the poller reports it only once. An agent keeps at most `queue_size` of them and drops the oldest first.
-- **Held runs start spread out**, oldest first, 15 seconds apart, and only when the agent has nothing queued.
-- **Held work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, or change its filter or repo so that an item no longer matches, that held work is dropped on release.
-- **You can see what waits.** The Dashboard, `maestro-cli cue list` and `maestro-cli cue status` name each held subscription and the reason. Maestro shows one notice when the hold starts and one when it ends.
-- **The standalone engine never holds.** `maestro-cli cue engine` cannot read the power source, so it treats the computer as plugged in.
+- **Waiting runs start spread out**, oldest first, 15 seconds apart, and only when the agent has nothing queued.
+- **Waiting work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, or change its filter or repo so that an item no longer matches, that work is dropped when power returns.
+- **You can see what waits now.** On battery, the Dashboard says how many subscriptions wait ("12 waiting: on battery"); click it for the list. `maestro-cli cue list` and `maestro-cli cue status` name each run that is due and the reason. "Waiting" is not the same as paused or suspended: nobody switched these off. Maestro shows one notice when the wait starts and one when it ends.
+- **`cue trigger` tells you.** From a Cue run on battery it succeeds and reports `waitingForPower`, so the calling script does not fail. The run starts when power returns. A `cli.trigger` subscription that must answer at once needs `on_battery: run`.
+- **The standalone engine never waits.** `maestro-cli cue engine` cannot read the power source, so it treats the computer as plugged in.
 
 ## Sleep/Wake Reconciliation
 

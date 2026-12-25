@@ -15,7 +15,12 @@
  *   `run` is for work with a deadline, `hold` for a heavy shell command or any
  *   other work the setting leaves alone. Absent means "follow the setting".
  *
- * A manual run is never held: a person asked for it.
+ * A run a person asked for never waits. A run that ANOTHER Cue run asked for does:
+ * a heartbeat command that calls `maestro-cli cue trigger` is Cue starting its own
+ * work, so what it triggers follows the same two rules (see `trigger-origin.ts`).
+ *
+ * The state is called "waiting" on every surface. "Paused" already means a
+ * subscription somebody switched off.
  */
 
 import { formatCountNoun } from '../formatters';
@@ -40,15 +45,10 @@ export const CUE_BATTERY_RELEASE_REASON = 'Power is back: starting soon.';
  *
  * - `time.once` deletes itself after its one fire and has its own lateness rule
  *   (`grace_minutes`).
- * - `cli.trigger` only fires because someone asked.
  * - `plugin.event` owes its sender a receipt for a run that was admitted, and a
  *   held event has none.
  */
-const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set<CueEventType>([
-	'time.once',
-	'cli.trigger',
-	'plugin.event',
-]);
+const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set<CueEventType>(['time.once', 'plugin.event']);
 
 /** Whether `on_battery` means anything on this event. */
 export function cueEventCanHoldOnBattery(eventType: string | undefined): boolean {
@@ -64,24 +64,48 @@ export function parseCueOnBattery(value: unknown): CueOnBattery | null {
 
 type BatteryPolicyFields = Pick<CueSubscription, 'event' | 'action' | 'on_battery'>;
 
-/** Whether the app setting covers this subscription, before any override. */
-export function isCueBatterySaverWork(sub: BatteryPolicyFields): boolean {
-	// A run that costs battery is an agent turn. A shell command or a notice is
-	// usually a cheap check, and holding it would hide what it watches for.
-	const agentWork = sub.action !== 'command' && sub.action !== 'notify';
+/**
+ * Whether a subscription starts an agent. That is what costs battery: a shell
+ * command or a notice is usually a cheap check, and holding it would hide what
+ * it watches for.
+ */
+export function isCueAgentWork(sub: Pick<CueSubscription, 'action'>): boolean {
+	return sub.action !== 'command' && sub.action !== 'notify';
+}
+
+/**
+ * Whether the app setting covers this subscription, before any override.
+ * `cli.trigger` is covered because a Cue run can fire it. When a person does,
+ * the dispatcher never asks.
+ */
+function isCueBatterySaverWork(sub: BatteryPolicyFields): boolean {
 	return (
-		agentWork &&
+		isCueAgentWork(sub) &&
 		(sub.event === 'time.heartbeat' ||
 			sub.event === 'time.scheduled' ||
+			sub.event === 'cli.trigger' ||
 			sub.event.startsWith('github.'))
 	);
 }
 
-/** Whether a subscription waits for power while the computer is on battery. */
-export function cueWaitsForPower(sub: BatteryPolicyFields, saveBattery: boolean): boolean {
+/**
+ * Whether a subscription waits for power while the computer is on battery.
+ * `startedByCue` is for one run: a Cue run fired it by name, so the setting
+ * covers it whatever its own event is.
+ */
+export function cueWaitsForPower(
+	sub: BatteryPolicyFields,
+	saveBattery: boolean,
+	startedByCue = false
+): boolean {
 	if (!cueEventCanHoldOnBattery(sub.event)) return false;
 	if (sub.on_battery) return sub.on_battery === 'hold';
-	return saveBattery && isCueBatterySaverWork(sub);
+	return saveBattery && (startedByCue ? isCueAgentWork(sub) : isCueBatterySaverWork(sub));
+}
+
+/** Whether another Cue run fired this event (`cue trigger` from a Cue command). */
+export function isStartedByCue(event: Pick<CueEvent, 'payload'>): boolean {
+	return event.payload.manual === true && Boolean(event.payload.startedByCue);
 }
 
 /**
@@ -95,6 +119,14 @@ export function cueWaitsForPower(sub: BatteryPolicyFields, saveBattery: boolean)
  */
 export function cueBatteryHoldItemKey(event: Pick<CueEvent, 'id' | 'type' | 'payload'>): string {
 	const { payload } = event;
+	// A trigger by name carries only what its caller gave it. Two with the same
+	// prompt are one run, and two prompts are two pieces of work.
+	if (payload.manual === true) {
+		const given = [payload.sourceAgentId, payload.cliPrompt];
+		return given.some((part) => part !== undefined)
+			? ['trigger', ...given.map((part) => part ?? '')].join('\u0000')
+			: '';
+	}
 	switch (event.type) {
 		case 'time.heartbeat':
 		case 'time.scheduled':
@@ -118,34 +150,43 @@ export function cueBatteryHoldItemKey(event: Pick<CueEvent, 'id' | 'type' | 'pay
 	}
 }
 
-/** The held work of one subscription, as the dashboard and the CLI show it. */
-export interface CueBatteryHeldSubscription {
+/** The runs of one subscription that wait, as the app and the CLI show them. */
+export interface CueBatteryWaitingSubscription {
 	sessionId: string;
 	sessionName: string;
 	subscriptionName: string;
-	/** When the first of the held fires arrived, epoch ms. */
-	heldSince: number;
-	/** How many fires were held. */
+	/** When the first of the waiting fires arrived, epoch ms. */
+	waitingSince: number;
+	/** How many fires came in. */
 	fires: number;
 	/** How many runs start on power. Fewer than `fires` when fires collapsed. */
 	runs: number;
 	reason: string;
 }
 
-/** Whether Cue holds work for power now, and what it holds. */
+/** Whether Cue makes work wait for power now, and what waits. */
 export interface CueBatteryStatus {
 	/** The `cueSaveBattery` setting. */
 	saveBattery: boolean;
 	/** On battery long enough to count (a bumped cable does not). */
 	onBattery: boolean;
-	held: CueBatteryHeldSubscription[];
+	/**
+	 * How many subscriptions wait now, whether or not a run of theirs is due yet.
+	 * 0 on power.
+	 */
+	subscriptions: number;
+	/** The subscriptions that have a run due. */
+	waiting: CueBatteryWaitingSubscription[];
 }
 
-/** `3 fires held, 1 run on power`: the counts behind a held subscription. */
-export function describeCueBatteryHeld(
-	held: Pick<CueBatteryHeldSubscription, 'fires' | 'runs'>
+/** `1 run waiting (8 fires)`: the counts behind a waiting subscription. */
+export function describeCueBatteryWaiting(
+	waiting: Pick<CueBatteryWaitingSubscription, 'fires' | 'runs'>
 ): string {
-	return `${formatCountNoun(held.fires, 'fire')} held, ${formatCountNoun(held.runs, 'run')} on power`;
+	const runs = `${formatCountNoun(waiting.runs, 'run')} waiting`;
+	return waiting.fires > waiting.runs
+		? `${runs} (${formatCountNoun(waiting.fires, 'fire')})`
+		: runs;
 }
 
 /** What an `on_battery` write reports. `updated` names every subscription it changed. */

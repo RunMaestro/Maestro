@@ -223,9 +223,9 @@ export type CueLogPayload =
 	| {
 			/**
 			 * A subscription started waiting for power, or stopped waiting.
-			 * Refreshes the held state in open views; raises no notice.
+			 * Refreshes what waits in open views; raises no notice.
 			 */
-			type: 'batteryHeldChanged';
+			type: 'batteryWaitingChanged';
 			sessionId: string;
 			subscriptionName: string;
 	  }

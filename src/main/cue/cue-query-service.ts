@@ -1,5 +1,5 @@
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
-import type { CueBatteryHeldSubscription } from '../../shared/cue/battery-hold';
+import type { CueBatteryWaitingSubscription } from '../../shared/cue/battery-hold';
 import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
 import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
@@ -29,7 +29,7 @@ export interface CueQueryServiceDeps {
 	/** Current failure streaks for one agent. Optional so older test doubles still build. */
 	getFailureStreaks?: (sessionId: string) => CueFailureStreak[];
 	/** What waits for power, across all agents. Optional for the same reason. */
-	getBatteryHeld?: () => CueBatteryHeldSubscription[];
+	getBatteryWaiting?: () => CueBatteryWaitingSubscription[];
 	loadConfigForProjectRoot: (projectRoot: string) => CueConfig | null;
 }
 
@@ -86,7 +86,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			const result: CueSessionStatus[] = [];
 			const allSessions = deps.getAllSessions();
 			const reportedSessionIds = new Set<string>();
-			const batteryHeld = deps.getBatteryHeld?.() ?? [];
+			const batteryWaiting = deps.getBatteryWaiting?.() ?? [];
 
 			for (const [sessionId, state] of deps.getSessionStates()) {
 				const session = allSessions.find((candidate) => candidate.id === sessionId);
@@ -113,7 +113,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 							state,
 							allSessions
 						),
-						batteryHeld: batteryHeld.filter((held) => held.sessionId === sessionId),
+						batteryWaiting: batteryWaiting.filter((w) => w.sessionId === sessionId),
 					})
 				);
 			}

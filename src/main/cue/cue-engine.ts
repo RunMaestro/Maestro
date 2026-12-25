@@ -163,7 +163,14 @@ import {
 	replayPendingWebhookScores,
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
-import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerStartedBy } from '../../shared/cue/trigger-origin';
+import {
+	getCueBatteryList,
+	getCueFleetHourRuns,
+	getCueFleetSummary,
+	type CueFleetSources,
+} from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
 import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
@@ -1130,7 +1137,7 @@ export class CueEngine {
 			getSessionStates: () => this.registry.snapshot(),
 			getActiveRunCount: (sessionId) => this.runManager.getActiveRunCount(sessionId),
 			getFailureStreaks: (sessionId) => this.failureStreaks.list(sessionId),
-			getBatteryHeld: () => this.batteryHold.getStatus().held,
+			getBatteryWaiting: () => this.batteryHold.getStatus().waiting,
 			// Use the partitioned/detailed loader so an inactive session's
 			// dashboard view matches what the runtime will see when the engine
 			// initializes that session. The legacy `loadCueConfig` skips
@@ -2646,6 +2653,11 @@ export class CueEngine {
 		return getCueFleetSummary(this.fleetSources(), nowMs);
 	}
 
+	/** What every subscription does on battery, and why: the Battery tab and `cue battery`. */
+	getBatteryList(): CueBatteryList {
+		return getCueBatteryList(this.fleetSources());
+	}
+
 	/** What ran in one window of the fleet chart, per agent and subscription. */
 	getFleetHourRuns(options: {
 		startMs: number;
@@ -2672,6 +2684,7 @@ export class CueEngine {
 					.get(sessionId)
 					?.sourcesBySubscription?.get(subscriptionName)
 					?.nextTriggerAt() ?? null,
+			getBatteryStatus: () => this.getBatteryStatus(),
 			isHistoryAvailable: () => isCueHistoryReadable(),
 		};
 	}
@@ -3254,7 +3267,13 @@ export class CueEngine {
 		subscriptionName: string,
 		promptOverride?: string,
 		sourceAgentId?: string,
-		options?: { allowDisabled?: boolean }
+		options?: {
+			allowDisabled?: boolean;
+			/** Set when a Cue run fired this trigger, not a person: it can wait for power. */
+			origin?: CueTriggerOrigin;
+			/** Called when a run it started waits for power. The trigger still counts as accepted. */
+			onWaiting?: () => void;
+		}
 	): boolean {
 		// A draining engine accepts no new work.
 		if (this.drainInProgress) return false;
@@ -3295,6 +3314,7 @@ export class CueEngine {
 			? [anchor]
 			: ownedSubs.filter((x) => isSameTriggerGroup(anchorSub, x.sub));
 
+		const startedByCue = options?.origin && this.triggerStartedBy(options.origin);
 		let totalDispatched = 0;
 		for (const { ownerSessionId, state, sub } of toDispatch) {
 			// task.pending template variables ({{CUE_TASK_LIST}}, {{CUE_TASK_COUNT}},
@@ -3313,11 +3333,12 @@ export class CueEngine {
 				...taskPayload,
 				...(sourceAgentId ? { sourceAgentId } : {}),
 				...(promptOverride ? { cliPrompt: promptOverride } : {}),
+				...(startedByCue ? { startedByCue } : {}),
 			});
 
 			this.deps.onLog(
 				'cue',
-				`[CUE] "${sub.name}" manually triggered${promptOverride ? ' (with prompt override)' : ''}`
+				`[CUE] "${sub.name}" ${startedByCue ? `triggered by ${startedByCue.subscriptionName ? `"${startedByCue.subscriptionName}"` : 'a Cue run'}` : 'manually triggered'}${promptOverride ? ' (with prompt override)' : ''}`
 			);
 			state.lastTriggered = event.timestamp;
 			const dispatched = this.dispatchService.dispatchSubscription(
@@ -3329,8 +3350,20 @@ export class CueEngine {
 				promptOverride
 			);
 			if (dispatched > 0) totalDispatched++;
+			if (startedByCue && this.batteryHold.isWaiting(event.id)) options?.onWaiting?.();
 		}
 		return totalDispatched > 0;
+	}
+
+	/** The run behind a trigger, with the subscription it belongs to while it is still running. */
+	private triggerStartedBy(origin: CueTriggerOrigin): CueTriggerStartedBy {
+		const run = origin.runId
+			? this.getActiveRuns().find((active) => active.runId === origin.runId)
+			: undefined;
+		return {
+			...origin,
+			...(run ? { sessionId: run.sessionId, subscriptionName: run.subscriptionName } : {}),
+		};
 	}
 
 	/**

@@ -17,11 +17,10 @@ import { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
-import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
+import type { CueRunResult } from '../../../shared/cue/contracts';
 import type { CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { ActiveRunsList } from './ActiveRunsList';
-import { CueBatteryBanner } from './CueBatteryBanner';
 import { CueErrorBanner } from './CueErrorBanner';
 import { FleetStatStrip } from './fleet/FleetStatStrip';
 import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
@@ -36,8 +35,6 @@ export interface CueDashboardProps {
 	/** Set while another Maestro process holds the engine lease. */
 	leaseBlockedReason: string | null;
 	onRetry: () => void;
-	/** Every agent's status: names what waits for power. */
-	sessions: readonly CueSessionStatus[];
 	activeRuns: CueRunResult[];
 	queueStatus: Record<string, number>;
 	dashboardPipelines: CuePipeline[];
@@ -49,6 +46,8 @@ export interface CueDashboardProps {
 	onOpenPipeline: (pipelineName: string) => void;
 	/** Show one agent on the Pipeline List tab, grouped by agent. */
 	onOpenAgent: (sessionId: string) => void;
+	/** Open the Battery tab on what waits. */
+	onOpenBattery: () => void;
 	/** Fire-and-forget - matches ActiveRunsList's onClick invocation. Any returned
 	 *  promise is discarded; errors should be surfaced via toasts in the caller. */
 	onStopRun: (runId: string) => void;
@@ -62,7 +61,6 @@ export function CueDashboard({
 	graphError,
 	leaseBlockedReason,
 	onRetry,
-	sessions,
 	activeRuns,
 	queueStatus,
 	dashboardPipelines,
@@ -71,6 +69,7 @@ export function CueDashboard({
 	fleetError,
 	onOpenPipeline,
 	onOpenAgent,
+	onOpenBattery,
 	onStopRun,
 	onStopAll,
 }: CueDashboardProps) {
@@ -120,8 +119,6 @@ export function CueDashboard({
 				</CueStatusBanner>
 			)}
 
-			<CueBatteryBanner theme={theme} sessions={sessions} />
-
 			<FleetStatStrip
 				theme={theme}
 				pipelineCount={dashboardPipelines.length}
@@ -143,6 +140,10 @@ export function CueDashboard({
 				lastRunFailed={
 					fleet?.attention.find((g) => g.kind === 'failed-last-run')?.items.length ?? 0
 				}
+				waitingOnBattery={
+					fleet?.battery.saveBattery && fleet.battery.onBattery ? fleet.battery.subscriptions : 0
+				}
+				onOpenBattery={onOpenBattery}
 			/>
 
 			{fleet ? (

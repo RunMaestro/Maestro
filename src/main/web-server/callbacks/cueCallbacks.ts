@@ -34,6 +34,7 @@ import {
 } from '../../utils/real-path-containment';
 import type { StoredSession } from '../../stores/types';
 import type { CueSettings } from '../../../shared/cue/contracts';
+import type { CueTriggerOrigin } from '../../../shared/cue/trigger-origin';
 
 export function registerCueCallbacks(
 	server: WebServer,
@@ -53,6 +54,7 @@ export function registerCueCallbacks(
 		| 'getCueSubscriptionTriggerStats'
 		| 'getCueFailureStreaks'
 		| 'getCueFleet'
+		| 'getCueBattery'
 	>
 ): void {
 	server.registerCallbacks({
@@ -74,7 +76,7 @@ export function registerCueCallbacks(
 				sessionId,
 				deps.getCueSubscriptionTriggerStats?.() ?? [],
 				deps.getCueFailureStreaks?.() ?? [],
-				deps.getCueStatus?.().battery?.held ?? []
+				deps.getCueStatus?.().battery?.waiting ?? []
 			);
 		},
 
@@ -129,17 +131,21 @@ export function registerCueCallbacks(
 		// The Cue Dashboard's fleet summary (and one hour's runs) for `maestro-cli cue fleet`.
 		getCueFleet: async (request) => deps.getCueFleet?.(request) ?? null,
 
+		// What every subscription does on battery, for `maestro-cli cue battery`.
+		getCueBattery: async () => deps.getCueBattery?.() ?? null,
+
 		// Trigger a Cue subscription by name - calls engine directly in the main process.
 		triggerCueSubscription: async (
 			subscriptionName: string,
 			prompt?: string,
-			sourceAgentId?: string
+			sourceAgentId?: string,
+			origin?: CueTriggerOrigin
 		) => {
 			if (!deps.triggerCueSubscription) {
 				logger.warn('triggerCueSubscription dependency not available', 'WebServer');
-				return false;
+				return { success: false };
 			}
-			return deps.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
+			return deps.triggerCueSubscription(subscriptionName, prompt, sourceAgentId, origin);
 		},
 
 		// Unified Cue CLI parity actions sharing the same main-process services as
