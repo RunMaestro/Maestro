@@ -233,7 +233,8 @@ async function sendClaimedDecision(
 						}
 					},
 					() => {},
-					record.id
+					record.id,
+					driven ? { captured() {}, notStarted() {}, yields: true } : undefined
 				);
 			}
 			sent = true;

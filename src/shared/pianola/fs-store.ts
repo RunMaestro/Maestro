@@ -1486,7 +1486,9 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			const tab = written.get(key(claimed));
 			if (!tab || tab.unresolvedIntent?.decisionId === id) continue;
 			const life = readDecisions().find((record) => record.id === id)?.lifecycle;
-			if (life?.phase !== 'answer' || life.delivery !== 'intent' || life.acknowledgedAt) continue;
+			// `unknown` is a worker's note about a send that is still under way.
+			const open = life?.delivery === 'intent' || life?.delivery === 'unknown';
+			if (life?.phase !== 'answer' || !open || life.acknowledgedAt) continue;
 			for (const field of Object.keys(tab))
 				delete (tab as unknown as Record<string, unknown>)[field];
 			Object.assign(tab, structuredClone(claimed));

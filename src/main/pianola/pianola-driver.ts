@@ -320,7 +320,8 @@ export class PianolaDriver {
 					logger.warn('Message not taken', LOG_CONTEXT, { reason: refused });
 					// The chat stands still now, and nobody else would notice.
 					await this.close(
-						now.record,
+						// The try was recorded, so the record is a newer one now.
+						actions.decisions().find(({ id }) => id === decisionId) ?? now.record,
 						{ ...drive, outcome: 'person', stuck: true, reason: NOT_SENT },
 						goal
 					);

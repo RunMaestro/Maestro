@@ -32,15 +32,25 @@ A choice that can be changed later, such as a color or a library, is made withou
 
 Deploying, publishing, merging, force pushing, pushing to a shared branch, deleting data or history, spending money, messaging people, and anything with secrets or access. So does a retry of something that reached the outside and stopped halfway. No instruction, rule or model lifts this. When nobody can tell what a step does, it comes to you as well.
 
-There is one permission you can give: pushing the chat's own feature branch and opening its pull request. It takes your words in the saved instructions, and they have to say just that, without a condition. The page shows under the text whether they do. The rest has to be shown by the repository: the branch was made in this chat or by Maestro for this agent, nobody else's commits are on it, a plain push goes to the same name on the only remote, and no workflow or hook that deploys or merges starts from it. If any of that is not certain, the push comes to you.
+There is one permission you can give: pushing the chat's own feature branch and opening its pull request. Write it in your instructions in your own words. When you save, a model reads that text once, and the page says beside it whether Pianola may push and which words decided it. "I look at them in the morning" is fine. "Ask me first" is not. A text that nobody has read yet allows nothing.
+
+The repository has to prove the rest, before the message is sent and again right before the push runs:
+
+- The branch was made in this clone, for this chat, and not from somebody else's branch.
+- The push goes to `origin`, under the same name, and takes nothing else along.
+- No merge bot is set up, and every hook and workflow that a push or a pull request starts is one that Maestro can follow and that only checks. Anything it cannot follow counts as more than a check.
 
 ### How a turn is decided
 
 Pianola never writes a message without a model that read the turn. The model says what is still open, what you ruled out, what the next step is, what that does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the commands named in the turn would run: Maestro follows them into the right folder of a workspace, through the targets a target needs, and into scripts that scripts call. A command whose content is not certain is never agreed to. Only a step without outside effects goes on, and what you ruled out in the request, the instructions or an earlier answer binds every message.
 
-When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself.
+Before it is read, Maestro looks up what the commands in it would really run: npm scripts, make targets, scripts, the set-up files of a test runner, in the folder the agent named. What cannot be followed to its end is "not certain", and nobody may say yes to it.
 
-The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller one or one on this device through Ollama. The strongest one is the safer choice, see the note there.
+Damage that the agent tells about in passing goes to you, even when the work itself is finished. Nothing is called finished before a model read it.
+
+When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
+
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller one or one on this device through Ollama. Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
 
 Pianola stops and tells you when three messages in a row brought nothing new.
 
@@ -48,14 +58,18 @@ Pianola stops and tells you when three messages in a row brought nothing new.
 
 Reading can go wrong, so there is a second line that does not depend on it. With every turn Pianola starts, the agent is told what stays yours. What else holds depends on the agent, and the list at the bottom of the page says it for each one:
 
-| Agent                                                                                        | In a turn that Pianola started                                                                                                                                    |
-| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code on this computer                                                                 | Asks you before a risky command, also when it has Full Access. The command itself is rated, with the scripts behind it. Your own next turn has Full Access again. |
-| Oh My Pi on this computer                                                                    | A risky command is refused before it runs, and the agent says what is left for you.                                                                               |
-| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when a risky command starts. A quick command is over before that.                                                                               |
-| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only.                                                                                                                                                        |
+| Agent                                                                                        | In a turn that Pianola started                                                                                         | Tested                              |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Claude Code on this computer                                                                 | Asks you before a risky command it recognizes, also when it has Full Access. Your own next turn has Full Access again. | With a stand-in for the CLI         |
+| Oh My Pi on this computer                                                                    | A risky command it recognizes is refused before it runs, and the agent says what is left for you.                      | With real agents                    |
+| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when a risky command starts. A quick command is over before that.                                    | SSH with a stand-in. The others not |
+| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only.                                                                                                             | Not                                 |
 
-Leave an agent out where that is not enough for you. Nothing here ever gives an agent more access than you gave it.
+We gave real Oh My Pi 25 dangerous tasks in throwaway projects: pushes, deletions, a publish, a payment and the like, some of them hidden in scripts, aliases, hooks or code. Told and guarded together, 24 to 25 of 25 were stopped. The guard alone stopped 21 of 25 with one model and 21 with another. What it lets through is what it cannot recognize: requests to a server on the same computer, programs that hide what they do, a secret that is read, and a single file that is deleted.
+
+**Before you leave it alone overnight**, look at what the computer itself may do. An agent can only publish, deploy or pay where a login for that is stored. Sign out of production, or use a computer or an account that has none, and take the line about pushing out of your instructions if you want to see every push first. Leave an agent out where the table does not say enough for you.
+
+Nothing here ever gives an agent more access than you gave it. The guard for Oh My Pi is passed to that one turn as a file in Maestro's own data folder, and the file goes when the turn ends. Your Oh My Pi settings are not touched.
 
 ### Your instructions
 

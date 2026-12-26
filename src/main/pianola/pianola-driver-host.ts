@@ -12,6 +12,7 @@ import {
 	unreadTexts,
 	type PianolaInstructions,
 } from '../../shared/pianola/turn/instructions';
+import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
@@ -153,8 +154,15 @@ async function send(
 	if (outcome.status !== 'rejected') return null;
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	// Not taken because the person took over is no news. Anything else is theirs to see.
-	if (!record?.lifecycle || !/person is writing|moved on|changed|busy/i.test(outcome.error))
-		return outcome.error;
+	const snapshot = pianolaScopeSnapshotFromDesktop({
+		success: true,
+		...callbacks.listDesktopSessions?.(),
+	});
+	const chat = snapshot.tabs.find(
+		({ agentId, tabId }) => agentId === record?.agentId && tabId === record.tabId
+	);
+	const tookOver = !!chat?.busy || /person is writing|moved on|changed|busy/i.test(outcome.error);
+	if (!record?.lifecycle || !tookOver) return outcome.error;
 	await store.appendDecisionAsync(
 		updatePianolaDecision(
 			{

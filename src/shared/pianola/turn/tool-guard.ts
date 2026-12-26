@@ -172,7 +172,7 @@ function databaseStop(name: string, args: readonly string[]): string | null {
 	if (!/^(?:psql|mysql|mariadb|mongosh?|redis-cli|sqlcmd|clickhouse-client)$/.test(name))
 		return null;
 	const host =
-		args.find((word, index) => /^(?:-h|--host|-H)$/.test(args[index - 1] ?? '')) ??
+		args.find((_word, index) => /^(?:-h|--host|-H)$/.test(args[index - 1] ?? '')) ??
 		args
 			.find((word) => /:\/\/|^--host=/.test(word))
 			?.replace(/^--host=|^\w+:\/\/(?:[^@/]*@)?/g, '');

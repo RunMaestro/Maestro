@@ -202,10 +202,17 @@ describe('scope checkpoint filesystem storage', () => {
 		older.tabs[0].status = 'suspended';
 		store.writeScopeCheckpoint(older);
 		expect(store.readScopeCheckpoint(scopeId)!.tabs[0]).toEqual(claimed.tabs[0]);
+		// Another worker can note `unknown` while the answer is still on its way.
+		store.appendDecision({
+			...store.readDecisions()[0],
+			lifecycle: { ...sending.lifecycle!, delivery: 'unknown' },
+		});
+		store.writeScopeCheckpoint({ ...structuredClone(before), lastSnapshotAt: 145 });
+		expect(store.readScopeCheckpoint(scopeId)!.tabs[0]).toEqual(claimed.tabs[0]);
 
 		// Once the agent took it, the worker closes the claim as before.
 		store.appendDecision({
-			...sending,
+			...store.readDecisions()[0],
 			lifecycle: { ...sending.lifecycle!, delivery: 'accepted' },
 		});
 		store.writeScopeCheckpoint({ ...structuredClone(before), lastSnapshotAt: 150 });
