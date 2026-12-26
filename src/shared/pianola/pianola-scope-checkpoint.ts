@@ -17,6 +17,9 @@ export interface PianolaScopeCursor {
 	native?: import('../currentTurn').CurrentTurnCursor;
 }
 
+/** Coverage reason of a chat whose transcript has no verified turn since this app started. */
+export const PIANOLA_CURSOR_UNAVAILABLE = 'Transcript cursor unavailable';
+
 /** Metadata coverage is an observation, never a delivery/acknowledgment receipt. */
 export interface PianolaScopeTabCoverage {
 	observedAt: number;
@@ -50,6 +53,8 @@ export interface PianolaScopeCoverage {
 		nextAction: string;
 		/** Original error remains visible even when scope freshness overrides status. */
 		error?: string;
+		/** Nothing is wrong: this chat has no verified turn yet and joins on its next message. */
+		awaitingTurn?: true;
 	}>;
 }
 

@@ -8,7 +8,7 @@
  * back, a tap or a downward swipe on the expanded bar folds it again.
  */
 
-import { ChevronDown, ChevronUp, Pencil, SlidersHorizontal } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronUp, Pencil, Plus, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { useSwipeGestures } from '../../../hooks/utils/useSwipeGestures';
@@ -17,6 +17,7 @@ import { selectActiveSession, useSessionStore } from '../../../stores/sessionSto
 import { useGroupChatStore } from '../../../stores/groupChatStore';
 import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import { getActiveTab } from '../../../utils/tabHelpers';
+import { ACCESS_ICONS } from './accessExplanations';
 
 export interface PhoneComposerHandleProps {
 	theme: Theme;
@@ -28,6 +29,13 @@ export interface PhoneComposerHandleProps {
 	/** Unsent text or staged images are waiting behind the fold. */
 	hasDraft?: boolean;
 	draftText?: string;
+	/** Studio: the composer's own actions, kept in reach while it is folded. */
+	dock?: {
+		/** What will run, named the way the open composer names it. */
+		model?: string;
+		onAttach?: () => void;
+		onSend: () => void;
+	};
 }
 
 export function PhoneComposerHandle({
@@ -37,6 +45,7 @@ export function PhoneComposerHandle({
 	busy = false,
 	hasDraft = false,
 	draftText = '',
+	dock,
 }: PhoneComposerHandleProps) {
 	// Swipe in the direction the composer would move: up to reveal, down to fold.
 	const swipe = useSwipeGestures({
@@ -76,6 +85,17 @@ export function PhoneComposerHandle({
 		});
 	};
 
+	const handleExpandToSettings = () => {
+		onToggle();
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				document
+					.querySelector<HTMLButtonElement>('[data-testid="composer-options-button"]')
+					?.click();
+			});
+		});
+	};
+
 	if (collapsed && studio) {
 		const isGroupChat = Boolean(activeGroupChatName);
 		const isTerminal = !isGroupChat && activeSession?.inputMode === 'terminal';
@@ -84,6 +104,7 @@ export function PhoneComposerHandle({
 			: activeTab?.permissionMode === 'standard'
 				? 'standard'
 				: 'full';
+		const AccessIcon = ACCESS_ICONS[permMode];
 		const permLabel =
 			!isGroupChat && !isTerminal && activeSession && activeSession.toolType !== 'terminal'
 				? getPermissionModeLabel(permMode, activeSession.toolType)
@@ -130,6 +151,19 @@ export function PhoneComposerHandle({
 						</button>
 					)}
 
+					{dock?.onAttach && (
+						<button
+							type="button"
+							onClick={dock.onAttach}
+							data-studio-dock-attach
+							aria-label="Attach image"
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full outline-none"
+							style={{ color: theme.colors.textDim }}
+						>
+							<Plus className="w-5 h-5" aria-hidden="true" />
+						</button>
+					)}
+
 					<button
 						type="button"
 						onClick={handleExpandAndFocus}
@@ -141,7 +175,7 @@ export function PhoneComposerHandle({
 						style={{ color: theme.colors.textDim }}
 					>
 						<span
-							data-studio-draft-preview
+							data-studio-draft-preview={hasDraft ? 'draft' : 'empty'}
 							className="flex-1 text-base truncate"
 							style={{
 								color: hasDraft ? theme.colors.textMain : theme.colors.textDim,
@@ -156,7 +190,7 @@ export function PhoneComposerHandle({
 										? 'Queue a message'
 										: 'Write a message'}
 						</span>
-						{permLabel && permMode === 'readonly' && (
+						{permLabel && permMode === 'readonly' && !dock?.model && (
 							<span
 								data-studio-readonly
 								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-2xs font-medium shrink-0 border"
@@ -170,7 +204,7 @@ export function PhoneComposerHandle({
 								<span>{permLabel}</span>
 							</span>
 						)}
-						{hasDraft && (
+						{hasDraft && !dock && (
 							<span
 								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 border"
 								style={{
@@ -185,6 +219,40 @@ export function PhoneComposerHandle({
 							</span>
 						)}
 					</button>
+					{dock?.model && !hasDraft && !isTerminal && !isGroupChat && (
+						<button
+							type="button"
+							onClick={handleExpandToSettings}
+							data-studio-dock-model
+							className="inline-flex items-center gap-1.5 shrink-0 min-w-0 outline-none"
+							style={{ color: theme.colors.textDim }}
+							aria-label={`${permLabel ? `${permLabel}, ` : ''}${dock.model}. Change`}
+						>
+							{permLabel && permMode !== 'standard' && (
+								<AccessIcon
+									className="w-4 h-4 shrink-0"
+									style={{ color: theme.colors.textMain }}
+									aria-hidden="true"
+								/>
+							)}
+							<span className="truncate">{dock.model}</span>
+						</button>
+					)}
+					{dock && (
+						<button
+							type="button"
+							onClick={() => (hasDraft ? dock.onSend() : handleExpandAndFocus())}
+							data-studio-dock-send
+							aria-label={hasDraft ? 'Send message' : 'Write a message to send'}
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full outline-none"
+							style={{
+								backgroundColor: hasDraft ? theme.colors.accent : `${theme.colors.textMain}14`,
+								color: hasDraft ? theme.colors.accentForeground : theme.colors.textDim,
+							}}
+						>
+							<ArrowUp className="w-4 h-4" aria-hidden="true" />
+						</button>
+					)}
 				</div>
 			</div>
 		);

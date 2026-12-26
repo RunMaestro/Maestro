@@ -1,12 +1,13 @@
 import { memo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Brain, Check, History, ImageIcon, Keyboard, PenLine, Plus } from 'lucide-react';
-import type { Shortcut, Theme, ThinkingMode } from '../../../types';
+import { Check, History, ImageIcon, Keyboard, PenLine, Plus, Upload } from 'lucide-react';
+import type { Shortcut, Theme } from '../../../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { formatEnterToSend } from '../../../utils/shortcutFormatter';
 import { ShortcutKeys } from '../../ui/ShortcutHint';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 
 function ComposerMenuPortal({
 	theme,
@@ -24,8 +25,9 @@ function ComposerMenuPortal({
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
 		placement: 'above',
 		align: 'start',
-		gap: 8,
+		gap: 6,
 		contentKey,
+		clearOf: COMPOSER_CARD,
 	});
 	return createPortal(
 		<div
@@ -51,11 +53,11 @@ interface StudioComposerMenuProps {
 	theme: Theme;
 	/** Opens the hidden image picker the composer already renders. Absent when images cannot be attached. */
 	onAttachImage?: () => void;
+	/** Browser only: sends a file from this device to the computer Maestro runs on. */
+	onUploadFile?: () => void;
 	onOpenPromptComposer?: () => void;
 	saveToHistory: boolean;
 	onToggleSaveToHistory?: () => void;
-	showThinking: ThinkingMode;
-	onToggleShowThinking?: () => void;
 	enterToSend: boolean;
 	onToggleEnterToSend: () => void;
 	shortcuts?: Record<string, Shortcut>;
@@ -63,19 +65,18 @@ interface StudioComposerMenuProps {
 
 /**
  * Studio's single "+" menu for the composer's secondary actions: attach an
- * image, open the Prompt Composer, and the per-tab History / Thinking switches
- * plus Enter-to-send. Studio hides the individual buttons these replace, so
- * every action stays one click away from the same place. The permission mode
- * is deliberately NOT in here: what the agent may do stays visible on the row.
+ * image, open the Prompt Composer, the per-tab History switch and Enter-to-send.
+ * Studio hides the individual buttons these replace, so every action stays one
+ * click away from the same place. What the agent may do and whether its thinking
+ * shows are pills on the row, so they are not repeated here.
  */
 export const StudioComposerMenu = memo(function StudioComposerMenu({
 	theme,
 	onAttachImage,
+	onUploadFile,
 	onOpenPromptComposer,
 	saveToHistory,
 	onToggleSaveToHistory,
-	showThinking,
-	onToggleShowThinking,
 	enterToSend,
 	onToggleEnterToSend,
 	shortcuts,
@@ -118,7 +119,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 		icon: typeof Plus;
 		onClick: () => void;
 		checked?: boolean;
-		badge?: { text: string; tone: 'muted' | 'accent' | 'warning' };
+		badge?: string;
 		hint?: string[];
 	}[] = [];
 	if (onAttachImage) {
@@ -127,6 +128,14 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 			label: 'Attach image',
 			icon: ImageIcon,
 			onClick: run(onAttachImage),
+		});
+	}
+	if (onUploadFile) {
+		items.push({
+			id: 'upload',
+			label: 'Upload files',
+			icon: Upload,
+			onClick: run(onUploadFile),
 		});
 	}
 	if (onOpenPromptComposer) {
@@ -148,29 +157,10 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 			hint: shortcuts?.toggleSaveToHistory?.keys,
 		});
 	}
-	if (onToggleShowThinking) {
-		items.push({
-			id: 'thinking',
-			label: 'Show Thinking',
-			icon: Brain,
-			onClick: onToggleShowThinking,
-			checked: showThinking !== 'off',
-			badge:
-				showThinking === 'sticky'
-					? { text: 'Sticky', tone: 'warning' }
-					: showThinking === 'on'
-						? { text: 'Live', tone: 'accent' }
-						: { text: 'Off', tone: 'muted' },
-			hint: shortcuts?.toggleShowThinking?.keys,
-		});
-	}
 	items.push({
 		id: 'enter',
 		label: 'Send shortcut',
-		badge: {
-			text: formatEnterToSend(enterToSend),
-			tone: 'accent',
-		},
+		badge: formatEnterToSend(enterToSend),
 		icon: Keyboard,
 		onClick: onToggleEnterToSend,
 	});
@@ -211,23 +201,11 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 							<span className="flex-1 whitespace-nowrap">{label}</span>
 							{badge && (
 								<span
+									data-studio-mode-value
 									className="text-3xs font-medium px-1.5 py-0.5 rounded-full whitespace-nowrap"
-									style={{
-										color:
-											badge.tone === 'warning'
-												? theme.colors.warning
-												: badge.tone === 'accent'
-													? theme.colors.accent
-													: theme.colors.textDim,
-										backgroundColor:
-											badge.tone === 'warning'
-												? `${theme.colors.warning}20`
-												: badge.tone === 'accent'
-													? `${theme.colors.accent}20`
-													: 'transparent',
-									}}
+									style={{ color: theme.colors.textDim }}
 								>
-									{badge.text}
+									{badge}
 								</span>
 							)}
 							{hint && <ShortcutKeys theme={theme} keys={hint} />}

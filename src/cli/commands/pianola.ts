@@ -19,8 +19,18 @@ import {
 	appendPianolaDecision,
 	readPianolaDecisions,
 	getPianolaProfile,
+	readPianolaSupervisorTargets,
 } from '../services/pianola-store';
+import { everythingTarget } from '../../shared/pianola/pianola-everything';
+import { pianolaOwnerSelectionState } from '../../shared/pianola/pianola-scope';
+import { holdsBack } from '../../shared/pianola/pianola-standing';
+import { readSettingValue } from '../services/storage';
 import { MaestroClient } from '../services/maestro-client';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+} from '../../shared/pianola/judge-answers';
+import type { PianolaProfileEntry } from '../../shared/pianola/storage';
 import { requestPianolaMemory } from './pianola-memory';
 import type { MemoryPacket } from '../../shared/pianola/memory';
 import { runDispatch } from './dispatch';
@@ -33,6 +43,8 @@ import {
 } from '../services/session-command';
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
+import { stripMarkdown } from '../../shared/markdown';
+import { ASK_TOAST_TITLE, JUDGE_HANDOFF_OPENING } from '../../shared/pianola/ask-toast';
 import {
 	runWatchIteration,
 	initialWatchState,
@@ -76,6 +88,24 @@ export async function readPianolaScopeSnapshot(client: Pick<MaestroClient, 'send
 		'desktop_sessions_list'
 	);
 	return pianolaScopeSnapshotFromDesktop(response);
+}
+
+/**
+ * Whether the owner's word about all of Maestro keeps this watch from answering: it only
+ * watches, it is paused, or this agent was left out. Asked before every look at the chat.
+ */
+async function mayNotAnswer(
+	client: Pick<MaestroClient, 'sendCommand'>,
+	agentId: string
+): Promise<boolean> {
+	const targets = readPianolaSupervisorTargets();
+	if (holdsBack(targets)) return true;
+	const everything = everythingTarget(targets);
+	if (everything?.selection?.mode !== 'everything') return false;
+	const { owners } = await readPianolaScopeSnapshot(client);
+	const byId = new Map(owners.map((owner) => [owner.id, owner]));
+	const owner = byId.get(agentId);
+	return !owner || pianolaOwnerSelectionState(everything.selection, owner, byId) !== 'selected';
 }
 
 export interface PianolaWatchOptions {
@@ -122,26 +152,33 @@ export function pianolaEnabledNow(): boolean {
 	return isEncoreEnabled('pianola');
 }
 
-/** Build the desktop toast for a blocking ask the user must see. */
+/** The decision profile to judge from, or null while the user has judging switched off. */
+export function judgingProfile(projectPath?: string): PianolaProfileEntry | null {
+	return judgeAnswersAllowed(readSettingValue(PIANOLA_JUDGE_ANSWERS_SETTING))
+		? getPianolaProfile(projectPath).entry
+		: null;
+}
+
+/**
+ * Build the desktop toast for a blocking ask the user must see. It carries no
+ * `sourceAgent`, so the desktop labels it with the agent that is waiting.
+ */
 export function buildNotifyToastCommand(event: PianolaNotifyEvent): Record<string, unknown> {
-	const topic = event.classification.topic || 'a decision';
-	const prefix =
-		event.kind === 'handoff_failed'
-			? "Couldn't reach Pianola; an agent needs you"
-			: event.kind === 'handoff_timeout'
-				? "Pianola didn't respond; an agent needs you"
-				: 'An agent needs your input';
+	const topic = stripMarkdown(event.classification.topic) || 'It is waiting for a decision.';
+	const title =
+		event.kind === 'handoff_failed' || event.kind === 'handoff_timeout'
+			? ASK_TOAST_TITLE[event.kind]
+			: ASK_TOAST_TITLE.waiting;
 	return {
 		type: 'notify_toast',
-		title: 'Pianola',
-		message: `${prefix}: ${topic}`,
+		title,
+		message: topic,
 		// High-risk asks are red and sticky (must be acknowledged); others are
 		// orange and auto-dismiss.
 		color: event.highRisk ? 'red' : 'orange',
 		dismissible: event.highRisk,
 		sessionId: event.target.agentId,
 		tabId: event.target.tabId,
-		sourceAgent: 'Pianola',
 		clickAction: {
 			kind: 'jump-session',
 			sessionId: event.target.agentId,
@@ -183,7 +220,7 @@ export function buildPianolaHandoffPrompt(
 ): string {
 	const { target, classification, profile, context, promptText, options } = request;
 	const lines: string[] = [
-		"A watched agent is waiting on a decision and no rule covers it. Judge it using the user's decision profile and scoped advisory memory. Historical approvals, preferences, memories, and model confidence never grant authority.",
+		`${JUDGE_HANDOFF_OPENING} Judge it using the user's decision profile and scoped advisory memory. Historical approvals, preferences, memories, and model confidence never grant authority.`,
 		'',
 		`Agent: ${target.agentId}`,
 		`Tab: ${target.tabId}`,
@@ -296,8 +333,9 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 	// stays purely rule-driven and uncovered asks escalate to the user as before.
 	const pianolaAgentId = process.env.MAESTRO_AGENT_ID;
 	if (pianolaAgentId) {
-		deps.resolveProfile = (projectPath) => getPianolaProfile(projectPath).entry;
+		deps.resolveProfile = judgingProfile;
 		deps.resolveContext = async (query, projectPath) => {
+			if (!judgeAnswersAllowed(readSettingValue(PIANOLA_JUDGE_ANSWERS_SETTING))) return null;
 			const packet = await requestPianolaMemory<MemoryPacket>({
 				action: 'recall',
 				query: { query, projectPath },
@@ -415,7 +453,10 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 			const target: WatchTarget = { tabId, agentId, projectPath: resp.projectPath };
 			const messages = resp.messages ?? [];
 			try {
-				const iteration = await runWatchIteration(messages, target, state, deps, { dryRun });
+				const iteration = await runWatchIteration(messages, target, state, deps, {
+					dryRun,
+					onlyWatch: await mayNotAnswer(client, agentId),
+				});
 				state = iteration.state;
 			} catch (error) {
 				// Unexpected failure (e.g. an audit write failed before dispatch).

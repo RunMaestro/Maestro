@@ -18,9 +18,13 @@
 
 import type { PianolaClassification, PianolaDecision, PianolaMessage, PianolaRule } from './types';
 import type { PianolaDecisionRecord, PianolaProfileEntry } from './storage';
-import { classifyMessages } from './pianola-classifier';
+import { classifyMessages, classifyTurnEnd } from './pianola-classifier';
 import { enrichWithAwaitingInput } from './pianola-awaiting-detector';
 import { decide } from './pianola-policy';
+import { ONLY_WATCHES } from './pianola-standing';
+
+/** Reason of a finished turn that its host decides. The wording marks a handoff everywhere. */
+export const PIANOLA_DRIVE_REASON = 'handed off to Pianola to keep the work going';
 
 /** Max dispatch attempts for a single prompt before giving up. */
 export const MAX_DISPATCH_ATTEMPTS = 3;
@@ -117,6 +121,8 @@ export interface PianolaJudgmentRequest {
 	options?: string[];
 	/** Complete current turn, including earlier intent and tool context. */
 	turnContext?: readonly PianolaMessage[];
+	/** The host reads the finished turn itself. Nothing is asked in the manager's chat. */
+	drive?: true;
 }
 
 /** Injected side effects. */
@@ -336,6 +342,82 @@ function observeHandoffAnswer(
 }
 
 /**
+ * Give one finished turn to the host, which reads it and decides. Recorded first,
+ * like any other send. The host owns everything after it took the turn, so this
+ * watcher only has to remember not to give it twice.
+ */
+async function driveTurnEnd(
+	target: WatchTarget,
+	classification: PianolaClassification,
+	deps: WatchDeps
+): Promise<{ state: WatchState; result: IterationResult }> {
+	const messageId = classification.evidence.messageId!;
+	const id = deps.genId();
+	const decision: PianolaDecision = {
+		action: 'escalate',
+		matchedRuleId: null,
+		reason: PIANOLA_DRIVE_REASON,
+	};
+	const record: PianolaDecisionRecord = {
+		...buildRecord(deps, target, classification, decision, {
+			id,
+			dispatched: false,
+			dryRun: false,
+		}),
+		drive: { version: 1, outcome: 'reading', reason: '' },
+	};
+	deps.recordDecision(record);
+	const taken = await deps.requestJudgment!({ target, classification, profile: null, drive: true });
+	const done = { lastHandledMessageId: messageId, pendingRetry: null, pendingHandoff: null };
+	if (taken.success) {
+		const result: IterationResult = {
+			classification,
+			decision,
+			record,
+			acted: true,
+			dispatched: false,
+			handoff: true,
+		};
+		deps.log(describe(result));
+		return { state: done, result };
+	}
+	// Nobody read it. A question is the person's then; a turn that asked nothing just ended.
+	const asks = classification.kind !== 'none';
+	const error = taken.error ?? 'not taken';
+	const outcome: PianolaDecisionRecord = {
+		...record,
+		timestamp: deps.now(),
+		decision: {
+			action: asks ? 'escalate' : 'ignore',
+			matchedRuleId: null,
+			reason: asks ? `handoff to Pianola failed (${error}); escalated to user` : 'the turn ended',
+		},
+		drive: { version: 1, outcome: asks ? 'person' : 'done', reason: '' },
+		error,
+	};
+	deps.recordDecision(outcome);
+	const notified =
+		asks &&
+		(await safeNotify(deps, {
+			kind: 'handoff_failed',
+			target,
+			classification,
+			highRisk: classification.risk === 'high',
+		}));
+	const result: IterationResult = {
+		classification,
+		decision: outcome.decision,
+		record: outcome,
+		acted: true,
+		dispatched: false,
+		handoffFailed: true,
+		notified,
+	};
+	deps.log(describe(result, error));
+	return { state: done, result };
+}
+
+/**
  * Run one watch iteration over the latest transcript for a tab. Returns the next
  * state and a structured result. Never throws for an expected dispatch failure
  * (it is recorded on the audit entry and retried). An audit-write failure is
@@ -348,6 +430,13 @@ export async function runWatchIteration(
 	deps: WatchDeps,
 	options: {
 		dryRun: boolean;
+		/**
+		 * Pianola drives this agent: every finished turn no rule settles is decided, a
+		 * question or not. Its host reads the turn and holds what only a person may allow.
+		 */
+		drive?: boolean;
+		/** The owner said "Only watch": nothing is sent, and what asks is the person's. */
+		onlyWatch?: boolean;
 		/** Enrollment eligibility must not remove messages needed for risk context. */
 		canActOnMessage?: (messageId: string) => boolean;
 		/** Authenticated native turn history; independent of current row contents. */
@@ -355,9 +444,10 @@ export async function runWatchIteration(
 	}
 ): Promise<{ state: WatchState; result: IterationResult }> {
 	const enriched = enrichWithAwaitingInput(messages);
-	const classification = classifyMessages(enriched, options.observedRisk);
+	const turnEnd = options.drive ? classifyTurnEnd(enriched, options.observedRisk) : null;
+	const classification = turnEnd ?? classifyMessages(enriched, options.observedRisk);
 
-	if (classification.kind === 'none') {
+	if (classification.kind === 'none' && !turnEnd) {
 		// A pending handoff resolves when the agent stops awaiting input: it
 		// advanced past the handed-off prompt, so Pianola (or the user) answered.
 		// Record the observed resolution so handoff-driven answers are auditable
@@ -432,12 +522,30 @@ export async function runWatchIteration(
 	}
 
 	const rules = deps.readRules();
-	const decision = decide(classification, rules, {
+	const ruled = decide(classification, rules, {
 		projectPath: target.projectPath,
 		tabId: target.tabId,
 		agentId: target.agentId,
 		groupId: target.groupId,
 	});
+
+	const decision: PianolaDecision =
+		options.onlyWatch && ruled.action === 'auto_answer'
+			? { action: 'escalate', matchedRuleId: null, reason: ONLY_WATCHES }
+			: ruled;
+
+	if (options.drive && !options.onlyWatch && !options.dryRun && deps.requestJudgment) {
+		const rule = rules.find((entry) => entry.id === decision.matchedRuleId);
+		// A rule the person wrote comes first, also one that says to leave this alone.
+		const settledByRule =
+			!!rule && (rule.action !== 'auto_answer' || decision.action === 'auto_answer');
+		if (!settledByRule) return driveTurnEnd(target, classification, deps);
+	}
+	if (classification.kind === 'none')
+		return {
+			state,
+			result: { classification, decision: null, record: null, acted: false, dispatched: false },
+		};
 
 	// Thought-based handoff. When the rules did not cover this ask (the policy fell
 	// through to a default escalate, matchedRuleId === null) and it is not high
@@ -450,6 +558,7 @@ export async function runWatchIteration(
 		uncoveredEscalation &&
 		classification.risk !== 'high' &&
 		!options.dryRun &&
+		!options.onlyWatch &&
 		(!!deps.resolveProfile || !!deps.resolveContext) &&
 		!!deps.requestJudgment;
 

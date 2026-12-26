@@ -95,7 +95,7 @@ const METHODS: Record<string, string> = {
 	parquet: 'close export open query',
 	permission: 'respond',
 	pianola:
-		'apply-suggestion dismiss-ask get-asks get-brief get-decisions get-programs get-rules get-suggestions memory resolve-ask resolve-decision review-suggestion revise-plan-task save-rules set-program-status skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
+		'apply-suggestion approve-plan-task check-instructions dismiss-ask get-asks get-attention get-brief get-briefing get-damaged-files get-decisions get-instructions get-profiles get-programs get-rules get-suggestions leave-out memory note-attention resolve-ask resolve-decision review-suggestion revise-plan-task save-rules set-aside-file set-drive set-instructions set-judge-answers set-program-status skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:
@@ -216,7 +216,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
+		!/^(?:pianolaLearningIdentity|pianolaJudgeAnswers|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);

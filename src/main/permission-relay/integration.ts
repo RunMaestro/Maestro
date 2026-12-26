@@ -13,12 +13,15 @@ import { readRules, readSupervisorTargets } from '../pianola/pianola-store-main'
  */
 
 import { nativeCurrentTurns } from '../pianola/current-turn';
+import { decideDrivenPermission } from '../pianola/pianola-driven-turn';
 import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import type { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as path from 'path';
 import { logger } from '../utils/logger';
 import { permissionRelayServer } from './PermissionRelayServer';
+import { writeToolGuardExtension } from './tool-guard-extension';
 import {
 	registerSpawn,
 	resolvePending,
@@ -39,6 +42,18 @@ const sessionCleanups = new Map<string, () => void>();
 
 let initialized = false;
 
+/** Guards belong to one run and go with it. After a crash the next start clears the rest. */
+function removeStaleToolGuards(): void {
+	try {
+		const folder = app.getPath('userData');
+		for (const name of fs.readdirSync(folder))
+			if (/^pianola-guard-[0-9a-f]+\.mjs$/.test(name))
+				fs.rmSync(path.join(folder, name), { force: true });
+	} catch (error) {
+		logger.warn('Old tool guards not removed', LOG_CONTEXT, { error: String(error) });
+	}
+}
+
 /**
  * Wire the relay into Electron. Idempotent. `getMainWindow` supplies the
  * window to forward requests to; `processManager` is the EventEmitter whose
@@ -53,6 +68,7 @@ export function initPermissionRelay(
 	}
 	initialized = true;
 
+	removeStaleToolGuards();
 	const send = createSafeSend(() => BrowserWindow.getAllWindows());
 	let previousProcesses: string[] = [];
 	subscribePendingPermissions((snapshot) => {
@@ -92,6 +108,8 @@ export function initPermissionRelay(
 			)
 			.digest('hex')
 	);
+
+	permissionRelayServer.setDrivenTurnPolicy(decideDrivenPermission);
 
 	permissionRelayServer.setOnRequest((request) => {
 		const win = getMainWindow();
@@ -199,4 +217,21 @@ export async function preparePermissionRelayArgs(params: {
 	});
 
 	return args;
+}
+
+/** Extra arguments that make a turn of Oh My Pi ask Maestro before every tool call. */
+export async function prepareToolGuardArgs(params: {
+	sessionId: string;
+	tabId?: string;
+	userDataDir: string;
+}): Promise<string[]> {
+	const socketPath = await permissionRelayServer.ensureStarted(params.userDataDir);
+	cleanupSessionRelay(params.sessionId);
+	const { token, cleanup } = registerSpawn({ sessionId: params.sessionId, tabId: params.tabId });
+	const file = writeToolGuardExtension(params.userDataDir, socketPath, token);
+	sessionCleanups.set(params.sessionId, () => {
+		cleanup();
+		fs.rmSync(file, { force: true });
+	});
+	return ['--extension', file];
 }

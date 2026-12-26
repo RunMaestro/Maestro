@@ -52,6 +52,7 @@ import { pausePianolaScopeDecisions } from '../../shared/pianola/pianola-decisio
 import { planProgress } from '../../shared/pianola/pianola-tasks';
 import { PIANOLA_PROGRAMS_FILENAME, PIANOLA_PLANS_FILENAME } from '../../shared/pianola/storage';
 import type { PianolaSupervisedTarget, PianolaSupervisedKind } from '../../shared/pianola/storage';
+import { holdsBack } from '../../shared/pianola/pianola-standing';
 
 const LOG_CONTEXT = '[PianolaSupervisor]';
 
@@ -85,6 +86,8 @@ export interface PianolaSupervisorHealth {
 	restarts: number;
 	lastError?: string;
 	startedAt?: number;
+	/** When watching gave up. Set only while `state` is `failed`. */
+	failedAt?: number;
 	/** Bounded tail of the child's stdout/stderr ring buffer (most recent last). */
 	recentLogs: string[];
 }
@@ -97,6 +100,7 @@ interface SupervisedChild {
 	restarts: number;
 	lastError?: string;
 	startedAt?: number;
+	failedAt?: number;
 	logs: string[];
 	backoffTimer?: ReturnType<typeof setTimeout>;
 	// Set true when we kill the child on purpose (disable/remove/quit) so the
@@ -181,7 +185,17 @@ export class PianolaSupervisor {
 		const pausedLeads = new Set(
 			programs.filter((program) => paused.has(program.id)).map((program) => program.leadAgentId)
 		);
-		return readSupervisorTargets().filter((target) => {
+		const all = readSupervisorTargets();
+		const held = holdsBack(all);
+		return all.filter((target) => {
+			// "Pause everything" and "Only watch" are about plans and programs as well. A watch
+			// from the command line may go on looking while Pianola only watches.
+			if (
+				held &&
+				target.kind !== 'watch-scope' &&
+				!(held === 'only-watch' && target.kind === 'watch')
+			)
+				return false;
 			if (target.kind === 'program') return !paused.has(target.programId ?? '');
 			if (target.kind === 'watch')
 				return !target.migratedToScopeId && !pausedLeads.has(target.agentId);
@@ -375,6 +389,7 @@ export class PianolaSupervisor {
 			if (typeof pid === 'number') health.pid = pid;
 			if (entry.lastError) health.lastError = entry.lastError;
 			if (entry.startedAt) health.startedAt = entry.startedAt;
+			if (entry.state === 'failed') health.failedAt = entry.failedAt;
 			out.push(health);
 		}
 		return out;
@@ -669,6 +684,7 @@ export class PianolaSupervisor {
 		entry.restarts += 1;
 		if (entry.restarts > MAX_RESTARTS) {
 			entry.state = 'failed';
+			entry.failedAt = Date.now();
 			logger.warn(
 				`Supervised target ${entry.target.id} failed after ${MAX_RESTARTS} restarts; giving up`,
 				LOG_CONTEXT

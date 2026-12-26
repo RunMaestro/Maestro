@@ -128,6 +128,21 @@ export function mergeMemoryDuplicate(
 	return merged;
 }
 
+/**
+ * Two claims cannot both be true now. Which one is out of date? The later one stands when
+ * its evidence can correct a fact and it does not overrule something a person stated.
+ * Null when the order or the authority is unclear; then neither may pass for current.
+ */
+export function outdatedOf(a: ContextualMemory, b: ContextualMemory): ContextualMemory | null {
+	if (a.validFrom === null || b.validFrom === null || a.validFrom === b.validFrom) return null;
+	const [older, newer] = a.validFrom < b.validFrom ? [a, b] : [b, a];
+	const stands =
+		!older.pinned &&
+		hasCorrectionEvidence(newer) &&
+		(newer.support === 'explicit' || older.support !== 'explicit');
+	return stands ? older : null;
+}
+
 /** A supplied link alone is not evidence of a correction or user approval. */
 export function hasCorrectionEvidence(memory: ContextualMemory): boolean {
 	return memory.evidence.some(

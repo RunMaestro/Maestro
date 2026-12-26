@@ -509,7 +509,7 @@ export function buildFeatureCommands({
 		commands.push({
 			id: 'pianola',
 			label: 'Pianola',
-			subtext: 'Autonomous manager: rules and decision log',
+			subtext: 'What needs you, watched agents, rules, history and memory',
 			action: () => {
 				onOpenPianola();
 				setQuickActionOpen(false);

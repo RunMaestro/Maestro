@@ -137,6 +137,9 @@ export interface MainPanelContentProps {
 	activeSession: Session;
 	activeTab: AITab | null;
 	theme: Theme;
+	onReviewChanges?: () => void;
+	/** Studio: why the thread stopped, docked where the person types, or above the content without one. */
+	failureNotice?: React.ReactNode;
 
 	// File preview props (from useFilePreviewHandlers)
 	activeFileTabId?: string | null;
@@ -360,6 +363,8 @@ export interface MainPanelContentProps {
 	// Model/Effort quick-change pills
 	currentModel?: string;
 	currentEffort?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
@@ -376,6 +381,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		activeSession,
 		activeTab,
 		theme,
+		onReviewChanges,
+		failureNotice,
 		activeFileTabId,
 		activeFileTab,
 		activeBrowserTabId,
@@ -533,6 +540,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,
@@ -998,6 +1007,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		     only the content area. Terminal sessions are mounted here regardless of whether
 		     file preview, AI output, or terminal is active. */
 		<div className="flex-1 min-h-0 overflow-hidden relative flex flex-col">
+			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
 			{/* Tiling drop-zone overlay: inert (click-through) until a tab drag begins,
 			    then hit-tests the panel to tile the dropped tab. Sits above the content
 			    (z-30) and below modal layers. Reads/writes only the tiling dataTransfer
@@ -1180,6 +1190,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								ref={terminalOutputRef}
 								session={activeSession}
 								theme={theme}
+								onReviewChanges={onReviewChanges}
 								fontFamily={chatFontFamily}
 								activeFocus={activeFocus}
 								outputSearchOpen={outputSearchOpen}
@@ -1250,6 +1261,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{shouldShowInputArea && (
 				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
+						failureNotice={failureNotice}
+						onReviewChanges={onReviewChanges}
 						session={activeSession}
 						theme={theme}
 						setInputValue={setInputValue}
@@ -1343,6 +1356,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						// Model/Effort quick-change pills
 						currentModel={currentModel}
 						currentEffort={currentEffort}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}

@@ -1,3 +1,4 @@
+import { prepareDrivenTurn, refusesRiskyCalls } from '../../../pianola/pianola-driven-turn';
 import { pianolaNewTabSpawns } from '../../../pianola/pianola-new-tab-dispatch';
 import {
 	acquireProviderSessionWriter,
@@ -85,6 +86,7 @@ import {
 	isAgentDormant,
 	isPianolaEnabled,
 } from '../../../../shared/agentVisibility';
+import { readSupervisorTargets } from '../../../pianola/pianola-store-main';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
 import {
 	buildAgentArgs,
@@ -148,7 +150,11 @@ import {
 	applySystemPromptDelivery as placeSystemPrompt,
 	applyCopilotPreamble,
 } from '../../../../shared/maestro-lib/turns/args';
-import { cleanupSessionRelay, preparePermissionRelayArgs } from '../../../permission-relay';
+import {
+	cleanupSessionRelay,
+	preparePermissionRelayArgs,
+	prepareToolGuardArgs,
+} from '../../../permission-relay';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -159,6 +165,17 @@ import type { SpawnProcessConfig } from './spawn-types';
 const LOG_CONTEXT = '[ProcessManager]';
 
 const pendingDesktopSpawns = new Map<string, Set<AbortController>>();
+
+/** Whether this ordinary agent was chosen to judge questions for a watch list. */
+function judgesForPianola(agentId: string): boolean {
+	try {
+		return readSupervisorTargets().some((target) => target.managerAgentId === agentId);
+	} catch (error) {
+		// An unreadable list is reported on its own page and must not stop an agent.
+		logger.warn('Could not read the Pianola watch lists', LOG_CONTEXT, { error: String(error) });
+		return false;
+	}
+}
 
 /** Register a desktop launch before it waits, so Stop can cancel it. */
 export function registerPendingDesktopSpawn(processId: string) {
@@ -214,6 +231,7 @@ export async function handleProcessSpawn(
 		config.pianolaQueueItemId,
 		config.transcriptBoundaryId
 	);
+	config = prepareDrivenTurn(config);
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};
@@ -834,6 +852,12 @@ async function handleProcessSpawnImpl(
 			MAESTRO_CLI_JS: resolveMaestroCliScriptPath(),
 			MAESTRO_AGENT_ID: baseSessionId,
 		};
+	} else if (isPianolaEnabled(encoreFeatures) && judgesForPianola(baseSessionId)) {
+		// The question handed to it names this path as the way to reply.
+		effectiveCustomEnvVars = {
+			...(effectiveCustomEnvVars || {}),
+			MAESTRO_CLI_JS: resolveMaestroCliScriptPath(),
+		};
 	}
 
 	const callerTabId = config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1];
@@ -1082,6 +1106,28 @@ async function handleProcessSpawnImpl(
 					],
 				}
 			);
+		}
+	}
+
+	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
+	if (refusesRiskyCalls(config.sessionId)) {
+		try {
+			finalArgs = [
+				...finalArgs,
+				...(await prepareToolGuardArgs({
+					sessionId: config.sessionId,
+					tabId: config.tabId,
+					userDataDir: app.getPath('userData'),
+				})),
+			];
+		} catch (e) {
+			return refuseSpawn('Pianola could not guard this turn, so it was not started.', {
+				cleanup: true,
+				log: [
+					'Failed to guard a driven turn',
+					{ sessionId: config.sessionId, error: errorText(e) },
+				],
+			});
 		}
 	}
 

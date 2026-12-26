@@ -15,6 +15,7 @@ import type { Theme } from '../types';
 import type { ReviewCommentBase } from '../stores/reviewCommentStore';
 import { formatCommentCount } from '../utils/reviewPrompt';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
+import { useToastAvoidZone } from '../hooks/ui/useToastAvoidZone';
 import { HeaderActionButton } from './ui/HeaderActionButton';
 import { MiniBadge } from './ui/MiniBadge';
 import { ShortcutHint, shortcutSuffix } from './ui/ShortcutHint';
@@ -230,6 +231,8 @@ interface ReviewTrayProps<C extends ReviewCommentBase> {
 	onRemove: (id: string) => void;
 	onDiscard: () => void;
 	onSend: () => void;
+	/** Replaces the Send button's text, for a host that names the chosen tab. */
+	sendLabel?: string;
 	onEditInComposer: () => void;
 }
 
@@ -248,6 +251,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 	onRemove,
 	onDiscard,
 	onSend,
+	sendLabel,
 	onEditInComposer,
 }: ReviewTrayProps<C>) {
 	// Discard throws away work, so it takes a second click to confirm.
@@ -263,8 +267,11 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 	const outdatedCount = comments.filter((c) => outdatedIds.has(c.id)).length;
 	const nothingToSend = outdatedCount === comments.length;
 	const blockedTitle = 'Every comment is outdated: its lines changed since it was written';
+	// Studio only, like `sendLabel`: a toast must not cover the ways out.
+	const toastZoneRef = useToastAvoidZone();
 	return (
 		<div
+			ref={sendLabel ? toastZoneRef : undefined}
 			className="border-t flex flex-col"
 			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			data-testid="review-tray"
@@ -347,7 +354,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 								: `Send every current comment to ${agent} as one prompt${shortcutSuffix(sendKeys)}`
 						}
 					>
-						{targetName ? `Send Review to ${targetName}` : 'Send Review'}
+						{sendLabel ?? (targetName ? `Send Review to ${targetName}` : 'Send Review')}
 					</HeaderActionButton>
 				</div>
 			</div>

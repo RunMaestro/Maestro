@@ -17,12 +17,14 @@ import { canonicalJson } from '../canonicalJson';
 import type { DesktopSessionsSnapshot } from '../desktopTabs';
 import type { PianolaFsStore } from './fs-store';
 import {
+	isPianolaWatchSelection,
 	resolvePianolaScopeOwnership,
 	type PianolaScopeCandidate,
 	type PianolaScopeOwner,
 	type PianolaScopeTab,
 } from './pianola-scope';
 import {
+	PIANOLA_CURSOR_UNAVAILABLE,
 	validatePianolaScopeCheckpoint,
 	isPianolaScopeCursor,
 	type PianolaScopeCheckpoint,
@@ -46,8 +48,10 @@ import {
 	startPianolaDecision,
 	updatePianolaDecision,
 	reconcilePianolaDecision,
+	releaseHandedTurn,
 	pausePianolaScopeDecisions,
 } from './pianola-decision-lifecycle';
+import { ONLY_WATCHES, onlyWatches } from './pianola-standing';
 
 export interface PianolaScopeSnapshotTab extends PianolaScopeTab {
 	agentSessionId?: string | null;
@@ -58,6 +62,8 @@ export interface PianolaScopeSnapshotTab extends PianolaScopeTab {
 	enrollment?: CurrentTurnRead['cursor'];
 	/** Persisted history plus a bound incomplete native turn may establish a handover fence. */
 	historicalHandover?: CurrentTurnRead['cursor'];
+	/** Where the host stood when it looked at an idle chat it cannot read yet. */
+	turnBarrier?: CurrentTurnRead['cursor'];
 	runStartedRevision?: number;
 	cursorAvailable: boolean;
 	cursor: PianolaScopeCursor | null;
@@ -152,11 +158,13 @@ export function pianolaScopeConfigurationFingerprint(scope: PianolaScopeCandidat
 							}
 						: {}),
 				}
-			: {
-					projectRoots: [...selection.projectRoots].sort(),
-					ownerRoots: selection.ownerRoots,
-					includeWorktrees: selection.includeWorktrees,
-				}),
+			: selection.mode === 'everything'
+				? { excludedGroupIds: [...selection.excludedGroupIds].sort() }
+				: {
+						projectRoots: [...selection.projectRoots].sort(),
+						ownerRoots: selection.ownerRoots,
+						includeWorktrees: selection.includeWorktrees,
+					}),
 		excludedAgentIds: [...selection.excludedAgentIds].sort(),
 	});
 }
@@ -316,6 +324,18 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			isPianolaScopeCursor(info.cursor)
 				? native.cursor
 				: undefined;
+		// Nothing readable yet, but the host's revision still says when it looked. A
+		// run that starts later is new, whatever the chat held before.
+		const turnBarrier =
+			(native?.status === 'incomplete' || native?.status === 'unknown') &&
+			!native.enrollment &&
+			isCurrentTurnCursor(native.cursor) &&
+			native.cursor.agentId === tab.agentId &&
+			native.cursor.tabId === tab.tabId &&
+			native.cursor.createdAt === tab.createdAt &&
+			info.cursorAvailable === true
+				? native.cursor
+				: undefined;
 		return {
 			agentId: tab.agentId,
 			tabId: tab.tabId,
@@ -328,6 +348,7 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			ephemeral: info.ephemeral,
 			enrollment: native?.enrollment,
 			historicalHandover,
+			turnBarrier,
 			runStartedRevision: native?.runStartedRevision,
 			cursorAvailable: info.currentTurn
 				? info.currentTurn.status === 'empty-enrollment' ||
@@ -378,7 +399,8 @@ export function pianolaScopeBindingFingerprint(
 	}
 	return fingerprint({
 		managerAgentId: scope.managerAgentId,
-		mode: scope.selection.mode,
+		// Widening a list to all of Maestro leaves the same owner of the same chat.
+		mode: isPianolaWatchSelection(scope.selection) ? 'agents-and-groups' : scope.selection.mode,
 		chain,
 	});
 }
@@ -419,6 +441,39 @@ function isHistoricalNativeQuestion(
 		baseline.generation === question.cursor.generation &&
 		baseline.runId === question.cursor.runId &&
 		baseline.turnId === question.cursor.turnId
+	);
+}
+
+/**
+ * An answer's own row makes its chat unreadable until the run it starts is bound to it.
+ * A census in that moment must not suspend the chat or move its boundary: the final
+ * spawn check would then refuse the very answer it saw arriving. Only for an admitted
+ * answer whose send is still open, and only while the host still names the run and turn
+ * of the question it answers. The spawn check itself stays as strict as ever.
+ */
+function isReplyBeingHandedOver(
+	saved: PianolaScopeCheckpointTab,
+	tab: PianolaScopeSnapshotTab,
+	decisions: readonly PianolaDecisionRecord[]
+): boolean {
+	const now = tab.turnBarrier;
+	if (tab.cursorAvailable || tab.busy || tab.paused || !now) return false;
+	if (saved.status !== 'active' || !saved.unresolvedIntent?.admitted) return false;
+	const { decisionId } = saved.unresolvedIntent;
+	const life = decisions.find((record) => record.id === decisionId)?.lifecycle;
+	const asked = life?.guard.cursor.native;
+	return (
+		life?.phase === 'answer' &&
+		life.status !== 'done' &&
+		life.status !== 'paused' &&
+		(life.delivery === 'intent' || life.delivery === 'unknown') &&
+		!!asked?.runId &&
+		!!asked.turnId &&
+		asked.runId === now.runId &&
+		asked.turnId === now.turnId &&
+		asked.generation === now.generation &&
+		asked.sourceGeneration === now.sourceGeneration &&
+		asked.createdAt === now.createdAt
 	);
 }
 
@@ -559,7 +614,7 @@ export async function runPianolaScopeCycle(
 		}
 		return result;
 	}
-	if (scope.selection.mode !== 'agents-and-groups') {
+	if (!isPianolaWatchSelection(scope.selection)) {
 		// Do not infer consent from old directory roots or replay its checkpoint
 		// under a broader whole-agent selection. Explicit reconfiguration follows.
 		if (checkpoint) {
@@ -716,6 +771,7 @@ export async function runPianolaScopeCycle(
 			delete saved.handover;
 			saved.status = 'suspended';
 		}
+		if (saved && isReplyBeingHandedOver(saved, tab, decisions)) continue;
 		const atHandover = saved?.handover;
 		const firstHandoverTurn = !!atHandover && isPostHandoverTurn(tab, atHandover);
 		if (tab.cursorAvailable && atHandover && !firstHandoverTurn) continue;
@@ -736,11 +792,16 @@ export async function runPianolaScopeCycle(
 				savedByKey.set(key, saved);
 			}
 			if (!atHandover) saved.status = 'suspended';
+			if (!saved.handover && !tab.busy && !tab.paused && tab.turnBarrier) {
+				// The first turn started after this census is tracked from its first word.
+				saved.handover = tab.turnBarrier;
+				saved.bindingFingerprint = binding;
+			}
 			saved.coverage = {
 				observedAt: snapshot.capturedAt,
 				status: tab.paused ? 'paused' : 'blocked',
 				ownerScopeId: scopeId,
-				reason: 'Transcript cursor unavailable',
+				reason: PIANOLA_CURSOR_UNAVAILABLE,
 				nextActor: tab.paused ? 'none' : 'operator',
 				nextAction: tab.paused
 					? 'Resume the tab to enroll it'
@@ -755,7 +816,7 @@ export async function runPianolaScopeCycle(
 			(scope.legacyMigration !== undefined && tab.createdAt <= scope.legacyMigration.completedAt) ||
 			// A late/imported future identity is not evidence of a new current ask.
 			// Only tabs created after the last native census may expose first work.
-			(scope.selection.futureLocalAgents === true &&
+			((scope.selection.mode === 'everything' || scope.selection.futureLocalAgents === true) &&
 				!saved &&
 				tab.createdAt <= (checkpoint.lastSnapshotAt ?? checkpoint.activatedAt)) ||
 			// A host-prepared historical baseline stays historical on resume, even
@@ -1000,6 +1061,12 @@ export async function runPianolaScopeCycle(
 				)
 					continue;
 				let observed = reconcilePianolaDecision(record, tab, messages, deps.watch.now());
+				if (
+					scope.drive !== true &&
+					observed.drive?.outcome === 'reading' &&
+					observed.lifecycle!.status === 'mira_processing'
+				)
+					observed = releaseHandedTurn(observed, ONLY_WATCHES, deps.watch.now());
 				const life = observed.lifecycle!;
 				// A selection edit can leave the same ask and owner in place. Rebind
 				// only an unsent answer (or an already delivered judgment), never an
@@ -1292,6 +1359,8 @@ export async function runPianolaScopeCycle(
 				},
 				{
 					...options,
+					drive: scope.drive === true,
+					onlyWatch: onlyWatches(scope),
 					canActOnMessage: (messageId) => actionableIds.has(messageId),
 					observedRisk: tab.cursor?.native
 						? maxRisk(
@@ -1440,7 +1509,7 @@ export function validatePianolaScopeDelivery(
 	);
 	if (
 		!scope?.enabled ||
-		scope.selection.mode !== 'agents-and-groups' ||
+		!isPianolaWatchSelection(scope.selection) ||
 		pianolaScopeConfigurationFingerprint(scope) !== guard.configurationFingerprint ||
 		!tab ||
 		(tab.busy && !guard.nativeQuestion) ||
@@ -1540,7 +1609,8 @@ export function admitPianolaScopeReply(
 			!record.lifecycle ||
 			record.lifecycle.phase !== 'judgment' ||
 			record.lifecycle.delivery !== 'intent' ||
-			record.classification.risk === 'high'
+			// A driven turn is rated by what comes next, when it is read.
+			(record.classification.risk === 'high' && !record.drive)
 		)
 			throw new Error('Missing eligible judgment intent');
 	} else {

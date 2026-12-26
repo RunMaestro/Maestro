@@ -752,43 +752,66 @@ export function registerReadHandlers(): void {
 
 	// Read file content at a specific git ref (e.g., HEAD:path/to/file.png)
 	// Returns base64 data URL for images, raw content for text files
-	registerGitHandler('showFile', async (cwd: string, ref: string, filePath: string) => {
-		// The ref leads the `<ref>:<path>` argument, so a ref that starts with
-		// `-` would turn the whole argument into a git option.
-		const refProblem = gitRefArgProblem(ref, 'ref');
-		if (refProblem) return { error: refProblem };
-		// Use git show to get file content at specific ref
-		// We need to handle binary files differently
-		const ext = filePath.split('.').pop()?.toLowerCase() || '';
-
-		if (isImageFile(filePath)) {
-			// For images we need raw binary content. Use the async,
-			// binary-safe exec helper instead of spawnSync so reading the blob
-			// never blocks the main-process event loop (which would freeze the
-			// entire UI while a large image / cold git object is fetched).
-			const result = await execFileBufferNoThrow(
-				'git',
-				['show', `${ref}:${filePath}`],
-				cwd,
-				50 * 1024 * 1024 // 50MB max
-			);
-
-			if (result.exitCode !== 0) {
-				return { error: result.stderr || 'Failed to read file from git' };
+	registerGitHandler(
+		'showFile',
+		async (cwd: string, ref: string, filePath: string, sshRemoteId?: string) => {
+			// The ref leads the `<ref>:<path>` argument, so a ref that starts with
+			// `-` would turn the whole argument into a git option.
+			const refProblem = gitRefArgProblem(ref, 'ref');
+			if (refProblem) return { error: refProblem };
+			if (sshRemoteId) {
+				// The SSH channel carries text, so image bytes would arrive damaged.
+				if (isImageFile(filePath)) return { error: 'Cannot read an image from a remote commit' };
+				const { sshRemote, effectiveRemoteCwd, missingRemoteError } = resolveGitContext(
+					cwd,
+					sshRemoteId
+				);
+				// Without the remote, Git would run here and read this machine's files.
+				if (missingRemoteError) return { error: missingRemoteError };
+				const result = await execGit(
+					['show', `${ref}:${filePath}`],
+					cwd,
+					sshRemote,
+					effectiveRemoteCwd
+				);
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+				return { content: result.stdout };
 			}
+			// Use git show to get file content at specific ref
+			// We need to handle binary files differently
+			const ext = filePath.split('.').pop()?.toLowerCase() || '';
 
-			const base64 = result.stdout.toString('base64');
-			const mimeType = getImageMimeType(ext);
-			return { content: `data:${mimeType};base64,${base64}` };
-		} else {
-			// For text files, use regular exec
-			const result = await execFileNoThrow('git', ['show', `${ref}:${filePath}`], cwd);
-			if (result.exitCode !== 0) {
-				return { error: result.stderr || 'Failed to read file from git' };
+			if (isImageFile(filePath)) {
+				// For images we need raw binary content. Use the async,
+				// binary-safe exec helper instead of spawnSync so reading the blob
+				// never blocks the main-process event loop (which would freeze the
+				// entire UI while a large image / cold git object is fetched).
+				const result = await execFileBufferNoThrow(
+					'git',
+					['show', `${ref}:${filePath}`],
+					cwd,
+					50 * 1024 * 1024 // 50MB max
+				);
+
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+
+				const base64 = result.stdout.toString('base64');
+				const mimeType = getImageMimeType(ext);
+				return { content: `data:${mimeType};base64,${base64}` };
+			} else {
+				// For text files, use regular exec
+				const result = await execFileNoThrow('git', ['show', `${ref}:${filePath}`], cwd);
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+				return { content: result.stdout };
 			}
-			return { content: result.stdout };
 		}
-	});
+	);
 
 	// Get the root directory of the git repository
 	// Supports SSH remote execution via optional sshRemoteId parameter

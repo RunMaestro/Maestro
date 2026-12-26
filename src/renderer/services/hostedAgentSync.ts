@@ -28,8 +28,7 @@ import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/l
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { Session } from '../types';
-import { reportAuthFailure } from '../stores/authOutageStore';
-import { useModalStore } from '../stores/modalStore';
+import { announceAuthFailure } from './signInPrompt';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import {
 	captureToolActivity,
@@ -333,7 +332,7 @@ function noteHostConnected(sessionId: string, connected: boolean): void {
 const reportedAuthFailures = new Map<string, Map<string, number>>();
 
 /**
- * Open the sign-in dialog for a tab whose turn just failed on the host's expired credentials, as
+ * Ask for a sign-in for a tab whose turn just failed on the host's expired credentials, as
  * `useAgentErrorListener` does for a turn that ran here. `next` holds a tab error `before` did not
  * only for a failure reported live: an old one in a transcript that loads raises no tab error
  * (`hostedTabError()`). A reconnect can report the same live failure again, under a new entry id;
@@ -347,12 +346,7 @@ function reportHostedAuthFailures(before: Session, next: Session): void {
 		const reported = reportedAuthFailures.get(next.id) ?? new Map<string, number>();
 		if (reported.get(tab.id) === error.timestamp) continue;
 		reportedAuthFailures.set(next.id, reported.set(tab.id, error.timestamp));
-		const { opened, providerKey } = reportAuthFailure({
-			sessionId: next.id,
-			message: error.message,
-			tabId: tab.id,
-		});
-		if (opened && providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+		announceAuthFailure({ sessionId: next.id, message: error.message, tabId: tab.id });
 	}
 }
 

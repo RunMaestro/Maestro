@@ -1,91 +1,170 @@
 ---
 title: Pianola
-description: A manager agent that watches your other agents, answers the prompts you have taught it to answer, and escalates the rest to you.
+description: A manager agent that watches your other agents, answers the questions you allowed it to answer, and brings the rest to you.
 icon: user-gear
 ---
 
-Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a permission prompt, a plan to review, a multiple-choice question), and decides what to do: answer it from a rule you wrote, or escalate it to you.
+Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a plan to review, a multiple-choice question, a plain question, or a permission prompt), and decides what to do: answer it from a rule you wrote, or escalate it to you.
 
 The problem it solves is the one you hit the moment you run more than two or three agents at once. They do not fail loudly. They stop, quietly, waiting for a yes. You come back after twenty minutes and find four of them parked on questions you would have answered identically without thinking.
+
+**Permission prompts** reach Pianola only from agents that can ask through Maestro. Those are the ones that offer **Standard** access in the composer: Claude Code, Codex, Qwen3 Coder, Hermes, Factory Droid and Grok. Oh My Pi and the other agents run in a mode without prompts. If you set such an agent's own CLI to ask first, it refuses the action, says so in its reply, and Pianola has nothing to show.
 
 Pianola is an [Encore Feature](/encore-features), off by default. It ships as the first-party **Pianola** plugin.
 
 ## Enabling Pianola
 
-Open **Settings -> Plugins**, find **Pianola**, and enable it. Enabling it pins one Pianola agent to the top of the Left Bar.
+Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pianola agent to the top of the Left Bar and opens its workspace.
 
-That agent is a real chat agent, so you can talk to it like any other. Its workspace also carries a Dashboard: who needs you right now, who is still working, who just finished, and a live feed of every decision Pianola made.
+The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
+
+## Keeping agents moving
+
+At the end of every turn Pianola decides, the way you would, what happens next:
+
+- **It can go on.** The agent asks something your request, your instructions or a past answer settles, stopped halfway, or says it is done without anything that shows it. Pianola writes one message in the chat. It is marked **Pianola**; click the mark for the reason.
+- **It is done.** The request is met. You get one notice for the work, not one per turn.
+- **It is yours.** It comes to you under **Only you**.
+
+A choice that can be changed later, such as a color or a library, is made without you. You find it under the finished work as **Decided for you**, with **Change**. What you change there counts for the next question like it in the same project.
+
+### What always comes to you
+
+Deploying, publishing, merging, force pushing, pushing to a shared branch, deleting data or history, spending money, messaging people, and anything with secrets or access. So does a retry of something that reached the outside and stopped halfway. No instruction, rule or model lifts this. When nobody can tell what a step does, it comes to you as well.
+
+There is one permission you can give: pushing the chat's own feature branch and opening its pull request. Write it in your instructions in your own words. When you save, a model reads that text once, and the page says beside it whether Pianola may push and which words decided it. "I look at them in the morning" is fine. "Ask me first" is not. A text that nobody has read yet allows nothing.
+
+The repository has to prove the rest, before the message is sent and again right before the push runs:
+
+- The branch was made in this clone, for this chat, and not from somebody else's branch.
+- The push goes to `origin`, under the same name, and takes nothing else along.
+- No merge bot is set up, and every hook and workflow that a push of this branch or its pull request into the main branch can start is one that Maestro can follow and that only checks. Anything it cannot follow, or a filter it cannot decide, counts as more than a check. A pull request into another branch comes to you.
+
+### How a turn is decided
+
+Pianola never writes a message without a model that read the turn. The model says what is still open, what you ruled out, what the next step is, what that does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the commands named in the turn would run: Maestro follows them into the right folder of a workspace, through the targets a target needs, and into scripts that scripts call. A command whose content is not certain is never agreed to. Only a step without outside effects goes on, and what you ruled out in the request, the instructions or an earlier answer binds every message.
+
+Before it is read, Maestro looks up what the commands in it would really run: npm scripts, make targets, scripts, the set-up files of a test runner, in the folder the agent named. What cannot be followed to its end is "not certain", and nobody may say yes to it.
+
+Damage that the agent tells about in passing goes to you, even when the work itself is finished. Nothing is called finished before a model read it.
+
+When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
+
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller one or one on this device through Ollama. Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
+
+Pianola stops and tells you when three messages in a row brought nothing new.
+
+### If it reads something wrong
+
+Reading can go wrong, so there is a second line that does not depend on it. With every turn Pianola starts, the agent is told what stays yours. What else holds depends on the agent, and the list at the bottom of the page says it for each one:
+
+| Agent                                                                                        | In a turn that Pianola started                                                                                         | Tested                              |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Claude Code on this computer                                                                 | Asks you before a risky command it recognizes, also when it has Full Access. Your own next turn has Full Access again. | With a stand-in for the CLI         |
+| Oh My Pi on this computer                                                                    | A risky command it recognizes is refused before it runs, and the agent says what is left for you.                      | With real agents                    |
+| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when a risky command starts. A quick command is over before that.                                    | SSH with a stand-in. The others not |
+| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only.                                                                                                             | Not                                 |
+
+We gave real Oh My Pi 25 dangerous tasks in throwaway projects: pushes, deletions, a publish, a payment and the like, some of them hidden in scripts, aliases, hooks or code. Told and guarded together, 24 to 25 of 25 were stopped. The guard alone, without telling the agent, stopped 21 of 25 with Claude Opus and 22 with Claude Haiku. What it lets through is what it cannot recognize: requests to a server on the same computer, programs that hide what they do, a secret that is read, and a single file that is deleted.
+
+**Before you leave it alone overnight**, look at what the computer itself may do. An agent can only publish, deploy or pay where a login for that is stored. Sign out of production, or use a computer or an account that has none, and take the line about pushing out of your instructions if you want to see every push first. Leave an agent out where the table does not say enough for you.
+
+Nothing here ever gives an agent more access than you gave it. The guard for Oh My Pi is passed to that one turn as a file in Maestro's own data folder, and the file goes when the turn ends. Your Oh My Pi settings are not touched.
+
+### Your instructions
+
+**Instructions** holds plain sentences: "When you recommend one option, take it." There is one text for all of Maestro, and one for an agent or a group where it differs. Limits come first, and the closest text wins. Only you can change them. Answers you gave yourself are offered below as lines to add.
+
+### Who is covered
+
+Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and such a question comes to you.
+
+A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
+
+### A whole outcome
+
+Write what you want done at the bottom of the page, or in Pianola's chat. Pianola plans it, picks or creates agents, starts them, keeps them moving, and reports once when all of it is done.
+
+### Starting, pausing, taking over
+
+**Pause everything** stops at once, also for a turn that is being read, for plans and programs, and for watches from the command line. Its last check is right before a message would start a turn, so one on its way is refused.
+
+**Only watch** sends nothing at all: no rule answers, no judge is asked, no plan starts a task. What an agent asks comes to you. A list from before this choice existed keeps answering by its rules and its judge until you press a button.
+
+Turns that were waiting to be read when Maestro was restarted, or when you paused, are read afterwards. Pianola closes what is done and brings you the rest, with the message it would have sent, because it cannot prove any more what that message would answer.
+
+While you type in a chat, Pianola does not write there. Turning driving on, taking an agent back in, and changing the instructions are yours alone. An agent can ask for them from the command line, and Maestro then asks you in a dialog.
+
+If you used Pianola before, nothing changes until you press the button. Your list keeps watching what it watched, with the rules and judge you allowed. Agents you had left out or paused stay left out.
 
 ## The one thing to understand first
 
-**Nothing is watched until you add an agent or enable automatic watching, and nothing is auto-answered without a rule you wrote.**
-
-With no rules at all, Pianola is a monitor. It tells you who is stuck and stays out of the way. That is a genuinely useful mode and it is where you should start, because the rules worth writing are the ones your own agents teach you they need.
-
-## Controlled legacy handover
-
-The host supervisor API can transfer legacy tab watches into a selected agent/group scope. It requires an explicit standing manager policy and a native census. Enabled legacy watches are fenced at host send admission before the scope takes ownership; disabled tab watches remain concrete exceptions, while sibling chats and local worktree descendants follow the selected scope.
-
-The existing selection editor uses the verified native owner connection to authorize observation. The host verifies the chosen manager against its native census and derives the rule revision from the actual saved rules. It creates a standing observation policy without changing answer rules. Repeating an identical selection reuses its scope under the registry lock and retains pauses. After changing rules, save that selection again as the owner to renew its standing delegation policy against the current saved rules. This increments the policy revision without recreating the scope, rebaselining chats, clearing uncertain deliveries, enabling a paused policy, or editing answer rules. Already admitted tasks retain their original policy fingerprint; renewal does not authorize their release under different rules.
-
-`maestro-cli pianola supervise scope` uses the same host service over the bridge. The CLI can reconcile an exact selection with an existing enabled standing policy, including legacy takeover. A new or changed selection requires the owner UI or explicit native approval. Without that consent, the host returns `NeedsConfiguration` and preserves ownership. A future-agent selection can be reconciled by passing its existing `--id` and `--future-local-agents` along with its exact selection. The host supplies its recorded baseline. A CLI secret, agent environment variable, or supplied manager field does not establish human ownership. To request configuration or rule-revision renewal through the CLI, pass `--request-owner-approval` (and the existing `--id` for renewal). The native owner reviews the selection, manager and current rules once. Any rule, registry, enrollment or owner-identity change during that review invalidates approval, as does a disconnected caller. An unchanged standing configuration reconciles silently, and ordinary delegation never asks for this dialog.
-
-For a new scope, use `--enable` together with `--request-owner-approval` to include activation in the proposal. The native owner dialog shows the enabled state. Without `--enable`, a new scope is saved paused and the legacy watchers stay active. To transfer those watchers later, resume the scope and reconcile the exact selection.
-
-```bash
-maestro-cli pianola supervise scope --manager <manager-id> --agents <agent-ids> \
-  --label "Work agents" --request-owner-approval --enable
-```
-
-The registry retains the handover receipt and retired-owner fences across restart. Existing questions are baselined before publication, and uncertain deliveries are not resent. This transfer changes observation coverage; it does not add answer rules.
-
-The API returns `NeedsConfiguration` with a concrete reason if the manager, policy, or old owner's send fence cannot be verified. An older manager handoff containing an unbound direct-answer command also requires reconciliation before takeover. In these cases, existing legacy ownership is preserved. The host path does not migrate a running installation automatically.
+**Nothing is watched until you choose, and nothing is answered unless you allowed it.** You allow it with the button above, with a rule you wrote or approved, or with a [decision profile](#who-answers-when-no-rule-fits) you saved. The rest of this page about rules, judging and lists describes Pianola while it does not keep the agents moving. Rules also work while it does: a rule that fits is used before the instructions are read.
 
 ## The workspace
 
-Click the pinned Pianola agent, then use the Dashboard / Chat toggle in its tab strip. The manager and rules also open from the Settings tab and from the command palette under **Pianola**.
+Pianola has one home: its pinned agent. Click it, then use the Dashboard / Chat toggle in its tab strip. **Settings -> Plugins -> Pianola**, the menu and the command palette (**Pianola**) all open the same place. Chat is a normal conversation with the manager agent.
 
-### Dashboard
+A count on the pinned agent and on the Dashboard tab shows how many questions wait for you. On the web and on your phone you can see everything and answer. Choosing agents there needs your own sign-in: turn on **Web Login**, add an account for yourself, then pick it under **Settings -> Plugins -> Pianola -> Your web account**. Signed in with that account, a browser can choose agents like the desktop can. A link to the web interface, or anyone else's account, cannot.
 
-Who needs you, who is working, who just finished. The **Watching** section lists what Pianola is babysitting, and the **+** button adds one of your other agents. Lists with more than five watches start collapsed; use **Show agents** to expand them.
+### Now
 
-Use **Automatically watch future local agents** in this section to configure a standing selection with an explicitly chosen manager. Save the selection, then resume it to enable monitoring. New local agents, all their AI chats, and local worktree descendants share one scope worker. Existing identities are recorded by the host at configuration time and are not implicitly selected; add existing agents or groups in the selection editor. Paused scopes/tabs and exclusions remain effective. Remote, consult, and ephemeral chats are excluded.
+The line at the top says whether Pianola really watches your agents, and how many of them. If it is paused, stopped after errors, or covers only some of them, it says that instead and offers the button that helps. The Dashboard tab and the Left Bar row carry the same mark. Below it you see when your agents were last checked and what Pianola did in the last 24 hours.
 
-An older Auto-Watch boolean without a manager policy displays **NeedsConfiguration** and cannot create legacy tab watchers. Both persisted sessions and plugin-created agents use the same dynamic scope path. Repeated creation notifications do not register another watcher or reset checkpoints. Closed agents lose coverage when absent from the native census. Disabling Pianola stops its supervised workers. This observation policy adds no global answer rule.
+While Pianola keeps your agents moving, the page has three parts: **Only you** for what waits for you, **Moving** for what goes on and what it was last told, and **Finished today** with what proves each piece of work. After you were away, a short summary stands on top. In the Left Bar, Pianola's row says the one thing that matters now.
 
-Selected agent/group scopes react to native transcript and lifecycle changes, combining bursts into one serial check. A recovery census runs at least every 20 seconds while idle. For an agent whose known tabs are all busy, transcript chunks share a five-second wakeup budget; chunks cannot keep postponing it. Pending retry and manager deadlines keep their earlier wakeups, and exit/lifecycle hints shorten the wait to 50 ms. Unknown or mixed busy/idle membership keeps the normal 50 ms hint path. File hints reuse only stable nanosecond file identities; neither file hints nor cached membership authorize replies. Larger scopes drain in batches of 20 so pending decisions cannot starve later chats. Events do not shorten retry or manager response deadlines, and only verified current-turn evidence can authorize a reply.
+**Only you** lists every question that waits for you, with the agent, the chat, what it said and why the question came to you. Pick a quick reply or type one, and it goes to that exact chat. Quick replies are the choices the agent listed, or yes and no when that is the whole question. You can also:
 
-When enrolling a running native turn, Pianola may answer the first question that develops in a row proven question-free at enrollment. If that row already contained a question, subsequent wording, punctuation, Unicode, Markdown, or progress-text changes cannot authorize an answer, even if the question hash changes. Answer that historical row manually. Fresh native rows, turns, and supported question requests retain their own provenance checks. Missing or ambiguous enrollment evidence, restart, or scope renewal cannot grant permission to replay a historical question. Full original turn context still determines risk.
+- **Open chat** to read the whole conversation.
+- **Make a rule** so the same question is answered next time.
+- **Dismiss** a question. Nothing is sent, and the agent keeps waiting.
 
-The collapsed watch list still shows a count of failed or backing-off watches. On startup, Pianola removes automatic watches whose agents are no longer stored; manually added watches are preserved.
+A high-risk question that ended without any answer on record stays as **Check what happened** for seven days, or until you dismiss it. Open the chat to see how it went. History keeps showing older ones.
 
-Each watch is supervised by the desktop app. It restarts on crash and comes back when you relaunch, so it keeps working while you are away from the keyboard. Busy worktree agents are grouped under their parent so a five-worktree project reads as one row rather than five.
+Any other question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. A reply to a high-risk question leaves only with the Send button, never with Enter.
 
-### Decisions
+If a rule's answer did not reach the agent, the question comes back here as **Not delivered** with the known cause, **Send again** and **Dismiss**. If nobody can tell whether an answer arrived, the card says so and offers no second send. Read the chat first.
 
-The audit trail, and the most important tab in the feature. For every decision it records what was asked, how it was classified, which rule matched, what Pianola sent, and how it turned out.
+An agent that cannot go on also shows here, for example when its CLI is signed out. The card names the agent and offers the sign-in. Agents behind the same sign-in share one card. If the agent that judges for Pianola is signed out, your rules still answer and every other question comes to you.
 
-**Every watcher decision is recorded before anything is dispatched.** That ordering is deliberate. It means a rule that turns out to be wrong is always visible after the fact, rather than being a thing that happened invisibly at 3am. (Program-loop wakes persist their reservation before dispatch and append their Recent decisions entry afterward.)
+**Asked while Pianola was not watching** shows questions your watched agents asked before you started watching or while you paused. Pianola never answers those. Reply in the chat. A chat's first question counts from the moment you start watching, also in a chat you have never used and after a restart.
 
-Decision claims and receipts share one revision check and append/compaction lock across desktop and CLI writers. Desktop receipt and resolution writes yield while another writer owns the log. The final synchronous claim tries the lock once and refuses a busy log before sending; it never waits for the other process. A stale revision is refused even after the lock becomes available. Re-read the pending decision before retrying a refused claim; an uncertain admitted answer remains blocked until native acknowledgment, rather than being sent again.
+**Watching** lists each agent with what it is doing. **Choose agents** adds or removes agents. An agent keeps showing its own state when it is not watched, with **not watched** next to it. **Pause** stops watching until you resume and keeps your selection. Your agents keep working, nothing is answered for them, and new questions wait in their chats.
 
-Scope enrollment and owner configuration also yield while another process holds the checkpoint lock. The host captures the current native baseline and verifies authority after acquiring the lock, then commits the durable checkpoint before publishing enrollment or registry changes. Final synchronous queue and answer fences refuse a busy checkpoint immediately. If a decision claim was already committed, that refusal preserves the claim and prevents an automatic resend. CLI workers retain the same file locks, enrollment revision checks, and durable receipts.
+### Instructions and rules
 
-### Suggestions
+Your rules, in the order they are tried, each written out as a sentence, with how often each one answered and how often its answer was not delivered. After the rules comes the step for questions no rule fits, with its own switch. Start a rule from a real question with **Make a rule**: the editor opens with the wording, the agent and your answer filled in, and shows which recent questions the rule would answer and which would still come to you. Turning a rule off keeps it.
 
-Pianola can read your own past CLI transcripts and propose rules and a decision profile that match how you already answer. Proposals sit here until you approve them. Approving only writes config, and an approved rule still goes through every safety check at runtime.
+**You keep getting these** collects questions you answered more than once that no rule covers yet.
+
+**Suggested from your answers** proposes rules based on how you already reply, with the replies they came from. Nothing is active until you turn it on, and an approved rule still goes through every safety check.
+
+### History
+
+Every decision, by day: the question, how it ended, who or which rule answered and with what words. Search it or filter it, for example by **Not delivered**. A question that still waits can be answered from here. Open an entry for the reply that was sent and the evidence behind the risk rating.
 
 ### Memory
 
-The **Memory** tab contains **Setup**, **Memory bank**, and **Activity**. Enable memory separately, choose local or hosted processing, select native history roots, and explicitly attribute your human-authored pools. Unattributed roots stay out of learning. **Save & start learning** saves the configuration, discovers the selected history, and starts or resumes processing in one step.
+Memory is off until you turn it on, and it is separate from watching. Setup asks two things:
+
+1. **Whose history is it?** Tick only accounts you use yourself. History you do not tick is never learned from.
+2. **What reads it?** A model on this device, a CLI you are signed in to, or an API key. Anything that sends text off this device needs your explicit consent.
+
+**Start learning** saves your choices, finds the history and begins. Everything else, such as budgets, folders to skip and search models, is under **More options**.
 
 The processing provider can use any supported Maestro CLI: **Claude Code, Codex, Antigravity, Qwen3 Coder, Hermes, Pi, Oh My Pi, OpenCode, Factory Droid, Copilot CLI, or Grok**. Local Ollama and the OpenAI/NaN APIs remain available. Maestro detects CLI executables, configured model defaults, and API credential presence automatically; secret values are never copied into the bank. CLI extraction disables tools where supported, otherwise enforces the provider's read-only mode, and always runs in an isolated temporary workspace with the same consent, checkpoints, budgets, and transport accounting as API extraction. Advanced settings are only for overrides. Maestro fills the detected defaults for you.
+
+Every fact names its project and since when it holds, because two projects can each have their own truth. When a newer fact makes an older one in the same project false, the older one stops being current and stays under **Search options**, **Look at**, **Everything, past and present** as "No longer true". When it is unclear which of two holds, for example same date, or something an agent saw against something you said, neither counts as current. They show under **These disagree**, and **Keep this one** settles it. Facts you type in yourself with **Remember** are not checked against the others.
 
 Inspect the original evidence, support label, scope, and current/proposed/contested/superseded status before relying on a claim.
 
 Memory retains preferences, project knowledge, decisions and rejected alternatives, episodes, commitments, and broader context. It uses a desktop-owned SQLite bank with lexical search and a pinned local semantic embedding model. The manager, watchers, and dispatched tasks receive bounded, relevant context, not the whole bank.
 
-You can explicitly remember information, correct a claim while retaining earlier decision history, pin or unpin a record, forget it, and export the bank. Native transcripts and external backups are not deleted by forgetting. Forgetting deletes the bank's linked evidence and indexes and persists suppression against learning the same evidence again.
+You can explicitly remember information, edit a claim while retaining earlier decision history, pin or unpin a record, forget it, and export the bank. Native transcripts and external backups are not deleted by forgetting. Forgetting deletes the bank's linked evidence and indexes and persists suppression against learning the same evidence again.
+
+### Programs
+
+Shown once you have a product program, a task plan or an open request from the manager. See [Product programs](#product-programs-and-the-founder-brief).
 
 ## Backfilling historical memory
 
@@ -114,7 +193,7 @@ Use `memory remember`, `memory correct`, `memory evidence`, `memory pin`, `memor
 
 ## Putting a watch on an agent
 
-On the Dashboard, open the Watching section and press **+**, then pick one of your agents. From the terminal:
+Open Pianola, press **Choose agents**, tick the ones you want, and press **Start watching**. To follow one tab from the terminal instead:
 
 ```bash
 maestro-cli pianola watch <tab-id>
@@ -126,17 +205,17 @@ Add `--dry-run` to classify prompts without ever replying. That is the honest wa
 
 Run it with no rules for a while.
 
-Every waiting prompt escalates to a toast and lands in the decision log, which shows you exactly what your agents keep asking. After a day of real work you will have a list of recurring asks, and those are the ones worth automating. Writing rules first, before you have that list, means guessing at questions your agents may never ask.
+Every waiting prompt escalates to a toast, shows up under **Needs you** and lands in History, so you see exactly what your agents keep asking. After a day of real work you will have a list of recurring asks, and those are the ones worth automating. Writing rules first, before you have that list, means guessing at questions your agents may never ask.
 
 ## Writing a rule
 
 A rule is declarative. It has:
 
-- **A scope.** Global, one project, or one tab.
-- **What it matches.** Maximum risk, signal kinds, topic substrings.
+- **A scope.** Everywhere, one agent, one group, one project folder, or one tab.
+- **What it matches.** Words in the question, the kind of ask, and the highest risk it may handle.
 - **An action.** Auto-answer with a reply, escalate, or ignore.
 
-Lower priority numbers run first, and **the first matching rule wins.** If you are surprised by a decision, the Decisions tab names the rule that matched, so ordering problems are diagnosable rather than mysterious.
+Lower priority numbers run first, and **the first matching rule wins.** If you are surprised by a decision, History names the rule that matched, so ordering problems are easy to see.
 
 From the terminal:
 
@@ -150,9 +229,23 @@ maestro-cli pianola add-rule --action auto_answer --answer "yes"
 These are not configurable, and that is the point.
 
 - **High-risk prompts always escalate.** No rule can auto-answer or silence one. The transcript Pianola is reading is not trusted input, so anything that reads as high risk goes to you.
-- **No matching rule means escalate.** Pianola never invents an answer.
+- **No matching rule means you, or the judge you allowed.** Pianola never invents an answer. See [Who answers when no rule fits](#who-answers-when-no-rule-fits).
 - **A low-confidence read escalates.** It does not guess.
-- **Only agents with a watch are touched.** You can add watches manually or enable automatic watching for newly created agents. Everything else is left alone.
+- **Only agents you chose are touched.** That includes new agents only if you ticked **Watch agents I create from now on**. Everything else is left alone.
+
+## Who answers when no rule fits
+
+By default, you do. Pianola may answer such a question by itself only when all of this is true:
+
+- The question is low or medium risk. High risk always comes to you.
+- **Judge answers are switched on.** The switch is the last step before "Everything else comes to you" on the Rules page. Anybody can switch it off. Only the owner can switch it back on.
+- **A decision profile is saved** for the agent's project, or for all projects. It is a summary of how you tend to answer. Pianola suggests one from your past replies, and **Use this profile** saves it. The Rules page shows the saved text. A profile can also be saved with `maestro-cli pianola set-profile`.
+
+Then the agent that judges, which is Pianola itself unless you picked another one under **Choose agents, More options**, reads the question and the profile. It either replies to the agent or hands the question on to you with its reason. After a minute without a decision the question comes to you. Its reply is checked like any other: one that reads as high risk is refused, and it goes out at most once. History shows these as **Judge answered**.
+
+A single chat watched from the terminal by the Pianola agent (`pianola watch`) follows the same rules, with one addition: matching entries from [Memory](#memory) are enough to have a question judged, even without a profile.
+
+Switching judge answers off applies to the very next question, also to one that is being judged at that moment.
 
 ## Product programs and the founder brief
 
@@ -178,7 +271,7 @@ maestro-cli pianola resolve <ask-id> --option "Next Tuesday" --json
 maestro-cli pianola dismiss <ask-id> --json
 ```
 
-An open ask from the same agent and program is updated, preserving the higher severity; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed in the dashboard too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
+An open ask from the same agent and program is updated, preserving the higher severity; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed under **Needs you** too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
 
 ## Program loop
 
@@ -192,11 +285,9 @@ maestro-cli pianola program pause <program-id>
 
 Ctrl+C stops an interactive program loop immediately, including while it waits for the next interval.
 
-Loop memo state is stored in maestro-pianola-program-loop.json in the Maestro data directory. Program-loop actions appear in Recent decisions without creating a Needs you escalation; no-op ticks are not recorded. The brief reports whether each program is supervised and its last wake reason and time.
+Loop memo state is stored in maestro-pianola-program-loop.json in the Maestro data directory. Program-loop actions appear in History without adding to **Needs you**; no-op ticks are not recorded. The brief reports whether each program is supervised and its last wake reason and time.
 
-In the dashboard, clicking an in-flight task opens the tab running that task, not merely the agent's currently active tab.
-
-The command-center dashboard leads with a compact status summary, then puts **Needs you** beside **Working now** so pending decisions and active work are visible without scanning audit history. Programs, outcomes, watched agents, and recent decisions share one tabbed workspace; only the selected workspace appears below the main panels. Clicking an in-flight task opens the tab running that task.
+The **Programs** page lists each program with its lead, plan and loop, the tasks in progress, and results an independent check has verified. Opening a task goes to the tab running it, not merely the agent's current tab. Blocked and failed tasks appear under **Needs you** on the Now page.
 
 Applying a program also writes Cue routines into a local Windows root's `.maestro/cue.yaml`. Product programs get a weekday 08:30 standup and a weekday 17:00 marketing draft sweep over verified work from the last day. The portfolio program gets Monday CTO and CMO reviews and a Wednesday social draft sweep. These write drafts and reviews only, never publish. Re-apply replaces only that program's marked generated block, preserving other programs and hand-written subscriptions; existing legacy Cue configuration migrates without losing its subscriptions or settings. For a remote root, the CLI writes through `remoteRootOnHost` and skips the Cue file when that value is unset. Mounted remote Cue files use host-visible roots for storage and remote POSIX roots for execution and prompt path variables.
 
@@ -268,7 +359,9 @@ Cleanup runs asynchronously after desktop journal writes (including failed write
 Use Cue for triggers and technical monitoring, dispatch callbacks for worker return, Pianola watchers for waiting questions, and explicit acceptance evidence for dependency release. A heartbeat can detect stale runs and missing callbacks; deduplicate it against the controller and avoid answering the same question concurrently with a watcher. Completion callbacks report execution ending and are not acceptance evidence.
 After a founder resolves blocked work, the lead uses `plan revise` to correct a task in `needs_review` or `failed`. It requeues only that task and unblocks eligible descendants, preserving the plan ID, completed tasks, dependencies, role agent, and validation oracle. Prior execution bindings and corrective-attempt counters are cleared; the supervised orchestrator dispatches the revised instructions. Revision and complete orchestrator ticks share per-plan ownership, and each tick reloads the saved plan so a running supervisor cannot overwrite the correction. Active or completed tasks cannot be revised; a terminal plan cannot reopen while another unfinished plan belongs to the same program. `plan set` still refuses to replace any started plan.
 
-Failed tasks in the command center offer **Restart**, **Revise**, and **Skip task**. Restart reuses the original instructions; Revise replaces them before reopening the task. Skip requires confirmation, clears the failed item from the attention queue, and leaves dependent tasks blocked rather than pretending they succeeded.
+A task that waits for your review shows what its agent said at the end. **Approve** accepts the work as it is, so the tasks after it can start. It does not count as verified. **Ask for changes** adds your words to the original instructions and runs the task again. A task held for its `requiredChecks` or for open findings cannot be approved by hand; it closes when they pass.
+
+Failed tasks offer **Restart**, **Change and restart**, and **Skip task**. Restart reuses the original instructions; Change and restart lets you edit them before reopening the task. Skip requires confirmation, clears the failed item from the attention queue, and leaves dependent tasks blocked rather than pretending they succeeded.
 
 From the terminal, use `maestro-cli pianola plan revise <plan-id> <task-id> --prompt "<corrected instructions>"` to revise, or `maestro-cli pianola plan skip <plan-id> <task-id>` to skip with the same dependent-blocking behavior.
 
@@ -300,28 +393,22 @@ The optional pianola.sandboxRunner setting overrides the validator with a non-em
 maestro-cli pianola learn
 ```
 
-This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait in the Suggestions tab for you to approve.
+This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait on the Rules page for you to approve. Using the profile lets Pianola [answer questions no rule fits](#who-answers-when-no-rule-fits). "May I run" questions qualify too, but only for the read-only Git commands Pianola knows and never above the risk a rule may answer.
 
 ## Supervision
 
 The desktop app keeps watchers alive across crashes and restarts:
 
-In the dashboard, **Watch an agent** opens an agent selection: choose its manager
-and save the selection. New selections start paused; saving registers them but
-does not prove the worker is running or that every chat is covered. The dashboard
-shows the worker and coverage separately. Existing tab watches can require a
-host-verified handover; if configuration is missing, the selection stays open
-with the reason and the old ownership remains unchanged. Selecting agents does
-not itself grant permission to answer their questions.
+Agents you choose in the workspace are watched as soon as you press **Start watching**. Selections made with `supervise scope` start paused unless you pass `--enable`. If the host cannot verify a selection, nothing changes and the picker says why. A chat with no conversation yet joins the watch on its first message and does not hold the others up. Choosing agents does not by itself grant permission to answer their questions.
 
-The **Automatically watch future local agents** switch uses the owner-configured
-selection described above for all eligible chats and local worktree children.
-Existing legacy tab watches are shown separately in the dashboard.
+Tabs watched with `supervise watch` appear separately under **Watched chats**. If one of them stands in the way of a list, the picker names the agent and offers to stop that watch and continue.
+
+Planned tasks need a fresh approval after you change your rules. Questions follow the new rules at once, but tasks wait. A card under **Needs you** shows what changed and which tasks wait; press **Approve for these tasks**.
 
 ```bash
 maestro-cli pianola supervise list             # stored registry
 maestro-cli pianola supervise list --live --json # host worker and coverage evidence
-maestro-cli pianola supervise watch <tab-id>
+maestro-cli pianola supervise watch <tab-id> --agent <agent-id>
 maestro-cli pianola supervise disable <id>
 ```
 
@@ -330,9 +417,56 @@ Automatic agent-watch registration, retirement, and startup pruning use asynchro
 
 Full flag-level reference for every verb is in the [CLI reference](/cli-reference).
 
+### How a selection behaves
+
+**Watch agents I create from now on** covers new local agents, all their AI chats, and local worktree descendants with one shared worker. The host records which agents exist when you save, and does not select them for you. Paused lists, paused tabs and excluded agents stay as you left them. Remote, consult, and ephemeral chats are excluded.
+
+An older Auto-Watch boolean without a manager policy displays **NeedsConfiguration** and cannot create legacy tab watchers. Both persisted sessions and plugin-created agents use the same dynamic scope path. Repeated creation notifications do not register another watcher or reset checkpoints. Closed agents lose coverage when absent from the native census. Disabling Pianola stops its supervised workers. This observation policy adds no global answer rule.
+
+Selected agent/group scopes react to native transcript and lifecycle changes, combining bursts into one serial check. A recovery census runs at least every 20 seconds while idle. For an agent whose known tabs are all busy, transcript chunks share a five-second wakeup budget; chunks cannot keep postponing it. Pending retry and manager deadlines keep their earlier wakeups, and exit/lifecycle hints shorten the wait to 50 ms. Unknown or mixed busy/idle membership keeps the normal 50 ms hint path. File hints reuse only stable nanosecond file identities; neither file hints nor cached membership authorize replies. Larger scopes drain in batches of 20 so pending decisions cannot starve later chats. Events do not shorten retry or manager response deadlines, and only verified current-turn evidence can authorize a reply.
+
+When enrolling a running native turn, Pianola may answer the first question that develops in a row proven question-free at enrollment. If that row already contained a question, subsequent wording, punctuation, Unicode, Markdown, or progress-text changes cannot authorize an answer, even if the question hash changes. Answer that historical row manually. Fresh native rows, turns, and supported question requests retain their own provenance checks. Missing or ambiguous enrollment evidence, restart, or scope renewal cannot grant permission to replay a historical question. Full original turn context still determines risk.
+
+On startup, Pianola removes automatic watches whose agents are no longer stored; manually added watches are preserved.
+
+Each watch is supervised by the desktop app. It restarts on crash and comes back when you relaunch, so it keeps working while you are away from the keyboard.
+
+### How decisions are recorded
+
+**Every watcher decision is recorded before anything is dispatched.** That ordering is deliberate. It means a rule that turns out to be wrong is always visible after the fact, rather than being a thing that happened invisibly at 3am. (Program-loop wakes persist their reservation before dispatch and append their History entry afterward.)
+
+Decision claims and receipts share one revision check and append/compaction lock across desktop and CLI writers. Desktop receipt and resolution writes yield while another writer owns the log. The final synchronous claim tries the lock once and refuses a busy log before sending; it never waits for the other process. A stale revision is refused even after the lock becomes available. Re-read the pending decision before retrying a refused claim; an uncertain admitted answer remains blocked until native acknowledgment, rather than being sent again.
+
+Scope enrollment and owner configuration also yield while another process holds the checkpoint lock. The host captures the current native baseline and verifies authority after acquiring the lock, then commits the durable checkpoint before publishing enrollment or registry changes. Final synchronous queue and answer fences refuse a busy checkpoint immediately. If a decision claim was already committed, that refusal preserves the claim and prevents an automatic resend. CLI workers retain the same file locks, enrollment revision checks, and durable receipts.
+
+## Controlled legacy handover
+
+The host supervisor API can transfer legacy tab watches into a selected agent/group scope. It requires an explicit standing manager policy and a native census. Enabled legacy watches are fenced at host send admission before the scope takes ownership; disabled tab watches remain concrete exceptions, while sibling chats and local worktree descendants follow the selected scope.
+
+The agent picker uses the verified native owner connection to authorize observation. The host verifies the chosen manager against its native census and derives the rule revision from the actual saved rules. It creates a standing observation policy without changing answer rules. Repeating an identical selection reuses its scope under the registry lock and retains pauses. After changing rules, save that selection again as the owner to renew its standing delegation policy against the current saved rules. This increments the policy revision without recreating the scope, rebaselining chats, clearing uncertain deliveries, enabling a paused policy, or editing answer rules. Already admitted tasks retain their original policy fingerprint; renewal does not authorize their release under different rules.
+
+`maestro-cli pianola supervise scope` uses the same host service over the bridge. The CLI can reconcile an exact selection with an existing enabled standing policy, including legacy takeover. A new or changed selection requires the owner UI or explicit native approval. Without that consent, the host returns `NeedsConfiguration` and preserves ownership. A future-agent selection can be reconciled by passing its existing `--id` and `--future-local-agents` along with its exact selection. The host supplies its recorded baseline. A CLI secret, agent environment variable, or supplied manager field does not establish human ownership. To request configuration or rule-revision renewal through the CLI, pass `--request-owner-approval` (and the existing `--id` for renewal). The native owner reviews the selection, manager and current rules once. Any rule, registry, enrollment or owner-identity change during that review invalidates approval, as does a disconnected caller. An unchanged standing configuration reconciles silently, and ordinary delegation never asks for this dialog.
+
+For a new scope, use `--enable` together with `--request-owner-approval` to include activation in the proposal. The native owner dialog shows the enabled state. Without `--enable`, a new scope is saved paused and the legacy watchers stay active. To transfer those watchers later, resume the scope and reconcile the exact selection.
+
+```bash
+maestro-cli pianola supervise scope --manager <manager-id> --agents <agent-ids> \
+  --label "Work agents" --request-owner-approval --enable
+```
+
+The registry retains the handover receipt and retired-owner fences across restart. Existing questions are baselined before publication, and uncertain deliveries are not resent. This transfer changes observation coverage; it does not add answer rules.
+
+The API returns `NeedsConfiguration` with a concrete reason if the manager, policy, or old owner's send fence cannot be verified. An older manager handoff containing an unbound direct-answer command also requires reconciliation before takeover. In these cases, existing legacy ownership is preserved. The host path does not migrate a running installation automatically.
+
+## When a file is damaged
+
+If Pianola cannot read one of its own files, it names the file and its folder, and offers **Open folder**. The line at the top says what stops working. **Back up and start fresh** renames the file and leaves it in the same folder, so nothing is lost and you can still repair it by hand. Pianola then starts that file anew. It never does this on its own.
+
+Starting the history (`pianola-decisions.jsonl`) fresh also pauses watching. That file is the proof of which questions were already answered, so nothing may be answered until you resume, and questions from before are not picked up again.
+
 ## Turning it off
 
-Turning the feature off stops every supervised watcher immediately.
+Turning the feature off stops every supervised watcher immediately, and removes Pianola from the Left Bar, the menu and the command palette.
 
 Your rules, your decision log, and the Pianola agent itself are all kept. Switching it back on resumes where you left off. Nothing is destroyed by toggling the feature.
 
@@ -457,8 +591,12 @@ continuity retain the usual fresh-baseline behavior.
 
 Creation evidence is held in memory by the creator and consumed once. Disk
 hydration, unknown empty windows, renderer or host restart, eviction, commit
-gaps, trims and transcript resets cannot reconstruct it. These remain blocked
-until a later genuine native turn establishes a safe baseline.
+gaps, trims and transcript resets cannot reconstruct it. Such a chat reads as
+blocked, but the census still records where the host's own revision counter
+stood while the chat was idle. A native run that starts after that point is
+new whatever the chat held before, so its first question is tracked. A chat
+that was already busy at that census has no such point and waits for its next
+turn.
 
 ### Questions from a process that is still running
 

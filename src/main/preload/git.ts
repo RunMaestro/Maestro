@@ -197,7 +197,7 @@ export function createGitApi() {
 		isRepo: invoke<GitRemoteArgs, boolean>('isRepo'),
 		init: invoke<GitRemoteArgs, GitResult>('init'),
 		commitAll: invoke<
-			[cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string],
+			[cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string, paths?: string[]],
 			{ success: boolean; committed: boolean; commitHash?: string; error?: string }
 		>('commitAll'),
 		stage: invoke<
@@ -286,7 +286,7 @@ export function createGitApi() {
 			{ stdout: string; stderr: string }
 		>('show'),
 		showFile: invoke<
-			[cwd: string, ref: string, filePath: string],
+			[cwd: string, ref: string, filePath: string, sshRemoteId?: string],
 			{ content?: string; error?: string }
 		>('showFile'),
 

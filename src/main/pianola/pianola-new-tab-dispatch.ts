@@ -39,6 +39,7 @@ class NewTabSpawnFences {
 			capturedRunId?: string;
 			dispatchId?: string;
 			queueOnly?: boolean;
+			yields?: boolean;
 			captured?: (runId: string) => void | boolean;
 			notStarted?: () => void;
 			beforeSpawn?: () => void;
@@ -79,6 +80,8 @@ class NewTabSpawnFences {
 			captured(runId: string): void | boolean;
 			notStarted(): void;
 			queueOnly?: boolean;
+			/** A message of the person's goes first when both arrive at once. */
+			yields?: boolean;
 			beforeSpawn?(): void;
 			runUpdated?(run: AgentRun, terminalOutput?: string): void;
 		}
@@ -87,6 +90,7 @@ class NewTabSpawnFences {
 		if (!entry) throw new Error('DispatchTargetNotHeld');
 		entry.dispatchId = dispatchId;
 		entry.queueOnly = lifecycle?.queueOnly;
+		entry.yields = lifecycle?.yields;
 		entry.captured = lifecycle?.captured;
 		entry.notStarted = lifecycle?.notStarted;
 		entry.beforeSpawn = lifecycle?.beforeSpawn;
@@ -118,6 +122,11 @@ class NewTabSpawnFences {
 		const entry = this.held.get(processId);
 		if (!entry) {
 			if (dispatchId) throw new Error('DispatchFenceUnavailable');
+			return Object.assign(() => {}, { notStarted() {} });
+		}
+		if (entry.yields && !entry.claimed && !dispatchId) {
+			this.held.delete(processId);
+			entry.notStarted?.();
 			return Object.assign(() => {}, { notStarted() {} });
 		}
 		if (entry.queueOnly && queueItemId !== entry.dispatchId)

@@ -709,3 +709,68 @@ it('counts unassociated uncertain reservations against the shared five rather th
 	expect(restart.database.db.prepare('SELECT * FROM usage ORDER BY id').all()).toEqual(usage);
 	expect(restart.database.totals().reservedTokens).toBe(500);
 });
+
+it('compares chats of one project with each other when they are learned at the same time', async () => {
+	const texts = ['The site is built with webpack.', 'The site is built with vite now.'];
+	const { engine } = await fixture(2, EXTRACTION_VERSION, (index) => texts[index]);
+	vi.spyOn(engine.models, 'embedMany').mockImplementation(async (claims) =>
+		claims.map(() => Float32Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)))
+	);
+	const bothRead = gate();
+	let reads = 0;
+	vi.spyOn(engine.models, 'extract').mockImplementation(async (_config, input) => {
+		const usage = { pending: false as const, inputTokens: 1, outputTokens: 1 };
+		const payload = JSON.parse(input.user) as { existing: { id: string }[] };
+		if (input.verificationCount !== undefined)
+			return {
+				...usage,
+				records: [
+					{
+						index: 0,
+						scope: 'target-project',
+						durability: 'durable',
+						supported: true,
+						rationaleSupported: true,
+						authoredByUser: true,
+						correctionSupported: false,
+						duplicateSupported: false,
+						validitySupported: true,
+						observedEvidenceSupported: false,
+						conflictsWith: payload.existing.map(({ id }) => id),
+					},
+				],
+			};
+		if (++reads === 2) bothRead.resolve();
+		await bothRead.promise;
+		const span = input.citationSpans![0];
+		return {
+			...usage,
+			records: [
+				{
+					text: span.quote,
+					kind: 'project',
+					rationale: '',
+					alternatives: [],
+					support: 'explicit',
+					status: 'current',
+					global: false,
+					evidence: [{ id: span.evidenceId, quote: span.quote }],
+					contradicts: [],
+					supersedes: null,
+					duplicateOf: null,
+					validFrom: '2026-09-0' + (texts.indexOf(span.quote) + 1) + 'T00:00:00.000Z',
+					validTo: null,
+				},
+			],
+		};
+	});
+	await engine.tick();
+	const stored = engine.database.db.prepare('SELECT text,state FROM memories').all();
+	expect(stored).toHaveLength(2);
+	expect(stored).toEqual(
+		expect.arrayContaining([
+			{ text: texts[0], state: 'superseded' },
+			{ text: texts[1], state: 'current' },
+		])
+	);
+});

@@ -652,6 +652,10 @@ export function useKeyboardNavigation(
 					if (!isStudioNow() && !bookmarksCollapsedRef.current) {
 						setBookmarksCollapsed(true);
 					}
+				} else if (currentEntry.layout?.headerControlId) {
+					const { layout, section } = currentEntry;
+					layout.setCollapsed?.(true);
+					selectEntry({ type: 'control', id: layout.headerControlId!, section, layout });
 				} else if (currentEntry.type === 'session' && currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
 					if (isEntryVisible(currentEntry)) {

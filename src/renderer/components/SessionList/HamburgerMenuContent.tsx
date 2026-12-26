@@ -23,6 +23,7 @@ import {
 	Music2,
 	LogOut,
 	MessageCircle,
+	MessageSquarePlus,
 	Gauge,
 	Link2,
 	Network,
@@ -37,6 +38,7 @@ import {
 import type { Theme } from '../../types';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
+import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
@@ -53,6 +55,7 @@ import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { collectDraftMessages } from '../../services/draftMessages';
+import { openPianola } from '../../services/pianolaNavigation';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 
@@ -65,6 +68,8 @@ interface HamburgerMenuContentProps {
 	openWizard?: () => void;
 	startTour?: () => void;
 	setMenuOpen: (open: boolean) => void;
+	/** Studio keeps Feedback here; Classic has a button for it under the list. */
+	openFeedback?: () => void;
 }
 /** One clickable row of the menu: icon, label, description, and a trailing hint. */
 interface MenuRowProps {
@@ -150,7 +155,9 @@ export function HamburgerMenuContent({
 	openWizard,
 	startTour,
 	setMenuOpen,
+	openFeedback,
 }: HamburgerMenuContentProps) {
+	const feedbackDraft = useFeedbackDraftStore((s) => s.isMinimized);
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
@@ -281,8 +288,8 @@ export function HamburgerMenuContent({
 		features.push({
 			icon: Music,
 			label: 'Pianola',
-			description: 'Autonomous manager',
-			onSelect: select(() => openModal('pianolaModal')),
+			description: 'Watches your agents and brings you their questions',
+			onSelect: select(() => void openPianola()),
 		});
 	}
 	if (promptLinksAvailable(encoreFeatures.promptLinks)) {
@@ -533,6 +540,15 @@ export function HamburgerMenuContent({
 					label="Introductory Tour"
 					description="Learn how to use Maestro"
 					onSelect={select(startTour)}
+				/>
+			)}
+			{openFeedback && (
+				<MenuRow
+					theme={theme}
+					icon={MessageSquarePlus}
+					label={feedbackDraft ? 'Resume Feedback Draft' : 'Feedback'}
+					description="Tell us what works and what does not"
+					onSelect={select(openFeedback)}
 				/>
 			)}
 			<MenuRow

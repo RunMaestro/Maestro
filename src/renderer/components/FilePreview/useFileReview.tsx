@@ -225,6 +225,7 @@ export function useFileReview({
 	const {
 		destination,
 		sending,
+		sendLabel,
 		deliver: runDelivery,
 	} = useReviewDelivery({
 		sessionId,
@@ -416,6 +417,7 @@ export function useFileReview({
 				onRemove={removeComment}
 				onDiscard={discardReview}
 				onSend={() => void deliver('send')}
+				sendLabel={sendLabel}
 				onEditInComposer={() => void deliver('compose')}
 			/>
 		) : null;

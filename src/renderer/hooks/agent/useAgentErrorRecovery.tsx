@@ -40,6 +40,7 @@ import {
 	missingRuntimeLabel,
 } from '../../../shared/agentInstall';
 import { getPlatform } from '../../utils/platformUtils';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import type { AgentError, ToolType } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 
@@ -54,6 +55,8 @@ export interface UseAgentErrorRecoveryOptions {
 	onNewSession?: () => void;
 	/** Callback to retry the last operation */
 	onRetry?: () => void;
+	/** Studio: send the failed message again, in the tab where it failed. Replaces retry and restart. */
+	onResend?: () => void;
 	/** Callback to clear the error and resume */
 	onClearError?: () => void;
 	/** Callback to restart the agent */
@@ -260,6 +263,13 @@ function getRecoveryActionsForError(
 	return actions;
 }
 
+const STUDIO_LABELS: Partial<Record<string, string>> = {
+	authenticate: 'Sign in',
+	retry: 'Try Again',
+	'restart-agent': 'Try Again',
+	'new-session': 'Start Fresh',
+};
+
 /**
  * Hook for generating recovery actions for agent errors
  */
@@ -267,12 +277,24 @@ export function useAgentErrorRecovery(
 	options: UseAgentErrorRecoveryOptions
 ): UseAgentErrorRecoveryResult {
 	const { error, agentId, onClearError } = options;
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// Generate recovery actions for the current error
 	const recoveryActions = useMemo(() => {
 		if (!error) return [];
-		return getRecoveryActionsForError(error, agentId, options);
+		const actions = getRecoveryActionsForError(error, agentId, options);
+		// Studio's words: the failure is a thread's, and these say what to do next.
+		if (!studio) return actions;
+		const { onResend } = options;
+		return actions.map((a) => ({
+			...a,
+			label: STUDIO_LABELS[a.id] ?? a.label,
+			...(onResend && (a.id === 'retry' || a.id === 'restart-agent')
+				? { description: 'Send the message that failed again', onClick: onResend }
+				: {}),
+		}));
 	}, [
+		studio,
 		error,
 		agentId,
 		options.onAuthenticate,
@@ -280,6 +302,7 @@ export function useAgentErrorRecovery(
 		options.isRemote,
 		options.onNewSession,
 		options.onRestartAgent,
+		options.onResend,
 		options.onRetry,
 	]);
 

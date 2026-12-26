@@ -21,6 +21,8 @@ export interface GitStatus {
 	files: Array<{
 		path: string;
 		status: string;
+		/** The name a rename or copy has now. */
+		renamedTo?: string;
 	}>;
 	branch?: string;
 	/** Git reported the directory is not inside a repo (its `.git` is gone). */
@@ -44,7 +46,7 @@ export interface GitInfo {
 	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
 	numstatStdout?: string;
 	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
-	files?: Array<{ path: string; status: string }>;
+	files?: Array<{ path: string; status: string; renamedTo?: string }>;
 	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
 	numstatFiles?: GitNumstat['files'];
 	notARepo?: boolean;
@@ -131,14 +133,19 @@ export const gitService = {
 	 * @param cwd Working directory path
 	 * @param message Commit message
 	 * @param sshRemoteId Optional SSH remote ID for remote execution
+	 * @param paths Only these repo-relative files; everything else stays as it is
 	 */
 	async commitAll(
 		cwd: string,
 		message: string,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		paths?: string[]
 	): Promise<{ success: boolean; committed: boolean; commitHash?: string; error?: string }> {
 		return createIpcMethod({
-			call: () => window.maestro.git.commitAll(cwd, message, sshRemoteId),
+			call: () =>
+				paths
+					? window.maestro.git.commitAll(cwd, message, sshRemoteId, undefined, paths)
+					: window.maestro.git.commitAll(cwd, message, sshRemoteId),
 			errorContext: 'Git commitAll',
 			defaultValue: { success: false, committed: false, error: 'git commit failed' },
 		});

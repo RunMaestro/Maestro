@@ -154,9 +154,6 @@ const CueModal = createRetryableLazy(async () => ({
 const CueYamlEditor = createRetryableLazy(async () => ({
 	default: (await import('./CueYamlEditor')).CueYamlEditor,
 }));
-const PianolaModal = createRetryableLazy(async () => ({
-	default: (await import('./PianolaModal')).PianolaModal,
-}));
 const ComputerHistoryViewer = createRetryableLazy(async () => ({
 	default: (await import('./ComputerHistory')).ComputerHistoryViewer,
 }));
@@ -426,7 +423,6 @@ function AppStandaloneModalsInner({
 	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
 	const directorNotesOpen = useModalStore(selectModalOpen('directorNotes'));
 	const cueModalOpen = useModalStore(selectModalOpen('cueModal'));
-	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
 	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
 	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
 	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
@@ -885,19 +881,6 @@ function AppStandaloneModalsInner({
 						onClose={modalCloser('cueModal')}
 						cueShortcutKeys={shortcuts.openCue?.keys}
 					/>
-				)}
-			</LazyBoundary>
-
-			{/* --- PIANOLA MODAL (lazy-loaded, Encore Feature) --- */}
-			<LazyBoundary
-				errorFallback={
-					encoreFeatures.pianola && pianolaModalOpen
-						? renderLazyModalErrorFallback(theme, 'Pianola', modalCloser('pianolaModal'))
-						: null
-				}
-			>
-				{encoreFeatures.pianola && pianolaModalOpen && (
-					<PianolaModal theme={theme} onClose={modalCloser('pianolaModal')} />
 				)}
 			</LazyBoundary>
 

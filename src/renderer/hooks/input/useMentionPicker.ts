@@ -11,6 +11,8 @@ import {
 	stripMentionQuotes,
 } from '../../../shared/mentionPatterns';
 import { spliceMentionLiteral } from '../../../shared/maestro-lib/mentions/trigger';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { isUntouchedThread } from '../../utils/studioThreads';
 
 /**
  * The four filter scopes of the unified `@` picker. `all` interleaves every
@@ -76,6 +78,33 @@ export interface UseMentionPickerReturn {
 /** Display cap per category, matching the file/agent hooks. */
 const MAX_ITEMS = 15;
 
+/**
+ * How plainly an item answers what was typed: its name starts with it, a word in
+ * its name does, the name contains it, the path does. Zero is a loose match, the
+ * letters in order with others between them.
+ */
+export function mentionMatchRank(item: MentionPickerItem, query: string): number {
+	const q = query.toLowerCase();
+	const name = item.displayText.toLowerCase();
+	if (name.startsWith(q)) return 4;
+	const at = name.indexOf(q);
+	if (at > 0) return /[a-z0-9]/.test(name[at - 1]) ? 2 : 3;
+	return 'fullPath' in item && item.fullPath.toLowerCase().includes(q) ? 1 : 0;
+}
+
+/**
+ * Studio's order. A loose match on a thread's title is noise, so it never shows;
+ * on a path it helps ("ddt" for a deep file) when nothing matches plainly.
+ */
+export function rankMentions(items: MentionPickerItem[], query: string): MentionPickerItem[] {
+	if (!query) return items;
+	const ranked = items.map((item) => ({ item, rank: mentionMatchRank(item, query) }));
+	const plain = ranked.filter(({ rank }) => rank > 0);
+	return (plain.length > 0 ? plain : ranked.filter(({ item }) => 'fullPath' in item))
+		.sort((a, b) => b.rank - a.rank || b.item.score - a.item.score)
+		.map(({ item }) => item);
+}
+
 /** Stable tie-break order when scores match in the `all` view. */
 const KIND_RANK: Record<MentionPickerItem['kind'], number> = {
 	file: 0,
@@ -97,8 +126,13 @@ const KIND_RANK: Record<MentionPickerItem['kind'], number> = {
 export function useMentionPicker(params: UseMentionPickerParams): UseMentionPickerReturn {
 	const { filter, category, sessions, groups, currentSessionId, fileSuggestions } = params;
 
+	const studio = useSettingsStore(selectStudioEnabled);
+	const mentionable = useMemo(
+		() => (studio ? sessions.filter((s) => !isUntouchedThread(s)) : sessions),
+		[studio, sessions]
+	);
 	const { getSuggestions: getAgentSuggestions } = useAgentMentionCompletion(
-		sessions,
+		mentionable,
 		groups,
 		currentSessionId
 	);
@@ -137,6 +171,23 @@ export function useMentionPicker(params: UseMentionPickerParams): UseMentionPick
 
 		const agentItems: MentionPickerItem[] = getAgentSuggestions(searchTerm);
 
+		if (studio) {
+			const all = rankMentions([...fileItems, ...dirItems, ...agentItems], searchTerm);
+			const files = all.filter((item) => item.kind === 'file');
+			const directories = all.filter((item) => item.kind === 'directory');
+			const agents = all.filter((item) => item.kind === 'agent' || item.kind === 'group');
+			const byCategory = { all, files, directories, agents };
+			return {
+				items: byCategory[category].slice(0, MAX_ITEMS),
+				counts: {
+					all: all.length,
+					files: files.length,
+					directories: directories.length,
+					agents: agents.length,
+				},
+			};
+		}
+
 		const counts: Record<MentionCategory, number> = {
 			all: fileItems.length + dirItems.length + agentItems.length,
 			files: fileItems.length,
@@ -171,7 +222,7 @@ export function useMentionPicker(params: UseMentionPickerParams): UseMentionPick
 		}
 
 		return { items, counts };
-	}, [filter, category, fileSuggestions, getAgentSuggestions]);
+	}, [filter, category, fileSuggestions, getAgentSuggestions, studio]);
 }
 
 export interface MentionAcceptResult {

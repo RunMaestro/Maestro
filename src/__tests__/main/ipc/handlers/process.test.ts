@@ -1,5 +1,11 @@
 import type { ProcessManager } from '../../../../main/process-manager/ProcessManager';
 import { nodeSqliteBetterSqlite3Mock } from '../../../helpers/nodeSqlite';
+const judgeTargets = vi.hoisted(() => ({ current: [] as { managerAgentId: string }[] }));
+vi.mock('../../../../main/pianola/pianola-store-main', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/pianola/pianola-store-main')>()),
+	readSupervisorTargets: () => judgeTargets.current,
+}));
+
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 import { fakeAnchor } from '../../../helpers/mockAnchor';
 import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
@@ -1629,6 +1635,28 @@ describe('process IPC handlers', () => {
 					'pianola-1'
 				);
 			});
+		});
+
+		it('gives an ordinary agent that judges for Pianola the CLI path its hand-over names', async () => {
+			judgeTargets.current = [{ managerAgentId: 'judge-1' }];
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });
+			mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+			setSessions([{ id: 'judge-1' }, { id: 'other-1' }]);
+			setSettings({ encoreFeatures: { pianola: true } });
+			const envOf = async (id: string) => {
+				mockProcessManager.spawn.mockClear();
+				await invokeSpawn({
+					sessionId: id + '-ai-tab1',
+					toolType: 'claude-code',
+					cwd: '/home/user',
+					command: 'claude',
+					args: ['--print'],
+				});
+				return mockProcessManager.spawn.mock.calls[0][0].customEnvVars ?? {};
+			};
+			expect((await envOf('judge-1')).MAESTRO_CLI_JS).toBeTruthy();
+			expect(await envOf('other-1')).not.toHaveProperty('MAESTRO_CLI_JS');
+			judgeTargets.current = [];
 		});
 
 		it('should return pid on successful spawn', async () => {

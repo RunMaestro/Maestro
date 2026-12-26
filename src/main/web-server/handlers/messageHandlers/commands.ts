@@ -42,8 +42,10 @@ import { getSettingsStore } from '../../../stores';
 import * as pianolaStore from '../../../pianola/pianola-store-main';
 import {
 	deliverPianolaScopeDecision,
+	requireJudgeAnswers,
 	resolvePianolaDecision,
 } from '../../../pianola/pianola-decisions';
+import { driveHandedTurn } from '../../../pianola/pianola-driver-host';
 import { updatePianolaDecision } from '../../../../shared/pianola/pianola-decision-lifecycle';
 import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import { dispatchSupervision } from './dispatchSupervision';
@@ -73,6 +75,13 @@ export async function handlePianolaScopeReply(
 			message.answer,
 			message.judgment === true
 		);
+		const { decisionId } = raw;
+		if (
+			result.status === 'accepted' &&
+			typeof decisionId === 'string' &&
+			pianolaStore.readDecisions().some((record) => record.id === decisionId && !!record.drive)
+		)
+			driveHandedTurn(ctx.callbacks, decisionId);
 	} catch (error) {
 		result = {
 			status: 'rejected',
@@ -131,6 +140,8 @@ export async function handlePianolaDecisionResolve(
 		if (flags.pianola !== true) throw new Error('Pianola disabled');
 		const caller = readCallerMessageFields(message);
 		if (!caller?.fromTabId) throw new Error('Manager agent and tab identity required');
+		// A question handed over before the switch went off must not still be answered.
+		if (message.answer !== undefined) requireJudgeAnswers();
 		const result = await resolvePianolaDecision(ctx.callbacks, message, {
 			kind: 'manager',
 			agentId: caller.fromSessionId,

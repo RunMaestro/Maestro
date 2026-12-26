@@ -60,6 +60,7 @@ import {
 import { isPianolaScopeId } from './pianola-scope';
 import { canonicalJson } from '../canonicalJson';
 import { isWindows } from '../platformDetection';
+import { retryWhileFileIsOpen } from '../crossProcessLock';
 import type { PianolaProgram, PianolaAsk } from './pianola-programs';
 import {
 	validateProgramLoopMemo,
@@ -239,7 +240,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					fs.closeSync(fd);
 				}
 			}
-			fs.renameSync(tmp, target);
+			retryWhileFileIsOpen(() => fs.renameSync(tmp, target));
 			// Windows has no directory fsync via Node; host caller proofs remain unavailable there.
 			if (durable && !isWindows()) {
 				const fd = fs.openSync(dir, 'r');
@@ -594,7 +595,13 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			if (renew) {
 				const now = new Date();
 				fs.utimesSync(lock, now, now);
-			} else fs.rmSync(lock, { force: true });
+			} else {
+				// Free the name before deleting. Windows keeps a deleted name reserved while
+				// a waiting process still has the file open, and refuses to create it (EPERM).
+				const released = lock + '.' + token + '.released';
+				fs.renameSync(lock, released);
+				fs.rmSync(released, { force: true });
+			}
 		};
 	}
 	/**
@@ -1463,6 +1470,32 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 	}
 
 	/**
+	 * The desktop claims an answer while a worker cycle still holds the checkpoint it read
+	 * before. Writing that older copy back would drop the claim, and the final spawn check
+	 * would then refuse the answer that is on its way. A claim whose send is still open
+	 * therefore keeps its chat as the desktop wrote it.
+	 */
+	function keepOpenClaims(checkpoint: PianolaScopeCheckpoint, current: PianolaScopeCheckpoint) {
+		const key = (tab: { agentId: string; tabId: string }) =>
+			canonicalJson([tab.agentId, tab.tabId]);
+		let written: Map<string, PianolaScopeCheckpoint['tabs'][number]> | undefined;
+		for (const claimed of current.tabs) {
+			const id = claimed.unresolvedIntent?.admitted && claimed.unresolvedIntent.decisionId;
+			if (!id) continue;
+			written ??= new Map(checkpoint.tabs.map((tab) => [key(tab), tab]));
+			const tab = written.get(key(claimed));
+			if (!tab || tab.unresolvedIntent?.decisionId === id) continue;
+			const life = readDecisions().find((record) => record.id === id)?.lifecycle;
+			// `unknown` is a worker's note about a send that is still under way.
+			const open = life?.delivery === 'intent' || life?.delivery === 'unknown';
+			if (life?.phase !== 'answer' || !open || life.acknowledgedAt) continue;
+			for (const field of Object.keys(tab))
+				delete (tab as unknown as Record<string, unknown>)[field];
+			Object.assign(tab, structuredClone(claimed));
+		}
+	}
+
+	/**
 	 * Persist a checkpoint without overwriting newer enrollment or losing unseen host-enrolled
 	 * tabs. Coalesce observation-only updates within 20 seconds; changed authority and cursor
 	 * state is always written durably.
@@ -1487,6 +1520,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 				if (tab.dispatchEnrollmentId && !members.has(canonicalJson([tab.agentId, tab.tabId])))
 					checkpoint.tabs.push(tab);
 			}
+			keepOpenClaims(checkpoint, current);
 		}
 		if (!validatePianolaScopeCheckpoint(checkpoint, checkpoint.scopeId))
 			throw new Error('Invalid Pianola scope checkpoint');

@@ -27,9 +27,11 @@ import {
 import { learnableDecisionAction, matchHasNarrowingPredicate } from './pianola-policy';
 import { canonicalJson } from '../canonicalJson';
 import { isRecord, isStringArray } from '../typeGuards';
+import type { DriveKind } from './turn/decide-turn';
 import { isPianolaOwnerPrincipal, type PianolaOwnerPrincipal } from './owner-identity';
 import {
 	isPianolaScopeId,
+	isPianolaWatchSelection,
 	validatePianolaScopeSelection,
 	validatePianolaDelegationPolicy,
 	type PianolaDelegationPolicy,
@@ -164,6 +166,8 @@ export interface PianolaDecisionRecord {
 	deliveryStatus?: 'admitted';
 	/** Scope decisions retain their recipient binding and attributable resolution. */
 	lifecycle?: PianolaDecisionLifecycle;
+	/** Set when Pianola decided a finished turn instead of applying a rule to a question. */
+	drive?: PianolaDriveRecord;
 	/** Immutable evidence of a transport-attributed owner decision; absent on legacy logs. */
 	humanEvidence?: PianolaHumanDecisionEvidence;
 	/** True if running in dry-run mode (never dispatches). */
@@ -216,6 +220,43 @@ export interface PianolaDecisionLifecycle {
 		timestamp?: string;
 	};
 	answerMessageId?: string;
+}
+
+/** What Pianola made of a finished turn, kept with the decision it led to. */
+export interface PianolaDriveRecord {
+	version: 1;
+	/** `reading` until the turn was decided. */
+	outcome: 'reading' | 'send' | 'done' | 'person';
+	kind?: DriveKind;
+	/** One sentence for the person. */
+	reason: string;
+	/** What shows that the work is done, when something does. */
+	proof?: string;
+	/** Set when the person has to act: the hard stop, or that it got nowhere. */
+	stop?: string;
+	stuck?: true;
+	/** A model read this turn, as opposed to a certain case. */
+	read?: true;
+	/** The turn brought something new: a change, or a check that no longer fails. */
+	progressed?: boolean;
+	/** The check its last run failed on. The same one failing again is standing still. */
+	failing?: string;
+	/** The check that passed after the turn's last change. */
+	passed?: string;
+	/** The turn changed something a check could judge, so not only prose. */
+	edited?: true;
+	/** Pianola named the thread's own branch as one it may share. */
+	branch?: string;
+	/** The main branch its pull request may go into. */
+	base?: string;
+	/** A choice it settled without the person's word, as a short question. */
+	decided?: string;
+	/** The command at which Pianola stopped the turn that this message started. */
+	stopped?: string;
+	/** What the person said instead, later. It counts for the next question like it. */
+	changed?: string;
+	/** What reading the turn cost in US dollars, when the provider said so. */
+	cost?: number;
 }
 
 function validateMatch(raw: unknown): PianolaRule['match'] | null {
@@ -359,6 +400,7 @@ export function validatePianolaDecisionRecord(raw: unknown): PianolaDecisionReco
 		return null;
 	if (raw.deliveryStatus !== undefined && raw.deliveryStatus !== 'admitted') return null;
 	if (raw.lifecycle !== undefined && !isValidLifecycle(raw.lifecycle)) return null;
+	if (raw.drive !== undefined && !isValidDrive(raw.drive)) return null;
 	if (!isValidClassification(raw.classification)) return null;
 	if (!isValidDecision(raw.decision)) return null;
 	if (raw.humanEvidence !== undefined && !isValidHumanDecisionEvidence(raw.humanEvidence))
@@ -407,6 +449,21 @@ export function isValidHumanDecisionEvidence(raw: unknown): raw is PianolaHumanD
 		(raw.groupId === null || (typeof raw.groupId === 'string' && !!raw.groupId)) &&
 		(raw.action === null || (typeof raw.action === 'string' && !!raw.action.trim())) &&
 		(raw.conditions === null || isStringArray(raw.conditions))
+	);
+}
+
+function isValidDrive(raw: unknown): raw is PianolaDriveRecord {
+	return (
+		isRecord(raw) &&
+		raw.version === 1 &&
+		['reading', 'send', 'done', 'person'].includes(raw.outcome as string) &&
+		(raw.kind === undefined ||
+			['answer', 'continue', 'prove', 'unblock'].includes(raw.kind as string)) &&
+		typeof raw.reason === 'string' &&
+		['proof', 'stop', 'branch', 'base', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
+			(key) => raw[key] === undefined || typeof raw[key] === 'string'
+		) &&
+		(raw.cost === undefined || Number.isFinite(raw.cost))
 	);
 }
 
@@ -605,6 +662,10 @@ export interface PianolaSupervisedTarget {
 	/** Agent/group selection, or a readable legacy selection awaiting migration. */
 	selection?: PianolaScopeSelection;
 	managerAgentId?: string;
+	/** Watch-scope only: Pianola answers and continues these agents by itself. Absent means it does not. */
+	drive?: true;
+	/** Watch-scope only: Pianola sends nothing here, see `onlyWatches`. Absent on lists that never chose. */
+	onlyWatch?: true;
 	delegationPolicy?: PianolaDelegationPolicy;
 	/** Durable handover tombstone: never executable, even if enabled is edited later. */
 	migratedToScopeId?: string;
@@ -698,6 +759,9 @@ export function validatePianolaSupervisedTarget(raw: unknown): PianolaSupervised
 		if (target.tabId || target.agentId || target.planId || target.autoCreated) return null;
 		target.selection = selection;
 		target.managerAgentId = raw.managerAgentId;
+		// Nothing but a plain yes from the owner ever turns this on.
+		if (raw.drive === true && raw.onlyWatch !== true) target.drive = true;
+		if (raw.onlyWatch === true) target.onlyWatch = true;
 	}
 
 	if (raw.migratedToScopeId !== undefined) {
@@ -735,7 +799,7 @@ export function validatePianolaSupervisedTarget(raw: unknown): PianolaSupervised
 			!policy ||
 			target.kind !== 'watch-scope' ||
 			policy.managerAgentId !== target.managerAgentId ||
-			target.selection?.mode !== 'agents-and-groups'
+			!isPianolaWatchSelection(target.selection)
 		)
 			return null;
 		target.delegationPolicy = policy;
@@ -857,9 +921,9 @@ function validateSuggestionCandidate(raw: unknown): PianolaSuggestionCandidate |
 		rule.id !== raw.id ||
 		!['agent', 'group'].includes(rule.scope) ||
 		rule.action !== 'auto_answer' ||
-		rule.match.maxRisk !== 'low' ||
+		!['low', 'medium'].includes(rule.match.maxRisk ?? '') ||
 		rule.match.kinds?.length !== 1 ||
-		rule.match.kinds[0] !== 'question' ||
+		!['question', 'blocked'].includes(rule.match.kinds[0]) ||
 		rule.match.groupId === undefined ||
 		typeof raw.action !== 'string' ||
 		learnableDecisionAction(rule.match.exactQuestion ?? '') !== raw.action ||

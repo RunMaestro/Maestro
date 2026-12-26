@@ -49,6 +49,8 @@ const {
 
 vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
 vi.mock('../../../cli/services/pianola-store', () => ({
+	readPianolaSupervisorTargets: () => [],
+	readPianolaDecisions: () => [],
 	readPianolaPlans: vi.fn(() => []),
 	getPianolaPlan: vi.fn(),
 	upsertPianolaPlan: vi.fn(),

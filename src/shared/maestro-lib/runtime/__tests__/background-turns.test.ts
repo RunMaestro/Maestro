@@ -40,6 +40,7 @@ import {
 	consultOwner,
 	createBackgroundTurns,
 	groupChatOwner,
+	type BackgroundTurns,
 	type GroupChatRunnerHandlers,
 } from '../background-turns';
 import { createProcessRegistry, type ProcessRegistry } from '../processes';
@@ -47,6 +48,13 @@ import { createProcessRegistry, type ProcessRegistry } from '../processes';
 const CHAT_ID = '11111111-2222-4333-8444-555555555555';
 const MODERATOR = `group-chat-${CHAT_ID}-moderator-1700000000000`;
 const PARTICIPANT = `group-chat-${CHAT_ID}-participant-Alpha-1700000000000`;
+
+/**
+ * Every turn here is a real process. On an idle 32-core Windows machine the slowest test takes 1.6 s;
+ * with every core busy one process takes 1 to 3 s to start and 1 to 3 s to stop, and the slowest
+ * test took 8 s. Nothing below has a shorter limit of its own.
+ */
+const PROCESS_TEST_TIMEOUT_MS = 60_000;
 
 const claude = (path = '/fake/bin/claude'): AgentConfig =>
 	({
@@ -76,7 +84,10 @@ const spawnOf = (overrides: Partial<GroupChatSpawn> = {}): GroupChatSpawn => ({
 	...overrides,
 });
 
-describe('background turns', () => {
+/** Resolves once every turn has ended and reported its end, however long the machine takes. */
+const settled = (background: BackgroundTurns) => background.whenSettled(() => true);
+
+describe('background turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 	let dir: string;
 	let registry: ProcessRegistry;
 	let beginTurn: ReturnType<typeof vi.fn<GroupChatSpawnDeps['beginTurn']>>;
@@ -100,7 +111,8 @@ describe('background turns', () => {
 	beforeEach(() => {
 		remoteSignals.length = 0;
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-background-turns-'));
-		registry = createProcessRegistry({ waitMs: 2_000 });
+		// Cleanup deletes the directory the processes run in, so a stop is waited out, never given up.
+		registry = createProcessRegistry({ waitMs: PROCESS_TEST_TIMEOUT_MS });
 		beginTurn = vi.fn<GroupChatSpawnDeps['beginTurn']>();
 		reported = [];
 		handlers = {
@@ -114,9 +126,11 @@ describe('background turns', () => {
 		};
 	});
 	afterEach(async () => {
+		// Taken now: a cleanup that outlives its time limit must not delete the next test's directory.
+		const own = dir;
 		await registry.stopAll();
-		fs.rmSync(dir, { recursive: true, force: true });
-	});
+		fs.rmSync(own, { recursive: true, force: true });
+	}, PROCESS_TEST_TIMEOUT_MS);
 
 	describe('steering a running group chat turn', () => {
 		const SOCKET = '/tmp/maestro-steer-test.sock';
@@ -230,7 +244,7 @@ describe('background turns', () => {
 
 			expect(started).toMatchObject({ success: true });
 			expect(started.pid).toBeGreaterThan(0);
-			await vi.waitFor(() => expect(reported).toHaveLength(3));
+			await settled(background);
 			// Usage carries the agent's configured window when the provider reported none.
 			expect(reported).toEqual(['session:sess-1', 'usage:200000', 'end:Done.:0']);
 			expect(beginTurn).toHaveBeenCalledExactlyOnceWith(PARTICIPANT, {
@@ -251,7 +265,7 @@ describe('background turns', () => {
 			await registry.stopAll();
 			expect(background.activeCount()).toBe(0);
 			// A stopped turn is still reported: the engine decides what a stop means.
-			await vi.waitFor(() => expect(reported.some((entry) => entry.startsWith('end:'))).toBe(true));
+			expect(reported.some((entry) => entry.startsWith('end:'))).toBe(true);
 		});
 
 		it('stops a turn by its full id, and ignores one it does not know', async () => {
@@ -263,7 +277,8 @@ describe('background turns', () => {
 			expect(background.activeCount()).toBe(1);
 			runner.stop(MODERATOR);
 
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
+			expect(background.activeCount()).toBe(0);
 			expect(registry.size()).toBe(0);
 		});
 
@@ -318,7 +333,8 @@ describe('background turns', () => {
 				},
 			});
 			await runner.start(spawnOf());
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
+			expect(background.activeCount()).toBe(0);
 			expect(registry.size()).toBe(0);
 		});
 	});
@@ -331,7 +347,7 @@ describe('background turns', () => {
 			const args = provider!.calls[0].spec.args;
 			expect(args).toContain('--append-system-prompt-file');
 			expect(args).not.toContain('BE BRIEF');
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
 		});
 
 		it('is embedded in the prompt for an agent without the flag, and not again on a resume', async () => {
@@ -359,7 +375,7 @@ describe('background turns', () => {
 			expect(first).toContain(embedSystemPromptInPrompt('BE BRIEF', 'hello'));
 			expect(resumed).not.toContain('BE BRIEF');
 			expect(resumed).toContain('hello');
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
 		});
 	});
 
@@ -427,7 +443,7 @@ describe('background turns', () => {
 				});
 				expect(spec.args.join(' ')).not.toContain(spawn.prompt);
 				expect(spec.stdin).toBeUndefined();
-				await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+				await settled(background);
 			}
 		);
 
@@ -468,7 +484,7 @@ describe('background turns', () => {
 				expect(spec.env.GROK_HOME).toBe(path.join(dir, 'selected-account'));
 				expect(spec.stdin).toBeUndefined();
 				if (prompt) expect(spec.args.join(' ')).not.toContain(prompt);
-				await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+				await settled(background);
 			}
 		);
 
@@ -525,7 +541,11 @@ describe('background turns', () => {
 					success: false,
 					error: 'Background turn cancelled before spawn.',
 				});
-				await vi.waitFor(() => expect(fs.existsSync(file)).toBe(false), { timeout: 2_000 });
+				// The removal is not awaited by the launch, and says nothing when it is done.
+				await vi.waitFor(() => expect(fs.existsSync(file)).toBe(false), {
+					interval: 5,
+					timeout: PROCESS_TEST_TIMEOUT_MS,
+				});
 				expect(provider!.calls).toEqual([]);
 				expect(beginTurn).not.toHaveBeenCalled();
 			}
@@ -558,7 +578,8 @@ describe('background turns', () => {
 				);
 
 			// The stream reports the session's total, 0.01; this turn spent the rest.
-			await vi.waitFor(() => expect(costs).toHaveLength(1));
+			await settled(background);
+			expect(costs).toHaveLength(1);
 			expect(costs[0]).toBeCloseTo(0.006, 6);
 		});
 	});
@@ -619,7 +640,8 @@ describe('background turns', () => {
 			const pidFile = /\/tmp\/maestro-prompt-owner-[0-9a-f-]+\.pid/.exec(spec.stdin!)?.[0];
 			expect(pidFile).toBeDefined();
 			runner.stop(PARTICIPANT);
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
+			expect(background.activeCount()).toBe(0);
 			expect(signal).toHaveBeenCalledWith(
 				expect.objectContaining({
 					pidFile,
@@ -644,7 +666,8 @@ describe('background turns', () => {
 			expect(pidFile).toBeDefined();
 
 			runner.stop(PARTICIPANT);
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
+			expect(background.activeCount()).toBe(0);
 			expect(remoteSignals).toEqual([{ pidFile, mode: 'terminate' }]);
 		});
 	});
@@ -692,19 +715,21 @@ describe('background turns', () => {
 			});
 			const runner = background.consultRunner();
 			const events: string[] = [];
+			const answered = Promise.withResolvers<void>();
 			await runner.start(consultSpawn(), {
-				onActivity: () => void events.push('activity'),
+				onActivity: () => {
+					events.push('activity');
+					if (runTurn.mock.results[0].value.answerSoFar() === 'Half an answer.') answered.resolve();
+				},
 				onSessionId: () => void events.push('session'),
 				onEnd: () => void events.push('end'),
 			});
-			// Wait until the answer has streamed in.
-			await vi.waitFor(() =>
-				expect(runTurn.mock.results[0]?.value.answerSoFar()).toBe('Half an answer.')
-			);
+			await answered.promise;
 			expect(runner.stop('cross-agent-other')).toBe('');
 
 			const partial = runner.stop('cross-agent-r1');
-			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
+			await settled(background);
+			expect(background.activeCount()).toBe(0);
 
 			expect(partial).toBe('Half an answer.');
 			expect(events).not.toContain('end');

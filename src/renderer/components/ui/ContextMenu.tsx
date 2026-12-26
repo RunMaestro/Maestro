@@ -9,7 +9,14 @@
  * - Standard `<ContextMenuItem>`, `<ContextMenuDivider>`, `<ContextMenuFlyout>`, and `useFlyoutSubmenu`
  */
 
-import React, { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import React, {
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+	type ReactNode,
+	type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
@@ -20,9 +27,12 @@ import {
 	type AnchoredMenuOptions,
 } from '../../hooks/ui/useAnchoredMenuPosition';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { nextMenuRow } from '../../utils/menuFocus';
 
 /** Grace period before a flyout closes, so the pointer can cross the gap. */
 const FLYOUT_CLOSE_DELAY_MS = 300;
+
+const MENU_ROW = 'button:not(:disabled)';
 
 interface ContextMenuCommonProps {
 	theme: Theme;
@@ -43,6 +53,8 @@ interface ContextMenuCommonProps {
 	style?: React.CSSProperties;
 	/** Optional data-testid on the menu container. */
 	testId?: string;
+	/** Focus the first row on open, walk rows with the arrow keys, and return focus. */
+	focusOnOpen?: boolean;
 	children: ReactNode;
 }
 
@@ -82,6 +94,7 @@ function ContextMenuSurface({
 	className = 'py-1 rounded-md whitespace-nowrap',
 	style,
 	testId,
+	focusOnOpen,
 	children,
 	menuRef,
 	left,
@@ -104,6 +117,35 @@ function ContextMenuSurface({
 		},
 		{ target: document }
 	);
+
+	// Layout effects clean up while the menu is still attached, so focus can be
+	// handed back only when the menu still holds it.
+	useLayoutEffect(() => {
+		if (!focusOnOpen) return;
+		const opener = document.activeElement as HTMLElement | null;
+		const menu = menuRef.current;
+		menu?.querySelector<HTMLElement>(MENU_ROW)?.focus({ preventScroll: true });
+		return () => {
+			if (menu?.contains(document.activeElement)) opener?.focus({ preventScroll: true });
+		};
+	}, [focusOnOpen]);
+
+	const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		// Escape dismisses from the document listener above.
+		if (e.key === 'Escape') return;
+		// The Left Bar's own arrow and Enter handling must not see these keys.
+		e.stopPropagation();
+		if (e.key === 'Tab') {
+			e.preventDefault();
+			onDismiss();
+			return;
+		}
+		const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(MENU_ROW));
+		const next = nextMenuRow(e.key, rows.indexOf(e.target as HTMLElement), rows.length);
+		if (next < 0) return;
+		e.preventDefault();
+		rows[next].focus();
+	};
 
 	const content = (
 		<>
@@ -132,6 +174,7 @@ function ContextMenuSurface({
 					minWidth,
 					...style,
 				}}
+				onKeyDown={focusOnOpen ? handleKeyDown : undefined}
 				onMouseDown={(e) => e.stopPropagation()}
 				onClick={(e) => e.stopPropagation()}
 				data-testid={testId}

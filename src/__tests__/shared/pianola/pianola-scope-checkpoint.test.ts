@@ -7,6 +7,8 @@ import {
 	validatePianolaScopeCheckpoint,
 	type PianolaScopeCheckpoint,
 } from '../../../shared/pianola/pianola-scope-checkpoint';
+import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import { decision, lifecycle } from '../../renderer/components/PianolaDashboard/fixtures';
 import { initialWatchState } from '../../../shared/pianola/pianola-watcher';
 
 const scopeId = '11111111-1111-4111-8111-111111111111';
@@ -155,6 +157,66 @@ describe('scope checkpoint filesystem storage', () => {
 		});
 		expect(receipts).toHaveLength(1);
 		expect(fs.existsSync(checkpointPath() + '.lock')).toBe(false);
+	});
+
+	it('keeps an answer that is being sent when a worker writes back an older copy', () => {
+		const before = checkpoint();
+		store.writeScopeCheckpoint(before);
+		const sending = {
+			...decision('owner', 'Next part'),
+			id: 'claim',
+			tabId: 'tab',
+			classification: {
+				kind: 'question',
+				risk: 'low',
+				topic: 'Next part',
+				confidence: 'high',
+				evidence: { messageId: 'new', reason: 'asked', structured: false },
+			},
+			lifecycle: {
+				...lifecycle({ status: 'blocked', phase: 'answer', delivery: 'intent' }),
+				version: 1,
+				managerAgentId: 'pianola',
+				groupId: null,
+				nextAction: 'Wait',
+				guard: {
+					scopeId,
+					configurationFingerprint: 'a'.repeat(64),
+					bindingFingerprint: 'b'.repeat(64),
+					agentId: 'owner',
+					tabId: 'tab',
+					messageId: 'new',
+					decisionId: 'claim',
+					cursor: { id: 'new', count: 2, textLength: 30 },
+				},
+			},
+		} as PianolaDecisionRecord;
+		store.appendDecision(sending);
+		const claimed = checkpoint();
+		claimed.tabs[0].unresolvedIntent = { decisionId: 'claim', messageId: 'new', admitted: true };
+		store.writeScopeCheckpoint(claimed);
+
+		// The cycle read the chat before the claim and took the message for a lost transcript.
+		const older = structuredClone(before);
+		older.lastSnapshotAt = 140;
+		older.tabs[0].status = 'suspended';
+		store.writeScopeCheckpoint(older);
+		expect(store.readScopeCheckpoint(scopeId)!.tabs[0]).toEqual(claimed.tabs[0]);
+		// Another worker can note `unknown` while the answer is still on its way.
+		store.appendDecision({
+			...store.readDecisions()[0],
+			lifecycle: { ...sending.lifecycle!, delivery: 'unknown' },
+		});
+		store.writeScopeCheckpoint({ ...structuredClone(before), lastSnapshotAt: 145 });
+		expect(store.readScopeCheckpoint(scopeId)!.tabs[0]).toEqual(claimed.tabs[0]);
+
+		// Once the agent took it, the worker closes the claim as before.
+		store.appendDecision({
+			...store.readDecisions()[0],
+			lifecycle: { ...sending.lifecycle!, delivery: 'accepted' },
+		});
+		store.writeScopeCheckpoint({ ...structuredClone(before), lastSnapshotAt: 150 });
+		expect(store.readScopeCheckpoint(scopeId)!.tabs[0].unresolvedIntent).toBeNull();
 	});
 
 	it('ignores absent optional tab fields but persists real authority and ordered membership changes', () => {

@@ -313,6 +313,8 @@ export interface LogEntry {
 	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
 	// conversation several computers write to names who sent what. Absent on older entries.
 	sentFrom?: string;
+	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
+	byPianola?: string;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -333,6 +335,8 @@ export interface LogEntry {
 	metadata?: {
 		toolState?: {
 			status?: 'running' | 'completed' | 'error' | 'failed';
+			/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+			interrupted?: boolean;
 			input?: unknown;
 			output?: unknown;
 		};
@@ -1590,6 +1594,8 @@ export interface Session {
 	// Worktree child indicator (only set on worktree child sessions)
 	parentSessionId?: string; // Links back to parent agent session
 	worktreeBranch?: string; // The git branch this worktree is checked out to
+	/** Studio: the checkout a thread's own worktree was made from, whose project it stays listed under. */
+	worktreeOf?: string;
 	// Whether worktree children are expanded in the sidebar (only on parent sessions)
 	worktreesExpanded?: boolean;
 	// Legacy: Worktree parent path for auto-discovery (will be migrated to worktreeConfig)

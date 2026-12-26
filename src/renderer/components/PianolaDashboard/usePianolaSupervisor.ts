@@ -1,13 +1,11 @@
 /**
  * Pianola supervisor (watch) state for the dashboard.
  *
- * The desktop supervisor maintains scope workers and legacy tab watches in the
- * shared registry. The dashboard edits scopes and shows the legacy watches.
- *
- * Pure derivation lives in `deriveWatchState` (testable without IPC); the hook
- * adds the session-store subscription, the polled `supervisor.list()` fetch, and
- * the add/remove/toggle actions. Every channel rejects with 'PianolaDisabled'
- * when the Encore flag is off, which we treat as "nothing watched".
+ * The desktop supervisor maintains scope workers and single-chat watches in the
+ * shared registry. This hook adds the session-store subscription, the polled
+ * `supervisor.list()` fetch, and the add/remove/toggle actions. Every channel
+ * rejects with 'PianolaDisabled' when the Encore flag is off, which we treat as
+ * "nothing watched".
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,8 +18,13 @@ import type {
 	PianolaSupervisedState,
 } from '../../../main/pianola/pianola-supervisor';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import type { PianolaReaderSetting } from '../../../main/pianola/pianola-turn-reader';
+import type { PianolaJudgeState } from '../../../shared/pianola/judge-answers';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
+import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { describeFailure } from './failure';
+import { publishWatching } from './usePianolaFeed';
 
 /** A currently-watched agent, with live daemon health when a child is running. */
 export interface WatchedAgentRow {
@@ -37,28 +40,21 @@ export interface WatchedAgentRow {
 	lastError?: string;
 }
 
-/** An agent available for a whole-agent selection. */
-export interface WatchableAgent {
-	agentId: string;
-	agentName: string;
-}
-
 /** Short id fallback for an agent whose session is no longer loaded. */
 function shortId(id: string): string {
 	return id.slice(0, 6);
 }
 
 /**
- * Pure derivation of the watch UI state from live sessions + the supervisor
- * snapshot. `watched` lists existing watch targets (enriched with name + live
- * health); `watchable` lists top-level agents not already selected by a scope.
- * Legacy tab watches remain available for the host's controlled handover.
+ * Pure derivation of the single-chat watches from live sessions + the supervisor
+ * snapshot, enriched with agent names and live health. Whole-agent watching is
+ * projected in `watch.ts`.
  */
 export function deriveWatchState(
 	sessions: readonly Session[],
 	targets: readonly PianolaSupervisedTarget[],
 	health: readonly PianolaSupervisorHealth[]
-): { watched: WatchedAgentRow[]; watchable: WatchableAgent[] } {
+): { watched: WatchedAgentRow[] } {
 	const nameById = new Map(sessions.map((s) => [s.id, s.name] as const));
 	const healthById = new Map(health.map((h) => [h.id, h] as const));
 
@@ -80,41 +76,61 @@ export function deriveWatchState(
 		};
 	});
 
-	const watchable: WatchableAgent[] = [];
-	for (const s of sessions) {
-		if (s.isPianola || s.parentSessionId) continue;
-		const selected = targets.some((target) => {
-			const selection = target.kind === 'watch-scope' ? target.selection : undefined;
-			return (
-				selection?.mode === 'agents-and-groups' &&
-				(selection.agentIds.includes(s.id) ||
-					selection.excludedAgentIds.includes(s.id) ||
-					(!!s.groupId && selection.groupIds.includes(s.groupId)))
-			);
-		});
-		if (selected) continue;
-		watchable.push({ agentId: s.id, agentName: s.name });
-	}
-
-	return { watched, watchable };
+	return { watched };
 }
 
 const POLL_MS = 4000;
 
+export interface SaveRefusal {
+	reason: string;
+	/** Watches that stand in the way and would have to stop first. */
+	blockedBy: string[];
+}
+
 export interface PianolaSupervisorState {
+	/** False until the registry has been read once, so "nothing watched" is never a guess. */
+	loaded: boolean;
+	/** The last read failed; the rest of the state is the last good one. */
+	error: string | null;
 	targets: PianolaSupervisedTarget[];
 	health: PianolaSupervisorHealth[];
 	checkpoints: PianolaSupervisorSnapshot['checkpoints'];
-	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<boolean>;
+	/** The host accepts this window's choice of agents. */
+	canConfigure: boolean;
+	/** Lists approved before the current rules; their planned tasks wait for a new approval. */
+	rulesChangedFor: string[];
+	/** The rules those approvals were given for. Null when no copy was kept. */
+	approvedRules: PianolaSupervisorSnapshot['approvedRules'];
+	/** Whether questions no rule fits may be judged. */
+	judge: PianolaJudgeState;
+	setJudgeAnswers: (allowed: boolean) => Promise<void>;
+	/** The model that reads finished turns, by name. */
+	reader: PianolaSupervisorSnapshot['reader'];
+	setReader: (setting: PianolaReaderSetting) => Promise<void>;
+	/** Resolves to null when saved. */
+	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
-	watchable: WatchableAgent[];
 	autoWatchNewAgents: boolean;
 	setAutoWatchNewAgents: (enabled: boolean) => Promise<void>;
 	watch: (agentId: string, tabId: string) => Promise<void>;
 	unwatch: (targetId: string) => Promise<void>;
 	setEnabled: (targetId: string, enabled: boolean) => Promise<void>;
+	/** Keep the watched agents going, or only watch them. */
+	setDrive: (drive: boolean) => Promise<void>;
+	leaveOut: (subject: { agentId: string } | { groupId: string }, out: boolean) => Promise<void>;
 	refresh: () => void;
 }
+
+const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
+	targets: [],
+	health: [],
+	checkpoints: [],
+	canConfigure: false,
+	rulesChangedFor: [],
+	approvedRules: {},
+	judge: { allowed: true, everywhere: false, projects: [] },
+	reader: { name: null, setting: { mode: 'small' } },
+};
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */
 function isPianolaDisabled(err: unknown): boolean {
@@ -130,9 +146,19 @@ function isPianolaDisabled(err: unknown): boolean {
  */
 export function usePianolaSupervisor(): PianolaSupervisorState {
 	const sessions = useSessionStore((s) => s.sessions);
-	const [targets, setTargets] = useState<PianolaSupervisedTarget[]>([]);
-	const [health, setHealth] = useState<PianolaSupervisorHealth[]>([]);
-	const [checkpoints, setCheckpoints] = useState<PianolaSupervisorSnapshot['checkpoints']>([]);
+	const [loaded, setLoaded] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [snapshot, setSnapshot] = useState<PianolaSupervisorSnapshot>(NOTHING_WATCHED);
+	const {
+		targets,
+		health,
+		checkpoints,
+		canConfigure,
+		rulesChangedFor,
+		approvedRules,
+		judge,
+		reader,
+	} = snapshot;
 	const autoWatchNewAgents = useSettingsStore((s) => s.pianolaAutoWatchNewAgents);
 	const saveAutoWatchNewAgents = useSettingsStore((s) => s.setPianolaAutoWatchNewAgents);
 	const setAutoWatchNewAgents = useCallback(
@@ -171,20 +197,24 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		const epoch = mutationEpochRef.current;
 		try {
 			const snap = await window.maestro.pianola.supervisor.list();
-			if (mountedRef.current && mutationEpochRef.current === epoch) {
-				setTargets(snap.targets);
-				setHealth(snap.health);
-				setCheckpoints(snap.checkpoints ?? []);
+			if (mountedRef.current) {
+				setLoaded(true);
+				setError(null);
+				if (mutationEpochRef.current === epoch) {
+					setSnapshot(snap);
+					publishWatching(snap);
+				}
 			}
 		} catch (err) {
+			if (!mountedRef.current) return;
+			setLoaded(true);
 			// Feature turned off -> clear stale watched rows (nothing is watched when
 			// Pianola is disabled). A transient IPC error keeps the last snapshot so
 			// the list does not flicker; a mutation during the poll wins (epoch moved).
-			if (mountedRef.current && mutationEpochRef.current === epoch && isPianolaDisabled(err)) {
-				setTargets([]);
-				setHealth([]);
-				setCheckpoints([]);
-			}
+			if (!isPianolaDisabled(err)) {
+				setError(ipcErrorMessage(err));
+				publishWatching({ error: ipcErrorMessage(err) });
+			} else if (mutationEpochRef.current === epoch) setSnapshot(NOTHING_WATCHED);
 		}
 	}, []);
 
@@ -194,41 +224,39 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		return () => clearInterval(id);
 	}, [load]);
 
+	/** Resolves to null on success. */
 	const mutate = useCallback(
-		async (op: Promise<PianolaSupervisorSnapshot>, action: string): Promise<boolean> => {
+		async (
+			op: Promise<PianolaSupervisorSnapshot>,
+			action: string,
+			silent = false
+		): Promise<SaveRefusal | null> => {
 			mutationEpochRef.current += 1; // invalidate polls issued before this mutation
 			try {
 				const snap = await op;
 				mutationEpochRef.current += 1; // invalidate polls issued during this mutation
-				if (mountedRef.current) {
-					setTargets(snap.targets);
-					setHealth(snap.health);
-					setCheckpoints(snap.checkpoints ?? []);
-				}
-				if (snap.migration?.status === 'NeedsConfiguration') {
-					notifyToast({
-						color: 'red',
-						title: 'Pianola needs configuration',
-						message: snap.migration.reason ?? 'The selection was not saved.',
-					});
-					return false;
-				}
-				return true;
+				if (mountedRef.current) setSnapshot(snap);
+				publishWatching(snap);
+				if (snap.migration?.status !== 'NeedsConfiguration') return null;
+				const reason = snap.migration.reason ?? 'The selection was not saved.';
+				if (!silent)
+					notifyToast({ color: 'red', title: 'Pianola needs configuration', message: reason });
+				return { reason, blockedBy: snap.migration.watchIds };
 			} catch (err) {
 				mutationEpochRef.current += 1;
-				const error = err instanceof Error ? err : new Error(String(err));
+				const failure = err instanceof Error ? err : new Error(String(err));
 				// A watch toggle is a recoverable user action: surface the failure and,
 				// for unexpected errors, report it - then resolve rather than reject so a
-				// fire-and-forget click never becomes an unhandled rejection. Mirrors the
-				// PianolaModal rule/suggestion handlers (toast + gated captureException).
-				notifyToast({
-					color: 'red',
-					title: 'Pianola watch action failed',
-					message: `Could not ${action}: ${error.message}`,
-				});
-				if (!isPianolaDisabled(error))
-					captureException(error, { tags: { feature: 'pianola' }, extra: { action } });
-				return false;
+				// fire-and-forget click never becomes an unhandled rejection.
+				if (!silent)
+					notifyToast({
+						color: 'red',
+						title: 'Pianola watch action failed',
+						message: describeFailure(`Could not ${action}`, ipcErrorMessage(failure)).message,
+					});
+				if (!isPianolaDisabled(failure))
+					captureException(failure, { tags: { feature: 'pianola' }, extra: { action } });
+				return { reason: ipcErrorMessage(failure), blockedBy: [] };
 			}
 		},
 		[]
@@ -258,8 +286,48 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		},
 		[mutate]
 	);
+	const setJudgeAnswers = useCallback(
+		async (allowed: boolean) => {
+			await mutate(
+				window.maestro.pianola.setJudgeAnswers(allowed),
+				allowed ? 'switch judge answers on' : 'switch judge answers off'
+			);
+		},
+		[mutate]
+	);
+	const setDrive = useCallback(
+		async (drive: boolean) => {
+			await mutate(
+				window.maestro.pianola.setDrive(drive),
+				drive ? 'keep your agents moving' : 'switch to only watching'
+			);
+		},
+		[mutate]
+	);
+	const setReader = useCallback(
+		async (setting: PianolaReaderSetting) => {
+			await mutate(window.maestro.pianola.setReader(setting), 'choose the model');
+		},
+		[mutate]
+	);
+	const leaveOut = useCallback(
+		async (subject: { agentId: string } | { groupId: string }, out: boolean) => {
+			await mutate(
+				window.maestro.pianola.leaveOut(subject, out),
+				out ? 'leave it out' : 'include it again'
+			);
+		},
+		[mutate]
+	);
+	// The picker shows the refusal beside the choice that caused it, so a scope
+	// save reports its reason instead of raising a toast.
+	const saveScope = useCallback(
+		(target: Partial<PianolaSupervisedTarget>) =>
+			mutate(window.maestro.pianola.supervisor.add(target), 'save selection', true),
+		[mutate]
+	);
 
-	const { watched, watchable } = useMemo(
+	const { watched } = useMemo(
 		() => deriveWatchState(sessions, targets, health),
 		[sessions, targets, health]
 	);
@@ -267,17 +335,27 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 	const refresh = useCallback(() => void load(), [load]);
 
 	return {
+		loaded,
+		error,
 		targets,
 		health,
 		checkpoints,
-		saveScope: (target) => mutate(window.maestro.pianola.supervisor.add(target), 'save selection'),
+		canConfigure,
+		rulesChangedFor,
+		approvedRules,
+		judge,
+		reader,
+		setReader,
+		setJudgeAnswers,
+		saveScope,
 		watched,
-		watchable,
 		autoWatchNewAgents,
 		setAutoWatchNewAgents,
 		watch,
 		unwatch,
 		setEnabled,
+		setDrive,
+		leaveOut,
 		refresh,
 	};
 }

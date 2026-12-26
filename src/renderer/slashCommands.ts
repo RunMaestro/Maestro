@@ -5,6 +5,7 @@ import type { AITab, Session, ToolType } from './types';
 import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
 import type { GrokAcpNativeCommandIntent } from '../shared/maestro-lib/grok/acp-turn';
 import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+import { getAgentDisplayName } from '../shared/agentMetadata';
 import { hostedTargetOf } from './services/hostedTurns';
 import { isSessionRemote } from './utils/sessionHelpers';
 import { logger } from './utils/logger';
@@ -16,6 +17,7 @@ export interface SlashCommand {
 	terminalOnly?: boolean; // Only show this command in terminal mode
 	aiOnly?: boolean; // Only show this command in AI mode
 	agentTypes?: ToolType[]; // Only show for specific agent types (if undefined, show for all)
+	source?: string; // Where the command comes from, as the menu's group heading names it
 	/** Advisory native metadata never supplies a prompt or grants invocation. */
 	nativeCommand?: {
 		provider: 'grok';
@@ -245,6 +247,14 @@ export function resolveWorkbenchCommand(text: string, target: ToolType | Session
 	}
 }
 
+/** The bundled methodologies own a prefix each; everything else is the user's. */
+function customCommandSource(command: string): string {
+	if (command.startsWith('/speckit.')) return 'Spec Kit';
+	if (command.startsWith('/openspec.')) return 'OpenSpec';
+	if (command.startsWith('/bmad')) return 'BMAD';
+	return 'Your commands';
+}
+
 /** Existing completion order: Maestro, custom/bundled macros, then provider entries. */
 export function assembleSlashCommandCompletions({
 	toolType,
@@ -261,24 +271,29 @@ export function assembleSlashCommandCompletions({
 	grokDiscovery: GrokCommandDiscoveryResult | null;
 	ompWorkbenchCommands?: OmpSlashCommand[];
 }): SlashCommand[] {
+	const provider = toolType && getAgentDisplayName(toolType);
 	const candidates: SlashCommand[] = [
-		...slashCommands.filter(
-			(cmd) => !cmd.agentTypes || (toolType && cmd.agentTypes.includes(toolType))
-		),
+		...slashCommands
+			.filter((cmd) => !cmd.agentTypes || (toolType && cmd.agentTypes.includes(toolType)))
+			.map((cmd) => ({ ...cmd, source: 'Maestro' })),
 		...customCommands.map((cmd) => ({
 			command: cmd.command,
 			description: cmd.description,
 			prompt: cmd.prompt,
 			aiOnly: true,
+			source: customCommandSource(cmd.command),
 		})),
 		...(toolType !== 'grok' && supportsProviderCommands
 			? (agentCommands ?? []).map((cmd) => ({
 					command: cmd.command,
 					description: cmd.description,
 					aiOnly: true,
+					source: provider,
 				}))
 			: []),
-		...(toolType === 'grok' ? grokCommandCompletions(grokDiscovery) : []),
+		...(toolType === 'grok'
+			? grokCommandCompletions(grokDiscovery).map((cmd) => ({ ...cmd, source: provider }))
+			: []),
 	];
 
 	if (toolType && ompWorkbenchCommands) {
@@ -287,7 +302,7 @@ export function assembleSlashCommandCompletions({
 			if (!resolveWorkbenchCommand(builtin.command, toolType)) continue;
 			if (!seen.has(builtin.command.toLowerCase())) {
 				seen.add(builtin.command.toLowerCase());
-				candidates.push(builtin);
+				candidates.push({ ...builtin, source: 'Workbench' });
 			}
 		}
 		for (const cmd of ompWorkbenchCommands) {
@@ -301,13 +316,19 @@ export function assembleSlashCommandCompletions({
 					? `${cmd.description ?? 'Command'} (${cmd.hint})`
 					: (cmd.description ?? 'Harness native command'),
 				aiOnly: true,
+				source: provider,
 			});
 		}
 	}
 
 	// A typed native command is admitted through `admitGrokNativeCommand()`; completion
 	// acceptance is handled separately, so native candidates stay out of keyboard/mouse picks.
-	return candidates.filter((command) => command.selectable !== false);
+	// Workbench adds more of the provider's own commands after its own, so gather
+	// each source into one run for the menu's headings.
+	const sources = [...new Set(candidates.map((command) => command.source))];
+	return candidates
+		.filter((command) => command.selectable !== false)
+		.sort((a, b) => sources.indexOf(a.source) - sources.indexOf(b.source));
 }
 
 /** Either the intent the host revalidates, or the one line the tab shows instead. */

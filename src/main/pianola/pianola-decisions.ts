@@ -2,6 +2,10 @@
 import { answerPendingQuestion } from '../permission-relay/registry';
 import { getSettingsStore } from '../stores';
 import { requireEncoreFeature } from '../../shared/encoreFeatureDefaults';
+import {
+	judgeAnswersAllowed,
+	PIANOLA_JUDGE_ANSWERS_SETTING,
+} from '../../shared/pianola/judge-answers';
 import { nativeCurrentTurns } from './current-turn';
 import { pianolaNewTabSpawns } from './pianola-new-tab-dispatch';
 import { decide } from '../../shared/pianola/pianola-policy';
@@ -14,15 +18,18 @@ import {
 	type PianolaScopeDeliveryResult,
 } from '../../shared/pianola/pianola-scope-cycle';
 import {
+	isDismissible,
+	PIANOLA_DISMISSED_ACTION,
 	updatePianolaDecision,
 	type PianolaDecisionActor,
 } from '../../shared/pianola/pianola-decision-lifecycle';
-import { classifyMessages } from '../../shared/pianola/pianola-classifier';
+import { classifyMessages, classifyTurnEnd } from '../../shared/pianola/pianola-classifier';
 import { enrichWithAwaitingInput } from '../../shared/pianola/pianola-awaiting-detector';
 import { maxRisk, rateRisk } from '../../shared/pianola/pianola-risk';
 import {
 	PIANOLA_DECISION_RECORD_MAX_BYTES,
 	type PianolaDecisionRecord,
+	type PianolaDriveRecord,
 } from '../../shared/pianola/storage';
 import { generateUUID } from '../../shared/uuid';
 import {
@@ -32,6 +39,12 @@ import {
 	sameCurrentTurnCursor,
 } from '../../shared/currentTurn';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { stripMarkdown } from '../../shared/markdown';
+import { PERSON_WRITING_REASON } from '../../shared/sessionHistoryMessages';
+import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
+import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
+import type { PianolaMessage } from '../../shared/pianola/types';
+import { ONLY_WATCHES, onlyWatches } from '../../shared/pianola/pianola-standing';
 
 type NativeCallbacks = Partial<
 	Pick<
@@ -40,7 +53,10 @@ type NativeCallbacks = Partial<
 	>
 >;
 type DecisionStore = Parameters<typeof validatePianolaScopeDelivery>[2] &
-	Partial<Pick<typeof defaultStore, 'appendDecisionAsync'>>;
+	Partial<Pick<typeof defaultStore, 'appendDecisionAsync' | 'withScopeCheckpointLockAsync'>>;
+
+/** Long enough for a queue of slow local models. The claim lapses after that. */
+const DRIVE_DEADLINE_MS = 10 * 60_000;
 
 /**
  * Reclassify the exact pending ask against its current transcript and native request. Throw
@@ -70,22 +86,39 @@ function currentAsk(callbacks: NativeCallbacks, record: PianolaDecisionRecord) {
 	)
 		throw new Error('Requesting transcript no longer matches the pending ask');
 	const request = record.lifecycle!.guard.nativeQuestion;
-	const classification = classifyMessages(
-		enrichWithAwaitingInput(
-			request ? [...history.messages, nativeQuestionMessage(request)] : history.messages
-		),
-		cursor.native
-			? maxRisk(history.currentTurn?.observedRisk ?? 'high', request?.observedRisk ?? 'low')
-			: undefined
+	const observedRisk = cursor.native
+		? maxRisk(history.currentTurn?.observedRisk ?? 'high', request?.observedRisk ?? 'low')
+		: undefined;
+	const turn = enrichWithAwaitingInput(
+		request ? [...history.messages, nativeQuestionMessage(request)] : history.messages
 	);
+	// A driven turn need not ask anything. It only has to be the very turn that ended.
+	const classification = record.drive
+		? classifyTurnEnd(turn, observedRisk)
+		: classifyMessages(turn, observedRisk);
 	if (
-		classification.kind === 'none' ||
+		!classification ||
+		(classification.kind === 'none' && !record.drive) ||
+		classification.kind !== record.classification.kind ||
 		classification.evidence.messageId !== record.classification.evidence.messageId ||
 		classification.risk !== record.classification.risk ||
 		(request && classification.questionText !== record.classification.questionText)
 	)
 		throw new Error('The requesting agent is no longer awaiting this answer');
-	return classification;
+	return { classification, messages: history.messages };
+}
+
+/**
+ * Every message of Pianola's passes here, whoever wrote it, and once more right before it
+ * starts a turn. The person's own answer is theirs to give in any standing.
+ */
+function requireSending(record: PianolaDecisionRecord, store: DecisionStore): void {
+	if (record.lifecycle?.source.kind === 'human') return;
+	const scope = store
+		.readSupervisorTargets()
+		.find(({ id }) => id === record.lifecycle?.guard.scopeId);
+	if (!scope?.enabled || !scope.selection) throw new Error('Pianola is paused here');
+	if (onlyWatches({ ...scope, selection: scope.selection })) throw new Error(ONLY_WATCHES);
 }
 
 /**
@@ -101,15 +134,19 @@ async function sendClaimedDecision(
 	store: DecisionStore
 ): Promise<PianolaScopeDeliveryResult> {
 	const phase = record.lifecycle!.phase;
+	const driven = !!record.drive && record.lifecycle!.source.kind === 'manager';
+	const judged = !driven && (phase === 'judgment' || record.lifecycle!.source.kind === 'manager');
 	let result: PianolaScopeDeliveryResult;
 	let sent = false;
 	let held = false;
 	try {
+		requireSending(record, store);
 		const guard = record.lifecycle!.guard;
 		const native = guard.cursor.native;
 		const question = guard.nativeQuestion;
 		if (question && phase === 'answer') {
 			requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+			if (judged) requireJudgeAnswers();
 			const snapshot = pianolaScopeSnapshotFromDesktop({
 				success: true,
 				...callbacks.listDesktopSessions?.(),
@@ -124,7 +161,7 @@ async function sendClaimedDecision(
 				canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 			)
 				throw new Error('Native question authority changed');
-			const classification = currentAsk(callbacks, current);
+			const { classification } = currentAsk(callbacks, current);
 			if (classification.risk === 'high' || rateRisk(command) === 'high')
 				throw new Error('Sensitive native question requires the human relay');
 			sent = true;
@@ -143,6 +180,8 @@ async function sendClaimedDecision(
 					destination.tabId,
 					(boundaryId) => {
 						requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+						requireSending(record, store);
+						if (judged) requireJudgeAnswers();
 						if (!boundaryId) throw new Error('Native decision reply boundary required');
 						const snapshot = pianolaScopeSnapshotFromDesktop({
 							success: true,
@@ -165,8 +204,10 @@ async function sendClaimedDecision(
 							current.lifecycle.status === 'done' ||
 							current.lifecycle.status === 'paused' ||
 							current.lifecycle.phase !== phase ||
-							(current.lifecycle.delivery !== 'intent' &&
-								current.lifecycle.delivery !== 'accepted') ||
+							// The scope worker wakes on this very claim and may already have
+							// marked it `unknown`. That is an observation of our send in flight,
+							// not a revocation: the claim itself is checked by source and status.
+							!['intent', 'accepted', 'unknown'].includes(current.lifecycle.delivery) ||
 							current.deliveryStatus !== 'admitted' ||
 							canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 						)
@@ -189,7 +230,10 @@ async function sendClaimedDecision(
 							tab.cursor = guard.cursor;
 							tab.cursorAvailable = true;
 						}
-						validatePianolaScopeDelivery(guard, snapshot, store, false);
+						const { scope } = validatePianolaScopeDelivery(guard, snapshot, store, false);
+						// Switched to "only watch" while this was on its way: the last look decides.
+						if (driven && scope.drive !== true)
+							throw new Error('Pianola does not drive this agent any more');
 						if (phase === 'answer' && record.decision.matchedRuleId) {
 							const owner = snapshot.owners.find((owner) => owner.id === record.agentId)!;
 							const allowed = decide(record.classification, store.readRules(), {
@@ -207,11 +251,12 @@ async function sendClaimedDecision(
 						}
 					},
 					() => {},
-					record.id
+					record.id,
+					driven ? { captured() {}, notStarted() {}, yields: true } : undefined
 				);
 			}
 			sent = true;
-			const { accepted } = await callbacks.executeCommand(
+			const { accepted, reason } = await callbacks.executeCommand(
 				destination.agentId,
 				command,
 				'ai',
@@ -227,7 +272,13 @@ async function sendClaimedDecision(
 				pianolaNewTabSpawns.cancelHold(destination.agentId, destination.tabId);
 			result = accepted
 				? { status: 'accepted' }
-				: { status: 'rejected', error: 'Renderer refused the decision message' };
+				: {
+						status: 'rejected',
+						error:
+							reason === PERSON_WRITING_REASON
+								? 'The person is writing in this chat'
+								: 'Renderer refused the decision message',
+					};
 		}
 	} catch (error) {
 		if (!sent && held) pianolaNewTabSpawns.cancelHold(destination.agentId, destination.tabId);
@@ -303,6 +354,12 @@ async function sendClaimedDecision(
 	return result;
 }
 
+/** Read at every use, so switching judge answers off applies to the very next one. */
+export function requireJudgeAnswers(): void {
+	if (!judgeAnswersAllowed(getSettingsStore().get(PIANOLA_JUDGE_ANSWERS_SETTING)))
+		throw new Error('Judge answers are switched off; the question goes to the human');
+}
+
 /** An initial rule reply or manager handoff is admitted against its durable worker intent. */
 export async function deliverPianolaScopeDecision(
 	callbacks: NativeCallbacks,
@@ -319,7 +376,32 @@ export async function deliverPianolaScopeDecision(
 	let record = checked.record;
 	if (!record.lifecycle || (!checked.guard.nativeQuestion && !callbacks.executeCommand))
 		throw new Error('Native decision lifecycle unavailable');
-	const classification = currentAsk(callbacks, record);
+	const { classification } = currentAsk(callbacks, record);
+	if (judgment && record.drive) {
+		if (checked.scope.drive !== true) throw new Error('Pianola does not drive this agent');
+		const admit = (write: DecisionStore['writeScopeCheckpoint']): void =>
+			void admitPianolaScopeReply(
+				rawGuard,
+				command,
+				snapshot,
+				{ ...store, writeScopeCheckpoint: write },
+				true
+			);
+		if (store.withScopeCheckpointLockAsync)
+			await store.withScopeCheckpointLockAsync(checked.scope.id, admit);
+		else admit(store.writeScopeCheckpoint);
+		// The claim is durable. Reading the turn takes a while, and nothing waits for it here.
+		const claimed = store.readDecisions().find((candidate) => candidate.id === record.id)!;
+		await (store.appendDecisionAsync ?? store.appendDecision)(
+			updatePianolaDecision(
+				claimed,
+				{ delivery: 'accepted', deadlineAt: Date.now() + DRIVE_DEADLINE_MS },
+				new Date().toISOString()
+			)
+		);
+		return { status: 'accepted' };
+	}
+	if (judgment) requireJudgeAnswers();
 	if (classification.risk === 'high')
 		throw new Error('High-risk decisions require an explicit human answer');
 	let destination = { agentId: record.agentId, tabId: record.tabId };
@@ -350,16 +432,131 @@ export async function deliverPianolaScopeDecision(
 	return sendClaimedDecision(callbacks, record, command, destination, store);
 }
 
+/**
+ * The human closes an ask without replying. Nothing is sent, so no census or
+ * cursor check applies; an answer whose delivery is uncertain cannot be closed
+ * this way, because the recipient may still act on it.
+ */
+async function dismissPianolaDecision(
+	request: Record<string, unknown>,
+	actor: PianolaDecisionActor,
+	store: DecisionStore
+): Promise<PianolaScopeDeliveryResult> {
+	if (actor.kind !== 'human') throw new Error('Only the human may dismiss an ask');
+	if (request.answer !== undefined || request.escalation !== undefined)
+		throw new Error('A dismissed ask carries no answer');
+	const record = store.readDecisions().find((candidate) => candidate.id === request.decisionId);
+	const life = record?.lifecycle;
+	if (!record || !isDismissible(record))
+		throw new Error(
+			!record || record.dryRun || life?.status === 'done' || life?.acknowledgedAt
+				? 'Decision is no longer pending'
+				: 'An answer to this ask is already on its way'
+		);
+	const now = new Date().toISOString();
+	if (!life) {
+		await (store.appendDecisionAsync ?? store.appendDecision)({
+			...record,
+			decision: { action: 'ignore', matchedRuleId: null, reason: PIANOLA_DISMISSED_ACTION },
+		});
+		return { status: 'accepted' };
+	}
+	await (store.appendDecisionAsync ?? store.appendDecision)(
+		updatePianolaDecision(
+			record,
+			{
+				status: 'done',
+				nextActor: 'none',
+				nextAction: PIANOLA_DISMISSED_ACTION,
+				source: { kind: 'human', actorId: actor.actorId, timestamp: now },
+			},
+			now
+		)
+	);
+	return { status: 'accepted' };
+}
+
+/** What the driver needs to read a handed-over turn. Throws once the turn has moved on. */
+export function readDrivenTurn(
+	callbacks: NativeCallbacks,
+	record: PianolaDecisionRecord,
+	store: DecisionStore = defaultStore
+) {
+	const snapshot = pianolaScopeSnapshotFromDesktop({
+		success: true,
+		...callbacks.listDesktopSessions?.(),
+	});
+	const { scope } = validatePianolaScopeDelivery(record.lifecycle!.guard, snapshot, store, false);
+	if (scope.drive !== true) throw new Error('Pianola does not drive this agent any more');
+	const { classification, messages } = currentAsk(callbacks, record);
+	return {
+		messages,
+		observedHigh: classification.risk === 'high',
+		/** When the chat was opened. */
+		openedAt: snapshot.tabs.find((tab) => tab.tabId === record.tabId)?.createdAt ?? Infinity,
+		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
+	};
+}
+
+/**
+ * The same after a restart or a pause, when the live record of the turn is gone. It comes
+ * from the stored chat, and only while that still ends with the very row it was handed over
+ * with. Good enough to read and to report, never to send: no live turn is there to prove
+ * what a message would answer.
+ */
+export function readStoredTurn(
+	callbacks: NativeCallbacks,
+	record: PianolaDecisionRecord,
+	store: DecisionStore = defaultStore
+): ReturnType<typeof readDrivenTurn> {
+	const snapshot = pianolaScopeSnapshotFromDesktop({
+		success: true,
+		...callbacks.listDesktopSessions?.(),
+	});
+	const { guard } = record.lifecycle!;
+	const targets = store.readSupervisorTargets();
+	const list = targets.find(({ id }) => id === guard.scopeId);
+	const tab = snapshot.tabs.find(
+		(entry) => entry.agentId === record.agentId && entry.tabId === record.tabId
+	);
+	if (!list?.enabled || list.drive !== true || !tab || tab.busy || tab.paused)
+		throw new Error('Pianola does not drive this agent now');
+	const owned = resolvePianolaScopeOwnership(
+		tab,
+		snapshot.owners,
+		targets.flatMap((target) =>
+			target.selection && target.managerAgentId
+				? [{ ...target, selection: target.selection, managerAgentId: target.managerAgentId }]
+				: []
+		),
+		targets.filter((target) => target.kind === 'watch')
+	);
+	if (owned.kind !== 'scope' || owned.scopeId !== guard.scopeId)
+		throw new Error('Pianola does not cover this agent any more');
+	const rows = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
+	if (rows.at(-1)?.id !== guard.cursor.id) throw new Error('The chat moved on');
+	return {
+		messages: rows.slice(rows.map(({ role }) => role).lastIndexOf('user')) as PianolaMessage[],
+		observedHigh: record.classification.risk === 'high',
+		openedAt: tab.createdAt,
+		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
+	};
+}
+
 /** The actor is supplied by the native transport, never by an answer's text. */
 export async function resolvePianolaDecision(
 	callbacks: NativeCallbacks,
 	raw: unknown,
-	actor: PianolaDecisionActor,
+	actor: PianolaDecisionActor | { kind: 'driver'; drive: PianolaDriveRecord },
 	store: DecisionStore = defaultStore
 ): Promise<PianolaScopeDeliveryResult> {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
 		throw new Error('Invalid decision resolution');
 	const request = raw as Record<string, unknown>;
+	if (request.dismiss === true) {
+		if (actor.kind === 'driver') throw new Error('Only the human may dismiss an ask');
+		return dismissPianolaDecision(request, actor, store);
+	}
 	if (
 		typeof request.decisionId !== 'string' ||
 		(typeof request.answer === 'string') === (typeof request.escalation === 'string')
@@ -395,6 +592,9 @@ export async function resolvePianolaDecision(
 		(record.deliveryStatus === 'admitted' || life.delivery !== 'not_sent')
 	)
 		throw new Error('Answer already claimed; reconcile delivery instead of resending');
+	const { drive } = actor.kind === 'driver' ? actor : { drive: undefined };
+	if (actor.kind === 'driver' && (!record.drive || life.phase !== 'judgment'))
+		throw new Error('This turn is not being driven');
 	if (
 		actor.kind === 'manager' &&
 		(actor.agentId !== life.managerAgentId ||
@@ -414,6 +614,10 @@ export async function resolvePianolaDecision(
 		false
 	);
 	if (scope.managerAgentId !== life.managerAgentId) throw new Error('Decision manager changed');
+	if (drive && scope.drive !== true) throw new Error('Pianola does not drive this agent any more');
+	// Refused before it is claimed, so that the question stays open for the person.
+	if (actor.kind !== 'human' && request.answer !== undefined && onlyWatches(scope))
+		throw new Error(ONLY_WATCHES);
 	if (actor.kind === 'manager') {
 		const managerTab = snapshot.tabs.find(
 			(tab) => tab.agentId === actor.agentId && tab.tabId === actor.tabId
@@ -427,7 +631,7 @@ export async function resolvePianolaDecision(
 		)
 			throw new Error('Assigned manager tab is no longer eligible');
 	}
-	const classification = currentAsk(callbacks, record);
+	const { classification, messages } = currentAsk(callbacks, record);
 	if (
 		actor.kind === 'manager' &&
 		(classification.risk === 'high' || rateRisk(text) === 'high') &&
@@ -438,7 +642,9 @@ export async function resolvePianolaDecision(
 	const source =
 		actor.kind === 'manager'
 			? { kind: 'manager' as const, actorId: actor.agentId, tabId: actor.tabId, timestamp: now }
-			: { kind: 'human' as const, actorId: actor.actorId, timestamp: now };
+			: actor.kind === 'driver'
+				? { kind: 'manager' as const, actorId: life.managerAgentId, timestamp: now }
+				: { kind: 'human' as const, actorId: actor.actorId, timestamp: now };
 	const groupId = snapshot.owners.find((owner) => owner.id === record.agentId)?.groupId ?? null;
 	if (request.escalation !== undefined) {
 		await (store.appendDecisionAsync ?? store.appendDecision)(
@@ -455,21 +661,20 @@ export async function resolvePianolaDecision(
 			)
 		);
 		await callbacks.notifyToast?.({
-			title: 'Pianola',
-			message: text,
+			title: ASK_TOAST_TITLE.waiting,
+			message: stripMarkdown(classification.topic) || text,
 			color: classification.risk === 'high' ? 'red' : 'orange',
 			dismissible: classification.risk === 'high',
 			sessionId: record.agentId,
 			tabId: record.tabId,
-			sourceAgent: 'Pianola',
 			clickAction: { kind: 'jump-session', sessionId: record.agentId, tabId: record.tabId },
 		});
 		return { status: 'accepted' };
 	}
 	if (!life.guard.nativeQuestion && !callbacks.executeCommand)
 		throw new Error('Native send callback unavailable');
-	const history = callbacks.getStoredSessionHistory?.(record.tabId);
-	const question = history?.messages.find((message) => message.id === life.guard.messageId);
+	// The turn just verified, not the saved chat: saving trails a fast answer by seconds.
+	const question = messages.find((message) => message.id === life.guard.messageId);
 	const owner = snapshot.owners.find((candidate) => candidate.id === record.agentId);
 	const humanEvidence =
 		actor.kind === 'human' &&
@@ -506,8 +711,13 @@ export async function resolvePianolaDecision(
 				action: 'auto_answer',
 				answer: text,
 				matchedRuleId: null,
-				reason: actor.kind === 'manager' ? 'Controlled manager answer' : 'Explicit human answer',
+				reason: drive
+					? drive.reason
+					: actor.kind === 'manager'
+						? 'Controlled manager answer'
+						: 'Explicit human answer',
 			},
+			...(drive ? { drive } : {}),
 			dispatched: false,
 			deliveryStatus: 'admitted',
 		},
@@ -525,15 +735,35 @@ export async function resolvePianolaDecision(
 	// Evidence must never make an otherwise valid answer exceed the audit budget.
 	if (Buffer.byteLength(JSON.stringify(intent), 'utf-8') > PIANOLA_DECISION_RECORD_MAX_BYTES)
 		delete intent.humanEvidence;
+	const claimIn = (
+		held: Pick<ReturnType<typeof validatePianolaScopeDelivery>, 'checkpoint' | 'saved'>,
+		write: DecisionStore['writeScopeCheckpoint']
+	): void => {
+		store.appendDecision(intent);
+		held.saved.unresolvedIntent = {
+			decisionId: record.id,
+			messageId: life.guard.messageId,
+			admitted: true,
+		};
+		write(held.checkpoint);
+	};
+	// Many driven turns end at once, and the worker writes the same checkpoint. The claim
+	// waits for its lock there, so that it is never left half made.
+	if (drive && store.withScopeCheckpointLockAsync)
+		await store.withScopeCheckpointLockAsync(scope.id, (write) =>
+			claimIn(
+				validatePianolaScopeDelivery(
+					life.guard,
+					pianolaScopeSnapshotFromDesktop({ success: true, ...callbacks.listDesktopSessions?.() }),
+					store,
+					false
+				),
+				write
+			)
+		);
 	// No await between revalidation and the durable claim. Duplicate callbacks
 	// see this claim before they can reach the renderer.
-	store.appendDecision(intent);
-	saved.unresolvedIntent = {
-		decisionId: record.id,
-		messageId: life.guard.messageId,
-		admitted: true,
-	};
-	store.writeScopeCheckpoint(checkpoint);
+	else claimIn({ checkpoint, saved }, store.writeScopeCheckpoint);
 	return sendClaimedDecision(
 		callbacks,
 		intent,

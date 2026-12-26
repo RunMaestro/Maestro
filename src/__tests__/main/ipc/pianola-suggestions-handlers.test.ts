@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { runAsActingUser } from '../../../main/web-server/auth/acting-user';
 import { readPianolaOwnerIdentity } from '../../../shared/pianola/owner-identity';
+import { pianolaRuleSetRevision } from '../../../main/pianola/rule-set-revision';
 import type { PianolaFsStore } from '../../../shared/pianola/fs-store';
 import type { PianolaScopeCheckpoint } from '../../../shared/pianola/pianola-scope-checkpoint';
 import type { PianolaRule } from '../../../shared/pianola/types';
@@ -107,6 +108,8 @@ const store = vi.hoisted(() => ({
 	})),
 	writeSuggestions: vi.fn((suggestions: PianolaSuggestionsFile) => suggestions),
 	setProfile: vi.fn(),
+	readProfiles: vi.fn(() => ({ projects: {} })),
+	pianolaDir: () => '/no-pianola-data',
 }));
 vi.mock('../../../main/pianola/pianola-store-main', () => store);
 
@@ -164,6 +167,81 @@ beforeEach(() => {
 	store.updateSupervisorTargetsAsync.mockImplementation(async (update) =>
 		update(store.readSupervisorTargets())
 	);
+});
+
+describe('who may choose the watched agents', () => {
+	const ownerEvent = { sender: native.sender, senderFrame: native.sender.mainFrame };
+	const register = (set = vi.fn()) => {
+		registerPianolaHandlers({
+			settingsStore: {
+				get: (key: string) =>
+					key === 'encoreFeatures'
+						? { pianola: true }
+						: key === 'pianolaLearningIdentity'
+							? { desktopIsOwner: true, ownerWebUserId: 'owner' }
+							: undefined,
+				set,
+			},
+			supervisor,
+			getAppWindows: () => [native.window as never],
+		});
+		return set;
+	};
+	const account = (id: string) => ({ id, username: id, displayName: id, role: 'user' as const });
+	const mayChoose = async (event: unknown) =>
+		(
+			(await handlers.get('pianola:supervisor-list')!(event)) as {
+				canConfigure: boolean;
+			}
+		).canConfigure;
+
+	it('is the desktop owner and the web account they named, nobody else', async () => {
+		register();
+		const web = { type: 'bridge' };
+		expect(await mayChoose(ownerEvent)).toBe(true);
+		expect(await runAsActingUser(account('owner'), () => mayChoose(web))).toBe(true);
+		expect(await mayChoose(web)).toBe(false);
+		expect(await runAsActingUser(account('guest'), () => mayChoose(web))).toBe(false);
+		expect(
+			await runAsActingUser(account('owner'), () => mayChoose({ type: 'bridge', cli: true }))
+		).toBe(false);
+	});
+
+	it('does not let a browser name the owner account, not even the owner', async () => {
+		const set = register();
+		const name = () => handlers.get('pianola:set-web-owner')!({ type: 'bridge' }, 'guest');
+		await expect(runAsActingUser(account('owner'), name)).rejects.toThrow('Only the desktop app');
+		expect(set).not.toHaveBeenCalled();
+	});
+
+	it('lets anybody stop the judge, but only the owner allow it again', async () => {
+		const set = register();
+		const change = handlers.get('pianola:set-judge-answers')!;
+		await change({ type: 'bridge' }, false);
+		expect(set).toHaveBeenCalledWith('pianolaJudgeAnswers', false);
+		set.mockClear();
+		await expect(change({ type: 'bridge' }, true)).rejects.toThrow('Only the owner');
+		expect(set).not.toHaveBeenCalled();
+		await change(ownerEvent, true);
+		expect(set).toHaveBeenCalledWith('pianolaJudgeAnswers', true);
+	});
+
+	it('names the lists whose task approval predates the current rules', async () => {
+		register();
+		const list = (id: string, ruleSetRevision: string) =>
+			({
+				id,
+				kind: 'watch-scope',
+				enabled: true,
+				createdAt: 1,
+				delegationPolicy: { ruleSetRevision },
+			}) as PianolaSupervisedTarget;
+		const current = pianolaRuleSetRevision([]);
+		store.readSupervisorTargets.mockReturnValue([list('stale', 'old'), list('fresh', current)]);
+		expect(await handlers.get('pianola:supervisor-list')!(ownerEvent)).toMatchObject({
+			rulesChangedFor: ['stale'],
+		});
+	});
 });
 
 describe('supervisor scope handover adapter', () => {
@@ -428,6 +506,33 @@ describe('program controls IPC', () => {
 		expect(supervisor.reconcile).toHaveBeenCalledOnce();
 		expect(saved).toEqual([{ ...original, tabId: 'new', enabled: false }]);
 	});
+	it('keeps the word "Only watch" on every list, and leaves other targets alone', async () => {
+		const list: PianolaSupervisedTarget = {
+			id: '11111111-1111-4111-8111-111111111111',
+			kind: 'watch-scope',
+			enabled: true,
+			createdAt: 1,
+			managerAgentId: 'pianola',
+			drive: true,
+			selection: {
+				mode: 'agents-and-groups',
+				label: 'Some',
+				agentIds: ['lead'],
+				groupIds: [],
+				excludedAgentIds: [],
+			},
+		};
+		const plan = { id: 'plan', kind: 'orchestrate', planId: 'p', enabled: true, createdAt: 1 };
+		let saved = [list, plan] as PianolaSupervisedTarget[];
+		store.readSupervisorTargets.mockReturnValue(saved);
+		store.updateSupervisorTargetsAsync.mockImplementation(
+			async (update) => (saved = update(saved) as typeof saved)
+		);
+		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });
+		await handlers.get('pianola:set-drive')!({}, false);
+		const { drive: _was, ...kept } = list;
+		expect(saved).toEqual([{ ...kept, onlyWatch: true }, plan]);
+	});
 	it('pauses and restores only the program orchestrator and lead watch', async () => {
 		store.readPrograms.mockReturnValue([
 			{ id: 'product', status: 'active', leadAgentId: 'lead', updatedAt: 1 },
@@ -629,6 +734,37 @@ import { synthesizeSuggestions } from '../../../shared/pianola/pianola-synthesis
 import { settledDecisionPairs } from '../../../shared/pianola/transcript-mining';
 import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
 import { setBridgeGuardContextProvider } from '../../../main/web-server/handlers/bridgePathGuard';
+
+describe('approving a reviewed task', () => {
+	const plan = (over: object): PianolaPlan => ({
+		id: 'plan-1',
+		title: 'Launch',
+		createdAt: 1,
+		tasks: [
+			{
+				id: 'copy',
+				title: 'Copy',
+				prompt: 'Write it',
+				dependsOn: [],
+				status: 'needs_review',
+				...over,
+			},
+			{ id: 'send', title: 'Send', prompt: 'Send it', dependsOn: ['copy'], status: 'pending' },
+		],
+	});
+
+	it('releases the next task, but never stands in for checks that still have to pass', async () => {
+		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });
+		const approve = () =>
+			handlers.get('pianola:approve-plan-task')!({}, 'plan-1', 'copy') as Promise<PianolaPlan>;
+		store.readPlans.mockReturnValue([plan({})]);
+		expect((await approve()).tasks.map((task) => task.status)).toEqual(['done', 'pending']);
+		store.readPlans.mockReturnValue([plan({ holdReason: 'acceptance' })]);
+		await expect(approve()).rejects.toThrow('has to pass its checks');
+		store.readPlans.mockReturnValue([plan({ status: 'failed' })]);
+		await expect(approve()).rejects.toThrow('not waiting for a review');
+	});
+});
 
 describe('OW owner review', () => {
 	const event = { sender: native.sender, senderFrame: native.sender.mainFrame };
