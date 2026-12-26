@@ -192,7 +192,8 @@ export const gitService = {
 
 	/**
 	 * Where a folder is in its repository. `git status` counts paths from the top, a review from
-	 * the folder. A folder keeps its place, so each is asked about once.
+	 * the folder. A folder keeps its place, so each is asked about once it has been found. Without
+	 * a `prefix` the place is not known; the top of the repository is an empty one.
 	 */
 	getFolderPlace(cwd: string, sshRemoteId?: string): Promise<{ root?: string; prefix?: string }> {
 		const key = `${sshRemoteId ?? ''}\0${cwd}`;
@@ -200,14 +201,16 @@ export const gitService = {
 		if (!place) {
 			place = createIpcMethod({
 				call: async (): Promise<{ root?: string; prefix?: string }> => {
-					const { success, root, prefix } = await window.maestro.git.getRepoRoot(cwd, sshRemoteId);
-					if (!success) folderPlaces.delete(key);
+					const { root, prefix } = await window.maestro.git.getRepoRoot(cwd, sshRemoteId);
 					return { root, prefix };
 				},
 				errorContext: 'Git folder place',
 				defaultValue: {},
 			});
 			folderPlaces.set(key, place);
+			void place.then(({ prefix }) => {
+				if (prefix === undefined) folderPlaces.delete(key);
+			});
 		}
 		return place;
 	},

@@ -814,9 +814,16 @@ export function registerReadHandlers(): void {
 		}
 	);
 
-	// The folder's own path inside its repository, ending in a slash; empty at the top.
-	const readPrefix = async (cwd: string, sshRemote?: SshRemoteConfig): Promise<string> =>
-		(await execGit(['rev-parse', '--show-prefix'], cwd, sshRemote, sshRemote && cwd)).stdout.trim();
+	// The folder's own path inside its repository, ending in a slash; empty at the top. A folder's
+	// name can start with a space, so only the line's end is taken off.
+	const readPrefix = async (cwd: string, sshRemote?: SshRemoteConfig): Promise<string> => {
+		const args = ['rev-parse', '--show-prefix'];
+		const result = await execGit(args, cwd, sshRemote, sshRemote && cwd);
+		if (result.exitCode !== 0) {
+			throw new Error(result.stderr || 'Could not read where the folder is in its repository');
+		}
+		return result.stdout.replace(/\r?\n$/, '');
+	};
 
 	// Get the root directory of the git repository
 	// Supports SSH remote execution via optional sshRemoteId parameter

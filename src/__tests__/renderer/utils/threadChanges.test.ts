@@ -49,6 +49,8 @@ describe('files a thread changed', () => {
 			'packages/api/src/first.ts',
 		]);
 		expect([...editedFiles(['src/first.ts'], files, { cwd: '/repo' })]).toEqual(['src/first.ts']);
+		const detour = editedPaths([edit('/repo/./src//first.ts')]);
+		expect([...editedFiles(detour, files, { cwd: '/repo' })]).toEqual(['src/first.ts']);
 		expect([...editedFiles(['/elsewhere/src/first.ts'], files, { cwd: '/repo' })]).toEqual([]);
 	});
 
@@ -71,5 +73,6 @@ describe('files a thread changed', () => {
 	it('names a status path from the folder, and leaves out what is outside it', () => {
 		expect(pathInFolder('"sub/new name.ts"', 'sub/')).toBe('new name.ts');
 		expect(pathInFolder('other/a.ts', 'sub/')).toBeUndefined();
+		expect(pathInFolder('sub/a.ts', undefined)).toBeUndefined();
 	});
 });

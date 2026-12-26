@@ -2421,6 +2421,23 @@ describe('Git IPC handlers', () => {
 				prefix: 'packages/api/',
 			});
 		});
+
+		it('keeps the folder name exactly as it is', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				ok(args?.includes('--show-prefix') ? ' api/\n' : '/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/ api')).toMatchObject({ prefix: ' api/' });
+		});
+
+		it('fails when the place in the repository cannot be read', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				args?.includes('--show-prefix') ? fail('fatal: timed out') : ok('/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/api')).toMatchObject({
+				success: false,
+				error: 'Error: fatal: timed out',
+			});
+		});
 	});
 
 	describe('git:worktreeSetup', () => {
