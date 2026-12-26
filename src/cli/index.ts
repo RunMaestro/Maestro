@@ -1231,6 +1231,8 @@ registerSubcommands(
 				'--no-switch': "Don't switch to the target agent, but still activate the tab there",
 				'--queue':
 					'Audio/video only: add to the media player queue and show the player without starting playback',
+				'--heading <text>':
+					'Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)',
 			},
 			openFile,
 		],
@@ -4757,7 +4759,7 @@ withJson(
 withJson(
 	withRangeOption(
 		encoreCommand(program, 'stats-tokens', 'usageStats', encoreFlags).description(
-			'Show token usage, cost, and tokens per second (average and peak) per provider and model'
+			'Show token usage, cost, tokens per second (average and peak) per provider and model, and the throughput level'
 		)
 	).option('--refresh', "Re-read changed transcripts instead of the app's cached result"),
 	'Output the full token usage object as JSON'

@@ -85,6 +85,7 @@ const SVG_TAG_NAMES = [
 const MAESTRO_DATA_ATTRIBUTES = [
 	'dataMaestroFile',
 	'dataMaestroFromTree',
+	'dataMaestroHeading',
 	'dataMaestroImage',
 	'dataMaestroWidth',
 	OPEN_FENCE_PROPERTY,
