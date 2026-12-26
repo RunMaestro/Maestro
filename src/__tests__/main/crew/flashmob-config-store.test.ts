@@ -9,6 +9,7 @@ import {
 	writeFlashMobRuntimeConfig,
 } from '../../../main/crew/ingestors/flashmob-config-store';
 import { CREW_FLASHMOB_CONFIG_MAX_BYTES } from '../../../shared/crew/constants';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 	let tmpDir: string;
@@ -327,7 +328,24 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		expect(fs.existsSync(path.join(configDir, 'turn-cap.json'))).toBe(false);
 	});
 
-	it('fails closed on symlinks and oversized (> 16 KiB) config files on both read and write', () => {
+	it.skipIf(!canCreateFileSymlink)(
+		'fails closed on symlinked config files on both read and write',
+		() => {
+			const outsideFile = path.join(tmpDir, 'outside.json');
+			fs.writeFileSync(outsideFile, '{"schemaVersion":1,"default_quit":false}', 'utf8');
+			fs.symlinkSync(outsideFile, path.join(configDir, 'turn-cap.json'));
+
+			const readLink = readFlashMobRuntimeConfig(configDir, { env: {} });
+			expect(readLink.warnings.some((w) => w.includes('turn-cap.json'))).toBe(true);
+			expect(readLink.turnCap.default_quit).toBe(true);
+
+			expect(() =>
+				writeFlashMobRuntimeConfig(configDir, { turnCap: { default_quit: false } })
+			).toThrow(/symlink/i);
+		}
+	);
+
+	it('fails closed on symlinked config directories and oversized (> 16 KiB) config files on both read and write', () => {
 		// Oversized file > 16 KiB
 		const bigPayload = JSON.stringify({
 			schemaVersion: 1,
@@ -344,22 +362,9 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 			/exceeds/
 		);
 
-		// Symlinked target file
-		const outsideFile = path.join(tmpDir, 'outside.json');
-		fs.writeFileSync(outsideFile, '{"schemaVersion":1,"default_quit":false}', 'utf8');
-		fs.symlinkSync(outsideFile, path.join(configDir, 'turn-cap.json'));
-
-		const readLink = readFlashMobRuntimeConfig(configDir, { env: {} });
-		expect(readLink.warnings.some((w) => w.includes('turn-cap.json'))).toBe(true);
-		expect(readLink.turnCap.default_quit).toBe(true);
-
-		expect(() =>
-			writeFlashMobRuntimeConfig(configDir, { turnCap: { default_quit: false } })
-		).toThrow(/symlink/i);
-
 		// Symlinked configDir
 		const symlinkDir = path.join(tmpDir, 'link-dir');
-		fs.symlinkSync(configDir, symlinkDir);
+		fs.symlinkSync(configDir, symlinkDir, 'junction');
 		const readDirLink = readFlashMobRuntimeConfig(symlinkDir, { env: {} });
 		expect(readDirLink.warnings.some((w) => /symlink/i.test(w))).toBe(true);
 		expect(() => writeFlashMobRuntimeConfig(symlinkDir, { turnCap: { maxCapTurns: 100 } })).toThrow(

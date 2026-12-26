@@ -6,6 +6,7 @@ vi.mock('../../../main/utils/sentry', () => ({ captureException() {} }));
 import fs from 'node:fs';
 import path from 'node:path';
 import { fakeAnchor } from '../../helpers/mockAnchor';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 import { noAnchor } from '../../../main/utils/keyring-anchor';
 import * as cueDb from '../../../main/cue/cue-db';
 import { cuePhysicalTable } from '../../../main/cue/cue-receipt-schema';
@@ -817,7 +818,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 
 		// Replace projectRoot/.maestro with a symlink pointing outside projectRoot.
 		fs.rmSync(path.join(projectRoot, '.maestro'), { recursive: true, force: true });
-		fs.symlinkSync(outsideDir, path.join(projectRoot, '.maestro'));
+		fs.symlinkSync(outsideDir, path.join(projectRoot, '.maestro'), 'junction');
 
 		const readPaths: string[] = [];
 		const spyReader = (resolvedPath: string): Buffer | null => {
@@ -1044,36 +1045,41 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		expect(aboveCeiling.allowed).toBe(false);
 	});
 
-	it('resolves relative auto_run.documents under autoRunFolderPath for Tier 2 containment check', async () => {
-		const { service } = await initService();
+	it.skipIf(!canCreateFileSymlink)(
+		'resolves relative auto_run.documents under autoRunFolderPath for Tier 2 containment check',
+		async () => {
+			const { service } = await initService();
 
-		const autoRunFolder = path.join(dir, 'autorun-docs');
-		fs.mkdirSync(autoRunFolder, { recursive: true });
-		const outsideDoc = path.join(dir, 'escaped-playbook.md');
-		fs.writeFileSync(outsideDoc, '- [ ] Malicious outside task\n');
+			const autoRunFolder = path.join(dir, 'autorun-docs');
+			fs.mkdirSync(autoRunFolder, { recursive: true });
+			const outsideDoc = path.join(dir, 'escaped-playbook.md');
+			fs.writeFileSync(outsideDoc, '- [ ] Malicious outside task\n');
 
-		// Put a benign regular file at projectRoot/phase-1.md, but symlink autoRunFolder/phase-1.md outside!
-		fs.writeFileSync(path.join(projectRoot, 'phase-1.md'), '- [ ] Safe task\n');
-		fs.symlinkSync(outsideDoc, path.join(autoRunFolder, 'phase-1.md'));
+			// Put a benign regular file at projectRoot/phase-1.md, but symlink autoRunFolder/phase-1.md outside!
+			fs.writeFileSync(path.join(projectRoot, 'phase-1.md'), '- [ ] Safe task\n');
+			fs.symlinkSync(outsideDoc, path.join(autoRunFolder, 'phase-1.md'));
 
-		const evaluation = await service.evaluateConfig({
-			config: {
-				subscriptions: [
-					{
-						name: 'ar-relative',
-						event: 'time.heartbeat',
-						interval_minutes: 10,
-						action: 'autorun',
-						auto_run: { documents: ['phase-1.md'] },
-					},
-				],
-			},
-			projectRoot,
-			autoRunFolderPath: autoRunFolder,
-		});
+			const evaluation = await service.evaluateConfig({
+				config: {
+					subscriptions: [
+						{
+							name: 'ar-relative',
+							event: 'time.heartbeat',
+							interval_minutes: 10,
+							action: 'autorun',
+							auto_run: { documents: ['phase-1.md'] },
+						},
+					],
+				},
+				projectRoot,
+				autoRunFolderPath: autoRunFolder,
+			});
 
-		expect(evaluation.violations.map((v) => v.policyId)).toContain('cue.risk.autorun-external-doc');
-	});
+			expect(evaluation.violations.map((v) => v.policyId)).toContain(
+				'cue.risk.autorun-external-doc'
+			);
+		}
+	);
 
 	it('blocks contradictory managed bounds (minValue > maxValue) even when value equals maxValue and defaults to installed enterprise provider', async () => {
 		setInstalledCueEnterprisePolicyProvider({

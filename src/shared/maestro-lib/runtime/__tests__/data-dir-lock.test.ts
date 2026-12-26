@@ -240,6 +240,24 @@ describe('data-dir lock', () => {
 			expect(result.lock.verify()).toMatchObject({ ok: false });
 		});
 
+		it('is ok when this process was away past the stale window and nobody took over', () => {
+			const result = acquireDataDirLock(paths, 'tui', deps(100));
+			if (!result.ok) throw new Error('expected a lock');
+			// A laptop that slept, or a machine too busy to run the beat: the write comes first.
+			now += RUNTIME_LOCK_SPEC.staleMs + 1;
+			expect(result.lock.verify()).toEqual({ ok: true });
+			// The write renewed the lease, so a second Maestro is refused again.
+			expect(acquireDataDirLock(paths, 'tui', deps(200)).ok).toBe(false);
+		});
+
+		it('is ok after the system clock was corrected, which moves the computed boot time', () => {
+			let boot = BOOT;
+			const result = acquireDataDirLock(paths, 'tui', deps(100, { bootTime: () => boot }));
+			if (!result.ok) throw new Error('expected a lock');
+			boot += RUNTIME_LOCK_SPEC.bootToleranceMs + 1;
+			expect(result.lock.verify()).toEqual({ ok: true });
+		});
+
 		it('fails when the lock file is gone', () => {
 			const result = acquireDataDirLock(paths, 'tui', deps(100));
 			if (!result.ok) throw new Error('expected a lock');
