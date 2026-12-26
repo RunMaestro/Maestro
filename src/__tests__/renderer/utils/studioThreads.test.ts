@@ -85,6 +85,7 @@ describe('isUntouchedThread', () => {
 		);
 		expect(isUntouchedThread(fresh({}, { name: 'Release plan' }))).toBe(false);
 		expect(isUntouchedThread(fresh({}, { bookmarked: true }))).toBe(false);
+		expect(isUntouchedThread(fresh({}, { worktreeOf: 'C:\\Projects\\Maestro' }))).toBe(false);
 		expect(isUntouchedThread(fresh({}, { sessionKind: 'agent' }))).toBe(false);
 	});
 

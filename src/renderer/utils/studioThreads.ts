@@ -96,6 +96,25 @@ export function projectFolderDisplayName(folderPath: string): string {
 	return getBasename(trimmed) || trimmed;
 }
 
+/** The project a session belongs to: its folder, the machine that has it, and the key Studio lists it by. */
+export function projectPlacement(session: Session): {
+	key: string;
+	path: string;
+	sshRemoteId?: string;
+	hostedHostId?: string;
+} {
+	const path = session.worktreeOf || session.projectRoot || session.cwd || '';
+	const baseKey = projectFolderKey(path) || '__workspace__';
+	const hostedHostId = session.liftedTo?.peer;
+	if (hostedHostId) return { key: `hosted:${hostedHostId}:${baseKey}`, path, hostedHostId };
+	const sshRemoteId =
+		session.sessionSshRemoteConfig?.enabled || session.sshRemoteId
+			? (session.sessionSshRemoteConfig?.remoteId ?? session.sshRemoteId)
+			: undefined;
+	if (sshRemoteId) return { key: `ssh:${sshRemoteId}:${baseKey}`, path, sshRemoteId };
+	return { key: baseKey, path };
+}
+
 /** Compact ages share the same column for project threads and agents. */
 export function studioActivityAge(timestamp: number): string {
 	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
@@ -231,6 +250,8 @@ export function resolveDefaultConversationProvider(
 export function isUntouchedThread(s: Session): boolean {
 	if (!isConversationSession(s) || !isDefaultConversationName(s.name)) return false;
 	if (s.archivedAt !== undefined || s.bookmarked || s.groupId || s.parentSessionId) return false;
+	// Somebody gave it a worktree of its own, which would be lost from sight with it.
+	if (s.worktreeOf) return false;
 	if (s.state !== 'idle' || s.executionQueue.length > 0 || s.agentError) return false;
 	if (
 		(s.filePreviewTabs?.length ?? 0) > 0 ||
@@ -382,18 +403,7 @@ export function groupConversationsByProject(
 
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
-		const rawPath = thread.worktreeOf || thread.projectRoot || thread.cwd || '';
-		const baseKey = projectFolderKey(rawPath) || '__workspace__';
-		const hostedHostId = thread.liftedTo?.peer;
-		const sshRemoteId =
-			!hostedHostId && (thread.sessionSshRemoteConfig?.enabled || thread.sshRemoteId)
-				? (thread.sessionSshRemoteConfig?.remoteId ?? thread.sshRemoteId)
-				: undefined;
-		const key = hostedHostId
-			? `hosted:${hostedHostId}:${baseKey}`
-			: sshRemoteId
-				? `ssh:${sshRemoteId}:${baseKey}`
-				: baseKey;
+		const { key, path: rawPath, sshRemoteId, hostedHostId } = projectPlacement(thread);
 		let group = groups.get(key);
 		if (!group) {
 			group = {

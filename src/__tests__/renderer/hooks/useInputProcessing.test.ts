@@ -89,6 +89,7 @@ import {
 } from '../../../renderer/stores/retryStore';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
+import { useThreadMoveStore } from '../../../renderer/stores/threadMoveStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
 import { BridgeTransportError } from '../../../shared/bridgeError';
@@ -313,6 +314,17 @@ describe('useInputProcessing', () => {
 			await runInput({ activeSession: null }, 'test message');
 			expect(mockSetSessions).not.toHaveBeenCalled();
 		});
+	});
+
+	it('keeps the draft and sends nothing while the thread moves to its worktree', async () => {
+		const session = makeTabSession();
+		useThreadMoveStore.getState().setMoving(session.id, true);
+		await runInput({ activeSession: session, inputValue: 'Start here' });
+		useThreadMoveStore.getState().setMoving(session.id, false);
+		expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+		expect(mockSetInputValue).not.toHaveBeenCalled();
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Message not sent yet');
 	});
 
 	describe('command mode', () => {

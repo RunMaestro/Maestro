@@ -20,6 +20,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useUIStore } from '../stores/uiStore';
 import { useStudioThreadsStore } from '../stores/studioThreadsStore';
+import { isThreadMoving, useThreadMoveStore } from '../stores/threadMoveStore';
 import { useArchiveUndoStore } from '../stores/archiveUndoStore';
 import { isPhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { notifyToast } from '../stores/notificationStore';
@@ -491,7 +492,8 @@ export async function createQuickConversation({
 	const reusable = findReusableEmptyThread(
 		sessionStore.sessions,
 		trimmedDir,
-		isOwnedHere,
+		// A thread on its way to a worktree is about to leave this folder.
+		(id) => !isThreadMoving(id) && (isOwnedHere?.(id) ?? true),
 		sshRemoteId
 	);
 	if (reusable) {
@@ -1045,8 +1047,18 @@ export async function changeConversationFolder(
 	if (hasStarted) {
 		notifyToast({
 			color: 'yellow',
-			title: 'Folder locked',
-			message: 'Start a new thread to work in a different folder.',
+			title: worktree ? 'Worktree not used' : 'Folder locked',
+			message: worktree
+				? 'The thread started before its worktree was ready, so it stays in the current checkout.'
+				: 'Start a new thread to work in a different folder.',
+		});
+		return false;
+	}
+	if (!worktree && isThreadMoving(sessionId)) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Folder not changed',
+			message: 'This thread is moving to its own worktree.',
 		});
 		return false;
 	}
@@ -1069,7 +1081,7 @@ export async function changeConversationFolder(
 		moved = true;
 		return {
 			...relocated,
-			isGitRepo: false,
+			isGitRepo: !!worktree,
 			worktreeOf: worktree?.checkout,
 			worktreeBranch: worktree?.branch,
 		};
@@ -1120,16 +1132,36 @@ export async function changeConversationFolder(
 	return true;
 }
 
+/** Remove the worktree a move made and did not use. Git keeps one that has work in it. */
+async function discardUnusedWorktree(worktreePath: string, sshRemoteId?: string): Promise<void> {
+	let reason: string | undefined;
+	try {
+		const removed = await window.maestro.git.removeWorktree(worktreePath, false, sshRemoteId);
+		if (removed.success) return;
+		reason = removed.error;
+	} catch (error) {
+		reason = ipcErrorMessage(error);
+	}
+	notifyToast({
+		color: 'yellow',
+		title: 'Unused worktree kept',
+		message: `${worktreePath}${reason ? `: ${reason}` : ''}`,
+	});
+}
+
 /**
  * Give an unstarted thread its own copy of the repository on a new branch, next
  * to the checkout it came from. The thread stays listed under that project.
+ * Nothing can be sent in it until the move is done or has failed, and a worktree
+ * made for a move that failed goes away again.
  */
 export async function moveConversationToWorktree(
 	sessionId: string,
 	branchInput: string
 ): Promise<boolean> {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	if (!session) return false;
+	if (!session || isThreadMoving(sessionId)) return false;
+	const { setMoving } = useThreadMoveStore.getState();
 	const branch = sanitizeGitBranchName(branchInput);
 	const fail = (message: string) => {
 		notifyToast({ color: 'red', title: 'Worktree not created', message });
@@ -1141,6 +1173,9 @@ export async function moveConversationToWorktree(
 	const requestedPath = `${checkout.replace(/[\\/][^\\/]+[\\/]?$/, '')}/worktrees/${branch}`;
 	// The worktree watcher must not adopt this folder as a new agent.
 	markWorktreePathAsRecentlyCreated(requestedPath, 60_000);
+	let createdPath: string | undefined;
+	let moved = false;
+	setMoving(sessionId, true);
 	try {
 		const result = await window.maestro.git.worktreeSetup(
 			checkout,
@@ -1152,6 +1187,7 @@ export async function moveConversationToWorktree(
 		const worktreePath = result.existingPath ?? requestedPath;
 		markWorktreePathAsRecentlyCreated(worktreePath, 60_000);
 		if (result.created) {
+			createdPath = worktreePath;
 			await runWorktreeSetupScript({
 				parentSession: session,
 				mainRepoPath: checkout,
@@ -1160,8 +1196,12 @@ export async function moveConversationToWorktree(
 				sshRemoteId,
 			});
 		}
-		return await changeConversationFolder(sessionId, worktreePath, { checkout, branch });
+		moved = await changeConversationFolder(sessionId, worktreePath, { checkout, branch });
+		return moved;
 	} catch (error) {
 		return fail(ipcErrorMessage(error));
+	} finally {
+		setMoving(sessionId, false);
+		if (createdPath && !moved) await discardUnusedWorktree(createdPath, sshRemoteId);
 	}
 }
