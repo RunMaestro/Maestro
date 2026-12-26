@@ -60,6 +60,7 @@ import {
 import { isPianolaScopeId } from './pianola-scope';
 import { canonicalJson } from '../canonicalJson';
 import { isWindows } from '../platformDetection';
+import { retryWhileFileIsOpen } from '../crossProcessLock';
 import type { PianolaProgram, PianolaAsk } from './pianola-programs';
 import {
 	validateProgramLoopMemo,
@@ -239,7 +240,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					fs.closeSync(fd);
 				}
 			}
-			fs.renameSync(tmp, target);
+			retryWhileFileIsOpen(() => fs.renameSync(tmp, target));
 			// Windows has no directory fsync via Node; host caller proofs remain unavailable there.
 			if (durable && !isWindows()) {
 				const fd = fs.openSync(dir, 'r');
@@ -594,7 +595,13 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			if (renew) {
 				const now = new Date();
 				fs.utimesSync(lock, now, now);
-			} else fs.rmSync(lock, { force: true });
+			} else {
+				// Free the name before deleting. Windows keeps a deleted name reserved while
+				// a waiting process still has the file open, and refuses to create it (EPERM).
+				const released = lock + '.' + token + '.released';
+				fs.renameSync(lock, released);
+				fs.rmSync(released, { force: true });
+			}
 		};
 	}
 	/**

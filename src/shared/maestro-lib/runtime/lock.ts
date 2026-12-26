@@ -1,7 +1,7 @@
 /**
- * A cross-process advisory lock in a JSON file, with the three guards that make
- * a left-behind lock safe to reclaim: the owner's boot time, a heartbeat, and an
- * atomic create.
+ * A cross-process advisory lock in a JSON file, with the three checks that make
+ * a left-behind lock safe to reclaim: the owner's pid, its boot time, and a
+ * heartbeat.
  *
  * Lifted out of `src/main/cue/cue-engine-lock.ts` so the Cue engine lock and the
  * data-dir lock (`data-dir-lock.ts`) share one implementation. The file name,
@@ -20,12 +20,17 @@
  * processes, not against an adversarial writer.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { atomicWriteFileSync, readFileWithRetry } from '../../crossProcessLock';
+import { atomicWriteFileSync, readFileWithRetry, withFileLockSync } from '../../crossProcessLock';
 import { isPidAlive } from '../client/discovery';
+
+/**
+ * Contents that do not parse are left alone for this long: an older Maestro creates and beats the
+ * lock in place, so for a moment a live lock is empty.
+ */
+const BEING_WRITTEN_MS = 10_000;
 
 export interface ProcessLockSpec {
 	/** File name inside the directory: `cue-engine.lock`, `maestro-runtime.lock`. */
@@ -85,15 +90,16 @@ export interface ProcessLock<M extends string = string> {
 	/**
 	 * Take the lock. Refuses, without throwing, while another live process holds
 	 * it. Re-acquiring a lock this process already holds is a no-op success.
-	 * Creation is atomic: two starters at the same instant cannot both see "no
-	 * lock" and both write one.
+	 * Two starters at the same instant take turns, so the second one sees the
+	 * first one's lock. Throws when the lock cannot be read, judged, or written.
 	 */
 	acquire(mode: M): ProcessLockAcquireResult<M>;
 	/**
 	 * Refresh this process's heartbeat. Answers `lost` when another live process
 	 * now owns the lock (this one was suspended past the stale window and was
 	 * taken over), so the caller stops rather than acting beside the new owner. A
-	 * missing file (deleted by hand) is rewritten.
+	 * missing file (deleted by hand) is rewritten. `held` does not prove the beat
+	 * reached the disk: a failed one is left to the next beat (see `inspect`).
 	 */
 	touch(mode: M): ProcessLockTouchResult;
 	/** Release, but only if this process still holds it. */
@@ -232,23 +238,13 @@ export function createProcessLock<M extends string = string>(
 		return raw === null ? { state: 'none' } : inspectProcessLockContent<M>(raw, spec, deps);
 	}
 
-	// The lock appears and changes only as a whole file, never written in place. This process can be
-	// paused between opening a file and writing it (a busy machine), and another Maestro that read
-	// the empty file would take it for a corrupt lock and take over from a live owner.
-
-	/** Create the lock with its contents in one step. Throws `EEXIST` when there is one already. */
-	function createWhole(contents: string): void {
-		const temp = `${file}.${crypto.randomUUID()}.tmp`;
-		fs.writeFileSync(temp, contents, 'utf-8');
-		try {
-			fs.linkSync(temp, file);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
-			// A filesystem without hard links (exFAT, some network shares).
-			fs.writeFileSync(file, contents, { encoding: 'utf-8', flag: 'wx' });
-		} finally {
-			fs.rmSync(temp, { force: true });
-		}
+	/**
+	 * Run a read, judge and write of the lock as one step, so no process acts on a lock another one
+	 * has just changed. The guard of a process that died is reclaimed at once, and that of one that
+	 * stands still after `staleMs`, when its lock is reclaimed too.
+	 */
+	function exclusively<T>(step: () => T): T {
+		return withFileLockSync(`${file}.guard`, step, { staleMs: spec.staleMs });
 	}
 
 	/** The file's text, or null when there is none. Throws when it is there and cannot be read. */
@@ -262,10 +258,15 @@ export function createProcessLock<M extends string = string>(
 		}
 	}
 
-	/** The holder the file names, live or not. Null when missing or corrupt; throws as `readText`. */
+	/** The holder the file names, live or not. Null when missing or corrupt. Throws when it cannot tell. */
 	function readRaw(): ProcessLockInfo<M> | null {
 		const raw = readText();
-		return raw === null ? null : parseProcessLock<M>(raw);
+		if (raw === null) return null;
+		const info = parseProcessLock<M>(raw);
+		if (!info && Math.abs(Date.now() - fs.statSync(file).mtimeMs) < BEING_WRITTEN_MS) {
+			throw new Error(`${file} is still being written`);
+		}
+		return info;
 	}
 
 	function isLive(info: ProcessLockInfo<M>): boolean {
@@ -294,57 +295,47 @@ export function createProcessLock<M extends string = string>(
 		},
 
 		acquire(mode) {
-			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
-			for (let attempt = 0; attempt < 3; attempt++) {
-				const raw = readText();
-				const existing = raw === null ? null : parseProcessLock<M>(raw);
-				if (existing && isLive(existing)) {
-					if (existing.pid !== deps.pid) return { acquired: false, heldBy: existing };
-					atomicWriteFileSync(file, JSON.stringify(buildInfo(mode), null, 2));
-					return { acquired: true };
-				}
-				// Only what was read and judged is removed: a file that appeared since is a live lock.
-				if (raw !== null) {
-					// Stale or corrupt. A concurrent starter may remove it first; the
-					// create below is what decides who wins.
-					try {
-						fs.unlinkSync(file);
-					} catch {
-						// Already removed.
-					}
-				}
-				try {
-					createWhole(JSON.stringify(buildInfo(mode), null, 2));
-					return { acquired: true };
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-					// Created by someone else between our read and write: loop and re-read.
-				}
+			// Asked first, so an owner that stands still inside its guard is still named.
+			const seen = inspect();
+			if (seen.state === 'live' && seen.info.pid !== deps.pid) {
+				return { acquired: false, heldBy: seen.info };
 			}
-			return { acquired: false, heldBy: readRaw() ?? buildInfo(mode) };
+			return exclusively(() => {
+				const existing = readRaw();
+				if (existing && existing.pid !== deps.pid && isLive(existing)) {
+					return { acquired: false, heldBy: existing };
+				}
+				atomicWriteFileSync(file, JSON.stringify(buildInfo(mode), null, 2));
+				return { acquired: true };
+			});
 		},
 
 		touch(mode) {
 			try {
-				const existing = readRaw();
-				if (existing && existing.pid !== deps.pid && isLive(existing)) return 'lost';
-				const startedAt = existing?.pid === deps.pid ? existing.startedAt : undefined;
-				atomicWriteFileSync(file, JSON.stringify(buildInfo(mode, startedAt), null, 2));
+				return exclusively(() => {
+					const existing = readRaw();
+					if (existing && existing.pid !== deps.pid && isLive(existing)) return 'lost';
+					const startedAt = existing?.pid === deps.pid ? existing.startedAt : undefined;
+					atomicWriteFileSync(file, JSON.stringify(buildInfo(mode, startedAt), null, 2));
+					return 'held';
+				});
 			} catch {
 				// A failed read or write only ages the heartbeat; the next beat retries.
+				return 'held';
 			}
-			return 'held';
 		},
 
 		release() {
+			if (!fs.existsSync(file)) return;
 			try {
-				const existing = readRaw();
-				if (existing && existing.pid !== deps.pid && isLive(existing)) return;
-				fs.unlinkSync(file);
+				exclusively(() => {
+					const existing = readRaw();
+					if (existing && existing.pid !== deps.pid && isLive(existing)) return;
+					fs.unlinkSync(file);
+				});
 			} catch {
-				// Already gone, or never existed: releasing an absent lock is a no-op. One that
-				// cannot be read is left: this pid is about to be gone, which makes it stale.
+				// One that cannot be read or removed is left: this pid is about to be gone, which
+				// makes it stale.
 			}
 		},
 	};

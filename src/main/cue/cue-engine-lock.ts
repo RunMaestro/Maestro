@@ -122,9 +122,8 @@
  * reads too), the parse of the common fields, and the pid / boot / heartbeat
  * judgement of a lock in our own PID namespace. The ownership and takeover rules
  * stay here, beside it rather than inside it: the primitive decides ownership by
- * pid and takes over with unlink + create, which are two of the races described
- * above. The file this module writes is a
- * superset of the primitive's, so the doctor reads it unchanged.
+ * pid, which is one of the races described above. The file this module writes is
+ * a superset of the primitive's, so the doctor reads it unchanged.
  */
 
 import * as fs from 'fs';
