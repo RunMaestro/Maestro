@@ -342,7 +342,9 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 					modelDeclinedEvent(completed.refusal, {
 						sessionId: agentId,
 						agentType: provider,
-						surface: request.purpose === 'synopsis' ? 'background' : 'auto-run',
+						// A summary too: its turn is in the row above, so its refusal belongs to the same rate.
+						surface: 'auto-run',
+						turnStartedAt: startedAt,
 					})
 				);
 			}

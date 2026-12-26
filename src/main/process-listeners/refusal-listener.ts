@@ -42,12 +42,13 @@ export function setupRefusalListener(
 	settingsStore: StatsSettingsStore,
 	agents: Pick<CotResolverDeps, 'getSessions' | 'getConsultParties'>
 ): void {
-	processManager.on('turn-refused', (sessionId, agentType, turn) => {
+	processManager.on('turn-refused', (sessionId, agentType, turn, turnStartedAt) => {
 		recordRefusal(
 			modelDeclinedEvent(turn, {
 				sessionId: peekCotAgentId(sessionId, agents) ?? '',
 				agentType,
 				surface: refusalSurfaceOf(sessionId),
+				turnStartedAt,
 			}),
 			settingsStore
 		);

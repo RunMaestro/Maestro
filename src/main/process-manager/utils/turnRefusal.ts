@@ -30,7 +30,7 @@ export function emitTurnRefusal(
 			{ sessionId, toolType, ...refusal }
 		);
 	}
-	emitter.emit('turn-refused', sessionId, toolType, { ...turn, refusal });
+	emitter.emit('turn-refused', sessionId, toolType, { ...turn, refusal }, managedProcess.startTime);
 	if (options.turnEnded && !turn.recovered && !managedProcess.interrupted) {
 		emitter.emit('model-refusal', sessionId, refusal);
 	}

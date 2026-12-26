@@ -441,7 +441,7 @@ describe('usageExportToCsvFiles', () => {
 			sessionId: 's-1',
 			agentType: 'claude-code',
 			surface: 'chat' as const,
-			refusedAt: T,
+			turnStartedAt: T,
 		};
 		const input = inputFor();
 		vi.mocked(input.db.getRefusalEvents).mockReturnValue([refusal]);
@@ -450,7 +450,7 @@ describe('usageExportToCsvFiles', () => {
 		);
 		const [header, row] = (file?.content ?? '').split('\n');
 		expect(header).toBe(
-			'id,reason,outcome,sessionId,agentType,surface,model,category,runId,messageId,refusedAt,agentName,groupName'
+			'id,reason,outcome,sessionId,agentType,surface,model,category,runId,messageId,turnStartedAt,agentName,groupName'
 		);
 		expect(row).toBe(
 			`"r-1","model-declined","recovered","s-1","claude-code","chat","","","","","${T_ISO}","Backend","Work"`

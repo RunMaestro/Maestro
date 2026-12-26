@@ -444,7 +444,12 @@ export interface ProcessManagerEvents {
 	/** The turn ended with the model refusing it. Ahead of the turn's `agent-error` and `exit`. */
 	'model-refusal': (sessionId: string, refusal: ModelRefusal) => void;
 	/** Every refused turn, those the provider's fallback answered included (see `utils/turnRefusal.ts`). */
-	'turn-refused': (sessionId: string, agentType: string, turn: TurnRefusal) => void;
+	'turn-refused': (
+		sessionId: string,
+		agentType: string,
+		turn: TurnRefusal,
+		turnStartedAt: number
+	) => void;
 	'query-complete': (sessionId: string, data: QueryCompleteData) => void;
 }
 

@@ -1114,7 +1114,8 @@ describe('StdoutHandler', () => {
 			expect(record).toHaveBeenCalledWith(
 				sessionId,
 				'claude-code',
-				expect.objectContaining({ recovered: true })
+				expect.objectContaining({ recovered: true }),
+				expect.any(Number)
 			);
 		});
 

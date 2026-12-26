@@ -16,14 +16,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	cancelTurnRepair,
 	clearRetryIfSettled,
+	failInFlightRetry,
 	getRetryEntry,
 	hasPendingRetry,
 	noteDispatch,
 	noteFailedTurnExited,
 	noteRefusedTurnError,
+	noteRetryProgress,
 	registerAgentErrorSurfacer,
 	resetDispatchSnapshotsForTests,
 	scheduleRefusalSideStep,
+	stopRetriesForAgent,
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
@@ -288,6 +291,36 @@ describe('automatic refusal side-stepping', () => {
 
 		// The second keeps the "left standing" it was recorded with.
 		expect(outcomes()).toEqual([['refusal-1', 'side-step-failed']]);
+	});
+
+	it.each([
+		['finishes', () => clearRetryIfSettled(SESSION, TAB), [['refusal-1', 'side-stepped']]],
+		[
+			'fails',
+			() => {
+				failInFlightRetry(SESSION, TAB, 'Crashed.');
+				clearRetryIfSettled(SESSION, TAB);
+			},
+			[['refusal-1', 'side-step-failed']],
+		],
+		[
+			'is stopped',
+			() => {
+				stopRetriesForAgent(SESSION, TAB);
+				clearRetryIfSettled(SESSION, TAB);
+			},
+			[],
+		],
+	])('waits past the first output, until the re-ask %s', async (_how, end, expected) => {
+		refuse();
+		// The refused turn's own exit settles nothing.
+		clearRetryIfSettled(SESSION, TAB);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		noteRetryProgress(SESSION, TAB);
+		expect(outcomes()).toEqual([]);
+		end();
+		expect(outcomes()).toEqual(expected);
 	});
 
 	it('does nothing while the switch is off', () => {

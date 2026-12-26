@@ -185,13 +185,13 @@ function summarizeReason(
 	{ turns, since, agentName }: RefusalStatsInput
 ): RefusalReasonStats {
 	const inRate = (event: RefusalEvent) =>
-		event.refusedAt >= since && COUNTED_SURFACES.has(event.surface);
+		event.turnStartedAt >= since && COUNTED_SURFACES.has(event.surface);
 	const rate = (refused: readonly RefusalEvent[], ran: readonly AgentTurnDay[]) =>
 		rateOf(refused.filter(inRate).length, sum(ran));
 
 	const turnsByDay = groupBy(turns, (row) => row.date);
 	const turnsByAgent = groupBy(turns, (row) => row.sessionId);
-	const eventsByDay = groupBy(events, (event) => toLocalYmd(event.refusedAt));
+	const eventsByDay = groupBy(events, (event) => toLocalYmd(event.turnStartedAt));
 	const eventsByAgent = groupBy(events, (event) => event.sessionId);
 	const dayOf = (date: string): RefusalDay => {
 		const refused = eventsByDay.get(date) ?? [];
@@ -222,7 +222,7 @@ export function summarizeRefusals(input: RefusalStatsInput): RefusalStats {
 	const now = input.now ?? Date.now();
 	const sinceYmd = toLocalYmd(input.since);
 	const first = input.events.reduce(
-		(oldest, event) => Math.min(oldest, event.refusedAt),
+		(oldest, event) => Math.min(oldest, event.turnStartedAt),
 		input.since
 	);
 	const window = usageReadWindow(input.range, toLocalYmd(first), now);

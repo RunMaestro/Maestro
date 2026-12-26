@@ -32,15 +32,15 @@ describe('refusal listener', () => {
 		['agent-1-batch-1700000000000', 'auto-run'],
 		['group-chat-11111111-2222-4333-8444-555555555555-moderator-1700000000000', 'group-chat'],
 	])('files %s under %s', (processId, surface) => {
-		manager.emit('turn-refused', processId, 'claude-code', turn);
+		manager.emit('turn-refused', processId, 'claude-code', turn, 1234);
 		expect(db.recordRefusalEvent).toHaveBeenCalledWith(
-			expect.objectContaining({ id: 'e1', surface, outcome: 'standing', agentType: 'claude-code' })
+			expect.objectContaining({ id: 'e1', surface, outcome: 'standing', turnStartedAt: 1234 })
 		);
 	});
 
 	it('writes nothing while stats collection is off', () => {
 		collecting = false;
-		manager.emit('turn-refused', 'agent-1-ai-tab-1', 'claude-code', turn);
+		manager.emit('turn-refused', 'agent-1-ai-tab-1', 'claude-code', turn, 1234);
 		expect(db.recordRefusalEvent).not.toHaveBeenCalled();
 	});
 });

@@ -139,7 +139,7 @@ export interface CueExecutionConfig {
 	onRunTranscript?: (run: CueRunTranscript) => void;
 	/** Called when the model refused in this run, recovered or not. */
 	onTurnRefusal?: (
-		run: { runId: string; agentId: string; toolType: string },
+		run: { runId: string; agentId: string; toolType: string; startedAt: number },
 		turn: TurnRefusal
 	) => void;
 	/**
@@ -480,7 +480,12 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	};
 	if (processResult.turnRefusal) {
 		config.onTurnRefusal?.(
-			{ runId, agentId: session.id, toolType: config.toolType },
+			{
+				runId,
+				agentId: session.id,
+				toolType: config.toolType,
+				startedAt: Date.parse(startedAt),
+			},
 			processResult.turnRefusal
 		);
 	}

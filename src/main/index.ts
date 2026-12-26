@@ -2208,13 +2208,14 @@ app
 					return buildMaestroSystemPromptForSession(sessionId);
 				},
 				getOnRunTranscript: (sessionId) => beginCueRunCapture(sessionId),
-				onTurnRefusal: ({ runId, agentId, toolType }, turn) =>
+				onTurnRefusal: ({ runId, agentId, toolType, startedAt }, turn) =>
 					recordRefusal(
 						modelDeclinedEvent(turn, {
 							sessionId: agentId,
 							agentType: toolType,
 							surface: 'cue',
 							runId,
+							turnStartedAt: startedAt,
 						}),
 						store
 					),

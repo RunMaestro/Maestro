@@ -565,6 +565,7 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 					sessionId: agent.id,
 					agentType: provider,
 					surface: 'chat',
+					turnStartedAt: turn.startedAt,
 				})
 			);
 		}

@@ -455,8 +455,11 @@ export interface RefusalEvent {
 	runId?: string;
 	/** The provider's id of the refused message. */
 	messageId?: string;
-	/** Epoch ms the refused turn ended. */
-	refusedAt: number;
+	/**
+	 * Epoch ms the refused turn started, not when it was refused: its turn is counted
+	 * by its start, and a rate needs both on the same day.
+	 */
+	turnStartedAt: number;
 }
 
 /**

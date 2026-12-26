@@ -679,12 +679,12 @@ export const CREATE_REFUSAL_EVENTS_SQL = `
     category TEXT,
     run_id TEXT,
     message_id TEXT,
-    refused_at INTEGER NOT NULL
+    turn_started_at INTEGER NOT NULL
   )
 `;
 
 export const CREATE_REFUSAL_EVENTS_INDEXES_SQL = `
-  CREATE INDEX IF NOT EXISTS idx_refusal_refused_at ON refusal_events(refused_at)
+  CREATE INDEX IF NOT EXISTS idx_refusal_turn_started_at ON refusal_events(turn_started_at)
 `;
 
 // ============================================================================

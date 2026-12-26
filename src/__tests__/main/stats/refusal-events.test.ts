@@ -32,7 +32,7 @@ const event = (id: string, overrides: Partial<RefusalEvent> = {}): RefusalEvent 
 	sessionId: 'agent-1',
 	agentType: 'claude-code',
 	surface: 'chat',
-	refusedAt: NOW,
+	turnStartedAt: NOW,
 	...overrides,
 });
 
@@ -43,7 +43,13 @@ describe('modelDeclinedEvent', () => {
 				refusal: { eventId: 'e1', model: 'm', category: 'cyber', explanation: 'SECRET' },
 				recovered: true,
 			},
-			{ sessionId: 'agent-1', agentType: 'claude-code', surface: 'cue', runId: 'run-1' }
+			{
+				sessionId: 'agent-1',
+				agentType: 'claude-code',
+				surface: 'cue',
+				runId: 'run-1',
+				turnStartedAt: NOW,
+			}
 		);
 		expect(row).toMatchObject({ id: 'e1', outcome: 'recovered', surface: 'cue', runId: 'run-1' });
 		expect(JSON.stringify(row)).not.toContain('SECRET');
@@ -83,7 +89,8 @@ describe.skipIf(!canLoadNodeSqlite())('refusal_events', () => {
 		runMigrations(db);
 
 		expect(getRefusalEvents(db, 'all')).toEqual([]);
-		expect(getRefusalsSince(db)).toBe(NOW);
+		// The whole day, as the Cue rollup counts it.
+		expect(getRefusalsSince(db)).toBe(new Date(2026, 10, 14).getTime());
 		expect(getAgentTurnDays(db, 0)).toEqual([
 			{ date: '2026-11-14', sessionId: 'agent-1', count: 1 },
 		]);
@@ -92,12 +99,12 @@ describe.skipIf(!canLoadNodeSqlite())('refusal_events', () => {
 	it('reads back every reason and outcome in the range, newest first', () => {
 		const rows = [
 			event('recovered', { outcome: 'recovered', model: 'm', category: 'cyber', messageId: 'x' }),
-			event('stepped', { outcome: 'side-stepped', refusedAt: NOW - 1 }),
-			event('failed', { outcome: 'side-step-failed', refusedAt: NOW - 2 }),
-			event('cue', { surface: 'cue', runId: 'run-1', refusedAt: NOW - 3 }),
-			event('tool', { reason: 'permission-refused', refusedAt: NOW - 4 }),
+			event('stepped', { outcome: 'side-stepped', turnStartedAt: NOW - 1 }),
+			event('failed', { outcome: 'side-step-failed', turnStartedAt: NOW - 2 }),
+			event('cue', { surface: 'cue', runId: 'run-1', turnStartedAt: NOW - 3 }),
+			event('tool', { reason: 'permission-refused', turnStartedAt: NOW - 4 }),
 		];
-		const old = event('old', { refusedAt: NOW - 40 * DAY_MS });
+		const old = event('old', { turnStartedAt: NOW - 40 * DAY_MS });
 		for (const row of [old, ...rows]) expect(recordRefusalEvent(db, row)).toBe(true);
 
 		expect(getRefusalEvents(db, 'week')).toMatchObject(rows);

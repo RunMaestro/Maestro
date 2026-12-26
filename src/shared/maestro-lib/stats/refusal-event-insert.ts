@@ -12,7 +12,7 @@ import { generateUUID } from '../../uuid';
 /** The row for a turn the model declined, with nothing tried about it yet. */
 export function modelDeclinedEvent(
 	turn: TurnRefusal,
-	where: Pick<RefusalEvent, 'sessionId' | 'agentType' | 'surface' | 'runId'>
+	where: Pick<RefusalEvent, 'sessionId' | 'agentType' | 'surface' | 'runId' | 'turnStartedAt'>
 ): RefusalEvent {
 	// Named one by one: the refusal also carries the provider's explanation,
 	// which is never stored.
@@ -25,7 +25,6 @@ export function modelDeclinedEvent(
 		model,
 		category,
 		messageId: turn.messageId ?? turn.refusal.userMessageId,
-		refusedAt: Date.now(),
 	};
 }
 
@@ -41,7 +40,7 @@ export const REFUSAL_EVENT_COLUMNS = [
 	'category',
 	'run_id',
 	'message_id',
-	'refused_at',
+	'turn_started_at',
 ] as const;
 
 /** OR IGNORE: a refusal already on record keeps the outcome it was given later. */
@@ -63,6 +62,6 @@ export function bindRefusalEvent(event: RefusalEvent): Array<string | number | n
 		event.category ?? null,
 		event.runId ?? null,
 		event.messageId ?? null,
-		event.refusedAt,
+		event.turnStartedAt,
 	];
 }

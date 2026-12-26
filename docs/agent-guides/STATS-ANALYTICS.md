@@ -302,7 +302,8 @@ has no field for them.
 - **Only the renderer knows what a side-step came to**, so it updates the row
   (`stats:set-refusal-outcome`). The insert is `OR IGNORE`, so a repeat never undoes that.
 - **The rate** divides refusals by turns on the surfaces whose turns are counted (chat, Auto Run,
-  Cue), from `_meta.refusals_since` on. Group Chat, consults and Maestro's own work have counts only.
+  Cue), from `_meta.refusals_since` (the start of a local day, as the Cue rollup keeps whole days)
+  on. Both sides use the time the turn started, so a turn that crosses midnight stays on one day. Group Chat, consults and Maestro's own work have counts only.
 - **`permission-refused` has no writer yet.** The table, the export, the CLI and the tab read it. A
   Cue run sets it through `CueRunResult.refusal`.
 

@@ -23,7 +23,7 @@ const event = (overrides: Partial<RefusalEvent> = {}): RefusalEvent => ({
 	sessionId: 'a1',
 	agentType: 'claude-code',
 	surface: 'chat',
-	refusedAt: NOW,
+	turnStartedAt: NOW,
 	...overrides,
 });
 
@@ -81,7 +81,7 @@ describe('summarizeRefusals', () => {
 			events: [
 				event({ outcome: 'recovered' }),
 				event({ surface: 'group-chat' }),
-				event({ refusedAt: SINCE - DAY_MS }),
+				event({ turnStartedAt: SINCE - DAY_MS }),
 			],
 			turns: [
 				{ date: '2026-11-13', sessionId: 'a1', count: 150 },

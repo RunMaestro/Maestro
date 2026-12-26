@@ -299,7 +299,7 @@ const TIMESTAMP_FIELDS = new Set([
 	'endedAt',
 	'resolvedAt',
 	'completedAt',
-	'refusedAt',
+	'turnStartedAt',
 	'startMs',
 	'peakOutputAtMs',
 	'bucketStartMs',
@@ -408,7 +408,7 @@ const REFUSAL_COLUMNS: readonly (keyof UsageExportLabeled<RefusalEvent>)[] = [
 	'category',
 	'runId',
 	'messageId',
-	'refusedAt',
+	'turnStartedAt',
 	...AGENT_LABEL_COLUMNS,
 ];
 

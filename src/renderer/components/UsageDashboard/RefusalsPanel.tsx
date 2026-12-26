@@ -32,6 +32,7 @@ import { DayBarTimeline, type DayBarEntry } from './DayBarTimeline';
 import { buildRefusalsSummary } from './footerSummary';
 import { ChartCard, HorizontalBarList, type HorizontalBarItem } from './primitives';
 import { refusalColor } from './refusalColors';
+import { useCueActivityRefresh } from './useCueActivityRefresh';
 import { useDashboardResource } from './useDashboardResource';
 import { usePublishFooterSummary } from './useFooterSummary';
 
@@ -231,6 +232,7 @@ export const RefusalsPanel = memo(function RefusalsPanel({ timeRange, theme }: R
 		'fetchRefusals',
 		{ tables: ['refusals', 'query_events'] }
 	);
+	useCueActivityRefresh(refresh);
 	usePublishFooterSummary('refusals', data ? buildRefusalsSummary(data) : null);
 	const shown = data ? REFUSAL_REASONS.filter((reason) => data.reasons[reason].count > 0) : [];
 

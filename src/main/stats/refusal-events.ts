@@ -45,7 +45,7 @@ interface RefusalEventRow {
 	category: string | null;
 	run_id: string | null;
 	message_id: string | null;
-	refused_at: number;
+	turn_started_at: number;
 }
 
 /** Refused turns within the time range, newest first. */
@@ -54,8 +54,8 @@ export function getRefusalEvents(db: Database.Database, range: StatsTimeRange): 
 		db,
 		`
       SELECT * FROM refusal_events
-      WHERE refused_at >= ?
-      ORDER BY refused_at DESC
+      WHERE turn_started_at >= ?
+      ORDER BY turn_started_at DESC
     `,
 		range,
 		(row) => ({
@@ -69,7 +69,7 @@ export function getRefusalEvents(db: Database.Database, range: StatsTimeRange): 
 			category: row.category ?? undefined,
 			runId: row.run_id ?? undefined,
 			messageId: row.message_id ?? undefined,
-			refusedAt: row.refused_at,
+			turnStartedAt: row.turn_started_at,
 		})
 	);
 }

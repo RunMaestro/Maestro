@@ -2005,6 +2005,12 @@ export function cancelRetry(sessionId: string, tabId: string): void {
  * an error state, pausing any held queue items so Stop's queue drain does not resend them.
  */
 export function stopRetriesForAgent(sessionId: string, tabId?: string): number {
+	// A stopped re-ask answered nothing: its refusal stands as it was recorded.
+	for (const key of refusalsAskedAgain.keys()) {
+		if (tabId ? key === keyFor(sessionId, tabId) : key.startsWith(keyFor(sessionId, ''))) {
+			refusalsAskedAgain.delete(key);
+		}
+	}
 	const entries = Object.values(useRetryStore.getState().retries).filter(
 		(entry) => entry.sessionId === sessionId && (!tabId || entry.tabId === tabId)
 	);
@@ -2081,11 +2087,20 @@ function resolveOutage(
 /** Clear an `'in-flight'` retry when the resent turn's process exits cleanly. */
 export function clearRetryIfSettled(sessionId: string, tabId: string): void {
 	recoverInFlightRetry(sessionId, tabId, 'Resend settled; clearing retry');
+	// The re-ask that showed output earlier has now finished. With an entry still here,
+	// this is the exit of the refused turn itself, and nothing has been asked again yet.
+	const key = keyFor(sessionId, tabId);
+	if (!getRetry(key)) settleAskedAgain(key, 'side-stepped');
 }
 
 /** Mark an `'in-flight'` retry recovered immediately when model output or tool calls arrive. */
 export function noteRetryProgress(sessionId: string, tabId: string): void {
+	const key = keyFor(sessionId, tabId);
+	// Output ends the outage, but is no answer yet: a re-asked refusal waits for the turn's end.
+	const askedAgain = refusalsAskedAgain.get(key);
+	refusalsAskedAgain.delete(key);
 	recoverInFlightRetry(sessionId, tabId, 'Resend is producing output; outage recovered');
+	if (askedAgain) refusalsAskedAgain.set(key, askedAgain);
 }
 
 /**
@@ -2123,7 +2138,9 @@ export function settleRetryOnHost(
 
 /** End an `'in-flight'` retry as `'failed'` when the resend fails with a non-retryable error. */
 export function failInFlightRetry(sessionId: string, tabId: string, message: string): void {
-	const entry = getRetry(keyFor(sessionId, tabId));
+	const key = keyFor(sessionId, tabId);
+	const entry = getRetry(key);
+	if (!entry) settleAskedAgain(key, 'side-step-failed');
 	if (entry?.status !== 'in-flight') return;
 	logger.info('[retry] Resend failed with a non-retryable error; ending outage', undefined, {
 		key: entry.key,
