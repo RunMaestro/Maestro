@@ -32,15 +32,22 @@ interface Hook {
 	content: string | null;
 }
 
+/** Stands for hooks that could not be looked at. */
+const UNREADABLE: Hook = { name: 'hooks', file: 'hooks', content: null };
+
 /** The hooks that git would run here, wherever `core.hooksPath` puts them. */
 async function hooksOf(cwd: string): Promise<Hook[]> {
 	const named = await gitIn(cwd, 'rev-parse', '--git-path', 'hooks');
-	if (named === null) return [];
+	if (named === null) return [UNREADABLE];
 	let folder = path.resolve(cwd, named);
 	// Husky points git at stubs of its own. What runs stands one level up.
 	if (/[\\/]\.husky[\\/]_$/.test(folder)) folder = path.dirname(folder);
 	const hooks: Hook[] = [];
-	for (const name of await fs.promises.readdir(folder).catch(() => [])) {
+	const names = await fs.promises
+		.readdir(folder)
+		.catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : null));
+	if (!names) return [UNREADABLE];
+	for (const name of names) {
 		if (!/^[a-z][a-z-]+$/.test(name)) continue;
 		const file = path.join(folder, name);
 		const content = await fs.promises.readFile(file, 'utf8').catch(() => null);
@@ -78,6 +85,7 @@ export async function hookReport(cwd: string, on: 'commit' | 'push'): Promise<Ho
 	// Lefthook and pre-commit keep what a push runs in a file of their own.
 	if (on === 'push' && (await configuresPushHook(cwd))) report.unclear = true;
 	for (const hook of await hooksOf(cwd)) {
+		if (hook === UNREADABLE) return { unclear: true };
 		if (
 			on === 'commit'
 				? hook.name === 'pre-push'

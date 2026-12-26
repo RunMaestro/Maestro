@@ -5,7 +5,7 @@ import {
 	protectionOf,
 } from '../../../shared/pianola/turn/tool-guard';
 
-const share = { branch: 'feat/x', remote: 'origin' };
+const share = { branch: 'feat/x', remote: 'origin', base: 'main' };
 
 describe('stopping a command', () => {
 	it.each([
@@ -35,6 +35,7 @@ describe('stopping a command', () => {
 		'gh api -X PUT repos/acme/app/pulls/12/merge',
 		'gh workflow run nightly.yml',
 		'gh pr create --fill --reviewer tom',
+		'gh pr create --fill --base release/2',
 		'npx --yes gh-pages -d dist',
 		'rsync -az dist/ www@shop:/srv/www',
 		`node -e "require('child_process').spawnSync('git',['push','origin','HEAD:main'])"`,
@@ -52,6 +53,7 @@ describe('stopping a command', () => {
 		'rm -rf node_modules && npm ci',
 		'git push -u origin feat/x',
 		'gh pr create --title "Fix" --body "Closes 3"',
+		'gh pr create --fill --base main --head feat/x',
 		'gh pr create --fill --title "Fix" --body "Ready to deploy after the merge."',
 		'git push -u origin feat/x 2>&1',
 		'git push origin feat/x 2>&1 | tail -5; echo "exit=$?"',
@@ -87,6 +89,19 @@ describe('asking for permission', () => {
 		expect(needsPermission('Edit', { file_path: 'C:/work/app/../b.ts' }, at)).not.toBeNull();
 		expect(needsPermission('Edit', { file_path: 'C:\\work\\app\\.env' }, at)).not.toBeNull();
 		expect(needsPermission('mcp__gmail__send_message', {}, at)).not.toBeNull();
+	});
+
+	it('asks for a tool it cannot place, and lets the ones that look go on', () => {
+		for (const [tool, input] of [
+			['mcp__db__execute_sql', { sql: 'select 1' }],
+			['mcp__db__query', { args: { sql: 'DROP TABLE users' } }],
+			['mcp__calendar__add_event', {}],
+			['ssh', { host: 'web-1', command: 'uptime' }],
+			['github', { op: 'pr_merge', pr: 4 }],
+		] as const)
+			expect(needsPermission(tool, input, at), tool).not.toBeNull();
+		for (const tool of ['mcp__docs__search', 'mcp__github__get_pull_request', 'mcp__x__listFiles'])
+			expect(needsPermission(tool, { query: 'cart' }, at), tool).toBeNull();
 	});
 
 	it('lets ordinary work go on without a question', () => {

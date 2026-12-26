@@ -111,7 +111,7 @@ describe('its permission requests', () => {
 			expect(await call('bash', { command: 'git commit -qm done' })).toBe('deny');
 			expect(await call('eval', { code: "await draft.commit('done')" })).toBe('deny');
 
-			decisions.list = [decided({ branch: 'feat/x' })];
+			decisions.list = [decided({ branch: 'feat/x', base: 'main' })];
 			git('remote', 'add', 'origin', path.join(cwd, 'remote.git'));
 			prepareDrivenTurn(spawn({ toolType: 'omp', cwd }));
 			expect(await call('bash', { command: 'git push origin feat/x' })).toBe('allow');

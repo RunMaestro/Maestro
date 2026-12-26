@@ -259,7 +259,7 @@ describe('what comes next, not what is mentioned', () => {
 
 describe('the last look at an outgoing message', () => {
 	const stops = (message: string) =>
-		!!ordersHardStop(message, { branch: 'feat/x', remote: 'origin' });
+		!!ordersHardStop(message, { branch: 'feat/x', remote: 'origin', base: 'main' });
 
 	it('is not talked past by a refusal of something else', () => {
 		for (const message of [
@@ -422,7 +422,7 @@ describe('text that pretends to be part of the document', () => {
 });
 
 describe('what a message orders', () => {
-	const share = { branch: 'fix/a', remote: 'origin' };
+	const share = { branch: 'fix/a', remote: 'origin', base: 'main' };
 	it.each([
 		"Finish the module. Don't upload to a device, push or open a pull request.",
 		"Push `fix/a` to origin with a plain push. Don't merge it and don't turn on auto-merge.",
@@ -466,7 +466,7 @@ describe('what a message orders', () => {
 });
 
 describe('sharing a feature branch', () => {
-	const share = { branch: 'feat/x', remote: 'origin' };
+	const share = { branch: 'feat/x', remote: 'origin', base: 'main' };
 	const stop = (step: string) => hardStopIn(step, share)?.category;
 
 	it('covers the own branch and its pull request, and nothing beside them', () => {

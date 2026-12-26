@@ -8,7 +8,7 @@ vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { sharePermission, startsOnAnyBranch } from '../../../main/pianola/pianola-share';
+import { sharePermission } from '../../../main/pianola/pianola-share';
 
 let root = '';
 let cwd = '';
@@ -28,7 +28,7 @@ beforeAll(() => {
 	fs.mkdirSync(cwd);
 	git('init', '-q', '-b', 'main');
 	commit('a');
-	git('init', '-q', '--bare', path.join(root, 'remote.git'));
+	git('init', '-q', '--bare', '-b', 'main', path.join(root, 'remote.git'));
 	git('remote', 'add', 'origin', path.join(root, 'remote.git'));
 	git('push', '-q', '-u', 'origin', 'main');
 	git('remote', 'set-head', 'origin', 'main');
@@ -39,7 +39,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('pushing the branch a chat made for itself', () => {
 	it('is allowed for that branch, by saved words, on this computer', async () => {
-		expect(await allowed()).toEqual({ branch: 'feat/x', remote: 'origin' });
+		expect(await allowed()).toEqual({ branch: 'feat/x', remote: 'origin', base: 'main' });
 		expect(await allowed({ since }, false)).toBeNull();
 		expect(await sharePermission(true, null, { since })).toBeNull();
 	}, 20_000);
@@ -59,6 +59,8 @@ describe('pushing the branch a chat made for itself', () => {
 			['remote.origin.pushurl', 'https://elsewhere.example/x.git'],
 			['push.default', 'matching'],
 			['push.followTags', 'true'],
+			['submodule.recurse', 'true'],
+			['branch.feat/x.gh-merge-base', 'release/2'],
 			['remote.origin.mirror', 'true'],
 			['url.https://elsewhere.example/.pushInsteadOf', path.join(root, 'remote.git')],
 		]) {
@@ -115,11 +117,16 @@ describe('pushing the branch a chat made for itself', () => {
 		put('package.json', '{"scripts":{"test":"vitest run"}}');
 		flow('      - uses: actions/checkout@v4\n      - run: npm ci && npm test\n');
 		expect(await allowed()).not.toBeNull();
+		put('go.sh', 'npm test\n');
 		put('ci/go.sh', 'rsync -az dist/ www@shop:/srv/www\n');
 		for (const [steps, more] of [
 			['      - run: ./ci/go.sh\n'],
 			['      - run: ./ci/gone.sh\n'],
 			['      - uses: somebody/something@v1\n'],
+			['      - run: ./go.sh\n        working-directory: ci\n'],
+			['      - run: |\n          cd ci\n          ./go.sh\n'],
+			['      - run: ${{ inputs.command }}\n'],
+			['      - deploy\n'],
 			['      - run: npm test\n', '    environment: shop\n'],
 			['      - run: npm test\n', '    permissions:\n      contents: write\n'],
 		]) {
@@ -130,6 +137,43 @@ describe('pushing the branch a chat made for itself', () => {
 		expect(await allowed()).not.toBeNull();
 		put('.github/mergify.yml', 'pull_request_rules: []\n');
 		expect(await allowed()).toBeNull();
+		fs.rmSync(path.join(cwd, '.github'), { recursive: true });
+	}, 60_000);
+
+	it('compares the branches a workflow names with the ones that a push really concerns', async () => {
+		const file = path.join(cwd, '.github', 'workflows', 'x.yml');
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		const ships = 'jobs:\n  a:\n    steps:\n      - run: rsync -az dist/ www@shop:/srv\n';
+		const starts = async (on: string): Promise<boolean> => {
+			fs.writeFileSync(file, `on:\n${on}${ships}`);
+			return (await allowed()) === null;
+		};
+		// This chat stands on feat/ci, and its pull request goes to main.
+		for (const on of [
+			'  push:\n    branches: [feat/ci]\n',
+			'  push:\n    branches:\n      - main\n      - feat/*\n',
+			"  push:\n    branches: ['**']\n",
+			"  push:\n    branches: ['feat/c[a-z]']\n",
+			"  push:\n    branches: ['feat/**', '!feat/old']\n",
+			'  push:\n    branches-ignore: [docs/*]\n',
+			'  push:\n    paths: [infra/**]\n',
+			'  push:\n    branches: feat/ci\n    tags: [v1]\n',
+			'  pull_request:\n    branches: [main]\n',
+			'  pull_request:\n',
+			'  create:\n',
+			'  something_new:\n',
+		])
+			expect(await starts(on), on).toBe(true);
+		for (const on of [
+			'  push:\n    branches: [main, release/**]\n',
+			"  push:\n    branches: ['feat/**', '!feat/ci']\n",
+			"  push:\n    branches-ignore: ['feat/*']\n",
+			'  push:\n    tags: [v*]\n',
+			'  pull_request:\n    branches: [release/*]\n',
+			'  pull_request:\n    types: [closed]\n',
+			'  workflow_dispatch:\n  schedule:\n    - cron: 0 0 * * *\n',
+		])
+			expect(await starts(on), on).toBe(false);
 		fs.rmSync(path.join(cwd, '.github'), { recursive: true });
 	}, 60_000);
 
@@ -151,11 +195,4 @@ describe('pushing the branch a chat made for itself', () => {
 		git('config', '--unset', 'core.hooksPath');
 		expect(await allowed()).not.toBeNull();
 	}, 60_000);
-
-	it('reads when a workflow starts, and takes a pattern for a match', () => {
-		expect(startsOnAnyBranch('on:\n  workflow_dispatch:\n')).toBe(false);
-		expect(startsOnAnyBranch('on:\n  push:\n    tags: [v*]\n')).toBe(false);
-		expect(startsOnAnyBranch("on:\n  push:\n    branches: ['feat/**']\n")).toBe(true);
-		expect(startsOnAnyBranch('name: x\n')).toBe(true);
-	});
 });

@@ -318,6 +318,8 @@ export const fileHardStop = (
 
 const SECRET_FILE =
 	/(?:^|[/\\])(?:\.env(?!\.(?:example|sample|template))[\w.]*|id_(?:rsa|ed25519)|[^/\\]*\.(?:pem|key|p12|pfx)|\.npmrc|\.netrc|credentials)$/i;
+const LOOKING_TOOL =
+	/(?:^|_)(?:get|list|search|read|find|fetch|query|describe|view|show|status|lookup|check|resolve|count|inspect|browse|screenshot|snapshot)(?:_|$)/i;
 const OUTWARD_TOOL =
 	/(?:send|post|publish|deploy|merge|delete|remove|create_(?:pull|issue|release)|comment|message|email|pay|charge|refund|invite|reply)/i;
 
@@ -338,6 +340,8 @@ export function needsPermission(
 		aliases?: Readonly<Record<string, string>>;
 	}
 ): string | null {
+	// Whatever it runs, it runs on another machine.
+	if (/^ssh/i.test(tool)) return tool;
 	const command = input.command ?? input.cmd ?? input.script;
 	if (typeof command === 'string') {
 		const stop = commandHardStop(command, share, aliases);
@@ -361,13 +365,31 @@ export function needsPermission(
 		const outside = editedFiles(input).find((file) => isOffLimits(file, cwd));
 		return outside === undefined ? null : `${tool} ${outside}`;
 	}
+	const orders = stringsIn(input).join('\n');
+	// Tools of a server do what they like. Only one that is named for looking may go unasked.
+	if (tool.startsWith('mcp__')) {
+		const looks = LOOKING_TOOL.test(
+			tool
+				.split('__')
+				.at(-1)!
+				.replace(/([a-z])([A-Z])/g, '$1_$2')
+		);
+		return looks && !hardStopIn(orders) ? null : tool;
+	}
 	// Some providers have one tool for many things, and name the thing in the call.
-	const action =
-		typeof input.op === 'string' ? input.op : typeof input.action === 'string' ? input.action : '';
-	return (tool.startsWith('mcp__') && OUTWARD_TOOL.test(tool)) || OUTWARD_TOOL.test(action)
+	const action = [input.op, input.action].find((value) => typeof value === 'string') ?? '';
+	return OUTWARD_TOOL.test(tool) || OUTWARD_TOOL.test(String(action))
 		? `${tool} ${action}`.trim()
 		: null;
 }
+
+/** Every text of a call, however deep it stands. */
+const stringsIn = (value: unknown): string[] =>
+	typeof value === 'string'
+		? [value]
+		: value && typeof value === 'object'
+			? Object.values(value).flatMap(stringsIn)
+			: [];
 
 /** The files a call writes to, also where only its text names them. */
 function editedFiles(input: Record<string, unknown>): string[] {

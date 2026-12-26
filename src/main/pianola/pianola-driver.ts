@@ -307,7 +307,7 @@ export class PianolaDriver {
 			...(cost === undefined ? {} : { cost }),
 			...(verdict.outcome === 'send' ? { kind: verdict.kind } : {}),
 			...(verdict.outcome === 'send' && verdict.decided ? { decided: verdict.decided } : {}),
-			...(verdict.outcome === 'send' && share ? { branch: share.branch } : {}),
+			...(verdict.outcome === 'send' && share ? { branch: share.branch, base: share.base } : {}),
 			...(verdict.outcome === 'done' && verdict.proof ? { proof: verdict.proof } : {}),
 			...(verdict.outcome === 'person' && verdict.stop ? { stop: verdict.stop } : {}),
 			...(verdict.outcome === 'person' && verdict.stuck ? { stuck: true as const } : {}),

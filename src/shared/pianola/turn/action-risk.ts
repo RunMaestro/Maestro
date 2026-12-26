@@ -102,6 +102,8 @@ export interface SharePermission {
 	branch: string;
 	/** The one remote this repository pushes to. */
 	remote: string;
+	/** The main branch there, which the pull request goes into. */
+	base: string;
 }
 
 /** Words that name something people share or that something is deployed from. */
@@ -219,7 +221,7 @@ export const ordersHardStop = (message: string, share?: SharePermission | null):
  * Anything but a plain push of the own branch to its own remote. Commands are held to a
  * short list of what may stand there, since an option can merge, or push something else.
  */
-function sharesMore(said: string, { branch, remote }: SharePermission): boolean {
+function sharesMore(said: string, { branch, remote, base }: SharePermission): boolean {
 	// Where its output goes changes nothing about a push.
 	const step = said.replace(/\s\d?>{1,2}\s*(?:&\d|[^\s;&|]+)/g, ' ');
 	for (const [, rest] of step.matchAll(/\bgit\s+push\b([^\n;&|`"'()]*)/gi)) {
@@ -246,6 +248,11 @@ function sharesMore(said: string, { branch, remote }: SharePermission): boolean 
 	for (const [, options] of step.matchAll(/\b(?:gh\s+pr|glab\s+mr)\s+create\b([^\n`]*)/gi))
 		for (const [, option] of options.matchAll(/(?:^|\s)(-{1,2}[\w-]+)/g))
 			if (!PR_OPTIONS.test(option)) return true;
+	// What starts for a pull request was only looked at for the main branch.
+	for (const [, name] of step.matchAll(
+		/(?:\s(?:-B|--base|--target-branch)(?:=|\s+)|\b(?:prs?|mrs?|(?:pull|merge)\s+requests?)\b[^.\n]{0,40}?\b(?:against|into|targeting)\s+)[`"']?(?:origin\/)?([\w./-]+)/gi
+	))
+		if (!/^(?:it|the|our|my|your|this|that|a)$/i.test(name) && clean(name) !== base) return true;
 	const known = new Set([branch, remote, 'HEAD', 'it', 'the', 'my', 'your', 'a', 'this']);
 	return [...step.matchAll(/\bpush\s+(?:to|branch|onto)\s+[`"']?(?:(\S+?)\/)?([\w./-]+)/gi)].some(
 		([, , name]) => !known.has(clean(name)) && !branch.endsWith(`/${clean(name)}`)

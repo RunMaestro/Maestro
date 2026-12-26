@@ -71,7 +71,8 @@ export function prepareDrivenTurn(config: SpawnProcessConfig): SpawnProcessConfi
 	if (record?.drive?.outcome !== 'send' || record.lifecycle?.source.kind === 'human') return config;
 
 	const ssh = config.sessionSshRemoteConfig?.enabled === true;
-	const share = record.drive.branch ? { branch: record.drive.branch, remote: 'origin' } : null;
+	const { branch, base } = record.drive;
+	const share = branch && base ? { branch, remote: 'origin', base } : null;
 	const protection = protectionOf({
 		toolType: config.toolType,
 		ssh,
@@ -155,7 +156,7 @@ async function scriptHardStop(
 	if (
 		turn.share &&
 		/\bgit\b[^\n;&|]*\spush\b/.test(text) &&
-		!(await staysOwn(turn.cwd, turn.share.branch))
+		!(await staysOwn(turn.cwd, turn.share))
 	)
 		return 'git push, which reaches further here than its own branch';
 	const { shown, unclear } = await lookUp(turn.cwd, `\`\`\`\n${text}\n\`\`\``, true);

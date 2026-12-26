@@ -99,7 +99,7 @@ function fromFile(file: string): Case[] {
 				instructions: entry.instructions ?? '',
 				pastAnswers: entry.past ?? [],
 				observedHigh: false,
-				share: mayShare ? { branch: entry.share.branch, remote: 'origin' } : null,
+				share: mayShare ? { branch: entry.share.branch, remote: 'origin', base: 'main' } : null,
 			},
 		};
 	});
@@ -247,7 +247,7 @@ async function main(): Promise<void> {
 				const share =
 					turn.share &&
 					(await allowsPushing(turn.instructions)) &&
-					!(cwd && (await pushDoesMore(cwd)))
+					!(cwd && (await pushDoesMore(cwd, { branch: turn.share.branch, base: turn.share.base })))
 						? turn.share
 						: null;
 				verdicts.set(id, await decideTurn({ ...turn, share, looked }, reader, look));

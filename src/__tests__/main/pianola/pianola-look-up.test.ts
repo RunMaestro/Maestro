@@ -125,6 +125,21 @@ describe('following a command to what it really runs', () => {
 		expect(unclear.length).toBe(1);
 	});
 
+	it('says for another computer as well what it could not look at', async () => {
+		const commands = [
+			'go run ./cmd/gen',
+			'mvn deploy',
+			'cargo xtask x',
+			'npx wrap-up',
+			'make test',
+		];
+		const text = commands.map((command) => `Run \`${command}\`?`).join('\n');
+		const { unclear } = await lookUp(null, text);
+		expect(unclear.map(({ command }) => command)).toEqual(commands);
+		const plain = 'Run `npm test`?\nRun `git status`?\nRun `pnpm -r lint`?\nRun `npx vitest run`?';
+		expect((await lookUp(null, plain)).unclear).toEqual([]);
+	});
+
 	it('is certain of nothing that runs from files on another computer', async () => {
 		const { unclear } = await lookUp(null, 'Run `npm run sync`, `npm test` or `git status`?');
 		expect(unclear.map(({ command }) => command)).toEqual(['npm run sync']);

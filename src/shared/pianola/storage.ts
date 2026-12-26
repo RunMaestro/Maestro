@@ -247,6 +247,8 @@ export interface PianolaDriveRecord {
 	edited?: true;
 	/** Pianola named the thread's own branch as one it may share. */
 	branch?: string;
+	/** The main branch its pull request may go into. */
+	base?: string;
 	/** A choice it settled without the person's word, as a short question. */
 	decided?: string;
 	/** The command at which Pianola stopped the turn that this message started. */
@@ -458,7 +460,7 @@ function isValidDrive(raw: unknown): raw is PianolaDriveRecord {
 		(raw.kind === undefined ||
 			['answer', 'continue', 'prove', 'unblock'].includes(raw.kind as string)) &&
 		typeof raw.reason === 'string' &&
-		['proof', 'stop', 'branch', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
+		['proof', 'stop', 'branch', 'base', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
 			(key) => raw[key] === undefined || typeof raw[key] === 'string'
 		) &&
 		(raw.cost === undefined || Number.isFinite(raw.cost))

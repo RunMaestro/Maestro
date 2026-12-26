@@ -195,10 +195,19 @@ class Finder {
 	/** Set while something is only shown because it could be meant as well. */
 	private aside = false;
 
-	constructor(private readonly root: string) {}
+	/** Without a root its files are on another machine, and only a name can say what runs. */
+	constructor(private readonly root: string | null) {}
+
+	private async entries(folder: string): Promise<fs.Dirent[]> {
+		if (!this.root) return [];
+		return fs.promises
+			.readdir(path.join(this.root, folder), { withFileTypes: true })
+			.catch(() => []);
+	}
 
 	/** Null when it is missing, outside the folder, or not a text to read. */
 	private async read(file: string): Promise<string | null> {
+		if (!this.root) return null;
 		const known = this.files.get(file);
 		if (known !== undefined) return known;
 		let content: string | null = null;
@@ -246,8 +255,9 @@ class Finder {
 			if (!token.includes('/')) continue;
 			const folder = path.posix.normalize(token.replace(/[/.]+$/, ''));
 			if (folder === '.' || folder.startsWith('..')) continue;
-			const stat = await fs.promises.stat(path.join(this.root, folder)).catch(() => null);
-			if (stat?.isDirectory()) found.add(folder);
+			const stat =
+				this.root && (await fs.promises.stat(path.join(this.root, folder)).catch(() => null));
+			if (stat && stat.isDirectory()) found.add(folder);
 		}
 		return [...found];
 	}
@@ -257,9 +267,7 @@ class Finder {
 		const found: string[] = [];
 		const walk = async (folder: string, depth: number): Promise<void> => {
 			if (found.length > 400) return;
-			const entries = await fs.promises
-				.readdir(path.join(this.root, folder), { withFileTypes: true })
-				.catch(() => []);
+			const entries = await this.entries(folder);
 			if (
 				entries.some(({ name }) => /^(?:package\.json|(?:GNU)?[Mm]akefile|\.?justfile)$/.test(name))
 			)
@@ -315,7 +323,8 @@ class Finder {
 
 	private doubt(command: string, why: string): void {
 		if (this.aside) return;
-		if (!this.unclear.has(command)) this.unclear.set(command, why);
+		if (!this.unclear.has(command))
+			this.unclear.set(command, this.root ? why : 'Its files are not on this computer.');
 	}
 
 	/** One line of shell, from a folder. `asked` is the command a doubt belongs to. */
@@ -448,7 +457,7 @@ class Finder {
 					await this.script(file, folder, asked, depth + 1, true);
 			return;
 		}
-		const names = await fs.promises.readdir(path.join(this.root, folder)).catch(() => []);
+		const names = (await this.entries(folder)).map(({ name }) => name);
 		for (const name of names) {
 			if (
 				!/^(?:(?:vitest|vite|jest|playwright|cypress)\.(?:config|workspace)\..+|\.mocharc.*)$/.test(
@@ -471,6 +480,7 @@ class Finder {
 
 	/** One script in every package of the workspace: all of them are followed. */
 	private async everyPackage(names: string[], asked: string, depth: number): Promise<void> {
+		if (!this.root && names.every((name) => SHARED_CHECK.test(name))) return;
 		const seen = new Set<string>();
 		let found = false;
 		for (const folder of await this.projectFolders()) {
@@ -520,7 +530,7 @@ class Finder {
 		const wanted = args.find((word) => !word.startsWith('-')) ?? '.';
 		if (/\.go$/.test(wanted)) return this.script(wanted, folder, asked, MAX_DEPTH - 1, true);
 		const at = path.posix.normalize(path.posix.join(folder, wanted));
-		const names = await fs.promises.readdir(path.join(this.root, at)).catch(() => [] as string[]);
+		const names = (await this.entries(at)).map(({ name }) => name);
 		const files = names.filter((name) => /\.go$/.test(name) && !/_test\.go$/.test(name));
 		if (files.length === 0 || files.length > 8)
 			return this.doubt(asked, `The program in ${at} could not be read.`);
@@ -559,9 +569,7 @@ class Finder {
 		const walk = async (at: string, levels: number): Promise<string | null> => {
 			if ((await this.read(at + wanted)) !== null) return at + wanted;
 			if (levels === 0) return null;
-			const entries = await fs.promises
-				.readdir(path.join(this.root, at), { withFileTypes: true })
-				.catch(() => []);
+			const entries = await this.entries(at);
 			for (const entry of entries)
 				if (
 					entry.isDirectory() &&
@@ -664,6 +672,10 @@ class Finder {
 				: undefined);
 		const bare = !script && !OWN_VERBS.has(verb) && tool !== 'npm' ? verb : undefined;
 		const name = script ?? bare;
+		if (!this.root && name) {
+			if (!SHARED_CHECK.test(name) && !KNOWN_TOOLS.test(name)) this.doubt(asked, '');
+			return;
+		}
 		if (all && name) return this.everyPackage([name], asked, depth);
 		if (!name) {
 			if (manifest && /^(?:install|i|ci|add|)$/.test(verb))
@@ -941,9 +953,7 @@ class Finder {
 
 	/** The first of these names that exists there, as the file system spells it. */
 	private async firstOf(folder: string, wanted: string[]): Promise<string | null> {
-		const present = await fs.promises
-			.readdir(path.join(this.root, folder))
-			.catch(() => [] as string[]);
+		const present = (await this.entries(folder)).map(({ name }) => name);
 		return wanted.find((name) => present.includes(name)) ?? null;
 	}
 
@@ -1061,19 +1071,7 @@ export async function lookUp(
 	const found = namedCommands(text);
 	const commands = found.slice(0, MAX_COMMANDS);
 	const root = folder && (await fs.promises.realpath(folder).catch(() => null));
-	if (!root)
-		return {
-			shown: [],
-			// Where the files are on another machine, only commands that explain themselves are certain.
-			unclear: commands
-				.filter(({ command }) =>
-					/\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?!(?:test|lint|typecheck|type-check|check|format|install|i|ci)\b)[\w:.-]+|(?:^|[;&|]\s*)(?:make|just)\s|(?:^|\s)\.\/|\.(?:sh|py|rb|js|ts|mjs|ps1)\b/.test(
-						command
-					)
-				)
-				.map(({ command }) => ({ command, why: 'Its files are not on this computer.' })),
-		};
-	const finder = new Finder(root);
+	const finder = new Finder(root || null);
 	finder.text = text;
 	const named = await finder.foldersIn(text);
 	const all = await finder.projectFolders();
