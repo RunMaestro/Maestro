@@ -140,7 +140,7 @@ describe('the filter prompt and state', () => {
 	it('says that the filter in use stays while another is written', () => {
 		expect(describeAutoDriveFilterState({ writing: true, filter: PR_FILTER })).toContain('stays');
 		expect(describeAutoDriveFilterState({ writing: true })).toContain(
-			'every question and every failure'
+			'every reply does if the instructions act on finished work'
 		);
 		expect(describeAutoDriveFilterState({ writing: false, problem: 'It broke.' })).toContain(
 			'It broke.'

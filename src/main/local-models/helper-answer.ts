@@ -2,7 +2,7 @@
  * One JSON answer for a helper task: from the local model or endpoint the task
  * runs on, else from the provider its Model Map slot names.
  *
- * Shared by Auto Drive's decision, its filter writer, and delegation summaries.
+ * Shared by Auto Drive's decision and delegation summaries.
  * Nothing falls back: a model that cannot answer is `unavailable`, with a reason
  * a person can act on.
  */

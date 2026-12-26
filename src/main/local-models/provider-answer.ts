@@ -1,6 +1,7 @@
 /**
- * One cheap, tool-less answer from a provider, for a Local Models task whose
- * Model Map slot is a provider (`runLocalTask` answered `use-provider`).
+ * One cheap, tool-less answer from a provider: for a Local Models task whose
+ * Model Map slot is a provider (`runLocalTask` answered `use-provider`), or for a
+ * job that always runs on the agent's own provider.
  *
  * The turn writes nothing: no tools, read-only, no tab and no transcript. A
  * provider that is missing, down, out of quota, or too slow is an ordinary
@@ -10,7 +11,11 @@
 import type Store from 'electron-store';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
-import { resolveTaskProvider } from '../../shared/local-models/model-map';
+import {
+	resolveSlotProvider,
+	resolveTaskProvider,
+	SESSION_PROVIDER_SLOT,
+} from '../../shared/local-models/model-map';
 import type { LocalModelAssignment, LocalModelTaskId } from '../../shared/local-models/tasks';
 import type { HostedStatelessHelper } from '../../shared/maestro-lib/agents/hosted-launch';
 import { cheapTurnSettings, helperTurnChatModel } from '../../shared/modelTiers';
@@ -31,7 +36,11 @@ export interface ProviderAnswerDependencies {
 }
 
 export interface ProviderAnswerRequest {
-	taskId: LocalModelTaskId;
+	/**
+	 * The task whose Model Map slot names the provider. Leave it out for a job that
+	 * runs on the agent's own provider whatever the Model Map says.
+	 */
+	taskId?: LocalModelTaskId;
 	prompt: string;
 	/** The agent the answer is about. */
 	agentId: string;
@@ -49,12 +58,14 @@ export async function answerOnProvider(
 	deps: ProviderAnswerDependencies
 ): Promise<ProviderAnswer> {
 	const { launch, taskId, agentId } = request;
-	const provider = resolveTaskProvider(
-		settingsReader(deps.settingsStore),
-		taskId,
-		launch.agentType,
-		request.assignment
-	);
+	const provider = taskId
+		? resolveTaskProvider(
+				settingsReader(deps.settingsStore),
+				taskId,
+				launch.agentType,
+				request.assignment
+			)
+		: resolveSlotProvider(SESSION_PROVIDER_SLOT, launch.agentType);
 	const processManager = deps.getProcessManager();
 	const agentDetector = deps.getAgentDetector();
 	const agent = await agentDetector?.getAgent(provider.agentType);

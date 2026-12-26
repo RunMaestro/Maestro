@@ -1061,7 +1061,7 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 - **A question**, a choice, a request for approval, or an agent that says it is waiting for you.
 - **Work your instructions act on without a question**, such as "when you open a pull request, ask for a review".
 
-**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own model reads them once and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
+**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own provider reads them once on its cheap model and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
 
 | Instructions                            | What the model reads                                                          |
 | --------------------------------------- | ----------------------------------------------------------------------------- |
@@ -1070,8 +1070,9 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 | "If you hit a simple error, try again." | Replies that report an error, and questions about trying again.               |
 | "When you finish, run the tests."       | Every reply, because any of them may be finished work. This is the slow case. |
 
+- The provider writes the filter whatever your [Model Map](./local-models#model-map) says, because the local models tested on this job did not write one that passes. It is one short turn each time the text changes, plus up to two more if the first does not pass, and it spends that provider's tokens. The model that reads your replies does not change.
 - The filter belongs to the exact text. Change the instructions and the agent writes another. Agents with the same instructions share one.
-- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the model is down, there is no filter.
+- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the provider is down, there is no filter, and **Reply filter** says why.
 - With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
 - A reply in a language other than English goes to the model if the check cannot read it.
 - **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.

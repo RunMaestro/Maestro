@@ -7,19 +7,18 @@
  * it, whoever changed them and however (Edit Agent, the CLI, a group default, an
  * imported agent). Agents that share a text share its filter.
  *
- * The agent's own model writes it (the Agent slot of the Model Map), in the
- * background, with no tab and no tools. What comes back is untrusted:
- * `readAutoDriveFilter()` checks it here and again each time it is read from
- * disk. While there is no filter that passed, `compiled()` has none to give and
+ * The agent's own provider writes it on its cheap model, in the background, with
+ * no tab and no tools. The Model Map has no say: the job is one short turn per
+ * text, and the local models tried on it wrote no filter that passed. What comes
+ * back is untrusted: `readAutoDriveFilter()` checks it here and again each time it
+ * is read from disk. While there is no filter that passed, `compiled()` has none to give and
  * replies are sorted by the built-in signals.
  */
 
 import { createHash } from 'crypto';
 import path from 'path';
 
-import { AUTO_DRIVE_TASK_ID } from '../../shared/autoDrive';
 import {
-	AUTO_DRIVE_FILTER_SCHEMA,
 	autoDriveFilterKeyText,
 	formatAutoDriveFilterInput,
 	readAutoDriveFilter,
@@ -27,10 +26,10 @@ import {
 	type CompiledAutoDriveFilter,
 } from '../../shared/autoDriveFilter';
 import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
-import { AGENT_MODEL_ASSIGNMENT } from '../../shared/local-models/tasks';
+import { extractJsonObject } from '../../shared/jsonUtils';
+import { safeExcerpt } from '../../shared/safeExcerpt';
 import { ipcErrorMessage } from '../../shared/serializeError';
-import { answerHelperTask } from '../local-models/helper-answer';
-import type { ProviderAnswerDependencies } from '../local-models/provider-answer';
+import { answerOnProvider, type ProviderAnswerDependencies } from '../local-models/provider-answer';
 import { getPrompt } from '../prompt-manager';
 import { getAppUserDataDir } from '../utils/app-user-data';
 import { ConcurrencyLimiter } from '../utils/concurrency';
@@ -50,9 +49,9 @@ const MAX_ATTEMPTS = 3;
 
 const ATTEMPT_TIMEOUT_MS = 3 * 60 * 1000;
 
-/** A dozen patterns and two dozen short replies. */
-const MAX_TOKENS = 4000;
-const CONTEXT_TOKENS = 12_288;
+/** Problems of one refused answer that are logged, and the most text of each that is shown. */
+const MAX_LOGGED_PROBLEMS = 5;
+const MAX_PROBLEM_LENGTH = 240;
 
 /** After a failure, turns that end do not start another try for this long. The Regenerate button does. */
 const RETRY_AFTER_MS = 60 * 60 * 1000;
@@ -66,7 +65,7 @@ interface StoredFilter {
 type FilterStore = Record<string, StoredFilter>;
 
 export interface AutoDriveFilterWriteRequest {
-	/** The agent whose model writes it. */
+	/** The agent whose provider writes it. */
 	agentId: string;
 	instructions: string;
 	launch: HelperTurnLaunch;
@@ -104,6 +103,9 @@ function withFilter(store: FilterStore, key: string, entry: StoredFilter): Filte
 		.slice(0, MAX_STORED_FILTERS);
 	return Object.fromEntries(kept);
 }
+
+/** A problem quotes replies a model wrote, so it is made safe to log and to show. */
+const showProblem = (problem: string) => safeExcerpt(problem, MAX_PROBLEM_LENGTH, true).text;
 
 /** Filters kept in `filePath`. The app's own are `getAutoDriveFilters()`. */
 export function createAutoDriveFilters(filePath: () => string): AutoDriveFilters {
@@ -153,28 +155,20 @@ export function createAutoDriveFilters(filePath: () => string): AutoDriveFilters
 	): Promise<string | null> {
 		let refused: Parameters<typeof formatAutoDriveFilterInput>[1];
 		for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-			const answer = await answerHelperTask(
+			const input = formatAutoDriveFilterInput(instructions, refused);
+			const answer = await answerOnProvider(
 				{
-					taskId: AUTO_DRIVE_TASK_ID,
-					system: getPrompt('auto-drive-filter'),
-					prompt: formatAutoDriveFilterInput(instructions, refused),
-					maxTokens: MAX_TOKENS,
-					contextTokens: CONTEXT_TOKENS,
-					jsonSchema: AUTO_DRIVE_FILTER_SCHEMA,
+					prompt: `${getPrompt('auto-drive-filter')}\n\n${input}`,
 					timeoutMs: ATTEMPT_TIMEOUT_MS,
 					agentId,
 					launch,
 					launchFeature: 'auto-drive',
-					assignment: AGENT_MODEL_ASSIGNMENT,
-					background: true,
 				},
 				deps
 			);
-			if (answer.status === 'off') return 'The Agent model is off.';
-			if (answer.status === 'timed-out') return 'The model took too long to answer.';
-			if (answer.status === 'unavailable') return answer.reason;
+			if (!answer.ok) return answer.reason;
 
-			const reading = readAutoDriveFilter(answer.json);
+			const reading = readAutoDriveFilter(extractJsonObject(answer.response));
 			if (reading.ok) {
 				const { filter } = reading;
 				await file.update((store) => ({
@@ -192,10 +186,12 @@ export function createAutoDriveFilters(filePath: () => string): AutoDriveFilters
 				agentId,
 				attempt,
 				problems: reading.problems.length,
+				first: reading.problems.slice(0, MAX_LOGGED_PROBLEMS).map(showProblem),
 			});
-			refused = { answer: answer.text, problems: reading.problems };
+			refused = { answer: answer.response, problems: reading.problems };
 		}
-		return `The model's patterns did not pass their checks in ${MAX_ATTEMPTS} tries.`;
+		const last = refused ? ` The last try: ${showProblem(refused.problems[0])}` : '';
+		return `The model's patterns did not pass their checks in ${MAX_ATTEMPTS} tries.${last}`;
 	}
 
 	async function write(
