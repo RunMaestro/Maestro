@@ -122,8 +122,8 @@
  * reads too), the parse of the common fields, and the pid / boot / heartbeat
  * judgement of a lock in our own PID namespace. The ownership and takeover rules
  * stay here, beside it rather than inside it: the primitive decides ownership by
- * pid, takes over with unlink + `wx` and rewrites the file in place, which are
- * exactly the three races described above. The file this module writes is a
+ * pid and takes over with unlink + create, which are two of the races described
+ * above. The file this module writes is a
  * superset of the primitive's, so the doctor reads it unchanged.
  */
 

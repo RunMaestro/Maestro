@@ -79,6 +79,23 @@ export function unlinkWithRetry(filePath: string): void {
 	}
 }
 
+/**
+ * Read `filePath` with the same brief retries. Windows refuses to open a file in
+ * the instant another process renames a new version over it, so one refusal says
+ * nothing about the file. Throws at once for any other error, `ENOENT` included.
+ */
+export function readFileWithRetry(filePath: string): string {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return fs.readFileSync(filePath, 'utf-8');
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
+
 function uniqueTempPath(filePath: string): string {
 	return `${filePath}.${process.pid}.${++tempSequence}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }

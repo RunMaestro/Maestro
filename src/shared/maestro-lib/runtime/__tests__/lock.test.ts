@@ -2,10 +2,44 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+/** What another process does, or Windows does, inside this process's next write or read. One use each. */
+const during = vi.hoisted(() => ({
+	/** Runs once a file has been opened for writing and holds nothing yet. */
+	write: undefined as (() => void) | undefined,
+	/** Runs instead of a read, and may do the read. */
+	read: undefined as ((read: () => string) => string) | undefined,
+}));
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	const writeFileSync = ((target, data, options) => {
+		const run = during.write;
+		if (!run || typeof target !== 'string') return actual.writeFileSync(target, data, options);
+		during.write = undefined;
+		const flag = typeof options === 'object' && options?.flag ? options.flag : 'w';
+		const fd = actual.openSync(target, flag);
+		try {
+			run();
+			actual.writeFileSync(fd, data);
+		} finally {
+			actual.closeSync(fd);
+		}
+	}) as typeof actual.writeFileSync;
+	const readFileSync = ((target: string, options: 'utf-8') => {
+		const run = during.read;
+		during.read = undefined;
+		const read = () => actual.readFileSync(target, options);
+		return run ? run(read) : read();
+	}) as typeof actual.readFileSync;
+	const mocked = { ...actual, writeFileSync, readFileSync };
+	return { ...mocked, default: mocked };
+});
+
 import {
 	createProcessLock,
 	inspectProcessLockContent,
 	startLockHeartbeat,
+	type ProcessLockAcquireResult,
 	type ProcessLockDeps,
 	type ProcessLockSpec,
 } from '../lock';
@@ -170,6 +204,53 @@ describe('createProcessLock', () => {
 		it('reads a missing startedAt as epoch 0, which is stale', () => {
 			fs.writeFileSync(file(), JSON.stringify({ pid: 100, mode: 'a' }));
 			expect(as(200).inspect()).toMatchObject({ state: 'stale', reason: 'heartbeat quiet' });
+		});
+	});
+
+	// A busy machine can pause a process between any two system calls. Another Maestro that runs in
+	// that pause must never take a live lock for a corrupt one, and take over.
+	describe('two processes at the lock at one moment', () => {
+		it('keeps the lock when another process starts in the middle of a beat', () => {
+			const lock = as(100);
+			lock.acquire('a');
+			let other: ProcessLockAcquireResult | undefined;
+			during.write = () => (other = as(200).acquire('b'));
+
+			expect(lock.touch('a')).toBe('held');
+
+			expect(other).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
+		});
+
+		it('gives the lock to one of two processes when the second starts in the middle of an acquire', () => {
+			let other: ProcessLockAcquireResult | undefined;
+			during.write = () => (other = as(200).acquire('b'));
+
+			const first = as(100).acquire('a');
+
+			expect([first.acquired, other?.acquired]).toEqual([false, true]);
+			expect(written().pid).toBe(200);
+		});
+
+		it('leaves a lock that was created just after it found none', () => {
+			during.read = (read) => {
+				try {
+					return read();
+				} finally {
+					as(100).acquire('a');
+				}
+			};
+			expect(as(200).acquire('b')).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
+		});
+
+		it('does not take over a lock Windows refuses to open while a beat replaces it', () => {
+			as(100).acquire('a');
+			during.read = () => {
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+			};
+			expect(as(200).acquire('b')).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
 		});
 	});
 
