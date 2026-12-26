@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
-import { extractGitHubScorableText } from '../../../main/cue/cue-susfactor';
+import { extractGitHubScorableText } from '../../../shared/cue/outside-text';
 import {
 	groupOpenQuarantines,
+	leadQuarantineBlock,
 	quarantineText,
 	readQuarantineDetails,
 } from '../../../renderer/utils/cueQuarantine';
@@ -12,6 +13,9 @@ function block(overrides: Partial<CueSusFactorBlock> = {}): CueSusFactorBlock {
 		contentHash: 'hash-1',
 		subscriptionId: 'sub-1',
 		sessionId: 'agent-1',
+		detector: 'susfactor',
+		outcome: 'blocked',
+		reason: null,
 		subscriptionName: 'pr-replies',
 		eventType: 'github.pull_request',
 		itemRef: 'acme/repo#7',
@@ -47,6 +51,20 @@ describe('groupOpenQuarantines', () => {
 			['a'],
 			['a'],
 		]);
+	});
+});
+
+describe('leadQuarantineBlock', () => {
+	const held = block({ subscriptionId: 'a', outcome: 'held', score: null });
+
+	it('lets a scored delivery speak for the card over a newer held one', () => {
+		const scored = block({ subscriptionId: 'b' });
+		expect(leadQuarantineBlock({ key: 'k', blocks: [held, scored] })).toBe(scored);
+	});
+
+	it('is the newest delivery when nothing could score the text', () => {
+		const older = block({ subscriptionId: 'b', outcome: 'held', score: null });
+		expect(leadQuarantineBlock({ key: 'k', blocks: [held, older] })).toBe(held);
 	});
 });
 

@@ -25,6 +25,7 @@ import type { CueSusFactorAllowRequest } from '../../../../main/preload/cuePolic
 import { formatRelativeTime } from '../../../../shared/formatters';
 import type { Theme } from '../../../types';
 import {
+	leadQuarantineBlock,
 	quarantineText,
 	readQuarantineDetails,
 	type CueQuarantineGroup,
@@ -268,7 +269,7 @@ function CueSafetyAttentionInner({
 							key={group.key}
 							theme={theme}
 							group={group}
-							why={describeQuarantine(group.blocks[0])}
+							why={describeQuarantine(leadQuarantineBlock(group))}
 							expanded={expandedQuarantines.has(group.key)}
 							onToggleExpanded={() => toggleQuarantine(group.key)}
 							webDesktop={webDesktop}

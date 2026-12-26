@@ -17,7 +17,11 @@ import { collapseWhitespace, revealHiddenCharacters } from '../../../../shared/s
 import { isWebUrl } from '../../../../shared/urlRoutingHint';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import type { Theme } from '../../../types';
-import { readQuarantineDetails, type CueQuarantineGroup } from '../../../utils/cueQuarantine';
+import {
+	leadQuarantineBlock,
+	readQuarantineDetails,
+	type CueQuarantineGroup,
+} from '../../../utils/cueQuarantine';
 import { openUrl } from '../../../utils/openUrl';
 import { Spinner } from '../../ui/Spinner';
 import { CopyCliButton } from '../shared';
@@ -147,6 +151,7 @@ export function CueQuarantineCard({
 	onDismiss,
 }: CueQuarantineCardProps) {
 	const newest = group.blocks[0];
+	const isHeld = leadQuarantineBlock(group).outcome === 'held';
 	const details = useMemo(() => readQuarantineDetails(newest), [newest]);
 	const sections = useMemo(
 		() => details.sections.map((s) => ({ ...s, revealed: revealHiddenCharacters(s.text) })),
@@ -176,7 +181,7 @@ export function CueQuarantineCard({
 						}}
 					>
 						<ShieldAlert className="w-3 h-3" aria-hidden="true" />
-						QUARANTINED
+						{isHeld ? 'HELD' : 'QUARANTINED'}
 					</span>
 					<span
 						className="inline-flex min-w-0 text-sm font-semibold"
