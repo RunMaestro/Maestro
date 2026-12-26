@@ -59,7 +59,14 @@ export function encodeQuestionAnswer(
 	return lines.join('\n');
 }
 
-/** Whether a refusal's text is an answer from {@link encodeQuestionAnswer}, and not a real failure. */
+/**
+ * Whether a refusal's text is an answer from {@link encodeQuestionAnswer}, and not a real failure
+ * or a question that was cancelled or timed out, which comes back without any answer in it.
+ */
 export function isEncodedAnswer(questions: QuestionForAnswer[], message: string): boolean {
-	return questions.length > 0 && questions.every((q) => message.includes(`${answerLabel(q)}: `));
+	return (
+		questions.length > 0 &&
+		questions.every((q) => message.includes(`${answerLabel(q)}: `)) &&
+		message.trim() !== encodeQuestionAnswer(questions, [])
+	);
 }
