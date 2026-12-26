@@ -1743,12 +1743,12 @@ describe('update-agent command', () => {
 			);
 		});
 
-		it('turns it off with null on the wire, never false', async () => {
+		it('turns it off with false on the wire: a cleared field is on', async () => {
 			const sendCommand = mockAgent();
 
 			await updateAgent('agent-1', { proxyRetrieval: 'off' });
 
-			expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ tokenProxyRetrieval: null });
+			expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ tokenProxyRetrieval: false });
 			expect(consoleSpy).toHaveBeenCalledWith(
 				expect.stringMatching(/^ {2}Retrieval: off\. The model cannot ask for an original/)
 			);

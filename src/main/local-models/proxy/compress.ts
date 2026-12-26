@@ -42,10 +42,13 @@
  * Without retrieval, early mode keeps every line of content: it uses the
  * `complete` heuristic profile (no array
  * sampling, no line cuts, no record sampling) and never the local model, under
- * its own cache key ({@link verdictKey}). The one exception is a request whose
- * launch was given the retrieve tool ({@link RetrieveToolCapability}): that
- * model can ask for any original by its hash, so the request is decided with
- * the `full` profile under the plain key, exactly as `compress` decides it.
+ * its own cache key ({@link verdictKey}). A request whose launch was given the
+ * retrieve tool ({@link RetrieveToolCapability}) is decided with the
+ * `retrievable` profile instead: that model can ask for any original by its
+ * hash, so a long command or MCP output is cut to an excerpt (`excerpt.ts`).
+ * Text the model asked for by name (a file read, `git diff`) still gets
+ * `complete` ({@link mayExcerpt}): cut, it would only be asked for again. The
+ * local model is never used, because a fresh result is what the agent waits on.
  *
  * ## The order of work for one block
  *
@@ -55,10 +58,11 @@
  *      retrieve tool, with the profile prefix of {@link verdictKey}). A verdict already in the cache is used as
  *      it is: the same bytes as every earlier turn.
  *   2. Otherwise run the heuristics (`compressors.ts`).
- *   3. When the result is still at or above the model threshold, ask the
- *      `token-proxy` Local Models task to shorten it (by default the
- *      Housekeeping model). Off, unavailable, too slow and cut off all leave the
- *      heuristic result.
+ *   3. In the `retrievable` profile, cut a result that is still long to an
+ *      excerpt. In the `full` profile, when it is still at or above the model
+ *      threshold, ask the `token-proxy` Local Models task to shorten it (off
+ *      unless the user assigns a model). Off, unavailable, too slow and cut off
+ *      all leave the heuristic result.
  *   4. Keep the block as sent unless the replacement (with its marker) is at
  *      least {@link MIN_SAVING_RATIO} smaller.
  *   5. Store the verdict, with the original when it was compressed, BEFORE the
@@ -67,8 +71,7 @@
  *
  * A compressed block ends with `[maestro-compressed sha256=<key>
  * original_tokens=<n>]` on its own line. The key names the cache entry: the
- * SHA-256 of the original in `compress` and in early mode with the retrieve
- * tool, {@link verdictKey} in early mode without it.
+ * SHA-256 of the original in `compress`, {@link verdictKey} in early mode.
  */
 
 import { canonicalJson } from '../../../shared/canonicalJson';
@@ -92,6 +95,7 @@ import {
 	type CompressorId,
 } from './compression-cache';
 import { compressWithHeuristics, type HeuristicProfile } from './compressors';
+import { EXCERPT_MIN_TOKENS, excerptLines } from './excerpt';
 import {
 	isNullSpan,
 	memberOf,
@@ -217,7 +221,7 @@ export interface CompressRequestOptions {
 	summarize?: ToolResultSummarizer;
 	/**
 	 * Explicit host-side capability only. Absent/unsupported means hash-only.
-	 * A {@link RetrieveToolCapability} lets early mode use the `full` profile.
+	 * A {@link RetrieveToolCapability} lets early mode use the `retrievable` profile.
 	 */
 	recovery?: LaunchCapability;
 	/**
@@ -308,6 +312,7 @@ function emptyStats(): CompressRequestStats {
 			'build-output': 0,
 			'lint-output': 0,
 			'json-table': 0,
+			excerpt: 0,
 			model: 0,
 		},
 		modelFailures: 0,
@@ -774,24 +779,60 @@ function isRetrieveToolResult(result: ToolResultDescriptor): boolean {
 	);
 }
 
-/** Only linked, structured shell calls can prove an original-recovery request. */
-function isOriginalRecovery(result: ToolResultDescriptor): boolean {
+/**
+ * The command of a linked, structured shell call: its line, or its argv when the
+ * client sent a list. `null` for any other tool and for a call that cannot be read.
+ */
+function shellCommandOf(result: ToolResultDescriptor): string | string[] | null {
 	if (result.recoveryEligibility !== 'inspectable' || result.input.kind !== 'structured')
-		return false;
+		return null;
 	const name = result.toolName?.replace(/^functions\./, '').toLowerCase();
-	if (!name || !['bash', 'shell', 'shell_command', 'exec_command'].includes(name)) return false;
+	if (!name || !['bash', 'shell', 'shell_command', 'exec_command'].includes(name)) return null;
 	const { source, span } = result.input;
 	const command = memberOf(span, name === 'exec_command' ? 'cmd' : 'command');
-	let tokens: string[] | null;
-	const assignments = new Set<number>();
-	if (command?.kind === 'array') {
-		const values = command.items.map((item) => stringValue(source, item));
-		if (values.some((value) => value === undefined)) return false;
-		tokens = values as string[];
-	} else {
-		const text = stringValue(source, command);
-		tokens = text === undefined ? null : literalCommandTokens(text, assignments);
+	if (command?.kind !== 'array') return stringValue(source, command) ?? null;
+	const values = command.items.map((item) => stringValue(source, item));
+	return values.some((value) => value === undefined) ? null : (values as string[]);
+}
+
+/**
+ * Programs whose output is the text of something the caller named: a file, a
+ * range of it, or a change. Matched on the first word of each command in a line.
+ */
+const EXACT_TEXT_COMMAND =
+	/^(?:(?:rtk(?:\s+proxy)?|sudo|command|do|then|else|[({]|timeout\s+\S+|[A-Za-z_]\w*=\S*)\s+)*(?:\S*\/)?(?:(?:cat|bat|nl|less|more|head|tail|sed|awk)(?=\s|$)|(?:git(?:\s+-C\s+\S+)?\s+(?:diff|show|blame)|rtk\s+(?:read|diff)|read)\b)/;
+
+/** An MCP tool named for reading a file. */
+const MCP_FILE_READ = /(?:^|_)(?:read|view|open|get)_?(?:\w+_)?files?$/i;
+
+/**
+ * Whether a long result may be cut to an excerpt: the output of a shell command
+ * or an MCP tool, where most of the text is what the call happened to print. A
+ * result that IS the text the model asked for (a file read, `sed -n`, `git
+ * diff`) is not, and neither is any other tool's or an unlinked result: the
+ * model would ask for the rest at once, and that request costs more than the
+ * cut saved. One such command anywhere in a line keeps the whole output.
+ */
+export function mayExcerpt(result: ToolResultDescriptor): boolean {
+	if (result.linkage !== 'matched' || !result.toolName) return false;
+	const command = shellCommandOf(result);
+	if (command !== null) {
+		const line = typeof command === 'string' ? command : (command.at(-1) ?? '');
+		const argv = typeof command === 'string' ? '' : command.join(' ');
+		return ![...line.split(/&&|\|\||[;\n]/), argv].some((part) =>
+			EXACT_TEXT_COMMAND.test(part.trim())
+		);
 	}
+	const mcpTool = /(?:^|\.)mcp__.+?__(.+)$/.exec(result.toolName)?.[1];
+	return mcpTool !== undefined && !MCP_FILE_READ.test(mcpTool);
+}
+
+/** Only linked, structured shell calls can prove an original-recovery request. */
+function isOriginalRecovery(result: ToolResultDescriptor): boolean {
+	const command = shellCommandOf(result);
+	if (command === null) return false;
+	const assignments = new Set<number>();
+	let tokens = typeof command === 'string' ? literalCommandTokens(command, assignments) : command;
 	if (!tokens?.length) return false;
 	// Codex may supply argv for a shell rather than the command itself. One
 	// literal -c/-lc wrapper is inspectable; other wrappers stay unknown.
@@ -954,12 +995,17 @@ interface BlockContext {
 	cache: CompressionCache;
 	summarize: ToolResultSummarizer;
 	recovery: { scope: string; command: string } | null;
-	/** `complete` in early mode: see {@link verdictKey}. */
-	profile: HeuristicProfile;
 }
 
 /**
- * The prefix that gives a `complete` verdict its own cache key.
+ * What may be done to one tool result. `complete` and `full` are the heuristic
+ * profiles; `retrievable` is `full` and then the excerpt, for a model that can
+ * ask for the original.
+ */
+export type VerdictProfile = HeuristicProfile | 'retrievable';
+
+/**
+ * The prefix that gives a verdict of the early-mode profiles its own cache key.
  *
  * Early mode shortens a tool result before the model has read it, and the model
  * has no way to ask for what was left out. So early mode accepts only
@@ -969,25 +1015,33 @@ interface BlockContext {
  * an early-mode request, and a `complete` verdict must not displace the fuller
  * one. Each profile therefore has its own key. A `full` key is the plain
  * SHA-256 of the text, as before, so every stored verdict keeps its meaning.
+ * `retrievable` has its own for the same reason: an excerpt must never reach a
+ * model that cannot ask for the rest.
  */
-const COMPLETE_PROFILE_KEY_PREFIX = 'maestro-token-proxy-profile:complete:v1\n';
+const PROFILE_KEY_PREFIX: Record<VerdictProfile, string> = {
+	full: '',
+	complete: 'maestro-token-proxy-profile:complete:v1\n',
+	retrievable: 'maestro-token-proxy-profile:retrievable:v1\n',
+};
 
 /**
- * The heuristic profile one request is decided with: `complete` in early mode
- * unless its launch carries the retrieve tool, `full` otherwise. A launch
- * without the tool never gets a lossy block, whatever an earlier launch of
- * the same conversation was given: the keys differ, so neither sees the
- * other's verdict.
+ * The profile one request is decided with: `full` in `compress`, and in early
+ * mode `retrievable` when its launch carries the retrieve tool, `complete` when
+ * it does not. A launch without the tool never gets a lossy block, whatever an
+ * earlier launch of the same conversation was given: the keys differ, so
+ * neither sees the other's verdict. A result that may not be excerpted is
+ * decided with `complete` in either early case ({@link mayExcerpt}).
  */
 export function requestProfile(
 	options: Pick<CompressRequestOptions, 'early' | 'recovery'>
-): HeuristicProfile {
-	return options.early === true && !launchHasRetrieveTool(options.recovery) ? 'complete' : 'full';
+): VerdictProfile {
+	if (options.early !== true) return 'full';
+	return launchHasRetrieveTool(options.recovery) ? 'retrievable' : 'complete';
 }
 
 /** The cache key of a tool result under a profile. The marker and the cache both use it. */
-export function verdictKey(text: string, profile: HeuristicProfile): string {
-	return contentHash(profile === 'complete' ? `${COMPLETE_PROFILE_KEY_PREFIX}${text}` : text);
+export function verdictKey(text: string, profile: VerdictProfile): string {
+	return contentHash(`${PROFILE_KEY_PREFIX[profile]}${text}`);
 }
 
 const RECOVERY_HINT_PREFIX = '[maestro-recovery ';
@@ -1042,15 +1096,29 @@ async function decideBlock(
 	text: string,
 	hash: string,
 	originalTokens: number,
+	profile: VerdictProfile,
 	context: BlockContext
 ): Promise<CompressionVerdict> {
-	const heuristic = compressWithHeuristics(text, { profile: context.profile });
+	const heuristic = compressWithHeuristics(text, {
+		profile: profile === 'complete' ? 'complete' : 'full',
+	});
 	let shortened = heuristic.text;
-	const compressors: CompressorId[] = [...heuristic.applied];
+	let compressors: CompressorId[] = [...heuristic.applied];
 	let modelFailure: string | undefined;
 
-	// A model summary leaves content out, so the `complete` profile never asks.
-	if (context.profile === 'full' && estimateTokenCount(shortened) >= context.modelMinTokens) {
+	if (profile === 'retrievable' && estimateTokenCount(shortened) >= EXCERPT_MIN_TOKENS) {
+		// Cut from the original, not from the shortened text: the line numbers in
+		// the excerpt are the ones the retrieve tool reads by.
+		const excerpt = excerptLines(text);
+		if (excerpt !== null && excerpt.length < shortened.length) {
+			shortened = excerpt;
+			compressors = ['excerpt'];
+		}
+	}
+
+	// Only `full` asks the model: `complete` leaves nothing out, and in
+	// `retrievable` the agent is waiting to read this result for the first time.
+	if (profile === 'full' && estimateTokenCount(shortened) >= context.modelMinTokens) {
 		const summary = await context.summarize(shortened);
 		if (summary.status === 'failed') {
 			modelFailure = summary.code;
@@ -1109,10 +1177,14 @@ function storeFailed(error: unknown, operation: 'read' | 'write', hash: string):
 	return { status: 'store-failed' };
 }
 
-async function resolveBlock(text: string, context: BlockContext): Promise<BlockResolution> {
+async function resolveBlock(
+	text: string,
+	profile: VerdictProfile,
+	context: BlockContext
+): Promise<BlockResolution> {
 	const originalTokens = estimateTokenCount(text);
 	if (originalTokens < context.minTokens) return { status: 'below-threshold' };
-	const hash = verdictKey(text, context.profile);
+	const hash = verdictKey(text, profile);
 	// One line per cache key, held by the cache itself (`withEntry`). Two
 	// requests that carry the same new block must not both decide it: with a
 	// model in the path they could decide differently, and the second has only
@@ -1129,7 +1201,7 @@ async function resolveBlock(text: string, context: BlockContext): Promise<BlockR
 			return { status: 'resolved', verdict: cached, cached: true };
 		}
 
-		const verdict = await decideBlock(text, hash, originalTokens, context);
+		const verdict = await decideBlock(text, hash, originalTokens, profile, context);
 		try {
 			await context.cache.write(verdict, text);
 		} catch (error) {
@@ -1168,12 +1240,12 @@ export async function compressRequestBody(
 		modelMinTokens: options.modelMinTokens ?? DEFAULT_MODEL_MIN_TOKENS,
 		cache: options.cache ?? getCompressionCache(),
 		recovery: localRecoveryRoute(options.recovery),
-		profile: requestProfile(options),
 		summarize:
 			options.summarize ??
 			((text) => summarizeToolResult(text, { onUnavailable: options.onModelUnavailable })),
 	};
 
+	const profile = requestProfile(options);
 	const spans = findToolResultDescriptors(kind, body, root, { early: options.early }).flatMap(
 		(result) => {
 			stats.protected += result.contentSpans.length - result.eligibleSpans.length;
@@ -1186,7 +1258,11 @@ export async function compressRequestBody(
 						: isRetrieveToolResult(result)
 							? 'retrieval'
 							: null;
-			if (!veto) return result.eligibleSpans;
+			if (!veto) {
+				const resultProfile =
+					profile === 'retrievable' && !mayExcerpt(result) ? 'complete' : profile;
+				return result.eligibleSpans.map((span) => ({ span, profile: resultProfile }));
+			}
 			stats.eligibilityVetoes ??= { failed: 0, recovery: 0 };
 			stats.eligibilityVetoes[veto] =
 				(stats.eligibilityVetoes[veto] ?? 0) + result.eligibleSpans.length;
@@ -1195,11 +1271,11 @@ export async function compressRequestBody(
 	);
 	stats.candidates = spans.length;
 	const resolutions = await Promise.all(
-		spans.map((span) => {
+		spans.map(({ span, profile: spanProfile }) => {
 			const text = stringValue(body, span);
 			// A literal that does not decode is not a string this module may rewrite.
 			if (text === undefined) return { status: 'below-threshold' } as const;
-			return resolveBlock(text, context);
+			return resolveBlock(text, spanProfile, context);
 		})
 	);
 
@@ -1243,8 +1319,8 @@ export async function compressRequestBody(
 			cached,
 		});
 		edits.push({
-			start: spans[index].start,
-			end: spans[index].end,
+			start: spans[index].span.start,
+			end: spans[index].span.end,
 			text: JSON.stringify(verdict.text),
 		});
 	});

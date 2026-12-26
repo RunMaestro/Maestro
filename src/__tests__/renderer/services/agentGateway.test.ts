@@ -864,16 +864,18 @@ describe('background requests leave with the proxy', () => {
 
 describe('setAgentTokenProxyRetrieval', () => {
 	it('turns it on for an agent the proxy compresses for, in a flushed write', async () => {
-		seed({ gatewayUrl: proxyUrl('/anthropic'), tokenProxyMode: 'compress-early' });
+		seed({
+			gatewayUrl: proxyUrl('/anthropic'),
+			tokenProxyMode: 'compress-early',
+			tokenProxyRetrieval: false,
+		});
 
 		const result = await setAgentTokenProxyRetrieval('agent-1', true);
 
 		expect(result).toEqual({ ok: true, retrieval: true });
-		expect(stored().tokenProxyRetrieval).toBe(true);
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
-			[expect.objectContaining({ id: 'agent-1', tokenProxyRetrieval: true })],
-			[]
-		);
+		// On is the default, so it is stored as the field's absence.
+		expect(stored().tokenProxyRetrieval).toBeUndefined();
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
 	});
 
 	it('turns it on in compress mode too', async () => {
@@ -899,29 +901,28 @@ describe('setAgentTokenProxyRetrieval', () => {
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
 	});
 
-	it.each([false, null])('turns it off with %s, which removes the field', async (value) => {
-		seed({
-			gatewayUrl: proxyUrl('/anthropic'),
-			tokenProxyMode: 'compress-early',
-			tokenProxyRetrieval: true,
-		});
+	it('turns it off with false, in a flushed write', async () => {
+		seed({ gatewayUrl: proxyUrl('/anthropic'), tokenProxyMode: 'compress-early' });
 
-		const result = await setAgentTokenProxyRetrieval('agent-1', value);
+		const result = await setAgentTokenProxyRetrieval('agent-1', false);
 
 		expect(result).toEqual({ ok: true, retrieval: false });
-		expect(stored().tokenProxyRetrieval).toBeUndefined();
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+		expect(stored().tokenProxyRetrieval).toBe(false);
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
+			[expect.objectContaining({ id: 'agent-1', tokenProxyRetrieval: false })],
+			[]
+		);
 	});
 
-	it('allows off for an agent that is not on the proxy, without reading the proxy', async () => {
-		seed();
+	it('goes back to the default with null, without reading the proxy', async () => {
+		seed({ tokenProxyRetrieval: false });
 
-		expect(await setAgentTokenProxyRetrieval('agent-1', false)).toEqual({
+		expect(await setAgentTokenProxyRetrieval('agent-1', null)).toEqual({
 			ok: true,
-			retrieval: false,
+			retrieval: true,
 		});
 		expect(window.maestro.localModels.proxy.report).not.toHaveBeenCalled();
-		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(stored().tokenProxyRetrieval).toBeUndefined();
 	});
 
 	it('refuses a value that is not a boolean', async () => {
@@ -967,11 +968,11 @@ describe('setAgentTokenProxyRetrieval', () => {
 		seed({
 			gatewayUrl: proxyUrl('/anthropic'),
 			tokenProxyMode: 'compress-early',
-			tokenProxyRetrieval: true,
+			tokenProxyRetrieval: false,
 		});
 
 		await setAgentTokenProxyMode('agent-1', 'compress');
 
-		expect(stored().tokenProxyRetrieval).toBe(true);
+		expect(stored().tokenProxyRetrieval).toBe(false);
 	});
 });

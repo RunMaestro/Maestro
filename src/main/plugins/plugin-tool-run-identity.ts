@@ -100,6 +100,8 @@ export function pluginToolEvidenceMessage(
 export interface PluginToolRunAuthority {
 	/** Host-stamped execution mode. Unspecified callers conservatively require unattended consent. */
 	readonly unattended?: boolean;
+	/** The proof reaches Maestro's own bridge tools and no plugin: see `issueCoreTools()`. */
+	readonly coreToolsOnly?: boolean;
 	readonly signal: AbortSignal;
 	assertActive(): void;
 }
@@ -137,6 +139,7 @@ interface RunProof {
 	readonly agentId: string;
 	readonly binding?: Readonly<CallerRunIdentity>;
 	readonly unattended: boolean;
+	readonly coreToolsOnly: boolean;
 	readonly invocations: Set<string>;
 	readonly expiresAt: number;
 	readonly controller: AbortController;
@@ -271,6 +274,7 @@ export class PluginToolRunIdentity {
 				agentId: agent,
 				binding,
 				unattended: authority.unattended !== false,
+				coreToolsOnly: authority.coreToolsOnly === true,
 				invocations: new Set(),
 				expiresAt,
 				controller: new AbortController(),
@@ -345,6 +349,34 @@ export class PluginToolRunIdentity {
 			advertisedToolIds: new Set(),
 		});
 		return token;
+	}
+
+	/**
+	 * A proof for a run that is the agent's own work but not one of its typed turns
+	 * (an Auto Run task, a synopsis). It names the agent to Maestro's core bridge
+	 * tools only: `resolve()` and `resolveVerified()` refuse it, so it never carries
+	 * plugin authority. It has no clock; the host revokes it when the run ends.
+	 */
+	issueCoreTools(agentId: unknown): string {
+		return this.issueAuthorized(
+			agentId,
+			{ signal: new AbortController().signal, assertActive: () => {}, coreToolsOnly: true },
+			null
+		);
+	}
+	isCoreToolsOnly(token: unknown): boolean {
+		return typeof token === 'string' && this.runs.get(token)?.coreToolsOnly === true;
+	}
+	/** The agent a core bridge tool answers: a core-tools proof or an ordinary one. */
+	resolveCoreToolsCaller(token: unknown): string | null {
+		if (!this.isCoreToolsOnly(token)) return this.resolve(token).callerAgentId;
+		try {
+			const run = this.runs.get(token as string)!;
+			this.check(token as string, run);
+			return run.agentId;
+		} catch {
+			return null;
+		}
 	}
 
 	private readonly receiptRuns = new Map<
@@ -450,7 +482,7 @@ export class PluginToolRunIdentity {
 		if (typeof token !== 'string' || token.length !== 64 || !/^[0-9a-f]{64}$/.test(token))
 			throw new PluginAuthorityError('PLUGIN_DENIED');
 		const run = this.runs.get(token);
-		if (!run) throw new PluginAuthorityError('PLUGIN_DENIED');
+		if (!run || run.coreToolsOnly) throw new PluginAuthorityError('PLUGIN_DENIED');
 		this.check(token, run);
 		const context = Object.freeze({
 			callerAgentId: run.agentId,

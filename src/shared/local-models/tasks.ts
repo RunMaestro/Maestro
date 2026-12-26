@@ -557,11 +557,15 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			id: 'token-proxy',
 			system: 'two',
 			label: 'Token proxy',
-			description: 'Summarizes large tool output for the token-conservation proxy.',
+			description:
+				"Summarizes large tool output in the token proxy's Compress mode. Compress early never uses it.",
 			needs: 'text-gen',
 			allowsModelMap: true,
 			hasAgentPath: false,
-			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
+			// Off: with the Housekeeping model on real tool output, 2,597 of 2,714
+			// replies filled the 400-token budget and were unusable (2026-12), and
+			// each one held an agent's request.
+			defaultAssignment: OFF_ASSIGNMENT,
 		}),
 		'history-digests': defineTask({
 			id: 'history-digests',

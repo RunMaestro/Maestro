@@ -213,7 +213,7 @@ describe('resolveTaskReadiness', () => {
 			agent: { type: 'provider' },
 			housekeeping: local(QWEN3_1_7B_ID),
 		});
-		const verdict = await resolveTaskReadiness('token-proxy', healthy());
+		const verdict = await resolveTaskReadiness('history-digests', healthy());
 		expect(verdict).toMatchObject({ state: 'ready', assignment: local(QWEN3_1_7B_ID) });
 	});
 
@@ -238,9 +238,11 @@ describe('resolveTaskReadiness', () => {
 		expect(isTaskRunnable(verdict)).toBe(false);
 
 		const all = await resolveAllTaskReadiness(healthy());
-		expect(all.find((entry) => entry.taskId === 'token-proxy')?.detail).toMatch(
+		expect(all.find((entry) => entry.taskId === 'history-digests')?.detail).toMatch(
 			/uses the Housekeeping model/
 		);
+		// It follows no slot until the user picks one.
+		expect(all.find((entry) => entry.taskId === 'token-proxy')?.state).toBe('off');
 	});
 
 	it('names the Agent model when a model-only task follows it while it is a provider', async () => {

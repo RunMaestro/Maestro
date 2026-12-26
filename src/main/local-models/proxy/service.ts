@@ -68,6 +68,7 @@ import {
 	asStoredTokenProxyMode,
 	gatewayPointsAtTokenProxy,
 	isTokenProxyRetrievalInEffect,
+	isTokenProxyRetrievalOn,
 	resolveTokenProxyTarget,
 	TOKEN_PROXY_HOST,
 	TOKEN_PROXY_NAME,
@@ -517,7 +518,8 @@ async function start(port: number): Promise<void> {
 					// The launch was given the tool, AND the switch is still on: a
 					// switch turned off mid-launch refuses the next call, so its
 					// requests must not get blocks only the tool could bring back.
-					return agentRecord(launch.agentId)?.tokenProxyRetrieval === true
+					const record = agentRecord(launch.agentId);
+					return record && isTokenProxyRetrievalOn(record.tokenProxyRetrieval)
 						? { ...launch.recovery }
 						: undefined;
 				}

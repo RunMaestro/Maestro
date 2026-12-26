@@ -779,7 +779,7 @@ maestro-cli update-agent <agent-id> --gateway-url none
 
 # Or use Maestro's own proxy: off | passthrough | compress | compress-early (it sets the gateway URL for you)
 maestro-cli update-agent <agent-id> --proxy-mode compress
-maestro-cli update-agent <agent-id> --proxy-retrieval on  # let the model read back a shortened block (compress modes only)
+maestro-cli update-agent <agent-id> --proxy-retrieval off # do not let the model read back a shortened block (on by default)
 maestro-cli models proxy status              # what it carried, saved, and shortened
 maestro-cli models proxy block <hash>        # a diff of one block it shortened
 maestro-cli models proxy cache prune         # prune the compression cache now
@@ -927,7 +927,7 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--json`                                | Machine-readable JSON output                                                                                                                                                                    | -       |
 | `--gateway-url <url\|none>`             | Local Models gateway: a proxy this agent's provider traffic goes through. `none` clears                                                                                                         | -       |
 | `--proxy-mode <mode>`                   | [Maestro's own proxy](/local-models#the-maestro-proxy) for this agent: `off`, `passthrough`, `compress` or `compress-early`. Not with `--gateway-url`                                           | -       |
-| `--proxy-retrieval <on\|off>`           | Whether the model may ask the proxy for the original lines of a block it shortened. Compress modes only; turned off with the proxy                                                              | -       |
+| `--proxy-retrieval <on\|off>`           | Whether the model may ask the proxy for the original lines of a block it shortened (default `on`). Used only in the compress modes                                                              | -       |
 | `--model-source <target>`               | [Model source](/local-models#model-source): `provider` (clears a target), or `<source id>:<model>` on a Local Models source                                                                     | -       |
 | `--model-source-context <tokens>`       | Context size for the model source (at least 40960). Alone, it changes the current target's context                                                                                              | -       |
 | `--tier <tier=target>`                  | Where a `low`, `medium` or `high` task of this agent launches (repeatable): `low=<source id>:<model>`, `high=provider:<model>`, `medium=provider`, or `low=default` to follow the harness again | -       |

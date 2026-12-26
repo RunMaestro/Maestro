@@ -110,6 +110,7 @@ function compressedEntry(): TokenProxyRequestLog {
 					'build-output': 0,
 					'lint-output': 0,
 					'json-table': 0,
+					excerpt: 0,
 				},
 				modelFailures: 0,
 				storeFailures: 0,
@@ -217,6 +218,7 @@ describe('proxyRequestFromLog', () => {
 		'build-output',
 		'lint-output',
 		'json-table',
+		'excerpt',
 	] as const)(
 		'carries %s counts and new-block attribution through the existing request ledger',
 		(compressor) => {

@@ -482,9 +482,9 @@ export interface SessionInfo {
 	 */
 	tokenProxyMode?: 'passthrough' | 'compress' | 'compress-early';
 	/**
-	 * Retrieval: true gives this agent's model the `retrieve_compressed_original`
+	 * Retrieval: gives this agent's model the `retrieve_compressed_original`
 	 * tool, so it can ask the token proxy for the lines a compressed tool result
-	 * left out. Absent means off. It has effect only while `tokenProxyMode` is
+	 * left out. Absent means on; false turns it off. It has effect only while `tokenProxyMode` is
 	 * `compress` or `compress-early`, and it is cleared with the mode (see
 	 * `OFF_TOKEN_PROXY_FIELDS` in `shared/local-models/token-proxy.ts`).
 	 */

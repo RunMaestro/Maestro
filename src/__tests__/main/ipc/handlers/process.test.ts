@@ -124,6 +124,7 @@ import {
 } from '../../../../shared/local-models/run-on';
 import { getContextWindowValue } from '../../../../shared/maestro-lib/launch/agent-args';
 import { logger } from '../../../../main/utils/logger';
+import { pluginToolRunIdentity } from '../../../../main/plugins/plugin-tool-run-identity';
 import {
 	noteTurnActor,
 	resolveTurnActor,
@@ -2128,11 +2129,31 @@ describe('process IPC handlers', () => {
 					expect(spawned.customEnvVars ?? {}).not.toHaveProperty('MAESTRO_PLUGIN_RUN_TOKEN_FILE');
 				});
 
-				it('binds nothing for a spawn whose id is not the agent the bridge would prove', async () => {
-					await spawnClaude({ sessionId: 'agent-gw-batch-1760000000000' });
-					expect(mockRegisterTokenProxyRecoveryLaunch).not.toHaveBeenCalled();
-					expect(bridgeArgs(mockProcessManager.spawn.mock.calls[0][0].args)).toBeUndefined();
-				});
+				it.each(['batch', 'synopsis'])(
+					'gives a %s launch the same tool and binding, with a proof for the core tool alone',
+					async (kind) => {
+						const issue = vi.spyOn(pluginToolRunIdentity, 'issue');
+						const issueCoreTools = vi.spyOn(pluginToolRunIdentity, 'issueCoreTools');
+						try {
+							await spawnClaude({ sessionId: `agent-gw-${kind}-1760000000000` });
+							expect(mockRegisterTokenProxyRecoveryLaunch).toHaveBeenCalledWith(
+								'agent-gw',
+								proxyGateway,
+								{ kind: 'mcp-retrieve-tool' }
+							);
+							const spawned = mockProcessManager.spawn.mock.calls[0][0];
+							expect(spawned.customEnvVars).toMatchObject({ ANTHROPIC_BASE_URL: bound });
+							expect(JSON.parse(bridgeArgs(spawned.args)!).mcpServers.maestro.args).toEqual(
+								expect.arrayContaining(['mcp', 'serve', '--tab', 'agent-gw'])
+							);
+							expect(issueCoreTools).toHaveBeenCalledWith('agent-gw');
+							expect(issue).not.toHaveBeenCalled();
+						} finally {
+							issue.mockRestore();
+							issueCoreTools.mockRestore();
+						}
+					}
+				);
 
 				it('releases the binding and injects no bridge when a user base URL wins', async () => {
 					await spawnClaude({

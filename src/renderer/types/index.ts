@@ -2107,8 +2107,8 @@ export interface Session {
 	// How the Maestro token proxy carries this agent's requests when gatewayUrl
 	// points at it. Absent means passthrough. See shared/local-models/token-proxy.ts.
 	tokenProxyMode?: 'passthrough' | 'compress' | 'compress-early';
-	// Retrieval: true gives this agent's model the retrieve_compressed_original
-	// tool for the lines a compressed tool result left out. Absent means off. Has
+	// Retrieval: gives this agent's model the retrieve_compressed_original tool for
+	// the lines a compressed tool result left out. Absent means on, false off. Has
 	// effect only in compress or compress-early, and is cleared with the mode. See
 	// OFF_TOKEN_PROXY_FIELDS in shared/local-models/token-proxy.ts.
 	tokenProxyRetrieval?: boolean;

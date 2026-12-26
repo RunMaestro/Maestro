@@ -299,7 +299,8 @@ export function tokenProxyAgentGatewayUrl(
  *   results stay unchanged. Actual provider exposure and cache history are not
  *   tracked; cost effects depend on provider caching, retrieval and session history.
  * - `compress-early`: recent tool results are also eligible for shortening.
- *   Without retrieval it uses only the complete profile. Neither prior provider
+ *   With retrieval (the default) a long command output is cut to an excerpt;
+ *   without it only the complete profile is used. Neither prior provider
  *   exposure nor a cost saving is guaranteed.
  */
 export type TokenProxyMode = 'off' | 'passthrough' | 'compress' | 'compress-early';
@@ -418,16 +419,23 @@ export function isCompressingTokenProxyMode(mode: TokenProxyMode): boolean {
 /**
  * Retrieval: the per-agent switch that gives the agent's model the
  * `retrieve_compressed_original` tool, so it can ask the proxy for the lines a
- * compressed tool result left out. Stored as `tokenProxyRetrieval: true` on the
- * agent record; off is the field's absence. It has effect only in a compressing
- * mode, and it leaves with the proxy ({@link OFF_TOKEN_PROXY_FIELDS}).
+ * compressed tool result left out. On unless the user turns it off: only a model
+ * that can ask for the rest may be given an excerpt. Off is stored as
+ * `tokenProxyRetrieval: false` on the agent record; on is the field's absence (or
+ * the `true` an earlier version wrote). It has effect only in a compressing mode,
+ * and it leaves with the proxy ({@link OFF_TOKEN_PROXY_FIELDS}).
  */
 export const TOKEN_PROXY_RETRIEVAL_FIELD = 'tokenProxyRetrieval';
+
+/** The switch as stored on an agent: on unless it is `false`. */
+export function isTokenProxyRetrievalOn(stored: unknown): boolean {
+	return stored !== false;
+}
 
 /** What the switch means in each position, for the Models tab and the CLI. */
 export const TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS: Readonly<Record<'on' | 'off', string>> =
 	Object.freeze({
-		on: 'The model can ask for the original lines of a tool result the proxy shortened, so Compress early may leave lines out. It reaches only originals this machine still holds.',
+		on: 'The model can ask for the original lines of a tool result the proxy shortened, so Compress early cuts long command output to an excerpt. It reaches only originals this machine still holds.',
 		off: 'The model cannot ask for an original, so Compress early only uses reductions that leave nothing out.',
 	});
 
@@ -436,16 +444,17 @@ export const TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION =
 	'Retrieval works only while the Maestro token proxy compresses this agent: set its proxy mode to compress or compress-early first.';
 
 export type TokenProxyRetrievalEdit =
-	| { ok: true; retrieval: true | undefined }
+	| { ok: true; retrieval: false | undefined }
 	| { ok: false; error: string };
 
 /**
- * Read a retrieval value from the CLI, the bridge or a click. `true` turns it
- * on; `false` and `null` remove the field. Anything else is refused by name.
+ * Read a retrieval value from the CLI, the bridge or a click. `false` turns it
+ * off; `true` and `null` remove the field, which is on. Anything else is refused
+ * by name.
  */
 export function parseTokenProxyRetrievalEdit(value: unknown): TokenProxyRetrievalEdit {
-	if (value === true) return { ok: true, retrieval: true };
-	if (value === false || value === null || value === undefined) {
+	if (value === false) return { ok: true, retrieval: false };
+	if (value === true || value === null || value === undefined) {
 		return { ok: true, retrieval: undefined };
 	}
 	return { ok: false, error: `${TOKEN_PROXY_RETRIEVAL_FIELD} must be true, false or null.` };
@@ -454,8 +463,8 @@ export function parseTokenProxyRetrievalEdit(value: unknown): TokenProxyRetrieva
 /**
  * Whether retrieval has effect for one agent now: the switch is on and the
  * proxy compresses its requests (its gateway reaches the proxy and the stored
- * mode is `compress` or `compress-early`). A stored `true` under passthrough
- * is kept but does nothing, so it gives the model no tool.
+ * mode is `compress` or `compress-early`). Under passthrough nothing is
+ * shortened, so the model gets no tool.
  */
 export function isTokenProxyRetrievalInEffect(input: {
 	retrieval?: unknown;
@@ -465,7 +474,7 @@ export function isTokenProxyRetrievalInEffect(input: {
 	port: number | null;
 }): boolean {
 	return (
-		input.retrieval === true &&
+		isTokenProxyRetrievalOn(input.retrieval) &&
 		isCompressingTokenProxyMode(
 			resolveTokenProxyMode({
 				gatewayUrl: input.gatewayUrl,

@@ -22,6 +22,7 @@ import {
 	isCompressingTokenProxyMode,
 	isTokenProxyLaunchBinding,
 	OFF_TOKEN_PROXY_FIELDS,
+	isTokenProxyRetrievalOn,
 	parseTokenProxyRetrievalEdit,
 	resolveTokenProxyMode,
 	resolveTokenProxyTarget,
@@ -509,11 +510,18 @@ describe('tokenProxyRouteForAgent', () => {
 });
 
 describe('parseTokenProxyRetrievalEdit', () => {
-	it('stores true for on, and removes the field for off', () => {
-		expect(parseTokenProxyRetrievalEdit(true)).toEqual({ ok: true, retrieval: true });
-		for (const off of [false, null, undefined]) {
-			expect(parseTokenProxyRetrievalEdit(off)).toEqual({ ok: true, retrieval: undefined });
+	it('stores false for off, and removes the field for on', () => {
+		expect(parseTokenProxyRetrievalEdit(false)).toEqual({ ok: true, retrieval: false });
+		for (const on of [true, null, undefined]) {
+			expect(parseTokenProxyRetrievalEdit(on)).toEqual({ ok: true, retrieval: undefined });
 		}
+	});
+
+	it('reads every stored value but false as on', () => {
+		for (const stored of [undefined, null, true]) {
+			expect(isTokenProxyRetrievalOn(stored)).toBe(true);
+		}
+		expect(isTokenProxyRetrievalOn(false)).toBe(false);
 	});
 
 	it('refuses anything but a boolean or null, by name', () => {

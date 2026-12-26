@@ -3535,8 +3535,9 @@ Which one a text gets depends on what the text is. Each is a pure function.
   `[maestro: 85 of 100 items omitted]` or `[maestro: previous line repeated 399 more times]`.
 - A fold happens only when it removes more characters than its note adds.
 
-The model tier runs on the `token-proxy` task, which follows the Housekeeping slot of the Model Map
-until the user assigns it, and is off while that slot is a provider. A local model has a 4096
+The model tier runs on the `token-proxy` task, in `compress` mode only. The task is off until the
+user assigns it: on the Housekeeping model 2,597 of 2,714 replies filled their 400-token budget and
+were unusable, and each held an agent's request (2026-12-24). A local model has a 4096
 token context, so `summarizeToolResult()` cuts the text with `chunkText()` into pieces of about
 1200 estimated tokens, shortens each (reply budget 400 tokens), and joins the replies. One piece
 that fails abandons the whole summary, and a reply that used its whole budget is a failure
@@ -3563,8 +3564,8 @@ A compressed block is the shortened text, a newline, and one line:
 
 `formatCompressionMarker()` writes it and `parseCompressionMarker()` reads it. The `sha256=` value
 names the cache entry that holds the original. In `compress` it is the SHA-256 of the original
-text; in `compress-early` it is `verdictKey(text, 'complete')`, which is not the hash of the
-content (rule 6), except for a launch that carries the retrieve tool, where it is the plain SHA-256.
+text; in `compress-early` it is `verdictKey(text, profile)`, which is not the hash of the content
+(rule 6).
 
 The cache is content-addressed, under `userData/proxy-cache/`:
 
@@ -3615,8 +3616,8 @@ Rules:
    marker carries that key, so `models proxy block` finds either. Without separate keys the shared
    cache would hand a sampled `compress` verdict to an early request, where the model never read
    the original. So early mode never drops content, unless the launch carries the retrieve tool:
-   a request from such a launch is decided with the `full` profile under the plain SHA-256, the
-   key `compress` uses, because that model can ask for what was left out
+   a request from such a launch is decided with the `retrievable` profile under a third key,
+   because that model can ask for what was left out
    ([Retrieval](#retrieval-the-model-asks-for-an-original)).
 
 `createCompressionCache()` keeps the newest 1024 verdicts in memory, so a request does not read the
@@ -3689,7 +3690,7 @@ depends on provider caching, retrieval and session history (one dated measuremen
 original, so without a way to ask for it early mode may use only reductions that leave nothing
 out (the `complete` profile, cache rule 6). Retrieval gives the model that way: a tool the agent
 itself calls, `retrieve_compressed_original`, that returns the original lines of a compressed
-block by its hash. A launch that carries the tool is then decided with the `full` profile again.
+block by its hash. A launch that carries the tool is then decided with the `retrievable` profile.
 
 ```mermaid
 sequenceDiagram
@@ -3699,7 +3700,7 @@ sequenceDiagram
 	participant B as maestro-cli mcp serve
 	participant D as Desktop (bridge handler)
 	A->>P: request, launch binding in base URL
-	P->>P: compressRequestBody(): full profile,<br/>marker [maestro-compressed sha256=H original_tokens=N]
+	P->>P: compressRequestBody(): retrievable profile,<br/>marker [maestro-compressed sha256=H original_tokens=N]
 	P->>M: shortened request
 	M->>A: tool call retrieve_compressed_original { hash: H, start_line, end_line }
 	A->>B: MCP tools/call
@@ -3738,15 +3739,16 @@ The nine decisions, with their reasons:
    one tool. Reason: retrieval belongs to the token proxy, which is core, and a user who never
    turned plugins on must still be able to use it.
 4. **Setting: `tokenProxyRetrieval`, a per-agent boolean** beside `tokenProxyMode` on the agent
-   record (`src/shared/types.ts`, `src/renderer/types/index.ts`). Default off. It has effect when
-   the mode is `compress` or `compress-early`. Reason: it changes what the model can call and
-   what it reads, so it is the user's decision, per agent, like the mode itself.
+   record (`src/shared/types.ts`, `src/renderer/types/index.ts`). It has effect when the mode is
+   `compress` or `compress-early`. On by default since 2026-12-25: the field's absence is on and
+   `false` is off (`isTokenProxyRetrievalOn()`). Reason: early mode without it saved about 0.1%
+   of tool output, so the user had to find a second switch before the mode did anything.
 5. **What it changes in compression.** In early mode, a request from a launch that carries the
-   tool is decided with the `full` profile under `verdictKey(text, 'full')` (the plain SHA-256,
-   shared with `compress` mode). A request from a launch without it keeps the `complete` profile
+   tool is decided with the `retrievable` profile under its own key: the `full` heuristics, then
+   the excerpt (`proxy/excerpt.ts`), and never the local model ("The excerpt" below). A request from a launch without it keeps the `complete` profile
    and its own key, exactly as before. Reason: the profile follows what THIS launch can do, so a
    lossy block is never sent to a model that cannot retrieve it, whatever an earlier launch of
-   the same conversation had. Two keys also mean the two kinds of launch never share a verdict.
+   the same conversation had. Separate keys also mean the kinds of launch never share a verdict.
 6. **The launch says it has the tool, through the host-issued launch binding.**
    `registerTokenProxyRecoveryLaunch()` and `recoveryFor` in `proxy/service.ts`, `launchBinding`
    on `TokenProxyTarget`, and `LocalRecoveryCapability` in `proxy/compress.ts` already carry a
@@ -3779,9 +3781,13 @@ launch plan, because the binding has to be in the base URL the plan hands the pr
 1. The bridge is reachable: the provider's MCP strategy is verified and the agent is local (no
    SSH). Claude through `maestro-p` is reachable too (see "The interactive Claude path and Codex"
    below).
-2. The gateway agent is the agent the bridge's run proof names (`baseSessionId`). An Auto Run
-   task (`{id}-batch-{ts}`) or a History synopsis (`{id}-synopsis-{ts}`) spawns under another id,
-   gets no bridge, and stays on `complete`.
+2. The launch is the agent's own work. An Auto Run task (`{id}-batch-{ts}`) and a History synopsis
+   (`{id}-synopsis-{ts}`) get the tool too, under a core-tools proof
+   (`pluginToolRunIdentity.issueCoreTools()`): it answers for the retrieve tool alone, and every
+   plugin path refuses it. The synopsis is why this matters. It resumes the conversation it
+   summarizes, so it must send the same bytes as the turn before it or it misses the provider's
+   cache for all of it. In two days of transcripts (2026-12-25), 668 synopses on the turn's own
+   model had a median context of 217,000 tokens and read 89% of it from the cache.
 3. No model source takes the gateway's place, and `agentHasTokenProxyRetrieval()` is true (the
    switch on, the proxy compressing for this local agent).
 4. `ensureTokenProxyForGateway()` has the proxy up, then `registerTokenProxyRecoveryLaunch()`
@@ -3797,6 +3803,21 @@ because the bridge refuses the next call once it is off: a switch turned off mid
 launch back to `complete` on the next request. The tool itself is offered by the bridge from the
 stored setting at `tools/list` time; the binding is what lets compression be lossy.
 
+**The excerpt (`proxy/excerpt.ts`).** A result still at or over `EXCERPT_MIN_TOKENS` after the
+heuristics is cut to about 2,000 characters from each end and up to 20 diagnostic lines from
+between them. It is cut from the original, and each gap is written as `[maestro: lines A-B
+omitted]`, so A and B are the `start_line` and `end_line` the tool takes.
+
+- **Only output, never text the model named.** `mayExcerpt()` allows a linked shell call or MCP
+  tool. A file read, and a line with `cat`, `sed`, `head`, `tail`, `git diff` or `git show` as a
+  command (not as a filter after a pipe), is decided with `complete`: a model that asked for that
+  text asks again at once, and one more request over a 120,000-token cached prefix costs about
+  12,000 input tokens.
+- **Measured (2026-12-25)** on 1,424 raw Bash results over 4,000 characters, each cut to the
+  30,000 characters a client keeps: 95 were excerpted, 75% smaller, and the whole set got 10%
+  smaller. 951 were exact reads and stayed whole. A flat 4,000-character cap on the same set
+  removes 55%, exact reads included; how often a model then asks again is not part of either number.
+
 **The interactive Claude path and Codex, checked against the real binaries (2026-11-11).**
 Claude Code 2.1.322, Codex CLI 0.167.1, darwin-arm64, no model call.
 
@@ -3807,7 +3828,7 @@ Claude Code 2.1.322, Codex CLI 0.167.1, darwin-arm64, no model call.
   builds `[maestro-p script, ...interactiveModeArgs, ...args]`, so the script path stays first.
   `maestro-p` lists `--mcp-config` as a variadic pass-through flag (`src/maestro-p/args.ts`); the
   inline JSON value does not look like a flag, so it is taken whole and forwarded. The skip is
-  removed, so an interactive launch gets the bridge, its binding, and the `full` profile like a
+  removed, so an interactive launch gets the bridge, its binding, and the lossy profile like a
   `--print` launch. Three checks:
   1. The real built `dist/cli/maestro-p.js`, given the desktop's exact line (`--mcp-config
 <json>` with a path that holds a space and a `--tab` argument inside the JSON, then
@@ -4028,7 +4049,7 @@ results, only over the threshold, the same bytes for the same content. Since 202
 never drops content, unless the launch carries the retrieve tool: without the tool it uses the
 `complete` heuristic profile under its own cache key (cache rule 6), because a model that never
 read the original cannot recover what a sample or a cut left out. A launch that carries the tool
-gets the `full` profile ([Retrieval](#retrieval-the-model-asks-for-an-original)). The measurement below predates that change; on its log (folded repeats) the output is the
+gets the `retrievable` profile ([Retrieval](#retrieval-the-model-asks-for-an-original)). The measurement below predates that change; on its log (folded repeats) the output is the
 same. `proxy_requests.mode` records
 an early request as `compress`, since that column says whether the body was shortened; the agent's
 mode is read from its record.

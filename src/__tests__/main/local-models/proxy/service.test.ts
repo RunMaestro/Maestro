@@ -710,16 +710,16 @@ describe("an agent's mode", () => {
 });
 
 describe('agentHasTokenProxyRetrieval', () => {
-	it('is true only for a local agent with retrieval on that the proxy compresses for', async () => {
+	it('is true for a local agent the proxy compresses for, unless its switch is off', async () => {
 		configure();
 		const port = await ensureTokenProxyPort();
 		const gatewayUrl = tokenProxyGatewayUrl(port, 'anthropic');
 		agents = [
-			{ id: 'early', gatewayUrl, tokenProxyMode: 'compress-early', tokenProxyRetrieval: true },
+			{ id: 'early', gatewayUrl, tokenProxyMode: 'compress-early' },
 			{ id: 'late', gatewayUrl, tokenProxyMode: 'compress', tokenProxyRetrieval: true },
-			// Kept on a passthrough agent, but it shortens nothing, so no tool.
-			{ id: 'pass', gatewayUrl, tokenProxyRetrieval: true },
-			{ id: 'off', gatewayUrl, tokenProxyMode: 'compress-early' },
+			// Passthrough shortens nothing, so no tool.
+			{ id: 'pass', gatewayUrl },
+			{ id: 'off', gatewayUrl, tokenProxyMode: 'compress-early', tokenProxyRetrieval: false },
 			{
 				id: 'other-gateway',
 				gatewayUrl: 'http://127.0.0.1:1/x',
@@ -1210,7 +1210,7 @@ describe('host-issued recovery launch bindings', () => {
 		// next request must not get a block only the tool could bring back.
 		agents = [{ ...agents[0], tokenProxyRetrieval: false }];
 		expect(options.recoveryFor?.(target)).toBeUndefined();
-		agents = [{ ...agents[0], tokenProxyRetrieval: true }];
+		agents = [{ ...agents[0], tokenProxyRetrieval: undefined }];
 		expect(options.recoveryFor?.(target)).toEqual({ kind: 'mcp-retrieve-tool' });
 		agents = [];
 		expect(options.recoveryFor?.(target)).toBeUndefined();

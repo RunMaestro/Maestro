@@ -47,6 +47,7 @@ import {
 	gatewayPointsAtTokenProxy,
 	holdsTokenProxyFields,
 	isCompressingTokenProxyMode,
+	isTokenProxyRetrievalOn,
 	OFF_TOKEN_PROXY_FIELDS,
 	parseTokenProxyRetrievalEdit,
 	resolveTokenProxyMode,
@@ -465,7 +466,7 @@ export type SetAgentTokenProxyRetrievalResult =
 	| { ok: false; error: string };
 
 /**
- * Turn retrieval on (`true`) or off (`false` / `null`) for one agent.
+ * Turn retrieval on (`true` / `null`, the default) or off (`false`) for one agent.
  *
  * On is refused unless the proxy compresses this agent's requests (`compress`
  * or `compress-early`): in any other mode nothing is shortened, so the switch
@@ -486,7 +487,7 @@ export async function setAgentTokenProxyRetrieval(
 	if (!edit.ok) return edit;
 	const { retrieval } = edit;
 
-	if (retrieval) {
+	if (value === true) {
 		const port = (await window.maestro.localModels.proxy.report()).status.port;
 		const mode = resolveTokenProxyMode({
 			gatewayUrl: session.gatewayUrl,
@@ -502,5 +503,5 @@ export async function setAgentTokenProxyRetrieval(
 		updateSessionWith(sessionId, (s) => ({ ...s, tokenProxyRetrieval: retrieval }));
 		await flushAgentToStore(sessionId);
 	}
-	return { ok: true, retrieval: retrieval === true };
+	return { ok: true, retrieval: isTokenProxyRetrievalOn(retrieval) };
 }

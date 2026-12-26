@@ -2361,7 +2361,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(result.error);
 					return;
 				}
-				updated.tokenProxyRetrieval = result.retrieval || undefined;
+				updated.tokenProxyRetrieval = result.retrieval ? undefined : false;
 			}
 
 			// The System One opt-out goes through the validator the Models tab switch

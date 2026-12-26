@@ -887,8 +887,8 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	addConfig('Gateway URL', agent.gatewayUrl ? dim(agent.gatewayUrl) : undefined);
 	addConfig('Token proxy mode', agent.tokenProxyMode ?? undefined);
-	// Shown only when on: off is the default.
-	if (agent.tokenProxyRetrieval) addConfig('Retrieval', 'on');
+	// Shown only when off: on is the default.
+	if (agent.tokenProxyRetrieval === false) addConfig('Retrieval', 'off');
 	// Shown only for an agent on a source: the provider's own model is the default.
 	if (agent.runOnProblem) {
 		addConfig('Model source', c('red', `unusable: ${agent.runOnProblem}`));

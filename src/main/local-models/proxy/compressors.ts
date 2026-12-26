@@ -109,7 +109,8 @@ const JSON_TABLE_MAX_ROWS = 2_000;
 const JSON_TABLE_MAX_COLUMNS = 64;
 const JSON_TABLE_MAX_CELLS = 16_384;
 
-function isDiagnosticLine(line: string): boolean {
+/** A line that names an error, a failure or a warning. */
+export function isDiagnosticLine(line: string): boolean {
 	return /\b(?:\w*(?:error|exception)|warn(?:ing)?|fatal|panic|fail(?:ed|ure)?)\b|^\s*(?:Caused by:|Traceback\b|During handling\b|The above exception\b)/i.test(
 		line
 	);
@@ -163,6 +164,15 @@ function repeatNote(period: number, repeats: number): string {
 
 function lineNote(cut: number): string {
 	return ` [maestro: ${cut} more characters on this line]`;
+}
+
+/** The first `keep` characters of a longer line, and a count of the rest. */
+export function cutLine(line: string, keep: number): string {
+	if (line.length <= keep) return line;
+	// Never between the halves of a surrogate pair.
+	const last = line.charCodeAt(keep - 1);
+	const end = last >= 0xd800 && last <= 0xdbff ? keep - 1 : keep;
+	return `${line.slice(0, end)}${lineNote(line.length - end)}`;
 }
 
 /**
@@ -787,10 +797,7 @@ export function truncateLongLines(text: string): string {
 	const shortened = lines.map((line, index) => {
 		if (line.length <= LONG_LINE_MAX_CHARS || important.has(index)) return line;
 		changed = true;
-		// Never between the halves of a surrogate pair.
-		const last = line.charCodeAt(LONG_LINE_KEEP_CHARS - 1);
-		const keep = last >= 0xd800 && last <= 0xdbff ? LONG_LINE_KEEP_CHARS - 1 : LONG_LINE_KEEP_CHARS;
-		return `${line.slice(0, keep)}${lineNote(line.length - keep)}`;
+		return cutLine(line, LONG_LINE_KEEP_CHARS);
 	});
 	return changed ? shortened.join('\n') : text;
 }

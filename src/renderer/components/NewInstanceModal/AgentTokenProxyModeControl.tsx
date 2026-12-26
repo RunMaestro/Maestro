@@ -32,6 +32,7 @@ import {
 } from '../../../shared/local-models/background-requests';
 import {
 	isCompressingTokenProxyMode,
+	isTokenProxyRetrievalOn,
 	resolveTokenProxyMode,
 	TOKEN_PROXY_NAME,
 	TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS,
@@ -124,7 +125,7 @@ export function AgentTokenProxyModeControl({
 					theme={theme}
 					agentId={agentId}
 					agentName={agentName}
-					on={storedRetrieval === true}
+					on={isTokenProxyRetrievalOn(storedRetrieval)}
 					pendingReason={pendingReason}
 				/>
 			)}
@@ -203,7 +204,7 @@ interface AgentTokenProxyRetrievalControlProps {
 	theme: Theme;
 	agentId: string;
 	agentName: string;
-	/** The agent's stored `tokenProxyRetrieval`. */
+	/** Whether the agent's stored `tokenProxyRetrieval` is on. */
 	on: boolean;
 	/** Why the choice must wait; the mode picker above already says it. */
 	pendingReason?: string;

@@ -126,13 +126,13 @@ export interface CompressionCachePruneOptions {
 /** Bound recovery work even when a requested line is absent or unusually long. */
 const ORIGINAL_RANGE_MAX_SCAN_BYTES = 64 * 1024 * 1024;
 
-/** Everything that can shorten a block: the heuristics, then the local model. */
-export type CompressorId = HeuristicCompressorId | 'model';
+/** Everything that can shorten a block: the heuristics, then the excerpt or the local model. */
+export type CompressorId = HeuristicCompressorId | 'excerpt' | 'model';
 
 interface VerdictBase {
 	/**
 	 * The cache key, in hex: the SHA-256 of the original text for the `full`
-	 * profile, and `verdictKey(text, 'complete')` in early mode. The marker's
+	 * profile, and `verdictKey(text, profile)` for the two others. The marker's
 	 * `sha256=` carries it, so it names the cache entry, not always the content.
 	 */
 	hash: string;
@@ -234,6 +234,7 @@ const COMPRESSOR_IDS: ReadonlySet<unknown> = new Set<CompressorId>([
 	'build-output',
 	'lint-output',
 	'json-table',
+	'excerpt',
 ]);
 
 /** The record file's shape, as far as every verdict shares it. */

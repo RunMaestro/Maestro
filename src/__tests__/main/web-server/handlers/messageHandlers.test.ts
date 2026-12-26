@@ -9308,6 +9308,26 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		expect(invokeTool).toHaveBeenCalledWith('acme/dostuff', { value: 1 }, { callerAgentId: null });
 	});
 
+	it('refuses every plugin tool to a core-tools proof', async () => {
+		vi.mocked(getActivePluginManager).mockReturnValue(verifiedManager());
+		const runToken = pluginToolRunIdentity.issueCoreTools('agent-a');
+		try {
+			handler.handleMessage(client, {
+				type: 'plugins_call_tool',
+				toolId: 'acme/dostuff',
+				args: {},
+				runToken,
+			});
+			await vi.waitFor(() =>
+				expect(lastResult()).toMatchObject({ ok: false, error: 'PLUGIN_DENIED' })
+			);
+			expect(sandboxInvokeTool).not.toHaveBeenCalled();
+			expect(invokeTool).not.toHaveBeenCalled();
+		} finally {
+			pluginToolRunIdentity.revoke(runToken);
+		}
+	});
+
 	it('binds tool identity to a run proof, ignoring forged model arguments and tabId', async () => {
 		vi.mocked(getActivePluginManager).mockReturnValue(verifiedManager());
 		sandboxInvokeTool.mockResolvedValue({ done: true });

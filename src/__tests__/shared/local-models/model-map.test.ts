@@ -435,7 +435,6 @@ describe('tasksInheritingModelMapRole', () => {
 			'tab-naming',
 			'ai-command',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'auto-drive',
 			'refusal-check',
@@ -463,7 +462,6 @@ describe('tasksInheritingModelMapRole', () => {
 		expect(tasksInheritingModelMapRole(assignments, 'housekeeping')).toEqual([
 			'tab-summary',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'auto-drive',
 			'refusal-check',

@@ -41,6 +41,28 @@ describe('PluginToolRunIdentity', () => {
 		expect(runs.resolve(b)).toEqual({ callerAgentId: 'agent-b' });
 	});
 
+	it('names the agent of a core-tools proof to core tools only, until it is revoked', () => {
+		const identity = new PluginToolRunIdentity();
+		const token = identity.issueCoreTools('agent-a');
+
+		expect(identity.isCoreToolsOnly(token)).toBe(true);
+		expect(identity.resolveCoreToolsCaller(token)).toBe('agent-a');
+		// Every plugin path resolves a caller through one of these.
+		expect(identity.resolve(token)).toEqual({ callerAgentId: null });
+		expect(() => identity.resolveVerified(token)).toThrow();
+		// Refusing it there must not have revoked it.
+		expect(identity.resolveCoreToolsCaller(token)).toBe('agent-a');
+
+		identity.revoke(token);
+		expect(identity.resolveCoreToolsCaller(token)).toBeNull();
+		expect(identity.isCoreToolsOnly(token)).toBe(false);
+
+		const ordinary = identity.issue('agent-b');
+		expect(identity.isCoreToolsOnly(ordinary)).toBe(false);
+		expect(identity.resolveCoreToolsCaller(ordinary)).toBe('agent-b');
+		identity.revoke(ordinary);
+	});
+
 	it('expires a proof even when its bridge remains connected', () => {
 		vi.useFakeTimers();
 		try {

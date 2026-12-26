@@ -614,29 +614,30 @@ describe('remoteUpdateSessionConfig - retrieval', () => {
 
 	it('turns it on through the service and carries what it stored', async () => {
 		gatewayService.setAgentTokenProxyRetrieval.mockResolvedValue({ ok: true, retrieval: true });
-		const session = makeSession({ gatewayUrl: onProxy, tokenProxyMode: 'compress-early' });
+		const session = makeSession({
+			gatewayUrl: onProxy,
+			tokenProxyMode: 'compress-early',
+			tokenProxyRetrieval: false,
+		});
 
 		const updated = await applyPatch(session, { tokenProxyRetrieval: true });
 
 		expect(gatewayService.setAgentTokenProxyRetrieval).toHaveBeenCalledWith(session.id, true);
-		expect(updated.tokenProxyRetrieval).toBe(true);
+		// On is the field's absence.
+		expect('tokenProxyRetrieval' in updated).toBe(true);
+		expect(updated.tokenProxyRetrieval).toBeUndefined();
 	});
 
-	it('turns it off on null, which removes the field', async () => {
+	it('stores false when it is turned off', async () => {
 		gatewayService.setAgentTokenProxyRetrieval.mockResolvedValue({ ok: true, retrieval: false });
 
 		const updated = await applyPatch(
-			makeSession({
-				gatewayUrl: onProxy,
-				tokenProxyMode: 'compress-early',
-				tokenProxyRetrieval: true,
-			}),
-			{ tokenProxyRetrieval: null }
+			makeSession({ gatewayUrl: onProxy, tokenProxyMode: 'compress-early' }),
+			{ tokenProxyRetrieval: false }
 		);
 
-		expect(gatewayService.setAgentTokenProxyRetrieval).toHaveBeenCalledWith('session-1', null);
-		expect('tokenProxyRetrieval' in updated).toBe(true);
-		expect(updated.tokenProxyRetrieval).toBeUndefined();
+		expect(gatewayService.setAgentTokenProxyRetrieval).toHaveBeenCalledWith('session-1', false);
+		expect(updated.tokenProxyRetrieval).toBe(false);
 	});
 
 	it('reports the reason the service refused, and writes nothing', async () => {
@@ -665,7 +666,7 @@ describe('remoteUpdateSessionConfig - retrieval', () => {
 			return { ok: true, retrieval: true };
 		});
 
-		const updated = await applyPatch(makeSession(), {
+		const updated = await applyPatch(makeSession({ tokenProxyRetrieval: false }), {
 			tokenProxyRetrieval: true,
 			tokenProxyMode: 'compress-early',
 		});
@@ -674,7 +675,8 @@ describe('remoteUpdateSessionConfig - retrieval', () => {
 		expect(updated).toMatchObject({
 			gatewayUrl: onProxy,
 			tokenProxyMode: 'compress-early',
-			tokenProxyRetrieval: true,
+			// On is the field's absence.
+			tokenProxyRetrieval: undefined,
 		});
 	});
 
