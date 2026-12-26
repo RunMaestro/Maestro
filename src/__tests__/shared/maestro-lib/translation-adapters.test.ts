@@ -32,6 +32,7 @@ import {
 	TRANSLATION_PROVIDER_VERSIONS,
 	getDeclaredTranslationDirection,
 } from '../../../shared/maestro-lib/translation/support';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const identity = {
 	provider: 'claude-code' as const,
@@ -169,7 +170,7 @@ describe('destination native projections', () => {
 			const external = path.join(root, 'external');
 			await fs.mkdir(accountRoot);
 			await fs.mkdir(external);
-			await fs.symlink(external, path.join(accountRoot, 'sessions'), 'dir');
+			await fs.symlink(external, path.join(accountRoot, 'sessions'), 'junction');
 			const request = vi.fn().mockResolvedValue({
 				thread: { id: 'native', path: path.join(accountRoot, 'sessions', 'native.jsonl') },
 			});
@@ -497,23 +498,37 @@ describe('Grok native reader, projection and staging', () => {
 				readGrokSessionSnapshot({ ...a, provider: 'claude-code' as never }, 'sess')
 			).rejects.toThrow('Not a Grok');
 
-			// A transcript linked to a file outside the account is never followed.
-			const outside = path.join(root, 'outside.jsonl');
-			await fs.writeFile(outside, '{"type":"user","content":"SYNTHETIC-OUTSIDE"}\n');
-			const linked = await writeSession(a.accountRoot, 'linked', []);
-			await fs.rm(path.join(linked, 'chat_history.jsonl'));
-			await fs.symlink(outside, path.join(linked, 'chat_history.jsonl'));
-			await expect(readGrokSessionSnapshot(a, 'linked')).rejects.toThrow('symlink');
-
 			// A sessions folder linked to another account reads nothing from it.
 			const c = account('grok-c');
 			await fs.mkdir(c.accountRoot);
-			await fs.symlink(path.join(b.accountRoot, 'sessions'), path.join(c.accountRoot, 'sessions'));
+			await fs.symlink(
+				path.join(b.accountRoot, 'sessions'),
+				path.join(c.accountRoot, 'sessions'),
+				'junction'
+			);
 			await expect(readGrokSessionSnapshot(c, 'sess')).rejects.toThrow('symlink');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(!canCreateFileSymlink)(
+		'never follows a transcript linked to a file outside the account',
+		async () => {
+			const { root, account, writeSession } = await grokFixture();
+			try {
+				const a = account('grok-a');
+				const outside = path.join(root, 'outside.jsonl');
+				await fs.writeFile(outside, '{"type":"user","content":"SYNTHETIC-OUTSIDE"}\n');
+				const linked = await writeSession(a.accountRoot, 'linked', []);
+				await fs.rm(path.join(linked, 'chat_history.jsonl'));
+				await fs.symlink(outside, path.join(linked, 'chat_history.jsonl'));
+				await expect(readGrokSessionSnapshot(a, 'linked')).rejects.toThrow('symlink');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 
 	it('stages a Claude conversation as a new Grok session that reads back with linkage intact', async () => {
 		const { root, projectRoot, account } = await grokFixture();

@@ -545,7 +545,7 @@ module.exports = {
 		);
 		const outside = makeTempDir('crew-sym-outside-');
 		const symOverride = path.join(tmpDir, 'sym-override');
-		fs.symlinkSync(outside.dir, symOverride);
+		fs.symlinkSync(outside.dir, symOverride, 'junction');
 		try {
 			expect(() => service.updateSettings({ reposDirOverride: symOverride })).toThrow(
 				/Invalid reposDirOverride/

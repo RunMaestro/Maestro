@@ -1104,7 +1104,7 @@ describe('exportCueBundle - Grok resources', () => {
 		write(path.join(grokRoot, '.grok/skills/triage/SKILL.md'), '---\nname: triage\n---\n');
 		write(path.join(grokRoot, '.grok/skills/triage/run.sh'), '#!/bin/sh\necho hi\n');
 		write(path.join(grokRoot, '.grok/skills/loose.md'), 'not a folder\n');
-		fs.symlinkSync(outside, path.join(grokRoot, '.grok/skills/linked'));
+		fs.symlinkSync(outside, path.join(grokRoot, '.grok/skills/linked'), 'junction');
 		write(path.join(grokRoot, '.agents/skills/lint/SKILL.md'), '---\nname: lint\n---\n');
 		write(path.join(grokRoot, '.grok/rules/style.md'), 'rule\n');
 		write(path.join(grokRoot, '.grok/agents/helper.md'), 'agent\n');

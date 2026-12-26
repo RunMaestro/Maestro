@@ -28,6 +28,7 @@ import {
 	RemoteDiscoveryError,
 	type RemoteHostDiscovery,
 } from '../../../../shared/maestro-lib/client/remote-discovery';
+import { canCreateFileSymlink } from '../../../helpers/symlink';
 import { isWindows } from '../../../../shared/platformDetection';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
@@ -174,42 +175,45 @@ describe('the local bundle', () => {
 		}
 	});
 
-	it('discovers symlinked maestro-cli-commands.cjs chunks and packs their real file contents', async () => {
-		const targetDir = path.join(tmp, 'symlink-target');
-		const targetChunk = path.join(targetDir, 'real-commands.cjs');
-		const chunkLink = path.join(tmp, 'app', 'maestro-cli-commands.cjs');
-		fs.mkdirSync(targetDir, { recursive: true });
-		fs.writeFileSync(targetChunk, 'module.exports = { runtime: true };\n');
-		fs.symlinkSync(targetChunk, chunkLink);
-		try {
-			const found = resolveLocalCliBundle(bundle.cliFile, '1.0.0');
-			expect(found.companions).toEqual([{ file: chunkLink, name: 'maestro-cli-commands.cjs' }]);
+	it.skipIf(!canCreateFileSymlink)(
+		'discovers symlinked maestro-cli-commands.cjs chunks and packs their real file contents',
+		async () => {
+			const targetDir = path.join(tmp, 'symlink-target');
+			const targetChunk = path.join(targetDir, 'real-commands.cjs');
+			const chunkLink = path.join(tmp, 'app', 'maestro-cli-commands.cjs');
+			fs.mkdirSync(targetDir, { recursive: true });
+			fs.writeFileSync(targetChunk, 'module.exports = { runtime: true };\n');
+			fs.symlinkSync(targetChunk, chunkLink);
+			try {
+				const found = resolveLocalCliBundle(bundle.cliFile, '1.0.0');
+				expect(found.companions).toEqual([{ file: chunkLink, name: 'maestro-cli-commands.cjs' }]);
 
-			const archive = await packLocalCliBundle(found);
-			const tar = zlib.gunzipSync(archive);
-			let foundRegularChunk = false;
-			for (let offset = 0; offset + 512 <= tar.length; ) {
-				const header = tar.subarray(offset, offset + 512);
-				if (header.every((byte) => byte === 0)) break;
-				const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
-				const size =
-					parseInt(header.subarray(124, 136).toString('utf8').replace(/\0.*$/s, ''), 8) || 0;
-				const typeflag = String.fromCharCode(header[156]);
-				if (name === 'maestro-cli-commands.cjs') {
-					// Must be packed as a regular file (not a tar symlink '2'), with real contents.
-					expect(typeflag).not.toBe('2');
-					const body = tar.subarray(offset + 512, offset + 512 + size).toString('utf8');
-					expect(body).toContain('runtime: true');
-					foundRegularChunk = true;
+				const archive = await packLocalCliBundle(found);
+				const tar = zlib.gunzipSync(archive);
+				let foundRegularChunk = false;
+				for (let offset = 0; offset + 512 <= tar.length; ) {
+					const header = tar.subarray(offset, offset + 512);
+					if (header.every((byte) => byte === 0)) break;
+					const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
+					const size =
+						parseInt(header.subarray(124, 136).toString('utf8').replace(/\0.*$/s, ''), 8) || 0;
+					const typeflag = String.fromCharCode(header[156]);
+					if (name === 'maestro-cli-commands.cjs') {
+						// Must be packed as a regular file (not a tar symlink '2'), with real contents.
+						expect(typeflag).not.toBe('2');
+						const body = tar.subarray(offset + 512, offset + 512 + size).toString('utf8');
+						expect(body).toContain('runtime: true');
+						foundRegularChunk = true;
+					}
+					offset += 512 + Math.ceil(size / 512) * 512;
 				}
-				offset += 512 + Math.ceil(size / 512) * 512;
+				expect(foundRegularChunk).toBe(true);
+			} finally {
+				fs.rmSync(chunkLink, { force: true });
+				fs.rmSync(targetDir, { recursive: true, force: true });
 			}
-			expect(foundRegularChunk).toBe(true);
-		} finally {
-			fs.rmSync(chunkLink, { force: true });
-			fs.rmSync(targetDir, { recursive: true, force: true });
 		}
-	});
+	);
 
 	it('refuses a local bundle whose maestro-cli.js references a missing runtime chunk', () => {
 		const brokenDir = path.join(tmp, 'missing-chunk-bundle');

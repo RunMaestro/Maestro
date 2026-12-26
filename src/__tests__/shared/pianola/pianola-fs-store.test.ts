@@ -361,7 +361,7 @@ describe('portfolio files', () => {
 		vi.spyOn(Date, 'now').mockReturnValue(1234);
 		const tempNames = new Set<string>();
 		const recordRename = (from: fs.PathLike, to: fs.PathLike): void => {
-			tempNames.add(String(from));
+			if (String(from).endsWith('.tmp')) tempNames.add(String(from));
 			renameOverride = null;
 			try {
 				fs.renameSync(from, to);
@@ -594,6 +594,22 @@ describe('portfolio files', () => {
 		expect(store.updateAsks(() => [])).toEqual([]);
 		expect(fs.existsSync(lock)).toBe(false);
 		expect(store.readAsks()).toEqual([]);
+	});
+	it('frees the lock for the next writer while a waiting process still has it open', () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-open-lock-'));
+		dirs.push(dir);
+		const store = createPianolaFsStore({ resolveDir: () => dir, indent: 2, trailingNewline: true });
+		const lock = path.join(dir, 'maestro-pianola-asks.json.lock');
+		let waiter: number | undefined;
+		store.updateAsks((asks) => {
+			waiter = fs.openSync(lock, 'r');
+			return asks;
+		});
+		try {
+			expect(store.updateAsks((asks) => asks)).toEqual([]);
+		} finally {
+			fs.closeSync(waiter!);
+		}
 	});
 	it('times out without reclaiming a stale lock still owned by a live process', () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-live-lock-'));
