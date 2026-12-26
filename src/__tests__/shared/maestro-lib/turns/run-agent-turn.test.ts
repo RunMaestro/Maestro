@@ -2403,10 +2403,15 @@ describe('runAgentTurn: a refused effort', () => {
 	});
 });
 
-/** Poll until `done`, for a removal or child teardown that happens after the turn settles. */
-async function waitUntil(done: () => boolean, timeoutMs = 2000): Promise<void> {
+/**
+ * Poll until `done`, for what a real child process or the teardown after it brings about. Fails
+ * when it never happens. A process start can take seconds on a busy machine, so the limit only
+ * has to stay below that of the test.
+ */
+async function waitUntil(done: () => boolean, timeoutMs = 8000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
-	while (!done() && Date.now() < deadline) {
+	while (!done()) {
+		if (Date.now() >= deadline) throw new Error(`Still waiting after ${timeoutMs} ms: ${done}`);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }
@@ -2661,10 +2666,10 @@ describe('Codex app-server transport', () => {
 			}
 			const pid = entry.run.pid;
 			if (!pid) continue;
-			await waitUntil(() => !isProcessAlive(pid), 2000);
+			await waitUntil(() => !isProcessAlive(pid), 2000).catch(() => {});
 			if (isProcessAlive(pid)) {
 				entry.run.terminate();
-				await waitUntil(() => !isProcessAlive(pid), 5000);
+				await waitUntil(() => !isProcessAlive(pid), 5000).catch(() => {});
 			}
 		}
 	});
