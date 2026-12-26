@@ -109,6 +109,52 @@ describe('dispatch command', () => {
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 
+	describe('--unless-auto-drive', () => {
+		const autoDrive = { enabled: true, instructions: 'If it is cheap, go ahead.' };
+
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		});
+
+		it('sends nothing while Auto Drive answers for the agent', async () => {
+			vi.mocked(getSessionById).mockReturnValueOnce({ id: 'agent-abc-123', autoDrive } as never);
+			const result = await runDispatch('agent-abc', 'Yes', { tab: 'tab-1', unlessAutoDrive: true });
+			expect(result).toMatchObject({ success: false, code: 'AUTO_DRIVE_ON' });
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['the switch is off', { ...autoDrive, enabled: false }, true],
+			['the flag is absent', autoDrive, undefined],
+		])('sends when %s', async (_label, stored, unlessAutoDrive) => {
+			vi.mocked(getSessionById).mockReturnValueOnce({
+				id: 'agent-abc-123',
+				autoDrive: stored,
+			} as never);
+			const sendCommand = vi.fn().mockResolvedValue({ success: true, tabId: 'tab-1' });
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			const result = await runDispatch('agent-abc', 'Yes', { tab: 'tab-1', unlessAutoDrive });
+			expect(result.success).toBe(true);
+			expect(sendCommand).toHaveBeenCalled();
+		});
+
+		it.each([
+			['--queue', { queue: true }],
+			['--held', { held: true }],
+			['--shell', { shell: true }],
+		])('rejects %s, which would outlive the check', async (_label, options) => {
+			const result = await runDispatch('agent-abc', 'Yes', {
+				tab: 'tab-1',
+				unlessAutoDrive: true,
+				...options,
+			});
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('--if-last-message', () => {
 		it('sends the guarded message type, which a desktop without the guard rejects', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');

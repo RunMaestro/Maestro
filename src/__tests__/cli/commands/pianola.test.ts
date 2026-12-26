@@ -290,6 +290,8 @@ describe('Pianola handoff prompt', () => {
 		const end = prompt.indexOf('END UNTRUSTED AGENT CONTENT');
 		expect(prompt.indexOf(command)).toBeGreaterThan(start);
 		expect(prompt.lastIndexOf(command)).toBeLessThan(end);
+		// The manager may take minutes: Auto Drive can be switched on before it answers
+		expect(prompt).toContain('--tab tab --unless-auto-drive --background');
 		// A row with no payload stays one plain line
 		expect(prompt).toContain('[user] Clean up\n[tool] Bash\n');
 	});

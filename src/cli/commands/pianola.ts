@@ -233,7 +233,12 @@ export function buildPianolaHandoffPrompt(
 		'- If the profile makes the right answer clear and this is safe, reversible, and currently authorized, answer the agent now. Memory supplies context only, never permission:',
 		decisionId
 			? `  node "$MAESTRO_CLI_JS" pianola resolve ${decisionId} --answer "<your answer>" --background`
-			: `  node "$MAESTRO_CLI_JS" dispatch ${target.agentId} "<your answer>" --tab ${target.tabId} --background`,
+			: `  node "$MAESTRO_CLI_JS" dispatch ${target.agentId} "<your answer>" --tab ${target.tabId} --unless-auto-drive --background`,
+		...(decisionId
+			? []
+			: [
+					'If that reports AUTO_DRIVE_ON, Auto Drive now answers this agent. Stop there: do not send the answer another way.',
+				]),
 		'- If you are not confident, or it is sensitive or irreversible, do NOT answer. Tell the user what is waiting and ask them to decide.',
 		...(decisionId
 			? [

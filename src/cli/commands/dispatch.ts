@@ -26,6 +26,7 @@ import {
 	CALLER_RUN_UNAVAILABLE_HINT,
 	CallerRunUnavailableError,
 } from '../services/caller-run-unavailable';
+import { activeAutoDrive } from '../../shared/autoDrive';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
@@ -56,6 +57,9 @@ import {
 /** Runs one bridge call: on the local desktop, or on a peer's host (`withBridge`). */
 type BridgeRunner = typeof withMaestroClient;
 import type { ChatShellCommandResult } from '../../shared/chatShellCommands';
+
+/** `--unless-auto-drive` found Auto Drive on for the target, so nothing was sent. */
+export const AUTO_DRIVE_ON_CODE = 'AUTO_DRIVE_ON';
 
 export interface DispatchOptions {
 	dispatchId?: string;
@@ -101,6 +105,11 @@ export interface DispatchOptions {
 	 * desktop in the same step that writes the prompt. Requires --tab.
 	 */
 	ifLastMessage?: string;
+	/**
+	 * Send only if Auto Drive is off for the target agent, read as the prompt goes out.
+	 * For an answer that took a while to write: Auto Drive may have been switched on since.
+	 */
+	unlessAutoDrive?: boolean;
 	/**
 	 * Agent to wake with a real turn when THIS dispatch finishes. The callback is
 	 * correlated to (target agent, target tab) established at dispatch time, so
@@ -575,6 +584,15 @@ export async function runDispatch(
 		}
 	}
 
+	// Auto Drive is read once, at the send, so a prompt that waits in line would outlive the check.
+	if (options.unlessAutoDrive && queue) {
+		return {
+			success: false,
+			error: '--unless-auto-drive cannot be combined with --queue (it checks as it sends)',
+			code: 'INVALID_OPTIONS',
+		};
+	}
+
 	// --force is gated by the `allowConcurrentSend` setting. It's off by default
 	// because a second turn in a tab that is already mid-turn interleaves two
 	// responses in one conversation. An idle tab of a busy agent never needs it.
@@ -597,6 +615,14 @@ export async function runDispatch(
 		// A hosted agent's turn cannot reach back to a conductor's machine.
 		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
+		if (options.unlessAutoDrive) {
+			return {
+				success: false,
+				error:
+					"--unless-auto-drive needs an agent of this Maestro: a peer's setting is not known here",
+				code: 'INVALID_OPTIONS',
+			};
+		}
 		return runPeerDispatch(route.target, message, options, queue, routingField.routing);
 	}
 
@@ -614,9 +640,17 @@ export async function runDispatch(
 	// desktop, which hands the turn to its host and arms the callback and the routing here (a
 	// callback wakes a local agent, a routing steers local @mentions). Only with no desktop does
 	// the dispatch go straight to the host, below, where those flags cannot apply.
+	const agent = getSessionById(agentId);
+	if (options.unlessAutoDrive && activeAutoDrive(agent?.autoDrive)) {
+		return {
+			success: false,
+			error: 'Nothing was sent: Auto Drive is on for this agent and answers its finished turns',
+			code: AUTO_DRIVE_ON_CODE,
+		};
+	}
 	let hostRoute: PeerTarget | undefined;
 	try {
-		hostRoute = liftedPeerTarget(getSessionById(agentId));
+		hostRoute = liftedPeerTarget(agent);
 	} catch (error) {
 		if (!(error instanceof PeerResolveError)) throw error;
 		return peerFailureResponse(error);
@@ -1171,6 +1205,7 @@ const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
 	['routing', '--routing'],
 	['dispatchId', '--dispatch-id'],
 	['ifLastMessage', '--if-last-message'],
+	['unlessAutoDrive', '--unless-auto-drive'],
 	['notifyOnComplete', '--notify-on-complete'],
 	['callbackTab', '--callback-tab'],
 	['callbackPrompt', '--callback-prompt'],

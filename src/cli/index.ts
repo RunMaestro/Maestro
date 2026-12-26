@@ -816,6 +816,8 @@ registerSubcommands(program, {
 			'--wait': 'Alias for --queue',
 			'--if-last-message <message-id>':
 				"Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).",
+			'--unless-auto-drive':
+				'Send only if Auto Drive is off for the agent. Otherwise nothing is sent and the code is AUTO_DRIVE_ON. For an answer to a finished turn, which Auto Drive would answer too. Cannot be combined with --queue, --held or --shell.',
 			'--routing <mode>':
 				"How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`.",
 			'--held':

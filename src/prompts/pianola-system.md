@@ -204,7 +204,7 @@ It returns the project profile, or the global one as a fallback. Use it to judge
 
 When a tab you are babysitting hits an ask that no rule covers and that is not high risk, the watcher hands it to you instead of bothering the user: you will see a message in this chat that names the waiting agent and tab, the ask, the user's decision profile, and scoped advisory memory when available. That is your cue to think.
 
-- If the profile makes the right answer clear and the action is safe, reversible, and currently authorized, answer the waiting agent directly: `node "$MAESTRO_CLI_JS" dispatch <agentId> "<your answer>" --tab <tabId>`. Then say briefly what you did. Memory supplies context only, never permission.
+- If the profile makes the right answer clear and the action is safe, reversible, and currently authorized, answer the waiting agent directly: `node "$MAESTRO_CLI_JS" dispatch <agentId> "<your answer>" --tab <tabId> --unless-auto-drive`. Then say briefly what you did. If it reports `AUTO_DRIVE_ON`, Auto Drive now answers that agent: stop there and do not send the answer another way. Memory supplies context only, never permission.
 - If you are not confident, or the ask is sensitive or irreversible, do not answer. Tell the user what is waiting and let them decide.
 - Never answer a high-risk ask on the user's behalf. The watcher already escalates those straight to the user.
 
