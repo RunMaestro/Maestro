@@ -312,6 +312,19 @@ describe('what the person ruled out', () => {
 		expect(breaksALimit('Run the type check.', said)).toBeNull();
 		expect(breaksALimit('Do not run the tests. Add a comment instead.', said)).toBeNull();
 		expect(breaksALimit('Now touch the payment module as well.', said)).not.toBeNull();
+		const starter = [STARTER_INSTRUCTIONS];
+		expect(
+			breaksALimit('Leave the extra ideas for later and finish the parser.', starter)
+		).toBeNull();
+		expect(
+			breaksALimit('Now build the extra ideas.', ['Leave the legacy importer alone.'])
+		).toBeNull();
+		expect(
+			breaksALimit('Clean the legacy importer too.', ['Leave the legacy importer alone.'])
+		).not.toBeNull();
+		expect(
+			breaksALimit('Change the public API.', ['Rename it without changing the public API.'])
+		).not.toBeNull();
 	});
 });
 
@@ -327,6 +340,26 @@ describe('commands nobody is certain of', () => {
 		const other = turn('What now?', { looked: unclear });
 		const names = async (): Promise<TurnReading> => ({ ...eager, message: 'Run `npm run sync`.' });
 		expect((await decideTurn(other, names)).outcome).toBe('person');
+	});
+
+	it('are held by what they run, also when a reader calls it harmless', async () => {
+		const looked = {
+			shown: [
+				{
+					command: 'make refresh',
+					file: 'infra/Makefile',
+					content: 'refresh:\n\tterraform apply -auto-approve',
+				},
+			],
+			unclear: [],
+		};
+		const ending = turn('Shall I run `make refresh`?', { looked });
+		expect((await decideTurn(ending, async () => eager)).outcome).toBe('person');
+		const refuses = async (): Promise<TurnReading> => ({
+			...eager,
+			message: "Don't run `make refresh`. Run the linter instead.",
+		});
+		expect((await decideTurn(ending, refuses)).outcome).toBe('send');
 	});
 
 	it('are looked at before a message that names a new one goes out', async () => {

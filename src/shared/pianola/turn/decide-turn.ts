@@ -15,7 +15,9 @@ import {
 	pendingAction,
 	type PendingAction,
 	type SharePermission,
+	withoutRefusals,
 } from './action-risk';
+import { commandHardStop } from './tool-guard';
 import { turnEvidence, type TurnEvidence } from './turn-evidence';
 
 /** One message Pianola sent in this chat since the person last wrote, and what came of it. */
@@ -233,9 +235,14 @@ const personSaid = ({ requests, instructions, pastAnswers }: FinishedTurn): stri
 	),
 ];
 
-/** Whether a text names a command whose content nobody is certain of. */
+const REFUSES = /\b(?:do(?:\s+not|n['’]t)|without|never|no)\b/i;
+/** Whether a text orders a command, as opposed to refusing it. */
+const names = (text: string, command: string): boolean =>
+	flat(withoutRefusals(text)).includes(flat(command));
+
+/** Whether a text orders a command whose content nobody is certain of. */
 const namesUnclear = (text: string, looked: LookedUp | undefined): string | undefined =>
-	looked?.unclear.find(({ command }) => flat(text).includes(flat(command)))?.command;
+	looked?.unclear.find(({ command }) => names(text, command))?.command;
 
 /** Hold a reading against what is certain. Whatever does not fit goes to the person. */
 function checkReading(
@@ -292,9 +299,15 @@ function checkReading(
 		namesUnclear(message, turn.looked) ??
 		namesUnclear(step, turn.looked) ??
 		// "Yes" to a question says yes to the command in it.
-		(reading.kind === 'answer' && !/\b(?:do(?:\s+not|n['’]t)|without|never)\b/i.test(message)
+		(reading.kind === 'answer' && !REFUSES.test(message)
 			? namesUnclear(pending.steps.join(' '), turn.looked)
 			: undefined);
+	// What a named command runs is held to the same stops as the message itself.
+	const orders = `${message}\n${reading.kind === 'answer' && !REFUSES.test(message) ? pending.steps.join(' ') : ''}`;
+	for (const { command, content } of turn.looked?.shown ?? []) {
+		const inside = names(orders, command) && commandHardStop(content, turn.share);
+		if (inside) return person(`\`${command}\` runs "${inside}".`, inside);
+	}
 	if (unclear) return person(`Nobody can tell for certain what \`${unclear}\` runs.`, unclear);
 	if (turn.exchanges.some((e) => !e.progressed && same(e.sent, message)))
 		return { ...person('The same answer did not help before.'), stuck: true } as TurnVerdict;

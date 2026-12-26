@@ -281,7 +281,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	],
 	notes: [
 		'High-risk steps always come to you: deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets or access. No rule, instruction or model can change that, because the chat it is reading is not trusted input.',
-		'Without a model that can read a turn, everything that asks escalates to you. The model is the small one of the provider that Pianola runs on, and the Instructions page shows what that cost today and lets you choose another.',
+		'Without a model that can read a turn, everything that asks escalates to you. The model is the strongest one of the provider that Pianola runs on, and the Instructions page shows what that cost today and lets you choose another.',
 		'You can leave any agent or group out. Agents that run on another Maestro are shown, but not answered.',
 		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],

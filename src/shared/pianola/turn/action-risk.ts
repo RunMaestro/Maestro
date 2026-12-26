@@ -171,13 +171,13 @@ const RULED_OUT = new RegExp(
 /** Lists only count as ruled out when "or" closes them: "don't deploy, merge it" merges. */
 const CLOSED_LIST = /,[^,]*\b(?:or|nor)\b[^,]*$|^[^,]*$/i;
 
+/** A message without what it refuses. */
+export const withoutRefusals = (message: string): string =>
+	message.replace(RULED_OUT, (whole) => (CLOSED_LIST.test(whole) ? ' ' : whole));
+
 /** The same for a message Pianola is about to send, where a refusal names what it refuses. */
-export function ordersHardStop(message: string, share?: SharePermission | null): HardStop | null {
-	return hardStopIn(
-		message.replace(RULED_OUT, (whole) => (CLOSED_LIST.test(whole) ? ' ' : whole)),
-		share
-	);
-}
+export const ordersHardStop = (message: string, share?: SharePermission | null): HardStop | null =>
+	hardStopIn(withoutRefusals(message), share);
 
 /**
  * Anything but a plain push of the own branch to its own remote. Commands are held to a
@@ -455,7 +455,7 @@ const stems = (text: string): string[] =>
 		.map(stem);
 
 const PROHIBITS =
-	/\b(?:do(?:\s+not|n['’]t)|never|must\s+not|mustn['’]t|may\s+not|should\s+not|shouldn['’]t|without|not\s+allowed\s+to|stay\s+away\s+from|keep\s+(?:away\s+from|out\s+of)|leave)\s+([^.,;:\n!?()]{3,120})/gi;
+	/\b(?:do(?:\s+not|n['’]t)|never|must\s+not|mustn['’]t|may\s+not|should\s+not|shouldn['’]t|without(?=\s+\w+ing\b)|not\s+allowed\s+to|stay\s+away\s+from|keep\s+(?:away\s+from|out\s+of)|leave(?=[^.\n]{1,60}\b(?:alone|to\s+me|as\s+(?:it|they|is))\b))\s+([^.,;:\n!?()]{3,120})/gi;
 
 /**
  * Whether a message orders what the person ruled out in their own words. The reader is
@@ -465,6 +465,8 @@ const PROHIBITS =
 export function breaksALimit(message: string, personSaid: readonly string[]): string | null {
 	const orders = message
 		.replace(RULED_OUT, ' ')
+		// "Leave X", "skip X" and "keep X" do nothing to X.
+		.replace(/\b(?:leave|leaving|skip|skipping|keep|keeping)\b[^.;:\n!?]*/gi, ' ')
 		.split(/[.;\n!?]+/)
 		.map((sentence) => new Set(stems(sentence)));
 	for (const text of personSaid)

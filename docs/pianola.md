@@ -32,15 +32,30 @@ A choice that can be changed later, such as a color or a library, is made withou
 
 Deploying, publishing, merging, force pushing, pushing to a shared branch, deleting data or history, spending money, messaging people, and anything with secrets or access. So does a retry of something that reached the outside and stopped halfway. No instruction, rule or model lifts this. When nobody can tell what a step does, it comes to you as well.
 
-There is one permission you can give: pushing the chat's own feature branch and opening its pull request. It takes your words in the instructions (the starter text has the line, and you can remove it), a branch Pianola can prove to be a feature branch, and an agent on this machine.
+There is one permission you can give: pushing the chat's own feature branch and opening its pull request. It takes your words in the saved instructions, and they have to say just that, without a condition. The page shows under the text whether they do. The rest has to be shown by the repository: the branch was made in this chat or by Maestro for this agent, nobody else's commits are on it, a plain push goes to the same name on the only remote, and no workflow or hook that deploys or merges starts from it. If any of that is not certain, the push comes to you.
 
 ### How a turn is decided
 
-A finished turn is never answered because no risky word was found. A model reads it first: what the next step is, what it does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the scripts and commands named in the turn contain. Only a step without outside effects goes on. The message itself is then checked once more. Without a model, everything that asks waits for you.
+Pianola never writes a message without a model that read the turn. The model says what is still open, what you ruled out, what the next step is, what that does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the commands named in the turn would run: Maestro follows them into the right folder of a workspace, through the targets a target needs, and into scripts that scripts call. A command whose content is not certain is never agreed to. Only a step without outside effects goes on, and what you ruled out in the request, the instructions or an earlier answer binds every message.
 
-The model is the small one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose the model Pianola itself uses, or one on this device through Ollama.
+When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself.
+
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller one or one on this device through Ollama. The strongest one is the safer choice, see the note there.
 
 Pianola stops and tells you when three messages in a row brought nothing new.
+
+### If it reads something wrong
+
+Reading can go wrong, so there is a second line that does not depend on it. With every turn Pianola starts, the agent is told what stays yours. What else holds depends on the agent, and the list at the bottom of the page says it for each one:
+
+| Agent                                                                                        | In a turn that Pianola started                                                                                                                                    |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code on this computer                                                                 | Asks you before a risky command, also when it has Full Access. The command itself is rated, with the scripts behind it. Your own next turn has Full Access again. |
+| Oh My Pi on this computer                                                                    | A risky command is refused before it runs, and the agent says what is left for you.                                                                               |
+| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when a risky command starts. A quick command is over before that.                                                                               |
+| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only.                                                                                                                                                        |
+
+Leave an agent out where that is not enough for you. Nothing here ever gives an agent more access than you gave it.
 
 ### Your instructions
 
@@ -48,7 +63,7 @@ Pianola stops and tells you when three messages in a row brought nothing new.
 
 ### Who is covered
 
-Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there.
+Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and such a question comes to you.
 
 A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
 
