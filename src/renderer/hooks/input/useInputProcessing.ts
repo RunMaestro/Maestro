@@ -1052,6 +1052,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages);
 					}
 				}
+				// The host has the message again, so its failure is over. The mirror learns so only later.
+				if (receipt && options?.resend) {
+					useAgentStore.getState().clearAgentError(activeSession.id, targetTabId);
+				}
 				if (receipt || kept) {
 					updateSessionWith(activeSession.id, (s) => {
 						const aiCommandHistory = withRecallEntry(s.aiCommandHistory, text);

@@ -122,13 +122,21 @@ beforeEach(() => {
 });
 afterEach(() => localStorage.clear());
 
-it('keeps the worktrees of the only agent when that agent is drawn above', () => {
-	const { rows } = renderBar([
-		createMockSession({ id: 'parent', name: 'Billing', state: 'waiting_input' }),
+it('keeps the worktrees of the only agent when that agent is drawn above, and walks to them', () => {
+	const { rows, press } = renderBar([
+		createMockSession({
+			id: 'parent',
+			name: 'Billing',
+			state: 'waiting_input',
+			worktreesExpanded: false,
+		}),
 		createMockSession({ id: 'branch', name: 'Fix rounding', parentSessionId: 'parent' }),
 	]);
 	expect(rows()).toEqual(['parent', 'branch']);
 	expect(screen.getByText('Agents')).toBeTruthy();
+	press('ArrowDown');
+	press('Enter');
+	expect(useSessionStore.getState().activeSessionId).toBe('branch');
 });
 
 it('walks to a waiting row that its folded parent or project hides below', () => {

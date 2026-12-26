@@ -1528,6 +1528,28 @@ describe('useInputProcessing', () => {
 			expect(mockSetInputValue).toHaveBeenCalledWith('');
 		});
 
+		it('clears the failure of a message the host took again, and keeps it when it was refused', async () => {
+			const agentError = { type: 'network_error', message: 'Boom', timestamp: 1 } as never;
+			const failed = createMockSession({ liftedTo, state: 'error', agentError });
+			const tabId = failed.activeTabId;
+			const session = {
+				...failed,
+				agentErrorTabId: tabId,
+				aiTabs: failed.aiTabs.map((tab) => (tab.id === tabId ? { ...tab, agentError } : tab)),
+			};
+			const live = () => useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			const resend = () =>
+				runInput({ activeSession: session, inputValue: '' }, 'hello', { resend: true, tabId });
+
+			vi.mocked(sendHostedTurn).mockResolvedValueOnce(null);
+			await resend();
+			expect(live().agentError).toBeDefined();
+			vi.mocked(sendHostedTurn).mockResolvedValueOnce({ status: 'started' });
+			await resend();
+			expect(live().agentError).toBeUndefined();
+			expect(live().aiTabs.find((tab) => tab.id === tabId)?.agentError).toBeUndefined();
+		});
+
 		it('uses the edited SSH fallback after the agent comes home with hosting off', async () => {
 			vi.mocked(sendHostedTurn).mockClear();
 			useSettingsStore.setState({ federationHostedAgents: false });
