@@ -452,7 +452,9 @@ For each kind, the tab shows:
 - **Refused Turns per Day** - The outcomes for each day, with that day's rate.
 - **Breakdowns** - What happened next, and refused turns by model, category, agent (with each agent's own rate), and surface.
 
-Maestro counts what the provider reports as a refusal. An answer that only sounds like one is not counted. Counting starts with the version that added this tab, so earlier refusals are not included.
+Maestro counts what the provider reports as a refusal. An answer that only sounds like one is not counted. Counting starts with the version that added this tab.
+
+To see earlier refusals, select **Import Last 30 Days** on the tab, or run `maestro-cli stats-refusals-import --days <n>`. Maestro never starts an import by itself. The import reads the Claude Code transcripts on this machine in the background, and you can cancel it. A cancelled import adds nothing, and you can run an import again without counting a turn twice. Imported days show counts only: the rate starts on the first whole day that Maestro recorded refusals itself. When Maestro cannot tell which agent a refusal belongs to, for example because you ran Claude outside Maestro, the agent is **Agent not known**. Transcripts on SSH remotes are not read.
 
 ### Shortcuts
 
@@ -598,20 +600,21 @@ Cue keeps only its retained days of run history, so a longer range includes only
 
 Every figure on the dashboard is also available from `maestro-cli`, which reads the same data as the running app. The commands that take `-r, --range` accept `day`, `week`, `month`, `quarter`, `year`, or `all` (`week` by default). Add `--json` for machine-readable output.
 
-| Command                        | What it shows                                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                               |
-| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
-| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
-| `maestro-cli stats-delegation` | The interactive, Auto Run/Drive, and Cue split for a range and for each day                                   |
-| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
-| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
-| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                        |
-| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and each day |
-| `maestro-cli stats-refusals`   | The Refusals tab: refused turns, what came of them, and the refusal rate                                      |
-| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
-| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
-| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                              |
+| Command                             | What it shows                                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `maestro-cli stats`                 | The dashboard totals for a range, including the Prompts figures                                               |
+| `maestro-cli stats-tokens`          | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
+| `maestro-cli stats-lifetime`        | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
+| `maestro-cli stats-delegation`      | The interactive, Auto Run/Drive, and Cue split for a range and for each day                                   |
+| `maestro-cli stats-cue`             | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
+| `maestro-cli stats-plan-usage`      | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
+| `maestro-cli stats-agents`          | Agents Over Time: agents for each day, with created and deleted counts                                        |
+| `maestro-cli stats-activity`        | Auto Runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and each day |
+| `maestro-cli stats-refusals-import` | Import past refusals from this machine's transcripts (`--days`, default 30), as counts with no rate           |
+| `maestro-cli stats-refusals`        | The Refusals tab: refused turns, what came of them, and the refusal rate                                      |
+| `maestro-cli stats-export`          | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
+| `maestro-cli stats-indexing`        | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
+| `maestro-cli stats-query`           | A read-only SQL query against the stats database                                                              |
 
 ## Reopening the Dashboard
 

@@ -10,6 +10,7 @@ import {
 	getAgentTurnDays,
 	getRefusalEvents,
 	getRefusalsSince,
+	importRefusalEvents,
 	recordRefusalEvent,
 	setRefusalOutcome,
 } from '../../../main/stats/refusal-events';
@@ -89,8 +90,7 @@ describe.skipIf(!canLoadNodeSqlite())('refusal_events', () => {
 		runMigrations(db);
 
 		expect(getRefusalEvents(db, 'all')).toEqual([]);
-		// The whole day, as the Cue rollup counts it.
-		expect(getRefusalsSince(db)).toBe(new Date(2026, 10, 14).getTime());
+		expect(getRefusalsSince(db)).toBe(NOW);
 		expect(getAgentTurnDays(db, 0)).toEqual([
 			{ date: '2026-11-14', sessionId: 'agent-1', count: 1 },
 		]);
@@ -109,6 +109,25 @@ describe.skipIf(!canLoadNodeSqlite())('refusal_events', () => {
 
 		expect(getRefusalEvents(db, 'week')).toMatchObject(rows);
 		expect(getRefusalEvents(db, 'all')).toHaveLength(6);
+	});
+
+	it('imports a message once, however often it is offered, and never over a live row', () => {
+		recordRefusalEvent(db, event('live', { messageId: 'm1', outcome: 'side-stepped' }));
+		const found = [
+			event('import-m1', { messageId: 'm1' }),
+			event('import-m2', { messageId: 'm2' }),
+			event('copy-of-m2', { messageId: 'm2' }),
+		];
+		expect(importRefusalEvents(db, found)).toBe(1);
+		expect(importRefusalEvents(db, found)).toBe(0);
+		expect(
+			getRefusalEvents(db, 'all')
+				.map((row) => [row.id, row.outcome])
+				.sort()
+		).toEqual([
+			['import-m2', 'standing'],
+			['live', 'side-stepped'],
+		]);
 	});
 
 	it('keeps the outcome given later when the same refusal is written again', () => {

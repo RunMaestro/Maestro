@@ -62,7 +62,6 @@ import {
 	runStatements,
 } from './schema';
 import { setRefusalsSince } from './refusal-events';
-import { startOfLocalDay } from '../../shared/localDay';
 import { LOG_CONTEXT } from './utils';
 import { logger } from '../utils/logger';
 import { runSqliteMigrations, sqliteUserVersion } from '../utils/sqlite-migrations';
@@ -786,16 +785,14 @@ function migrateV26(db: Database.Database): void {
 }
 
 /**
- * Migration v27: refusal_events, one row per refused turn. The day it starts is
- * kept, so a rate never divides by turns from before refusals were recorded.
+ * Migration v27: refusal_events, one row per refused turn. The moment recording
+ * starts is kept, so a rate never divides by turns from before refusals were recorded.
  */
 function migrateV27(db: Database.Database): void {
 	runStatements(db, CREATE_REFUSAL_EVENTS_SQL);
 	runStatements(db, CREATE_REFUSAL_EVENTS_INDEXES_SQL);
 	db.prepare(CREATE_META_TABLE_SQL).run();
-	// A whole day, because the Cue rollup keeps whole days only: from any later instant,
-	// this day's runs would leave the rate once it is rolled up.
-	setRefusalsSince(db, startOfLocalDay(Date.now()));
+	setRefusalsSince(db, Date.now());
 	logger.debug('Created refusal_events table', LOG_CONTEXT);
 }
 

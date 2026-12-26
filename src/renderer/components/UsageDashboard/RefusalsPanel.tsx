@@ -18,6 +18,7 @@ import {
 	REFUSAL_REASON_LABELS,
 	REFUSAL_REASONS,
 	REFUSAL_SURFACE_LABELS,
+	refusalAgentLabel,
 	type RefusalDay,
 	type RefusalGroup,
 	type RefusalOutcomeCounts,
@@ -25,6 +26,7 @@ import {
 	type RefusalReasonStats,
 } from '../../../shared/refusalStats';
 import type { RefusalReason, RefusalSurface, StatsTimeRange } from '../../../shared/stats-types';
+import { toLocalYmd } from '../../../shared/localDay';
 import { formatModelDisplayName } from '../../utils/modelFamily';
 import { StatCardGrid, type StatCardDatum } from '../widgets';
 import { DashboardPanelState } from './DashboardPanelState';
@@ -32,6 +34,7 @@ import { DayBarTimeline, type DayBarEntry } from './DayBarTimeline';
 import { buildRefusalsSummary } from './footerSummary';
 import { ChartCard, HorizontalBarList, type HorizontalBarItem } from './primitives';
 import { refusalColor } from './refusalColors';
+import { RefusalImportControl } from './RefusalImportControl';
 import { useCueActivityRefresh } from './useCueActivityRefresh';
 import { useDashboardResource } from './useDashboardResource';
 import { usePublishFooterSummary } from './useFooterSummary';
@@ -59,6 +62,13 @@ const outcomeParts = (outcomes: RefusalOutcomeCounts): string[] =>
 function rateText(rate: RefusalRate): string | null {
 	const percent = formatRefusalRate(rate);
 	return percent && `${percent} of ${formatCountNoun(rate.turns, 'turn')}`;
+}
+
+/** What the rate divides, or from when there will be one. */
+function rateCaption(rate: RefusalRate, since: string | null): string {
+	if (since && since > toLocalYmd(Date.now())) return `Starts ${formatCalendarDay(since)}`;
+	const counted = `${formatNumber(rate.refused)} of ${formatCountNoun(rate.turns, 'turn')}`;
+	return since ? `${counted} since ${formatCalendarDay(since)}` : counted;
 }
 
 function dayParts(day: TimelineDay): string[] {
@@ -91,12 +101,7 @@ function ReasonSection({
 			icon: Percent,
 			value: stats.rate.percent ?? 0,
 			displayValue: formatRefusalRate(stats.rate) ?? '-',
-			caption: [
-				`${formatNumber(stats.rate.refused)} of ${formatCountNoun(stats.rate.turns, 'turn')}`,
-				rateSince && `since ${formatCalendarDay(rateSince)}`,
-			]
-				.filter(Boolean)
-				.join(' '),
+			caption: rateCaption(stats.rate, rateSince),
 		},
 	];
 	if (hasOutcomes) {
@@ -155,10 +160,11 @@ function ReasonSection({
 			id: 'agent',
 			title: 'By Agent',
 			items: stats.byAgent.map((agent) => {
-				const rate = formatRefusalRate(agent.rate);
+				// Beside a count from before the record began, the rate would describe other turns.
+				const rate = rateSince ? null : formatRefusalRate(agent.rate);
 				return bar(
 					agent.key,
-					agent.name ?? 'Deleted agent',
+					refusalAgentLabel(agent),
 					agent.count,
 					rate && agent.rate.refused > 0
 						? `${formatNumber(agent.count)} (${rate})`
@@ -244,6 +250,7 @@ export const RefusalsPanel = memo(function RefusalsPanel({ timeRange, theme }: R
 				error={error}
 				empty={shown.length === 0}
 				emptyMessage={EMPTY_MESSAGE}
+				emptyAction={<RefusalImportControl theme={theme} />}
 				onRetry={() => void refresh()}
 				minHeight={160}
 				testId="refusal-stats"
@@ -260,7 +267,10 @@ export const RefusalsPanel = memo(function RefusalsPanel({ timeRange, theme }: R
 					))}
 					<p className="text-xs" style={{ color: theme.colors.textDim }}>
 						{COUNTING_NOTE}
+						{data?.rateSince &&
+							` Before ${formatCalendarDay(data.rateSince)} there are counts only, and no rate.`}
 					</p>
+					{data?.rateSince && <RefusalImportControl theme={theme} />}
 				</div>
 			</DashboardPanelState>
 		</div>

@@ -12,6 +12,7 @@
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
 //   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
 //   maestro-cli stats-refusals [--range <r>] [--json]    -> Refusals tab: refused turns and their rate
+//   maestro-cli stats-refusals-import [--days <n>]       -> import past refusals from the transcripts
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
 // All route through the running desktop app over the WebSocket bridge, which
@@ -36,10 +37,19 @@ import {
 	REFUSAL_REASON_LABELS,
 	REFUSAL_REASONS,
 	REFUSAL_SURFACE_LABELS,
+	refusalAgentLabel,
 	type RefusalGroup,
 	type RefusalRate,
 	type RefusalStats,
 } from '../../shared/refusalStats';
+import {
+	describeRefusalImport,
+	readRefusalImportDays,
+	REFUSAL_IMPORT_DEFAULT_DAYS,
+	REFUSAL_IMPORT_MAX_DAYS,
+	type RefusalImportState,
+} from '../../shared/refusalImport';
+import { installInterruptHandler, SIGINT_EXIT_CODE } from '../utils/interrupt';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
@@ -1053,7 +1063,7 @@ export async function statsRefusals(options: RangeOptions): Promise<void> {
 						);
 					}
 				}
-				const agents = new Map(stats.byAgent.map((agent) => [agent.key, agent.name]));
+				const agents = new Map(stats.byAgent.map((agent) => [agent.key, refusalAgentLabel(agent)]));
 				lines.push(
 					...refusalGroupLines('By model', stats.byModel),
 					...refusalGroupLines('By category', stats.byCategory),
@@ -1071,6 +1081,66 @@ export async function statsRefusals(options: RangeOptions): Promise<void> {
 			console.log(lines.join('\n'));
 		},
 	});
+}
+
+interface RefusalImportOptions {
+	days?: string;
+	status?: boolean;
+	cancel?: boolean;
+	json?: boolean;
+}
+
+/** How often a running import is asked how far it got. */
+const REFUSAL_IMPORT_POLL_MS = 500;
+
+/**
+ * `maestro-cli stats-refusals-import` - the Refusals tab's Import button: read past
+ * refusals out of the transcripts, and wait for the end. Ctrl+C cancels the import;
+ * `--cancel` stops one that was started elsewhere, and `--status` only reads.
+ */
+export async function statsRefusalsImport(options: RefusalImportOptions): Promise<void> {
+	const days = readRefusalImportDays(options.days ?? REFUSAL_IMPORT_DEFAULT_DAYS);
+	if (days === null) {
+		failCommand(
+			`Invalid --days "${options.days}". Use a whole number from 1 to ${REFUSAL_IMPORT_MAX_DAYS}`,
+			options.json
+		);
+	}
+	const interrupt = installInterruptHandler();
+	try {
+		const end = await withMaestroClient(async (client) => {
+			const ask = async (action: 'start' | 'status' | 'cancel') => {
+				const reply = await client.sendCommand<DataResponse<RefusalImportState>>(
+					{ type: 'refusal_import', action, days },
+					'refusal_import_state'
+				);
+				const failure = errorFrameMessage(reply);
+				if (failure) throw new Error(failure);
+				return reply.data;
+			};
+			if (options.status) return ask('status');
+
+			let current = await ask(options.cancel ? 'cancel' : 'start');
+			let told = options.cancel === true;
+			while (current.status === 'running') {
+				if (interrupt.signal.aborted && !told) {
+					told = true;
+					current = await ask('cancel');
+				}
+				if (!options.json) console.error(describeRefusalImport(current));
+				await new Promise((resolve) => setTimeout(resolve, REFUSAL_IMPORT_POLL_MS));
+				current = await ask('status');
+			}
+			return current;
+		});
+		console.log(options.json ? JSON.stringify(end, null, 2) : describeRefusalImport(end));
+		if (interrupt.signal.aborted) process.exit(SIGINT_EXIT_CODE);
+		if (end.status === 'failed') process.exit(1);
+	} catch (error) {
+		handleCommandError(error, options.json);
+	} finally {
+		interrupt.dispose();
+	}
 }
 
 /**

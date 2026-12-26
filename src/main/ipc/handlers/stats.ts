@@ -18,6 +18,11 @@ import {
 	getRefusalStats,
 } from '../../stats/usage-dashboard-reads';
 import { setRefusalRecordedListener } from '../../stats/record-refusal';
+import {
+	cancelRefusalImport,
+	getRefusalImport,
+	startRefusalImport,
+} from '../../stats/refusal-import';
 import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
 import { recordQueryEvent } from '../../stats/record-query';
 import type {
@@ -393,6 +398,12 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	registerStatsRead('stats:get-refusals', 'getRefusals', (range: StatsTimeRange) =>
 		getRefusalStats(range)
 	);
+	// Past refusals, read from the transcripts. A person starts it; nothing else does.
+	registerStatsRead('stats:start-refusal-import', 'startRefusalImport', (days: number) =>
+		startRefusalImport(days, settingsStore)
+	);
+	registerStatsRead('stats:get-refusal-import', 'getRefusalImport', getRefusalImport);
+	registerStatsRead('stats:cancel-refusal-import', 'cancelRefusalImport', cancelRefusalImport);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)
 	);

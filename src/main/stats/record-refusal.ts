@@ -16,6 +16,11 @@ export function setRefusalRecordedListener(listener: () => void): void {
 	onRecorded = listener;
 }
 
+/** Tell the listener that refusals were written outside {@link recordRefusal}. */
+export function announceRefusals(): void {
+	onRecorded?.();
+}
+
 export function recordRefusal(event: RefusalEvent, settingsStore: StatsSettingsStore): void {
 	if (!isStatsCollectionEnabled(settingsStore)) return;
 	const db = getStatsDB();

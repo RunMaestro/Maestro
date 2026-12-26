@@ -177,6 +177,9 @@ describe('remote method inventory', () => {
 	it('lets a web client say what became of a refusal, and read the summary', () => {
 		expect(isRemoteMethodAllowed('stats:set-refusal-outcome')).toBe(true);
 		expect(isRemoteMethodAllowed('stats:get-refusals')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:start-refusal-import')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:get-refusal-import')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:cancel-refusal-import')).toBe(true);
 	});
 
 	describe('Round 3 allowlist and CoW sanitizer fast paths', () => {

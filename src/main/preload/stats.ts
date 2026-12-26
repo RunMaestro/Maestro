@@ -41,6 +41,7 @@ export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsa
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 import type { StatsIndexingState } from '../../shared/statsIndexing';
+import type { RefusalImportState } from '../../shared/refusalImport';
 import type { RefusalStats } from '../../shared/refusalStats';
 export type { StatsIndexingState } from '../../shared/statsIndexing';
 
@@ -93,6 +94,10 @@ export function createStatsApi() {
 			ipcRenderer.invoke('stats:get-model-usage', range),
 		// Refused turns and their rate (the Refusals tab).
 		getRefusals: invoke<[range: StatsTimeRange], RefusalStats>('get-refusals'),
+		/** Read past refusals out of the transcripts. Returns at once; poll the state. */
+		startRefusalImport: invoke<[days: number], RefusalImportState>('start-refusal-import'),
+		getRefusalImport: invoke<[], RefusalImportState>('get-refusal-import'),
+		cancelRefusalImport: invoke<[], RefusalImportState>('cancel-refusal-import'),
 		// Lifetime token totals per provider, over every recorded turn.
 		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>

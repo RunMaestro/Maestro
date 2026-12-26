@@ -95,7 +95,29 @@ describe('summarizeRefusals', () => {
 			date: '2026-11-14',
 			rate: { refused: 1, turns: 50 },
 		});
-		expect(rateSince).toBe('2026-11-12');
+		// Recording began partway through the 12th, so the 13th is the first whole day.
+		expect(rateSince).toBe('2026-11-13');
+	});
+
+	it('gives the day recording began, and every day before it, a count and no rate', () => {
+		const { reasons, rateSince } = summarize({
+			since: NOW,
+			events: [event(), event({ turnStartedAt: NOW - 3 * DAY_MS })],
+		});
+		expect(reasons['model-declined']).toMatchObject({
+			count: 2,
+			rate: { refused: 0, turns: 0, percent: null },
+		});
+		expect(rateSince).toBe('2026-11-15');
+	});
+
+	it('counts one model once, with or without its context-window marker', () => {
+		const { reasons } = summarize({
+			events: [event({ model: 'claude-opus-5-5[1m]' }), event({ model: 'claude-opus-5-5' })],
+		});
+		expect(reasons['model-declined'].byModel).toEqual([
+			{ key: 'claude-opus-5-5', count: 2, answered: 0 },
+		]);
 	});
 
 	it('has a day for every day of an empty range, and no rate', () => {

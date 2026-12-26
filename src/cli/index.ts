@@ -6967,6 +6967,16 @@ const statsCommands: SubcommandMap = {
 		statsCmd.statsRefusals,
 		{ json: 'Output the summary and the daily counts as JSON' },
 	],
+	'stats-refusals-import': [
+		'Import past refusals from the Claude Code transcripts on this machine, as counts with no rate (the Import button of the Refusals tab)',
+		{
+			'--days <n>': 'How many days back to read (default: 30)',
+			'--status': 'Show how the last import went, and start none',
+			'--cancel': 'Stop the running import; nothing is added',
+		},
+		statsCmd.statsRefusalsImport,
+		{ json: 'Output the final import state as JSON' },
+	],
 	'stats-export': [
 		'Export everything the Usage Dashboard reads for a range (the Export button)',
 		{

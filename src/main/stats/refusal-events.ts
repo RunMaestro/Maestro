@@ -23,6 +23,34 @@ export function recordRefusalEvent(db: Database.Database, event: RefusalEvent): 
 	return getStmt(db, INSERT_REFUSAL_EVENT_SQL).run(...bindRefusalEvent(event)).changes > 0;
 }
 
+/**
+ * Add refusals found in transcripts. One whose message is on record already is left
+ * out, whoever wrote it, so an import can run again. Returns how many were added.
+ */
+export function importRefusalEvents(
+	db: Database.Database,
+	events: readonly RefusalEvent[]
+): number {
+	const known = new Set(
+		(
+			getStmt(
+				db,
+				'SELECT message_id AS id FROM refusal_events WHERE message_id IS NOT NULL'
+			).all() as Array<{ id: string }>
+		).map((row) => row.id)
+	);
+	return db.transaction(() => {
+		let added = 0;
+		for (const event of events) {
+			if (event.messageId && known.has(event.messageId)) continue;
+			if (!recordRefusalEvent(db, event)) continue;
+			if (event.messageId) known.add(event.messageId);
+			added++;
+		}
+		return added;
+	})();
+}
+
 /** Say what became of a recorded refusal. Returns false when it has no row. */
 export function setRefusalOutcome(
 	db: Database.Database,

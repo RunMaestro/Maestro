@@ -3,7 +3,7 @@
  * `maestro-cli stats-*` verbs.
  *
  * Handles: get_delegation_stats, get_cue_stats, get_plan_usage,
- * get_agent_count_stats, get_activity_stats, get_refusal_stats, stats_export.
+ * get_agent_count_stats, get_activity_stats, get_refusal_stats, refusal_import, stats_export.
  *
  * Every handler calls the same main-process function the dashboard's IPC
  * handler does (`src/main/stats/usage-dashboard-reads.ts`,
@@ -13,6 +13,7 @@
 import { app } from 'electron';
 import { errorText } from '../../../../shared/serializeError';
 import type { StatsTimeRange, UsageExportFormat } from '../../../../shared/stats-types';
+import { REFUSAL_IMPORT_DEFAULT_DAYS } from '../../../../shared/refusalImport';
 import { getSettingsStore } from '../../../stores/getters';
 import {
 	getAgentCountStats,
@@ -22,6 +23,11 @@ import {
 	getUsageActivityStats,
 	getUsageDashboardCueStats,
 } from '../../../stats/usage-dashboard-reads';
+import {
+	cancelRefusalImport,
+	getRefusalImport,
+	startRefusalImport,
+} from '../../../stats/refusal-import';
 import { exportUsageData } from '../../../stats/usage-export';
 import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
@@ -170,6 +176,24 @@ export function handleGetRefusalStats(
 	}
 }
 
+/** refusal_import - start, cancel or just read the import of past refusals. */
+export function handleRefusalImport(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	try {
+		if (message.action === 'start') {
+			startRefusalImport(message.days ?? REFUSAL_IMPORT_DEFAULT_DAYS, getSettingsStore());
+		} else if (message.action === 'cancel') {
+			cancelRefusalImport();
+		}
+		reply(ctx, client, message, 'refusal_import_state', getRefusalImport());
+	} catch (error) {
+		fail(ctx, client, message, errorText(error));
+	}
+}
+
 /** stats_export - write the dashboard export to an absolute path. */
 export function handleStatsExport(
 	ctx: MessageHandlerContext,
@@ -201,5 +225,6 @@ export const USAGE_DASHBOARD_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_agent_count_stats: handleGetAgentCountStats,
 	get_activity_stats: handleGetActivityStats,
 	get_refusal_stats: handleGetRefusalStats,
+	refusal_import: handleRefusalImport,
 	stats_export: handleStatsExport,
 };

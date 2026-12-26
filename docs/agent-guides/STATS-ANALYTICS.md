@@ -302,8 +302,13 @@ has no field for them.
 - **Only the renderer knows what a side-step came to**, so it updates the row
   (`stats:set-refusal-outcome`). The insert is `OR IGNORE`, so a repeat never undoes that.
 - **The rate** divides refusals by turns on the surfaces whose turns are counted (chat, Auto Run,
-  Cue), from `_meta.refusals_since` (the start of a local day, as the Cue rollup keeps whole days)
+  Cue), from `_meta.refusals_since` (the first whole local day after it: that day's earlier turns ran unwatched)
   on. Both sides use the time the turn started, so a turn that crosses midnight stays on one day. Group Chat, consults and Maestro's own work have counts only.
+- **Past refusals are imported, never found on their own.** `startRefusalImport()` in
+  `src/main/stats/refusal-import.ts` runs on a person's request only. It takes turns from before
+  `_meta.refusals_since`, so an import is always a count and never in a rate. Row ids are
+  `import-<prompt id>`: a resumed session can copy a refusal's notice without its message, so the
+  message id alone would count that turn twice. All rows are written at the end, in one step.
 - **`permission-refused` has no writer yet.** The table, the export, the CLI and the tab read it. A
   Cue run sets it through `CueRunResult.refusal`.
 
@@ -609,21 +614,24 @@ duration forever.
 
 ### Recording
 
-| Handler                         | Description                                                              |
-| ------------------------------- | ------------------------------------------------------------------------ |
-| `stats:record-query`            | Buffer a `QueryEvent` (see Broadcast for when it is announced).          |
-| `stats:start-autorun`           | Insert an `AutoRunSession` with `duration: 0`. Returns the ID.           |
-| `stats:end-autorun`             | Update an `AutoRunSession` with final `duration` and `tasksCompleted`.   |
-| `stats:record-task`             | Insert an `AutoRunTask` for a completed task within an Auto Run.         |
-| `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                     |
-| `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`.  |
-| `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                               |
-| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                     |
-| `stats:set-refusal-outcome`     | Say what became of a refusal main recorded (side-stepped, or it failed). |
-| `stats:get-refusals`            | The Refusals tab's summary (`summarizeRefusals()`), rate included.       |
-| `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                        |
-| `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                      |
-| `stats:record-image-annotation` | Insert an image annotation save.                                         |
+| Handler                         | Description                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| `stats:record-query`            | Buffer a `QueryEvent` (see Broadcast for when it is announced).                     |
+| `stats:start-autorun`           | Insert an `AutoRunSession` with `duration: 0`. Returns the ID.                      |
+| `stats:end-autorun`             | Update an `AutoRunSession` with final `duration` and `tasksCompleted`.              |
+| `stats:record-task`             | Insert an `AutoRunTask` for a completed task within an Auto Run.                    |
+| `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                                |
+| `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`.             |
+| `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                                          |
+| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                                |
+| `stats:set-refusal-outcome`     | Say what became of a refusal main recorded (side-stepped, or it failed).            |
+| `stats:start-refusal-import`    | Start an import of past refusals; returns its state at once (`RefusalImportState`). |
+| `stats:get-refusal-import`      | The state of the running or last import.                                            |
+| `stats:cancel-refusal-import`   | Stop the running import; nothing is written.                                        |
+| `stats:get-refusals`            | The Refusals tab's summary (`summarizeRefusals()`), rate included.                  |
+| `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                                   |
+| `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                                 |
+| `stats:record-image-annotation` | Insert an image annotation save.                                                    |
 
 ### Querying
 
@@ -942,6 +950,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Formatting, IDs, and pricing
 
 - **Recording a refused turn, and what refusals add up to:** `modelDeclinedEvent()` in `src/shared/maestro-lib/stats/refusal-event-insert.ts`, `recordRefusal()` in `src/main/stats/record-refusal.ts`; `summarizeRefusals()`, `formatRefusalRate()` in `src/shared/refusalStats.ts`
+- **Importing past refusals from transcripts:** `startRefusalImport()` in `src/main/stats/refusal-import.ts`, `createClaudeRefusalScan()` in `src/shared/claudeRefusalScan.ts`, `fileContainsAny()` in `src/main/utils/file-contains.ts`
 - **The color of a refusal in a chart:** `refusalColor(theme)` in `src/renderer/components/UsageDashboard/refusalColors.ts`, `BAR_STRIPES` in `src/renderer/components/UsageDashboard/primitives/HorizontalBarList.tsx`
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`

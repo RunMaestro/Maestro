@@ -1138,6 +1138,9 @@ export function createMockMaestro() {
 			recordResilience: vi.fn().mockResolvedValue('outage-id'),
 			getResilience: vi.fn().mockResolvedValue([]),
 			setRefusalOutcome: vi.fn().mockResolvedValue(true),
+			getRefusalImport: vi.fn().mockResolvedValue({ status: 'idle' }),
+			startRefusalImport: vi.fn().mockResolvedValue({ status: 'running' }),
+			cancelRefusalImport: vi.fn().mockResolvedValue({ status: 'cancelled' }),
 			recordAutoDrive: vi.fn().mockResolvedValue('auto-drive-id'),
 			getAutoDrive: vi.fn().mockResolvedValue([]),
 			// Auto Run wizard usage tracking

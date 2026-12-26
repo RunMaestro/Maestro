@@ -7,9 +7,16 @@ import {
 	startOfLocalIsoWeek,
 	toLocalIsoWeek,
 	toLocalYmd,
+	firstWholeLocalDay,
 } from '../../shared/localDay';
 
 describe('localDay', () => {
+	it('starts a whole-day count on the day itself at midnight, else on the next', () => {
+		const midnight = new Date(2026, 1, 28).getTime();
+		expect(firstWholeLocalDay(midnight)).toBe('2026-02-28');
+		expect(firstWholeLocalDay(midnight + 1)).toBe('2026-03-01');
+	});
+
 	it('keys a timestamp or Date by the LOCAL calendar day', () => {
 		const lateEvening = new Date(2026, 9, 16, 23, 30);
 		expect(toLocalYmd(lateEvening)).toBe('2026-10-16');

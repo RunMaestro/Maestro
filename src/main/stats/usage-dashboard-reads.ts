@@ -39,7 +39,7 @@ import { dropSnapshotsForMissingAccounts } from '../stores/quotaAccountsStore';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { StatsTimeRange } from '../../shared/stats-types';
 import type { CueStatsAggregation } from '../../shared/cue-stats-types';
-import { summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
+import { rateStart, summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
 import {
 	delegationPercent,
 	type DelegationDay,
@@ -226,7 +226,7 @@ export function getUsageActivityStats(
 export function getRefusalStats(range: StatsTimeRange, now: number = Date.now()): RefusalStats {
 	const db = getStatsDB();
 	const since = db.getRefusalsSince() ?? now;
-	const from = Math.max(since, getTimeRangeStart(range, now));
+	const from = Math.max(rateStart(since), getTimeRangeStart(range, now));
 	const names = new Map(readAgentDirectory().agents.map((agent) => [agent.id, agent.name]));
 	return summarizeRefusals({
 		range,

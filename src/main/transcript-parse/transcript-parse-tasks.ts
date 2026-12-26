@@ -25,7 +25,14 @@
  */
 
 import { CLAUDE_SESSION_PARSE_LIMITS } from '../constants';
+import { fileContainsAny } from '../utils/file-contains';
 import { forEachJsonlLine } from '../utils/jsonl-stream';
+import {
+	CLAUDE_REFUSAL_MARKS,
+	createClaudeRefusalScan,
+	type RefusedTranscriptTurn,
+} from '../../shared/claudeRefusalScan';
+import type { HistoryEntryType } from '../../shared/types';
 import {
 	isAbsentTranscriptError,
 	listClaudeSubagentTranscriptPaths,
@@ -78,7 +85,13 @@ export type TranscriptParseTask =
 			sessionId: string;
 			sizeBytes: number;
 			mtimeMs: number;
-	  };
+	  }
+	| { kind: 'claude-refusals'; filePath: string }
+	/** `filePath` is an agent's History, not a transcript: which of these sessions it ran. */
+	| { kind: 'history-session-types'; filePath: string; sessionIds: readonly string[] };
+
+/** A provider session found in an agent's History, with the kind of turn that ran in it. */
+export type HistorySessionTypes = Array<[providerSessionId: string, type: HistoryEntryType]>;
 
 interface TranscriptParseResults {
 	'claude-usage-stats': UsageStatsParse;
@@ -86,6 +99,8 @@ interface TranscriptParseResults {
 	'claude-project-stats': ProjectSessionStatsParse;
 	'claude-session-info': AgentSessionInfo;
 	'codex-session-info': AgentSessionInfo | null;
+	'claude-refusals': RefusedTranscriptTurn[];
+	'history-session-types': HistorySessionTypes;
 }
 
 export type TranscriptParseResult<T extends TranscriptParseTask> =
@@ -127,7 +142,42 @@ export async function runTranscriptParseTask<T extends TranscriptParseTask>(
 			await forEachJsonlLine(task.filePath, fold.line);
 			return fold.finish() as TranscriptParseResult<T>;
 		}
+		case 'claude-refusals':
+			return (await readClaudeRefusals(task.filePath)) as TranscriptParseResult<T>;
+		case 'history-session-types':
+			return (await readHistorySessionTypes(
+				task.filePath,
+				task.sessionIds
+			)) as TranscriptParseResult<T>;
 	}
+}
+
+/** Few transcripts hold a refusal, so the others are ruled out by their bytes and never parsed. */
+async function readClaudeRefusals(filePath: string): Promise<RefusedTranscriptTurn[]> {
+	if (!(await fileContainsAny(filePath, CLAUDE_REFUSAL_MARKS))) return [];
+	const scan = createClaudeRefusalScan();
+	await forEachJsonlLine(filePath, scan.line);
+	return scan.finish();
+}
+
+async function readHistorySessionTypes(
+	filePath: string,
+	sessionIds: readonly string[]
+): Promise<HistorySessionTypes> {
+	const wanted = new Set(sessionIds);
+	const found = new Map<string, HistoryEntryType>();
+	await forEachJsonlLine(filePath, (line) => {
+		const id = /"agentSessionId":"([^"]+)"/.exec(line)?.[1];
+		if (!id || !wanted.has(id)) return;
+		try {
+			const entry = JSON.parse(line) as { agentSessionId?: unknown; type?: HistoryEntryType };
+			// The text can quote another entry's id, so the field itself decides.
+			if (entry.agentSessionId === id && entry.type) found.set(id, entry.type);
+		} catch {
+			// A line cut short is no entry.
+		}
+	});
+	return [...found];
 }
 
 /**

@@ -40,6 +40,13 @@ vi.mock('../../../../main/stats/usage-export', () => ({
 	exportUsageData: (...args: unknown[]) => mockExportUsageData(...args),
 }));
 
+const refusalImport = { start: vi.fn(), get: vi.fn(), cancel: vi.fn() };
+vi.mock('../../../../main/stats/refusal-import', () => ({
+	startRefusalImport: (...args: unknown[]) => refusalImport.start(...args),
+	getRefusalImport: () => refusalImport.get(),
+	cancelRefusalImport: () => refusalImport.cancel(),
+}));
+
 import { WebSocket } from 'ws';
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
@@ -130,6 +137,29 @@ describe('Usage Dashboard bridge handlers', () => {
 			data: { range: 'month' },
 		});
 		expect(reads.getRefusalStats).toHaveBeenCalledWith('month');
+	});
+
+	it('refusal_import starts, cancels or only reads, and answers with the state', async () => {
+		refusalImport.get.mockReturnValue({ status: 'running' });
+		const answer = { type: 'refusal_import_state', data: { status: 'running' } };
+
+		expect(await send({ type: 'refusal_import', action: 'status' })).toMatchObject(answer);
+		expect(refusalImport.start).not.toHaveBeenCalled();
+		expect(await send({ type: 'refusal_import', action: 'start', days: 7 })).toMatchObject(answer);
+		expect(refusalImport.start).toHaveBeenCalledWith(7, settingsStore);
+		expect(refusalImport.cancel).not.toHaveBeenCalled();
+		await send({ type: 'refusal_import', action: 'cancel' });
+		expect(refusalImport.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('refusal_import says why an import cannot start', async () => {
+		refusalImport.start.mockImplementation(() => {
+			throw new Error('A refusal import is already running');
+		});
+		expect(await send({ type: 'refusal_import', action: 'start' })).toMatchObject({
+			type: 'error',
+			message: 'A refusal import is already running',
+		});
 	});
 
 	it('stats_export runs the same export the dashboard button does', async () => {

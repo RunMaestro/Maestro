@@ -70,6 +70,7 @@ import {
 import { recordAutoDriveEvent, getAutoDriveEvents } from './auto-drive-events';
 import {
 	recordRefusalEvent,
+	importRefusalEvents,
 	setRefusalOutcome,
 	getRefusalEvents,
 	getRefusalsSince,
@@ -1188,6 +1189,10 @@ export class StatsDB {
 
 	recordRefusalEvent(event: RefusalEvent): boolean {
 		return recordRefusalEvent(this.database, event);
+	}
+
+	importRefusalEvents(events: readonly RefusalEvent[]): number {
+		return importRefusalEvents(this.database, events);
 	}
 
 	setRefusalOutcome(id: string, outcome: RefusalOutcome): boolean {

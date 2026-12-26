@@ -7,7 +7,8 @@
  */
 
 import { fillDaySeries } from './daySeries';
-import { toLocalYmd } from './localDay';
+import { firstWholeLocalDay, parseLocalYmd, toLocalYmd } from './localDay';
+import { normalizeModelId } from './modelPricing';
 import { usageReadWindow, type UsageReadWindow } from './statsTimeRange';
 import type {
 	RefusalEvent,
@@ -111,8 +112,9 @@ export interface RefusalStats {
 	range: StatsTimeRange;
 	window: UsageReadWindow;
 	/**
-	 * The first local day refusals were recorded as they happened, when that is
-	 * inside the window; else null. Rates count nothing from before it.
+	 * The first whole local day refusals were recorded as they happened, when the
+	 * window starts before it; else null. Rates count nothing from before it, so an
+	 * imported refusal is only ever a count.
 	 */
 	rateSince: string | null;
 	reasons: Record<RefusalReason, RefusalReasonStats>;
@@ -123,10 +125,23 @@ export interface RefusalStatsInput {
 	events: readonly RefusalEvent[];
 	/** Turns from `since` on. */
 	turns: readonly AgentTurnDay[];
-	/** Epoch ms refusals are on record from. */
+	/** Epoch ms refusals are on record from, as they happen. */
 	since: number;
 	agentName: (sessionId: string) => string | null;
 	now?: number;
+}
+
+/**
+ * Epoch ms the rate counts from: the first whole day of the record. The day recording
+ * began has turns from before it, whose refusals nobody wrote down.
+ */
+export function rateStart(since: number): number {
+	return parseLocalYmd(firstWholeLocalDay(since))?.getTime() ?? since;
+}
+
+/** The name of a refusal's agent. An empty id is a refusal no agent could be found for. */
+export function refusalAgentLabel(agent: Pick<RefusalAgentGroup, 'key' | 'name'>): string {
+	return agent.name ?? (agent.key ? 'Deleted agent' : 'Agent not known');
 }
 
 export function emptyRefusalOutcomes(): RefusalOutcomeCounts {
@@ -184,8 +199,9 @@ function summarizeReason(
 	window: UsageReadWindow,
 	{ turns, since, agentName }: RefusalStatsInput
 ): RefusalReasonStats {
+	const rateFrom = rateStart(since);
 	const inRate = (event: RefusalEvent) =>
-		event.turnStartedAt >= since && COUNTED_SURFACES.has(event.surface);
+		event.turnStartedAt >= rateFrom && COUNTED_SURFACES.has(event.surface);
 	const rate = (refused: readonly RefusalEvent[], ran: readonly AgentTurnDay[]) =>
 		rateOf(refused.filter(inRate).length, sum(ran));
 
@@ -207,7 +223,8 @@ function summarizeReason(
 		outcomes: countOutcomes(events),
 		rate: rate(events, turns),
 		byDay: fillDaySeries([], window.startYmd, window.endYmd, dayOf),
-		byModel: rankGroups(events, (event) => event.model ?? ''),
+		// Claude reports one model with and without its context-window marker.
+		byModel: rankGroups(events, (event) => normalizeModelId(event.model ?? '')),
 		byCategory: rankGroups(events, (event) => event.category ?? ''),
 		byAgent: rankGroups(events, (event) => event.sessionId).map((group) => ({
 			...group,
@@ -220,10 +237,10 @@ function summarizeReason(
 
 export function summarizeRefusals(input: RefusalStatsInput): RefusalStats {
 	const now = input.now ?? Date.now();
-	const sinceYmd = toLocalYmd(input.since);
+	const rateSince = firstWholeLocalDay(input.since);
 	const first = input.events.reduce(
 		(oldest, event) => Math.min(oldest, event.turnStartedAt),
-		input.since
+		Math.min(input.since, now)
 	);
 	const window = usageReadWindow(input.range, toLocalYmd(first), now);
 	const ofReason = (reason: RefusalReason) =>
@@ -235,7 +252,7 @@ export function summarizeRefusals(input: RefusalStatsInput): RefusalStats {
 	return {
 		range: input.range,
 		window,
-		rateSince: sinceYmd > window.startYmd ? sinceYmd : null,
+		rateSince: rateSince > window.startYmd ? rateSince : null,
 		reasons: {
 			'model-declined': ofReason('model-declined'),
 			'permission-refused': ofReason('permission-refused'),

@@ -236,7 +236,8 @@ export function buildCueSummary(input: {
 export function buildRefusalsSummary(stats: RefusalStats): string | null {
 	const declined = stats.reasons['model-declined'];
 	const permission = stats.reasons['permission-refused'];
-	const rate = formatRefusalRate(declined.rate);
+	// The count can reach back before the rate does, and here nothing says so.
+	const rate = stats.rateSince ? null : formatRefusalRate(declined.rate);
 	const answered = answeredRefusals(declined.outcomes);
 	return join([
 		declined.count > 0 ? `${formatNumber(declined.count)} declined` : null,

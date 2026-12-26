@@ -31,7 +31,13 @@ import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 import { yieldToEventLoop } from '../utils/concurrency';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
-import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
+import {
+	addLocalDays,
+	firstWholeLocalDay,
+	parseLocalYmd,
+	startOfLocalDay,
+	toLocalYmd,
+} from '../../shared/localDay';
 import {
 	buildCueDailyRollup,
 	mergeCueDailyProfiles,
@@ -1766,16 +1772,10 @@ export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: numbe
 }
 
 /**
- * The first local day a read since `sinceMs` may take from the daily rollup. A
- * rolled-up day cannot be split, so a cutoff inside a day starts at the next
- * one. Dashboard ranges start at local midnight and lose nothing to this.
+ * Completed runs per rolled-up day. A timed run is exactly a completed run with an end time.
+ * A rolled-up day cannot be split, so a cutoff inside a day starts at the next one; dashboard
+ * ranges start at local midnight and lose nothing to this.
  */
-function firstWholeDay(sinceMs: number): string {
-	const day = toLocalYmd(sinceMs);
-	return startOfLocalDay(sinceMs) === sinceMs ? day : addLocalDays(day, 1);
-}
-
-/** Completed runs per rolled-up day. A timed run is exactly a completed run with an end time. */
 function rolledUpRunTotalsByDay(
 	database: Database.Database,
 	sinceMs: number
@@ -1789,7 +1789,7 @@ function rolledUpRunTotalsByDay(
 			 HAVING SUM(timed_runs) > 0
 			 ORDER BY day ASC`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<{ day: string; count: number; duration_ms: number }>;
+		.all(firstWholeLocalDay(sinceMs)) as Array<{ day: string; count: number; duration_ms: number }>;
 	return rows.map((row) => ({ date: row.day, count: row.count, durationMs: row.duration_ms }));
 }
 
@@ -1816,8 +1816,30 @@ export function getCueAgentTurnDays(sinceMs: number): AgentTurnDay[] {
 			 GROUP BY day, session_id
 			 HAVING SUM(agent_runs) > 0`
 		)
-		.all(firstWholeDay(sinceMs)) as AgentTurnDay[];
+		.all(firstWholeLocalDay(sinceMs)) as AgentTurnDay[];
 	return [...rolledUp, ...live];
+}
+
+/** How long before its first turn a run can have been recorded (it may wait for a slot). */
+const RUN_BEFORE_TURN_MS = 60 * 60 * 1000;
+
+/** The recorded run that was in this provider session when a turn of it started, or null. */
+export function findCueRunOfTurn(
+	providerSessionId: string,
+	turnStartedAt: number
+): { runId: string; agentId: string } | null {
+	if (!db) return null;
+	const row = prepareCached(
+		db,
+		`SELECT id AS runId, session_id AS agentId
+			 FROM cue_events
+			 WHERE provider_session_id = ? AND created_at BETWEEN ? AND ?
+			 ORDER BY created_at DESC
+			 LIMIT 1`
+	).get(providerSessionId, turnStartedAt - RUN_BEFORE_TURN_MS, turnStartedAt) as
+		| { runId: string; agentId: string }
+		| undefined;
+	return row ?? null;
 }
 
 /** Start-time span one step of {@link getCueRunIntervals} reads. */
@@ -2359,7 +2381,7 @@ export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
 			 WHERE day >= ?
 			 GROUP BY type, session_id, subscription_name, pipeline_id, agent_type`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<{
+		.all(firstWholeLocalDay(sinceMs)) as Array<{
 		type: string;
 		session_id: string;
 		subscription_name: string;
@@ -2415,7 +2437,7 @@ export function getCueDailyProfiles(sinceMs: number): Array<CueDailyProfile & { 
 			 WHERE day >= ?
 			 ORDER BY day ASC`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<
+		.all(firstWholeLocalDay(sinceMs)) as Array<
 		SerializedCueDailyProfile & { day: string; type: string }
 	>;
 	return rows.map((row) => ({ day: row.day, ...parseCueDailyProfile(row.type, row) }));
