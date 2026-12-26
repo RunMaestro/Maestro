@@ -13,6 +13,17 @@ vi.mock('../../../main/utils/heap-guard', () => ({
 // setInterval but waits on real file I/O, and on Windows a rename over a file the
 // polling read holds open fails with EPERM, so a tick is lost and the sample
 // count lands one short. Skip it where the feature never runs.
+/** The writes are real. A poll also moves the faked clock by its interval, so that stays small. */
+const REAL_IO = { interval: 5, timeout: 5_000 };
+/** A tick that comes while the last write is still ending is skipped, so tick until one is taken. */
+const takeSample = (taken: () => number) => {
+	const before = taken();
+	return vi.waitFor(() => {
+		vi.advanceTimersByTime(15_000);
+		expect(taken()).toBe(before + 1);
+	}, REAL_IO);
+};
+
 describe.skipIf(process.platform === 'win32')('main runtime diagnostics', () => {
 	let profile: string;
 	let directory: string;
@@ -68,8 +79,8 @@ describe.skipIf(process.platform === 'win32')('main runtime diagnostics', () => 
 					cueRuns: 1,
 					groupChats: 1,
 				});
-			});
-			if (count < 24) vi.advanceTimersByTime(15_000);
+			}, REAL_IO);
+			if (count < 24) await takeSample(() => turn);
 		}
 		expect(JSON.parse(await readCurrent()).samples[0].agentProcesses).toBe(5);
 		await stop();
@@ -100,18 +111,22 @@ describe.skipIf(process.platform === 'win32')('main runtime diagnostics', () => 
 	});
 
 	it('leaves the last complete snapshot readable when writing fails and recovers on a later tick', async () => {
-		stop = await startMainRuntimeDiagnostics(profile, '1.0.0-test', () => []);
-		await vi.waitFor(readCurrent);
+		let samples = 0;
+		stop = await startMainRuntimeDiagnostics(profile, '1.0.0-test', () => {
+			samples += 1;
+			return [];
+		});
+		await vi.waitFor(readCurrent, REAL_IO);
 		const firstSnapshot = await readCurrent();
 		const staging = join(directory, 'current.tmp');
 		await mkdir(staging);
 
-		vi.advanceTimersByTime(15_000);
-		await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(1));
+		await takeSample(() => samples);
+		await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(1), REAL_IO);
 		expect(await readCurrent()).toBe(firstSnapshot);
 		await rm(staging, { recursive: true });
 
-		vi.advanceTimersByTime(15_000);
+		await takeSample(() => samples);
 		await stop();
 		expect(JSON.parse(await readCurrent()).samples).toHaveLength(3);
 	});
