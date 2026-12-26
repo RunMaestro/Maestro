@@ -223,9 +223,19 @@ function optionsFor(overrides: Partial<RunAgentTurnOptions> = {}): RunAgentTurnO
 	return { sessionId: 'agent-1-ai-tab-1', stopGraceMs: 200, ...overrides };
 }
 
+/** What `start` launched in this test. A test that fails before it stops a held agent leaves none. */
+const launched: AgentTurnRun[] = [];
+afterEach(async () => {
+	for (const run of launched.splice(0)) {
+		run.terminate();
+		await run.result;
+	}
+});
+
 async function start(turn: AssembledTurn, overrides: Partial<RunAgentTurnOptions> = {}) {
 	const started = await runAgentTurn(turn, optionsFor(overrides));
 	if (!started.ok) throw new Error(`expected a running turn: ${started.message}`);
+	launched.push(started.run);
 	return started.run;
 }
 
