@@ -4487,6 +4487,35 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	& [data-studio-diff-header] {
 		gap: 0;
 
+		/* The name comes first: it may take two lines, and the state goes below it. */
+		& > button:first-child {
+			flex-wrap: wrap;
+			align-content: center;
+			row-gap: 0;
+			padding-block: 4px;
+
+			& > span {
+				flex: 0 0 calc(100% - 20px);
+
+				& > span {
+					display: -webkit-box;
+					flex-shrink: 1;
+					white-space: normal;
+					overflow-wrap: anywhere;
+					-webkit-box-orient: vertical;
+					-webkit-line-clamp: 2;
+				}
+
+				& + small {
+					margin-left: 20px;
+				}
+			}
+
+			& > small {
+				font-size: 12px;
+			}
+		}
+
 		& > button:first-child small:first-child {
 			display: none;
 		}
