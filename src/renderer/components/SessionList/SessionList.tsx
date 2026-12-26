@@ -1396,11 +1396,11 @@ function SessionListInner(props: SessionListProps) {
 				.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
 		[sortedFilteredSessions]
 	);
+	/** Whether a parent still has a row here: its own, or one of a worktree it leaves behind. */
+	const keepsRow = (s: Session) =>
+		!attentionIds.has(s.id) || withoutAttention(worktreeChildrenFor(s)).length > 0;
 	const pinnedBelowAttention = bookmarksSectionDrawn
-		? sortedBookmarkedSessions.filter(
-				(s) =>
-					!attentionIds.has(s.id) || worktreeChildrenFor(s).some((c) => !attentionIds.has(c.id))
-			)
+		? sortedBookmarkedSessions.filter(keepsRow)
 		: [];
 	const drawnBelowThreads = useCallback(
 		(s: Session) =>
@@ -1583,7 +1583,7 @@ function SessionListInner(props: SessionListProps) {
 	const ungroupedLayout: 'flat' | 'folder' | 'none' = activeVirtualGrouping
 		? 'none'
 		: studio
-			? withoutAttention(ungroupedAgentSessions).length > 0
+			? ungroupedAgentSessions.some(keepsRow)
 				? 'folder'
 				: 'none'
 			: sessions.length > 0 && !hasDisplayGroups
