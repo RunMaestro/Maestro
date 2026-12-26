@@ -1,6 +1,7 @@
 import { memo, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, RefreshCw, Star } from 'lucide-react';
+import { Spinner } from '../../ui/Spinner';
 import type { Session, Theme, ThinkingMode } from '../../../types';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
@@ -265,7 +266,11 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 								aria-label="Refresh model list"
 								aria-busy={refreshingModels}
 							>
-								<RefreshCw size={13} className={refreshingModels ? 'animate-spin' : ''} />
+								{refreshingModels ? (
+									<Spinner size={13} icon={RefreshCw} decorative />
+								) : (
+									<RefreshCw size={13} />
+								)}
 							</button>
 						)}
 					</h3>
