@@ -23,14 +23,14 @@ export function lastDefaultModel(
 	const setup = setupOf(session);
 	let latest: { at: number; model: string } | undefined;
 	for (const other of sessions) {
-		if (other.customModel || other.toolType !== session.toolType) continue;
-		let model: string | undefined;
+		if (other.customModel || other.toolType !== session.toolType || setupOf(other) !== setup)
+			continue;
 		for (const tab of other.aiTabs) {
-			if (!tab.customModel && tab.lastReportedModel) model = tab.lastReportedModel;
+			if (tab.customModel || !tab.lastReportedModel) continue;
+			// A browser client can hold a chat without its messages.
+			const at = tab.logs[tab.logs.length - 1]?.timestamp ?? getSessionActivityTimestamp(other);
+			if (!latest || at > latest.at) latest = { at, model: tab.lastReportedModel };
 		}
-		if (!model || setupOf(other) !== setup) continue;
-		const at = getSessionActivityTimestamp(other);
-		if (!latest || at > latest.at) latest = { at, model };
 	}
 	return latest?.model;
 }

@@ -81,15 +81,21 @@ const MAX_ITEMS = 15;
 /**
  * How plainly an item answers what was typed: its name starts with it, a word in
  * its name does, the name contains it, the path does. Zero is a loose match, the
- * letters in order with others between them.
+ * letters in order with others between them. An agent or group also answers to the
+ * token it inserts: "Review Bot" is written "Review-Bot".
  */
 export function mentionMatchRank(item: MentionPickerItem, query: string): number {
 	const q = query.toLowerCase();
-	const name = item.displayText.toLowerCase();
-	if (name.startsWith(q)) return 4;
-	const at = name.indexOf(q);
-	if (at > 0) return /[a-z0-9]/.test(name[at - 1]) ? 2 : 3;
-	return 'fullPath' in item && item.fullPath.toLowerCase().includes(q) ? 1 : 0;
+	const rankOf = (text: string) => {
+		const name = text.toLowerCase();
+		if (name.startsWith(q)) return 4;
+		const at = name.indexOf(q);
+		if (at > 0) return /[a-z0-9]/.test(name[at - 1]) ? 2 : 3;
+		return 0;
+	};
+	const rank = rankOf(item.displayText);
+	if ('fullPath' in item) return rank || (item.fullPath.toLowerCase().includes(q) ? 1 : 0);
+	return Math.max(rank, rankOf(item.value.replace(/^@/, '')));
 }
 
 /**
