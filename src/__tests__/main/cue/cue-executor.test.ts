@@ -21,7 +21,11 @@ import * as path from 'path';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { signalRemoteAgent } from '../../../shared/maestro-lib/control/ssh-remote-signal';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../../../shared/unapprovedToolCalls';
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
+import { reportCueAuthFailure } from '../../../main/cue/cue-auth-detector';
 import * as proofIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import * as wakaTime from '../../../main/wakatime-instance';
 import { logger } from '../../../main/utils/logger';
@@ -1693,6 +1697,87 @@ describe('cue-executor', () => {
 
 			expect(result.stdout).toBe('Hello, here is a longer response.');
 		});
+	});
+
+	// The run's status and its sign-in check read the same output. A run failed
+	// only because nobody could approve a tool call still answered, so words in
+	// that answer say nothing about the agent's credentials.
+	describe('refused tool calls and the sign-in check', () => {
+		let markAuthRequired: ReturnType<typeof vi.spyOn>;
+
+		beforeEach(() => {
+			markAuthRequired = vi
+				.spyOn(capabilitySnapshots, 'markAuthRequired')
+				.mockImplementation(() => undefined);
+		});
+
+		afterEach(() => {
+			markAuthRequired.mockRestore();
+			mockGetOutputParser.mockReturnValue(null);
+		});
+
+		const line = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+		const refusedCall = line({
+			type: 'system',
+			subtype: 'permission_denied',
+			tool_name: 'Bash',
+			decision_reason_type: 'other',
+			message: 'This command requires approval',
+		});
+		const answer = (text: string, fields: Record<string, unknown> = {}) =>
+			line({ type: 'result', subtype: 'success', is_error: false, result: text, ...fields });
+
+		async function runAndReport(output: { stdout: string[]; stderr?: string }, exitCode: number) {
+			mockGetOutputParser.mockReturnValue(new ClaudeOutputParser() as never);
+			const pending = executeCuePrompt(createExecutionConfig());
+			await vi.advanceTimersByTimeAsync(0);
+			if (output.stderr) mockChild.stderr.emit('data', output.stderr);
+			for (const chunk of output.stdout) mockChild.stdout.emit('data', chunk);
+			mockChild.emit('close', exitCode);
+			const result = await pending;
+			return { result, reported: reportCueAuthFailure(null, result, 'claude-code') };
+		}
+
+		const unauthorizedAnswer = answer(
+			'I could not inspect the unauthorized response because the command requires approval.'
+		);
+
+		it.each([
+			['a print-mode refusal', { stdout: [refusedCall, unauthorizedAnswer] }],
+			[
+				'a TUI refusal',
+				{
+					stdout: [unauthorizedAnswer],
+					stderr: `${UNAPPROVED_PROMPT_STDERR_PREFIX}Do you want to create unauthorized.ts?\n`,
+				},
+			],
+		])(
+			'does not ask for sign-in after %s whose text says "unauthorized"',
+			async (_label, output) => {
+				const { result, reported } = await runAndReport(output, 0);
+
+				expect(result.status).toBe('failed');
+				expect(result.stderr).toContain('no one to approve it');
+				expect(result.stdout).toContain('unauthorized');
+				expect(reported).toBe(false);
+				expect(markAuthRequired).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each([0, 1])(
+			'still asks for sign-in when it expired in a run that also had a refusal (exit %i)',
+			async (exitCode) => {
+				const expired = answer('OAuth token has expired. Please run /login.', { is_error: true });
+				const { result, reported } = await runAndReport(
+					{ stdout: [refusedCall, expired] },
+					exitCode
+				);
+
+				expect(result.status).toBe('failed');
+				expect(reported).toBe(true);
+				expect(markAuthRequired).toHaveBeenCalledOnce();
+			}
+		);
 	});
 
 	describe('provider session id extraction', () => {

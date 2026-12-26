@@ -128,6 +128,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
 - **An ssh run that never reached the host (exit 255):** `isSshConnectionFailure()`, `describeSshUnreachable()` in `src/shared/sshConnection.ts`
 - **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`; run one-shot remote commands with `execSshCommand()` in `src/main/utils/ssh-command-builder.ts`
+- **Whether Claude refused a tool call for lack of an approver:** `unapprovedCallFromClaudeEvent()`, `unapprovedCallFromStderrLine()`, `describeUnapprovedToolCalls()` in `src/shared/unapprovedToolCalls.ts`.
 - **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
 - **The last N lines of terminal or command output:** `tailLines(content, tail?)`, `MAX_TERMINAL_READ_LINES` in `src/shared/stringUtils.ts`
 - **Showing untrusted text a person must approve (hidden characters marked):** `revealHiddenCharacters()` in `src/shared/stringUtils.ts`

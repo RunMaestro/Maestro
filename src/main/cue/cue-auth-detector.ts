@@ -36,6 +36,9 @@ const SCAN_CHARS = 4000;
  */
 export function detectCueAuthFailure(result: CueRunResult, toolType: ToolType): string | null {
 	if (result.status === 'completed') return null;
+	// The provider finished this turn, so its text is an answer and not an error:
+	// one that says "unauthorized" is about the task, never about the sign-in.
+	if (result.failedOnlyOnRefusedCalls) return null;
 
 	const patterns = getErrorPatterns(toolType);
 	// stderr first: an auth rejection is written there by every agent we
