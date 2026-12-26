@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	Decoration,
 	expandFromRawCode,
@@ -133,6 +133,8 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 		setSource(undefined);
 	}, [diff]);
 	const hunks = expanded ?? diff.hunks;
+	const latest = useRef({ diff, hunks });
+	latest.current = { diff, hunks };
 	const plain = useMemo<HunkTokens | null>(() => {
 		const changes = hunks.reduce((sum, hunk) => sum + hunk.changes.length, 0);
 		if (changes > MAX_TOKENIZED_CHANGES) return null;
@@ -171,14 +173,16 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 		let text = source;
 		if (text === undefined) {
 			text = (await window.maestro.git.showFile(cwd, 'HEAD', file.oldPath, sshRemoteId)).content;
-			if (text === undefined) return;
+			if (text === undefined || latest.current.diff !== diff) return;
 			setSource(text);
 		}
-		if (text === undefined) return;
 		const end = to ?? Math.min(from + EXPAND_LINES, text.replace(/\n$/, '').split('\n').length + 1);
 		// The lines nearest the change below come first; at the end of a file, the next ones do.
 		const start = to === undefined ? from : Math.max(from, to - EXPAND_LINES);
-		setExpanded((current) => expandFromRawCode(current ?? diff.hunks, text, start, end));
+		// A value, not an updater: React may replay an updater on every render, and a new
+		// array each time would tokenize, color and render again without end.
+		latest.current.hunks = expandFromRawCode(latest.current.hunks, text, start, end);
+		setExpanded(latest.current.hunks);
 	};
 	const gap = (from: number, to?: number) => {
 		if (!canExpand || (to !== undefined && to <= from)) return null;
