@@ -272,7 +272,12 @@ function isLockStale(lockPath: string, holder: LockHolder | null, staleMs: numbe
 		const age = fileAgeMs(lockPath, now);
 		return age !== null && age > staleMs;
 	}
-	if (probeProcess(holder) === 'dead') return true;
+	if (probeProcess(holder) === 'dead') {
+		// It may have released the lock and exited after we read it, and the file may be a peer's by
+		// now. Reclaiming moves the file aside, which would let a third process in beside that peer.
+		// A lock that still names a dead holder stays as it is until someone reclaims it.
+		return readLockHolder(lockPath)?.instanceId === holder.instanceId;
+	}
 	return now - holder.acquiredAt > staleMs;
 }
 
