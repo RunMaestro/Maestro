@@ -272,6 +272,43 @@ describe('createProcessLock', () => {
 			expect(written().pid).toBe(100);
 		});
 
+		describe('an owner that stood still inside its guard until another process reclaimed it', () => {
+			/** The owner stands still past the stale window, and process 200 takes the lock meanwhile. */
+			function standStill(): void {
+				now += SPEC.staleMs + 1;
+				vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SPEC.staleMs + 1 });
+				try {
+					expect(as(200).acquire('b')).toEqual({ acquired: true });
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+
+			it('leaves the new owner its lock when it wakes before its write', () => {
+				const lock = as(100);
+				lock.acquire('a');
+				during.read = (read) => {
+					const own = read();
+					standStill();
+					return own;
+				};
+				expect(lock.touch('a')).toBe('lost');
+				expect(written().pid).toBe(200);
+			});
+
+			it('answers lost when it wakes in the middle of its write', () => {
+				const lock = as(100);
+				lock.acquire('a');
+				during.write = standStill;
+				expect(lock.touch('a')).toBe('lost');
+			});
+
+			it('does not acquire when it wakes in the middle of its write', () => {
+				during.write = standStill;
+				expect(() => as(100).acquire('a')).toThrow('took');
+			});
+		});
+
 		// An older Maestro creates the lock in place, so it is empty for a moment.
 		it('leaves an empty lock that another process has only just created', () => {
 			fs.writeFileSync(file(), '');
