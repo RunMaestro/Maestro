@@ -381,6 +381,26 @@ describe('commands nobody is certain of', () => {
 		expect((await decideTurn(turn('What now?'), read, look)).outcome).toBe('person');
 		expect(read).toHaveBeenCalledTimes(2);
 	});
+
+	it('are not sent when the second reading names yet another one', async () => {
+		const files: Record<string, string> = { tidy: 'rm -r dist', setup: './tools/prepare' };
+		const look = async (text: string) => ({
+			shown: Object.keys(files)
+				.filter((name) => text.includes(`make ${name}`))
+				.map((name) => ({ command: `make ${name}`, file: 'Makefile', content: files[name] })),
+			unclear: [],
+		});
+		for (const [name, expected] of [
+			['setup', { outcome: 'person', stop: 'make setup' }],
+			['tidy', { outcome: 'send' }],
+		] as const) {
+			const read = vi
+				.fn()
+				.mockResolvedValueOnce({ ...eager, message: 'Run `make tidy`.' })
+				.mockResolvedValueOnce({ ...eager, message: `Run \`make ${name}\`.` });
+			expect(await decideTurn(turn('What now?'), read, look)).toMatchObject(expected);
+		}
+	});
 });
 
 describe('text that pretends to be part of the document', () => {

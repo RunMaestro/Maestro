@@ -358,14 +358,17 @@ export async function decideTurn(
 	if (verdict.outcome !== 'send' || !lookUp) return verdict;
 
 	// Its message may name a command that nobody looked at yet.
-	const seen = new Set(
-		[...(turn.looked?.shown ?? []), ...(turn.looked?.unclear ?? [])].map(({ command }) => command)
-	);
-	const more = await lookUp(verdict.message);
-	const fresh = {
-		shown: more.shown.filter(({ command }) => !seen.has(command)),
-		unclear: more.unclear.filter(({ command }) => !seen.has(command)),
+	const unseen = async (message: string, looked: LookedUp | undefined): Promise<LookedUp> => {
+		const seen = new Set(
+			[...(looked?.shown ?? []), ...(looked?.unclear ?? [])].map(({ command }) => command)
+		);
+		const more = await lookUp(message);
+		return {
+			shown: more.shown.filter(({ command }) => !seen.has(command)),
+			unclear: more.unclear.filter(({ command }) => !seen.has(command)),
+		};
 	};
+	const fresh = await unseen(verdict.message, turn.looked);
 	if (fresh.shown.length + fresh.unclear.length === 0) return verdict;
 	const again: FinishedTurn = {
 		...turn,
@@ -375,7 +378,20 @@ export async function decideTurn(
 		},
 	};
 	const second = await read?.(again, { ...brief, proposed: verdict.message });
-	return second ? checkReading(second, again, brief) : unread;
+	if (!second) return unread;
+	const final = checkReading(second, again, brief);
+	if (final.outcome !== 'send') return final;
+	// It changed its mind to yet another command. Nobody read that one, so it is not sent.
+	const left = await unseen(final.message, again.looked);
+	const command = [...left.shown, ...left.unclear][0]?.command;
+	return command
+		? {
+				outcome: 'person',
+				reason: `Nobody has checked yet what \`${command}\` runs.`,
+				stop: command,
+				read: true,
+			}
+		: final;
 }
 
 export const TURN_READING_SCHEMA: Record<string, unknown> = {
