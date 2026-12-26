@@ -237,3 +237,14 @@ export function getStatusForeground(
 	if (override) return override;
 	return contrastForegroundOn(colors[role], colors);
 }
+
+/**
+ * Infer `'light'` or `'dark'` from a surface background's relative luminance.
+ * Matches `elevatedSurface.ts`'s 0.4 luminance threshold so custom light themes
+ * receive light-mode gloss opt-out, hover direction, and Follow System slot routing.
+ */
+export function inferThemeMode(bgMain: string): 'light' | 'dark' {
+	const hex = cssColorToHex(bgMain);
+	const luminance = hex ? relativeLuminance(hex) : null;
+	return luminance !== null && luminance > 0.4 ? 'light' : 'dark';
+}

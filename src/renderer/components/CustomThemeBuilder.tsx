@@ -6,6 +6,12 @@ import { ConfirmModal } from './ConfirmModal';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { isValidCssColor } from '../../shared/cssColor';
+import {
+	AA_CONTRAST,
+	AA_LARGE_CONTRAST,
+	contrastRatio,
+	inferThemeMode,
+} from '../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 import { isImeComposing } from '../utils/ime';
 
@@ -467,13 +473,79 @@ export function CustomThemeBuilder({
 				>
 					{/* Mini Preview */}
 					<div className="py-3">
-						<div
-							className="text-2xs uppercase font-bold mb-2"
-							style={{ color: theme.colors.textDim }}
-						>
-							Preview
+						<div className="flex items-center justify-between gap-2 mb-2">
+							<span
+								className="text-2xs uppercase font-bold"
+								style={{ color: theme.colors.textDim }}
+							>
+								Preview
+							</span>
+							<span
+								data-testid="custom-theme-inferred-mode"
+								className="text-3xs px-1.5 py-0.5 rounded border whitespace-nowrap"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+									backgroundColor: theme.colors.bgMain,
+								}}
+							>
+								Detected: {inferThemeMode(customThemeColors.bgMain) === 'light' ? 'Light' : 'Dark'}
+							</span>
 						</div>
 						<MiniUIPreview colors={customThemeColors} />
+						<div
+							data-testid="custom-theme-contrast-readout"
+							className="mt-2 flex flex-wrap items-center gap-1.5 text-3xs font-mono"
+						>
+							{(
+								[
+									{
+										id: 'body',
+										label: 'Body',
+										ratio: contrastRatio(customThemeColors.textMain, customThemeColors.bgMain),
+									},
+									{
+										id: 'dim',
+										label: 'Dim',
+										ratio: contrastRatio(customThemeColors.textDim, customThemeColors.bgMain),
+									},
+									{
+										id: 'accent',
+										label: 'Accent',
+										ratio: contrastRatio(
+											customThemeColors.accentForeground,
+											customThemeColors.accent
+										),
+									},
+								] as const
+							).map(({ id, label, ratio }) => {
+								const statusColor =
+									ratio >= AA_CONTRAST
+										? theme.colors.success
+										: ratio >= AA_LARGE_CONTRAST
+											? theme.colors.warning
+											: theme.colors.error;
+								const grade =
+									ratio >= AA_CONTRAST ? 'AA' : ratio >= AA_LARGE_CONTRAST ? 'Low' : 'Fail';
+								return (
+									<span
+										key={id}
+										data-testid={`custom-contrast-${id}`}
+										className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border whitespace-nowrap"
+										style={{
+											borderColor: `${statusColor}55`,
+											backgroundColor: `${statusColor}14`,
+											color: statusColor,
+										}}
+										title={`${label} contrast ratio: ${ratio.toFixed(1)}:1 (WCAG AA target: 4.5:1)`}
+									>
+										<span>{label}</span>
+										<span>{ratio.toFixed(1)}:1</span>
+										<span>{grade}</span>
+									</span>
+								);
+							})}
+						</div>
 					</div>
 
 					{/* Action Buttons */}

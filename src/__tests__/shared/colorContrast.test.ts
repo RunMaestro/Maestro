@@ -9,6 +9,7 @@ import {
 	cssColorToHex,
 	getStatusForeground,
 	hexToRgb,
+	inferThemeMode,
 	isReadableOn,
 	readableTextOn,
 	relativeLuminance,
@@ -235,6 +236,17 @@ describe('colorContrast', () => {
 			expect(getStatusForeground(withOverrides, 'success')).toBe('#010203');
 			expect(getStatusForeground(withOverrides, 'warning')).toBe('#040506');
 			expect(getStatusForeground(withOverrides, 'error')).toBe('#070809');
+		});
+	});
+
+	describe('inferThemeMode', () => {
+		it('classifies high-luminance surfaces as light and low-luminance surfaces as dark', () => {
+			expect(inferThemeMode('#ffffff')).toBe('light');
+			expect(inferThemeMode('#fdf6e3')).toBe('light');
+			expect(inferThemeMode('rgb(250, 250, 250)')).toBe('light');
+			expect(inferThemeMode('#282a36')).toBe('dark');
+			expect(inferThemeMode('#010204')).toBe('dark');
+			expect(inferThemeMode('oklch(0.6 0.1 200)')).toBe('dark');
 		});
 	});
 });
