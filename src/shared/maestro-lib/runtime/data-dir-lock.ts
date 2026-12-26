@@ -79,7 +79,8 @@ export interface DataDirLock {
 	 * Is it still safe to write? The lock must still name this pid, and
 	 * `cli-server.json` must name no other live host. Call before every write.
 	 * A beat this process missed (it slept, or the machine was too busy) loses
-	 * nothing while no one took over: the lease is renewed here.
+	 * nothing while no one took over: the lease is renewed here, and only a
+	 * renewal that is on disk counts.
 	 */
 	verify(): DataDirVerdict;
 	/**
@@ -95,6 +96,7 @@ export type DataDirLockResult =
 	| { ok: false; refusal: DataDirRefusal };
 
 const TAKEN_OVER = 'Another Maestro took over this data directory.';
+const NOT_RENEWED = 'The lock on this data directory could not be renewed.';
 
 function describeHolder(holder: RuntimeLockInfo): string {
 	const since = holder.startedAt ? `, since ${holder.startedAt}` : '';
@@ -230,12 +232,16 @@ export function acquireDataDirLock(
 	};
 
 	const verify = (): DataDirVerdict => {
-		// `holder()` would not do: it hides a lock with a late beat, and that beat is our own.
-		const state = lock.inspect();
-		const ours = (state.state === 'live' || state.state === 'stale') && state.info.pid === deps.pid;
-		if (!ours || (state.state === 'stale' && lock.touch(mode) === 'lost')) {
+		let state = lock.inspect();
+		if (state.state === 'stale' && state.info.pid === deps.pid) {
+			// Only our own beat is late. `touch` does not say whether the beat was written, so look again.
+			lock.touch(mode);
+			state = lock.inspect();
+		}
+		if ((state.state !== 'live' && state.state !== 'stale') || state.info.pid !== deps.pid) {
 			return { ok: false, reason: TAKEN_OVER };
 		}
+		if (state.state === 'stale') return { ok: false, reason: NOT_RENEWED };
 		const other = readLiveCliServer(paths, deps);
 		if (other) {
 			return {
