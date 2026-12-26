@@ -92,6 +92,8 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | Maestro Cue Safety            | `Opt+Cmd+Shift+S`       | `Alt+Ctrl+Shift+S`        |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
 | Delegation Graph              | unassigned by default   | unassigned by default     |
+| Group Settings                | unassigned by default   | unassigned by default     |
+| Set Up Voice Models           | unassigned by default   | unassigned by default     |
 | Tasks (Dataview)              | `Opt+Cmd+X`             | `Alt+Ctrl+X`              |
 | Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |

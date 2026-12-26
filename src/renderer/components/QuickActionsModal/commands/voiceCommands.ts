@@ -39,6 +39,7 @@ interface BuildVoiceCommandsArgs {
 	 * the palette is the one place they are already looking.
 	 */
 	tabShortcuts?: Record<string, QuickAction['shortcut']>;
+	voiceSetupShortcut?: QuickAction['shortcut'];
 }
 
 /**
@@ -60,6 +61,7 @@ export function buildVoiceCommands({
 	setQuickActionOpen,
 	openVoiceSetup,
 	tabShortcuts,
+	voiceSetupShortcut,
 }: BuildVoiceCommandsArgs): QuickAction[] {
 	if (!voiceActions.enabled) return [];
 
@@ -123,6 +125,7 @@ export function buildVoiceCommands({
 		keywords: [...VOICE_KEYWORDS, 'setup', 'models', 'download', 'whisper', 'install'],
 		label: 'Set Up Voice Models',
 		subtext: 'Download the speech recognition and speech synthesis models',
+		shortcut: voiceSetupShortcut,
 		action: () => {
 			openVoiceSetup();
 			setQuickActionOpen(false);

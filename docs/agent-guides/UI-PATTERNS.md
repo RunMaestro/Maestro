@@ -21,6 +21,12 @@ tablet or a remote desktop. Ship them together, in the same change.
 | **Command palette** | A `build*Commands()` module under `src/renderer/components/QuickActionsModal/commands/`, wired in `QuickActionsModal.tsx`                                                                                                                                                                                                                                                         |
 | **Menu**            | `HamburgerMenuContent.tsx` for a destination the user navigates to. Skip this one for an in-the-moment toggle (show/hide something already on screen), which belongs on a key and in the palette but not in a menu of places to go. The menu has three sections: app entries on top, feature surfaces in alphabetical order in the middle, and links/updates/about at the bottom. |
 
+The menu holds the everyday destinations only. An occasional surface (Tab Cleanup
+Suggestions, the Delegation Graph, Federation Settings Conflicts, Add Hosted
+Agent, Voice Setup) skips it on purpose and is reached from the palette, a
+context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
+name the menu in `click`: that hint is what `maestro-cli open` tells people.
+
 Register the surface in `UI_SURFACES` (`src/shared/uiSurfaces.ts`) at the same
 time. One entry gives you `maestro-cli open <surface>`, the `open_modal` bridge
 validation, and the discovery hint that teaches the user the hotkey - and it is

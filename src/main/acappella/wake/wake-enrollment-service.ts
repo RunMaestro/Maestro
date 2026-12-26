@@ -101,6 +101,8 @@ const IMPORT_SILENCE_ALLOWANCE_MS = 2500;
 export interface WakeEnrollmentDeps {
 	/** Push an event to every client. */
 	emit(event: WakeEnrollmentEvent): void;
+	/** Whether voice is switched on. Training in progress ends when it goes off. */
+	isVoiceEnabled?(): boolean;
 	/** Why the microphone cannot be borrowed right now, as a sentence, or null when it can. */
 	microphoneBusyReason(): string | null;
 	/** Take the microphone: stand the always-on wake word down and open the device. */
@@ -393,6 +395,12 @@ export class WakeEnrollmentService {
 		await this.emitStatus(phrase);
 		let lastProgressAt = 0;
 		let lastPhase: WakeTrainingPhase | null = null;
+		// Switching voice off ends the training: no model is written after it.
+		const assertVoiceOn = (): void => {
+			if (this.deps.isVoiceEnabled?.() === false) {
+				throw new WakeTrainingError('A Cappella was switched off, so the training stopped.');
+			}
+		};
 		try {
 			const [clips, background] = await Promise.all([
 				readWakeClips(phrase),
@@ -405,6 +413,7 @@ export class WakeEnrollmentService {
 				featurizer,
 				now: this.now,
 				onProgress: (phase, progress) => {
+					assertVoiceOn();
 					const at = this.now();
 					// A new step is always announced: its label is the only sign the
 					// bar has not stalled. Within a step, progress is throttled.
@@ -417,6 +426,7 @@ export class WakeEnrollmentService {
 					this.deps.emit({ type: 'training', key, phase, progress });
 				},
 			});
+			assertVoiceOn();
 			this.deps.emit({ type: 'training', key, phase: 'saving', progress: 1 });
 			await saveEnrolledWakeModel(model);
 			logger.info(

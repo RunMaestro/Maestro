@@ -40,6 +40,7 @@ import {
 	localModelAssignmentCaution,
 	parseLocalModelAssignmentSpec,
 	resolveLocalModelAssignment,
+	isLocalModelTaskOffered,
 	tasksForSystem,
 	withLocalModelAssignment,
 	type LocalModelAssignment,
@@ -141,7 +142,11 @@ export function LocalModelsAssignmentsSection({
 	systemOneEngine,
 	leadingRows,
 }: LocalModelsAssignmentsSectionProps) {
-	const tasks = useMemo(() => tasksForSystem(system), [system]);
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
+	const tasks = useMemo(
+		() => tasksForSystem(system).filter((task) => isLocalModelTaskOffered(task, encoreFeatures)),
+		[system, encoreFeatures]
+	);
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
 	const modelMap = useSettingsStore((s) => s.modelMap);
 	const setLocalModelAssignments = useSettingsStore((s) => s.setLocalModelAssignments);

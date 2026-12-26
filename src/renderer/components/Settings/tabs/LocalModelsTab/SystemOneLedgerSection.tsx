@@ -46,9 +46,11 @@ import { formatSystemOneCost } from '../../../../../shared/local-models/system-o
 import {
 	LOCAL_MODEL_TASKS,
 	LOCAL_MODEL_TASK_IDS,
+	isLocalModelTaskOffered,
 	isLocalModelTaskId,
 	taskAcceptsSystemOne,
 } from '../../../../../shared/local-models/tasks';
+import { useSettingsStore } from '../../../../stores/settingsStore';
 import {
 	useSystemOneLedger,
 	type SystemOneHookState,
@@ -98,6 +100,8 @@ export interface SystemOneLedgerSectionProps {
 }
 
 export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSectionProps) {
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
+	const ledgerTasks = LEDGER_TASKS.filter((task) => isLocalModelTaskOffered(task, encoreFeatures));
 	const [filters, setFilters] = useState<SystemOneLedgerFilters>({});
 	const [text, setText] = useState('');
 	const settledText = useDebouncedValue(text.trim(), TEXT_FILTER_DEBOUNCE_MS);
@@ -167,7 +171,7 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 							data-testid="system-one-ledger-task"
 						>
 							<option value={ALL}>All tasks</option>
-							{LEDGER_TASKS.map((task) => (
+							{ledgerTasks.map((task) => (
 								<option key={task.id} value={task.id}>
 									{task.label}
 								</option>

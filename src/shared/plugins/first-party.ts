@@ -1088,6 +1088,7 @@ export const A_CAPPELLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	settingsNamespace: 'aCappella',
 	encoreFlag: 'aCappella',
 	releaseDate: '2026-08-28',
+	systemPromptSection: { promptId: 'voice-system', localOnly: true },
 	// No supervised background service yet: the voice session service is inert
 	// until `startSession()` is called and returns to idle on stop, so disabling
 	// the flag leaves nothing running. Wake-word listening (a later phase) is the

@@ -14,6 +14,7 @@ import {
 	formatLedgerInput,
 } from '../../../../../renderer/components/Settings/tabs/LocalModelsTab/SystemOneLedgerSection';
 import type { SystemOneHookState } from '../../../../../renderer/hooks/localModels';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import type {
 	SystemOneLedgerEntry,
@@ -137,6 +138,10 @@ async function renderSection(systemOne: SystemOneHookState = hook()) {
 describe('SystemOneLedgerSection', () => {
 	beforeEach(() => {
 		ledger().mockReset();
+		// Voice rows are listed only while A Cappella is on.
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, aCappella: true },
+		}));
 		ledger().mockResolvedValue(page());
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'agent-1', name: 'Triage bot' })],

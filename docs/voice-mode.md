@@ -26,7 +26,7 @@ Enabling the feature only makes those panels reachable. **Nothing is downloaded 
 
 Turning A Cappella off ends the session, releases both hotkeys, and stops the wake word. Paired devices disconnect but stay paired. Downloaded models stay until you remove them.
 
-While it is off, `maestro-cli voice` refuses most verbs with: _A Cappella is switched off. Turn it on with "maestro-cli encore enable aCappella", or in Settings > Plugins._ These still work while it is off: `voice status`, `voice stop`, `voice self-test`, `voice input`, `voice credentials`, the `voice devices` verbs except `test-connection`, and the `voice wake` verbs except `record`, `add`, and `train`. `voice providers set`, `voice voices set`, and `voice wake-phrase` save the setting and print that the running app applies it at the next start.
+While it is off, the `voice` command does not appear in `maestro-cli --help`, and its verbs refuse with: _A Cappella is switched off. Turn it on with "maestro-cli encore enable aCappella", or in Settings > Plugins._ Only the verbs that end or remove something still work: `voice stop`, `voice credentials list` and `clear`, `voice devices list`, `revoke`, `revoke-all`, `forget`, `disconnect`, `discovery`, and `turn-credential status` and `clear`, and `voice wake list`, `stop`, and `remove`.
 
 <Note>
 	**The session always runs on the desktop.** In the [web interface](./remote-control), the

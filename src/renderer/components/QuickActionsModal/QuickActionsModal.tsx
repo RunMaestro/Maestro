@@ -1224,6 +1224,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setMode,
 				resetSelectionToFirst,
 				moveToGroupShortcut: shortcuts.moveToGroup,
+				groupSettingsShortcut: shortcuts.openGroupSettings,
 				ungroupedCollapsed,
 				setUngroupedCollapsed,
 				bookmarksCollapsed,
@@ -1374,6 +1375,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				toggleTranscript: toggleVoiceTranscript,
 				setQuickActionOpen,
 				tabShortcuts,
+				voiceSetupShortcut: shortcuts.openVoiceSetup,
 			}),
 			...buildGitWorktreeCommands({
 				activeSession,

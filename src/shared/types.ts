@@ -394,6 +394,19 @@ export function isWorktreeGroup(group: Group): boolean {
 }
 
 /**
+ * The group whose Group Settings an agent reaches: its own. A worktree group
+ * has none, because create-worktree makes its agents by copying the parent and
+ * never opens the create form the defaults fill.
+ */
+export function groupWithSettings<G extends Group>(
+	agent: { groupId?: string } | null | undefined,
+	groups: readonly G[]
+): G | undefined {
+	const group = agent?.groupId ? groups.find((g) => g.id === agent.groupId) : undefined;
+	return group && !isWorktreeGroup(group) ? group : undefined;
+}
+
+/**
  * Cli activity attached to a Session when the CLI is running a playbook on
  * that session. Single source of truth for both the renderer's Session type
  * (`renderer/types/index.ts`) and the main-process persistence diff

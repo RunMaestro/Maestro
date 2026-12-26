@@ -19,15 +19,11 @@ import { formatSuccess } from '../output/formatter';
 import { failCommand } from '../services/session-command';
 import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/stdin';
 import { sendVoiceControl } from '../services/voice-control';
-import { canPrompt, confirmOnTerminal } from '../utils/confirm';
+import { confirmOrFail, type ConfirmOption } from '../utils/confirm-write';
 import { parseCliBool } from '../utils/parse';
 
 interface JsonOption {
 	json?: boolean;
-}
-
-interface ConfirmOption extends JsonOption {
-	yes?: boolean;
 }
 
 /** An ICE probe gathers candidates against real servers; a dead TURN server takes a while to say so. */
@@ -87,15 +83,6 @@ async function resolveDevice(ref: string, json: boolean | undefined): Promise<Vo
 		json,
 		ExitCode.InvalidUsage
 	);
-}
-
-/** Ask before a write the CLI cannot undo. A script passes `--yes`. */
-async function confirmOrFail(question: string, options: ConfirmOption): Promise<void> {
-	if (options.yes) return;
-	if (!canPrompt() || options.json) {
-		failCommand(`${question} Pass --yes to confirm.`, options.json, ExitCode.InvalidUsage);
-	}
-	if (!(await confirmOnTerminal(question))) failCommand('Cancelled.', options.json);
 }
 
 /** `voice devices list` - every paired device, its connection, and LAN discovery. */

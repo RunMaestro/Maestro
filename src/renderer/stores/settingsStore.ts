@@ -1652,7 +1652,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			// cleared in Settings leaves the denominator too.
 			const bound = collectBoundShortcuts(
 				availableShortcuts(get().shortcuts, get().encoreFeatures),
-				get().tabShortcuts,
+				availableShortcuts(get().tabShortcuts, get().encoreFeatures),
 				availableShortcuts(FIXED_SHORTCUTS, get().encoreFeatures)
 			);
 			const percentage =

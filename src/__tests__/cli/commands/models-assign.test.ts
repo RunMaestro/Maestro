@@ -74,7 +74,9 @@ describe('models assign / tasks commands', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.mocked(readStoredModelMap).mockReturnValue(DEFAULT_MODEL_MAP);
-		vi.mocked(readSettingValue).mockReturnValue(undefined);
+		vi.mocked(readSettingValue).mockImplementation((key) =>
+			key === 'encoreFeatures' ? { aCappella: true } : undefined
+		);
 		vi.mocked(readLocalModelAssignments).mockReturnValue({});
 		vi.mocked(readLocalModelEndpoints).mockReturnValue([ollama]);
 		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -301,6 +303,14 @@ describe('models assign / tasks commands', () => {
 			expect(parsed.success).toBe(true);
 			expect(parsed.readinessError).toBe('Maestro is not running');
 			expect(parsed.tasks).toHaveLength(LOCAL_MODEL_TASK_IDS.length);
+
+			// Voice routing belongs to A Cappella, so it goes when that does.
+			vi.mocked(readSettingValue).mockReturnValue(undefined);
+			logSpy.mockClear();
+			await modelsTasks({ json: true });
+			const off = JSON.parse(logSpy.mock.calls[0][0] as string);
+			expect(off.tasks.map((task: { id: string }) => task.id)).not.toContain('voice-routing');
+
 			expect(parsed.tasks[0]).toMatchObject({
 				taskId: 'tab-naming',
 				spec: 'housekeeping-model',

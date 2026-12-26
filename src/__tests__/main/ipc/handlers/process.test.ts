@@ -1668,6 +1668,8 @@ describe('process IPC handlers', () => {
 		describe('Sketch Book restricted turn', () => {
 			// A real directory: a grant for one that is not on this machine is dropped.
 			const elsewhere = os.tmpdir();
+			beforeEach(() => setSettings({ encoreFeatures: { sketchBook: true } }));
+
 			const spawnTurn = async (overrides: Record<string, unknown>) => {
 				mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });
 				mockProcessManager.spawn.mockReturnValue({ pid: 4100, success: true });
@@ -1684,6 +1686,13 @@ describe('process IPC handlers', () => {
 					...overrides,
 				});
 			};
+
+			it('refuses the turn while Sketch Book is off', async () => {
+				setSettings({ encoreFeatures: { sketchBook: false } });
+
+				await expect(spawnTurn({ sketchRestricted: true })).rejects.toThrow('Sketch Book');
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			});
 
 			it('runs the Claude recipe in place of plan mode, without custom args or extra directories', async () => {
 				const { buildAgentArgs, applyAgentConfigOverrides } =

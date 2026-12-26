@@ -199,6 +199,18 @@ vi.mock('../../../../main/local-models/semantic-indexer', () => ({
 		},
 		modelId: 'local:bge-small-en-v1.5',
 	})),
+	semanticIndexStorage: vi.fn(async () => ({
+		totalChunks: 7,
+		models: [],
+		sizeBytes: 1,
+		diskBytes: 2,
+	})),
+	clearSemanticIndex: vi.fn(async () => ({
+		totalChunks: 0,
+		models: [],
+		sizeBytes: 1,
+		diskBytes: 1,
+	})),
 }));
 import { semanticIndexProgress } from '../../../../main/local-models/semantic-indexer';
 
@@ -440,6 +452,7 @@ vi.mock('../../../../main/local-models/tab-cleanup', () => ({
 }));
 
 vi.mock('../../../../main/local-models/work-search', () => ({
+	browseSemanticIndexRequest: vi.fn(async () => ({ entries: [], total: 0, offset: 5, limit: 10 })),
 	searchPastWorkRequest: vi.fn().mockResolvedValue({
 		status: 'ok',
 		mode: 'semantic',
@@ -447,7 +460,10 @@ vi.mock('../../../../main/local-models/work-search', () => ({
 		durationMs: 4,
 	}),
 }));
-import { searchPastWorkRequest } from '../../../../main/local-models/work-search';
+import {
+	browseSemanticIndexRequest,
+	searchPastWorkRequest,
+} from '../../../../main/local-models/work-search';
 import { suggestTabCleanup } from '../../../../main/local-models/tab-cleanup';
 
 // The Local Models service reads the model store and runs the downloader; the
@@ -10247,6 +10263,23 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 				expect(lastResponse().type).toBe('local_models_semantic_index_status_result')
 			);
 			expect(lastResponse()).toMatchObject({ success: false, error: 'indexer exploded' });
+		});
+
+		it('reads, browses and clears the semantic index through the shared services', async () => {
+			const ask = async (verb: string, fields: Record<string, unknown> = {}) => {
+				const type = `local_models_semantic_index_${verb}`;
+				handler.handleMessage(client, { type, requestId: verb, ...fields });
+				await vi.waitFor(() => expect(lastResponse().type).toBe(`${type}_result`));
+				return lastResponse();
+			};
+
+			expect(await ask('storage')).toMatchObject({ success: true, storage: { totalChunks: 7 } });
+
+			const page = { modelId: 'local:m', sourceType: 'history', offset: 5, limit: 10 };
+			expect(await ask('browse', page)).toMatchObject({ success: true, page: { offset: 5 } });
+			expect(browseSemanticIndexRequest).toHaveBeenCalledWith(page);
+
+			expect(await ask('clear')).toMatchObject({ success: true, storage: { totalChunks: 0 } });
 		});
 
 		it('local_models_proxy_status answers with the proxy report', async () => {

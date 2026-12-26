@@ -890,6 +890,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'models status': ['maestro-cli models status model-routing'],
 	'models index': ['maestro-cli models index --json'],
+	'models index storage': ['maestro-cli models index storage --json'],
+	'models index browse': ['maestro-cli models index browse --source history --limit 10'],
+	'models index clear': ['maestro-cli models index clear --yes'],
 	'models proxy status': ['maestro-cli models proxy status --json'],
 	'models proxy block': [
 		'maestro-cli models proxy block <hash> --original',

@@ -70,7 +70,7 @@ import {
 	type LocalRuntimesState,
 } from '../../../../hooks/localModels';
 import { usePersistedToggle } from '../../../../hooks/ui/usePersistedToggle';
-import { useSettingsStore } from '../../../../stores/settingsStore';
+import { selectACappellaEnabled, useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { ipcErrorMessage } from '../../../../utils/ipcErrorMessage';
 import { ModalTabStrip, tabPanelProps, type ModalTab } from '../../../ui/ModalTabStrip';
@@ -121,6 +121,7 @@ export function LocalModelsModelsSection({
 }: LocalModelsModelsSectionProps) {
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
 	const modelMap = useSettingsStore((s) => s.modelMap);
+	const voiceOn = useSettingsStore(selectACappellaEnabled);
 	const hardware = useLocalModelsHardware();
 	const showTooLarge = usePersistedToggle(SHOW_TOO_LARGE_MODELS_STORAGE_KEY, false);
 	// The model whose removal is waiting on the in-use warning, if any.
@@ -294,7 +295,7 @@ export function LocalModelsModelsSection({
 	const renderRow = (listing: LocalModelListing) => {
 		const id = listing.entry.id;
 		const taskLabels = tasksByModel[id] ?? [];
-		const voiceLabel = voiceModelUsageLabel(id);
+		const voiceLabel = voiceOn ? voiceModelUsageLabel(id) : undefined;
 		const rowUsedBy = voiceLabel ? [...taskLabels, voiceLabel] : taskLabels;
 		return (
 			<div key={id} className="space-y-2">
@@ -346,7 +347,7 @@ export function LocalModelsModelsSection({
 					if (several) {
 						// A kind card names the tasks that can use it.
 						const usedBy = group.kind ? tasksNeedingKind(group.kind).map((task) => task.label) : [];
-						if (items.some((listing) => voiceModelUsageLabel(listing.entry.id))) {
+						if (voiceOn && items.some((listing) => voiceModelUsageLabel(listing.entry.id))) {
 							usedBy.push('Voice');
 						}
 						header = (

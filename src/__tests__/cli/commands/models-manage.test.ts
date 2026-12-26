@@ -11,7 +11,12 @@
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({}));
+// A Cappella on: a model voice uses is labeled only while it is.
+vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: vi.fn((key: string) =>
+		key === 'encoreFeatures' ? { aCappella: true } : undefined
+	),
+}));
 vi.mock('../../../cli/services/local-model-settings', () => ({
 	readStoredModelMap: vi.fn(),
 	readLocalModelAssignments: vi.fn(() => ({})),

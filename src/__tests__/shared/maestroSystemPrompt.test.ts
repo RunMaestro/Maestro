@@ -78,6 +78,15 @@ describe('systemPromptSectionsFor', () => {
 		expect(ids(CUE_OFF, false)).toEqual([]);
 	});
 
+	// Voice opens this computer's microphone, so a remote agent is not told of it.
+	it('carries the voice section only while A Cappella is on, and never over SSH', () => {
+		const ids = (flags: unknown, isSsh: boolean) =>
+			systemPromptSectionsFor(flags, { isSsh }).map((ref) => ref.promptId);
+		expect(ids({ ...CUE_OFF, aCappella: true }, false)).toEqual(['voice-system']);
+		expect(ids({ ...CUE_OFF, aCappella: true }, true)).not.toContain('voice-system');
+		expect(ids(CUE_OFF, false)).not.toContain('voice-system');
+	});
+
 	// The Cue section is about an agent's own duties; a moderator has none.
 	it('leaves agent-only sections out of a sections-only spawn', () => {
 		const ids = (sectionsOnly: boolean) =>

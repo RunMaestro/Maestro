@@ -90,6 +90,8 @@ import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { ensureSketchRoomConnected } from '../../services/sketchSharing';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { dismissSketchBotPolicyNotice } from '../../services/sketchBotPolicy';
 import { discardHeldSketchReply, publishHeldSketchReply } from '../../services/sketchBotTurns';
 import {
@@ -163,7 +165,25 @@ function CenteredState({ theme, children }: { theme: Theme; children: React.Reac
 	);
 }
 
-export function SketchTabView({ sketchId, theme }: SketchTabViewProps) {
+/**
+ * The tab, or a notice in its place while Sketch Book is switched off. The tab
+ * itself stays: it is the user's, and it holds the canvas again when the
+ * feature comes back. Taking the canvas away flushes its pending autosave.
+ */
+export function SketchTabView(props: SketchTabViewProps) {
+	const available = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
+	if (available) return <SketchCanvasTab {...props} />;
+	return (
+		<CenteredState theme={props.theme}>
+			<div className="text-sm text-center" style={{ color: props.theme.colors.textDim }}>
+				Sketch Book is turned off. This sketch is saved. Turn it on in Settings &gt; Plugins to open
+				it again.
+			</div>
+		</CenteredState>
+	);
+}
+
+function SketchCanvasTab({ sketchId, theme }: SketchTabViewProps) {
 	const status = useSketchSessionStore((s) => s.sessions[sketchId]?.status);
 	const loadError = useSketchSessionStore((s) => s.sessions[sketchId]?.loadError ?? null);
 	const saveError = useSketchSessionStore((s) => s.sessions[sketchId]?.saveError ?? null);

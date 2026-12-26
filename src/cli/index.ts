@@ -378,6 +378,9 @@ const modelsScreen = lazyFn('models', 'modelsScreen');
 const modelsRuntimesInstall = lazyFn('models', 'modelsRuntimesInstall');
 const modelsRuntimesList = lazyFn('models', 'modelsRuntimesList');
 const modelsIndex = lazyFn('models', 'modelsIndex');
+const modelsIndexStorage = lazyFn('models', 'modelsIndexStorage');
+const modelsIndexBrowse = lazyFn('models', 'modelsIndexBrowse');
+const modelsIndexClear = lazyFn('models', 'modelsIndexClear');
 const modelsProxyBlock = lazyFn('models', 'modelsProxyBlock');
 const modelsProxyCache = lazyFn('models', 'modelsProxyCache');
 const modelsProxyStatus = lazyFn('models', 'modelsProxyStatus');
@@ -4871,12 +4874,12 @@ notify
 
 // Voice (A Cappella). The Voice HUD and Settings > Voice, verb for verb: the
 // session and its controls, providers and voices, cloud keys, paired devices,
-// and wake phrase training.
-const voice = program
-	.command('voice')
-	.description(
-		'A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word'
-	);
+// and wake phrase training. The verbs wrapped in `allowWhileEncoreOff` end
+// something or remove it, or list what there is to remove: a stored key, a
+// paired device and a recording of the user's voice all outlive the feature.
+const voice = encoreCommand(program, 'voice', 'aCappella', encoreFlags).description(
+	'A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word'
+);
 
 voice
 	.command('status')
@@ -4919,11 +4922,13 @@ voice
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceStart);
 
-voice
-	.command('stop')
-	.description('End the voice session and close the microphone. Works with voice switched off')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceStop);
+allowWhileEncoreOff(
+	voice
+		.command('stop')
+		.description('End the voice session and close the microphone. Works with voice switched off')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceStop)
+);
 
 voice
 	.command('listen <state>')
@@ -5086,11 +5091,13 @@ const voiceCredentials = voice
 		'The cloud keys hosted voice providers use (openai, elevenlabs, anthropic), kept in the OS keychain'
 	);
 
-voiceCredentials
-	.command('list')
-	.description('Show which keys are stored. Never prints a key')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceCredentialsList);
+allowWhileEncoreOff(
+	voiceCredentials
+		.command('list')
+		.description('Show which keys are stored. Never prints a key')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceCredentialsList)
+);
 
 voiceCredentials
 	.command('set <service>')
@@ -5107,11 +5114,13 @@ voiceCredentials
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceCredentialsTest);
 
-voiceCredentials
-	.command('clear <service>')
-	.description('Remove a stored key')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceCredentialsClear);
+allowWhileEncoreOff(
+	voiceCredentials
+		.command('clear <service>')
+		.description('Remove a stored key')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceCredentialsClear)
+);
 
 const voiceDevices = voice
 	.command('devices')
@@ -5119,11 +5128,13 @@ const voiceDevices = voice
 		'Devices paired to hold a voice session from elsewhere. Pairing itself is approved in the app'
 	);
 
-voiceDevices
-	.command('list')
-	.description('List every paired device, whether it is connected, and LAN discovery')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesList);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('list')
+		.description('List every paired device, whether it is connected, and LAN discovery')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesList)
+);
 
 voiceDevices
 	.command('rename <device> <name>')
@@ -5131,38 +5142,48 @@ voiceDevices
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceDevicesRename);
 
-voiceDevices
-	.command('revoke <device>')
-	.description('End a pairing now: the device is disconnected and must pair again')
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesRevoke);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('revoke <device>')
+		.description('End a pairing now: the device is disconnected and must pair again')
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesRevoke)
+);
 
-voiceDevices
-	.command('forget <device>')
-	.description("Delete a device's record altogether")
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesForget);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('forget <device>')
+		.description("Delete a device's record altogether")
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesForget)
+);
 
-voiceDevices
-	.command('revoke-all')
-	.description('End every pairing now')
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesRevokeAll);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('revoke-all')
+		.description('End every pairing now')
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesRevokeAll)
+);
 
-voiceDevices
-	.command('disconnect')
-	.description('Drop every live device connection and keep the pairings')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesDisconnect);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('disconnect')
+		.description('Drop every live device connection and keep the pairings')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesDisconnect)
+);
 
-voiceDevices
-	.command('discovery <state>')
-	.description('Advertise this machine on the local network (on), or stop (off)')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesDiscovery);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('discovery <state>')
+		.description('Advertise this machine on the local network (on), or stop (off)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesDiscovery)
+);
 
 voiceDevices
 	.command('test-connection')
@@ -5176,11 +5197,13 @@ const voiceDevicesTurnCredential = voiceDevices
 	.command('turn-credential')
 	.description('Manage the TURN relay credential in the OS keychain (never stored in settings)');
 
-voiceDevicesTurnCredential
-	.command('status')
-	.description('Show whether a TURN relay credential is stored (never prints the credential)')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesTurnCredentialStatus);
+allowWhileEncoreOff(
+	voiceDevicesTurnCredential
+		.command('status')
+		.description('Show whether a TURN relay credential is stored (never prints the credential)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesTurnCredentialStatus)
+);
 
 voiceDevicesTurnCredential
 	.command('set')
@@ -5188,11 +5211,13 @@ voiceDevicesTurnCredential
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceDevicesTurnCredentialSet);
 
-voiceDevicesTurnCredential
-	.command('clear')
-	.description('Remove the stored TURN relay credential')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesTurnCredentialClear);
+allowWhileEncoreOff(
+	voiceDevicesTurnCredential
+		.command('clear')
+		.description('Remove the stored TURN relay credential')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesTurnCredentialClear)
+);
 
 const voiceWakePhrase = voice
 	.command('wake-phrase')
@@ -5256,11 +5281,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeTest);
 
-voiceWake
-	.command('list')
-	.description('List every phrase with recordings, and whether each is trained')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeList);
+allowWhileEncoreOff(
+	voiceWake
+		.command('list')
+		.description('List every phrase with recordings, and whether each is trained')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeList)
+);
 
 voiceWake
 	.command('status [phrase]')
@@ -5283,11 +5310,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeRecord);
 
-voiceWake
-	.command('stop')
-	.description('End the recording in progress and close the microphone')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeStop);
+allowWhileEncoreOff(
+	voiceWake
+		.command('stop')
+		.description('End the recording in progress and close the microphone')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeStop)
+);
 
 voiceWake
 	.command('add <phrase> <files...>')
@@ -5321,11 +5350,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeTrain);
 
-voiceWake
-	.command('remove <phrase>')
-	.description('Delete the trained model and every recording of a phrase')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeRemove);
+allowWhileEncoreOff(
+	voiceWake
+		.command('remove <phrase>')
+		.description('Delete the trained model and every recording of a phrase')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeRemove)
+);
 
 // Local Models commands - the model catalog, model servers the user runs
 // (Ollama, LM Studio, OpenAI-compatible), task assignments, and the task
@@ -5504,13 +5535,42 @@ models
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsStatus);
 
-models
+const modelIndex = models
 	.command('index')
 	.description(
 		'What the semantic index is doing: its state, and how many sources are indexed (requires the desktop app)'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsIndex);
+
+modelIndex
+	.command('storage')
+	.description(
+		'What the index holds: chunks per embedding model and source type, and its size on disk (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsIndexStorage);
+
+modelIndex
+	.command('browse')
+	.description(
+		'List the indexed sources one page at a time, for the model that holds the most unless --model names another (requires the desktop app)'
+	)
+	.option('--model <id>', 'Embedding model to list, as `models index storage` names it')
+	.option('--source <type>', 'Only one source type: history, directors-notes, or transcript')
+	.option('--offset <n>', 'Skip this many sources')
+	.option('--limit <n>', 'Sources per page (default 20, at most 50)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsIndexBrowse);
+
+modelIndex
+	.command('clear')
+	.description(
+		'Delete every vector in the index. History, notes and transcripts are kept (requires the desktop app)'
+	)
+	.option('--yes', 'Do not ask first')
+	.option('--json', 'Output as JSON (needs --yes)')
+	.action(modelsIndexClear);
 
 const modelProxy = models
 	.command('proxy')

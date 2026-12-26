@@ -395,6 +395,8 @@ describe('every registered action has a handler', () => {
 		'showSnoozeList',
 		'tabCleanupSuggestions',
 		'openDelegationGraph',
+		'openGroupSettings',
+		'openVoiceSetup',
 		'openMediaPlayer',
 		'mediaPlayPause',
 		'mediaNext',

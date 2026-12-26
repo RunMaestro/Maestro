@@ -3,6 +3,7 @@
 
 import { parseAutoDriveSettings, type AutoDriveSettings } from '../../shared/autoDrive';
 import {
+	formatCount,
 	formatCountNoun,
 	formatDurationDecimal,
 	formatRelativeTime,
@@ -60,7 +61,9 @@ import type { LocalModelTaskReadiness } from '../../shared/local-models/task-rea
 import {
 	EMBEDDING_SOURCE_TYPES,
 	type EmbeddingSourceType,
+	type SemanticIndexPage,
 	type SemanticIndexProgress,
+	type SemanticIndexStorage,
 } from '../../shared/local-models/embedding-index';
 import {
 	describeWorkSearchIndex,
@@ -1444,6 +1447,51 @@ export function formatSemanticIndexProgress(progress: SemanticIndexProgress): st
 	}
 	lines.push(`  ${bold('Total'.padEnd(labelWidth))}  ${progress.indexed} / ${progress.total}`);
 	if (progress.lastPassAt === undefined) lines.push('', dim('  No pass has finished yet.'));
+	return lines.join('\n');
+}
+
+/** `maestro-cli models index storage`: chunks per embedding model, and the size on disk. */
+export function formatSemanticIndexStorage(storage: SemanticIndexStorage): string {
+	const lines = [
+		`${bold(c('cyan', 'SEMANTIC INDEX'))}  ${formatCount(storage.totalChunks)} chunks, ${formatSize(storage.diskBytes)} on disk`,
+	];
+	for (const model of storage.models) {
+		const sources = EMBEDDING_SOURCE_TYPES.map(
+			(type) => `${SEMANTIC_INDEX_SOURCE_LABELS[type]} ${formatCount(model.bySourceType[type])}`
+		).join(', ');
+		lines.push('', `  ${c('white', model.modelId)}  ${formatCount(model.chunks)} chunks`);
+		lines.push(dim(`    ${sources}`));
+	}
+	return lines.join('\n');
+}
+
+/**
+ * `maestro-cli models index browse`: one page of indexed sources. A source
+ * whose original is gone has no title, so its id stands in for one. Titles and
+ * snippets are transcript text, so control characters are stripped.
+ */
+export function formatSemanticIndexPage(modelId: string, page: SemanticIndexPage): string {
+	if (page.entries.length === 0) {
+		return page.total === 0
+			? `Nothing is indexed for ${modelId}.`
+			: `No sources past ${formatCount(page.offset)}; the index has ${formatCount(page.total)}.`;
+	}
+	const last = page.offset + page.entries.length;
+	const lines = [
+		`${bold(c('cyan', 'SEMANTIC INDEX'))}  ${formatCount(page.offset + 1)}-${formatCount(last)} of ${formatCount(page.total)}  ${dim(modelId)}`,
+	];
+	for (const entry of page.entries) {
+		const facts = [
+			SEMANTIC_INDEX_SOURCE_LABELS[entry.sourceType],
+			entry.agentName,
+			`${formatCount(entry.chunks)} chunks`,
+			formatRelativeTime(entry.indexedAt),
+		].filter((fact): fact is string => !!fact);
+		lines.push('', `  ${c('white', stripControlCharacters(entry.title ?? entry.sourceId))}`);
+		lines.push(dim(`    ${stripControlCharacters(facts.join('  '))}`));
+		if (entry.snippet) lines.push(`    ${stripControlCharacters(entry.snippet)}`);
+	}
+	if (last < page.total) lines.push('', dim(`  -> Next page: --offset ${last}`));
 	return lines.join('\n');
 }
 

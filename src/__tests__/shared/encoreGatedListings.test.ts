@@ -23,6 +23,7 @@ describe('isPromptAvailable', () => {
 			expect.arrayContaining([
 				'pianola-system',
 				'computer-history-system',
+				'voice-system',
 				'computer-history-digest-local',
 				'concerto-system',
 				'maestro-run-system',

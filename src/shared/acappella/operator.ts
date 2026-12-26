@@ -615,11 +615,14 @@ function uniqueTabNamed(
 }
 
 /**
- * Surfaces a voice can open on its own: not one bound to a single agent or a
- * single group, which a spoken name cannot supply.
+ * Surfaces a voice can open on its own: not one that needs a single agent or a
+ * single group, which a spoken name cannot supply. One that only MAY take an
+ * agent opens on all of them.
  */
 function openableSurfaces(surfaces: readonly UiSurface[]): UiSurface[] {
-	return surfaces.filter((surface) => !surface.agentClick && !surface.groupRequired);
+	return surfaces.filter(
+		(surface) => (!surface.agentClick || surface.agentOptional) && !surface.groupRequired
+	);
 }
 
 function surfaceNamed(name: string, surfaces: readonly UiSurface[]): UiSurface | null {

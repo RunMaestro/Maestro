@@ -36,6 +36,7 @@ import {
 } from '../../shared/sketch/server';
 import { SKETCH_BOOK_SETTINGS_KEY } from '../../shared/sketch/cloud-consent';
 import { getSettingsStore } from '../stores/getters';
+import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { fetchWithTimeout, isFetchTimeoutError } from '../utils/fetchWithTimeout';
 import { logger } from '../utils/logger';
 import { safeStorageSeal, type SealProvider } from '../utils/safe-storage-seal';
@@ -145,6 +146,8 @@ export interface SketchOwnerAuthDeps {
 	osSeal: () => SealProvider;
 	/** The server configured now (`sketchBook.serverUrl`, else the hosted one). */
 	serverUrl: () => string;
+	/** The Sketch Book Encore Feature. A poll in progress ends when it goes off. */
+	isEnabled?: () => boolean;
 	request?: typeof fetchWithTimeout;
 	now?: () => number;
 	/** Waits `ms`, or rejects when `signal` aborts. */
@@ -417,6 +420,7 @@ export function createSketchOwnerAuth(deps: SketchOwnerAuthDeps): SketchOwnerAut
 	async function pollUntilSettled(options: PollStatusOptions): Promise<SketchOwnerStatus> {
 		const deadline = now() + (options.timeoutMs ?? DEFAULT_POLL_TIMEOUT_MS);
 		for (;;) {
+			if (deps.isEnabled?.() === false) throw new Error(encoreDisabledMessage('sketchBook'));
 			let current: SketchOwnerStatus;
 			try {
 				current = await checkStatus(options.signal);
@@ -472,6 +476,7 @@ export function getSketchOwnerAuth(): SketchOwnerAuth {
 		dataDir: () => app.getPath('userData'),
 		osSeal: () => safeStorageSeal(safeStorage),
 		serverUrl: configuredSketchServerUrl,
+		isEnabled: () => isEncoreFeatureEnabled(getSettingsStore(), 'sketchBook'),
 	});
 	return defaultAuth;
 }

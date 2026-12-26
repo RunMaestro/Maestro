@@ -249,12 +249,16 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			openModal('logViewer', tab && isLogSourceId(tab.id) ? { source: tab.id } : {});
 			return { ok: true };
 		case 'delegation-graph':
-			// A group that is gone by now is not refused here: the graph falls
-			// back to every agent, the same as a scope whose group is deleted
-			// while it is open.
+			// A group or agent that is gone by now is not refused here: the graph
+			// falls back to every agent, the same as a scope whose group is
+			// deleted while it is open.
 			openModal(
 				'delegationGraph',
-				target.group ? { scope: { kind: 'group', groupId: target.group } } : undefined
+				target.agent
+					? { scope: { kind: 'agent', sessionId: target.agent } }
+					: target.group
+						? { scope: { kind: 'group', groupId: target.group } }
+						: undefined
 			);
 			return { ok: true };
 		case 'sketch-books':

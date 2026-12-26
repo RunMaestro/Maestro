@@ -10,6 +10,7 @@
  * A new Encore Feature that adds a shortcut adds its id here.
  */
 
+import { VOICE_AGENT_HOTKEY_ID, VOICE_CONDUCTOR_HOTKEY_ID } from '../../shared/global-hotkeys';
 import type { EncoreFeatureFlags, Shortcut } from '../types';
 import { canOpenComputerHistory } from './computerHistoryAvailability';
 import { canUseSketchBook } from './sketchBookAvailability';
@@ -38,6 +39,9 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	ompStackSwitcher: 'ompWorkbench',
 	ompSessionTree: 'ompWorkbench',
 	newScratchpadThread: 'ompWorkbench',
+	openVoiceSetup: 'aCappella',
+	[VOICE_CONDUCTOR_HOTKEY_ID]: 'aCappella',
+	[VOICE_AGENT_HOTKEY_ID]: 'aCappella',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

@@ -354,6 +354,7 @@ export function createSketchBotPolicyService(
 		},
 
 		enforce() {
+			if (!isEnabled()) return enforcing;
 			const run = enforcing.then(runEnforce).catch((error) => {
 				void captureException(error, { operation: 'sketch:enforceBotPolicy' });
 			});

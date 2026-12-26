@@ -444,6 +444,7 @@ export function createSketchCloudConsent(deps: SketchCloudConsentDeps = {}): Ske
 
 	async function runRefresh(): Promise<void> {
 		try {
+			if (!isEnabled()) return;
 			const resolved = await resolveSource();
 			const key = keyOf(resolved);
 			const changed = lastSourceKey !== undefined && key !== lastSourceKey;

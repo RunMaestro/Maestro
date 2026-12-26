@@ -29,6 +29,7 @@ import { OG_IMAGE_ROUTE, buildSocialPreviewTags, resolveRequestOrigin } from '..
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
 import { negotiateAssetEncoding } from '../asset-compression';
 import { WEB_LOGIN_PATHS } from '../../../shared/webLogin';
+import { isSettingsEncoreFeatureEnabled } from '../../stores/getters';
 
 // Logger context for all static route logs
 const LOG_CONTEXT = 'WebServer:Static';
@@ -569,6 +570,12 @@ export class StaticRoutes {
 	 * flow it exists to exercise.
 	 */
 	private serveACappellaClient(reply: FastifyReply): void {
+		// Switched off, the page does not exist: the answer is the one an unknown
+		// route gets, not one that names the feature.
+		if (!isSettingsEncoreFeatureEnabled('aCappella')) {
+			reply.code(404).send({ error: 'Not Found' });
+			return;
+		}
 		const indexPath = this.webDesktopPath
 			? path.join(this.webDesktopPath, 'acappella-client', 'index.html')
 			: null;

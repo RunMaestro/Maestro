@@ -84,7 +84,10 @@ import {
 	type GrokNativeCommandRefusal,
 } from '../../../../shared/maestro-lib/grok/acp-turn';
 import { GROK_ACP_PORT_SUPPORT } from '../../../../shared/maestro-lib/grok/route';
-import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import {
+	encoreDisabledMessage,
+	isEncoreFeatureEnabled,
+} from '../../../../shared/encoreFeatureDefaults';
 import {
 	isWorkbenchNativeHarness,
 	OMP_WORKBENCH_SETTINGS_KEY,
@@ -652,6 +655,11 @@ async function handleProcessSpawnImpl(
 	// A Sketch Book restricted turn on a provider with its own recipe (Claude
 	// Code): the recipe replaces the read-only args, and custom args and
 	// Additional Directories stay off (sketch-restricted-launch.ts).
+	// Refused, not run in some other read-only mode: a guest's request approved
+	// before Sketch Book was switched off must not start a turn after it.
+	if (config.sketchRestricted && !isEncoreFeatureEnabled(deps.settingsStore, 'sketchBook')) {
+		throw new Error(encoreDisabledMessage('sketchBook'));
+	}
 	const sketchRestricted = await resolveSketchRestrictedLaunch({
 		sketchRestricted: config.sketchRestricted,
 		readOnly: isReadOnly,

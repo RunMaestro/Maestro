@@ -127,7 +127,6 @@ describe('SketchService', () => {
 				['listSketches', (s) => s.listSketches()],
 				['getSketch', (s) => s.getSketch(SKETCH_ID)],
 				['readScene', (s) => s.readScene(SKETCH_ID)],
-				['writeScene', (s) => s.writeScene(SKETCH_ID, scene)],
 				['renameSketch', (s) => s.renameSketch(SKETCH_ID, 'New')],
 				['deleteSketch', (s) => s.deleteSketch(SKETCH_ID)],
 				['saveSketchToProject', (s) => s.saveSketchToProject(SKETCH_ID, '/project')],
@@ -272,6 +271,13 @@ describe('SketchService', () => {
 			expect(store.writeScene).toHaveBeenCalledWith(SKETCH_ID, scene);
 			expect(store.renameSketch).toHaveBeenCalledWith(SKETCH_ID, 'Renamed');
 			expect(store.deleteSketch).toHaveBeenCalledWith(SKETCH_ID);
+		});
+
+		it('saves the last strokes of an open canvas after the feature is switched off', async () => {
+			const s = service();
+			enabled = false;
+			await s.writeScene(SKETCH_ID, scene);
+			expect(store.writeScene).toHaveBeenCalledWith(SKETCH_ID, scene);
 		});
 
 		it('refuses a sketch id that is not a non-empty string', async () => {

@@ -263,6 +263,7 @@ export function initWakeEnrollment(deps: ACappellaHandlerDependencies): void {
 	// one consumer at a time, and never out from under a live session.
 	sharedState.wakeEnrollment ??= new WakeEnrollmentService({
 		emit: (event) => deps.safeSend(ACAPPELLA_WAKE_ENROLLMENT_CHANNEL, event),
+		isVoiceEnabled: () => isACappellaEnabled(settingsStore),
 		microphoneBusyReason: () => {
 			if ((getVoiceSessionService()?.getState() ?? 'idle') !== 'idle') {
 				return 'End the voice session first, then record the phrase.';

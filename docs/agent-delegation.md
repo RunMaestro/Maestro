@@ -247,13 +247,13 @@ The graph reads the same three sources the Peers tab writes, and in Edit it writ
 
 ### Opening It
 
-| Where             | How                                                                      | Opens on                |
-| ----------------- | ------------------------------------------------------------------------ | ----------------------- |
-| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph**                            | Every agent             |
-| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph:** and a group name          | That group              |
-| **Left Bar**      | Right-click a group header, then **Delegation Graph**                    | That group              |
-| **Left Bar**      | Right-click a linked agent, then **Agent Tools > View Delegation Graph** | Its connected cluster   |
-| **CLI**           | `maestro-cli open delegation-graph [--group <group-id>]`                 | Every agent, or a group |
+| Where             | How                                                                      | Opens on                           |
+| ----------------- | ------------------------------------------------------------------------ | ---------------------------------- |
+| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph**                            | Every agent                        |
+| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph:** and a group name          | That group                         |
+| **Left Bar**      | Right-click a group header, then **Delegation Graph**                    | That group                         |
+| **Left Bar**      | Right-click a linked agent, then **Agent Tools > View Delegation Graph** | Its connected cluster              |
+| **CLI**           | `maestro-cli open delegation-graph [--group <group-id> \| --agent <id>]` | Every agent, a group, or one agent |
 
 The Quick Actions list has one **Delegation Graph:** entry for every group, hidden groups and worktree groups included. The CLI opens every agent or one group. It cannot open an agent's cluster; open the graph and pick the agent instead. The CLI also accepts `delegation`, `delegations`, `peer-graph`, and `peers-graph` in place of `delegation-graph`.
 
@@ -421,14 +421,14 @@ An edit that cannot be applied is refused, and nothing is written. The refusal i
 
 The graph's gestures are these same flags. The CLI has no drawing mode and does not need one:
 
-| On the graph                                | From the CLI                                            |
-| ------------------------------------------- | ------------------------------------------------------- |
-| Draw or change an arrow from A to B         | `update-agent A --peer B:<r\|w\|rw>`                    |
-| Write or change its note                    | `update-agent A --peer-note "B:<text>"`                 |
-| **Delete edge**                             | `update-agent A --remove-peer B`                        |
-| **Exclude peer** or **Save as excluded**    | `update-agent A --peer B:none`                          |
-| Open the graph, on every agent or one group | `open delegation-graph [--group <group-id>]`            |
-| Pick a group's Group Lead (Group Settings)  | `update-group-settings <group-id> --lead <agent\|none>` |
+| On the graph                                           | From the CLI                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| Draw or change an arrow from A to B                    | `update-agent A --peer B:<r\|w\|rw>`                         |
+| Write or change its note                               | `update-agent A --peer-note "B:<text>"`                      |
+| **Delete edge**                                        | `update-agent A --remove-peer B`                             |
+| **Exclude peer** or **Save as excluded**               | `update-agent A --peer B:none`                               |
+| Open the graph, on every agent, one group or one agent | `open delegation-graph [--group <group-id> \| --agent <id>]` |
+| Pick a group's Group Lead (Group Settings)             | `update-group-settings <group-id> --lead <agent\|none>`      |
 
 To answer "who can this agent reach?" without opening a modal, read it back:
 

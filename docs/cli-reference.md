@@ -7921,6 +7921,47 @@ What the semantic index is doing: its state, and how many sources are indexed (r
 maestro-cli models index --json
 ```
 
+### `maestro-cli models index storage`
+
+What the index holds: chunks per embedding model and source type, and its size on disk (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models index storage --json
+```
+
+### `maestro-cli models index browse`
+
+List the indexed sources one page at a time, for the model that holds the most unless --model names another (requires the desktop app)
+
+| Option            | Description                                                   | Default |
+| ----------------- | ------------------------------------------------------------- | ------- |
+| `--model <id>`    | Embedding model to list, as `models index storage` names it   | -       |
+| `--source <type>` | Only one source type: history, directors-notes, or transcript | -       |
+| `--offset <n>`    | Skip this many sources                                        | -       |
+| `--limit <n>`     | Sources per page (default 20, at most 50)                     | -       |
+| `--json`          | Output as JSON (for scripting)                                | -       |
+
+```bash
+maestro-cli models index browse --source history --limit 10
+```
+
+### `maestro-cli models index clear`
+
+Delete every vector in the index. History, notes and transcripts are kept (requires the desktop app)
+
+| Option   | Description                  | Default |
+| -------- | ---------------------------- | ------- |
+| `--yes`  | Do not ask first             | -       |
+| `--json` | Output as JSON (needs --yes) | -       |
+
+```bash
+maestro-cli models index clear --yes
+```
+
 ## `maestro-cli models proxy`
 
 The Maestro token proxy: what it carried, saved, and shortened

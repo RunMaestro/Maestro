@@ -42,7 +42,7 @@ import { VoiceControlRefusal } from '../../../acappella/voice-control-service';
 import type { FloorControlSession } from '../../../acappella/audio/floor-control';
 import { lastTurn, type TurnBreakdown } from '../../../acappella/telemetry/turn-metrics';
 import { disposeACappellaAudioBridge, ensureAudioBridge } from './audio-host';
-import { clearActiveSubstitutions, ensureService as ensureProviderService } from './providers';
+import { ensureService as ensureProviderService, resetProvidersState } from './providers';
 import {
 	handlerOpts,
 	isRecord,
@@ -215,7 +215,9 @@ export async function shutdownACappellaForDisable(): Promise<void> {
 	// was built from, so leaving it set would make the next start believe a
 	// disposed pipeline still matches settings and reuse it.
 	sharedState.activeProviderKey = null;
-	clearActiveSubstitutions();
+	// Drops the agent-output listeners too. The next start builds them again,
+	// because it finds no provider key.
+	resetProvidersState();
 	// A "just for now" wait does not outlive the feature being switched off.
 	sendWaitOverrideMs = null;
 }

@@ -41,6 +41,7 @@ vi.mock('child_process', () => {
 import {
 	SKETCH_SERVER_SCRIPT_FILENAME,
 	installSketchMcpServer,
+	removeLeftoverSketchMcpServer,
 	sketchRestrictedMcpServer,
 	uninstallSketchMcpServer,
 } from '../../../main/sketch/sketch-mcp-install';
@@ -116,6 +117,28 @@ describe('sketch MCP install', () => {
 		expect(Object.keys(claude.mcpServers)).toEqual(['maestro-coworking']);
 		const codex = fs.readFileSync(path.join(tmp, 'home', '.codex', 'config.toml'), 'utf8');
 		expect(codex).not.toContain('maestro-sketch');
+	});
+
+	it('clears what an earlier run left behind, then deletes the script', async () => {
+		await installSketchMcpServer();
+		const scriptPath = path.join(paths.userData, SKETCH_SERVER_SCRIPT_FILENAME);
+		expect(fs.existsSync(scriptPath)).toBe(true);
+
+		await removeLeftoverSketchMcpServer();
+
+		const codex = fs.readFileSync(path.join(tmp, 'home', '.codex', 'config.toml'), 'utf8');
+		expect(codex).not.toContain('maestro-sketch');
+		expect(fs.existsSync(scriptPath)).toBe(false);
+	});
+
+	it('touches no provider config for a user who never had Sketch Book on', async () => {
+		const codexPath = path.join(tmp, 'home', '.codex', 'config.toml');
+		// An entry with no script behind it is not proof that Maestro wrote it.
+		fs.writeFileSync(codexPath, '[mcp_servers.maestro-sketch]\ncommand = "mine"\n');
+
+		await removeLeftoverSketchMcpServer();
+
+		expect(fs.readFileSync(codexPath, 'utf8')).toContain('command = "mine"');
 	});
 
 	it('builds the server a restricted turn is handed, bound to the owner agent', async () => {

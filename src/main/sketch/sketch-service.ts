@@ -9,6 +9,8 @@
  * - Gate (spec section 3): while the `sketchBook` Encore Feature is off, every
  *   method throws `encoreDisabledMessage('sketchBook')` before touching the
  *   store, so nothing is read or written and the CLI prints the same text.
+ *   `writeScene` is the one exception: it saves the last strokes of a canvas
+ *   that was open when the feature was switched off.
  * - Owner (Q12): a new sketch belongs to a live LOCAL agent. An agent that runs
  *   over SSH cannot own one, because the MCP bridge is a local socket.
  *   Listing by owner does not check the agent: a sketch outlives the agent that
@@ -782,8 +784,11 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 		},
 
 		async writeScene(sketchId, scene) {
+			// The one verb with no gate: switching Sketch Book off takes the canvas away,
+			// and the strokes of its last second are saved on the way out. The store
+			// refuses a sketch that does not exist, so this can only finish an edit.
 			// The store checks the scene's shape before anything is written.
-			return open().writeScene(requireString(sketchId, 'sketchId'), scene);
+			return store().writeScene(requireString(sketchId, 'sketchId'), scene);
 		},
 
 		async renameSketch(sketchId, name) {

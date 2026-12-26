@@ -429,7 +429,8 @@ export function createVoiceOperatorExecutor(
 					: undefined;
 				// A surface that is one agent's ("agent settings") opens on the agent
 				// in front, which is the agent its hotkey would act on.
-				const agent = surface.agentClick ? (await agentInFront()).agentId : undefined;
+				const needsAgent = surface.agentClick && !surface.agentOptional;
+				const agent = needsAgent ? (await agentInFront()).agentId : undefined;
 				bridge.openSurface({
 					surface: surface.id,
 					...(tab ? { tab: tab.id } : {}),

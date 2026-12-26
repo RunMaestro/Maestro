@@ -278,29 +278,25 @@ export type VoiceControlReply<A extends VoiceControlAction = VoiceControlAction>
  * Whether an action needs the A Cappella Encore Feature switched on.
  *
  * The same split the IPC channels make. Reading state, ending a session,
- * closing a microphone, managing a stored key and cutting a paired device loose
+ * closing a microphone, removing a stored key and cutting a paired device loose
  * all stay callable with voice off: switching the feature off is exactly when
- * someone wants to remove a key or revoke a phone.
+ * someone wants to remove a key or revoke a phone. Storing, testing or changing
+ * anything needs voice on: a switched-off feature takes no new state.
  */
 export function voiceControlActionNeedsVoice(action: VoiceControlAction): boolean {
 	switch (action) {
 		case 'status':
 		case 'stop':
 		case 'inputs':
-		case 'set-input':
 		case 'credentials':
-		case 'set-credential':
 		case 'clear-credential':
-		case 'test-credential':
 		case 'devices':
-		case 'rename-device':
 		case 'revoke-device':
 		case 'forget-device':
 		case 'revoke-all-devices':
 		case 'disconnect-devices':
 		case 'discovery':
 		case 'turn-credential-status':
-		case 'set-turn-credential':
 		case 'clear-turn-credential':
 		case 'self-test':
 			return false;

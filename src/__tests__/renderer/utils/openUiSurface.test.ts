@@ -127,6 +127,14 @@ describe('openUiSurface - delegation graph', () => {
 		});
 	});
 
+	it('opens the Delegation Graph on one agent (`open delegation-graph --agent`)', () => {
+		expect(openUiSurface({ surface: 'delegation-graph', agent: 'agent-1' })).toEqual({ ok: true });
+
+		expect(selectModalData('delegationGraph')(useModalStore.getState())).toEqual({
+			scope: { kind: 'agent', sessionId: 'agent-1' },
+		});
+	});
+
 	it('refuses a group on a surface that does not open on one, and opens nothing', () => {
 		useModalStore.getState().closeModal('about');
 

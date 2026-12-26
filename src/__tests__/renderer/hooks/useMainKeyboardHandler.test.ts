@@ -348,6 +348,32 @@ describe('useMainKeyboardHandler', () => {
 		});
 	});
 
+	describe('Voice Setup shortcut', () => {
+		const press = (aCappella: boolean) => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { aCappella },
+				isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'openVoiceSetup',
+			});
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', { key: 'k', altKey: true, metaKey: true, bubbles: true })
+				);
+			});
+		};
+		afterEach(() => useModalStore.getState().closeModal('voiceSetup'));
+
+		it('opens the modal once a chord is bound to it', () => {
+			press(true);
+			expect(useModalStore.getState().isOpen('voiceSetup')).toBe(true);
+		});
+
+		it('does nothing while A Cappella is off', () => {
+			press(false);
+			expect(useModalStore.getState().isOpen('voiceSetup')).toBe(false);
+		});
+	});
+
 	describe('Delegation Graph shortcut', () => {
 		// The id ships unbound: which chord the graph gets is not decided. This
 		// pins that a chord a user binds to it opens the graph, the same modal the

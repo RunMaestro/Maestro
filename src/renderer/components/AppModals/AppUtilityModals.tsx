@@ -1446,7 +1446,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					/>
 				</LazyBoundary>
 			)}
-			{voiceSetupOpen && (
+			{voiceSetupOpen && aCappellaEnabled && (
 				<VoiceSetupModal
 					theme={theme}
 					enabled={aCappellaEnabled}

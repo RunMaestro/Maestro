@@ -28,6 +28,7 @@ import {
 } from '../cue/injection-screen';
 import { secretScreenSystemOneRequest, type SecretScreenSystemOneInput } from '../secretScan';
 import { tabCleanupSystemOneRequest, type TabCleanupSystemOneInput } from '../tabCleanup';
+import type { EncoreFeatureDefaults } from '../encoreFeatureDefaults';
 import type { LocalModelEndpoint } from './endpoints';
 import type { ModelMap, ModelMapTaskRole } from './model-map';
 import { formatNameList } from '../formatters';
@@ -265,6 +266,11 @@ export interface LocalModelTaskDefinition {
 	 * answer: never a screen, a gate, a judgment, or one that blocks a turn.
 	 */
 	readonly runsOnPool?: true;
+	/**
+	 * The Encore Feature the task belongs to. While it is off, no surface lists
+	 * the task ({@link isLocalModelTaskOffered}). Its stored assignment stays.
+	 */
+	readonly encoreFlag?: keyof EncoreFeatureDefaults;
 	/** Whether `agent-model` and `housekeeping-model` (inherit a Model Map slot) are valid assignments. */
 	readonly allowsModelMap: boolean;
 	/**
@@ -506,6 +512,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			id: 'voice-routing',
 			system: 'one',
 			label: 'Voice routing',
+			encoreFlag: 'aCappella',
 			description:
 				'Decides which agent and tab a spoken request is for. Off keeps the voice brain chosen in A Cappella settings. On System One the engine picks the agent and tab, and that voice brain still writes what is spoken.',
 			needs: 'text-gen',
@@ -1005,6 +1012,14 @@ export function tasksUsingLocalModel(
 			return localEnsembleModelIds(taskId).includes(modelId);
 		return assignment.type === 'local' && assignment.modelId === modelId;
 	}).map((taskId) => LOCAL_MODEL_TASKS[taskId]);
+}
+
+/** Whether a surface lists the task: false only while the task's Encore Feature is off. */
+export function isLocalModelTaskOffered(
+	task: LocalModelTaskDefinition,
+	encoreFeatures: Partial<EncoreFeatureDefaults> | null | undefined
+): boolean {
+	return !task.encoreFlag || encoreFeatures?.[task.encoreFlag] === true;
 }
 
 /** The tasks that can be assigned a model of this kind, in registry order. */

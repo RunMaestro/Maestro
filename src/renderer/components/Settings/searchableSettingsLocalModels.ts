@@ -301,6 +301,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 	},
 	{
 		id: 'local-models-voice-studio',
+		requiresEncore: 'aCappella',
 		...inPanel('sources'),
 		label: 'VoiceStudio',
 		description: 'Cloned voices from the local VoiceStudio speech service',

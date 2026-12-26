@@ -462,7 +462,7 @@ maestro-cli models index [--json]                # the state, and how many sourc
 maestro-cli settings set semanticIndexCue true   # Index Cue runs (false turns it off)
 ```
 
-`models index` exits with code 1 only when the index is **Unavailable**; Off is not a failure. **Explore index**, **Refresh storage**, and **Clear index** have no `maestro-cli` equivalent yet.
+`models index` exits with code 1 only when the index is **Unavailable**; Off is not a failure. `models index browse` lists the indexed sources (**Explore index**), `models index storage` reads the size and the chunks per model (**Refresh storage**), and `models index clear` deletes every vector (**Clear index**). It asks first, or takes `--yes`.
 
 #### Searching by meaning
 

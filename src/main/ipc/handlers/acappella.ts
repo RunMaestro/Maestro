@@ -274,7 +274,10 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 	ipcMain.handle('acappella:list-credentials', providers.wrappedListCredentials);
 	ipcMain.handle('acappella:voice-studio-status', providers.wrappedVoiceStudioStatus);
 	ipcMain.handle('acappella:set-credential', providers.wrappedSetCredential);
-	ipcMain.handle('acappella:validate-credential', providers.wrappedValidateCredential);
+	ipcMain.handle('acappella:validate-credential', async (event, payload: unknown) => {
+		requireEnabled(settingsStore);
+		return providers.wrappedValidateCredential(event, payload);
+	});
 
 	ipcMain.handle('acappella:apply-providers', async (event) => {
 		requireEnabled(settingsStore);
@@ -300,7 +303,10 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 	});
 
 	ipcMain.handle('acappella:input-devices', audio.wrappedInputDevices);
-	ipcMain.handle('acappella:set-input-device', audio.wrappedSetInputDevice);
+	ipcMain.handle('acappella:set-input-device', async (event, deviceId: unknown) => {
+		requireEnabled(settingsStore);
+		return audio.wrappedSetInputDevice(event, deviceId);
+	});
 
 	ipcMain.handle('acappella:last-turn', async (event): Promise<TurnBreakdown | null> => {
 		requireEnabled(settingsStore);

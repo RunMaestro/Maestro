@@ -83,6 +83,7 @@ import {
 	ACAPPELLA_EVENT_CHANNEL,
 	handlerOpts,
 	isRecord,
+	requireEnabled,
 	type ACappellaHandlerDependencies,
 } from './shared';
 import { sharedState } from './state';
@@ -105,10 +106,6 @@ export const VOICE_SESSION_NOTICE_REFUSAL = Object.freeze({
 	code: 'voice-session-active' as const,
 	message: 'A voice session is live, so the notice was not spoken.',
 });
-
-export function clearActiveSubstitutions(): void {
-	activeSubstitutions = [];
-}
 
 export function resetProvidersState(): void {
 	activeSubstitutions = [];
@@ -622,7 +619,10 @@ export function createProviderHandlers(
 		handlerOpts('setCredential'),
 		async (payload: unknown) => {
 			const { service, key } = parseCredentialPayload(payload);
-			return key ? setCredential(service, key) : clearCredential(service);
+			// No key removes the stored one, which stays possible while voice is off.
+			if (!key) return clearCredential(service);
+			requireEnabled(deps.settingsStore);
+			return setCredential(service, key);
 		}
 	);
 
