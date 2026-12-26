@@ -78,6 +78,8 @@ export interface DataDirLock {
 	/**
 	 * Is it still safe to write? The lock must still name this pid, and
 	 * `cli-server.json` must name no other live host. Call before every write.
+	 * A beat this process missed (it slept, or the machine was too busy) loses
+	 * nothing while no one took over: the lease is renewed here.
 	 */
 	verify(): DataDirVerdict;
 	/**
@@ -228,8 +230,12 @@ export function acquireDataDirLock(
 	};
 
 	const verify = (): DataDirVerdict => {
-		const holder = lock.holder();
-		if (!holder || holder.pid !== deps.pid) return { ok: false, reason: TAKEN_OVER };
+		// `holder()` would not do: it hides a lock with a late beat, and that beat is our own.
+		const state = lock.inspect();
+		const ours = (state.state === 'live' || state.state === 'stale') && state.info.pid === deps.pid;
+		if (!ours || (state.state === 'stale' && lock.touch(mode) === 'lost')) {
+			return { ok: false, reason: TAKEN_OVER };
+		}
 		const other = readLiveCliServer(paths, deps);
 		if (other) {
 			return {
