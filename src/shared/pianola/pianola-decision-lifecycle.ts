@@ -5,6 +5,9 @@ import type { PianolaOwnerPrincipal } from './owner-identity';
 import type { PianolaScopeDeliveryGuard, PianolaScopeSnapshotTab } from './pianola-scope-cycle';
 import { canonicalJson } from '../canonicalJson';
 
+/** Said when a driven turn ended and no model could read how. */
+export const PIANOLA_UNREAD_REASON = 'Pianola could not read how this turn ended.';
+
 export type PianolaDecisionActor =
 	| { kind: 'manager'; agentId: string; tabId: string }
 	| { kind: 'human'; actorId: string; principal?: PianolaOwnerPrincipal };
@@ -251,16 +254,20 @@ export function reconcilePianolaDecision(
 		Date.parse(now) >= life.deadlineAt
 	)
 		return updatePianolaDecision(
-			record,
-			record.drive && record.classification.kind === 'none'
-				? // Nobody read it, and it asked nothing. The work just ended there.
-					{ status: 'done', nextActor: 'none', nextAction: 'The turn ended' }
-				: {
-						status: 'waiting_human',
-						nextActor: 'human',
-						nextAction:
-							'The manager did not settle the ask before the deadline; decide the original question',
-					},
+			record.drive?.outcome === 'reading'
+				? {
+						...record,
+						// Nobody read it, so nobody may call it finished either.
+						drive: { ...record.drive, outcome: 'person', reason: PIANOLA_UNREAD_REASON },
+					}
+				: record,
+			{
+				status: 'waiting_human',
+				nextActor: 'human',
+				nextAction: record.drive
+					? PIANOLA_UNREAD_REASON
+					: 'The manager did not settle the ask before the deadline; decide the original question',
+			},
 			now
 		);
 	if (life.status === 'paused') {

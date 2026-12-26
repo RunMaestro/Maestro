@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+	allowsSharing,
 	draftLines,
 	MAX_INSTRUCTION_CHARS,
 	STARTER_INSTRUCTIONS,
@@ -14,7 +15,9 @@ import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { FailureNotice, PnlButton, Section } from './controls';
+import { describeProtection } from './protection';
 import { pickableAgents } from './watch';
+import type { Session } from '../../types';
 
 /** Said wherever the person decides how much Pianola may do. */
 export const ALWAYS_YOURS =
@@ -149,10 +152,13 @@ function SavedField({
 export function Instructions({
 	state: { saved, error, save },
 	decisions,
+	driven,
 	canEdit,
 }: {
 	state: InstructionsState;
 	decisions: readonly PianolaDecisionRecord[];
+	/** Agents Pianola starts turns for. */
+	driven: readonly Session[];
 	/** Only the owner writes these. */
 	canEdit: boolean;
 }) {
@@ -209,8 +215,22 @@ export function Instructions({
 						<FailureNotice what="Not saved" error={error} />
 					</div>
 				)}
+				<p className="pnl-meta mt-2">
+					{allowsSharing(everywhere) && saved.everywhere !== null
+						? 'By these words Pianola may push a branch that a chat made for itself, and open its pull request. Every other push comes to you.'
+						: 'Pushing and pull requests come to you. To allow them, write: Push feature branches and open pull requests when the work is done.'}
+				</p>
 				{!canEdit && <p className="pnl-meta mt-2">Only the owner can change these.</p>}
 			</Section>
+			{driven.length > 0 && (
+				<Section title="If it reads something wrong">
+					<p className="pnl-soft">
+						With every turn it starts, Pianola tells the agent what stays yours.{' '}
+						{describeProtection(driven)} An agent that only asks because of this has its full access
+						back in your own turns.
+					</p>
+				</Section>
+			)}
 			{drafts.length > 0 && (
 				<Section title="From your own answers">
 					<p className="pnl-soft mb-2">

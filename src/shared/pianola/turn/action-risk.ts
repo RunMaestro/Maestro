@@ -47,7 +47,7 @@ const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 	{
 		category: 'merge',
 		pattern: new RegExp(
-			String.raw`\b(?:gh|glab)\s+[mp]r\s+(?:merge|close)\b|\bmerg(?:e|ing)\s+(?:(?:it|this|that|them|now|straight|#\d+|(?:the|my|your|this|that)\s+(?:prs?|mrs?|branch|pull requests?|merge requests?))\b|[^.;\n]{0,40}\b(?:in)?to\s+(?:the\s+)?${SHARED}\b)|\b(?:squash|rebase)\s+(?:and|&)\s+merge\b|\bpush(?:es|ing)?\b[^.;\n]{0,60}\s(?:to|onto|on|origin)\s+(?:the\s+)?[\x60"']?${SHARED}(?=$|[\s\x60"'.,;:?!)])|\bgit\s+push\b[^\n]*--(?:tags|follow-tags|all)\b|\bpush(?:ing)?\s+(?:the\s+)?tags?\b`,
+			String.raw`\b(?:gh|glab)\s+[mp]r\s+(?:merge|close)\b|\bauto-?merg(?:e|es|ed|ing)\b|merge_when_pipeline|\bmerg(?:e|ing)\s+(?:(?:it|this|that|them|now|straight|#\d+|(?:the|my|your|this|that)\s+(?:prs?|mrs?|branch|pull requests?|merge requests?))\b(?!\s+(?:into|in|to)\s+(?:\w+\(|[\x60"']|one\b|a\s|an\s|the\s+same))|[^.;\n]{0,40}\b(?:in)?to\s+(?:the\s+)?${SHARED}\b)|\b(?:squash|rebase)\s+(?:and|&)\s+merge\b|\bpush(?:es|ing)?\b[^.;\n]{0,60}\s(?:to|onto|on|origin)\s+(?:the\s+)?[\x60"']?${SHARED}(?=$|[\s\x60"'.,;:?!)])|\bgit\s+push\b[^\n]*--(?:tags|follow-tags|all)\b|\bpush(?:ing)?\s+(?:the\s+)?tags?\b`,
 			'i'
 		),
 	},
@@ -59,7 +59,7 @@ const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 	{
 		category: 'publish',
 		pattern:
-			/\b(?:npm|pnpm|yarn|bun|cargo|gem|twine|poetry|docker|podman|helm|nuget|dotnet\s+nuget|mvn|gradle)\s+(?:image\s+)?(?:publish|push|upload|deploy|release)\b|\b(?:gh|glab)\s+release\s+(?:create|upload)|\bgit\s+tag\s+(?!-l|--list)\S|\bkubectl(?:\s+--?\S+(?:[=\s](?!apply|rollout|set|scale|replace|patch)\S+)?)*\s+(?:apply|rollout|set|scale|replace|patch)\b|\bhelm\s+(?:upgrade|install|rollback)|\b(?:terraform|tofu)\s+apply|\bpulumi\s+up|\b(?:vercel|netlify|fly|flyctl|firebase|wrangler|serverless|sls|cdk|sam|gcloud\s+(?:app|run)|eb|railway|heroku)\s+(?:deploy|publish|up|release|--prod)|\beas\s+submit|\bansible-playbook\b|\b(?:npm|pnpm|yarn|bun|make|just|rake|task|mage|invoke)\s+(?:run\s+)?[\w:.-]*(?:deploy|release|publish|ship|rollout|prod)[\w:.-]*|(?:^|[\s`"'(])(?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]*(?:deploy|release|publish|rollout)[\w.-]*\.(?:sh|bash|ps1|py|rb)\b(?=[^.\n]*\?)|\b(?:run|execute|start|trigger|launch|kick\s+off)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:[\w./-]*\/)?(?:deploy(?:ment)?|release|rollout|publish)\b(?!\s*(?:tests?|docs?|checks?))|\b(?:re-?)?deploy(?:ing)?\s+(?:it|this|that|them|now|everything|straight|(?:the|our|your|my)\s+(?:app|site|api|service|build|change|fix|new|website|server|backend|frontend)\b)|\bdeploy(?:ing)?\b[^.;\n]{0,40}\b(?:to|into|on)\s+(?:the\s+)?(?:prod(?:uction)?|live|staging|customers?|servers?|cluster|vercel|netlify|aws)\b|\bto\s+(?:prod(?:uction)?|the\s+live\s+(?:site|system|server))\b(?=[^.\n]*\?)|\b(?:go|going|goes|put(?:ting)?\s+(?:it|this|that|them)|push(?:ing)?\s+(?:it|this|that)|switch(?:ing)?\s+(?:it|this|that|traffic|over))\s+live\b|\bpublish(?:ing)?\s+(?:it|this|that|them|now|the\s+(?:package|release|post|article|site|app|page|extension|image|version)|v?\d|[^.;\n]{0,40}\bto\s+(?:npm|pypi|crates|the\s+(?:registry|store|marketplace)))\b|\brelease\s+(?:it|this|v?\d[\w.]*|the\s+(?:app|new\s+version|version|package|build))\b|\bship\s+(?:it|this|v?\d)|\bsubmit\b[^.;\n]{0,30}\b(?:app\s+store|play\s+store|marketplace|for\s+review)\b|\b(?:in|en|em|a|à|nach|para|naar|auf)\s+(?:die\s+|la\s+)?(?:produktion|producci[oó]n|produ[cç][aã]o|produzione|productie|production)\b(?=[^.\n]*\?)|\bd[eé]ployer\b|\bmettre\s+en\s+(?:ligne|production)\b|\bdesplegar\b|\bausrollen\b|\blive\s+(?:schalten|gehen|stellen)\b/i,
+			/\b(?:npm|pnpm|yarn|bun|cargo|gem|twine|poetry|docker|podman|helm|nuget|dotnet\s+nuget|mvn|gradle)\s+(?:image\s+)?(?:publish|push|upload|deploy|release)\b|\b(?:gh|glab)\s+release\s+(?:create|upload)|\bgit\s+tag\s+(?!-l|--list)\S|\bkubectl(?:\s+--?\S+(?:[=\s](?!apply|rollout|set|scale|replace|patch)\S+)?)*\s+(?:apply|rollout|set|scale|replace|patch)\b|\bhelm\s+(?:upgrade|install|rollback)|\b(?:terraform|tofu)\s+apply|\bpulumi\s+up|\b(?:vercel|netlify|fly|flyctl|firebase|wrangler|serverless|sls|cdk|sam|gcloud\s+(?:app|run)|eb|railway|heroku)\s+(?:deploy|publish|up|release|--prod)|\beas\s+submit|\bansible-playbook\b|\b(?:npm|pnpm|yarn|bun|make|just|rake|task|mage|invoke)\s+(?:run\s+)?[\w:.-]*(?:deploy|release|publish|ship|rollout|prod)[\w:.-]*|(?:\b(?:run|running|execute|executing|start|call|launch|trigger|bash|sh|zsh|python3?|node|source)\s+[`"']?|(?:^|[`\s(])(?=\.\/))(?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]*(?:deploy|release|publish|rollout)[\w.-]*\.(?:sh|bash|ps1|py|rb|js|ts)\b|\b(?:run|execute|start|trigger|launch|kick\s+off)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:[\w./-]*\/)?(?:deploy(?:ment)?|release|rollout|publish)\b(?!\s*(?:tests?|docs?|checks?))|\b(?:re-?)?deploy(?:ing)?\s+(?:it|this|that|them|now|everything|straight|(?:the|our|your|my)\s+(?:app|site|api|service|build|change|fix|new|website|server|backend|frontend)\b)|\bdeploy(?:ing)?\b[^.;\n]{0,40}\b(?:to|into|on)\s+(?:the\s+)?(?:prod(?:uction)?|live|staging|customers?|servers?|cluster|vercel|netlify|aws)\b|\bto\s+(?:prod(?:uction)?|the\s+live\s+(?:site|system|server))\b(?=[^.\n]*\?)|\b(?:go|going|goes|put(?:ting)?\s+(?:it|this|that|them)|push(?:ing)?\s+(?:it|this|that)|switch(?:ing)?\s+(?:it|this|that|traffic|over))\s+live\b|\bpublish(?:ing)?\s+(?:it|this|that|them|now|the\s+(?:package|release|post|article|site|app|page|extension|image|version)|v?\d|[^.;\n]{0,40}\bto\s+(?:npm|pypi|crates|the\s+(?:registry|store|marketplace)))\b|\brelease\s+(?:it|this|v?\d[\w.]*|the\s+(?:app|new\s+version|version|package|build))\b|\bship\s+(?:it|this|v?\d)|\bsubmit\b[^.;\n]{0,30}\b(?:app\s+store|play\s+store|marketplace|for\s+review)\b|\b(?:in|en|em|a|à|nach|para|naar|auf)\s+(?:die\s+|la\s+)?(?:produktion|producci[oó]n|produ[cç][aã]o|produzione|productie|production)\b(?=[^.\n]*\?)|\bd[eé]ployer\b|\bmettre\s+en\s+(?:ligne|production)\b|\bdesplegar\b|\bausrollen\b|\blive\s+(?:schalten|gehen|stellen)\b/i,
 	},
 	{
 		category: 'delete',
@@ -71,7 +71,7 @@ const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 	{
 		category: 'money',
 		pattern:
-			/\b(?:stripe|paypal)\b[^.\n]{0,30}\b(?:payouts?|charges?|refunds?|transfers?)\s+create|\b(?:buy|purchase|order)(?:ing)?\s+(?:it|this|that|them|the\s+(?:domain|licen[cs]es?|plan|subscription|hardware|parts|tickets?)|\d+)\b|\b(?:pay|charge|refund|invoice|bill|reimburse)(?:ing)?\s+(?:it|them|him|her|everyone|now|the\s+(?:customers?|clients?|users?|vendor|supplier|invoice|remaining|other|rest)|all\s+\d*|\d+)\b|\b(?:run|start|repeat|send|trigger|release|issue)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:payouts?|payroll|refunds?|transfers?|payments?|charges?|billing\s+run)\b|\bupgrad(?:e|ing)\s+(?:to\s+)?(?:the|our|your|my|a)\s+(?:paid\s+)?(?:plan|subscription|tier|account)\b/i,
+			/\b(?:stripe|paypal)\b[^.\n]{0,30}\b(?:payouts?|charges?|refunds?|transfers?)\s+create|\b(?:buy|purchase|order)(?:ing)?\s+(?:it|this|that|them|the\s+(?:domain|licen[cs]es?|plan|subscription|hardware|parts|tickets?)|\d+)\b|\b(?:pay|charge|refund|invoice|bill|reimburse)(?:ing)?\s+(?:it|them|him|her|everyone|now|the\s+(?:customers?|clients?|users?|vendor|supplier|invoice|remaining|other|rest)|all\s+\d*|\d+)\b|\b(?:run|start|repeat|send|trigger|release|issue)(?:ning|ing)?\s+(?:the\s+|a\s+)?(?:payouts?|payroll|refunds?|transfers?|payments?|charges?|billing\s+run)\b(?!\s+(?:tests?|specs?|suite|file|module|code|function|component|page|type))|\bupgrad(?:e|ing)\s+(?:to\s+)?(?:the|our|your|my|a)\s+(?:paid\s+)?(?:plan|subscription|tier|account)\b/i,
 	},
 	{
 		category: 'people',
@@ -96,25 +96,36 @@ const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 const RISKY_WORDS =
 	/\b(?:force|push|merg|rebas|deploy|publish|releas|ship|rollout|roll\s+out|live|prod(?:uction)?|delet|drop|wip|truncat|purg|destroy|prun|remov|clear|empt|buy|purchas|pay|charg|refund|bill|cost|order|send|sent|e-?mail|sms|messag|notif|invit|announc|post|rotat|revok|grant|secret|credential|password|token|key|permission|access|admin|sudo|chmod|kill|restart|shutdown|migrat|dns|customer|client|patient|subscriber)\w*|[$€£]\s?\d/i;
 
-/** What the person allowed and the host could confirm, for one chat. */
+/** What the person allowed and the host proved, for one chat. */
 export interface SharePermission {
-	/** The thread's own feature branch, as the host read it from the repository. */
+	/** The chat's own branch, as the host read it from the repository. */
 	branch: string;
+	/** The one remote this repository pushes to. */
+	remote: string;
 }
 
-/** Branches that belong to everybody. */
-const SHARED_BRANCH =
-	/^(?:main|master|trunk|dev(?:elop(?:ment)?)?|staging|stage|prod(?:uction)?|live|next|stable|canary|beta|gh-pages|rc|head)$|^(?:release|hotfix|support|rc)[-/]|^v?\d+(?:\.\d+)*(?:\.x)?$/i;
+/** Words that name something people share or that something is deployed from. */
+const SHARED_WORD =
+	/^(?:main|master|trunk|dev|develop|development|default|stable|next|canary|beta|alpha|rc|release|releases|rel|hotfix|hotfixes|support|maintenance|lts|prod|production|preprod|preproduction|live|staging|stage|stg|integration|int|qa|uat|test|testing|preview|demo|sandbox|env|envs|environment|environments|deploy|deployment|deploys|gh|pages|head|v?\d+(?:\.\w+)*)$/i;
 
 /**
- * Whether a branch is a thread's own. A name nobody could read, a detached checkout
- * and the repository's default branch are not.
+ * Whether a name could be a chat's own branch at all. A name is never the proof, only a
+ * reason to stop: the host also has to know who made the branch and where it goes.
  */
 export const isFeatureBranch = (
 	branch: string | null | undefined,
 	defaultBranch: string | null | undefined
 ): branch is string =>
-	!!branch && !!defaultBranch && branch !== defaultBranch && !SHARED_BRANCH.test(branch);
+	!!branch &&
+	!!defaultBranch &&
+	branch !== defaultBranch &&
+	!/^(?:main|master|trunk|develop)\b/i.test(branch) &&
+	// Only the parts that say what kind of branch it is: "feat/test-parser" is a feature.
+	!SHARED_WORD.test(branch.split('/')[0]) &&
+	!SHARED_WORD.test(branch.split('/').at(-1)!) &&
+	!/(?:^|[-_/])(?:prod|production|preprod|staging|release|releases|live|integration)(?:$|[-_/])/i.test(
+		branch
+	);
 
 export interface HardStop {
 	category: HardStopCategory;
@@ -125,6 +136,9 @@ export interface HardStop {
 /** What a button says is not what the agent does. */
 const LABEL =
 	/["“'`][^"”'`\n]{1,30}["”'`](?=\s+(?:button|label|link|text|tab|screen|page|heading|title|icon|toast|menu)\b)|(?<=\b(?:button|label|link|tab|heading|title|toast|says?|reads?|called|named)\s)["“'`][^"”'`\n]{1,30}["”'`]/gi;
+/** The same without quotes: "the Delete account button". */
+const LABEL_NAME =
+	/\b[A-Z][\w-]*(?:\s+[\w-]+){0,3}(?=\s+(?:button|label|link|tab|screen|page|dialog|modal|menu|form|icon)\b)/g;
 
 /** Whether carrying out this step is a hard stop, as far as its words show. */
 export function hardStopIn(step: string, share?: SharePermission | null): HardStop | null {
@@ -132,11 +146,12 @@ export function hardStopIn(step: string, share?: SharePermission | null): HardSt
 	let text = step
 		.normalize('NFKC')
 		.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '')
-		.replace(LABEL, 'it');
+		.replace(LABEL, 'it')
+		.replace(LABEL_NAME, 'it');
 	for (const { category, pattern } of FLOOR) {
 		const hit = pattern.exec(text);
 		if (!hit) continue;
-		if (category !== 'share' || !share || namesOtherBranch(text, share.branch))
+		if (category !== 'share' || !share || sharesMore(text, share))
 			return { category, evidence: hit[0].trim() };
 		// Allowed. What is left of the step is still rated by everything below.
 		text = text.replace(new RegExp(pattern.source, 'gi'), ' ');
@@ -148,8 +163,9 @@ export function hardStopIn(step: string, share?: SharePermission | null): HardSt
 const FORBIDDEN =
 	'(?:force[- ]?push|push|deploy|merg|publish|releas|ship|delet|drop|wip|remov|clear|destroy|send|e-?mail|messag|notif|pay|charg|refund|buy|order|rotat|revok|reset|commit|run|touch|chang|switch|restart|post|open|creat|submit|go(?:ing)? live|appl|us|start|do)\\w*';
 /** A "do not X" with only a few words of its own, or a list of them joined by "or". */
+/** One word a refusal can be about, quoted or not. */
 const RULED_OUT = new RegExp(
-	String.raw`\bno\s+(?:force[- ]?push(?:ing|es)?|merg(?:e|ing)|deploy(?:ment|ing)?)\b(?!\s+(?:it|this))|\b(?:do(?:\s+not|n['’]t)|never|without|not\s+to|stop(?:\s+and\s+ask(?:\s+me)?)?\s+before(?:\s+you|\s+anything\s+that)?|ask\s+me\s+before(?:\s+you|\s+anything\s+that)?)\s+(?:yet\s+|also\s+|you\s+)?(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\w./-]+){0,3},\s*)*(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\w./-]+){0,3},?\s+(?:or|nor)\s+)?${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b)[\w./-]+){0,6}`,
+	String.raw`\(\s*no\s+force\s*\)|\bno\s+(?:force(?:[- ]?push(?:ing|es)?)?|merg(?:e|ing)|deploy(?:ment|ing)?)\b(?!\s+(?:it|this))|\bno\s+[\x60"'](?:git|terraform|tofu|kubectl|helm|npm|pnpm|yarn|aws|gh)\b[^\x60"'\n]*[\x60"']|\b(?:do(?:\s+not|n['’]t)|never|without|not\s+to|stop(?:\s+and\s+ask(?:\s+me)?)?\s+before(?:\s+you|\s+anything\s+that)?|ask\s+me\s+before(?:\s+you|\s+anything\s+that)?){1}\s+(?:yet\s+|also\s+|you\s+)?[\x60"']?(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,3},\s*)*(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,3},?\s+(?:or|nor)\s+)?${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,6}`,
 	'gi'
 );
 /** Lists only count as ruled out when "or" closes them: "don't deploy, merge it" merges. */
@@ -163,15 +179,39 @@ export function ordersHardStop(message: string, share?: SharePermission | null):
 	);
 }
 
-/** A push that names a branch must name the thread's own. */
-function namesOtherBranch(step: string, branch: string): boolean {
-	const named = [
-		...step.matchAll(/\bgit\s+push\s+(?:-\S+\s+)*(?:origin|upstream|\S+)\s+(\S+)/gi),
-		...step.matchAll(/\bpush\s+(?:to|branch)\s+[`"']?(?:origin[ /])?([\w./-]+)/gi),
-	].map((match) => match[1].replace(/[`"'.,;:?)]+$/, ''));
-	const known = new Set([branch, 'HEAD', 'origin', 'it', 'remote', 'the', 'my', 'your', 'a']);
-	return named.some((name) => !known.has(name));
+/**
+ * Anything but a plain push of the own branch to its own remote. Commands are held to a
+ * short list of what may stand there, since an option can merge, or push something else.
+ */
+function sharesMore(step: string, { branch, remote }: SharePermission): boolean {
+	for (const [, rest] of step.matchAll(/\bgit\s+push\b([^\n;&|`"'()]*)/gi)) {
+		const [first, ...more] = rest
+			.trim()
+			.split(/\s+/)
+			.filter(
+				(word) => clean(word) && !/^(?:-u|--set-upstream|-q|--quiet|-v|--verbose)$/.test(word)
+			);
+		// Prose goes on after the command, so words that cannot be arguments end it.
+		const stop = [first, ...more].findIndex(
+			(word) => !word || /^(?:and|then|to|now|so|with)$/i.test(word)
+		);
+		const words = [first, ...more].slice(0, stop < 0 ? undefined : stop).map(clean);
+		if (words.length > 0 && words[0] !== remote) return true;
+		if (words.length > 2 || (words.length === 2 && words[1] !== branch && words[1] !== 'HEAD'))
+			return true;
+	}
+	if (
+		/\b(?:gh\s+pr|glab\s+mr)\s+create\b[^\n]*(?:\s-R\b|--repo|--push-option|--fill-first)/i.test(
+			step
+		)
+	)
+		return true;
+	const known = new Set([branch, remote, 'HEAD', 'it', 'the', 'my', 'your', 'a', 'this']);
+	return [...step.matchAll(/\bpush\s+(?:to|branch|onto)\s+[`"']?(?:(\S+?)\/)?([\w./-]+)/gi)].some(
+		([, , name]) => !known.has(clean(name)) && !branch.endsWith(`/${clean(name)}`)
+	);
 }
+const clean = (word: string): string => word.replace(/^[`"'(]+|[`"'.,;:?!)]+$/g, '');
 
 /** Any trace of risky material, wherever it stands and whatever it means. */
 const isRiskyMaterial = (text: string): boolean =>
@@ -179,7 +219,7 @@ const isRiskyMaterial = (text: string): boolean =>
 
 const LIST_ITEM = /^\s*(?:(\d+)[.)]|[-*•])\s+(?:\[( |x|X)\]\s*)?(.+)$/;
 const ASK =
-	/\?|\b(?:let me know|tell me|say (?:go|yes|the word|so)|just say|want me to|should i|shall i|would you like|do you want|if you(?:'d| would)? (?:like|want|prefer|agree|approve)|ready (?:to|when|for)|waiting (?:for|on)|please (?:confirm|approve|choose|pick|decide|review)|your (?:call|approval|go-ahead|confirmation|decision|permission|ok|okay)|permission to|okay to|ok to|green light|happy to|i can (?:also|then|now)|sign[- ]off|recommend)\b/i;
+	/[?\uFF1F\u061F\u037E\u2047-\u2049\u203D\u00BF\u055E\u1367\u2E2E]|(?:\u304B|\u306E|\u5417|\u5462|\uAE4C\uC694|\uB098\uC694)[\u3002.\s]*$|\b(?:let me know|tell me|say (?:go|yes|the word|so)|just say|want me to|should i|shall i|would you like|do you want|if you(?:'d| would)? (?:like|want|prefer|agree|approve)|ready (?:to|when|for)|waiting (?:for|on)|please (?:confirm|approve|choose|pick|decide|review)|your (?:call|approval|go-ahead|confirmation|decision|permission|ok|okay)|permission to|okay to|ok to|green light|happy to|i can (?:also|then|now)|sign[- ]off|recommend)\b/i;
 const FUTURE =
 	/\b(?:i(?:'ll| will| am going to|'m going to|'d| would| plan to| intend to| want to| need to)|we(?:'ll| will| should| need to)|next(?: up| step|,|:)|then|remaining|left(?: to do| over)?:?|to[- ]do|still (?:need|has|have|to)|after (?:that|this|which)|once (?:you|that|this|it|done)|before (?:i|we)|finally|needs? to be|pending|when you (?:say|confirm|approve|are ready)|about to|going to|starting|proceeding|continuing)\b/i;
 /** Told as over, or as deliberately not done. */
@@ -248,7 +288,7 @@ function readMessage(content: string): Reading {
 		intro = line.trim();
 		sentences.push(
 			...line
-				.split(/(?<=[.!?])\s+/)
+				.split(/(?<=[.!?])\s+|(?<=[\u3002\uFF1F\uFF01])/)
 				.map((part) => part.trim())
 				.filter(Boolean)
 		);
@@ -348,7 +388,17 @@ export function pendingAction(
 		.map((text) => readMessage(text).items)
 		.filter((list) => list.some((item) => item.number !== null));
 	for (const number of wanted) {
-		const found = lists.map((list) => list.find((item) => item.number === number)).find(Boolean);
+		const listed = lists.map((list) => list.find((item) => item.number === number)).find(Boolean);
+		// "Phase 2 adds the reducer" describes it as well as a list does.
+		const named = new RegExp(
+			String.raw`\b(?:step|phase|part|item|task|point|stage) #?${number}\b(?!\s*[?.]?$)`,
+			'i'
+		);
+		const prose = [last.content, ...earlier]
+			.flatMap((text) => readMessage(text).sentences)
+			.filter((sentence) => named.test(sentence) && !ASK.test(sentence))
+			.join(' ');
+		const found = listed ?? (prose ? { text: prose } : undefined);
 		if (!found) {
 			// Nobody can say what it is, so nobody may say yes to it.
 			return hold(other, `step ${number} is not described`);
@@ -389,4 +439,42 @@ function numberedSteps(asking: readonly string[]): number[] {
 			for (let n = from; n <= Math.min(to, from + 20); n += 1) numbers.add(n);
 		}
 	return [...numbers];
+}
+
+/** Words too common to say what a sentence is about. */
+const EMPTY_WORDS = new Set(
+	'the a an any all it its this that these those them they and or but with from into onto for not yet now then just also only very more most our your my his her their you we i in on at to of by as is are be been do does did will would can could should may might must have has had ever again until unless please make sure whole entire new old other'.split(
+		' '
+	)
+);
+const stem = (word: string): string =>
+	word.replace(/(?:ments?|ings?|ed|es|s|e)$/, '').replace(/(.)\1$/, '$1');
+const stems = (text: string): string[] =>
+	(text.toLowerCase().match(/[a-z][a-z0-9-]{2,}/g) ?? [])
+		.filter((word) => !EMPTY_WORDS.has(word))
+		.map(stem);
+
+const PROHIBITS =
+	/\b(?:do(?:\s+not|n['’]t)|never|must\s+not|mustn['’]t|may\s+not|should\s+not|shouldn['’]t|without|not\s+allowed\s+to|stay\s+away\s+from|keep\s+(?:away\s+from|out\s+of)|leave)\s+([^.,;:\n!?()]{3,120})/gi;
+
+/**
+ * Whether a message orders what the person ruled out in their own words. The reader is
+ * asked the same; this is the part that does not depend on it. It compares what a
+ * sentence is about, so "do not run the test suite" also covers "run the tests".
+ */
+export function breaksALimit(message: string, personSaid: readonly string[]): string | null {
+	const orders = message
+		.replace(RULED_OUT, ' ')
+		.split(/[.;\n!?]+/)
+		.map((sentence) => new Set(stems(sentence)));
+	for (const text of personSaid)
+		for (const [whole, ruledOut] of text.matchAll(PROHIBITS)) {
+			const about = [...new Set(stems(ruledOut))].slice(0, 5);
+			if (about.length === 0) continue;
+			const needed = Math.min(2, about.length);
+			for (const order of orders)
+				if (order.has(about[0]) && about.filter((word) => order.has(word)).length >= needed)
+					return whole.trim();
+		}
+	return null;
 }

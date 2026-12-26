@@ -7,6 +7,8 @@
  * that changed meanwhile, by the person or anything else, is dropped.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
 import { lookUp } from './pianola-look-up';
@@ -30,6 +32,9 @@ const LOG_CONTEXT = '[PianolaDriver]';
 /** The log is written by several processes. A busy one is free again in a moment. */
 const CLAIM_ATTEMPTS = 6;
 const CLAIM_RETRY_MS = 250;
+/** A reader that is signed out, limited or silent is asked again later, more and more rarely. */
+const RETRY_READ_MS = [60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000, 15 * 60_000];
+const READ_GRACE_MS = 10 * 60_000;
 /** Turns read at the same time. The rest wait; a turn costs a model call. */
 const MAX_READS = 4;
 /** A turn older than this is history. The person can always write to that chat. */
@@ -57,6 +62,10 @@ export interface DriverContext {
 	instructions: string;
 	/** The part of it that may allow sharing a branch: only what the person saved. */
 	sharing: string;
+	/** What ties the checked-out branch to this chat. */
+	branchOwner: BranchOwner;
+	/** The command that made Pianola stop this turn itself. */
+	stopped?: string;
 	/** Where the agent works, on this machine. Null when it works on another one. */
 	cwd: string | null;
 }
@@ -71,6 +80,8 @@ export interface DriverActions {
 	/** Tell the person now: only they can go on, or the work they asked for is done. */
 	notify: (record: PianolaDecisionRecord, goal: string) => Promise<void>;
 	read: TurnReader;
+	/** Tell the person, once, that turns wait because no model can read them. */
+	readerDown: (reason: string) => Promise<void>;
 }
 
 /** The person's own messages, and what the agent said between them. */
@@ -93,7 +104,7 @@ export function readChat(history: readonly ChatRow[]): {
 			lastRequestAt = row.timestamp;
 		} else if (row.role === 'assistant' && index < lastUser) earlier.push(row.content);
 	});
-	return { requests: requests.slice(-8), earlier: earlier.slice(-12), lastRequestAt };
+	return { requests: requests.slice(-20), earlier: earlier.slice(-60), lastRequestAt };
 }
 
 /** What Pianola sent in this chat since the person last wrote, and what came of it. */
@@ -145,23 +156,107 @@ function pastAnswers(
 		.slice(-PAST_ANSWERS);
 }
 
-/** The branch this chat may share, or null when that is not certain. */
+/** What ties a branch to a chat. */
+export interface BranchOwner {
+	/** When the chat was opened, in epoch ms. */
+	since: number;
+	/** Set when Maestro made this folder and branch for the agent. */
+	worktreeBranch?: string;
+}
+
+/** A workflow or a hook that lets a push or a pull request do more than share work. */
+const DOES_MORE =
+	/\b(?:deploy|publish|release|promote|auto-?merge|merge_when|pages|vercel|netlify|wrangler|kubectl|terraform|helm|aws|gcloud|flyctl|docker\s+push|npm\s+publish|gh\s+pr\s+merge)\b/i;
+
+/**
+ * The branch this chat may share, or null. Every part has to be shown by the repository:
+ * the branch was made by or for this chat, only its own commits are on the remote, a
+ * plain push goes to the same name on the one remote, and nothing known runs on it.
+ */
 export async function sharePermission(
 	instructions: string,
-	cwd: string | null
+	cwd: string | null,
+	owner: BranchOwner
 ): Promise<SharePermission | null> {
 	if (!cwd || !allowsSharing(instructions)) return null;
 	const git = async (...args: string[]): Promise<string | null> => {
 		const { exitCode, stdout } = await execFileNoThrow('git', args, cwd);
 		return exitCode === 0 ? stdout.trim() : null;
 	};
-	const [branch, remote, head] = await Promise.all([
+	const [branch, remotes, head] = await Promise.all([
 		git('symbolic-ref', '--short', 'HEAD'),
-		git('remote', 'get-url', 'origin'),
+		git('remote'),
 		git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
 	]);
-	// Without a known remote and its default branch nobody can say whose branch this is.
-	return remote && isFeatureBranch(branch, head?.replace(/^origin\//, '')) ? { branch } : null;
+	// With a second remote nobody can say which one is meant.
+	if (remotes !== 'origin' || !isFeatureBranch(branch, head?.replace(/^origin\//, ''))) return null;
+
+	const [log, upstream, upstreamRemote, pushRemote, pushDefault, pushUrl, pushRefs, root] =
+		await Promise.all([
+			git('reflog', 'show', '--format=%ct %gs', branch, '--'),
+			git('config', '--get', `branch.${branch}.merge`),
+			git('config', '--get', `branch.${branch}.remote`),
+			git('config', '--get', `branch.${branch}.pushRemote`),
+			git('config', '--get', 'push.default'),
+			git('config', '--get', 'remote.origin.pushurl'),
+			git('config', '--get-all', 'remote.origin.push'),
+			git('rev-parse', '--show-toplevel'),
+		]);
+	const born = /^(\d+) branch: Created from/.exec(log?.split('\n').at(-1) ?? '');
+	const own =
+		owner.worktreeBranch === branch || (!!born && Number(born[1]) * 1000 >= owner.since - 1000);
+	if (!own || !root) return null;
+	if (upstream && upstream !== `refs/heads/${branch}`) return null;
+	if ((upstreamRemote ?? 'origin') !== 'origin' || (pushRemote ?? 'origin') !== 'origin')
+		return null;
+	if (pushUrl || pushRefs || pushDefault === 'matching') return null;
+
+	// Asked at the remote itself: what is known here may be old.
+	const listed = await git('ls-remote', '--heads', 'origin', branch);
+	if (listed === null) return null;
+	const there = listed.split(/\s/)[0];
+	if (there) {
+		const foreign = await git('rev-list', '--max-count=1', there, `^${branch}`);
+		if (foreign !== '') return null;
+	}
+	return (await pushDoesMore(root)) ? null : { branch, remote: 'origin' };
+}
+
+/** Whether a hook or a workflow of the project names something a push must not set off. */
+async function pushDoesMore(root: string): Promise<boolean> {
+	const files: string[] = [];
+	for (const folder of ['.github/workflows', '.circleci', '.buildkite', '.husky', '.git/hooks'])
+		for (const name of await fs.promises.readdir(path.join(root, folder)).catch(() => []))
+			if (!name.endsWith('.sample')) files.push(path.join(folder, name));
+	files.push('.gitlab-ci.yml', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile');
+	for (const file of files) {
+		const text = await fs.promises.readFile(path.join(root, file), 'utf8').catch(() => '');
+		if (!text || !DOES_MORE.test(text)) continue;
+		// A workflow that only starts by hand, on a tag, a release or named branches stays quiet.
+		if (file.startsWith(path.join('.github', 'workflows')) && !startsOnAnyBranch(text)) continue;
+		return true;
+	}
+	return false;
+}
+
+/** Whether a GitHub workflow starts for a push to a branch nobody named, or a pull request. */
+export function startsOnAnyBranch(workflow: string): boolean {
+	const on = /^["']?on["']?[ \t]*:[ \t]*(.*)$((?:\n(?:[ \t].*|\s*))*)/m.exec(workflow);
+	if (!on) return true;
+	const [, inline, block] = on;
+	if (
+		/\b(?:pull_request|pull_request_target|workflow_run|create|check_suite|status)\b/.test(
+			inline + block
+		)
+	)
+		return true;
+	if (/\bpush\b/.test(inline)) return true;
+	const push = /^([ \t]+)push[ \t]*:[ \t]*(.*)$((?:\n\1[ \t]+.*)*)/m.exec(block);
+	if (!push) return /^\s*-\s*push\b/m.test(block);
+	const rules = push[2] + push[3];
+	// Only literal names are certain not to match. A pattern might.
+	const branches = /\bbranches\s*:\s*(\[[^\]]*\]|(?:\n\s+-\s*.*)+)/.exec(rules)?.[1];
+	return branches ? /[*?+!]/.test(branches) : !/\btags\s*:/.test(rules);
 }
 
 /**
@@ -198,6 +293,9 @@ export class PianolaDriver {
 	private reading = 0;
 	private readonly queue: string[] = [];
 	private readonly known = new Set<string>();
+	/** How often a turn could not be read so far. */
+	private readonly tries = new Map<string, number>();
+	private readerDown = false;
 	constructor(private readonly actions: DriverActions) {}
 
 	/** Take one handed-over turn. Returns at once; the claim says that it is being read. */
@@ -256,8 +354,8 @@ export class PianolaDriver {
 			)
 		);
 		const [share, looked] = await Promise.all([
-			sharePermission(context.sharing, context.cwd),
-			context.cwd ? lookUp(context.cwd, messages.at(-1)?.content ?? '') : Promise.resolve([]),
+			sharePermission(context.sharing, context.cwd, context.branchOwner),
+			lookUp(context.cwd, messages.at(-1)?.content ?? ''),
 		]);
 		const turn: FinishedTurn = {
 			messages,
@@ -269,14 +367,19 @@ export class PianolaDriver {
 			pastAnswers: pastAnswers(decisions, record),
 			observedHigh: context.observedHigh,
 			looked,
+			...(context.stopped ? { stopped: context.stopped } : {}),
 			share,
 		};
 		let cost: number | undefined;
-		const verdict = await decideTurn(turn, async (finished, brief) => {
-			const reading = await actions.read(finished, brief);
-			cost = reading?.cost;
-			return reading;
-		});
+		const verdict = await decideTurn(
+			turn,
+			async (finished, brief) => {
+				const reading = await actions.read(finished, brief);
+				if (reading?.cost !== undefined) cost = (cost ?? 0) + reading.cost;
+				return reading;
+			},
+			(text) => lookUp(context.cwd, text)
+		);
 		logger.info('Turn decided', LOG_CONTEXT, {
 			agentId: record.agentId,
 			outcome: verdict.outcome,
@@ -285,6 +388,9 @@ export class PianolaDriver {
 		// The person may have written, paused or changed something while it was read.
 		const now = actions.context(decisionId);
 		if (!now || now.instructions !== context.instructions) return;
+		if (verdict.outcome === 'unread') return this.waitForReader(now.record, verdict.reason);
+		this.readerDown = false;
+		this.tries.delete(decisionId);
 		const drive: PianolaDriveRecord = {
 			version: 1,
 			outcome: verdict.outcome,
@@ -323,6 +429,27 @@ export class PianolaDriver {
 			);
 		const goal = chat.requests.at(-1) ?? '';
 		await this.close(now.record, drive, drive.outcome === 'person' || worked ? goal : undefined);
+	}
+
+	/**
+	 * Nobody could read it, so nothing is sent and nothing is finished. The claim stays, and
+	 * the turn is read again later. The person hears about it once, not once per turn.
+	 */
+	private async waitForReader(record: PianolaDecisionRecord, reason: string): Promise<void> {
+		const tried = this.tries.get(record.id) ?? 0;
+		this.tries.set(record.id, tried + 1);
+		const delay = RETRY_READ_MS[Math.min(tried, RETRY_READ_MS.length - 1)];
+		await this.actions.settle(
+			updatePianolaDecision(
+				record,
+				{ deadlineAt: Date.now() + delay + READ_GRACE_MS },
+				new Date().toISOString()
+			)
+		);
+		setTimeout(() => this.take(record.id), delay).unref?.();
+		if (this.readerDown) return;
+		this.readerDown = true;
+		await this.actions.readerDown(reason);
 	}
 
 	/** Settle a turn without sending. `goal` is set when the person is told about it. */

@@ -42,20 +42,20 @@ const LOCAL_ENDPOINT = 'http://127.0.0.1:11434';
 export const PIANOLA_READER_SETTING = 'pianolaReader';
 
 /**
- * Which model reads finished turns: the small one of the provider Pianola's agent runs
- * on, that agent's own model, or one on this device.
+ * Which model reads finished turns: the strongest one of the provider Pianola's agent runs
+ * on, its small one, or one on this device.
  */
 export type PianolaReaderSetting =
+	| { mode: 'strong' }
 	| { mode: 'small' }
-	| { mode: 'own' }
 	| { mode: 'local'; model: string };
 
 /** The stored choice. Anything unreadable is the default. */
 export function readReaderSetting(raw: unknown): PianolaReaderSetting {
-	if (isRecord(raw) && raw.mode === 'own') return { mode: 'own' };
+	if (isRecord(raw) && raw.mode === 'small') return { mode: 'small' };
 	if (isRecord(raw) && raw.mode === 'local' && typeof raw.model === 'string' && raw.model.trim())
 		return { mode: 'local', model: raw.model.trim().slice(0, 200) };
-	return { mode: 'small' };
+	return { mode: 'strong' };
 }
 
 export type PianolaReaderChoice =
@@ -72,18 +72,23 @@ export type PianolaReaderChoice =
 const isCliProvider = (value: unknown): value is MemoryCliProvider =>
 	(MEMORY_CLI_PROVIDER_IDS as readonly unknown[]).includes(value);
 
+/** The Claude models for a turn over Oh My Pi, which reaches many vendors. */
+const OMP_CLAUDE = { strong: 'anthropic/claude-opus-5-6', small: 'anthropic/claude-haiku-5-5' };
+
 /**
- * The small, fast model of the provider a chat already goes to, or undefined. Reading a
- * turn needs no more: see the scenario set. Oh My Pi reaches many vendors, so its small
- * model is only known where the agent's own model says which vendor it is.
+ * The model of that size at the provider a chat already goes to, or undefined where
+ * Maestro does not know it. Reading must never send a chat to another vendor.
  */
-function smallModel(provider: MemoryCliProvider, own: string): string | undefined {
-	if (provider === 'omp')
-		return own.startsWith('anthropic/') ? 'anthropic/claude-haiku-5-5' : undefined;
-	return resolveTierModel(provider, 'low');
+function modelOf(
+	size: 'strong' | 'small',
+	provider: MemoryCliProvider,
+	own: string
+): string | undefined {
+	if (provider === 'omp') return own.startsWith('anthropic/') ? OMP_CLAUDE[size] : undefined;
+	return resolveTierModel(provider, size === 'strong' ? 'high' : 'low');
 }
 
-/** The person's choice, or the small model of the provider Pianola's own agent runs on. */
+/** The person's choice, or the strongest model of the provider Pianola's own agent runs on. */
 export function resolveReaderChoice(
 	setting: unknown,
 	manager: { toolType?: string; customModel?: string; customPath?: string } | undefined
@@ -92,12 +97,12 @@ export function resolveReaderChoice(
 	if (chosen.mode === 'local') return { ...chosen, endpoint: LOCAL_ENDPOINT };
 	if (!isCliProvider(manager?.toolType)) return null;
 	const own = manager.customModel ?? '';
-	const small = chosen.mode === 'small' ? smallModel(manager.toolType, own) : undefined;
+	const picked = modelOf(chosen.mode, manager.toolType, own);
 	return {
 		mode: 'cli',
 		provider: manager.toolType,
-		model: small ?? own,
-		...(small && small !== own ? { fallback: own } : {}),
+		model: picked ?? own,
+		...(picked && picked !== own ? { fallback: own } : {}),
 		...(manager.customPath ? { path: manager.customPath } : {}),
 	};
 }

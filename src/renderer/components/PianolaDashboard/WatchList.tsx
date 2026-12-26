@@ -1,9 +1,11 @@
 /** The agents Pianola covers, each with what it is doing and whether it is really watched. */
 
 import { useState, type ReactNode } from 'react';
+import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { ConfirmDialog, Dot, Notice, PnlButton, Section, type Tone } from './controls';
 import type { NeedsData } from './needs';
+import { protectionOfAgent, PROTECTION_WORDS } from './protection';
 import type { StuckTaskRow } from './programs';
 import type { PianolaSupervisorState, WatchedAgentRow } from './usePianolaSupervisor';
 import {
@@ -51,6 +53,7 @@ function AgentRow({
 	needs,
 	tasks,
 	known,
+	driven,
 	onOpen,
 	onLeaveOut,
 }: {
@@ -58,10 +61,16 @@ function AgentRow({
 	needs: NeedsData;
 	tasks: readonly StuckTaskRow[];
 	known: boolean;
+	/** Pianola starts turns here, so it matters what else keeps one from a hard stop. */
+	driven: boolean;
 	onOpen: (agentId: string) => void;
 	/** Set while all of Maestro is covered and this one can be taken out. */
 	onLeaveOut?: () => void;
 }) {
+	const protection = useSessionStore((state) => {
+		const session = driven && state.sessions.find(({ id }) => id === agent.agentId);
+		return session ? protectionOfAgent(session) : null;
+	});
 	const { tone, label }: { tone: Tone; label: string } = known
 		? describeAgent(agent, needs, tasks)
 		: { tone: 'off', label: 'Unknown' };
@@ -82,6 +91,7 @@ function AgentRow({
 						{agent.worktrees > 0 &&
 							`, with ${agent.worktrees} ${agent.worktrees === 1 ? 'worktree' : 'worktrees'}`}
 					</span>
+					{protection && <span className="block pnl-meta">{PROTECTION_WORDS[protection]}</span>}
 				</span>
 			</button>
 			{onLeaveOut && (
@@ -304,6 +314,7 @@ export function WatchList({
 									needs={needs}
 									tasks={tasks}
 									known={known}
+									driven={list.target.drive === true}
 									onOpen={onOpen}
 									{...(coverage.mode === 'everything' && {
 										onLeaveOut: () => void supervisor.leaveOut({ agentId: agent.agentId }, true),

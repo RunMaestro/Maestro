@@ -1,3 +1,4 @@
+import { prepareDrivenTurn } from '../../../pianola/pianola-driven-turn';
 import { pianolaNewTabSpawns } from '../../../pianola/pianola-new-tab-dispatch';
 import {
 	acquireProviderSessionWriter,
@@ -226,6 +227,7 @@ export async function handleProcessSpawn(
 		config.pianolaQueueItemId,
 		config.transcriptBoundaryId
 	);
+	config = prepareDrivenTurn(config);
 	const proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean } = {
 		notStarted: true,
 	};

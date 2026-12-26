@@ -1,0 +1,116 @@
+import { EventEmitter } from 'events';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../main/utils/logger', () => ({
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+const decisions = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock('../../../main/pianola/pianola-store-main', () => ({
+	readDecisions: () => decisions.list,
+}));
+vi.mock('../../../main/prompt-manager', () => ({ getPrompt: () => 'LIMITS {{SHARING}}' }));
+
+import {
+	decideDrivenPermission,
+	prepareDrivenTurn,
+	stoppedCommand,
+	watchDrivenTurns,
+} from '../../../main/pianola/pianola-driven-turn';
+import type { SpawnProcessConfig } from '../../../main/ipc/handlers/process/spawn-types';
+
+const decided = (over = {}, source = 'manager') => ({
+	id: 'd',
+	drive: { version: 1, outcome: 'send', reason: '', ...over },
+	lifecycle: { source: { kind: source } },
+});
+const spawn = (over: Partial<SpawnProcessConfig> = {}): SpawnProcessConfig =>
+	({
+		sessionId: 'a-ai-t',
+		toolType: 'claude-code',
+		cwd: process.cwd(),
+		command: 'claude',
+		args: [],
+		prompt: 'Go on.',
+		permissionMode: 'full',
+		pianolaDispatchId: 'd',
+		...over,
+	}) as SpawnProcessConfig;
+
+beforeEach(() => {
+	decisions.list = [decided()];
+});
+
+describe('a turn that Pianola starts', () => {
+	it('is told the limits and asks, for this turn only', () => {
+		const driven = prepareDrivenTurn(spawn());
+		expect(driven.permissionMode).toBe('standard');
+		expect(driven.appendSystemPrompt).toContain('LIMITS');
+		expect(driven.prompt).toBe('Go on.');
+		// The next turn of the person has everything back.
+		const own = spawn({ pianolaDispatchId: undefined });
+		expect(prepareDrivenTurn(own)).toBe(own);
+	});
+
+	it('never gives an agent more than it had', () => {
+		for (const permissionMode of ['readonly', 'standard'] as const)
+			expect(prepareDrivenTurn(spawn({ permissionMode })).permissionMode).toBe(permissionMode);
+		const omp = prepareDrivenTurn(spawn({ toolType: 'omp' }));
+		expect(omp.permissionMode).toBe('full');
+		expect(omp.prompt).toMatch(/LIMITS[\s\S]*Go on\.$/);
+	});
+
+	it('leaves the answer of a person alone', () => {
+		decisions.list = [decided({}, 'human')];
+		const answered = spawn();
+		expect(prepareDrivenTurn(answered)).toBe(answered);
+	});
+});
+
+describe('its permission requests', () => {
+	const ask = (command: string) =>
+		decideDrivenPermission({ sessionId: 'a-ai-t' }, 'Bash', { command });
+
+	it('are answered for ordinary work, and left to the person for anything risky', async () => {
+		prepareDrivenTurn(spawn());
+		expect(await ask('npx vitest run')).toMatchObject({ behavior: 'allow' });
+		for (const risky of ['npm publish', 'git push origin main', 'sudo rm x', './tools/gone.sh'])
+			expect(await ask(risky), risky).toBeNull();
+	});
+
+	it('are all left to the person when the agent asked anyway', async () => {
+		prepareDrivenTurn(spawn({ permissionMode: 'standard' }));
+		expect(await ask('npx vitest run')).toBeNull();
+	});
+});
+
+describe('stopping a turn', () => {
+	const processes = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
+	const tell = vi.fn();
+	watchDrivenTurns(processes as never, tell);
+	const runs = (command: string, status = 'running'): boolean =>
+		processes.emit('tool-execution', 'a-ai-t', { state: { status, input: { command } } });
+
+	beforeEach(() => vi.clearAllMocks());
+
+	it('kills it at a hard stop and says at which', () => {
+		prepareDrivenTurn(spawn({ toolType: 'omp' }));
+		runs('npm test');
+		expect(processes.kill).not.toHaveBeenCalled();
+		runs('git push --force origin main');
+		runs('git push --force origin main');
+		expect(processes.kill).toHaveBeenCalledTimes(1);
+		expect(tell).toHaveBeenCalledWith('a-ai-t', 'git push --force origin main', 'd');
+		expect(stoppedCommand('a', 't')).toBe('git push --force origin main');
+		prepareDrivenTurn(spawn({ pianolaDispatchId: undefined }));
+		expect(stoppedCommand('a', 't')).toBeUndefined();
+	});
+
+	it('does not touch a turn of the person, or one that is over', () => {
+		prepareDrivenTurn(spawn({ toolType: 'omp', pianolaDispatchId: undefined }));
+		runs('npm publish');
+		prepareDrivenTurn(spawn({ toolType: 'omp' }));
+		processes.emit('exit', 'a-ai-t');
+		runs('npm publish');
+		expect(processes.kill).not.toHaveBeenCalled();
+	});
+});

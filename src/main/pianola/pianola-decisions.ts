@@ -473,6 +473,8 @@ export function readDrivenTurn(
 	return {
 		messages,
 		observedHigh: classification.risk === 'high',
+		/** When the chat was opened. */
+		openedAt: snapshot.tabs.find((tab) => tab.tabId === record.tabId)?.createdAt ?? Infinity,
 		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
 	};
 }

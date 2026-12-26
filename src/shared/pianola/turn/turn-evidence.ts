@@ -33,13 +33,6 @@ const CHECK =
 /** Reads a file or looks around. "cat test.ts" is not a check. */
 const LOOKS =
 	/^\s*(?:cat|ls|grep|rg|find|head|tail|sed|awk|echo|git\s+(?:log|show|diff|status|add|commit)|cd\s+\S+\s*$)\b/i;
-/** A command that only runs tests, a linter or a type check, and nothing after or before it. */
-const PLAIN_CHECK =
-	/^(?:npx\s+|pnpm\s+(?:exec\s+)?|yarn\s+|bunx?\s+)?(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|type-check)(?::[\w-]+)?|vitest|jest|mocha|pytest|python3?\s+-m\s+pytest|tsc|eslint|ruff\s+check|mypy|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|node\s+--test|rspec|phpunit|dotnet\s+test|mvn\s+test|gradle\s+test|\.\/gradlew\s+test)(?:\s+[\w@./:=*-]+)*$/i;
-
-/** Whether running it again can only tell, never do. */
-export const isPlainCheck = (command: string): boolean => PLAIN_CHECK.test(command.trim());
-
 const FAILED =
 	/\b(?!0\b)\d+\s+(?:failed|failing|failures?|errors?)\b|\bFAIL(?:ED)?\b|\berror TS\d|\bnpm ERR!|exit(?:ed)?(?: with)?(?: code)?[: ]+[1-9]/;
 

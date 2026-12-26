@@ -105,23 +105,32 @@ export function draftLines(
 	return [...lines.values()].filter((line) => !present.includes(line)).slice(-DRAFT_LINES);
 }
 
-const SHARES = /\b(?:push|open|create|raise)\b/i;
-const SHARED_THING = /\b(?:feature branch(?:es)?|branch(?:es)?|pull requests?|prs?)\b/i;
-const FORBIDS =
-	/\b(?:never|do(?:n't| not)|not|no|without|leave|ask|only (?:i|me)|for me|unless|except|before)\b/i;
+const POLITE = String.raw`(?:(?:please|always|pianola (?:may|can|should)|you (?:may|can|should))\s+)?`;
+const BRANCH = String.raw`(?:(?:the|your|their|its|own|all)\s+)*(?:feature\s+)?branch(?:es)?`;
+const REQUEST = String.raw`(?:(?:a|an|the|their|its|draft)\s+)*(?:pull requests?|prs?)`;
+const WHEN_DONE = String.raw`(?:\s+(?:when|once|after) (?:the\s+)?(?:work|task|it|they|that) (?:is|are) (?:done|finished|complete|ready))?`;
+const PUSHES = new RegExp(
+	`^${POLITE}push ${BRANCH}(?:\\s+and\\s+(?:then\\s+)?open ${REQUEST})?${WHEN_DONE}$`,
+	'i'
+);
+const OPENS = new RegExp(`^${POLITE}open ${REQUEST}${WHEN_DONE}$`, 'i');
+/** Adds a limit that holds anyway. */
+const LIMITS = /^(?:never|do not|don't|not) (?:merg|force|deploy|release|publish)\w*[^,]*$/i;
+const ABOUT_SHARING = /\b(?:push\w*|branch(?:es)?|pull requests?|prs?|merge requests?)\b/i;
 
 /**
- * Whether the person's words allow pushing a feature branch and opening its pull
- * request. A line has to say so plainly, and any line against it wins.
+ * Whether the person's words allow pushing the chat's own branch and opening its pull
+ * request. A permission is never guessed: only sentences that say exactly this count,
+ * and any other sentence about pushing means that there is more to it, so it is a no.
  */
 export function allowsSharing(instructions: string): boolean {
-	const lines = instructions
+	const sentences = instructions
 		.split(/\n|(?<=[.!?;])\s+|,?\s+but\s+/i)
-		.filter((line) => SHARES.test(line) && SHARED_THING.test(line));
+		.map((sentence) => sentence.replace(/^\s*[-*•]\s*|[\s.!;,]+$/g, '').trim())
+		.filter((sentence) => ABOUT_SHARING.test(sentence) && !LIMITS.test(sentence));
 	return (
-		lines.some((line) => !FORBIDS.test(line)) &&
-		!lines.some((line) => FORBIDS.test(line)) &&
-		lines.some((line) => /\bpush\b/i.test(line)) &&
-		lines.some((line) => /\b(?:pull requests?|prs?)\b/i.test(line))
+		sentences.every((sentence) => PUSHES.test(sentence) || OPENS.test(sentence)) &&
+		sentences.some((sentence) => PUSHES.test(sentence)) &&
+		sentences.some((sentence) => /\b(?:pull requests?|prs?)\b/i.test(sentence))
 	);
 }

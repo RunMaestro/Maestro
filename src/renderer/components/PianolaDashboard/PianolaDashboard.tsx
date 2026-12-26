@@ -412,6 +412,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							<Instructions
 								state={instructions}
 								decisions={decisions}
+								driven={driving ? sessions.filter(({ id }) => coverage.seen.has(id)) : []}
 								canEdit={supervisor.canConfigure}
 							/>
 							{driving && <Reader supervisor={supervisor} decisions={decisions} />}

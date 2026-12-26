@@ -178,6 +178,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
+	{
+		id: 'pianola-turn-limits',
+		filename: 'pianola-turn-limits.md',
+		description: 'What an agent is told with every turn Pianola starts, so that it stops by itself',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
 	// Computer History (first-party plugin system-prompt section)
 	{
 		id: 'computer-history-system',
@@ -514,6 +521,7 @@ export const PROMPT_IDS = {
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
 	PIANOLA_TURN: 'pianola-turn',
+	PIANOLA_TURN_LIMITS: 'pianola-turn-limits',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	// Maestro Cue

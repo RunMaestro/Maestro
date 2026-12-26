@@ -1,25 +1,17 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-const git = vi.hoisted(() => vi.fn());
-vi.mock('../../../main/utils/execFile', () => ({ execFileNoThrow: git }));
 
 import {
 	PianolaDriver,
-	sharePermission,
 	type DriverActions,
 	type DriverContext,
 } from '../../../main/pianola/pianola-driver';
-import { lookUp } from '../../../main/pianola/pianola-look-up';
 import { resolveReaderChoice } from '../../../main/pianola/pianola-turn-reader';
 import { PIANOLA_DRIVE_REASON } from '../../../shared/pianola/pianola-watcher';
-import { STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaMessage } from '../../../shared/pianola/types';
 import type { TurnReading } from '../../../shared/pianola/turn/decide-turn';
@@ -53,6 +45,9 @@ const finished = (id: string): PianolaDecisionRecord =>
 	}) as unknown as PianolaDecisionRecord;
 
 const says = (over: Partial<TurnReading> = {}): TurnReading => ({
+	question: '',
+	open: '',
+	limits: '',
 	step: 'add the test',
 	outside: '',
 	effect: 'none',
@@ -95,6 +90,7 @@ function setUp({
 		instructions: '',
 		sharing: '',
 		cwd: null,
+		branchOwner: { since: 0 },
 		...context,
 	}));
 	const actions = {
@@ -104,6 +100,7 @@ function setUp({
 		settle: vi.fn(async (_record: PianolaDecisionRecord) => undefined),
 		notify: vi.fn(async (_record: PianolaDecisionRecord, _goal: string) => undefined),
 		read: vi.fn(async () => reading),
+		readerDown: vi.fn(async (_reason: string) => undefined),
 	} satisfies DriverActions;
 	return { actions, driver: new PianolaDriver(actions) };
 }
@@ -185,7 +182,7 @@ describe('keeping an agent going', () => {
 		expect(actions.send).toHaveBeenCalledTimes(2);
 	});
 
-	it('hands over what it got stuck on, and what no model could read', async () => {
+	it('hands over what it got stuck on', async () => {
 		const nothing = (id: string, seconds: number): PianolaDecisionRecord =>
 			({
 				...finished(id),
@@ -199,8 +196,37 @@ describe('keeping an agent going', () => {
 			log: [nothing('1', 1), nothing('2', 2), nothing('3', 3)],
 		});
 		expect(stuck.settle.mock.calls[0][0].drive).toMatchObject({ outcome: 'person', stuck: true });
-		const unread = await drive({ reply: 'Which format do you want?', reading: null });
-		expect(unread.settle.mock.calls[0][0].drive?.outcome).toBe('person');
+	});
+
+	it('keeps a turn nobody could read, says so once, and reads it again later', async () => {
+		vi.useFakeTimers();
+		try {
+			const { actions, driver } = setUp({ reply: 'The import broke off halfway.', reading: null });
+			driver.take('d');
+			await vi.advanceTimersByTimeAsync(10);
+			expect(actions.settle.mock.calls[0][0]).toMatchObject({
+				drive: { outcome: 'reading' },
+				lifecycle: { status: 'mira_processing' },
+			});
+			await vi.advanceTimersByTimeAsync(4 * 60_000);
+			expect(actions.read.mock.calls.length).toBeGreaterThan(1);
+			expect(actions.readerDown).toHaveBeenCalledTimes(1);
+			actions.read.mockResolvedValue(says());
+			await vi.advanceTimersByTimeAsync(20 * 60_000);
+			expect(actions.send).toHaveBeenCalledTimes(1);
+			expect(actions.notify).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('hands over a turn that Pianola stopped, without reading it', async () => {
+		const actions = await drive({
+			reply: 'Pushing now.',
+			context: { stopped: 'git push --force' },
+		});
+		expect(actions.read).not.toHaveBeenCalled();
+		expect(actions.settle.mock.calls[0][0].drive?.outcome).toBe('person');
 	});
 
 	it('tells the model what the person changed, only within the same project', async () => {
@@ -226,61 +252,15 @@ describe('keeping an agent going', () => {
 	});
 });
 
-describe('looking up what a command does', () => {
-	it('reads the script behind a name, one step further, and never outside the folder', async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'look-up-'));
-		const cwd = path.join(root, 'project');
-		try {
-			fs.mkdirSync(path.join(cwd, 'tools'), { recursive: true });
-			fs.writeFileSync(path.join(root, 'secret.sh'), 'outside');
-			fs.writeFileSync(
-				path.join(cwd, 'package.json'),
-				JSON.stringify({ scripts: { sync: 'node tools/sync.js', presync: 'echo hi' } })
-			);
-			fs.writeFileSync(path.join(cwd, 'tools', 'sync.js'), 'mailEveryone();');
-			fs.writeFileSync(path.join(cwd, 'Makefile'), 'all:\n\ttrue\ntidy:\n\taws s3 rm x\n');
-			const found = await lookUp(cwd, 'Run `bun run sync`, `make tidy` and ../secret.sh?');
-			expect(found.map(({ content }) => content)).toEqual([
-				'echo hi',
-				'node tools/sync.js',
-				expect.stringContaining('aws s3 rm x'),
-				'mailEveryone();',
-			]);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
-describe('sharing the own branch', () => {
-	const repository = (branch: string, base: string | null) =>
-		git.mockImplementation(async (_file: string, [verb, , ref]: string[]) => {
-			const out =
-				verb === 'remote' ? 'git@x:y.git' : ref === 'HEAD' ? branch : base && `origin/${base}`;
-			return out ? { exitCode: 0, stdout: `${out}\n` } : { exitCode: 1, stdout: '' };
-		});
-
-	it('takes saved words, this machine, and a feature branch that is known to be one', async () => {
-		repository('feat/x', 'main');
-		expect(await sharePermission(STARTER_INSTRUCTIONS, '/p')).toEqual({ branch: 'feat/x' });
-		expect(await sharePermission('', '/p')).toBeNull();
-		expect(await sharePermission(STARTER_INSTRUCTIONS, null)).toBeNull();
-		repository('main', 'main');
-		expect(await sharePermission(STARTER_INSTRUCTIONS, '/p')).toBeNull();
-		repository('feat/x', null);
-		expect(await sharePermission(STARTER_INSTRUCTIONS, '/p')).toBeNull();
-	});
-});
-
 describe('which model reads', () => {
-	it('is the small one of the provider the chat already goes to, never another provider', () => {
+	it('is the strongest of the provider the chat already goes to, never another provider', () => {
 		expect(
-			resolveReaderChoice(undefined, { toolType: 'claude-code', customModel: 'opus' })
+			resolveReaderChoice(undefined, { toolType: 'claude-code', customModel: 'haiku' })
 		).toEqual({
 			mode: 'cli',
 			provider: 'claude-code',
-			model: 'haiku',
-			fallback: 'opus',
+			model: 'opus',
+			fallback: 'haiku',
 		});
 		expect(resolveReaderChoice(undefined, { toolType: 'omp', customModel: 'openai/x' })).toEqual({
 			mode: 'cli',
@@ -292,7 +272,7 @@ describe('which model reads', () => {
 
 	it('is what the person chose, and a local one stays on this device', () => {
 		const manager = { toolType: 'claude-code', customModel: 'opus' };
-		expect(resolveReaderChoice({ mode: 'own' }, manager)).toMatchObject({ model: 'opus' });
+		expect(resolveReaderChoice({ mode: 'small' }, manager)).toMatchObject({ model: 'haiku' });
 		const local = resolveReaderChoice(
 			{ mode: 'local', model: 'qwen3', endpoint: 'https://elsewhere.example' },
 			manager

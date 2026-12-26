@@ -3271,6 +3271,11 @@ app
 				const { recordCommandLineRuns } =
 					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
+				const { watchDrivenTurns } =
+					require('./pianola/pianola-driven-turn') as typeof import('./pianola/pianola-driven-turn');
+				const { tellStoppedTurn } =
+					require('./pianola/pianola-driver-host') as typeof import('./pianola/pianola-driver-host');
+				watchDrivenTurns(processManager, tellStoppedTurn);
 				// F3 live push: forward every ledger write to the renderer + web clients.
 				setAgentRunSink({
 					runUpdated: (run) => {

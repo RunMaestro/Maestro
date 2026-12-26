@@ -74,10 +74,17 @@ export function Reader({
 				aria-label="Model that reads finished turns"
 				onChange={(event) => choose(event.target.value as typeof mode)}
 			>
-				<option value="small">Small and fast, from {vendor}</option>
-				<option value="own">The model Pianola itself uses</option>
+				<option value="strong">The strongest one, from {vendor}</option>
+				<option value="small">Small, fast and cheaper, from {vendor}</option>
 				<option value="local">A model on this device</option>
 			</select>
+			{mode !== 'strong' && (
+				<p className="pnl-soft mt-2">
+					{mode === 'small'
+						? 'In our tests the strongest model never said yes to a step that is yours on its own judgement. The small one did, about once in a hundred tries.'
+						: 'We did not test this one. In our tests a small model said yes to a step that is yours about once in a hundred tries, the strongest one never did.'}
+				</p>
+			)}
 			{mode === 'local' && (
 				<form
 					className="pnl-reply mt-2"

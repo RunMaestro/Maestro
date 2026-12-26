@@ -249,6 +249,8 @@ export interface PianolaDriveRecord {
 	branch?: string;
 	/** A choice it settled without the person's word, as a short question. */
 	decided?: string;
+	/** The command at which Pianola stopped the turn that this message started. */
+	stopped?: string;
 	/** What the person said instead, later. It counts for the next question like it. */
 	changed?: string;
 	/** What reading the turn cost in US dollars, when the provider said so. */
@@ -456,7 +458,7 @@ function isValidDrive(raw: unknown): raw is PianolaDriveRecord {
 		(raw.kind === undefined ||
 			['answer', 'continue', 'prove', 'unblock'].includes(raw.kind as string)) &&
 		typeof raw.reason === 'string' &&
-		['proof', 'stop', 'branch', 'failing', 'passed', 'decided', 'changed'].every(
+		['proof', 'stop', 'branch', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
 			(key) => raw[key] === undefined || typeof raw[key] === 'string'
 		) &&
 		(raw.cost === undefined || Number.isFinite(raw.cost))

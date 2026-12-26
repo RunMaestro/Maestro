@@ -153,29 +153,23 @@ const BUILDERS: Record<MemoryCliProvider, Builder> = {
 			['-p', '--mode=json', '--no-tools', ...modelArgs(config, '--model')],
 			combinedPrompt(input)
 		),
-	omp: (config, input) => {
-		const prompt = combinedPrompt(input);
-		return {
-			...invocation(
-				config,
-				[
-					'--print',
-					'--mode=json',
-					'--no-session',
-					'--no-tools',
-					'--no-extensions',
-					'--no-skills',
-					'--no-rules',
-					'--no-context-files',
-					...(config.model.trim() ? [`--model=${config.model.trim()}`] : []),
-					'--',
-					prompt,
-				],
-				''
-			),
-			promptArgs: [prompt],
-		};
-	},
+	// The prompt goes in on stdin: a long one does not fit on a Windows command line.
+	omp: (config, input) =>
+		invocation(
+			config,
+			[
+				'--print',
+				'--mode=json',
+				'--no-session',
+				'--no-tools',
+				'--no-extensions',
+				'--no-skills',
+				'--no-rules',
+				'--no-context-files',
+				...(config.model.trim() ? [`--model=${config.model.trim()}`] : []),
+			],
+			combinedPrompt(input)
+		),
 	opencode: (config, input) =>
 		invocation(
 			config,

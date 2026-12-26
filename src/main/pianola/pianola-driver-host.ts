@@ -5,10 +5,11 @@ import { stripMarkdown } from '../../shared/markdown';
 import { updatePianolaDecision } from '../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../shared/pianola/storage';
 import { instructionsFor } from '../../shared/pianola/turn/instructions';
-import { getSettingsStore } from '../stores';
+import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
+import { stoppedCommand } from './pianola-driven-turn';
 import { readDrivenTurn, resolvePianolaDecision } from './pianola-decisions';
 import { readInstructions } from './pianola-instructions-store';
 import * as store from './pianola-store-main';
@@ -66,7 +67,11 @@ function context(decisionId: string): DriverContext | null {
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	if (!record || !awaitsDriver(record)) return null;
 	try {
-		const { messages, observedHigh, owners } = readDrivenTurn(callbacks, record);
+		const { messages, observedHigh, owners, openedAt } = readDrivenTurn(callbacks, record);
+		const agent = getSessionsStore()
+			.get('sessions', [])
+			.find((session) => session?.id === record.agentId);
+		const stopped = stoppedCommand(record.agentId, record.tabId);
 		const history = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
 		return {
 			record,
@@ -74,6 +79,14 @@ function context(decisionId: string): DriverContext | null {
 			history: history as readonly ChatRow[],
 			observedHigh,
 			...wordsFor(record, owners),
+			branchOwner: {
+				since: openedAt,
+				// Maestro made this folder and its branch for this agent.
+				...(agent?.parentSessionId && agent.worktreeBranch
+					? { worktreeBranch: agent.worktreeBranch }
+					: {}),
+			},
+			...(stopped ? { stopped } : {}),
 			cwd: owners.get(record.agentId)?.remote === false ? owners.get(record.agentId)!.cwd : null,
 		};
 	} catch (error) {
@@ -114,6 +127,38 @@ async function send(
 	return outcome.error;
 }
 
+/** Said once, however many turns wait. */
+async function readerDown(reason: string): Promise<void> {
+	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
+	await callbacks.notifyToast?.({
+		title: 'Pianola cannot read turns right now',
+		message: `${name ?? 'No model'}: ${problem ?? reason} Finished turns wait, nothing is sent and nothing is closed. Pianola tries again by itself.`,
+		color: 'orange',
+		dismissible: true,
+	});
+}
+
+/** A driven turn was stopped while it ran. It cannot wait until the turn is read. */
+export function tellStoppedTurn(processId: string, command: string, decisionId: string): void {
+	const [agentId, tabId] = processId.split('-ai-');
+	const record = store.readDecisions().find((entry) => entry.id === decisionId);
+	if (record?.drive)
+		void store
+			.appendDecisionAsync({ ...record, drive: { ...record.drive, stopped: command } })
+			.catch((error: unknown) =>
+				logger.warn('Stop not recorded', '[PianolaDrivenTurn]', { reason: String(error) })
+			);
+	void callbacks.notifyToast?.({
+		title: 'Pianola stopped an agent',
+		message: `It started "${command.slice(0, 160)}". Look whether something already happened.`,
+		color: 'red',
+		dismissible: true,
+		sessionId: agentId,
+		tabId,
+		clickAction: { kind: 'jump-session', sessionId: agentId, tabId },
+	});
+}
+
 async function notify(record: PianolaDecisionRecord, goal: string): Promise<void> {
 	const { drive, classification } = record;
 	const [asked] = stripMarkdown(goal).trim().split('\n');
@@ -150,6 +195,7 @@ export function driveHandedTurn(native: Callbacks, decisionId: string): void {
 		send,
 		settle: (record) => store.appendDecisionAsync(record),
 		notify,
+		readerDown,
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
 	driver.take(decisionId);

@@ -395,7 +395,9 @@ export function deriveNeeds(
 		const watched = watchedAgentIds.has(session.parentSessionId ?? session.id);
 		const judges = judgeIds.has(session.id);
 		if (watched || judges) {
-			const chat = stoppedChat(session, judges, signedOutTabIds, withText);
+			const chat =
+				stoppedChat(session, judges, signedOutTabIds, withText) ??
+				stoppedByPianola(session, decisions);
 			if (chat) {
 				const key = chat.signedOut ? providerKeyForSession(session) : session.id;
 				const known = stopped.get(key);
@@ -503,6 +505,30 @@ const SAME_FAILURE_MS = 1000;
  * may print its refusal just after the error, so what follows that closely is the same
  * failure. No reply comes that fast.
  */
+/** The last turn of a chat, when Pianola stopped it itself and nobody wrote there since. */
+function stoppedByPianola(
+	session: Session,
+	decisions: readonly PianolaDecisionRecord[]
+): StoppedChat | null {
+	for (const tab of session.aiTabs ?? []) {
+		const log = [...tab.logs].reverse().find((entry) => entry.source === 'user');
+		if (!log?.byPianola) continue;
+		const command = decisions.find((record) => record.id === log.byPianola)?.drive?.stopped;
+		if (!command) continue;
+		return {
+			agentId: session.id,
+			tabId: tab.id,
+			agentName: session.name,
+			provider: getAgentDisplayName(session.toolType),
+			signedOut: false,
+			text: `Pianola stopped it, because it started "${command}". Look whether something already happened.`,
+			judges: false,
+			since: log.timestamp,
+		};
+	}
+	return null;
+}
+
 function stoppedChat(
 	session: Session,
 	judges: boolean,

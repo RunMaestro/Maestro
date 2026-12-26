@@ -13,6 +13,7 @@ import { readRules, readSupervisorTargets } from '../pianola/pianola-store-main'
  */
 
 import { nativeCurrentTurns } from '../pianola/current-turn';
+import { decideDrivenPermission } from '../pianola/pianola-driven-turn';
 import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
 import { BrowserWindow } from 'electron';
 import type { EventEmitter } from 'events';
@@ -92,6 +93,8 @@ export function initPermissionRelay(
 			)
 			.digest('hex')
 	);
+
+	permissionRelayServer.setDrivenTurnPolicy(decideDrivenPermission);
 
 	permissionRelayServer.setOnRequest((request) => {
 		const win = getMainWindow();
