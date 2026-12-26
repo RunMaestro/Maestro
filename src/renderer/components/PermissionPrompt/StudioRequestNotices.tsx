@@ -20,8 +20,11 @@ import { describeAction, threadOfRequest } from './describeRequest';
  * in the way, the click shows the request over it (`onOpenDialog`).
  */
 export function StudioRequestNotices({
+	dialogRequestId,
 	onOpenDialog,
 }: {
+	/** The request the dialog shows now. */
+	dialogRequestId: string | undefined;
 	onOpenDialog: (requestId: string) => void;
 }) {
 	const queue = usePermissionRequestStore((s) => s.queue);
@@ -71,7 +74,8 @@ export function StudioRequestNotices({
 				dismissible: true,
 				showWhenToastsOff: true,
 				skipHistory: again,
-				skipOsNotification: again || (inThread && document.hasFocus()),
+				skipOsNotification:
+					again || ((inThread || requestId === dialogRequestId) && document.hasFocus()),
 				skipCustomNotification: again,
 				onClick: () => {
 					if (coveredRef.current) {
@@ -85,7 +89,7 @@ export function StudioRequestNotices({
 			if (onScreen) removeToast(toastId);
 			announced.current.set(requestId, onScreen ? null : toastId);
 		}
-	}, [queue, inlineNow, covered, inBar, ownsSession, onOpenDialog]);
+	}, [queue, inlineNow, covered, inBar, ownsSession, dialogRequestId, onOpenDialog]);
 
 	return null;
 }

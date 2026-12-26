@@ -140,9 +140,11 @@ it('asks in a dialog for a thread that another window holds', () => {
 });
 
 it.each([
-	['with a system notification while the person is in another program', false, 1],
-	['without one while they look at it', true, 0],
-])('sounds and records a request its own thread shows, %s', (_case, focused, shown) => {
+	['its own thread, with a system notification while they are elsewhere', true, false, 1],
+	['its own thread, without one while they look at it', true, true, 0],
+	['the dialog, without one while they look at it', false, true, 0],
+])('sounds and records a request shown in %s', (_case, inThread, focused, shown) => {
+	if (!inThread) ownsSession = () => false;
 	vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
 	const speak = vi.fn(async () => ({}));
 	const notify = vi.fn(async () => ({}));
@@ -157,7 +159,7 @@ it.each([
 			historyEnabled: true,
 		},
 	}));
-	show(true);
+	show(inThread);
 	ask(request('a', 'npm test'));
 	const { toasts, history } = useNotificationStore.getState();
 	expect(toasts).toEqual([]);

@@ -81,6 +81,9 @@ export function StudioWorkingDiff({
 		return session?.aiTabs.find((tab) => tab.id === session.activeTabId)?.logs;
 	});
 	const [threadPaths, turnPaths] = useMemo(() => {
+		// Without the folder's place nobody knows what is staged, and a commit takes the thread's
+		// files only when nothing is. Nothing is chosen for the person then.
+		if (place?.prefix === undefined) return [new Set<string>(), new Set<string>()];
 		const changed = files.map((file) => (file.isDeletedFile ? file.oldPath : file.newPath));
 		return [false, true].map((lastTurnOnly) => {
 			return editedFiles(editedPaths(logs ?? [], lastTurnOnly), changed, { cwd, ...place });

@@ -43,8 +43,8 @@ export interface ComputeSortedSessionsInput {
 	studioProjectFolders?: string[];
 	/** Collapsed Studio project group keys (collapsed threads are skipped by nav). */
 	studioCollapsedProjects?: Record<string, boolean>;
-	/** Rows Studio draws above the list, under the keys they have where they live. */
-	rowsAbove?: readonly SidebarRow[];
+	/** The rows Studio draws, under the keys they have where they live. */
+	drawnRows?: readonly SidebarRow[] | null;
 }
 
 /**
@@ -81,7 +81,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		pinnedOnce,
 		studioProjectFolders,
 		studioCollapsedProjects,
-		rowsAbove = [],
+		drawnRows,
 	} = input;
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
@@ -244,10 +244,11 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	for (const session of navUngrouped) {
 		if (!drawnUnderPinned.has(session.id)) addWithWorktrees(session, 'ungrouped');
 	}
-	// A row drawn above the list can come from a fold that has no row here. It stands on screen,
-	// so the cursor needs a place for it.
-	for (const row of rowsAbove) {
-		if (row.type !== 'session' || navIndexMap.has(row.navKey)) continue;
+	// What waits for a person is drawn above the list, and its worktrees stay below, also when a
+	// fold leaves them no place here. They stand on screen, so the cursor needs one. The rail's
+	// rows have no key.
+	for (const row of drawnRows ?? []) {
+		if (row.type !== 'session' || !row.navKey || navIndexMap.has(row.navKey)) continue;
 		const session = sessions.find((s) => s.id === row.id);
 		if (!session) continue;
 		navSessions.push(session);

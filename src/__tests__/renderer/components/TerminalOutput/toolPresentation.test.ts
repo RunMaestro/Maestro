@@ -379,9 +379,17 @@ describe('toolPresentation', () => {
 		expect(summarizeTurnActivity([asked('Database: SQLite')]).failedCount).toBe(0);
 		expect(toolStepStatus(asked('Database: SQLite'))).toBe('completed');
 
-		const skipped = 'User dismissed the question without answering.';
-		expect(summarizeTurnActivity([asked(skipped)]).failedCount).toBe(1);
-		expect(describeToolRow('AskUserQuestion', input, skipped, 'failed').errorSummary).toBe(skipped);
+		// A question nobody answered comes back in the same words, without an answer in them.
+		for (const unanswered of [
+			'User dismissed the question without answering.',
+			'Database: (no answer)',
+		]) {
+			expect(summarizeTurnActivity([asked(unanswered)]).failedCount).toBe(1);
+			expect(describeToolRow('AskUserQuestion', input, unanswered, 'failed').errorSummary).toBe(
+				unanswered
+			);
+		}
+		expect(toolStepStatus(asked('Database: (no answer) yet, ask Sam'))).toBe('completed');
 	});
 
 	it('says a turn was stopped instead of counting its open call as a failure', () => {

@@ -4,6 +4,13 @@ import { decodePatchPath } from './gitDiffParser';
 
 const slashes = (path: string) => path.replace(/\\/g, '/');
 
+/** A path as Git writes it, without the detours an agent can leave in: `/repo/./src//a.ts`. */
+const direct = (path: string) =>
+	slashes(path)
+		.replace(/(\/\.)+(?=\/)/g, '')
+		.replace(/(.)\/{2,}/g, '$1/')
+		.replace(/^\.\//, '');
+
 /**
  * The files a thread's own edit and write calls touched, as the agent named
  * them. Git cannot tell two threads in one folder apart; these calls can.
@@ -28,7 +35,7 @@ export function editedPaths(logs: readonly LogEntry[], lastTurnOnly = false): st
 				: []),
 		];
 		for (const path of named) {
-			if (typeof path === 'string' && path) paths.add(slashes(path).replace(/^\.\//, ''));
+			if (typeof path === 'string' && path) paths.add(direct(path));
 		}
 	}
 	return [...paths];
@@ -43,8 +50,12 @@ export interface FolderPlace {
 	prefix?: string;
 }
 
-/** A path from `git status`, which counts from the top of the repository, as the review names it. */
-export function pathInFolder(statusPath: string, prefix = ''): string | undefined {
+/**
+ * A path from `git status`, which counts from the top of the repository, as the review names it.
+ * Nothing for one outside the folder, or while the folder's place is not known.
+ */
+export function pathInFolder(statusPath: string, prefix: string | undefined): string | undefined {
+	if (prefix === undefined) return undefined;
 	const path = decodePatchPath(statusPath, '') ?? statusPath;
 	return path.startsWith(prefix) ? path.slice(prefix.length) : undefined;
 }
@@ -56,9 +67,9 @@ export function pathInFolder(statusPath: string, prefix = ''): string | undefine
 export function editedFiles(
 	edited: readonly string[],
 	files: readonly string[],
-	{ cwd, root, prefix = '' }: FolderPlace
+	{ cwd, root, prefix }: FolderPlace
 ): Set<string> {
-	const folders = [cwd, root && `${root}/${prefix}`].flatMap((folder) =>
+	const folders = [cwd, root && prefix !== undefined && `${root}/${prefix}`].flatMap((folder) =>
 		folder ? [`${slashes(folder).replace(/\/+$/, '')}/`] : []
 	);
 	// Windows does not tell upper from lower case in a path.
