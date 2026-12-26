@@ -121,6 +121,7 @@ describe('cli-activity', () => {
 	}
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		restoreEnv('MAESTRO_USER_DATA');
 		restoreEnv('XDG_CONFIG_HOME');
@@ -243,6 +244,12 @@ describe('cli-activity', () => {
 		});
 
 		it('writes unlocked rather than dropping the registration when the lock is stuck', () => {
+			// The lock's wait runs on a clock this test turns: each pause between two tries moves it.
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const pause = vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, ms) => {
+				vi.setSystemTime(Date.now() + ms!);
+				return 'timed-out';
+			});
 			// A live holder (this process) that never releases.
 			fs.mkdirSync(path.dirname(activityFile), { recursive: true });
 			fs.writeFileSync(
@@ -250,6 +257,7 @@ describe('cli-activity', () => {
 				JSON.stringify({ pid: process.pid, instanceId: 'stuck', acquiredAt: Date.now() })
 			);
 			registerCliActivity(sampleActivity);
+			expect(pause).toHaveBeenCalled();
 			expect(readActivities()).toHaveLength(1);
 			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('without the lock'));
 		});
@@ -504,6 +512,9 @@ describe('cli-activity', () => {
 // Steer the bundle to the same config dir as the parent, on any host OS.
 const os = require('os');
 os.platform = () => 'linux';
+// One stopped clock for every child: each waits for the lock as long as it takes. On a busy
+// machine the real 2 s limit runs out, and the unlocked write after it is another test's subject.
+Date.now = () => ${Date.now()};
 const { registerCliActivity } = require(${JSON.stringify(bundle)});
 for (let i = 0; i < ${perChild}; i++) {
 	registerCliActivity({
@@ -513,7 +524,11 @@ for (let i = 0; i < ${perChild}; i++) {
 }
 `,
 				children,
-				{ dir: root, env: { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } }
+				{
+					dir: root,
+					env: { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME },
+					timeoutMs: 60_000,
+				}
 			);
 
 			for (const result of results) {
@@ -521,7 +536,8 @@ for (let i = 0; i < ${perChild}; i++) {
 				expect(result.code).toBe(0);
 			}
 			expect(readActivities()).toHaveLength(children * perChild);
-		}, 30_000);
+			// Six processes taking turns for 90 writes: 1 to 4 s idle, 21 s with every core busy.
+		}, 90_000);
 	});
 
 	describe('on another data directory (F9)', () => {

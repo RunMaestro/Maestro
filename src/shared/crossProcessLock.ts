@@ -79,6 +79,23 @@ export function unlinkWithRetry(filePath: string): void {
 	}
 }
 
+/**
+ * Read `filePath` with the same brief retries. Windows refuses to open a file in
+ * the instant another process renames a new version over it, so one refusal says
+ * nothing about the file. Throws at once for any other error, `ENOENT` included.
+ */
+export function readFileWithRetry(filePath: string): string {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return fs.readFileSync(filePath, 'utf-8');
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
+
 function uniqueTempPath(filePath: string): string {
 	return `${filePath}.${process.pid}.${++tempSequence}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
@@ -255,7 +272,12 @@ function isLockStale(lockPath: string, holder: LockHolder | null, staleMs: numbe
 		const age = fileAgeMs(lockPath, now);
 		return age !== null && age > staleMs;
 	}
-	if (probeProcess(holder) === 'dead') return true;
+	if (probeProcess(holder) === 'dead') {
+		// It may have released the lock and exited after we read it, and the file may be a peer's by
+		// now. Reclaiming moves the file aside, which would let a third process in beside that peer.
+		// A lock that still names a dead holder stays as it is until someone reclaims it.
+		return readLockHolder(lockPath)?.instanceId === holder.instanceId;
+	}
 	return now - holder.acquiredAt > staleMs;
 }
 

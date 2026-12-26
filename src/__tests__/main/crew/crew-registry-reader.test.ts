@@ -9,6 +9,7 @@ import {
 	resolveSafePersonaArtwork,
 } from '../../../main/crew/ingestors/crew-registry-reader';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 // Minimal valid 1x1 transparent PNG bytes
 const TINY_PNG_BYTES = Buffer.from(
@@ -109,13 +110,24 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		expect(biomed?.wireEnvelope).toBe('[BIOMED-AUDIT]');
 	});
 
-	it('refuses symlinks in registry/personas/ and mismatched filename stems', () => {
+	it.skipIf(!canCreateFileSymlink)('refuses symlinks in registry/personas/', () => {
 		const personasDir = path.join(tempDir, 'registry', 'personas');
 		fs.mkdirSync(personasDir, { recursive: true });
 
 		const outsideSecret = path.join(outsideDir, 'evil_persona.json');
 		fs.writeFileSync(outsideSecret, JSON.stringify({ id: 'evil_persona', handle: 'Evil' }), 'utf8');
 		fs.symlinkSync(outsideSecret, path.join(personasDir, 'evil_persona.json'));
+
+		const snap = readCrewRegistry({ configDirOverride: tempDir });
+		expect(snap.personas.find((p) => p.id === 'evil_persona')).toBeUndefined();
+		expect(
+			snap.warnings.some((w) => w.file === 'evil_persona.json' && w.reason.includes('symlink'))
+		).toBe(true);
+	});
+
+	it('refuses mismatched filename stems in registry/personas/', () => {
+		const personasDir = path.join(tempDir, 'registry', 'personas');
+		fs.mkdirSync(personasDir, { recursive: true });
 
 		// Mismatched stem: file named foo.json but id is bar
 		fs.writeFileSync(
@@ -125,11 +137,7 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		);
 
 		const snap = readCrewRegistry({ configDirOverride: tempDir });
-		expect(snap.personas.find((p) => p.id === 'evil_persona')).toBeUndefined();
 		expect(snap.personas.find((p) => p.id === 'bar')).toBeUndefined();
-		expect(
-			snap.warnings.some((w) => w.file === 'evil_persona.json' && w.reason.includes('symlink'))
-		).toBe(true);
 		expect(
 			snap.warnings.some((w) => w.file === 'foo.json' && w.reason.includes('filename stem'))
 		).toBe(true);
@@ -155,22 +163,16 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		expect(darkMono).not.toBe(lightMono);
 	});
 
-	it('discovers real hero character portraits safely from local Crew reposDir and refuses symlinks', () => {
+	it('discovers real hero character portraits safely from local Crew reposDir', () => {
 		const reposDir = path.join(tempDir, 'repos');
 		const hipsterAssets = path.join(reposDir, 'Hipster', 'assets');
 		const infraAssets = path.join(reposDir, 'InfraSmith', 'assets');
-		const evilAssets = path.join(reposDir, 'EdgeLord', 'assets');
 		fs.mkdirSync(hipsterAssets, { recursive: true });
 		fs.mkdirSync(infraAssets, { recursive: true });
-		fs.mkdirSync(evilAssets, { recursive: true });
 
 		fs.writeFileSync(path.join(hipsterAssets, 'logo.png'), TINY_PNG_BYTES);
 		// InfraSmith uses alter-ego portrait (`zack.png`) with no `logo.png`
 		fs.writeFileSync(path.join(infraAssets, 'zack.png'), TINY_PNG_BYTES);
-		// Symlink escaping reposDir must be rejected cleanly
-		const outsidePng = path.join(outsideDir, 'outside.png');
-		fs.writeFileSync(outsidePng, TINY_PNG_BYTES);
-		fs.symlinkSync(outsidePng, path.join(evilAssets, 'logo.png'));
 
 		let encoderCalls = 0;
 		const missingConfigDir = path.join(tempDir, 'no-crew-dir');
@@ -185,13 +187,35 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 
 		const hipster = snap.personas.find((p) => p.id === 'hipster');
 		const infra = snap.personas.find((p) => p.id === 'infrasmith');
-		const edgelord = snap.personas.find((p) => p.id === 'edgelord');
 
 		expect(hipster?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
 		expect(infra?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
+		expect(encoderCalls).toBe(2);
+	});
+
+	it.skipIf(!canCreateFileSymlink)('refuses symlinked hero character portraits', () => {
+		const reposDir = path.join(tempDir, 'repos');
+		const evilAssets = path.join(reposDir, 'EdgeLord', 'assets');
+		fs.mkdirSync(evilAssets, { recursive: true });
+		// Symlink escaping reposDir must be rejected cleanly
+		const outsidePng = path.join(outsideDir, 'outside.png');
+		fs.writeFileSync(outsidePng, TINY_PNG_BYTES);
+		fs.symlinkSync(outsidePng, path.join(evilAssets, 'logo.png'));
+
+		let encoderCalls = 0;
+		const snap = readCrewRegistry({
+			configDirOverride: path.join(tempDir, 'no-crew-dir'),
+			reposDir,
+			encodeRasterArtwork: (buf, mime) => {
+				encoderCalls += 1;
+				return `data:${mime};base64,${buf.toString('base64')}`;
+			},
+		});
+
+		const edgelord = snap.personas.find((p) => p.id === 'edgelord');
 		// Symlink rejected -> safe deterministic SVG monogram fallback
 		expect(edgelord?.avatarDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
-		expect(encoderCalls).toBe(2);
+		expect(encoderCalls).toBe(0);
 	});
 
 	it('resolves distinct male vs female alter-ego portraits across naming conventions and post-merge applyLocalRepoAlterEgoArtwork', () => {
