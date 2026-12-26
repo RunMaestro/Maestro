@@ -1,7 +1,7 @@
 import { Children, memo, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry } from '../../../types';
-import { summarizeTurnActivity } from '../utils/toolPresentation';
+import { summarizeTurnActivity, toolStepStatus } from '../utils/toolPresentation';
 
 interface StudioTurnActivityFoldProps {
 	/** Consecutive thinking + tool entries belonging to this activity run. */
@@ -31,8 +31,8 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 		() => summarizeTurnActivity(logs, { isTurnRunning: isRunning, durationMs }),
 		[logs, isRunning, durationMs]
 	);
-	const statuses = logs.map(({ metadata }) =>
-		metadata?.toolState?.interrupted ? 'stopped' : metadata?.toolState?.status
+	const statuses = logs.map((log) =>
+		log.metadata?.toolState?.interrupted ? 'stopped' : toolStepStatus(log)
 	);
 	// Once the turn has ended, its answer speaks for it, or the notice at the message box.
 	const peeks = summary.hasRunning

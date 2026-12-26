@@ -3,7 +3,7 @@ import type Convert from 'ansi-to-html';
 import { ChevronRight, X } from 'lucide-react';
 import type { LogEntry, Theme } from '../../../types';
 import { summarizeToolInput, summarizeToolOutput } from '../utils/toolSummaries';
-import { describeToolRow } from '../utils/toolPresentation';
+import { describeToolRow, toolStepStatus } from '../utils/toolPresentation';
 import { ToolDetailSurface } from './ToolDetailViews';
 import { ElapsedTimeDisplay } from '../../ThinkingStatusPill';
 import { AgentTaskListCard } from '../../AgentTaskListCard';
@@ -47,7 +47,7 @@ export const ToolBadge = React.memo(
 		const toolInput = log.metadata?.toolState?.input;
 		const toolOutput = log.metadata?.toolState?.output;
 		const taskList = extractAgentTaskList(toolInput);
-		const toolStatus = log.metadata?.toolState?.status;
+		const toolStatus = studio ? toolStepStatus(log) : log.metadata?.toolState?.status;
 		const wasStopped = studio && log.metadata?.toolState?.interrupted === true;
 		const isFailed = !wasStopped && (toolStatus === 'failed' || toolStatus === 'error');
 		const isRunning = toolStatus === 'running';

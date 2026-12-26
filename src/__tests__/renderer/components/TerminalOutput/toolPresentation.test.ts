@@ -10,6 +10,7 @@ import {
 	parseTodoResult,
 	replacementStartLine,
 	summarizeTurnActivity,
+	toolStepStatus,
 } from '../../../../renderer/components/TerminalOutput/utils/toolPresentation';
 import type { LogEntry } from '../../../../renderer/types';
 
@@ -134,6 +135,9 @@ describe('toolPresentation', () => {
 		expect(replacementStartLine('gone', undefined, file)).toBeNull();
 		// The numbered snippet some versions answer with wins over the file, which moves on.
 		expect(replacementStartLine('b', 'Updated. Snippet:\n    41\ta\n    42\tb', file)).toBe(42);
+		// Two places could be the one that changed, and a deletion leaves none to look for.
+		expect(replacementStartLine('b', '    10\tb\n    11\ta\n    12\tb', null)).toBeNull();
+		expect(replacementStartLine('', '    10\ta\n    11\t\n    12\tb', null)).toBeNull();
 	});
 
 	it('names a failed command, its code and its first line of output', () => {
@@ -327,6 +331,57 @@ describe('toolPresentation', () => {
 		expect(edited(edit('0', 'src/store.ts', 'failed'))).toBeUndefined();
 		expect(edited(deliver, { ...deliver, id: '2' })).toBe('edited deliver.ts');
 		expect(edited(deliver, edit('3', 'src/store.ts', 'completed'))).toBe('edited 2 files');
+	});
+
+	it('counts files, not steps or shortened paths, and only what a script has finished', () => {
+		const step = (id: string, text: string, input: unknown, status = 'completed'): LogEntry => ({
+			id,
+			timestamp: 1000,
+			source: 'tool',
+			text,
+			metadata: { toolState: { status, input } },
+		});
+		const a = step('1', 'Edit', { file_path: '/repo/a/src/hooks/state.ts' });
+		const b = step('2', 'Edit', { file_path: '/repo/b/src/hooks/state.ts' });
+		expect(summarizeTurnActivity([a, b]).edited).toBe('edited 2 files');
+		expect(summarizeTurnActivity([a, { ...a, id: '3' }]).label).toBe('Edited state.ts');
+
+		const patch = step('4', 'apply_patch', {
+			patch:
+				'*** Begin Patch\n*** Update File: a.ts\n@@\n+x\n*** Update File: b.ts\n@@\n+y\n*** End Patch',
+		});
+		expect(summarizeTurnActivity([patch]).edited).toBe('edited 2 files');
+		expect(summarizeTurnActivity([patch]).label).toBe('Edited 2 files');
+
+		const script = (status: string) =>
+			summarizeTurnActivity([
+				step('5', 'eval', { code: "await tool.edit({path: 'a.ts', edits: []})" }, status),
+			]).edited;
+		expect(script('running')).toBeUndefined();
+		expect(script('failed')).toBeUndefined();
+		expect(script('completed')).toBe('edited 1 file');
+	});
+
+	it('tells an answered question from one that failed', () => {
+		const input = {
+			questions: [
+				{ question: 'Which database?', header: 'Database', options: [{ label: 'SQLite' }] },
+			],
+		};
+		// Claude reports a question answered through Maestro as a refused call.
+		const asked = (output: string): LogEntry => ({
+			id: 'q',
+			timestamp: 1000,
+			source: 'tool',
+			text: 'AskUserQuestion',
+			metadata: { toolState: { status: 'failed', input, output } },
+		});
+		expect(summarizeTurnActivity([asked('Database: SQLite')]).failedCount).toBe(0);
+		expect(toolStepStatus(asked('Database: SQLite'))).toBe('completed');
+
+		const skipped = 'User dismissed the question without answering.';
+		expect(summarizeTurnActivity([asked(skipped)]).failedCount).toBe(1);
+		expect(describeToolRow('AskUserQuestion', input, skipped, 'failed').errorSummary).toBe(skipped);
 	});
 
 	it('says a turn was stopped instead of counting its open call as a failure', () => {
