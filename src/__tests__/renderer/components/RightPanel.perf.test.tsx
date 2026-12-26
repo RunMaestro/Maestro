@@ -1,9 +1,10 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, fireEvent, act } from '@testing-library/react';
+import { render, fireEvent, act, screen } from '@testing-library/react';
 import {
 	RightPanel,
 	FILE_EXPLORER_SCROLL_DEBOUNCE_MS,
+	type RightPanelHandle,
 } from '../../../renderer/components/RightPanel';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -23,7 +24,11 @@ vi.mock('../../../renderer/components/FileExplorerPanel', () => ({
 }));
 
 vi.mock('../../../renderer/components/HistoryPanel', () => ({
-	HistoryPanel: vi.fn(() => <div data-testid="history-panel" />),
+	HistoryPanel: React.forwardRef((_props, ref) => {
+		const list = React.useRef<HTMLDivElement>(null);
+		React.useImperativeHandle(ref, () => ({ focus: () => list.current?.focus() }));
+		return <div ref={list} tabIndex={-1} data-testid="history-panel" />;
+	}),
 }));
 
 vi.mock('../../../renderer/components/AutoRun', () => ({
@@ -87,6 +92,84 @@ describe('RightPanel performance isolation', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it('keeps focus on the tab strip while arrows walk it, and gives it to the view on a click', async () => {
+		const props = buildRightPanelProps({
+			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
+				useUIStore.setState({ activeRightTab: tab }),
+		});
+		const panel = React.createRef<RightPanelHandle>();
+		render(
+			<LayerStackProvider>
+				<RightPanel ref={panel} {...props} />
+			</LayerStackProvider>
+		);
+		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+		const [files, history, autorun] = screen.getAllByRole('tab');
+
+		act(() => files.focus());
+		fireEvent.keyDown(files, { key: 'ArrowRight' });
+		await settle();
+		expect(screen.getByTestId('history-panel')).toBeInTheDocument();
+		expect(history).toHaveFocus();
+		fireEvent.keyDown(history, { key: 'ArrowRight' });
+		await settle();
+		expect(autorun).toHaveFocus();
+		fireEvent.keyDown(autorun, { key: 'ArrowLeft' });
+		await settle();
+		expect(history).toHaveFocus();
+
+		fireEvent.mouseDown(history);
+		fireEvent.click(history);
+		await settle();
+		expect(screen.getByTestId('history-panel')).toHaveFocus();
+
+		// A jump shortcut to the tab that is already active asks for the focus by name.
+		act(() => history.focus());
+		act(() => panel.current?.focusView('history'));
+		await settle();
+		expect(screen.getByTestId('history-panel')).toHaveFocus();
+	});
+
+	it('gives the view the focus when a jump shortcut is a bare key pressed on the tab strip', async () => {
+		const props = buildRightPanelProps();
+		render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+		const files = screen.getAllByRole('tab')[0];
+		act(() => files.focus());
+		// The shortcut handler listens on the window, so the strip sees the key first.
+		fireEvent.keyDown(files, { key: 'F6' });
+		act(() => useUIStore.setState({ activeRightTab: 'history', activeFocus: 'right' }));
+		await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+		expect(screen.getByTestId('history-panel')).toHaveFocus();
+	});
+
+	it('drops a focus request for a view the user walked away from', async () => {
+		const panel = React.createRef<RightPanelHandle>();
+		const props = buildRightPanelProps({
+			setActiveRightTab: (tab: 'files' | 'history' | 'autorun') =>
+				useUIStore.setState({ activeRightTab: tab }),
+		});
+		render(
+			<LayerStackProvider>
+				<RightPanel ref={panel} {...props} />
+			</LayerStackProvider>
+		);
+		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(100)));
+		const [files, history] = screen.getAllByRole('tab');
+		act(() => files.focus());
+
+		// Asked for while the view is not mounted, as when its chunk is still loading.
+		act(() => panel.current?.focusView('history'));
+		await settle();
+		fireEvent.keyDown(files, { key: 'ArrowRight' });
+		await settle();
+		expect(screen.getByTestId('history-panel')).toBeInTheDocument();
+		expect(history).toHaveFocus();
 	});
 
 	it('does not re-render RightPanel on streaming log/usage updates', () => {

@@ -67,6 +67,22 @@ interface InFlightTurn {
 	/** Who runs the turn. Decides its pricing and how its token counts are read. */
 	agent?: AgentModelRef;
 	span: SleepAwareSpan;
+	/**
+	 * Spend of earlier turns this one replaced before any history entry claimed
+	 * it: a reply with no text, a routing retry, a recovery. Already priced, since
+	 * the replaced turn may have run on another provider or model.
+	 */
+	carried?: TurnSpend;
+}
+
+/** Priced tokens and dollars of one turn, plus those of the turns it replaced. */
+interface TurnSpend {
+	tokens: number;
+	costUsd: number;
+	/** Part of `costUsd` is a rate-table estimate. */
+	estimated: boolean;
+	/** A charge in here has no known amount, so `costUsd` is only a partial sum. */
+	costUnknown: boolean;
 }
 
 /**
@@ -104,6 +120,24 @@ function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
 		agent,
 		{ estimate: !!agent && !usage.costUnknown }
 	);
+}
+
+/**
+ * Take a turn's spend off the ledger, with whatever it carried from turns it
+ * replaced. Undefined when none of them reported any usage.
+ */
+function drainTurnSpend(turn: InFlightTurn): TurnSpend | undefined {
+	const { carried } = turn;
+	const usage = drainTurnUsage(turn.sessionId);
+	if (!usage) return carried;
+
+	const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
+	return {
+		tokens: (carried?.tokens ?? 0) + totalTokens,
+		costUsd: (carried?.costUsd ?? 0) + costUsd,
+		estimated: !!carried?.estimated || estimated,
+		costUnknown: !!carried?.costUnknown || !!usage.costUnknown,
+	};
 }
 
 /**
@@ -156,13 +190,13 @@ export function createGroupChatTurnMetrics(options: {
 			const key = resolveGroupChatTurnKey(sessionId);
 			if (!key) return;
 
-			// A respawn (recovery) replaces the turn in flight for that participant -
-			// the abandoned one can no longer produce a history entry to claim it.
+			// A respawn (recovery) replaces the turn in flight for that participant. The
+			// abandoned one can no longer produce a history entry to claim its spend, so
+			// the new turn takes it over: the money is gone whether or not a reply came.
 			const mapKey = turnKey(key.groupChatId, key.participantName);
 			const previous = inFlight.get(mapKey);
-			if (previous) {
-				drainTurnUsage(previous.sessionId);
-			} else if (key.participantName === GROUP_CHAT_MODERATOR_NAME) {
+			const carried = previous && drainTurnSpend(previous);
+			if (!previous && key.participantName === GROUP_CHAT_MODERATOR_NAME) {
 				onRoundStart?.();
 			}
 
@@ -175,7 +209,7 @@ export function createGroupChatTurnMetrics(options: {
 				}
 			}
 
-			inFlight.set(mapKey, { sessionId, agent, span: spans.begin() });
+			inFlight.set(mapKey, { sessionId, agent, span: spans.begin(), carried });
 		},
 
 		/** Provider running this session's turn, for reading its usage events. */
@@ -201,6 +235,7 @@ export function createGroupChatTurnMetrics(options: {
 		 *
 		 * Fields are omitted rather than zeroed when nothing was measured: a turn that
 		 * reported no usage is UNKNOWN, and a zero would make it look free forever.
+		 * One unknown charge, its own or a carried one, leaves the whole cost blank.
 		 * Returns an empty object when there is no turn in flight, so a caller can
 		 * spread it unconditionally.
 		 */
@@ -212,12 +247,13 @@ export function createGroupChatTurnMetrics(options: {
 
 			const measurement: GroupChatTurnMeasurement = { elapsedTimeMs: spans.elapsedMs(turn.span) };
 
-			const usage = drainTurnUsage(turn.sessionId);
-			if (usage) {
-				const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
-				if (totalTokens > 0) measurement.tokenCount = totalTokens;
-				if (costUsd > 0) measurement.cost = costUsd;
-				if (estimated) measurement.costEstimated = true;
+			const spend = drainTurnSpend(turn);
+			if (spend) {
+				if (spend.tokens > 0) measurement.tokenCount = spend.tokens;
+				if (!spend.costUnknown) {
+					if (spend.costUsd > 0) measurement.cost = spend.costUsd;
+					if (spend.estimated) measurement.costEstimated = true;
+				}
 			}
 
 			return measurement;

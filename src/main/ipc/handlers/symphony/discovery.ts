@@ -262,32 +262,21 @@ async function enrichIssuesWithPRStatus(repoSlug: string, issues: SymphonyIssue[
 			draft: boolean;
 		}>;
 
-		// Build a map of issue numbers to PRs that reference them
-		// Look for patterns like "#123", "fixes #123", "closes #123", or "Symphony: ... (#123)" in title/body
-		for (const pr of prs) {
-			const prText = `${pr.title} ${pr.body || ''}`;
+		// Mark each issue a PR refers to in its title or body: "#123", "fixes #123",
+		// "Symphony: ... (#123)". One PR per issue is enough.
+		for (const issue of issues) {
+			const reference = new RegExp(`#${issue.number}\\b`);
+			const pr = prs.find(({ title, body }) => reference.test(`${title} ${body || ''}`));
+			if (!pr) continue;
 
-			for (const issue of issues) {
-				// Match various patterns that reference the issue number
-				const patterns = [
-					new RegExp(`#${issue.number}\\b`), // #123
-					new RegExp(`\\(#${issue.number}\\)`), // (#123) - Symphony PR title format
-				];
-
-				const isLinked = patterns.some((pattern) => pattern.test(prText));
-
-				if (isLinked) {
-					issue.status = 'in_progress';
-					issue.claimedByPr = {
-						number: pr.number,
-						url: pr.html_url,
-						author: pr.user.login,
-						isDraft: pr.draft,
-					};
-					logger.debug(`Issue #${issue.number} linked to PR #${pr.number}`, LOG_CONTEXT);
-					break; // One PR per issue is enough
-				}
-			}
+			issue.status = 'in_progress';
+			issue.claimedByPr = {
+				number: pr.number,
+				url: pr.html_url,
+				author: pr.user.login,
+				isDraft: pr.draft,
+			};
+			logger.debug(`Issue #${issue.number} linked to PR #${pr.number}`, LOG_CONTEXT);
 		}
 	} catch (error) {
 		// Non-fatal - just log and continue with issues as available
@@ -304,14 +293,7 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 	logger.info(`Fetching issues for ${repoSlug}`, LOG_CONTEXT);
 
 	try {
-		const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open`;
-		const response = await fetchSymphonyGitHubApi(url);
-
-		if (!response.ok) {
-			throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
-		}
-
-		const rawIssues = (await response.json()) as Array<{
+		const rawIssues: Array<{
 			number: number;
 			title: string;
 			body: string | null;
@@ -323,7 +305,22 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 			labels: Array<{ name: string; color: string }>;
 			/** Present only on a pull request, which this endpoint lists as an issue too. */
 			pull_request?: unknown;
-		}>;
+		}> = [];
+		// Every page, up to the 1,000 results the count stops at too.
+		for (let page = 1; page <= 10; page++) {
+			const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open&per_page=100&page=${page}`;
+			const response = await fetchSymphonyGitHubApi(url);
+
+			if (!response.ok) {
+				throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
+			}
+
+			const pageIssues = (await response.json()) as typeof rawIssues;
+			// An issue opened between two requests moves the last one of a page to the next.
+			const seen = new Set(rawIssues.map((issue) => issue.number));
+			rawIssues.push(...pageIssues.filter((issue) => !seen.has(issue.number)));
+			if (pageIssues.length < 100) break;
+		}
 
 		// Issues only, as `fetchIssueCounts()` counts them. Transform to SymphonyIssue
 		// format (initially all as available).

@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import React from 'react';
 import { ErrorBoundary } from '../../../renderer/components/ErrorBoundary';
+import { SidePanelErrorBoundary } from '../../../renderer/components/SidePanelErrorBoundary';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
 
 // Get the mocked logger for assertions
 import { logger } from '../../../renderer/utils/logger';
@@ -764,12 +767,11 @@ describe('ErrorBoundary', () => {
 				</ErrorBoundary>
 			);
 
-			// Icon should be inside the icon container (red background)
-			const iconContainer = document.querySelector('.bg-red-500\\/10');
+			const iconContainer = screen.getByTestId('error-boundary-icon');
 			expect(iconContainer).toBeInTheDocument();
 
 			// SVG icon should be present
-			const svg = iconContainer?.querySelector('svg');
+			const svg = iconContainer.querySelector('svg');
 			expect(svg).toBeInTheDocument();
 		});
 
@@ -795,6 +797,39 @@ describe('ErrorBoundary', () => {
 			const reloadButton = screen.getByRole('button', { name: /Reload App/i });
 			const svg = reloadButton.querySelector('svg');
 			expect(svg).toBeInTheDocument();
+		});
+	});
+
+	describe('a side panel that fails to render', () => {
+		it('keeps the panel width, and the drawer state the stylesheet hides it by', () => {
+			useSettingsStore.setState({ leftSidebarWidth: 300, rightPanelWidth: 410 });
+			useUIStore.setState({
+				leftSidebarOpen: true,
+				leftSidebarHidden: false,
+				rightPanelOpen: false,
+			});
+			const { container } = render(
+				<>
+					<SidePanelErrorBoundary side="left">
+						<ThrowingComponent />
+					</SidePanelErrorBoundary>
+					<SidePanelErrorBoundary side="right">
+						<ThrowingComponent />
+					</SidePanelErrorBoundary>
+				</>
+			);
+			const left = container.querySelector<HTMLElement>('[data-panel="left"]')!;
+			const right = container.querySelector<HTMLElement>('[data-panel="right"]')!;
+			expect(left).toHaveTextContent('Something went wrong');
+			expect(left.style.width).toBe('300px');
+			expect(left.dataset).toMatchObject({ collapsed: 'false', hidden: 'false' });
+			expect(parseFloat(right.style.width)).toBe(0);
+			expect(right.dataset.open).toBe('false');
+
+			act(() => useUIStore.setState({ leftSidebarHidden: true, rightPanelOpen: true }));
+			expect(left.dataset.hidden).toBe('true');
+			expect(right.style.width).toBe('410px');
+			expect(right.dataset.open).toBe('true');
 		});
 	});
 });

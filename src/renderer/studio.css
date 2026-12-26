@@ -3691,6 +3691,14 @@ html[data-studio] [data-tab-busy] {
 	animation: studio-spin 0.9s linear infinite !important;
 }
 
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] [data-status-busy],
+	html[data-studio] [data-studio-spinner],
+	html[data-studio] [data-tab-busy] {
+		animation: none !important;
+	}
+}
+
 html[data-studio] [data-tour='tab-bar'] [role='tab'] svg.fill-current {
 	color: var(--text-main) !important;
 }
@@ -3714,24 +3722,6 @@ html[data-studio] [data-log-role='user']:hover span[title='Message delivered'] {
 	html[data-studio]:not([data-git-diff-open]) .maestro-side-panel--right[data-open='true'] {
 		max-width: clamp(260px, 21vw, 340px) !important;
 	}
-}
-
-[data-pianola-dashboard] {
-	container-type: inline-size;
-	container-name: pianola;
-}
-
-/* Mobile Pianola: readable interface font, comfortable 36px touch targets, and
-   no nested scroll-hijack traps inside the page scroller. */
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-dashboard] {
-	font-family: var(--maestro-font-interface, system-ui, -apple-system, sans-serif);
-}
-
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-dashboard]
-	button {
-	min-height: 36px;
 }
 
 /* Tablet / coarse-pointer touch targets (independent of xs so iPads are tappable). */

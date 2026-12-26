@@ -58,7 +58,7 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 			defaultSize={{ width: 880, height: 720 }}
 			minSize={{ width: 520, height: 400 }}
 			closeOnBackdropClick
-			zIndex={50}
+			portal
 			footer={
 				<button
 					onClick={onClose}

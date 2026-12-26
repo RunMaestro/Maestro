@@ -769,7 +769,11 @@ export function HistoryDetailModal({
 					<div className="absolute inset-0 bg-black/60" />
 					<div
 						ref={deleteConfirmRef}
-						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden"
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby="history-delete-confirm-title"
+						tabIndex={-1}
+						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden outline-none"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
@@ -782,12 +786,20 @@ export function HistoryDetailModal({
 						>
 							<div className="flex items-center gap-2">
 								<Trash2 className="w-4 h-4" style={{ color: theme.colors.error }} />
-								<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+								<h2
+									id="history-delete-confirm-title"
+									className="text-sm font-bold"
+									style={{ color: theme.colors.textMain }}
+								>
 									Delete History Entry
 								</h2>
 							</div>
 							<button
+								type="button"
 								onClick={() => setShowDeleteConfirm(false)}
+								aria-label="Close"
+								title="Close (Esc)"
+								className="p-1 rounded hover:bg-[var(--bg-hover-wash)] transition-colors"
 								style={{ color: theme.colors.textDim }}
 							>
 								<X className="w-4 h-4" />
@@ -808,6 +820,7 @@ export function HistoryDetailModal({
 							</div>
 							<div className="mt-6 flex justify-end gap-2">
 								<button
+									type="button"
 									onClick={() => setShowDeleteConfirm(false)}
 									onKeyDown={(e) => {
 										if (e.key === 'Enter') {
@@ -815,12 +828,13 @@ export function HistoryDetailModal({
 											setShowDeleteConfirm(false);
 										}
 									}}
-									className="px-4 py-2 rounded border hover:bg-white/5 transition-colors"
+									className="px-4 py-2 rounded border hover:bg-[var(--bg-hover-wash)] transition-colors"
 									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 								>
 									Cancel
 								</button>
 								<button
+									type="button"
 									ref={deleteButtonRef}
 									onClick={() => {
 										if (onDelete) {

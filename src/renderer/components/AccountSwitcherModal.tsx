@@ -202,6 +202,7 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 
 	// Keyed on the index, not a per-render ref callback: focusing from the ref
 	// would re-fire on every render and pull focus back from anything clicked.
+	const listContainerRef = useRef<HTMLDivElement>(null);
 	const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	useEffect(() => {
 		const row = rowRefs.current[selectedIndex];
@@ -214,9 +215,11 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 		<Modal
 			theme={theme}
 			title="Switch Account"
+			subtitle={session.name}
 			headerIcon={<UserRoundCog className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 			priority={MODAL_PRIORITIES.ACCOUNT_SWITCHER}
 			onClose={onClose}
+			initialFocusRef={listContainerRef}
 			width={560}
 			resizeKey="account-switcher"
 			testId="account-switcher-modal"
@@ -226,7 +229,7 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 						type="button"
 						onClick={() => void handleRefresh()}
 						disabled={refreshing}
-						className="flex items-center gap-1.5 px-2 py-1 rounded text-xs hover:bg-white/10 transition-colors disabled:opacity-50"
+						className="flex items-center gap-1.5 px-2 py-1 rounded text-xs hover:bg-[var(--bg-hover-wash)] transition-colors disabled:opacity-50"
 						style={{ color: theme.colors.textDim }}
 						title="Sample every account's quota again"
 					>
@@ -236,10 +239,15 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 				) : undefined
 			}
 		>
-			<div className="flex flex-col gap-3 select-none" onKeyDown={handleKeyDown}>
+			<div
+				ref={listContainerRef}
+				tabIndex={-1}
+				className="flex flex-col gap-3 select-none outline-none"
+				onKeyDown={handleKeyDown}
+			>
 				<div className="text-xs" style={{ color: theme.colors.textDim }}>
-					<span style={{ color: theme.colors.textMain }}>{session.name}</span> · {providerName}. The
-					next turn on every tab runs on the account you pick and resumes the same conversation.
+					{providerName}. The next turn on every tab runs on the account you pick and resumes the
+					same conversation.
 				</div>
 
 				{!context && loadError && (

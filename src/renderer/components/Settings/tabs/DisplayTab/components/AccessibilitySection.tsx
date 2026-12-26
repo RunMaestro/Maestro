@@ -48,13 +48,7 @@ export function AccessibilitySection({ theme }: SettingsSectionProps) {
 								<span>Color Blind Mode</span>
 							</span>
 						}
-						description={
-							<span style={{ color: theme.colors.textDim }}>
-								Swap red/green/yellow semantics for Wong&apos;s colorblind-safe palette across agent
-								status dots, diff add/remove, git status, the activity graph, Usage Dashboard
-								charts, and file extension badges.
-							</span>
-						}
+						description="Swap red/green/yellow semantics for Wong's colorblind-safe palette across agent status dots, diff add/remove, git status, the activity graph, Usage Dashboard charts, and file extension badges."
 						checked={colorBlindMode}
 						onChange={setColorBlindMode}
 						ariaLabel="Color blind mode"

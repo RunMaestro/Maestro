@@ -17,7 +17,7 @@ import { RightPanel, type RightPanelHandle } from './RightPanel';
 import { MainPanel, type MainPanelHandle } from './MainPanel';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
-import { ErrorBoundary } from './ErrorBoundary';
+import { SidePanelErrorBoundary } from './SidePanelErrorBoundary';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
@@ -365,20 +365,14 @@ export function AppShell({
 					}
 				>
 					{activeGroupChatId ? (
-						<span
-							className="text-xs select-none opacity-50"
-							style={{ color: theme.colors.textDim }}
-						>
+						<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 							Maestro Group Chat:{' '}
 							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
 						</span>
 					) : (
 						hasTitleSession &&
 						titleSessionName && (
-							<span
-								className="text-xs select-none opacity-50"
-								style={{ color: theme.colors.textDim }}
-							>
+							<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 								{(() => {
 									const parts: string[] = [];
 									const group = groups.find((g) => g.id === titleGroupId);
@@ -414,17 +408,14 @@ export function AppShell({
 			    backdrop at all. A `display: contents` wrapper adds no box, but React
 			    events from inside the panel still bubble through it. The gesture
 			    only acts on a HORIZONTAL swipe that nothing under the finger would
-			    scroll, so vertical scrolling inside a panel is untouched. */}
+			    scroll, so vertical scrolling inside a panel is untouched. It sits
+			    outside the error boundary, so a panel that failed can still be closed. */}
 			{!isMobileLandscape && hasSessions && (
-				<ErrorBoundary>
-					<div
-						className="contents"
-						data-testid="left-drawer-swipe-host"
-						{...drawerSwipes.leftPanel}
-					>
+				<div className="contents" data-testid="left-drawer-swipe-host" {...drawerSwipes.leftPanel}>
+					<SidePanelErrorBoundary side="left">
 						<SessionList {...sessionListProps} />
-					</div>
-				</ErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot
@@ -481,15 +472,15 @@ export function AppShell({
 			/>
 
 			{!isMobileLandscape && hasSessions && !activeGroupChatId && !logViewerOpen && (
-				<ErrorBoundary>
-					<div
-						className="contents"
-						data-testid="right-drawer-swipe-host"
-						{...drawerSwipes.rightPanel}
-					>
+				<div
+					className="contents"
+					data-testid="right-drawer-swipe-host"
+					{...drawerSwipes.rightPanel}
+				>
+					<SidePanelErrorBoundary side="right">
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
-					</div>
-				</ErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot theme={theme} placement="right" />
