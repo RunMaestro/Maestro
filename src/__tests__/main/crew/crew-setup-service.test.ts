@@ -17,6 +17,7 @@ import {
 import { CREW_PUBLIC_PERSONA_IDS } from '../../../shared/crew/constants';
 import type { CrewSetupProgressEvent } from '../../../shared/crew/types';
 import { makeTempDir, type TempDirHandle } from '../../helpers/crewFixtures';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const PLATFORM_SHIM_NAME = process.platform === 'win32' ? 'crew-flashmob.exe' : 'crew-flashmob';
 const FOUNDING_5 = ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'];
@@ -190,7 +191,7 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		const outside = path.join(tmpDir, 'outside-target');
 		fs.mkdirSync(outside, { recursive: true });
 		const symlinkRepos = path.join(homeDir, 'symlink-repos');
-		fs.symlinkSync(outside, symlinkRepos);
+		fs.symlinkSync(outside, symlinkRepos, 'junction');
 		const symCheck = validateSafeReposDir(symlinkRepos, { homeDir });
 		expect(symCheck.ok).toBe(false);
 		if (!symCheck.ok) expect(symCheck.reason).toMatch(/symlink/i);
@@ -476,7 +477,48 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(failedEvents.at(-1)?.error).toContain('/Users/dr3/.gemini/antigravity/mcp_config.json');
 	});
 
-	it('hardens previewInstall (zero node exec), repo/shim symlinks, git -c flags, preset/mode allowlists, allowlisted env, and case-folded forbidden dirs', async () => {
+	it.skipIf(!canCreateFileSymlink)(
+		'refuses a symlinked installed shim and a symlinked install script',
+		async () => {
+			const repoDir = seedCheckout(homeDir, configDir, reposDir);
+			const spyRunner = vi.fn(
+				async (): Promise<CrewExecFileResult> => ({ exitCode: 0, stdout: 'ok', stderr: '' })
+			);
+			const service = makeSvc({ commandRunner: spyRunner });
+
+			const outsideDir = path.join(tmpDir, 'outside-evil');
+			fs.mkdirSync(outsideDir, { recursive: true });
+			const evilScript = path.join(outsideDir, 'evil.js');
+			fs.writeFileSync(evilScript, 'process.exit(0);\n');
+			const evilShim = path.join(outsideDir, 'evil-shim');
+			fs.writeFileSync(evilShim, '#!/bin/sh\n', { mode: 0o755 });
+
+			const localShim = path.join(homeDir, '.local', 'bin', PLATFORM_SHIM_NAME);
+			fs.unlinkSync(localShim);
+			fs.symlinkSync(evilShim, localShim);
+			const readinessWithSymShim = await service.checkReadiness([]);
+			expect(readinessWithSymShim.cliInstalled).toBe(false);
+			expect(spyRunner.mock.calls.some((c) => c[0].command.includes('crew-flashmob'))).toBe(false);
+			expect(
+				readinessWithSymShim.missingComponents.some(
+					(m) => m.id === 'missing-cli' && /symlink/i.test(m.detail)
+				)
+			).toBe(true);
+			fs.unlinkSync(localShim);
+			fs.writeFileSync(localShim, '#!/bin/sh\n', { mode: 0o755 });
+
+			const installScript = path.join(repoDir, 'scripts', 'install-all.js');
+			fs.unlinkSync(installScript);
+			fs.symlinkSync(evilScript, installScript);
+			spyRunner.mockClear();
+			await expect(
+				service.install({ preset: 'founding-5', antigravityMode: 'skills' })
+			).rejects.toThrow(/symlink/i);
+			expect(spyRunner).not.toHaveBeenCalled();
+		}
+	);
+
+	it('hardens previewInstall (zero node exec), repo directory symlinks, git -c flags, preset/mode allowlists, allowlisted env, and case-folded forbidden dirs', async () => {
 		const repoDir = seedCheckout(homeDir, configDir, reposDir);
 		const spyRunner = vi.fn(
 			async (): Promise<CrewExecFileResult> => ({ exitCode: 0, stdout: 'ok', stderr: '' })
@@ -493,24 +535,6 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 
 		const outsideDir = path.join(tmpDir, 'outside-evil');
 		fs.mkdirSync(outsideDir, { recursive: true });
-		const evilScript = path.join(outsideDir, 'evil.js');
-		fs.writeFileSync(evilScript, 'process.exit(0);\n');
-		const evilShim = path.join(outsideDir, 'evil-shim');
-		fs.writeFileSync(evilShim, '#!/bin/sh\n', { mode: 0o755 });
-
-		const localShim = path.join(homeDir, '.local', 'bin', PLATFORM_SHIM_NAME);
-		fs.unlinkSync(localShim);
-		fs.symlinkSync(evilShim, localShim);
-		const readinessWithSymShim = await service.checkReadiness([]);
-		expect(readinessWithSymShim.cliInstalled).toBe(false);
-		expect(spyRunner.mock.calls.some((c) => c[0].command.includes('crew-flashmob'))).toBe(false);
-		expect(
-			readinessWithSymShim.missingComponents.some(
-				(m) => m.id === 'missing-cli' && /symlink/i.test(m.detail)
-			)
-		).toBe(true);
-		fs.unlinkSync(localShim);
-		fs.writeFileSync(localShim, '#!/bin/sh\n', { mode: 0o755 });
 
 		const installScript = path.join(repoDir, 'scripts', 'install-all.js');
 		const assertInstallRejectsSymlink = async () => {
@@ -520,23 +544,19 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 			).rejects.toThrow(/symlink/i);
 			expect(spyRunner).not.toHaveBeenCalled();
 		};
-		fs.unlinkSync(installScript);
-		fs.symlinkSync(evilScript, installScript);
-		await assertInstallRejectsSymlink();
-
 		fs.rmSync(path.join(repoDir, 'scripts'), { recursive: true, force: true });
-		fs.symlinkSync(outsideDir, path.join(repoDir, 'scripts'));
+		fs.symlinkSync(outsideDir, path.join(repoDir, 'scripts'), 'junction');
 		await assertInstallRejectsSymlink();
 
 		fs.rmSync(path.join(repoDir, 'scripts'), { recursive: true, force: true });
 		fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
 		fs.writeFileSync(installScript, '// stub\n');
 		fs.rmSync(path.join(repoDir, '.git'), { recursive: true, force: true });
-		fs.symlinkSync(outsideDir, path.join(repoDir, '.git'));
+		fs.symlinkSync(outsideDir, path.join(repoDir, '.git'), 'junction');
 		await assertInstallRejectsSymlink();
 
 		fs.rmSync(repoDir, { recursive: true, force: true });
-		fs.symlinkSync(outsideDir, repoDir);
+		fs.symlinkSync(outsideDir, repoDir, 'junction');
 		await assertInstallRejectsSymlink();
 
 		expect(buildHardenedGitFlags('darwin')).toEqual([

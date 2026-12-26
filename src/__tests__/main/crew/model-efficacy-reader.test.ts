@@ -18,6 +18,7 @@ import {
 	type SqliteLikeDb,
 	type TempDirHandle,
 } from '../../helpers/crewFixtures';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
@@ -355,32 +356,37 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(footSnap.entries[0]).toMatchObject({ model: 'gpt-5.4', turns: 11 });
 	});
 
-	it('rejects symlinks on crew-hq.sqlite, WAL sidecars, and model-profiles.json (fail-closed)', () => {
-		const outsideDb = path.join(tempRoot, 'outside.sqlite');
-		withDb(outsideDb, LEGACY_26_COL_DDL, () => {});
+	it.skipIf(!canCreateFileSymlink)(
+		'rejects symlinks on crew-hq.sqlite, WAL sidecars, and model-profiles.json (fail-closed)',
+		() => {
+			const outsideDb = path.join(tempRoot, 'outside.sqlite');
+			withDb(outsideDb, LEGACY_26_COL_DDL, () => {});
 
-		const dbLink = path.join(telemetryDir, 'crew-hq.sqlite');
-		fs.symlinkSync(outsideDb, dbLink);
-		expect(readCrewModelRuns(configDir)).toMatchObject({ status: 'unsafe_path', runs: [] });
-		fs.unlinkSync(dbLink);
+			const dbLink = path.join(telemetryDir, 'crew-hq.sqlite');
+			fs.symlinkSync(outsideDb, dbLink);
+			expect(readCrewModelRuns(configDir)).toMatchObject({ status: 'unsafe_path', runs: [] });
+			fs.unlinkSync(dbLink);
 
-		const realDbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		withDb(realDbPath, LEGACY_26_COL_DDL, () => {});
-		const outsideWal = path.join(tempRoot, 'evil.wal');
-		fs.writeFileSync(outsideWal, 'evil', 'utf8');
-		fs.symlinkSync(outsideWal, `${realDbPath}-wal`);
-		expect(readCrewModelRuns(configDir)).toMatchObject({ status: 'unsafe_path', runs: [] });
+			const realDbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+			withDb(realDbPath, LEGACY_26_COL_DDL, () => {});
+			const outsideWal = path.join(tempRoot, 'evil.wal');
+			fs.writeFileSync(outsideWal, 'evil', 'utf8');
+			fs.symlinkSync(outsideWal, `${realDbPath}-wal`);
+			expect(readCrewModelRuns(configDir)).toMatchObject({ status: 'unsafe_path', runs: [] });
 
-		const outsideProfiles = path.join(tempRoot, 'outside-profiles.json');
-		fs.writeFileSync(outsideProfiles, JSON.stringify({ profiles: {} }), 'utf8');
-		fs.symlinkSync(outsideProfiles, path.join(configDir, 'model-profiles.json'));
+			const outsideProfiles = path.join(tempRoot, 'outside-profiles.json');
+			fs.writeFileSync(outsideProfiles, JSON.stringify({ profiles: {} }), 'utf8');
+			fs.symlinkSync(outsideProfiles, path.join(configDir, 'model-profiles.json'));
 
-		expect(readUserModelProfiles(configDir).status).toBe('unsafe_path');
-		expect(() =>
-			writeUserModelProfilePatch(configDir, 'claude-sonnet-4-6', { promptWeight: 'lean' })
-		).toThrow(/symlink|unsafe/i);
-		expect(() => resetUserModelProfile(configDir, 'claude-sonnet-4-6')).toThrow(/symlink|unsafe/i);
-	});
+			expect(readUserModelProfiles(configDir).status).toBe('unsafe_path');
+			expect(() =>
+				writeUserModelProfilePatch(configDir, 'claude-sonnet-4-6', { promptWeight: 'lean' })
+			).toThrow(/symlink|unsafe/i);
+			expect(() => resetUserModelProfile(configDir, 'claude-sonnet-4-6')).toThrow(
+				/symlink|unsafe/i
+			);
+		}
+	);
 
 	it('degrades gracefully with status busy when crew-hq.sqlite holds an exclusive lock', () => {
 		const writer = openCrewSqliteDb<SqliteLikeDb>(path.join(telemetryDir, 'crew-hq.sqlite'));
@@ -548,7 +554,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		withDb(path.join(outsideTelemetry, 'crew-hq.sqlite'), LEGACY_26_COL_DDL, () => {});
 		const linkedConfig = path.join(tempRoot, 'linked-config');
 		fs.mkdirSync(linkedConfig, { recursive: true });
-		fs.symlinkSync(outsideTelemetry, path.join(linkedConfig, 'telemetry'));
+		fs.symlinkSync(outsideTelemetry, path.join(linkedConfig, 'telemetry'), 'junction');
 		expect(readCrewModelRuns(linkedConfig)).toMatchObject({ status: 'unsafe_path', runs: [] });
 	});
 
@@ -853,7 +859,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		}
 	});
 
-	it('serializes cross-process profile writes via file lock, recovers stale locks safely under contention, honors EACCES/deadline, and rejects symlink locks', async () => {
+	it('serializes cross-process profile writes via file lock, recovers stale locks safely under contention, and honors EACCES/deadline', async () => {
 		const { spawn } = await import('child_process');
 		const esbuild = await import('esbuild');
 		const lockPath = path.join(configDir, '.model-profiles.json.lock');
@@ -944,7 +950,10 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 				fs.chmodSync(roConfigDir, 0o755);
 			}
 		}
+	});
 
+	it.skipIf(!canCreateFileSymlink)('rejects symlink locks', () => {
+		const lockPath = path.join(configDir, '.model-profiles.json.lock');
 		const outsideTarget = path.join(tempRoot, 'outside-lock-target');
 		fs.writeFileSync(outsideTarget, 'do-not-touch', 'utf8');
 		fs.symlinkSync(outsideTarget, lockPath);
