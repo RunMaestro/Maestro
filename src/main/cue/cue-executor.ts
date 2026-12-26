@@ -462,6 +462,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		event,
 		status: processResult.status,
 		executionStarted: processResult.executionStarted,
+		...(processResult.failedOnlyOnRefusedCalls ? { failedOnlyOnRefusedCalls: true } : {}),
 		stdout: processResult.stdout,
 		stderr: processResult.stderr,
 		exitCode: processResult.exitCode,

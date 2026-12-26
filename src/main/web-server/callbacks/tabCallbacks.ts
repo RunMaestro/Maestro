@@ -480,6 +480,7 @@ export function registerTabCallbacks(
 				background: options.background,
 				switchToAgent: options.switchToAgent,
 				mediaMode: options.mediaMode,
+				...(options.heading ? { heading: options.heading } : {}),
 			}),
 
 		openDocumentGraph: async (params) =>

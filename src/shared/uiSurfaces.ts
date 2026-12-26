@@ -284,6 +284,7 @@ export const UI_SURFACES: UiSurface[] = [
 		tabs: [
 			{ id: 'general', label: 'General' },
 			{ id: 'display', label: 'Display' },
+			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'theme', label: 'Theme' },
 			{ id: 'notifications', label: 'Notifications' },
@@ -295,6 +296,9 @@ export const UI_SURFACES: UiSurface[] = [
 				aliases: ['local-models'],
 				subTabs: MODELS_SETTINGS_SUB_TABS,
 			},
+			{ id: 'encore', label: 'Plugins' },
+			{ id: 'ssh', label: 'SSH Hosts' },
+			{ id: 'about', label: 'About' },
 		],
 		shortcutId: 'settings',
 		commandPalette: 'Settings',

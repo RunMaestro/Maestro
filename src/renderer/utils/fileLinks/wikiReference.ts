@@ -14,7 +14,8 @@
  * reference resolves the same way on every surface.
  */
 
-import { slug } from 'github-slugger';
+import { safeDecodeURIComponent } from '../../../shared/stringUtils';
+import { headingSlug } from '../../../shared/markdownHeadings';
 import { findClosestMatch, type FileTreeIndices } from './matcher';
 
 export interface WikiReference {
@@ -64,7 +65,13 @@ export function wikiReferenceLabel(ref: WikiReference): string {
 
 /** Where a resolved wiki link goes: a file in the tree, or an anchor in this document. */
 export type ResolvedWikiLink =
-	| { kind: 'file'; path: string; display: string }
+	| {
+			kind: 'file';
+			path: string;
+			display: string;
+			/** Slug of the heading to land on. Absent for a block id, which has no anchor. */
+			heading?: string;
+	  }
 	| { kind: 'anchor'; href: string; display: string };
 
 /**
@@ -90,23 +97,41 @@ export function resolveWikiLink(
 	const parsed = parseWikiReference(reference);
 	const display = alias || (hasWikiFragment(parsed) ? wikiReferenceLabel(parsed) : parsed.target);
 
+	// Block ids have no anchor in the rendered document; only headings do. With
+	// both (`#Heading#^id`), the enclosing heading is the closest we can land.
+	const lastHeading = parsed.headings[parsed.headings.length - 1];
+	const heading = lastHeading ? headingSlug(lastHeading) : '';
+
 	if (!parsed.target) {
-		// Block ids have no anchor in the rendered document; only headings do.
-		const heading = parsed.headings[parsed.headings.length - 1];
-		return heading ? { kind: 'anchor', href: `#${slug(heading)}`, display } : null;
+		return heading ? { kind: 'anchor', href: `#${heading}`, display } : null;
 	}
 	if (parsed.target === reference) return null;
 
 	const path = findClosestMatch(parsed.target, indices, cwd);
-	return path ? { kind: 'file', path, display } : null;
+	return path ? { kind: 'file', path, display, ...(heading ? { heading } : {}) } : null;
+}
+
+/** A markdown link destination split at its `#fragment`. */
+export interface SplitLink {
+	path: string;
+	/** Slug of the heading the fragment names. Absent for an empty or block fragment. */
+	heading?: string;
 }
 
 /**
- * The path part of a markdown link destination, without its `#fragment`.
- * Returns null when there is no fragment to remove or nothing before it, so
- * callers only retry a lookup when the retry can differ.
+ * Split a markdown link destination (`Note.md#my-heading`) into the file and
+ * the heading inside it. Returns null when there is no fragment to remove or
+ * nothing before it, so callers only retry a lookup when the retry can differ.
+ *
+ * Pass the href still percent-encoded: an encoded `%23` belongs to the file
+ * name. `path` comes back encoded; `heading` is decoded and slugged, so both
+ * the GitHub form (`#my-heading`) and Obsidian's (`#My%20Heading`) match the
+ * id on the rendered heading.
  */
-export function stripLinkFragment(href: string): string | null {
+export function splitLinkFragment(href: string): SplitLink | null {
 	const hashIndex = href.indexOf('#');
-	return hashIndex > 0 ? href.slice(0, hashIndex) : null;
+	if (hashIndex <= 0) return null;
+	const { headings } = parseWikiReference(safeDecodeURIComponent(href.slice(hashIndex)));
+	const heading = headings.length > 0 ? headingSlug(headings[headings.length - 1]) : '';
+	return { path: href.slice(0, hashIndex), ...(heading ? { heading } : {}) };
 }

@@ -25,7 +25,12 @@ export function resolveLinkAction(link: LinkDescriptor, modifiers: ClickModifier
 	// stamped with a data attribute. Prefer it over href because it survives
 	// DOMPurify sanitization even when the URI scheme is exotic.
 	if (link.dataMaestroFile) {
-		return { kind: 'maestro-file', path: link.dataMaestroFile, openInNewTab };
+		return {
+			kind: 'maestro-file',
+			path: link.dataMaestroFile,
+			openInNewTab,
+			...(link.dataMaestroHeading ? { heading: link.dataMaestroHeading } : {}),
+		};
 	}
 
 	const href = link.href || '';

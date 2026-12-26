@@ -211,7 +211,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	const { registerDataviewHandlers } =
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
-	registerDataviewHandlers({ safeSend: deps.safeSend });
+	registerDataviewHandlers({ safeSend: deps.safeSend, getMainWindow: deps.getMainWindow });
 
 	// Sketch Book - the sketch store behind the Sketch tab and `maestro-cli sketch`,
 	// gated on the `sketchBook` Encore Feature. Desktop-only: no `sketch:*`

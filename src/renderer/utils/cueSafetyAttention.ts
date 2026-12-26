@@ -100,18 +100,19 @@ export interface CueSafetyAttentionCount {
 /**
  * How many open items the Safety tab badge reports. Acknowledging the fail-open
  * warning is accepting that posture, so it stops counting; a parked escalation
- * and a quarantined delivery count until they are resolved.
+ * and a quarantined text count until they are resolved.
  */
 export function countCueSafetyAttention(input: {
 	escalations: readonly CuePendingEscalationSummary[];
-	quarantinedDeliveries: number;
+	/** Quarantined texts, however many automations each one was held back from. */
+	quarantinedItems: number;
 	susFactorFailOpen: boolean;
 	failOpenAcknowledged: boolean;
 }): CueSafetyAttentionCount {
 	const pending = pendingCueEscalations(input.escalations);
 	const failOpen = input.susFactorFailOpen && !input.failOpenAcknowledged;
 	return {
-		count: pending.length + input.quarantinedDeliveries + (failOpen ? 1 : 0),
+		count: pending.length + input.quarantinedItems + (failOpen ? 1 : 0),
 		critical: pending.some((e) => e.tier === 3),
 		failOpen,
 	};

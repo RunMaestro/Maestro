@@ -65,6 +65,7 @@ import {
 	type RunOnSourceTarget,
 } from '../../../shared/local-models/run-on';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
+import { headingSlug } from '../../../shared/markdownHeadings';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -150,6 +151,7 @@ import { hostedTargetOf, starHostedTab, updateHostedTab } from '../../services/h
 import {
 	isStationPointer,
 	liftBusyReason,
+	queueAfterLift,
 	readLiftedTo,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
@@ -429,6 +431,8 @@ export interface UseAppRemoteEventListenersDeps {
 			lastModified?: number;
 			/** Optional 1-based line to jump to once the editor mounts (deep links). */
 			pendingScrollToLine?: number;
+			/** Optional slug of the heading to land on (`open-file --heading`). */
+			pendingScrollToHeading?: string;
 		},
 		options?: { targetSessionId?: string; activate?: boolean; mediaMode?: MediaOpenMode }
 	) => void;
@@ -584,6 +588,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			mediaMode,
 			line,
 			documentChat,
+			heading,
 		}: {
 			sessionId: string;
 			filePath: string;
@@ -593,6 +598,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			line?: number;
 			/** Open the document's embedded chat after the preview is ready. */
 			documentChat?: 'voice';
+			/** Heading to land on, as text or slug (`open-file --heading`). */
+			heading?: string;
 		}) => {
 			const session = findSession(sessionId);
 			if (!session) {
@@ -645,6 +652,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							lastModified,
 							sshRemoteId,
 							pendingScrollToLine: line,
+							pendingScrollToHeading: heading ? headingSlug(heading) : undefined,
 						},
 						{ targetSessionId: sessionId, activate: !background, mediaMode }
 					);
@@ -1946,17 +1954,16 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(refusal ?? "Invalid value for field 'liftedTo'");
 					return;
 				}
-				const moved = new Set(
-					Array.isArray(patchObj.liftedQueueItemIds)
-						? patchObj.liftedQueueItemIds.filter((id): id is string => typeof id === 'string')
-						: []
-				);
+				const idsIn = (value: unknown): string[] =>
+					Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+				const moved = idsIn(patchObj.liftedQueueItemIds);
+				const kept = idsIn(patchObj.keptQueueItemIds);
 				const applyLift = (s: Session): Session => ({
 					...s,
 					...pointer.tokenSource,
 					liftedTo: pointer,
 					hostedOptOut: undefined,
-					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
+					executionQueue: queueAfterLift(s.executionQueue ?? [], moved, kept),
 				});
 				// Saved before anything leaves the queue: a refusal here removes the host's copy, so the
 				// messages must still be on this side.
@@ -1966,10 +1973,16 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					return;
 				}
 				// A moved message kept for an automatic retry waits in the host's queue now: the retry here
-				// ends, or it would send its own copy as well.
+				// ends, or it would send its own copy as well. One the host did not take waits here, held.
 				for (const tab of session.aiTabs) {
 					const heldItemId = getRetryEntry(sessionId, tab.id)?.heldItemId;
-					if (heldItemId && moved.has(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+					if (!heldItemId) continue;
+					if (moved.includes(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+					else if (kept.includes(heldItemId)) {
+						settleRetryOnHost(sessionId, tab.id, {
+							error: 'The host did not take this message when the agent moved.',
+						});
+					}
 				}
 				updateSessionWith(sessionId, applyLift);
 				reply.ok();

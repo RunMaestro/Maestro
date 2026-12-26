@@ -196,12 +196,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	}
 
 	async function onMessage(ws: WebSocket, raw: string): Promise<void> {
-		let message: Record<string, unknown>;
+		let parsed: unknown;
 		try {
-			message = JSON.parse(raw) as Record<string, unknown>;
+			parsed = JSON.parse(raw);
 		} catch {
 			return;
 		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+		const message = parsed as Record<string, unknown>;
 		const requestId = message.requestId;
 		const reply = (frame: Frame, afterSend?: () => void): void => {
 			const numbered = requestId === undefined ? frame : { ...frame, requestId };

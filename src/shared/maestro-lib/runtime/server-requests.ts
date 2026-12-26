@@ -654,6 +654,7 @@ export function createRequestHandler(
 					sessionId: value.agentId,
 					queued: value.queued,
 					...(value.notices ? { notices: value.notices } : {}),
+					...(value.refusedQueue ? { refusedQueue: value.refusedQueue } : {}),
 				}));
 			}
 			case 'rename_session':

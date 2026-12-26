@@ -8,6 +8,11 @@ import type { ManagedProcess, ProcessConfig } from '../../../main/process-manage
 import type { AgentError } from '../../../shared/types';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
+const readClaudeTurnBaseline = vi.hoisted(() => vi.fn());
+vi.mock('../../../shared/claudeCostTracker', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/claudeCostTracker')>()),
+	readClaudeTurnBaseline,
+}));
 const captureException = vi.hoisted(() => vi.fn());
 vi.mock('../../../main/utils/sentry', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/utils/sentry')>()),
@@ -93,7 +98,10 @@ const errorResult = (text: string) => new Error(`Claude Code returned an error r
 
 describe('ClaudeSdkSpawner results flagged as errors', () => {
 	beforeAll(() => initializeOutputParsers());
-	beforeEach(() => captureException.mockClear());
+	beforeEach(() => {
+		captureException.mockClear();
+		readClaudeTurnBaseline.mockReset();
+	});
 
 	it('finishes cleanly when the model answered after a denied tool call', async () => {
 		const turn = await runTurn([deniedTool, deniedResult], errorResult(ANSWER));
@@ -160,5 +168,82 @@ describe('ClaudeSdkSpawner results flagged as errors', () => {
 		expect(turn.errors[0].message).toContain('weekly limit');
 		expect(turn.exitCode).toBe(1);
 		expect(captureException).not.toHaveBeenCalled();
+	});
+
+	it('primes the resumed session cost baseline so resumed turns bill only their own delta', async () => {
+		readClaudeTurnBaseline.mockReturnValue({
+			totalCostUSD: 1.5,
+			modelUsage: {
+				'claude-sonnet-4': {
+					inputTokens: 1000,
+					outputTokens: 200,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					costUSD: 1.5,
+				},
+			},
+		});
+		const resumedResult = {
+			type: 'result',
+			subtype: 'success',
+			is_error: false,
+			result: 'Resumed answer',
+			total_cost_usd: 1.75,
+			usage: {
+				input_tokens: 100,
+				output_tokens: 50,
+				cache_read_input_tokens: 0,
+				cache_creation_input_tokens: 0,
+			},
+			modelUsage: {
+				'claude-sonnet-4': {
+					inputTokens: 1100,
+					outputTokens: 250,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					costUSD: 1.75,
+				},
+			},
+			session_id: 'prior-session',
+			queued_turn_count: 0,
+		};
+		vi.mocked(query).mockReturnValue({
+			close: vi.fn(),
+			async *[Symbol.asyncIterator]() {
+				yield resumedResult;
+			},
+		} as never);
+
+		const processes = new Map<string, ManagedProcess>();
+		const emitter = new EventEmitter();
+		const usages: Array<{ totalCostUsd?: number }> = [];
+		emitter.on('usage', (_sessionId: string, usage: { totalCostUsd?: number }) =>
+			usages.push(usage)
+		);
+		const exited = new Promise<number>((resolve) =>
+			emitter.on('exit', (_sessionId: string, code: number) => resolve(code))
+		);
+
+		new ClaudeSdkSpawner(processes, emitter, new DataBufferManager(processes, emitter), () => ({
+			pid: -1,
+			success: false,
+		})).spawn({
+			sessionId: 'claude-resume-turn',
+			toolType: 'claude-code',
+			cwd: process.cwd(),
+			command: 'claude',
+			args: [],
+			agentSessionId: 'prior-session',
+			harnessControlMode: 'native',
+			permissionMode: 'full',
+			prompt: 'Follow up',
+		});
+
+		expect(await exited).toBe(0);
+		expect(readClaudeTurnBaseline).toHaveBeenCalledWith(
+			expect.objectContaining({ resumeSessionId: 'prior-session', cwd: process.cwd() })
+		);
+		expect(usages).toHaveLength(1);
+		expect(usages[0].totalCostUsd).toBeCloseTo(0.25, 6);
 	});
 });

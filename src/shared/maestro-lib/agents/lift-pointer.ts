@@ -88,6 +88,24 @@ export function hostedTurnTargetRefusal(
 	return `"${target}" is not an agent on this host. This agent runs on a Federation host, so it can consult and delegate only to agents on the same host; an agent on a conductor's machine cannot be reached from here.`;
 }
 
+/**
+ * The local queue of an agent that just moved to its host: the messages the host took leave it, and
+ * the ones it did not take stay, held. The host's answer can be lost after it took a message, so a
+ * kept one runs only when the person resumes it: never lost, and never run twice on its own.
+ */
+export function queueAfterLift<T>(
+	queue: readonly T[],
+	movedItemIds: readonly string[],
+	keptItemIds: readonly string[]
+): T[] {
+	const moved = new Set(movedItemIds);
+	const kept = new Set(keptItemIds);
+	const idOf = (item: T): string => (item as { id?: string } | null)?.id ?? '';
+	return queue
+		.filter((item) => !moved.has(idOf(item)))
+		.map((item) => (kept.has(idOf(item)) ? { ...item, paused: true } : item));
+}
+
 /** How a peer's agent is addressed on the command line: `peer:agentId`. */
 export function peerAgentRef(peer: string, agentId: string): string {
 	return `${peer}:${agentId}`;

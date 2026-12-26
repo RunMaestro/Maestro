@@ -193,7 +193,7 @@ The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-inject
 
 While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 
-**Read the text** shows everything the screen read. **Allow once** runs the event one time, for that subscription and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running. From the CLI:
+Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows everything the screen read, new comments first, with hidden characters marked. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
 
 ```bash
 maestro-cli cue quarantine list
@@ -203,6 +203,8 @@ maestro-cli cue quarantine status   # which screen is in force now
 ```
 
 The **External events** card under **Limits** says which of these applies now: **Screened**, **Held for you**, or **Not screened** (no classifier is installed).
+
+In `standard` mode the provider asks before a tool call its own rules do not allow, and an unattended run has nobody to answer. Claude then refuses the call and carries on. Cue records such a run as **failed** and names the refused tool, so it counts toward [`failure_alert_threshold`](./maestro-cue-configuration#failure_alert_threshold). A call that a deny rule or a hook blocked does not fail the run, and neither does a file write that a `readonly` run refused.
 
 ## SusFactor screening
 

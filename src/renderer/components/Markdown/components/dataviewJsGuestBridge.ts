@@ -21,7 +21,6 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
-	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
 	SANDBOX_TO_HOST_CHANNEL,
 	parseSandboxMessage,
@@ -76,21 +75,6 @@ export interface GuestLoadFailEvent extends Event {
  * snapshot itself is JSON text this window passes to the guest unread: decoding it here froze the window.
  */
 export type DataviewJsSnapshot = DataviewQueryResponse<SandboxSnapshotPayload>;
-
-/** Why a guest was stopped (a timeout or a crash) or never ran (a failed load). */
-export type DataviewJsGuestFailure = 'timeout' | 'crashed' | 'loadFailed';
-
-/** The text a host shows for a stopped guest. */
-export function dataviewJsGuestFailureText(failure: DataviewJsGuestFailure): string {
-	switch (failure) {
-		case 'timeout':
-			return `DataviewJS: the script did not finish within ${DATAVIEW_JS_RUN_TIMEOUT_MS / 1000} seconds, so it was stopped.`;
-		case 'crashed':
-			return 'DataviewJS: the sandbox stopped unexpectedly.';
-		case 'loadFailed':
-			return 'DataviewJS: the sandbox could not load.';
-	}
-}
 
 export function requestFailed(requestId: string, message: string): SandboxHostMessage {
 	return { type: 'request.failed', requestId, message };
@@ -217,11 +201,13 @@ export interface DataviewJsSnapshotState {
 /**
  * The note's index snapshot (`dataview:jsSnapshot`), fetched while `active` (the host holds a guest slot) and
  * again, debounced like DQL blocks, on every `dataview:changed` event for the snapshot's root and host. Going
- * inactive drops the snapshot and ignores an answer still on its way.
+ * inactive drops the snapshot and ignores an answer still on its way. With `follow` false the first snapshot is
+ * the only one, so a vault that keeps changing cannot keep a one-off run from ending.
  */
 export function useDataviewJsSnapshot(
 	doc: Pick<DataviewDocumentScope, 'filePath' | 'agentId'>,
-	active: boolean
+	active: boolean,
+	follow = true
 ): DataviewJsSnapshotState {
 	const [snapshot, setSnapshot] = useState<DataviewJsSnapshot | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -260,14 +246,13 @@ export function useDataviewJsSnapshot(
 		void load();
 	}, DATAVIEW_REFRESH_DEBOUNCE_MS);
 
-	useEffect(
-		() =>
-			subscribeDataviewChanges((event) => {
-				const shown = snapshotRef.current;
-				if (shown && isDataviewChangeFor(event, shown)) scheduleReload();
-			}),
-		[scheduleReload]
-	);
+	useEffect(() => {
+		if (!follow) return;
+		return subscribeDataviewChanges((event) => {
+			const shown = snapshotRef.current;
+			if (shown && isDataviewChangeFor(event, shown)) scheduleReload();
+		});
+	}, [follow, scheduleReload]);
 
 	return { snapshot, error, snapshotRef };
 }
@@ -290,6 +275,8 @@ export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: 
 	active?: boolean;
 	/** Whether the host wants the index snapshot. False while it shows cached output instead. Default true. */
 	fetchSnapshot?: boolean;
+	/** A guest outside the window's slots: one run in the background, on one snapshot. Default false. */
+	oneOff?: boolean;
 	containerRef?: MutableRefObject<HTMLElement | null>;
 	rootMargin?: string;
 	onSettleRun?: (run: TRun) => void;
@@ -298,14 +285,16 @@ export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: 
 		doc,
 		active = true,
 		fetchSnapshot = true,
+		oneOff = false,
 		containerRef,
 		rootMargin,
 		onSettleRun,
 	} = options;
-	const [hasSlot, setHasSlot] = useState(false);
+	const [claimed, setHasSlot] = useState(false);
+	const hasSlot = active && (oneOff || claimed);
 
 	useEffect(() => {
-		if (!active) return;
+		if (!active || oneOff) return;
 		const claim = claimDataviewJsGuestSlot({
 			onGrant: () => setHasSlot(true),
 			onEvict: () => setHasSlot(false),
@@ -326,13 +315,13 @@ export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: 
 			claim.release();
 			setHasSlot(false);
 		};
-	}, [active, containerRef, rootMargin]);
+	}, [active, oneOff, containerRef, rootMargin]);
 
 	const {
 		snapshot,
 		error: snapshotError,
 		snapshotRef,
-	} = useDataviewJsSnapshot(doc, hasSlot && fetchSnapshot);
+	} = useDataviewJsSnapshot(doc, hasSlot && fetchSnapshot, !oneOff);
 	const [guestKey, setGuestKey] = useState(0);
 	const [webview, setWebview] = useState<GuestWebviewElement | null>(null);
 	const [readyGuest, setReadyGuest] = useState<GuestWebviewElement | null>(null);

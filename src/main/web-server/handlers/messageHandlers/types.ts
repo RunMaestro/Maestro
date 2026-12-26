@@ -140,6 +140,8 @@ export interface WebClientMessage {
 	switchToAgent?: boolean;
 	/** open_file_tab only: `'queue'` adds audio/video to the player paused. */
 	mediaMode?: MediaOpenMode;
+	/** open_file_tab only: the markdown heading to land on, as text or slug. */
+	heading?: string;
 	[key: string]: unknown;
 }
 

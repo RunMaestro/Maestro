@@ -34,6 +34,7 @@ export const initialState: WizardState = {
 	isReadyToProceed: false,
 	isConversationLoading: false,
 	conversationError: null,
+	conversationErrorDetails: null,
 	generatedDocuments: [],
 	currentDocumentIndex: 0,
 	isGeneratingDocuments: false,
@@ -127,6 +128,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, isConversationLoading: action.loading };
 		case 'SET_CONVERSATION_ERROR':
 			return { ...state, conversationError: action.error };
+		case 'SET_CONVERSATION_ERROR_DETAILS':
+			return { ...state, conversationErrorDetails: action.details };
 		case 'SET_GENERATED_DOCUMENTS':
 			return { ...state, generatedDocuments: action.documents };
 		case 'SET_CURRENT_DOCUMENT_INDEX':

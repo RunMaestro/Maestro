@@ -81,7 +81,7 @@ export interface DesktopLiftDeps {
 	isAgentRunning(agent: AgentRecord): boolean;
 	/** The running mirror, or null before boot started it. */
 	service(): PeerMirrorService | null;
-	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	setPointer: LiftRunDeps['setPointer'];
 	/** Move Back: make the agent an SSH agent again with the host's tabs merged in. */
 	restore(agentId: string, returned: ReturnedFromHost): Promise<void>;
 	/** The stored agent records as they are on disk (`ReturnRunDeps.readSavedAgents`). */
@@ -261,6 +261,7 @@ export async function setLiftPointerInWindow(
 	agentId: string,
 	pointer: LiftedToPointer,
 	movedQueueItemIds: string[],
+	keptQueueItemIds: string[] = [],
 	now: () => number = Date.now
 ): Promise<void> {
 	if (!win || !isWebContentsAvailable(win)) throw new Error('The Maestro window is not available');
@@ -270,6 +271,7 @@ export async function setLiftPointerInWindow(
 			{
 				liftedTo: pointer,
 				liftedQueueItemIds: movedQueueItemIds,
+				...(keptQueueItemIds.length > 0 ? { keptQueueItemIds } : {}),
 				liftBy: now() + LIFT_POINTER_TIMEOUT_MS,
 			},
 		],
@@ -342,8 +344,8 @@ export function buildDesktopLiftDeps(runtime: DesktopLiftRuntime): DesktopLiftDe
 		remoteMaestroPAvailable: ensureRemoteMaestroPProbed,
 		isAgentRunning: (agent) => isAgentBusy(agent, runtime.getProcessManager()),
 		service: runtime.service,
-		setPointer: (agentId, pointer, moved) =>
-			setLiftPointerInWindow(runtime.getMainWindow(), agentId, pointer, moved),
+		setPointer: (agentId, pointer, moved, kept) =>
+			setLiftPointerInWindow(runtime.getMainWindow(), agentId, pointer, moved, kept),
 		restore: (agentId, returned) =>
 			restoreReturnedAgentInWindow(runtime.getMainWindow(), agentId, returned),
 		readSavedAgents: async () =>

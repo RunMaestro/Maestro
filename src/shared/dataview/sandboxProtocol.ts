@@ -119,6 +119,14 @@ export interface SandboxToggleTaskMessage {
 	text: string;
 }
 
+/**
+ * The user clicked a control of its own (a button, a field) in PAINTED output, which has no script behind it:
+ * run the script in this guest, so the control works.
+ */
+export interface SandboxRunLiveMessage {
+	type: 'run.live';
+}
+
 /** A run finished rendering, or its output changed height since. */
 export interface SandboxRenderDoneMessage {
 	type: 'render.done';
@@ -178,6 +186,7 @@ export type SandboxGuestMessage =
 	| SandboxIoLoadMessage
 	| SandboxOpenLinkMessage
 	| SandboxToggleTaskMessage
+	| SandboxRunLiveMessage
 	| SandboxRenderDoneMessage
 	| SandboxRenderErrorMessage
 	| SandboxIndexReadyMessage
@@ -617,6 +626,10 @@ function parseGuestMessage(raw: unknown): SandboxGuestMessage {
 				line: readInteger(fields.line, `${type}.line`, 1),
 				text: readString(fields.text, `${type}.text`),
 			};
+		}
+		case 'run.live': {
+			readFields(raw, type, ['type']);
+			return { type };
 		}
 		case 'index.ready': {
 			const fields = readFields(raw, type, ['type', 'runId']);

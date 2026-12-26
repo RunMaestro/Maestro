@@ -2,6 +2,8 @@ import { execFile, execFileSync, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
 import { isWindows } from '../../platformDetection';
+import { cmdShellArgsRefusal, quoteCommandForCmdShell } from './windows-command';
+import { escapeCmdArgs } from './windows-shell-escape';
 // Cycle-safe: processTree only reaches back into this module from inside its
 // own function bodies, so neither module's top level depends on the other.
 import { killProcessTreeNow } from '../control/process-tree';
@@ -168,6 +170,33 @@ function resolveExecOptions(options: ExecOptions | NodeJS.ProcessEnv | undefined
  * @param cwd - Working directory for the command
  * @param options - Additional options (input for stdin, env for environment)
  */
+type PreparedExec =
+	| { ok: true; command: string; args: string[]; shell: boolean }
+	| { ok: false; error: string };
+
+/**
+ * When a Windows command requires cmd.exe (`needsWindowsShell`), quote the
+ * command path, reject arguments cmd.exe cannot pass intact (newlines,
+ * `%VAR%` pairs, carets), and escape shell metacharacters before spawning.
+ */
+function prepareExecCommand(command: string, args: string[]): PreparedExec {
+	const useShell = isWindows() && needsWindowsShell(command);
+	if (!useShell) return { ok: true, command, args, shell: false };
+	const refusal = cmdShellArgsRefusal(args);
+	if (refusal) {
+		return {
+			ok: false,
+			error: `${command} only starts through cmd.exe, which ${refusal}`,
+		};
+	}
+	return {
+		ok: true,
+		command: quoteCommandForCmdShell(command),
+		args: escapeCmdArgs(args),
+		shell: true,
+	};
+}
+
 export async function execFileNoThrow(
 	command: string,
 	args: string[] = [],
@@ -181,17 +210,22 @@ export async function execFileNoThrow(
 		return execFileWithInput(command, args, cwd, input, timeout, env);
 	}
 
-	try {
-		// On Windows, some commands need shell execution
-		// This is safe because we're executing a specific file path, not user input
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: '',
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const { stdout, stderr } = await execFileAsync(command, args, {
+	try {
+		const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
 			cwd,
 			env,
 			encoding: 'utf8',
 			maxBuffer: EXEC_MAX_BUFFER,
-			shell: useShell,
+			shell: prepared.shell,
 			timeout,
 		});
 
@@ -244,14 +278,21 @@ export async function execFileBufferNoThrow(
 	cwd?: string,
 	maxBuffer: number = EXEC_MAX_BUFFER
 ): Promise<ExecBufferResult> {
-	try {
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: Buffer.alloc(0),
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const { stdout, stderr } = await execFileAsync(command, args, {
+	try {
+		const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
 			cwd,
 			encoding: 'buffer',
 			maxBuffer,
-			shell: useShell,
+			shell: prepared.shell,
 		});
 
 		return {
@@ -301,12 +342,22 @@ export function execFileStreaming(
 	options: ExecStreamingOptions
 ): ExecStreamingHandle {
 	const { cwd, env, onChunk } = options;
-	const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			result: Promise.resolve({
+				stdout: '',
+				stderr: prepared.error,
+				exitCode: 1,
+			}),
+			cancel: () => {},
+		};
+	}
 
-	const child = spawn(command, args, {
+	const child = spawn(prepared.command, prepared.args, {
 		cwd,
 		env,
-		shell: useShell,
+		shell: prepared.shell,
 		windowsHide: true,
 		stdio: ['ignore', 'pipe', 'pipe'],
 	});
@@ -398,13 +449,20 @@ async function execFileWithInput(
 	timeout?: number,
 	env?: NodeJS.ProcessEnv
 ): Promise<ExecResult> {
-	return new Promise((resolve) => {
-		const useShell = isWindows() && needsWindowsShell(command);
+	const prepared = prepareExecCommand(command, args);
+	if (!prepared.ok) {
+		return {
+			stdout: '',
+			stderr: prepared.error,
+			exitCode: 1,
+		};
+	}
 
-		const child = spawn(command, args, {
+	return new Promise((resolve) => {
+		const child = spawn(prepared.command, prepared.args, {
 			cwd,
 			env,
-			shell: useShell,
+			shell: prepared.shell,
 			windowsHide: true,
 			stdio: ['pipe', 'pipe', 'pipe'],
 		});

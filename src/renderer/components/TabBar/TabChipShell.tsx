@@ -190,12 +190,13 @@ export function TabChipShell({
 
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
+			if (!selectEnabled || e.target !== e.currentTarget) return;
 			if (e.key === 'Enter' || e.key === ' ') {
 				e.preventDefault();
 				handleSelect();
 			}
 		},
-		[handleSelect]
+		[selectEnabled, handleSelect]
 	);
 
 	const hoverBgColor = theme.mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.08)';
@@ -205,7 +206,7 @@ export function TabChipShell({
 			return {
 				color: isActive ? theme.colors.accentForeground : theme.colors.textMain,
 				backgroundColor: isActive ? theme.colors.accent : isHovered ? hoverBgColor : 'transparent',
-				'--tw-ring-color': isDragOver ? theme.colors.accent : 'transparent',
+				'--tw-ring-color': theme.colors.accent,
 			} as React.CSSProperties;
 		}
 		return {
@@ -218,13 +219,12 @@ export function TabChipShell({
 			borderBottom: isActive ? `1px solid ${theme.colors.bgMain}` : '1px solid transparent',
 			marginBottom: isActive ? '-1px' : '0',
 			zIndex: isActive ? 1 : 0,
-			'--tw-ring-color': isDragOver ? theme.colors.accent : 'transparent',
+			'--tw-ring-color': theme.colors.accent,
 		} as React.CSSProperties;
 	}, [
 		appearance,
 		isActive,
 		isHovered,
-		isDragOver,
 		theme.colors.accentForeground,
 		theme.colors.textMain,
 		theme.colors.bgMain,
@@ -235,10 +235,10 @@ export function TabChipShell({
 
 	const rootClassName =
 		appearance === 'group'
-			? `flex items-center gap-1.5 shrink-0 px-2 py-1 mb-1 rounded-t text-xs font-medium transition-colors cursor-pointer select-none outline-none ${
+			? `flex items-center gap-1.5 shrink-0 px-2 py-1 mb-1 rounded-t text-xs font-medium transition-colors cursor-pointer select-none outline-none focus-visible:ring-2 focus-visible:ring-inset ${
 					isActive ? '' : 'max-w-[180px]'
 				} ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'ring-2 ring-inset' : ''} ${className ?? ''}`.trim()
-			: `relative flex items-center gap-1.5 px-3 py-1.5 cursor-pointer transition-all duration-150 select-none shrink-0 outline-none ${
+			: `relative flex items-center gap-1.5 px-3 py-1.5 cursor-pointer transition-all duration-150 select-none shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-inset ${
 					isDragging ? 'opacity-50' : ''
 				} ${isDragOver ? 'ring-2 ring-inset' : ''} ${className ?? ''}`.trim();
 
@@ -247,9 +247,9 @@ export function TabChipShell({
 			innerRef={setTabRef}
 			onLongPress={openOverlay}
 			data-tab-id={dataTabId ?? tabId}
-			tabIndex={appearance === 'tab' ? 0 : undefined}
-			role={appearance === 'tab' ? 'tab' : undefined}
-			aria-selected={appearance === 'tab' ? isActive : undefined}
+			tabIndex={0}
+			role="tab"
+			aria-selected={isActive}
 			className={rootClassName}
 			style={tabStyle}
 			title={title}
@@ -260,7 +260,7 @@ export function TabChipShell({
 			onMouseLeave={handleChipMouseLeave}
 			onFocus={openOverlayOnFocus ? handleMouseEnter : undefined}
 			onBlur={openOverlayOnFocus ? handleBlur : undefined}
-			onKeyDown={appearance === 'tab' ? handleKeyDown : undefined}
+			onKeyDown={handleKeyDown}
 			draggable={draggable}
 			onDragStart={handleDragStart}
 			onDrag={onDrag}
@@ -287,9 +287,11 @@ export function TabChipShell({
 
 			{closeAllowed && (isHovered || isActive) && (
 				<button
+					type="button"
 					onClick={handleCloseClick}
 					data-tab-close
-					className="p-0.5 rounded hover:bg-white/10 transition-colors shrink-0"
+					aria-label="Close tab"
+					className="p-0.5 rounded hover:bg-[var(--bg-hover-wash)] transition-colors shrink-0"
 					title={`Close tab${shortcutSuffix(closeTabKeys)}`}
 				>
 					<X className="w-3 h-3" style={{ color: theme.colors.textDim }} />

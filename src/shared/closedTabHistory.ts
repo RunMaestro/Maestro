@@ -70,6 +70,7 @@ const FILE_RUNTIME_KEYS = [
 	'navigationHistory',
 	'navigationIndex',
 	'pendingScrollToLine',
+	'pendingScrollToHeading',
 ];
 const BROWSER_RUNTIME_KEYS = ['webContentsId', 'remotePage'];
 const TERMINAL_RUNTIME_KEYS = ['exitCode', 'ptyInitialized'];

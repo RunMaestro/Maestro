@@ -29,6 +29,7 @@ import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MetricCard } from './SummaryCards';
 import { SummaryCardsSkeleton } from './ChartSkeletons';
 import { DashboardPanelState } from './DashboardPanelState';
+import { ThroughputLevelCard } from './ThroughputLevelCard';
 import { useTokenUsage } from './useTokenUsage';
 
 interface TokenSpeedCardsProps {
@@ -216,7 +217,12 @@ export const OverviewTokenSpeed = memo(function OverviewTokenSpeed({
 				onRetry={() => void refresh()}
 				testId="overview-token-speed"
 			>
-				{data && <TokenSpeedCards speed={data.speed} theme={theme} />}
+				{data && (
+					<div className="flex flex-col gap-3">
+						<TokenSpeedCards speed={data.speed} theme={theme} />
+						<ThroughputLevelCard speed={data.speed} theme={theme} />
+					</div>
+				)}
 			</DashboardPanelState>
 		</div>
 	);

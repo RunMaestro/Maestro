@@ -3,9 +3,11 @@
  * CONTENT. A note that opens unchanged shows its blocks' last output at once, without running a query or a
  * script; any edit to the note (a new content hash) runs them again.
  *
- * The output of a block can also depend on OTHER notes, which the key does not see. Those changes reach an
- * open note through `dataview:changed` (the block re-runs and the cache takes the new output), and a vault's
- * Rebuild Index drops every cached output under that vault.
+ * The output of a block can also depend on OTHER notes, which the key does not see. So each output also keeps
+ * the fingerprint of the vault it was computed from (`VaultIndex.fingerprint()`), and after showing a hit the
+ * renderer asks main whether the vault still has it (`dataview:renderCacheCheck`). A change made while the note
+ * was closed, or while Maestro was not running, therefore runs the block again. While the note is open, changes
+ * arrive as `dataview:changed`, and a vault's Rebuild Index drops every cached output under that vault.
  */
 
 import { cyrb53 } from './vendor/util/hash';
@@ -29,6 +31,85 @@ export interface DataviewRenderCacheKey {
 export interface DataviewRenderCachePutRequest<T = unknown> extends DataviewRenderCacheKey {
 	/** JSON data: a DQL response in wire form, or a {@link DataviewJsCachedOutput}. */
 	value: T;
+	/** The vault root the output was computed from, as the response named it. */
+	root: string;
+	/** The index revision the output was computed at. Main marks the output current only for that revision. */
+	revision: number;
+}
+
+/** Asks whether a block's output is still current (`dataview:renderCacheCheck`). */
+export interface DataviewRenderCacheCheckRequest extends DataviewRenderCacheKey {
+	/** The revision of the output the renderer holds, which covers one too large to keep. */
+	revision?: number;
+}
+
+/** A cached output, and when it was rendered. */
+export interface DataviewRenderCacheHit {
+	value: unknown;
+	/** When the output was rendered (ms since epoch). */
+	renderedAt: number;
+}
+
+/** What names a note to the render status and refresh requests. */
+export interface DataviewNoteRenderRequest {
+	/** Absolute path of the note. */
+	filePath: string;
+	agentId: string;
+}
+
+/** One block of a note, as the render cache holds it. */
+export interface DataviewNoteRenderBlock {
+	language: DataviewRenderKind;
+	/** 1-based line of the opening fence. */
+	line: number;
+	/** When the kept output was rendered (ms since epoch); null when none is kept. */
+	renderedAt: number | null;
+	/** Whether nothing in the vault changed since. */
+	current: boolean;
+}
+
+/** When a note's Dataview output was rendered (`maestro-cli dataview rendered`). */
+export interface DataviewNoteRenderStatus {
+	root: string;
+	/** The note's vault-relative path. */
+	path: string;
+	/** The oldest of the blocks' times, as File Preview shows it; null when no output is kept. */
+	renderedAt: number | null;
+	blocks: DataviewNoteRenderBlock[];
+}
+
+/** A refresh as main asks the renderer for it (`dataview:refreshNote`): the note, and the host it lives on. */
+export interface DataviewNoteRefreshRequest extends DataviewNoteRenderRequest {
+	sshRemoteId: string | null;
+}
+
+/** One block a refresh did not render, and why. */
+export interface DataviewNoteRefreshProblem {
+	language: DataviewRenderKind;
+	/** 1-based line of the opening fence. */
+	line: number;
+	message: string;
+}
+
+/** What the renderer did for a {@link DataviewNoteRefreshRequest}. */
+export interface DataviewNoteRefreshOutcome {
+	/** Why nothing was refreshed at all. */
+	error?: string;
+	problems: DataviewNoteRefreshProblem[];
+}
+
+/** The answer of `maestro-cli dataview refresh`: the note's render times after the refresh. */
+export interface DataviewNoteRefreshResponse extends DataviewNoteRenderStatus {
+	problems: DataviewNoteRefreshProblem[];
+}
+
+/**
+ * The one time to show for several blocks: the OLDEST, so nothing on screen is older than it says. Null when no
+ * block has a time.
+ */
+export function noteRenderedAt(times: readonly (number | null)[]): number | null {
+	const known = times.filter((time): time is number => time !== null);
+	return known.length > 0 ? Math.min(...known) : null;
 }
 
 /** What a `dataviewjs` block keeps: the guest's HTML and what the host needs to show and route it. */

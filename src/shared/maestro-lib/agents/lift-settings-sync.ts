@@ -162,6 +162,8 @@ export interface LiftSyncPlan {
 	baseline: LiftSyncBaseline;
 	/** Each pushed field's local value (what the host should end at) and the host's value now. */
 	pushed: Record<string, { local: SyncValue; host: SyncValue }>;
+	/** The fields compared here and found equal. A field that was not compared is not listed. */
+	same: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -990,6 +992,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	const pushed: LiftSyncPlan['pushed'] = {};
 	const pull: LiftSyncPull = { agent: {}, env: {}, tabs: {} };
 	const conflicts: LiftSyncConflict[] = [];
+	const same: string[] = [];
 	/** Fields never compared before whose missing value is known to be "unset", not a difference. */
 	const added = new Set<string>();
 	/**
@@ -1017,6 +1020,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 		const resolution = resolutions[id];
 		if (l === r && !(resolution?.take === 'value' && resolution.value !== l)) {
 			values[id] = toStored(l);
+			same.push(id);
 			return { decision: 'same', value: l };
 		}
 		const known = prior !== undefined && (id in prior.values || added.has(id));
@@ -1198,7 +1202,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 		}
 	}
 
-	return { pushes, pull, pulls, conflicts, baseline: { values, envKeys }, pushed };
+	return { pushes, pull, pulls, conflicts, baseline: { values, envKeys }, pushed, same };
 }
 
 /**

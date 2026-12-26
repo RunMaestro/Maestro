@@ -30,6 +30,7 @@ import { stripAnsiCodes } from '../shared/stringUtils';
 import { createAwakeClock, type AwakeClock, type AwakeTimer } from '../shared/awakeClock';
 import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
+import { showsLoginDialog, showsLoginExpiredHeader } from './login-expired';
 import { BUILT_IN_HARNESS_RULES } from '../shared/harness-rules/builtInRules';
 import { looseHeadingRegex, type HarnessDialogRule } from '../shared/harness-rules/rules';
 import {
@@ -620,6 +621,7 @@ export type TuiDriverEvent =
 	| 'account-switch-accepted'
 	| 'dialog-answered'
 	| 'startup-dialog-blocked'
+	| 'login-expired'
 	| 'bypass-accepted';
 
 export class TuiDriver extends EventEmitter {
@@ -845,14 +847,21 @@ export class TuiDriver extends EventEmitter {
 		return !this.ruleOwnsKeyboard() && this.keyboardOwner() === 'dialog';
 	}
 
+	/** claude's login dialog owns the keyboard: no wait clears it, and no turn can start. */
+	private loginDialogOwnsKeyboard(): boolean {
+		return this.unknownDialogOwnsKeyboard() && showsLoginDialog(this.readScreen());
+	}
+
 	// A dialog no rule answers: stop, leave it untouched, and name it. `option` is
 	// its highlighted option when that one quits or refuses (selectedRefusalOption).
+	// claude's login dialog is reported as the ended login it is.
 	private blockOnDialog(option: string | null): void {
 		if (this.dialogBlocked || this.exited || this.shuttingDown) return;
 		this.dialogBlocked = true;
 		this.clearReadyTimers();
 		this.cancelSubmitRetries();
-		this.emit('startup-dialog-blocked', option);
+		if (this.loginDialogOwnsKeyboard()) this.emit('login-expired');
+		else this.emit('startup-dialog-blocked', option);
 	}
 
 	private isSelectingTrust(): boolean {
@@ -1227,11 +1236,13 @@ export class TuiDriver extends EventEmitter {
 			// later, once the dialog is gone.
 			if (this.dialogInterruptions !== interruptionsBeforeTyping) return;
 			if (this.pressEnter(this.submitKeys) === 'editor') return;
-			// Refused. A later tap may find the editor back; on the last one a dialog
-			// nobody answers ends the run. A screen that is neither keeps the run going:
+			// Refused. A later tap may find the editor back, except from the login dialog
+			// this prompt's own Enter opened; on the last one any dialog nobody answers
+			// ends the run. A screen that is neither keeps the run going:
 			// resubmit() tries again, and the first-byte timeout reports it.
-			if (tap === SUBMIT_ENTER_RETRIES && this.unknownDialogOwnsKeyboard())
-				this.blockOnDialog(null);
+			const lastTap = tap === SUBMIT_ENTER_RETRIES;
+			const blocked = lastTap ? this.unknownDialogOwnsKeyboard() : this.loginDialogOwnsKeyboard();
+			if (blocked) this.blockOnDialog(null);
 		};
 		if (!this.turnStarted) this.afterPromptScreen = '';
 		let firstEnterAt = SEND_ENTER_DELAY_MS;
@@ -2097,7 +2108,12 @@ export class TuiDriver extends EventEmitter {
 			if (this.readyIsHeld()) return;
 			const owner = this.keyboardOwner();
 			if (owner === 'editor') {
-				this.emitReady();
+				if (showsLoginExpiredHeader(this.readScreen())) this.stopOnExpiredLogin();
+				else this.emitReady();
+				return;
+			}
+			if (this.loginDialogOwnsKeyboard()) {
+				this.blockOnDialog(null);
 				return;
 			}
 			// A dialog a rule answers is never unknown: it is answered, whatever the
@@ -2118,6 +2134,14 @@ export class TuiDriver extends EventEmitter {
 	/** `ready` is out, cannot come, or waits on a dialog its rule is answering. */
 	private readyIsHeld(): boolean {
 		return this.exited || this.readyEmitted || this.dialogBlocked || this.ruleOwnsKeyboard();
+	}
+
+	// The editor is up but the header says the login has ended, so the prompt could
+	// only open the login dialog. `ready` never comes.
+	private stopOnExpiredLogin(): void {
+		this.dialogBlocked = true;
+		this.clearReadyTimers();
+		this.emit('login-expired');
 	}
 
 	private emitReady(): void {

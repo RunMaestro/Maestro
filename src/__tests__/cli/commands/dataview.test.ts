@@ -28,6 +28,8 @@ import {
 	dataviewIndexRebuild,
 	dataviewIndexStatus,
 	dataviewQuery,
+	dataviewRefresh,
+	dataviewRendered,
 	dataviewTasks,
 	dataviewTrust,
 	dataviewTrusted,
@@ -101,6 +103,54 @@ describe('dataview command', () => {
 		vi.mocked(resolveOwningAgent).mockReturnValue({
 			agent: { id: 'agent-1', name: 'Vault' } as never,
 			others: [],
+		});
+	});
+
+	describe('rendered and refresh', () => {
+		const NOTE_STATUS = {
+			root: '/vault',
+			path: 'People/Pedram Amini.md',
+			renderedAt: 1_798_000_000_000,
+			blocks: [
+				{ language: 'dataview', line: 3, renderedAt: 1_798_000_000_000, current: true },
+				{ language: 'dataviewjs', line: 9, renderedAt: null, current: false },
+			],
+		};
+		const reply = (response: unknown) =>
+			mockReply({ type: 'dataview_result', success: true, response });
+
+		it('rendered prints the time of each block and whether it is current', async () => {
+			const sent = reply(NOTE_STATUS);
+			await dataviewRendered(NOTE, {});
+			expect(sent[0]).toMatchObject({ action: 'rendered', filePath: NOTE, agentId: 'agent-1' });
+			expect(logged()).toContain('Rendered: ');
+			expect(logged()).toMatch(/3\s+dataview\s.*\syes/);
+			expect(logged()).toMatch(/9\s+dataviewjs\s+not rendered\s+-/);
+		});
+
+		it('rendered prints the status under --json, and says so for a note without blocks', async () => {
+			reply(NOTE_STATUS);
+			await dataviewRendered(NOTE, { json: true });
+			expect(json()).toEqual({ success: true, ...NOTE_STATUS });
+
+			reply({ ...NOTE_STATUS, renderedAt: null, blocks: [] });
+			await dataviewRendered(NOTE, {});
+			expect(logged()).toContain(`No dataview blocks in ${NOTE}.`);
+		});
+
+		it('refresh answers the new times, and exits 1 naming each block that did not render', async () => {
+			const sent = reply({ ...NOTE_STATUS, problems: [] });
+			await dataviewRefresh(NOTE, { json: true });
+			expect(sent[0]).toMatchObject({ action: 'refresh', filePath: NOTE, agentId: 'agent-1' });
+			expect(json()).toEqual({ success: true, ...NOTE_STATUS, problems: [] });
+
+			reply({
+				...NOTE_STATUS,
+				problems: [{ language: 'dataviewjs', line: 9, message: 'x is not defined' }],
+			});
+			await expect(dataviewRefresh(NOTE, {})).rejects.toThrow('__exit__');
+			expect(errors()).toContain('Error: dataviewjs block (line 9): x is not defined');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 	});
 

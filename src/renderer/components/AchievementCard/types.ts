@@ -76,7 +76,6 @@ export interface AchievementCardViewModel {
 
 export interface BadgeHistoryRow {
 	level: number;
-	unlockedAt: number;
 	badge: ConductorBadge;
 	dateLabel: string;
 }

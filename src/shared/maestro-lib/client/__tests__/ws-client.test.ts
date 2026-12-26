@@ -447,11 +447,16 @@ describe('createWsMaestroClient', () => {
 			it('passes on the notices for queued messages the host did not accept', async () => {
 				bridge.typed.set(
 					'import_agent',
-					reply('import_agent_result', { sessionId: 'h', queued: 0, notices: ['not queued'] })
+					reply('import_agent_result', {
+						sessionId: 'h',
+						queued: 0,
+						notices: ['not queued'],
+						refusedQueue: [0, 'x'],
+					})
 				);
 				expect(await client.agents.import(input)).toEqual({
 					ok: true,
-					value: { agentId: 'h', queued: 0, notices: ['not queued'] },
+					value: { agentId: 'h', queued: 0, notices: ['not queued'], refusedQueue: [0] },
 				});
 			});
 

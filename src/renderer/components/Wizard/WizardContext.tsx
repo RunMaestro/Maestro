@@ -14,6 +14,7 @@ import type {
 	PeerAgent,
 	ToolType,
 } from '../../types';
+import type { WizardError } from './services/wizardErrorDetection';
 import { captureException } from '../../utils/sentry';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { PeerGrantField } from '../../../shared/peerAgents';
@@ -275,6 +276,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'SET_CONVERSATION_ERROR', error });
 	}, []);
 
+	const setConversationErrorDetails = useCallback((details: WizardError | null) => {
+		dispatch({ type: 'SET_CONVERSATION_ERROR_DETAILS', details });
+	}, []);
+
 	const setGeneratedDocuments = useCallback((documents: GeneratedDocument[]) => {
 		dispatch({ type: 'SET_GENERATED_DOCUMENTS', documents });
 	}, []);
@@ -418,6 +423,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setIsReadyToProceed,
 			setConversationLoading,
 			setConversationError,
+			setConversationErrorDetails,
 			setGeneratedDocuments,
 			setCurrentDocumentIndex,
 			setGeneratingDocuments,
@@ -473,6 +479,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setIsReadyToProceed,
 			setConversationLoading,
 			setConversationError,
+			setConversationErrorDetails,
 			setGeneratedDocuments,
 			setCurrentDocumentIndex,
 			setGeneratingDocuments,

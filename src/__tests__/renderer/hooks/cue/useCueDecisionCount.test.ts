@@ -53,8 +53,12 @@ describe('useCueDecisionCount', () => {
 		vi.useRealTimers();
 	});
 
-	it('counts what already waits at start: stopped events and pending paused runs only', async () => {
-		listBlocks.mockResolvedValue([{}, {}]);
+	it('counts what already waits at start: each stopped text once, and pending paused runs only', async () => {
+		listBlocks.mockResolvedValue([
+			{ subscriptionId: 'a', itemRef: 'acme/repo#1', contentHash: 'h1' },
+			{ subscriptionId: 'b', itemRef: 'acme/repo#1', contentHash: 'h1' },
+			{ subscriptionId: 'a', itemRef: 'acme/repo#2', contentHash: 'h2' },
+		]);
 		listEscalations.mockResolvedValue([
 			{ status: 'pending', tier: 2, createdAt: 1 },
 			{ status: 'aborted', tier: 2, createdAt: 2 },

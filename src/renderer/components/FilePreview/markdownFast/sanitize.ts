@@ -13,7 +13,7 @@ import DOMPurify from 'dompurify';
  *   internal `maestro-file:` protocol (resolved by the delegated click
  *   handler to the in-app file viewer) and `maestro:` deep links (routed
  *   through the in-app deep link handler).
- * - `ADD_ATTR` whitelists the two data attributes our link rewriter relies
+ * - `ADD_ATTR` whitelists the data attributes our link rewriter relies
  *   on; without these DOMPurify would strip them.
  * - `FORBID_TAGS` explicitly removes form / input / button / select /
  *   textarea / object / embed. DOMPurify keeps these by default, but a
@@ -23,7 +23,12 @@ import DOMPurify from 'dompurify';
 const PURIFY_CONFIG = {
 	ALLOWED_URI_REGEXP:
 		/^(?:(?:https?|ftp|mailto|tel|file|maestro-file|maestro):)|^[^a-z]|^[a-z+.\-]+(?:[^a-z+.\-:]|$)/i,
-	ADD_ATTR: ['target', 'data-maestro-file', 'data-maestro-image'] as string[],
+	ADD_ATTR: [
+		'target',
+		'data-maestro-file',
+		'data-maestro-heading',
+		'data-maestro-image',
+	] as string[],
 	FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea', 'object', 'embed'] as string[],
 };
 

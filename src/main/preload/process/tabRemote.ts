@@ -381,12 +381,18 @@ export function createTabRemoteApi() {
 		 * `switchToAgent: false` is the older, weaker `--no-switch` ask - stay on
 		 * the current agent, but still activate the tab inside the target one.
 		 * `mediaMode: 'queue'` adds audio/video to the player without playing it.
+		 * `heading` lands the preview on that heading of a markdown file.
 		 */
 		onRemoteOpenFileTab: (
 			callback: (
 				sessionId: string,
 				filePath: string,
-				options: { background: boolean; switchToAgent: boolean; mediaMode: MediaOpenMode }
+				options: {
+					background: boolean;
+					switchToAgent: boolean;
+					mediaMode: MediaOpenMode;
+					heading?: string;
+				}
 			) => void
 		): (() => void) =>
 			subscribeIpc(
@@ -394,12 +400,18 @@ export function createTabRemoteApi() {
 				(
 					sessionId: string,
 					filePath: string,
-					options?: { background?: boolean; switchToAgent?: boolean; mediaMode?: MediaOpenMode }
+					options?: {
+						background?: boolean;
+						switchToAgent?: boolean;
+						mediaMode?: MediaOpenMode;
+						heading?: string;
+					}
 				) =>
 					callback(sessionId, filePath, {
 						background: options?.background === true,
 						switchToAgent: options?.switchToAgent !== false,
 						mediaMode: options?.mediaMode === 'queue' ? 'queue' : 'play',
+						...(options?.heading ? { heading: options.heading } : {}),
 					})
 			),
 

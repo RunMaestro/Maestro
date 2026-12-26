@@ -132,6 +132,18 @@ describe('createHostedTurnEndFeed', () => {
 		expect(notify.mock.calls.map(([, data]) => data.status)).toEqual(['failed', 'completed']);
 	});
 
+	it('does not carry lastSender onto a new turn whose user message has no sentFrom', async () => {
+		const take = feed();
+		await take(user(HERE), started, text, ended());
+		expect(recordQuery).toHaveBeenCalledTimes(1);
+
+		await take(user(undefined), started, text, ended());
+		expect(readLastSender).not.toHaveBeenCalled();
+		// An unnamed user message keeps the older-host Cue fallback, but never credits a query here.
+		expect(notify).toHaveBeenCalledTimes(2);
+		expect(recordQuery).toHaveBeenCalledTimes(1);
+	});
+
 	it('asks the transcript who sent a turn that was already running when the link came up', async () => {
 		readLastSender.mockResolvedValue('other-mac');
 		await feed()(started, ended());

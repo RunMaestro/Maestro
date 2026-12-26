@@ -4,7 +4,6 @@ import { useWizard } from '../../WizardContext';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import { isImeComposing } from '../../../../utils/ime';
 import { getInitialQuestion } from '../../services/wizardPrompts';
-import type { WizardError } from '../../services/wizardErrorDetection';
 import { wizardDebugLogger } from '../../services/phaseGenerator';
 import { getNextFillerPhrase } from '../../services/fillerPhrases';
 import { ScreenReaderAnnouncement } from '../../ScreenReaderAnnouncement';
@@ -30,6 +29,7 @@ import {
 	useConversationAutoContinue,
 	useConversationBootstrap,
 	useConversationScrollFocus,
+	unansweredOpening,
 	useWizardConversationSend,
 	useWizardOpeningKind,
 } from './hooks';
@@ -53,11 +53,14 @@ export function ConversationScreen({
 		setIsReadyToProceed,
 		setConversationLoading,
 		setConversationError,
+		setConversationErrorDetails: setDetectedError,
 		setPlannerModel,
 		setCrewCompatible,
 		previousStep,
 		nextStep,
 	} = useWizard();
+	// Kept with the error text, so a screen that is entered again still knows both.
+	const detectedError = state.conversationErrorDetails;
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 
 	const [inputValue, setInputValue] = useState('');
@@ -69,7 +72,6 @@ export function ConversationScreen({
 	const [errorRetryCount, setErrorRetryCount] = useState(0);
 	const [streamingText, setStreamingText] = useState('');
 	const [fillerPhrase, setFillerPhrase] = useState('');
-	const [detectedError, setDetectedError] = useState<WizardError | null>(null);
 	const [thinkingContent, setThinkingContent] = useState('');
 	const [toolExecutions, setToolExecutions] = useState<ToolExecutionEvent[]>([]);
 
@@ -109,7 +111,7 @@ export function ConversationScreen({
 			setToolExecutions,
 			setErrorRetryCount,
 		}),
-		[]
+		[setDetectedError]
 	);
 
 	const plannerModel = usePlannerModel({
@@ -226,11 +228,20 @@ export function ConversationScreen({
 		void sendOpeningMessage(openingKind);
 	}, [conversationStarted, openingKind, state.conversationHistory.length, sendOpeningMessage]);
 
+	// Only when the opening is the send that failed. After a message of the user's own
+	// fails, Retry must not send the opening again behind it.
+	const retryableOpening =
+		!detectedError || detectedError.canRetry ? unansweredOpening(state.conversationHistory) : null;
+
 	const handleRetry = useCallback(() => {
 		setConversationError(null);
 		setDetectedError(null);
+		if (retryableOpening) {
+			void sendOpeningMessage(retryableOpening);
+			return;
+		}
 		inputRef.current?.focus();
-	}, [setConversationError]);
+	}, [setConversationError, setDetectedError, retryableOpening, sendOpeningMessage]);
 
 	const handleDownloadDebugLogs = useCallback(() => {
 		wizardDebugLogger.downloadLogs();
@@ -389,6 +400,7 @@ export function ConversationScreen({
 						detectedError={detectedError}
 						errorRetryCount={errorRetryCount}
 						onRetry={handleRetry}
+						retryLabel={retryableOpening ? 'Retry' : undefined}
 						onGoBack={previousStep}
 						onDownloadDebugLogs={handleDownloadDebugLogs}
 					/>

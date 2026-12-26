@@ -455,6 +455,8 @@ export interface TabStoreActions {
 	setFileTabHtmlRenderMode: (tabId: string, value: boolean) => void;
 	/** Clear the transient deep-link line jump after FilePreview has consumed it. */
 	clearFileTabPendingScrollToLine: (tabId: string) => void;
+	/** Clear the transient heading jump after FilePreview has consumed it. */
+	clearFileTabPendingScrollToHeading: (tabId: string) => void;
 }
 
 export type TabStore = TabStoreState & TabStoreActions;
@@ -926,5 +928,10 @@ export const useTabStore = create<TabStore>()((set) => ({
 		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
 			...tab,
 			pendingScrollToLine: undefined,
+		})),
+	clearFileTabPendingScrollToHeading: (tabId) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			pendingScrollToHeading: undefined,
 		})),
 }));

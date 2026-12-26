@@ -27,6 +27,7 @@ import {
 	HardDrive,
 } from 'lucide-react';
 import { useSettings } from '../../hooks/settings/useSettings';
+import { handleTablistKeyDown } from '../../utils/tablistKeys';
 import type { Theme, SettingsTab } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
@@ -172,6 +173,9 @@ function SettingsTabButton({
 	const Chevron = expanded ? ChevronDown : ChevronRight;
 	const tabButton = (
 		<button
+			type="button"
+			// One tab stop: an open parent leaves it to the child that is showing.
+			tabIndex={isActive && (selected || !expanded) ? 0 : -1}
 			{...revealActiveProps(isActive)}
 			onClick={onClick}
 			className={`flex items-center gap-2.5 ${padding} ${child ? 'text-[13px]' : 'text-sm'} text-left transition-colors cursor-pointer ${vertical ? 'w-full' : 'flex-shrink-0'} ${isActive ? 'font-bold' : 'opacity-70 hover:opacity-100'}`}
@@ -533,6 +537,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// handled by the lazy useState init above, not here.
 	useEffect(() => {
 		if (isOpen && initialTab && !initialSettingId?.startsWith('plugin-settings:')) {
+			// An active search hides the tab body, so the tab asked for would stay unseen.
+			setQueryRef.current('');
 			setActiveTab(initialTab);
 		}
 	}, [isOpen, initialTab, initialSettingId, initialNavigationRequest]);
@@ -750,7 +756,13 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							onClear={search.clear}
 						/>
 					</div>
-					<button onClick={onClose} className="cursor-pointer pl-4 pr-6">
+					<button
+						type="button"
+						onClick={onClose}
+						aria-label="Close settings"
+						title="Close settings (Esc)"
+						className="cursor-pointer pl-4 pr-6"
+					>
 						<X className="w-5 h-5 opacity-50 hover:opacity-100" />
 					</button>
 				</div>
@@ -777,9 +789,11 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						/* Horizontal tab strip above content (xs/sm) */
 						<nav
 							ref={tabNavRef}
+							role="tablist"
+							onKeyDown={handleTablistKeyDown}
+							aria-orientation="horizontal"
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-							role="tablist"
 							aria-label="Settings tabs"
 						>
 							{renderNavItems('horizontal')}
@@ -788,9 +802,11 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						/* Left Sidebar Tabs (md and up) */
 						<nav
 							ref={tabNavRef}
+							role="tablist"
+							onKeyDown={handleTablistKeyDown}
+							aria-orientation="vertical"
 							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-							role="tablist"
 							aria-label="Settings tabs"
 						>
 							{renderNavItems('vertical')}

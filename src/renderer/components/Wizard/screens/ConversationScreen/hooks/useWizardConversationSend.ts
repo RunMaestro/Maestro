@@ -39,6 +39,20 @@ const OPENING_MESSAGES: Record<WizardOpeningKind, string> = {
 		"Take a look at what's already in this folder and tell me what you make of it: what the project is, what it is built with, how it is organized, and what any planning documents, specs or task lists already cover. Then ask me only what the files cannot tell you.",
 };
 
+/**
+ * The opening the history ends with and holds no reply to, or null: the last send was
+ * that opening, and it failed (or is still running). Read from the history, so it
+ * survives a remount of the screen.
+ */
+export function unansweredOpening(
+	history: WizardConversationState['conversationHistory']
+): WizardOpeningKind | null {
+	const last = history[history.length - 1];
+	if (last?.role !== 'user') return null;
+	const kinds = Object.keys(OPENING_MESSAGES) as WizardOpeningKind[];
+	return kinds.find((kind) => OPENING_MESSAGES[kind] === last.content) ?? null;
+}
+
 interface WizardConversationSendParams {
 	state: WizardConversationState;
 	inputValue: string;
@@ -236,15 +250,17 @@ function applySendFailure(
 	setters: SendStateSetters,
 	alreadyHandled: boolean
 ): void {
+	// The onError callback carries only the text. What the error is, and whether a retry
+	// can help, comes with the result.
+	if (!result.success && result.detectedError) {
+		setters.setDetectedError(result.detectedError);
+	}
 	if (alreadyHandled) {
 		return;
 	}
 
 	if (!result.success && result.error) {
 		setConversationError(result.error);
-		if (result.detectedError) {
-			setters.setDetectedError(result.detectedError);
-		}
 		setters.setErrorRetryCount((prev) => prev + 1);
 	}
 }
@@ -507,7 +523,13 @@ export function useWizardConversationSend({
 			refs.initialQuestionAddedRef.current = true;
 
 			const continueMessage = OPENING_MESSAGES[kind];
-			addMessage(createUserMessage(continueMessage));
+			// A retry reuses the bubble already on screen. The prompt carries the message
+			// itself, so the history sent with it must not hold the same one.
+			const isRetry = unansweredOpening(state.conversationHistory) === kind;
+			const priorHistory = isRetry
+				? state.conversationHistory.slice(0, -1)
+				: state.conversationHistory;
+			if (!isRetry) addMessage(createUserMessage(continueMessage));
 			setConversationLoading(true);
 			announce(
 				kind === 'existing-docs' ? 'Analyzing existing documents...' : 'Reading your project...'
@@ -544,7 +566,7 @@ export function useWizardConversationSend({
 				let handledByOnError = false;
 				const result = await conversationManager.sendMessage(
 					continueMessage,
-					state.conversationHistory,
+					priorHistory,
 					createSendCallbacks({
 						mode: 'continue',
 						agentType: state.selectedAgent,

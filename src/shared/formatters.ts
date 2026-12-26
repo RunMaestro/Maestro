@@ -78,6 +78,14 @@ function lazyNumberFormat(
 
 /** `8:30 AM` in the user's locale. */
 const dtfLocalTime = lazyDateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+/** `Mar 5, 2026, 08:30 AM` in the user's locale. */
+const dtfLocalDateTimeWithYear = lazyDateTimeFormat(undefined, {
+	year: 'numeric',
+	month: 'short',
+	day: 'numeric',
+	hour: '2-digit',
+	minute: '2-digit',
+});
 /** `Mar 5, 8:30 AM` in the user's locale. */
 const dtfLocalDateTime = lazyDateTimeFormat(undefined, {
 	month: 'short',
@@ -852,6 +860,12 @@ export function formatTimestamp(
 	}
 }
 
+/** A moment with its year, as the File Preview stats show it (e.g., "Jan 5, 2025, 02:30 PM"). */
+export function formatDateTime(time: string | number): string {
+	const date = new Date(time);
+	return Number.isNaN(date.getTime()) ? 'Invalid Date' : dtfLocalDateTimeWithYear().format(date);
+}
+
 /**
  * `20260713-142530` - a filesystem-safe, chronologically sortable stamp for a
  * generated file name (saved chat images, exports).
@@ -895,6 +909,7 @@ export {
 	DURATION_MS,
 	DURATION_LADDER_FULL,
 	DURATION_LADDER_DAYS,
+	DURATION_LADDER_CALENDAR,
 	DURATION_LADDER_HOURS,
 } from './duration';
 export type { DurationUnit, DurationStyle, HumanizeDurationOptions } from './duration';
