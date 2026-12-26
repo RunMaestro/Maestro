@@ -4,7 +4,7 @@
  * never carries a state on its own.
  */
 
-import type { LogEntry, Session } from '../types';
+import type { Session } from '../types';
 import type { AttentionContext } from './sessionAttention';
 import type { PermissionRequestUI } from '../stores/permissionRequestStore';
 import { describeAction } from '../components/PermissionPrompt/describeRequest';
@@ -51,6 +51,11 @@ export function studioStatusIn(
 	if (session.state === 'waiting_input') return 'waiting';
 	if (context.autoRunStoppedIds?.has(id)) return 'failed';
 	if (context.stuckOutageIds.has(id) || context.autoRunResumingIds?.has(id)) return 'retrying';
+	// One chat failed and does not run again: its other chats at work do not make that less urgent.
+	const failed = session.state === 'error' || !!session.agentError;
+	if (failed && session.aiTabs.some((tab) => tab.agentError && tab.state !== 'busy')) {
+		return 'failed';
+	}
 	if (
 		context.batchSessionIds.has(id) ||
 		(context.headlessCounts?.[id] ?? 0) > 0 ||
@@ -60,7 +65,7 @@ export function studioStatusIn(
 	) {
 		return 'working';
 	}
-	if (session.state === 'error' || session.agentError) return 'failed';
+	if (failed) return 'failed';
 	if (!isActive && (context.reviewIds?.has(id) || hasUnreadVisibleTab(session.aiTabs))) {
 		return 'unread';
 	}
@@ -91,7 +96,9 @@ export function studioAttentionReason(
 		const detail = revealHiddenCharacters(describeAction(request)).text;
 		return `${toolAction(request.toolName).verb} ${detail}`;
 	}
-	const logs: LogEntry[] = session.aiTabs.flatMap((tab) => tab.logs);
-	const [only, ...others] = openRequests(logs);
-	return only && others.length === 0 ? toolAction(only).summary : 'Waiting for your answer';
+	const wants = new Set(
+		session.aiTabs.flatMap((tab) => openRequests(tab.logs)).map((tool) => toolAction(tool).summary)
+	);
+	const [only] = wants;
+	return only && wants.size === 1 ? only : 'Waiting for your answer';
 }

@@ -92,8 +92,11 @@ html[data-studio] [data-menu-selected] {
 	}
 }
 
-html[data-studio] [data-composer-popover][data-pointer-idle] {
-	pointer-events: none;
+/* A finger has no resting place, so a touch screen is never held back. */
+@media (hover: hover) {
+	html[data-studio] [data-composer-popover][data-pointer-idle] {
+		pointer-events: none;
+	}
 }
 
 /* Commands sit under the name of where they come from, which stays in view

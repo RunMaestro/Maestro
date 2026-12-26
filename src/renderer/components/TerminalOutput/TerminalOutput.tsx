@@ -477,6 +477,7 @@ import {
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { useThisComputerName } from '../../services/thisComputer';
 import { ASK_USER_QUESTION_TOOL } from '../../../shared/askUserQuestion';
 import { isArchivedConversation } from '../../utils/studioThreads';
@@ -817,6 +818,7 @@ export const TerminalOutput = memo(
 		// A conversation only this computer writes to names no one; once another computer sent a
 		// message, every message says where it came from.
 		const thisComputer = useThisComputerName();
+		const windowCtx = useWindowContextOptional();
 		const showSender = useMemo(
 			() => isSharedConversation(effectiveLogs, thisComputer),
 			[effectiveLogs, thisComputer]
@@ -1860,7 +1862,11 @@ export const TerminalOutput = memo(
 												waitingForAnswer
 													? studioWaitingLabel(
 															activeLogs,
-															isWebDesktop() ? { computer: thisComputer } : undefined
+															isWebDesktop()
+																? { computer: thisComputer }
+																: windowCtx && !windowCtx.isMainWindow
+																	? 'main window'
+																	: undefined
 														)
 													: session.busySource === 'terminal'
 														? 'Running command'

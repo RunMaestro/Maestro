@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
 import { Check, Gauge, RefreshCw, Sparkles } from 'lucide-react';
@@ -52,6 +52,9 @@ function AnchoredDropdownPortal({
 		contentKey,
 		clearOf,
 	});
+	// The filter can shorten the menu and let it grow again. Above the pill it grows upwards, so
+	// where a short one stands says nothing about its room.
+	const cap = placement === 'above' && !clearOf ? window.innerHeight - 16 : maxHeight;
 	return createPortal(
 		<div
 			ref={menuRef}
@@ -64,7 +67,7 @@ function AnchoredDropdownPortal({
 			style={{
 				left,
 				top,
-				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
+				maxHeight: Number.isFinite(cap) ? cap : undefined,
 				opacity: ready ? 1 : 0,
 				...elevatedSurfaceStyle(theme),
 			}}
@@ -169,6 +172,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
+	const [listedModels, setListedModels] = useState(availableModels.length);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
@@ -256,7 +260,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<AnchoredDropdownPortal
 								theme={theme}
 								anchorRef={modelTriggerRef}
-								contentKey={availableModels.length}
+								contentKey={listedModels}
 								ariaLabel="Choose model"
 								portalAttr="model"
 								placement={menuPlacement}
@@ -309,6 +313,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 										'model'
 									)}
 									daybreak={daybreak}
+									onListedChange={setListedModels}
 									onPick={(model) => {
 										onModelChange(model);
 										setModelMenuOpen(false);

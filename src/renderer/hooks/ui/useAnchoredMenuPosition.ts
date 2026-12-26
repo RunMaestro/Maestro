@@ -198,10 +198,11 @@ export function useAnchoredMenuPosition(
 	// callers keep the menu at opacity 0 rather than flashing it in a corner.
 	const ready = position.ready && anchor !== null && (!needsMenuSize || menuSize !== null);
 	// A menu taller than the room above the container scrolls instead of being
-	// clamped back down over it.
+	// clamped back down over it. That room, and not where the menu stands now: a
+	// short one that grows again must be able to.
 	const maxHeight =
 		clearOf && anchor && placement === 'above'
-			? Math.min(position.maxHeight, Math.max(120, anchor.top - gap - 8))
+			? Math.max(120, anchor.top - gap - 8)
 			: position.maxHeight;
 	return { ...position, maxHeight, ready };
 }

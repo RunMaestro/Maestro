@@ -31,6 +31,11 @@ describe('rankMentions', () => {
 		]);
 	});
 
+	it('finds a name by the token it inserts', () => {
+		const reviewBot = { ...agent('Review Bot', 50), value: '@Review-Bot ' } as MentionPickerItem;
+		expect(names(rankMentions([reviewBot], 'review-bot'))).toEqual(['Review Bot']);
+	});
+
 	it('falls back to loose paths, never to loose titles', () => {
 		const items = [agent('Audit log retention', 80), file('src/deep/deliver.test.ts', 40)];
 		expect(names(rankMentions(items, 'ddt'))).toEqual(['deliver.test.ts']);

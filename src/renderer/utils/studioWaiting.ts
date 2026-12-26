@@ -49,14 +49,16 @@ export function openRequests(logs: readonly LogEntry[]): string[] {
  * still open in this turn, which every client already shows as rows. Open calls
  * of different kinds leave the kind unnamed: any of them may be the one asking.
  *
- * `answerOn` is set in a browser, which cannot answer: the computer that can.
+ * `answerOn` is set where the request itself is not drawn: a browser, which cannot
+ * answer, names the computer that can, and a second window names the main one.
  */
 export function studioWaitingLabel(
 	logs: readonly LogEntry[],
-	answerOn?: { computer?: string }
+	answerOn?: { computer?: string } | 'main window'
 ): string {
 	const tools = openRequests(logs);
 	const label = `Waiting for ${tools.length === 1 ? toolAction(tools[0]).request : 'your answer'}`;
 	if (!answerOn) return label;
+	if (answerOn === 'main window') return `${label}. Answer in the main window`;
 	return `${label}. Answer in the Maestro app${answerOn.computer ? ` on ${answerOn.computer}` : ''}`;
 }

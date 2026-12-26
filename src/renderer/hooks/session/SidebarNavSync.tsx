@@ -46,6 +46,12 @@ function SidebarNavSyncInner() {
 		(s) => s.navigationSections?.some((section) => section.id === 'studioThreads') ?? true
 	);
 	const groupThreads = studio && drawsProjects && (!windowCtx || windowCtx.isMainWindow);
+	// A handful of rows, published anew with every change to the list.
+	const rowsAbove = useStoreWithEqualityFn(
+		useSidebarNavStore,
+		(s) => s.navigationSections?.find((section) => section.id === 'attention')?.rows,
+		(a, b) => a === b || JSON.stringify(a) === JSON.stringify(b)
+	);
 	const savedBookmarksCollapsed = useUIStore((s) => s.bookmarksCollapsed);
 	const bookmarksCollapsed = isPinnedSectionCollapsed(savedBookmarksCollapsed, studio);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
@@ -101,6 +107,7 @@ function SidebarNavSyncInner() {
 				pinnedOnce: studio && (!windowCtx || windowCtx.isMainWindow),
 				studioProjectFolders,
 				studioCollapsedProjects,
+				rowsAbove,
 			})
 		);
 	}, [
@@ -119,6 +126,7 @@ function SidebarNavSyncInner() {
 		windowCtx?.isMainWindow,
 		studioProjectFolders,
 		studioCollapsedProjects,
+		rowsAbove,
 		setSortedProjection,
 	]);
 

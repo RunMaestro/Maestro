@@ -359,7 +359,11 @@ export const QueuedItemsList = memo(
 				</div>
 				{onResumeQueue && filteredQueue.some((item) => item.paused) && (
 					<div data-studio-queue-held role="status" style={{ color: theme.colors.textMain }}>
-						<span>On hold. Nothing here is sent until you resume.</span>
+						<span>
+							{heldTogether
+								? 'On hold. Nothing here is sent until you resume.'
+								: 'Messages marked HELD are not sent until you resume.'}
+						</span>
 						<button type="button" onClick={onResumeQueue}>
 							Resume
 						</button>

@@ -6,7 +6,7 @@ import {
 	passesUnreadFilter,
 	resolveHiddenGroupIds,
 } from '../../utils/sidebarMembership';
-import { sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
+import { sidebarWorktreesExpanded, type SidebarRow } from '../../utils/sidebarRowOrder';
 import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import {
 	groupConversationsByProject,
@@ -43,6 +43,8 @@ export interface ComputeSortedSessionsInput {
 	studioProjectFolders?: string[];
 	/** Collapsed Studio project group keys (collapsed threads are skipped by nav). */
 	studioCollapsedProjects?: Record<string, boolean>;
+	/** Rows Studio draws above the list, under the keys they have where they live. */
+	rowsAbove?: readonly SidebarRow[];
 }
 
 /**
@@ -79,6 +81,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		pinnedOnce,
 		studioProjectFolders,
 		studioCollapsedProjects,
+		rowsAbove = [],
 	} = input;
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
@@ -240,6 +243,15 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of navUngrouped) {
 		if (!drawnUnderPinned.has(session.id)) addWithWorktrees(session, 'ungrouped');
+	}
+	// A row drawn above the list can come from a fold that has no row here. It stands on screen,
+	// so the cursor needs a place for it.
+	for (const row of rowsAbove) {
+		if (row.type !== 'session' || navIndexMap.has(row.navKey)) continue;
+		const session = sessions.find((s) => s.id === row.id);
+		if (!session) continue;
+		navSessions.push(session);
+		navIndexMap.set(row.navKey, idx++);
 	}
 
 	const isDrawn = (session: Session): boolean =>

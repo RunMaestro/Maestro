@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
@@ -15,6 +15,7 @@ export function ModelChoices({
 	defaultNote,
 	daybreak,
 	onPick,
+	onListedChange,
 	onKeyboardClose,
 }: {
 	theme: Theme;
@@ -25,6 +26,8 @@ export function ModelChoices({
 	defaultNote: string;
 	daybreak?: CodexDaybreakControl | null;
 	onPick: (model: string) => void;
+	/** How many rows the filter leaves, for a menu that has to place itself by its height. */
+	onListedChange?: (count: number) => void;
 	/** Enter chose a model, or Escape chose none. */
 	onKeyboardClose: () => void;
 }) {
@@ -65,6 +68,11 @@ export function ModelChoices({
 		}
 		return head;
 	}, [filteredModels, currentModel]);
+
+	useLayoutEffect(
+		() => onListedChange?.(displayedModels.length),
+		[displayedModels.length, onListedChange]
+	);
 
 	useEffect(() => {
 		setHighlightedModelIdx(-1);

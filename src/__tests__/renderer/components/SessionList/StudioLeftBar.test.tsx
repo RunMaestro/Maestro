@@ -6,8 +6,8 @@ import { StudioRow } from '../../../../renderer/components/SessionList/StudioRow
 import type { SessionItemDisplayPrefs } from '../../../../renderer/components/SessionItem';
 import { useStudioAttention } from '../../../../renderer/hooks/session/useStudioAttention';
 import { useStudioThreadsStore } from '../../../../renderer/stores/studioThreadsStore';
-import type { Session } from '../../../../renderer/types';
-import { studioStatusIn } from '../../../../renderer/utils/studioStatus';
+import type { LogEntry, Session } from '../../../../renderer/types';
+import { studioAttentionReason, studioStatusIn } from '../../../../renderer/utils/studioStatus';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { createMockSession } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -64,6 +64,67 @@ describe('a row says its state in words, not only by a mark', () => {
 		render(row(thread('Notes'), true));
 		expect(screen.getByRole('button', { name: /^Notes ?3h$/ })).toBeTruthy();
 	});
+});
+
+it('keeps saying who needs you while the shortcut numbers show', () => {
+	render(
+		<StudioRow
+			session={thread('Rebase', { state: 'waiting_input' })}
+			theme={mockTheme}
+			prefs={{} as SessionItemDisplayPrefs}
+			status="waiting"
+			age="3h"
+			isActive={false}
+			jumpNumber="1"
+			onSelect={vi.fn()}
+			onContextMenu={vi.fn()}
+		/>
+	);
+	expect(screen.getByRole('button', { name: /^Rebase ?Needs you ?1$/ })).toBeTruthy();
+});
+
+it('says a chat failed while another chat of the agent still works, and not once it runs again', () => {
+	const agentError = { type: 'unknown', message: 'Boom', timestamp: 1 } as Session['agentError'];
+	const agent = (failedTab: 'idle' | 'busy') =>
+		thread('Agent', {
+			state: 'error',
+			agentError,
+			aiTabs: [
+				createMockAITab({ id: 'failed', state: failedTab, agentError }),
+				createMockAITab({ id: 'working', state: 'busy' }),
+			],
+		});
+	expect(statusOf(agent('idle'))).toBe('failed');
+	expect(statusOf(agent('busy'))).toBe('working');
+});
+
+it('reads what an agent wants from each of its chats, not from the last one', () => {
+	const step = (
+		source: LogEntry['source'],
+		text: string,
+		status?: 'running' | 'completed'
+	): LogEntry => ({
+		id: `${source}-${text}`,
+		timestamp: 1,
+		source,
+		text,
+		...(status && { metadata: { toolState: { status } } }),
+	});
+	const agent = (...otherChat: LogEntry[]) =>
+		thread('Agent', {
+			state: 'waiting_input',
+			aiTabs: [
+				createMockAITab({
+					id: 'asks',
+					logs: [step('user', 'Go'), step('tool', 'Bash', 'running')],
+				}),
+				createMockAITab({ id: 'other', logs: [step('user', 'Hi'), ...otherChat] }),
+			],
+		});
+	expect(studioAttentionReason(agent(), 'waiting')).toBe('Wants to run a command');
+	expect(studioAttentionReason(agent(step('tool', 'Edit', 'running')), 'waiting')).toBe(
+		'Waiting for your answer'
+	);
 });
 
 it('says every hidden state on a collapsed project, apart from its thread count', () => {

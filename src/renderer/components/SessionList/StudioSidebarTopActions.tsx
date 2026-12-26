@@ -380,6 +380,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						<button
 							type="button"
 							data-studio-choose-folder
+							{...revealActiveProps(highlightedIndex === filteredProjects.length)}
 							onMouseEnter={() => setHighlightedIndex(filteredProjects.length)}
 							onClick={() => void handleChooseFolder()}
 							className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-xs font-medium border-t mt-1 pt-2 transition-colors"
@@ -401,6 +402,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						<button
 							type="button"
 							data-studio-new-agent
+							{...revealActiveProps(highlightedIndex === filteredProjects.length + 1)}
 							onMouseEnter={() => setHighlightedIndex(filteredProjects.length + 1)}
 							onClick={startAgent}
 							className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-xs font-medium transition-colors"

@@ -225,7 +225,7 @@ export const StudioRow = memo(function StudioRow({
 				>
 					<span data-studio-row-name>{name}</span>
 					{status && <StudioStatusMark status={status} theme={theme} />}
-					{status && !needsPerson(status) && (
+					{status && (jumpNumber || !needsPerson(status)) && (
 						<span className="sr-only">{STUDIO_STATUS_WORDS[status]}</span>
 					)}
 					{jumpNumber ? (

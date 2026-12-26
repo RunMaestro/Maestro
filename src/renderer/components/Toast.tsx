@@ -8,6 +8,7 @@ import {
 } from '../stores/notificationStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useLayerSnapshot } from '../contexts/LayerStackContext';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
@@ -455,8 +456,12 @@ interface ConversationLane {
 	dock: Element | null;
 }
 
-/** A dialog other than the review pane, which is a dialog that sits beside the thread. */
-const DIALOG_SELECTOR = '.modal-overlay:not(:has(> [data-modal-resize-key="git-diff"]))';
+/**
+ * A dialog other than the review pane, which is a dialog that sits beside the thread. One that is
+ * parked keeps its overlay in the page, hidden.
+ */
+const DIALOG_SELECTOR =
+	'.modal-overlay:not([aria-hidden="true"]):not(:has(> [data-modal-resize-key="git-diff"]))';
 
 function transcriptScroller(): Element | null {
 	let element = document.querySelector('[data-transcript-rows]')?.parentElement ?? null;
@@ -482,13 +487,14 @@ function conversationLane(): ConversationLane {
 	};
 }
 
-/** The lane once laid out, kept current while tabs or a failure bar come and go. */
+/** The lane once laid out, kept current while tabs, a failure bar or a dialog come and go. */
 function useConversationLane(
 	enabled: boolean,
 	newestToastId: string | undefined
 ): ConversationLane | null {
 	const [lane, setLane] = useState<ConversationLane | null>(null);
 	const activeSessionId = useSessionStore((s) => (enabled ? s.activeSessionId : null));
+	const layers = useLayerSnapshot();
 	useLayoutEffect(() => {
 		if (!enabled) return;
 		const measure = () =>
@@ -503,7 +509,7 @@ function useConversationLane(
 		const scroller = transcriptScroller();
 		if (scroller) observer.observe(scroller);
 		return () => observer.disconnect();
-	}, [enabled, activeSessionId, newestToastId]);
+	}, [enabled, activeSessionId, newestToastId, layers]);
 	return enabled ? lane : null;
 }
 

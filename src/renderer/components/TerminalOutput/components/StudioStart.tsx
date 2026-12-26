@@ -8,30 +8,33 @@ import { stripMarkdown } from '../../../../shared/markdown';
 import {
 	getSessionActivityTimestamp,
 	isArchivedConversation,
-	projectFolderKey,
+	projectPlacement,
 	studioActivityAge,
 } from '../../../utils/studioThreads';
 import { StudioChangesCard } from './StudioChangesCard';
 
 const RECENT = 3;
 
-const rootOf = (session: Session) =>
-	projectFolderKey(session.worktreeOf || session.projectRoot || session.cwd || '');
-
-/** Where a thread ended: the last thing it said, on one line. */
-function lastSentence(session: Session): string {
-	const answers = session.aiTabs
-		.flatMap((tab) => tab.logs)
-		.filter((log) => log.source === 'stdout' || log.source === 'ai');
-	const last = answers[answers.length - 1];
+/** Where a thread ended: the last thing it said, on one line, and the chat it said it in. */
+function lastSentence(session: Session): { said: string; tabId?: string } {
+	let last: { text: string; timestamp: number; tabId: string } | undefined;
+	for (const tab of session.aiTabs) {
+		if (tab.hidden) continue;
+		const answers = tab.logs.filter((log) => log.source === 'stdout' || log.source === 'ai');
+		const answer = answers[answers.length - 1];
+		if (answer && (!last || answer.timestamp > last.timestamp)) {
+			last = { text: answer.text, timestamp: answer.timestamp, tabId: tab.id };
+		}
+	}
 	const lines = last ? stripMarkdown(last.text).trim().split(/\n+/) : [];
-	return lines[lines.length - 1]?.trim() ?? '';
+	return { said: lines[lines.length - 1]?.trim() ?? '', tabId: last?.tabId };
 }
 
 /** This project's newest threads at rest. Work that runs, waits or failed has its own place. */
 function restingHere(sessions: readonly Session[], sessionId: string): Session[] {
 	const here = sessions.find((session) => session.id === sessionId);
 	if (!here) return [];
+	const project = projectPlacement(here).key;
 	return sessions
 		.filter(
 			(session) =>
@@ -40,7 +43,7 @@ function restingHere(sessions: readonly Session[], sessionId: string): Session[]
 				!session.agentError &&
 				!session.isPianola &&
 				!isArchivedConversation(session) &&
-				rootOf(session) === rootOf(here)
+				projectPlacement(session).key === project
 		)
 		.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a))
 		.slice(0, RECENT);
@@ -66,8 +69,8 @@ export const StudioStart = memo(function StudioStart({
 		for (const id of unreadIds ? unreadIds.split(',') : []) requestPrefetchSession(id);
 	}, [unreadIds]);
 	const ended = recent.flatMap((session) => {
-		const said = lastSentence(session);
-		return said ? [{ session, said }] : [];
+		const { said, tabId } = lastSentence(session);
+		return said ? [{ session, said, tabId }] : [];
 	});
 
 	return (
@@ -76,12 +79,12 @@ export const StudioStart = memo(function StudioStart({
 			{ended.length > 0 && (
 				<section aria-label="Where the last threads here ended">
 					<h3>Where the last threads here ended</h3>
-					{ended.map(({ session, said }) => (
+					{ended.map(({ session, said, tabId }) => (
 						<button
 							key={session.id}
 							type="button"
 							title={`${session.name}, ${studioActivityAge(getSessionActivityTimestamp(session))} ago`}
-							onClick={() => jumpToAgent(session.id)}
+							onClick={() => jumpToAgent(session.id, { tabId })}
 						>
 							<span>{said}</span>
 							<small>{session.name}</small>
