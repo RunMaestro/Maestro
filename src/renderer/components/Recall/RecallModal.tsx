@@ -942,7 +942,13 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 									>
 										<div className="flex items-center gap-2 text-xs min-w-0">
-											{!studio && (
+											{studio ? (
+												// The heading above names the thread for the eye; an option is read alone.
+												<span className="sr-only">
+													{message.agentName}
+													{message.tabName !== message.agentName && `, ${message.tabName}`}
+												</span>
+											) : (
 												<>
 													<span
 														className="font-medium truncate"

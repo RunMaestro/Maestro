@@ -34,9 +34,11 @@ export function ComposerPopoverFrame({
 	children,
 }: ComposerPopoverFrameProps) {
 	// A menu that opens under a resting pointer must not take its selection from
-	// it. Studio ignores the pointer (studio.css) until it really moves.
+	// it. Studio ignores the pointer (studio.css) until it really moves, or until a
+	// tap or click, which need not move first.
 	const [pointerIdle, setPointerIdle] = useState(true);
 	useEventListener('pointermove', () => setPointerIdle(false), { enabled: pointerIdle });
+	useEventListener('pointerdown', () => setPointerIdle(false), { enabled: pointerIdle });
 	return (
 		<div
 			className={`absolute bottom-full rounded-lg overflow-hidden ${className}`}

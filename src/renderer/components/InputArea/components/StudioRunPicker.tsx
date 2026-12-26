@@ -201,6 +201,7 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 	switcherKeys,
 }: StudioRunPickerProps) {
 	const [open, setOpen] = useState(false);
+	const [listedModels, setListedModels] = useState(0);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const canSwitch = !!session && session.toolType !== 'terminal';
@@ -296,6 +297,7 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 								: `${agentName} decides`
 						}
 						daybreak={daybreak}
+						onListedChange={setListedModels}
 						onPick={onModelChange}
 						onKeyboardClose={close}
 					/>
@@ -352,7 +354,13 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 			</button>
 			{open &&
 				createPortal(
-					<RunPanel theme={theme} anchorRef={triggerRef} panelRef={panelRef}>
+					<RunPanel
+						theme={theme}
+						anchorRef={triggerRef}
+						panelRef={panelRef}
+						// What changes its height: the filter, and the efforts another agent or model offers.
+						contentKey={`${provider}:${listedModels}:${availableEfforts.length}`}
+					>
 						{sections}
 					</RunPanel>,
 					document.body
@@ -365,17 +373,20 @@ function RunPanel({
 	theme,
 	anchorRef,
 	panelRef,
+	contentKey,
 	children,
 }: {
 	theme: Theme;
 	anchorRef: React.RefObject<HTMLButtonElement>;
 	panelRef: React.RefObject<HTMLDivElement>;
+	contentKey: string;
 	children: ReactNode;
 }) {
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(panelRef, anchorRef, {
 		placement: 'above',
 		align: 'end',
 		gap: 6,
+		contentKey,
 		clearOf: COMPOSER_CARD,
 	});
 	return (

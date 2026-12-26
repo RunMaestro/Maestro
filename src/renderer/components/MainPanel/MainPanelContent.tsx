@@ -1001,13 +1001,12 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	}, [refreshFileTree, activeSession.id]);
 	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
 
-	return (
+	const content = (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
 		/* Content wrapper: always-rendered relative container so terminal overlay covers
 		     only the content area. Terminal sessions are mounted here regardless of whether
 		     file preview, AI output, or terminal is active. */
 		<div className="flex-1 min-h-0 overflow-hidden relative flex flex-col">
-			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
 			{/* Tiling drop-zone overlay: inert (click-through) until a tab drag begins,
 			    then hit-tests the panel to tile the dropped tab. Sits above the content
 			    (z-30) and below modal layers. Reads/writes only the tiling dataTransfer
@@ -1541,6 +1540,15 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 				);
 			})}
 		</div>
+	);
+
+	return (
+		<>
+			{/* Without a message box to stand above, it stands above the content, where a browser
+			    tab or a terminal cannot cover it. */}
+			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
+			{content}
+		</>
 	);
 });
 
