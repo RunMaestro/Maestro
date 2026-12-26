@@ -39,7 +39,7 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 	// read here instead: when a turn rests, and again after the review closes.
 	const readsItself = usePhoneLayout();
 	const reviewing = useModalStore(selectModalOpen('gitDiff'));
-	const [read, setRead] = useState<{ path: string }[]>();
+	const [read, setRead] = useState<{ path: string; renamedTo?: string }[]>();
 	useEffect(() => {
 		if (!readsItself || reviewing) return;
 		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
@@ -54,7 +54,11 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 			live = false;
 		};
 	}, [readsItself, reviewing, edited, sessionId]);
-	const uncommitted = readsItself ? read : getFileDetails(sessionId)?.fileChanges;
+	const changes: readonly { path: string; renamedTo?: string }[] | undefined = readsItself
+		? read
+		: getFileDetails(sessionId)?.fileChanges;
+	// A renamed file goes by the name it has now.
+	const uncommitted = changes?.map((file) => ({ path: file.renamedTo ?? file.path }));
 	if (!uncommitted?.length) return null;
 	const own = uncommitted.filter((file) => isEditedPath(edited, file.path));
 	const others = uncommitted.length - own.length;

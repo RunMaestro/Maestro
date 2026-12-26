@@ -1,3 +1,7 @@
+import { randomUUID } from 'crypto';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import type { SshRemoteConfig } from '../../shared/types';
 import { execGit, execShellRemote } from '../utils/remote-git';
@@ -14,6 +18,9 @@ export interface GitActionResult {
 	success: boolean;
 	error?: string;
 }
+
+/** Windows takes 32 KB of command line, and an SSH command has to fit in one too. */
+const PATH_ARGS_MAX_BYTES = 24 * 1024;
 
 export type GitPathAction = 'stage' | 'unstage' | 'revert';
 
@@ -242,8 +249,68 @@ async function commitGitAllRemote(
 	return secondPass ?? { success: false, committed: false, error: 'git commit failed' };
 }
 
+/** What a commit takes with it: a list too long for a command line goes through a file. */
+async function commitSelected(target: GitActionTarget, message: string, selected: string[]) {
+	const chunks = chunkFilesByShellBytes(selected, PATH_ARGS_MAX_BYTES);
+	if (chunks.length === 1) return run(target, ['commit', '-m', message, '--', ...selected]);
+	const name = `maestro-commit-${randomUUID()}`;
+	const { sshRemote } = target;
+	const file = sshRemote ? `/tmp/${name}` : path.join(os.tmpdir(), name);
+	const remove = () =>
+		sshRemote
+			? execShellRemote(`rm -f ${file}`, sshRemote, { includeNodeVersionManagers: false })
+			: fs.rm(file, { force: true });
+	try {
+		if (sshRemote) {
+			for (const chunk of chunks) {
+				const written = await execShellRemote(
+					`printf '%s\\0' ${chunk.map(shellEscape).join(' ')} >> ${file}`,
+					sshRemote,
+					{ includeNodeVersionManagers: false, retryOnStale: false }
+				);
+				if (written.exitCode !== 0) return written;
+			}
+		} else {
+			await fs.writeFile(file, selected.join('\0'));
+		}
+		return await run(target, [
+			'commit',
+			'-m',
+			message,
+			`--pathspec-from-file=${file}`,
+			'--pathspec-file-nul',
+		]);
+	} finally {
+		await remove();
+	}
+}
+
 /**
- * Commit only these files, each as it is on disk now. Whatever else is staged
+ * A merge or cherry-pick in progress is committed as a whole: Git takes no list of
+ * files then. So the list has to name all of it, or the commit is refused.
+ */
+async function missingFromMerge(
+	target: GitActionTarget,
+	selected: string[]
+): Promise<{ error?: string }> {
+	const [prefix, staged] = await Promise.all([
+		run(target, ['rev-parse', '--show-prefix']),
+		run(target, ['diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD']),
+	]);
+	if (prefix.exitCode !== 0) return failure(prefix, 'rev-parse');
+	if (staged.exitCode !== 0) return failure(staged, 'diff');
+	const chosen = new Set(selected.map((file) => prefix.stdout.trim() + file));
+	const missing = staged.stdout.split('\0').filter((file) => file && !chosen.has(file));
+	if (missing.length === 0) return {};
+	const named =
+		missing.slice(0, 5).join(', ') + (missing.length > 5 ? ` and ${missing.length - 5} more` : '');
+	return {
+		error: `A merge is in progress, and Git commits a merge as a whole. Not selected: ${named}`,
+	};
+}
+
+/**
+ * Commit exactly these files, each as it is on disk now. Whatever else is staged
  * stays staged and out of the commit.
  */
 export async function commitGitPaths(
@@ -256,25 +323,51 @@ export async function commitGitPaths(
 	}
 	const selected = repositoryPaths(target, paths);
 	if (typeof selected === 'string') return { success: false, committed: false, error: selected };
+	const chunks = chunkFilesByShellBytes(selected, PATH_ARGS_MAX_BYTES);
+	const inProgress = await Promise.all(
+		['MERGE_HEAD', 'CHERRY_PICK_HEAD'].map((ref) =>
+			run(target, ['rev-parse', '--quiet', '--verify', ref])
+		)
+	);
+	const merging = inProgress.some(({ exitCode }) => exitCode === 0);
+	if (merging) {
+		const { error } = await missingFromMerge(target, selected);
+		if (error) return { success: false, committed: false, error };
+	}
 	// `commit -- paths` takes tracked files straight from disk, but Git has to be
-	// told about new ones first. Adding only those also keeps a staged deletion
-	// working: its path no longer matches anything `add` could find.
-	const untracked = await run(target, [
-		'ls-files',
-		'--others',
-		'--exclude-standard',
-		'-z',
-		'--',
-		...selected,
-	]);
-	if (untracked.exitCode !== 0) return { ...failure(untracked, 'ls-files'), committed: false };
-	const newFiles = untracked.stdout.split('\0').filter(Boolean);
-	if (newFiles.length) {
-		const add = await run(target, ['add', '--', ...newFiles]);
+	// told about new ones first, and in a merge about every change. Adding only
+	// those also keeps a staged deletion working: its path no longer matches
+	// anything `add` could find.
+	const toAdd = new Set<string>();
+	for (const chunk of chunks) {
+		const lists = await Promise.all([
+			run(target, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...chunk]),
+			...(merging
+				? [run(target, ['diff', '--name-only', '--relative', '--no-renames', '-z', '--', ...chunk])]
+				: []),
+		]);
+		for (const list of lists) {
+			if (list.exitCode !== 0) return { ...failure(list, 'ls-files'), committed: false };
+			for (const file of list.stdout.split('\0')) if (file) toAdd.add(file);
+		}
+	}
+	for (const chunk of chunkFilesByShellBytes([...toAdd], PATH_ARGS_MAX_BYTES)) {
+		const add = await run(target, ['add', '-A', '--', ...chunk]);
 		if (add.exitCode !== 0) return { ...failure(add, 'add'), committed: false };
 	}
-	const commit = await run(target, ['commit', '-m', message, '--', ...selected]);
-	if (commit.exitCode !== 0) return { ...failure(commit, 'commit'), committed: false };
+	const commit = merging
+		? await run(target, ['commit', '-m', message])
+		: await commitSelected(target, message, selected);
+	if (commit.exitCode !== 0) {
+		// Somebody else may have committed these files while the dialog was open.
+		for (const chunk of chunks) {
+			const left = await run(target, ['status', '--porcelain', '--', ...chunk]);
+			if (left.exitCode !== 0 || left.stdout.trim()) {
+				return { ...failure(commit, 'commit'), committed: false };
+			}
+		}
+		return { success: true, committed: false };
+	}
 	const hash = await run(target, ['rev-parse', '--short', 'HEAD']);
 	return {
 		success: true,

@@ -40,8 +40,11 @@ export interface GitRunCommandResult {
  * Represents a file change from git status output
  */
 interface GitFileStatus {
+	/** For a rename or copy, the name it had before. */
 	path: string;
 	status: string;
+	/** The name a rename or copy has now. */
+	renamedTo?: string;
 }
 
 /**
@@ -96,9 +99,9 @@ export function parseGitStatusPorcelain(stdout: string): GitFileStatus[] {
 		// Porcelain format: XY PATH or XY PATH -> NEWPATH (for renames)
 		// XY is exactly 2 characters, followed by a space, then the path
 		const status = line.substring(0, 2);
-		const path = line.substring(3).split(' -> ')[0]; // Handle renames
+		const [path, renamedTo] = line.substring(3).split(' -> ');
 
-		files.push({ path, status });
+		files.push(renamedTo ? { path, status, renamedTo } : { path, status });
 	}
 
 	return files;

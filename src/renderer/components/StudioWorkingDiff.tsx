@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Theme } from '../types';
-import { parseGitDiff } from '../utils/gitDiffParser';
+import { decodePatchPath, parseGitDiff } from '../utils/gitDiffParser';
 import { editedPaths, isEditedPath } from '../utils/threadChanges';
 import { gitService, type GitStatus } from '../services/git';
 import { useGitDetail } from '../contexts/GitStatusContext';
@@ -61,7 +61,13 @@ export function StudioWorkingDiff({
 		const map = new Map<string, 'staged' | 'partly staged'>();
 		for (const file of status?.files ?? []) {
 			if (file.status[0] === ' ' || file.status[0] === '?') continue;
-			map.set(file.path, file.status[1] === ' ' ? 'staged' : 'partly staged');
+			// The review lists both names of a rename, and a commit needs both.
+			if (file.status[0] === 'R') map.set(decodePatchPath(file.path, '') ?? file.path, 'staged');
+			const name = file.renamedTo ?? file.path;
+			map.set(
+				decodePatchPath(name, '') ?? name,
+				file.status[1] === ' ' ? 'staged' : 'partly staged'
+			);
 		}
 		return map;
 	}, [status]);

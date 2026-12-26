@@ -21,6 +21,8 @@ export interface GitStatus {
 	files: Array<{
 		path: string;
 		status: string;
+		/** The name a rename or copy has now. */
+		renamedTo?: string;
 	}>;
 	branch?: string;
 	/** Git reported the directory is not inside a repo (its `.git` is gone). */
@@ -44,7 +46,7 @@ export interface GitInfo {
 	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
 	numstatStdout?: string;
 	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
-	files?: Array<{ path: string; status: string }>;
+	files?: Array<{ path: string; status: string; renamedTo?: string }>;
 	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
 	numstatFiles?: GitNumstat['files'];
 	notARepo?: boolean;

@@ -60,7 +60,7 @@ describe('gitUtils', () => {
 		it('parses renamed files', () => {
 			const output = 'R  old-name.ts -> new-name.ts\n';
 			const result = parseGitStatusPorcelain(output);
-			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ' }]);
+			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ', renamedTo: 'new-name.ts' }]);
 		});
 
 		it('parses deleted files', () => {

@@ -32,11 +32,12 @@ export function buildSyntheticGitDiff(
 }
 
 /**
- * Decode a git patch path token and validate its expected prefix (`a/` or `b/`).
+ * Decode a git path token and validate its expected prefix: `a/` or `b/` in a
+ * patch, none in `git status`.
  * Git quotes non-ASCII bytes and control characters in patch headers.
  * Returns `null` if the token is malformed or does not carry `expectedPrefix`.
  */
-function decodePatchPath(token: string, expectedPrefix: 'a/' | 'b/'): string | null {
+export function decodePatchPath(token: string, expectedPrefix: 'a/' | 'b/' | ''): string | null {
 	let decoded: string;
 	if (!token.startsWith('"')) {
 		decoded = token;
