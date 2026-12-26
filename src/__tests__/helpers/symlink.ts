@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isWindows } from '../../shared/platformDetection';
 
 function probeFileSymlink(): boolean {
 	// A CI machine without the right must fail loudly instead of skipping coverage.
@@ -10,7 +11,7 @@ function probeFileSymlink(): boolean {
 		fs.symlinkSync('target', path.join(dir, 'link'), 'file');
 		return true;
 	} catch (error) {
-		if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+		if (isWindows() && (error as NodeJS.ErrnoException).code === 'EPERM') {
 			return false;
 		}
 		throw error;

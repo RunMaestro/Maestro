@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import * as fs from 'fs';
+import fsModule, * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -248,6 +248,23 @@ describe('data-dir lock', () => {
 			expect(result.lock.verify()).toEqual({ ok: true });
 			// The write renewed the lease, so a second Maestro is refused again.
 			expect(acquireDataDirLock(paths, 'tui', deps(200)).ok).toBe(false);
+		});
+
+		it('fails when its own lock is late and cannot be renewed on disk', () => {
+			const result = acquireDataDirLock(paths, 'tui', deps(100));
+			if (!result.ok) throw new Error('expected a lock');
+			now += RUNTIME_LOCK_SPEC.staleMs + 1;
+			const rename = vi.spyOn(fsModule, 'renameSync').mockImplementation(() => {
+				throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+			});
+			try {
+				expect(result.lock.verify()).toEqual({
+					ok: false,
+					reason: 'The lock on this data directory could not be renewed.',
+				});
+			} finally {
+				rename.mockRestore();
+			}
 		});
 
 		it('is ok after the system clock was corrected, which moves the computed boot time', () => {
