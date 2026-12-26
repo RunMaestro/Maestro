@@ -72,8 +72,8 @@ export function AboutModal({
 	const stackRef = useRef<HTMLDivElement>(null);
 	const cardRef = useRef<HTMLDivElement>(null);
 	const timelineHeight = useMemo(
-		() => theatreTimelineHeight(autoRunStats.badgeHistory),
-		[autoRunStats.badgeHistory]
+		() => theatreTimelineHeight(autoRunStats.badgeHistory, autoRunStats.currentBadgeLevel),
+		[autoRunStats.badgeHistory, autoRunStats.currentBadgeLevel]
 	);
 	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, cardRef, timelineHeight);
 	const { standing, loading: standingLoading } = useLeaderboardStanding(leaderboardRegistration);
