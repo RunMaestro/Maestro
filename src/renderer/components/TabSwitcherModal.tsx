@@ -17,12 +17,13 @@ import {
 	resolveGaugeTokenStats,
 } from '../utils/contextUsage';
 import { getExtensionColor } from '../utils/extensionColors';
-import { getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
+import { aiTabRowStatus, getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { useWizardActiveTabs } from '../contexts/InlineWizardContext';
 import { isWizardTab } from '../utils/wizardActivity';
 import { WizardIndicator } from './SessionList/WizardIndicator';
 import { getBrowserTabLabel } from '../utils/browserTabPersistence';
 import { logger } from '../utils/logger';
+import { CornerDot } from './ui/CornerDot';
 import { SearchPaletteModal } from './ui/SearchPaletteModal';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { getTabKindColor } from './TabBar/tabBarUtils';
@@ -194,25 +195,26 @@ function ContextGauge({
 
 interface PhoneTabRowProps {
 	theme: Theme;
-	/** Kind glyph (chat bubble, file, terminal, globe). Replaced by a pulsing dot while busy. */
+	/** Kind glyph (chat bubble, file, terminal, globe). Replaced by a pulsing dot while busy, dotted when unread. */
 	icon: React.ReactNode;
 	name: string;
 	isActive: boolean;
-	isBusy: boolean;
+	/** AI tabs only; null for every other kind of tab. */
+	status: ReturnType<typeof aiTabRowStatus>;
 	starred: boolean;
 	onSelect: () => void;
 }
 
 /**
- * One row of the PHONE tab switcher: kind glyph (or a busy dot), the name, a
- * star. Nothing else. The desktop rows carry a session-id pill, token and cost
- * totals, a context gauge, and a hotkey number; at 390px those crowded out the
- * one thing the row exists to show, and a phone has no keyboard for the hotkey
- * the number advertises. The active tab is marked with an accent rail rather
- * than the keyboard-selection highlight, which only means something with arrow
- * keys to move it.
+ * One row of the PHONE tab switcher: kind glyph (or a busy dot, or an unread pip
+ * on the glyph), the name, a star. Nothing else. The desktop rows carry a
+ * session-id pill, token and cost totals, a context gauge, and a hotkey number;
+ * at 390px those crowded out the one thing the row exists to show, and a phone
+ * has no keyboard for the hotkey the number advertises. The active tab is marked
+ * with an accent rail rather than the keyboard-selection highlight, which only
+ * means something with arrow keys to move it.
  */
-function PhoneTabRow({ theme, icon, name, isActive, isBusy, starred, onSelect }: PhoneTabRowProps) {
+function PhoneTabRow({ theme, icon, name, isActive, status, starred, onSelect }: PhoneTabRowProps) {
 	return (
 		<button
 			type="button"
@@ -225,14 +227,17 @@ function PhoneTabRow({ theme, icon, name, isActive, isBusy, starred, onSelect }:
 				backgroundColor: isActive ? `${theme.colors.accent}1a` : 'transparent',
 			}}
 		>
-			<span className="shrink-0 w-5 h-5 flex items-center justify-center" aria-hidden="true">
-				{isBusy ? (
+			<span className="relative shrink-0 w-5 h-5 flex items-center justify-center">
+				{status === 'busy' ? (
 					<span
 						className="w-2.5 h-2.5 rounded-full animate-pulse"
 						style={{ backgroundColor: theme.colors.warning }}
 					/>
 				) : (
 					icon
+				)}
+				{status === 'unread' && (
+					<CornerDot color={theme.colors.error} size="md" title="New messages" />
 				)}
 			</span>
 			<span className="flex-1 min-w-0 truncate text-base font-medium">{name}</span>
@@ -257,24 +262,26 @@ function phoneRowFor(
 	const { theme } = ctx;
 	const iconClass = 'w-4 h-4';
 	switch (item.type) {
-		case 'open':
+		case 'open': {
+			const isActive = item.tab.id === ctx.activeTabId;
 			return {
 				key: item.tab.id,
 				icon: (
 					<MessageSquare className={iconClass} style={{ color: getTabKindColor('ai', theme) }} />
 				),
 				name: getTabDisplayName(item.tab),
-				isActive: item.tab.id === ctx.activeTabId,
-				isBusy: item.tab.state === 'busy',
+				isActive,
+				status: aiTabRowStatus(item.tab, isActive),
 				starred: !!item.tab.starred,
 			};
+		}
 		case 'file':
 			return {
 				key: item.tab.id,
 				icon: <FileText className={iconClass} style={{ color: getTabKindColor('file', theme) }} />,
 				name: item.tab.name,
 				isActive: item.tab.id === ctx.activeFileTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'terminal':
@@ -285,7 +292,7 @@ function phoneRowFor(
 				),
 				name: item.tab.name || 'Terminal',
 				isActive: item.tab.id === ctx.activeTerminalTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'browser':
@@ -294,7 +301,7 @@ function phoneRowFor(
 				icon: <Globe className={iconClass} style={{ color: getTabKindColor('browser', theme) }} />,
 				name: getBrowserTabLabel(item.tab),
 				isActive: item.tab.id === ctx.activeBrowserTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'named':
@@ -303,7 +310,7 @@ function phoneRowFor(
 				icon: <MessageSquare className={iconClass} style={{ color: theme.colors.textDim }} />,
 				name: item.session.sessionName,
 				isActive: false,
-				isBusy: false,
+				status: null,
 				starred: !!item.session.starred,
 			};
 	}
@@ -857,7 +864,7 @@ export function TabSwitcherModal({
 								icon={row.icon}
 								name={row.name}
 								isActive={row.isActive}
-								isBusy={row.isBusy}
+								status={row.status}
 								starred={row.starred}
 								onSelect={() => handleSelectByIndex(i)}
 							/>
@@ -882,7 +889,7 @@ export function TabSwitcherModal({
 
 						if (item.type === 'open') {
 							const { tab } = item;
-							const isActive = tab.id === activeTabId;
+							const status = aiTabRowStatus(tab, tab.id === activeTabId);
 							const uuidPill = getUuidPill(tab.agentSessionId);
 							const contextPct = getContextPercentage(tab, agentId as ToolType);
 							const cost = tab.usageStats?.totalCostUsd || 0;
@@ -899,12 +906,26 @@ export function TabSwitcherModal({
 									onSelect={() => handleSelectByIndex(i)}
 									indicator={
 										<div className="flex-shrink-0 w-2 h-2">
-											{tab.state === 'busy' ? (
+											{status === 'busy' ? (
 												<div
 													className="w-2 h-2 rounded-full animate-pulse"
 													style={{ backgroundColor: theme.colors.warning }}
 												/>
-											) : isActive ? (
+											) : status === 'unread' ? (
+												<div
+													className="w-2 h-2 rounded-full"
+													data-tab-unread
+													style={{
+														backgroundColor: theme.colors.error,
+														// The selected row is filled with the accent, which Studio
+														// also gives this dot: the ring keeps it visible there.
+														boxShadow: isSelected
+															? `0 0 0 1.5px ${theme.colors.accentForeground}`
+															: undefined,
+													}}
+													title="New messages"
+												/>
+											) : status === 'active' ? (
 												<div
 													className="w-2 h-2 rounded-full"
 													style={{ backgroundColor: theme.colors.success }}
