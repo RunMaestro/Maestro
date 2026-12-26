@@ -335,6 +335,11 @@ describe('createProcessLock', () => {
 			// One refusal is waited out; a guard that stays unreadable leaves the beat to the next one.
 			const beat = refusals === 1 ? now : now - 1_000;
 			expect(written().heartbeatAt).toBe(new Date(beat).toISOString());
+
+			// The guard that could not be released is not left in the way of the next beat.
+			now += 1_000;
+			expect(lock.touch('a')).toBe('held');
+			expect(written().heartbeatAt).toBe(new Date(now).toISOString());
 		});
 
 		// An older Maestro creates the lock in place, so it is empty for a moment.

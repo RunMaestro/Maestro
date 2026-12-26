@@ -324,13 +324,19 @@ function isHeldBy(lockPath: string, instanceId: string): boolean {
 	}
 }
 
+/** Locks this process could not release, by path: they are still there and still ours. */
+const unreleased = new Map<string, string>();
+
 function releaseLock(lockPath: string, instanceId: string): void {
 	try {
 		// Only delete the lock if it is still ours: if a peer judged us stale and
 		// reclaimed it, the file now belongs to that peer.
 		if (isHeldBy(lockPath, instanceId)) unlinkWithRetry(lockPath);
+		unreleased.delete(lockPath);
 	} catch {
-		// ignore - unreadable, already gone, or retries exhausted
+		// Unreadable or open elsewhere. Without a second try before this process next wants the lock,
+		// it would wait for itself until the lock is stale.
+		unreleased.set(lockPath, instanceId);
 	}
 }
 
@@ -363,6 +369,8 @@ export function withFileLockSync<T>(
 		acquiredAt: Date.now(),
 	};
 	fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+	const leftBehind = unreleased.get(lockPath);
+	if (leftBehind) releaseLock(lockPath, leftBehind);
 
 	const deadline = Date.now() + timeoutMs;
 	let lastHolder: LockHolder | null = null;

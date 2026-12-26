@@ -135,7 +135,7 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 	if (studio) {
 		return (
 			<>
-				<StudioRequestNotices onOpenDialog={setOpenedId} />
+				<StudioRequestNotices dialogRequestId={studioDialogId} onOpenDialog={setOpenedId} />
 				{request &&
 					createPortal(
 						<div

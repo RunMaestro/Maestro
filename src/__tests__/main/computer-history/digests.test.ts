@@ -60,6 +60,7 @@ function scheduler(consult: ReturnType<typeof vi.fn>) {
 		storeDir: dir,
 		getConfig: () => config,
 		getConsult: () => consult as never,
+		exclusive: (fn) => fn(),
 	});
 	s.start();
 	return s;
@@ -287,6 +288,7 @@ describe('DigestScheduler', () => {
 			storeDir: dir,
 			getConfig: () => config,
 			getConsult: () => consult,
+			exclusive: (fn) => fn(),
 		});
 		unstarted.onSegmentClosed(entry, T0);
 		const s = scheduler(consult);

@@ -6,7 +6,10 @@ import { GitDiffViewer } from '../../../renderer/components/GitDiffViewer';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { gitService } from '../../../renderer/services/git';
 import { parseGitDiff } from '../../../renderer/utils/gitDiffParser';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { parseGitStatusPorcelain } from '../../../shared/gitUtils';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 import { mockTheme } from '../../helpers/mockTheme';
 
 const { refreshGitStatus, notifyToast } = vi.hoisted(() => ({
@@ -195,6 +198,40 @@ describe('Studio diff actions', () => {
 		await waitFor(() =>
 			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'One', 'remote', ['a.ts'])
 		);
+	});
+
+	it('checks no file for a commit while the place of the folder is not known', async () => {
+		const edit = (path: string) => ({
+			id: path,
+			timestamp: 1,
+			source: 'tool' as const,
+			text: 'Edit',
+			metadata: { toolState: { status: 'completed', input: { file_path: path } } },
+		});
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'thread',
+					aiTabs: [createMockAITab({ id: 'tab', logs: [edit('/repo/a.ts')] })],
+					activeTabId: 'tab',
+				}),
+			],
+		});
+		vi.mocked(gitService.getFolderPlace).mockResolvedValue({});
+		vi.mocked(gitService.getStatus).mockResolvedValue({
+			files: parseGitStatusPorcelain('M  repo/a.ts\n'),
+		});
+		render(
+			<StudioWorkingDiff
+				{...props}
+				sessionId="thread"
+				diffText={patch('a.ts') + patch('repo/a.ts')}
+			/>
+		);
+		await act(async () => {});
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		const dialog = screen.getByRole('dialog', { name: 'Commit' });
+		for (const box of within(dialog).getAllByRole('checkbox')) expect(box).not.toBeChecked();
 	});
 
 	it('commits both names of a staged rename', async () => {

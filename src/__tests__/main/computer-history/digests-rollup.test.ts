@@ -41,6 +41,7 @@ function scheduler(consult: (p: { question: string }) => Promise<Answer>) {
 		storeDir: dir,
 		getConfig: () => config,
 		getConsult: () => consult as never,
+		exclusive: (fn) => fn(),
 		now: () => now,
 	});
 	s.start();

@@ -204,6 +204,7 @@ export class ComputerHistoryService {
 			storeDir: this.storeDir,
 			getConfig: () => this.getConfig(),
 			getConsult: () => deps.getConsult?.() ?? null,
+			exclusive: (fn) => this.writer.exclusive(fn),
 			now: this.now,
 			log: (level, message) => deps.log?.(level, message),
 		});
@@ -900,10 +901,12 @@ export class ComputerHistoryService {
 				shouldStop: options.shouldStop,
 				exclusive: (fn) => this.writer.exclusive(fn),
 				openFile: () => this.writer.currentInfo()?.file ?? null,
-				onPurged: async ({ reindexed, emptied }) => {
-					await replaceIndexEntries(this.storeDir, reindexed, this.queue);
-					await deleteSegments(this.storeDir, emptied, this.queue);
-				},
+				// A purge can empty a segment, and its digest goes with it: the turn a clear takes too.
+				onPurged: ({ reindexed, emptied }) =>
+					this.writer.exclusive(async () => {
+						await replaceIndexEntries(this.storeDir, reindexed, this.queue);
+						await deleteSegments(this.storeDir, emptied, this.queue);
+					}),
 				now: this.now,
 			});
 			if (!counts.dryRun) {
@@ -931,14 +934,16 @@ export class ComputerHistoryService {
 	private async runRetentionNow(): Promise<void> {
 		const config = this.getConfig();
 		try {
-			const result = await runRetention({
-				storeDir: this.storeDir,
-				retentionDays: config.retentionDays,
-				maxBytes: config.maxBytes,
-				nowMs: this.now(),
-				queue: this.queue,
-				protectFile: this.writer.currentInfo()?.file ?? null,
-			});
+			const result = await this.writer.exclusive(() =>
+				runRetention({
+					storeDir: this.storeDir,
+					retentionDays: config.retentionDays,
+					maxBytes: config.maxBytes,
+					nowMs: this.now(),
+					queue: this.queue,
+					protectFile: this.writer.currentInfo()?.file ?? null,
+				})
+			);
 			if (result.deletedSegments > 0) {
 				this.deps.log?.(
 					'info',
