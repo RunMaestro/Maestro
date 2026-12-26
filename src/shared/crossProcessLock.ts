@@ -311,14 +311,26 @@ function tryCreateLock(
 	return { ok: true };
 }
 
-function releaseLock(lockPath: string, instanceId: string): void {
-	// Only delete the lock if it is still ours: if a peer judged us stale and
-	// reclaimed it, the file now belongs to that peer.
-	if (readLockHolder(lockPath)?.instanceId !== instanceId) return;
+/**
+ * Whether the lock names `instanceId`. A lock that is there but cannot be read says nothing about
+ * who holds it, so that throws after the retries instead of answering no.
+ */
+function isHeldBy(lockPath: string, instanceId: string): boolean {
 	try {
-		unlinkWithRetry(lockPath);
+		return readFileWithRetry(lockPath).includes(instanceId);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+}
+
+function releaseLock(lockPath: string, instanceId: string): void {
+	try {
+		// Only delete the lock if it is still ours: if a peer judged us stale and
+		// reclaimed it, the file now belongs to that peer.
+		if (isHeldBy(lockPath, instanceId)) unlinkWithRetry(lockPath);
 	} catch {
-		// ignore - already gone or retries exhausted
+		// ignore - unreadable, already gone, or retries exhausted
 	}
 }
 
@@ -382,7 +394,7 @@ export function withFileLockSync<T>(
 	}
 
 	try {
-		return fn(() => readLockHolder(lockPath)?.instanceId === holder.instanceId);
+		return fn(() => isHeldBy(lockPath, holder.instanceId));
 	} finally {
 		releaseLock(lockPath, holder.instanceId);
 	}

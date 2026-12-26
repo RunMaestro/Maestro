@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import * as fs from 'fs';
+import fsModule, * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -307,6 +307,34 @@ describe('createProcessLock', () => {
 				during.write = standStill;
 				expect(() => as(100).acquire('a')).toThrow('took');
 			});
+		});
+
+		// Windows can refuse to open the guard for a moment. That says nothing about who holds it.
+		it.each([
+			['once before the write', 0, 1],
+			['once after the write', 1, 1],
+			['for good', 0, Infinity],
+		])('does not call the lock lost when its guard cannot be read %s', (_when, skip, refusals) => {
+			const lock = as(100);
+			lock.acquire('a');
+			const real = fsModule.readFileSync;
+			let reads = 0;
+			const spy = vi.spyOn(fsModule, 'readFileSync').mockImplementation(((target, options) => {
+				if (String(target).endsWith('.guard') && ++reads > skip && reads <= skip + refusals) {
+					throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+				}
+				return real(target, options);
+			}) as typeof real);
+			now += 1_000;
+			try {
+				expect(lock.touch('a')).toBe('held');
+			} finally {
+				spy.mockRestore();
+			}
+			expect(reads).toBeGreaterThan(skip);
+			// One refusal is waited out; a guard that stays unreadable leaves the beat to the next one.
+			const beat = refusals === 1 ? now : now - 1_000;
+			expect(written().heartbeatAt).toBe(new Date(beat).toISOString());
 		});
 
 		// An older Maestro creates the lock in place, so it is empty for a moment.
