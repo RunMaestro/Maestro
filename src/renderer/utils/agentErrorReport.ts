@@ -70,7 +70,14 @@ export function formatAgentErrorReport(
 /** What the process printed last, as a person reads it: no event lines, no color codes. */
 export function agentErrorOutput(error: AgentError): string {
 	const printed = [error.raw?.stderr, error.raw?.stdout]
-		.map((text) => stripJsonEventLines(stripAnsiCodes(text ?? ''), { dropMalformed: true }).trim())
+		.map((text) =>
+			stripJsonEventLines(stripAnsiCodes(text ?? ''))
+				.split('\n')
+				// A cut-off event line. `[ERROR] ...` is what the process has to say.
+				.filter((line) => !/^\s*(?:\{|\[\s*[{["])/.test(line))
+				.join('\n')
+				.trim()
+		)
 		.filter(Boolean)
 		.join('\n');
 	return tailLines(printed, OUTPUT_TAIL_LINES).content;

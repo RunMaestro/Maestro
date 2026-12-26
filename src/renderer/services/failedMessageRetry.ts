@@ -3,7 +3,6 @@
  * the failure's details both offer it, and the details can show a failure of another tab or agent
  * than the open one, so the target is always named.
  */
-import { useAgentStore } from '../stores/agentStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 
@@ -33,6 +32,6 @@ export function resendFailedMessage(sessionId: string, tabId: string): void {
 		});
 		return;
 	}
-	useAgentStore.getState().clearAgentError(sessionId, tabId);
+	// The failure stays until the message is on its way: the send clears it, and may be refused.
 	resend(failed.text, failed.images, { sessionId, tabId });
 }

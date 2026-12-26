@@ -1580,6 +1580,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					if (liveSession.state === 'error' && !isLimitPausedSession(liveSession)) {
 						useAgentStore.getState().clearAgentError(resolvedSessionId);
 					}
+					if (options?.resend) {
+						useAgentStore.getState().clearAgentError(resolvedSessionId, liveTabIdForHolds);
+					}
 					if (options?.steer) {
 						void steerQueuedItemOrExplain(resolvedSessionId, queuedItem.id);
 					}
