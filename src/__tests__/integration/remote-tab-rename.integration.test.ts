@@ -100,18 +100,22 @@ interface ReceivedRename {
 	tabId: string;
 	newName: string;
 	responseChannel: string;
-	receivedAt: number;
 }
+
+/** What the stand-in renderer did, in order: `start <name>`, then `end <name>`. */
+type RenameStep = `${'start' | 'end'} ${string}`;
 
 describe('Remote Tab Rename Integration Tests', () => {
 	let server: WebServer;
 	let wsUrl: string;
 	let received: ReceivedRename[];
+	let steps: RenameStep[];
 	/** How long the stand-in renderer takes to persist a given name. */
 	let persistDelayByName: Map<string, number>;
 
 	beforeEach(async () => {
 		received = [];
+		steps = [];
 		persistDelayByName = new Map();
 
 		isolated.directory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-rename-'));
@@ -146,9 +150,13 @@ describe('Remote Tab Rename Integration Tests', () => {
 				responseChannel: string
 			) => {
 				if (channel !== 'remote:renameTab') return;
-				received.push({ tabId, newName, responseChannel, receivedAt: Date.now() });
+				received.push({ tabId, newName, responseChannel });
+				steps.push(`start ${newName}`);
 				setTimeout(
-					() => ipcMain.emit(responseChannel, {}, { success: true }),
+					() => {
+						steps.push(`end ${newName}`);
+						ipcMain.emit(responseChannel, {}, { success: true });
+					},
 					persistDelayByName.get(newName) ?? 0
 				);
 			},
@@ -282,7 +290,7 @@ describe('Remote Tab Rename Integration Tests', () => {
 		// The renderer persisted and painted them in request order, so the last
 		// name it applied is the newest one.
 		expect(received.map((r) => r.newName)).toEqual(['Older', 'Newer']);
-		expect(received[1].receivedAt).toBeGreaterThanOrEqual(received[0].receivedAt + 400);
+		expect(steps).toEqual(['start Older', 'end Older', 'start Newer', 'end Newer']);
 
 		// And a client applying results as they arrive ends on the newest name.
 		expect(results.map((r) => r.newName)).toEqual(['Older', 'Newer']);
@@ -321,7 +329,7 @@ describe('Remote Tab Rename Integration Tests', () => {
 		// Both reached the renderer without waiting on each other: the per-tab key
 		// must not turn into an app-wide rename lock.
 		expect(received.map((r) => r.newName).sort()).toEqual(['Tab One', 'Tab Two']);
-		expect(received[1].receivedAt).toBeLessThan(received[0].receivedAt + 400);
+		expect(steps).toEqual(['start Tab One', 'start Tab Two', 'end Tab Two', 'end Tab One']);
 		expect(results.map((r) => r.newName)).toEqual(['Tab Two', 'Tab One']);
 
 		client.close();
