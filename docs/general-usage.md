@@ -1106,6 +1106,8 @@ A clear limit works better than a mood. The model can check "less than $5" again
 
 Auto Drive does not run on a turn that failed or that you stopped, in Auto Run, in the wizard, in a document or Sketch Book chat, or on a consult's answer to another agent. It also does not run for `maestro-cli send` and Cue runs, which have no tab.
 
+**Auto Drive or [Pianola](./pianola)?** Use Auto Drive to keep one agent moving with answers you write in plain sentences. Use Pianola to run a team of agents with rules, task plans, and a decision log. If both cover the same agent, Auto Drive does the replying when a turn ends; Pianola only logs the question and tells you.
+
 **SSH and hosted agents** work the same way. The Maestro you set it in reads the reply and sends the answer, so it can use a local model on that computer, and it has to be running with the agent connected. The setting is yours alone: another person driving the same hosted agent has their own. If both of you turn it on for one agent, both may answer. When the host is a Maestro desktop with its own Auto Drive on the agent, the host answers and yours stays quiet. A host on an older Maestro has to be updated first.
 
 From the CLI:

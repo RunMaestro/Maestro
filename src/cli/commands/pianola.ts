@@ -31,6 +31,8 @@ import {
 	reportResult,
 	sendSimpleCommand,
 } from '../services/session-command';
+import { readSessions } from '../services/storage';
+import { activeAutoDrive } from '../../shared/autoDrive';
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
 import { ExitCode, exitWith } from '../exit-codes';
@@ -282,6 +284,8 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 
 	const deps: WatchDeps = {
 		readRules: readPianolaRules,
+		autoDriveAnswers: ({ agentId }) =>
+			!!activeAutoDrive(readSessions().find((session) => session.id === agentId)?.autoDrive),
 		dispatch: async (target, answer) => {
 			const res = await runDispatch(target.agentId, answer, {
 				tab: target.tabId,

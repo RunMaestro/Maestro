@@ -182,6 +182,8 @@ export interface DesktopAgentEntry {
 	groupId?: string | null;
 	isPianola: boolean;
 	remote: boolean;
+	/** Auto Drive is on. Absent from a desktop that predates it. */
+	autoDrive?: boolean;
 }
 
 /** Versioned supervision contract; legacy tab-list callers still consume sessions. */

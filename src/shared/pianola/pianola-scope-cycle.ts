@@ -40,7 +40,7 @@ import {
 } from './pianola-watcher';
 import type { PianolaDecisionRecord, PianolaSupervisedTarget } from './storage';
 import { maxRisk } from './pianola-risk';
-import { decide } from './pianola-policy';
+import { AUTO_DRIVE_ANSWERS_REASON, autoDriveOwnsAsk, decide } from './pianola-policy';
 import type { PianolaMessage } from './types';
 import {
 	startPianolaDecision,
@@ -1243,6 +1243,11 @@ export async function runPianolaScopeCycle(
 				saved.state,
 				{
 					...deps.watch,
+					autoDriveAnswers: () =>
+						autoDriveOwnsAsk(
+							snapshot.owners.find((owner) => owner.id === tab.agentId),
+							nativeQuestion
+						),
 					/**
 					 * Journal the worker's decision without overwriting a native admission or response received
 					 * during an await. Preserve revision checks and mark definite pre-admission refusal rejected
@@ -1535,6 +1540,14 @@ export function admitPianolaScopeReply(
 			)
 	)
 		throw new Error('Ask already admitted or answered');
+	// Auto Drive may have been switched on since the worker decided.
+	if (
+		autoDriveOwnsAsk(
+			snapshot.owners.find((owner) => owner.id === tab.agentId),
+			guard.nativeQuestion
+		)
+	)
+		throw new Error(AUTO_DRIVE_ANSWERS_REASON);
 	if (judgment) {
 		if (
 			!record.lifecycle ||
