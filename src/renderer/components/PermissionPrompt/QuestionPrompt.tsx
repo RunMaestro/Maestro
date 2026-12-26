@@ -10,7 +10,7 @@
  * `{ behavior: 'deny', message }` shape.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Check, Send } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { ParsedQuestionUI } from '../../stores/permissionRequestStore';
@@ -25,9 +25,11 @@ interface QuestionPromptProps {
 	questions: ParsedQuestionUI[];
 	/** Submit the encoded answer string (relay delivers it as deny+message). */
 	onSubmit: (message: string) => void;
+	/** Drawn on the submit row, before the button. */
+	footer?: ReactNode;
 }
 
-export function QuestionPrompt({ theme, questions, onSubmit }: QuestionPromptProps) {
+export function QuestionPrompt({ theme, questions, onSubmit, footer }: QuestionPromptProps) {
 	// One selection slot per question, kept in a parallel array by index.
 	const [selections, setSelections] = useState<QuestionSelection[]>(() =>
 		questions.map(() => ({ selectedLabels: [], otherText: '' }))
@@ -154,7 +156,8 @@ export function QuestionPrompt({ theme, questions, onSubmit }: QuestionPromptPro
 					);
 				})}
 			</div>
-			<div className="flex justify-end">
+			<div className="flex justify-end" data-question-actions>
+				{footer}
 				<button
 					onClick={handleSubmit}
 					disabled={!canSubmit}

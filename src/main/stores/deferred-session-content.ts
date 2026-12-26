@@ -341,9 +341,11 @@ function projectWebSessionCore(
 	shouldIncludeFileContentHash: (tab: StoredFileTab) => boolean
 ): StoredSession {
 	const tabIds: string[] = [];
+	let lastActivityAt = 0;
 	const projected = mapStoredFileTabs(
 		mapStoredAiTabs(session, (tab) => {
 			tabIds.push(tab.id);
+			lastActivityAt = Math.max(lastActivityAt, tab.logs?.at(-1)?.timestamp ?? 0);
 			return { ...tab, logs: [] };
 		}),
 		(tab) => projectFileTabForTransport(tab, shouldIncludeFileContentHash(tab))
@@ -394,7 +396,11 @@ function projectWebSessionCore(
 		shellLogs: [],
 		agentCommands: undefined,
 		aiCommandHistory: undefined,
-		deferredContent: { tabIds, commands: true } satisfies DeferredSessionContent,
+		deferredContent: {
+			tabIds,
+			commands: true,
+			...(lastActivityAt ? { lastActivityAt } : {}),
+		} satisfies DeferredSessionContent,
 	};
 }
 

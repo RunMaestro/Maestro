@@ -91,6 +91,7 @@ import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
+import { isThreadMoving } from '../../stores/threadMoveStore';
 import { admitGrokNativeCommand, resolveWorkbenchCommand } from '../../slashCommands';
 import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -549,6 +550,8 @@ export type BatchState = BatchRunState;
  */
 /** Optional pins for deferred sends (replay / recovery) so a late timeout cannot retarget. */
 export type ProcessInputOptions = {
+	/** A message that failed, going to the AI tab it failed in, whatever is open now. */
+	resend?: boolean;
 	/** Automatic context sends must retain their origin instead of inheriting a composer click. */
 	querySource?: QueuedItem['querySource'];
 	forceParallel?: boolean;
@@ -670,6 +673,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					color: 'red',
 					title: 'Message not sent',
 					message: 'Enable hosted agents to send to this linked Federation station.',
+				});
+				return;
+			}
+
+			if (activeSession && isThreadMoving(activeSession.id)) {
+				notifyToast({
+					flashWhenToastsOff: true,
+					color: 'yellow',
+					title: 'Message not sent yet',
+					message:
+						'This thread is moving to its own worktree. Your message stays here: send it when the move is done.',
 				});
 				return;
 			}
@@ -1210,7 +1224,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				}
 			}
 
-			const currentMode = activeSession.inputMode;
+			// The failed message was for the agent, whatever its agent shows now.
+			const currentMode = options?.resend ? 'ai' : activeSession.inputMode;
 			const typedText = effectiveInputValue;
 			const typedImages = effectiveImages;
 			const expandedPicks = expandPicksForSend(designPicks, typedText, typedImages);
@@ -1289,7 +1304,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			};
 
 			// Wizard mode routes messages to onWizardSendMessage instead of the AI queue.
-			if (currentMode === 'ai' && isWizardActive && onWizardSendMessage) {
+			if (currentMode === 'ai' && !options?.resend && isWizardActive && onWizardSendMessage) {
 				if (typedText.trim().startsWith('/') && !typedText.trim().startsWith('/wizard')) {
 					logger.info(
 						'[processInput] Ignoring slash command in wizard mode:',
@@ -1552,7 +1567,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							...s,
 							...(processStateRequiresQueue &&
 								!processState.probeFailed && {
-									state: 'busy' as SessionState,
+									// The live turn may be stopped on a question for the user.
+									state: s.state === 'waiting_input' ? s.state : ('busy' as SessionState),
 									busySource: 'ai' as const,
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,

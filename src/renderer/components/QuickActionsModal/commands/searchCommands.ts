@@ -1,5 +1,6 @@
 import type { RightPanelTab, Shortcut } from '../../../types';
 import type { QuickAction } from '../types';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { FIXED_SHORTCUTS } from '../../../constants/shortcuts';
 
 interface BuildSearchCommandsArgs {
@@ -30,11 +31,12 @@ export function buildSearchCommands({
 	openRecall,
 	recallShortcut,
 }: BuildSearchCommandsArgs): QuickAction[] {
+	const studio = selectStudioEnabled(useSettingsStore.getState());
 	return [
 		{
 			id: 'searchAgents',
-			label: 'Search: Agents',
-			subtext: 'Filter agents in the sidebar',
+			label: studio ? 'Search: Threads and Agents' : 'Search: Agents',
+			subtext: studio ? 'Filter the sidebar by title' : 'Filter agents in the sidebar',
 			// The four in-context find bars are all Cmd+F, scoped by whatever has
 			// focus. Naming the chord here is how a user learns that; without it the
 			// palette reads as the only way in.
@@ -60,7 +62,9 @@ export function buildSearchCommands({
 		{
 			id: 'recall',
 			label: 'Search',
-			subtext: "Search every agent's conversations and jump to the message",
+			subtext: studio
+				? 'Search every thread and agent, and jump to the message'
+				: "Search every agent's conversations and jump to the message",
 			shortcut: recallShortcut,
 			action: () => {
 				setQuickActionOpen(false);

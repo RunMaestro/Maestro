@@ -427,7 +427,7 @@ export function __getTranscriptDerivationCacheStatsForTests(): {
 /**
  * Equality comparator for TerminalOutput's narrow subscription to the live
  * active AITab in `useSessionStore`. Re-renders TerminalOutput when logs,
- * pins, busy state, thinkingStartTime, or agentSessionId change, while
+ * pins, busy state, thinkingStartTime, agentError, or agentSessionId change, while
  * ignoring scrollTop/isAtBottom commits and unrelated tab metadata churn.
  */
 function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): boolean {
@@ -439,6 +439,7 @@ function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): 
 		a.pinnedMessages === b.pinnedMessages &&
 		a.state === b.state &&
 		a.thinkingStartTime === b.thinkingStartTime &&
+		a.agentError === b.agentError &&
 		a.agentSessionId === b.agentSessionId
 	);
 }
@@ -457,6 +458,11 @@ import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
+import { StudioQueueJump } from './components/StudioQueueJump';
+import { stopTurnAndSendQueued } from '../../services/sendQueuedNow';
+import { resumeQueue } from '../../services/queueHold';
+import { useThreadRequestId } from '../PermissionPrompt/StudioRequest';
+import { StudioChangesCard } from './components/StudioChangesCard';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
@@ -472,6 +478,9 @@ import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThisComputerName } from '../../services/thisComputer';
+import { ASK_USER_QUESTION_TOOL } from '../../../shared/askUserQuestion';
+import { isArchivedConversation } from '../../utils/studioThreads';
+import { studioWaitingLabel } from '../../utils/studioWaiting';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -539,6 +548,7 @@ export const TerminalOutput = memo(
 			onPublishMessageGist,
 			onSessionRecover,
 			isRecoveringSession,
+			onReviewChanges,
 			sessionRecoveryError,
 		} = props;
 		// An agent still moved onto a host holds its queue: its queued cards say why.
@@ -757,7 +767,22 @@ export const TerminalOutput = memo(
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const studio = useSettingsStore(selectStudioEnabled);
+		// The agent is asking for permission or an answer. The state is the whole
+		// agent's, so it only speaks for this tab while no other tab is running.
+		const waitingForAnswer =
+			session.state === 'waiting_input' &&
+			!session.aiTabs?.some((tab) => tab.id !== activeTab?.id && tab.state === 'busy');
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
+		const requestId = useThreadRequestId(session.id, activeTab?.id);
+		const tabQueue = (session.executionQueue ?? []).filter((item) => item.tabId === activeTab?.id);
+		// The one call held back for the person's approval. With several open, any may be the one.
+		const heldCallId = useMemo(() => {
+			if (!studio || !waitingForAnswer) return undefined;
+			const open = (activeTab?.logs ?? []).filter(
+				(log) => log.source === 'tool' && log.metadata?.toolState?.status === 'running'
+			);
+			return open.length === 1 && open[0].text !== ASK_USER_QUESTION_TOOL ? open[0].id : undefined;
+		}, [studio, waitingForAnswer, activeTab?.logs]);
 
 		// Resolve transcript collapse, turn durations, tool filtering, and subagent
 		// grouping through the bounded module-level LRU cache keyed by
@@ -1043,6 +1068,16 @@ export const TerminalOutput = memo(
 			[filteredLogs, logStartIndex]
 		);
 
+		// Whether a step of the turn at the end is running: it carries the spinner and the time.
+		const stepIsRunning = useMemo(() => {
+			for (let i = visibleLogs.length - 1; i >= 0; i--) {
+				const { source, metadata } = visibleLogs[i];
+				if (source !== 'tool' && source !== 'thinking') return false;
+				if (metadata?.toolState?.status === 'running') return true;
+			}
+			return false;
+		}, [visibleLogs]);
+
 		// Studio: group consecutive activity rows (thinking + tool calls) into unified
 		// turn-level activity blocks. Blocks with 2+ steps fold behind one clean header
 		// ("Worked for 18s · Read 2 files · Edited calc.js"), open while live and
@@ -1261,6 +1296,11 @@ export const TerminalOutput = memo(
 			onAtBottomChange: handleAtBottomChangeWithWindow,
 			onNearTop: handleNearTop,
 		});
+
+		// The request docks above the composer; the step it belongs to is the transcript's last.
+		useEffect(() => {
+			if (studio && requestId) scrollToBottomAndResume();
+		}, [studio, requestId, scrollToBottomAndResume]);
 
 		useEffect(() => {
 			if (!pendingLogJump) return;
@@ -1657,6 +1697,15 @@ export const TerminalOutput = memo(
 									// Absolute index into filteredLogs - sibling lookups (echo stripping)
 									// and jump-to-message targeting must not see the window offset.
 									const index = logStartIndex + visibleIndex;
+									// Studio's notice above the message box is telling this failure now.
+									if (
+										studio &&
+										!isArchivedConversation(session) &&
+										log.agentError &&
+										log.agentError.timestamp === activeTab?.agentError?.timestamp
+									) {
+										return null;
+									}
 									return (
 										<LogItem
 											key={log.rowKey ?? log.id}
@@ -1717,6 +1766,7 @@ export const TerminalOutput = memo(
 											responseDurationMs={responseDurationByLogId.get(log.id)}
 											showSender={showSender}
 											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+											awaitsApproval={log.id === heldCallId}
 											// Codex's assistant directives are Codex's own emitting
 											// convention, so the same string from another provider is a
 											// message about the format. The tab comes from the resolved
@@ -1751,7 +1801,6 @@ export const TerminalOutput = memo(
 										return (
 											<StudioTurnActivityFold
 												key={block.key}
-												theme={theme}
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
@@ -1792,19 +1841,48 @@ export const TerminalOutput = memo(
 									agentName={session.name ?? ''}
 									toolType={session.toolType}
 									cwd={session.cwd}
+									onReview={onReviewChanges}
 								/>
 							)}
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere). */}
-						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
-							<StudioWorkingLine
-								theme={theme}
-								label={session.busySource === 'terminal' ? 'Running command' : 'Working'}
-								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
-							/>
+						    work elsewhere). A request is docked there instead (StudioRequestDock). */}
+						{studio && session.inputMode === 'ai' && (
+							<>
+								{/* A step that runs is its own progress line, with its own time. */}
+								{activeTab?.state === 'busy' &&
+									!requestId &&
+									!(stepIsRunning && !waitingForAnswer) && (
+										<StudioWorkingLine
+											theme={theme}
+											label={
+												waitingForAnswer
+													? studioWaitingLabel(
+															activeLogs,
+															isWebDesktop() ? { computer: thisComputer } : undefined
+														)
+													: session.busySource === 'terminal'
+														? 'Running command'
+														: 'Working'
+											}
+											waiting={waitingForAnswer}
+											startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+										/>
+									)}
+							</>
 						)}
+						{studio &&
+							onReviewChanges &&
+							session.inputMode === 'ai' &&
+							activeTab?.state !== 'busy' &&
+							activeLogs.length > 0 && (
+								<StudioChangesCard
+									sessionId={session.id}
+									logs={activeLogs}
+									onReview={onReviewChanges}
+								/>
+							)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (
@@ -1821,6 +1899,16 @@ export const TerminalOutput = memo(
 								getForceSendContext={getForceSendContext}
 								getSteerContext={getSteerContext}
 								onSteerQueuedItem={onSteerQueuedItem}
+								onStopAndSendQueuedItem={
+									studio && activeTab?.state === 'busy'
+										? (itemId) => void stopTurnAndSendQueued(session.id, itemId)
+										: undefined
+								}
+								onResumeQueue={
+									studio && activeTab && activeTab.state !== 'busy'
+										? () => resumeQueue(session.id, activeTab.id)
+										: undefined
+								}
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
@@ -1848,6 +1936,16 @@ export const TerminalOutput = memo(
 						hasNewMessages={hasNewMessages}
 						newMessageCount={newMessageCount}
 						onClick={scrollToBottomAndResume}
+					/>
+				)}
+
+				{studio && session.inputMode === 'ai' && tabQueue.length > 0 && (
+					<StudioQueueJump
+						key={derivationLruKey}
+						theme={theme}
+						items={tabQueue}
+						scrollerRef={scrollContainerRef}
+						onJump={scrollToBottomAndResume}
 					/>
 				)}
 

@@ -115,6 +115,8 @@ export interface LogItemProps {
 	 * down to it instead of ending at its own header.
 	 */
 	steerRunContinues?: boolean;
+	/** This tool call is held until the person allows it. */
+	awaitsApproval?: boolean;
 	/** Name the sending computer on user messages: several computers write to this conversation. */
 	showSender?: boolean;
 	/**
@@ -182,6 +184,7 @@ export type TranscriptViewSession = Pick<
 			Session,
 			| 'name'
 			| 'sessionKind'
+			| 'state'
 			| 'busySource'
 			| 'thinkingStartTime'
 			| 'projectRoot'
@@ -196,6 +199,8 @@ export type TranscriptViewSession = Pick<
 
 export interface TerminalOutputProps {
 	session: TranscriptViewSession;
+	/** Opens Git Diff. Given only where this device can review the agent's folder. */
+	onReviewChanges?: () => void;
 	/**
 	 * Show the transcript without any action that writes: no message pins, no
 	 * save to file, and no paging of older history from local provider files.

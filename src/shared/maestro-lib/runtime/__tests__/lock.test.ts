@@ -2,10 +2,45 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+/** What another process does, or Windows does, inside this process's next write or read. One use each. */
+const during = vi.hoisted(() => ({
+	/** Runs once a file has been opened for writing and holds nothing yet. */
+	write: undefined as (() => void) | undefined,
+	/** Runs instead of a read, and may do the read. */
+	read: undefined as ((read: () => string) => string) | undefined,
+}));
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	const writeFileSync = ((target, data, options) => {
+		const run = during.write;
+		if (!run || typeof target !== 'string') return actual.writeFileSync(target, data, options);
+		during.write = undefined;
+		const flag = typeof options === 'object' && options?.flag ? options.flag : 'w';
+		const fd = actual.openSync(target, flag);
+		try {
+			run();
+			actual.writeFileSync(fd, data);
+		} finally {
+			actual.closeSync(fd);
+		}
+	}) as typeof actual.writeFileSync;
+	const readFileSync = ((target: string, options: 'utf-8') => {
+		const run = during.read;
+		during.read = undefined;
+		const read = () => actual.readFileSync(target, options);
+		return run ? run(read) : read();
+	}) as typeof actual.readFileSync;
+	const mocked = { ...actual, writeFileSync, readFileSync };
+	return { ...mocked, default: mocked };
+});
+
+import { FileLockTimeoutError } from '../../../crossProcessLock';
 import {
 	createProcessLock,
 	inspectProcessLockContent,
 	startLockHeartbeat,
+	type ProcessLockAcquireResult,
 	type ProcessLockDeps,
 	type ProcessLockSpec,
 } from '../lock';
@@ -44,6 +79,24 @@ describe('createProcessLock', () => {
 			hostname: () => 'testhost',
 			...extra,
 		});
+	}
+
+	/** Process `pid` starting while this one is inside a step. `waiting`: it is kept out until that ends. */
+	function startMeanwhile(pid: number): ProcessLockAcquireResult | 'waiting' {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const pause = vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, ms) => {
+			vi.setSystemTime(Date.now() + ms!);
+			return 'timed-out';
+		});
+		try {
+			return as(pid).acquire('b');
+		} catch (error) {
+			if (error instanceof FileLockTimeoutError) return 'waiting';
+			throw error;
+		} finally {
+			pause.mockRestore();
+			vi.useRealTimers();
+		}
 	}
 
 	const file = () => path.join(dir, SPEC.fileName);
@@ -113,8 +166,13 @@ describe('createProcessLock', () => {
 			expect(as(200).acquire('b').acquired).toBe(false);
 		});
 
-		it('takes over from a corrupt file', () => {
+		it('takes over from a corrupt file, once it is too old to be one still being written', () => {
 			fs.writeFileSync(file(), '{oops');
+			expect(() => as(200).acquire('b')).toThrow('still being written');
+			expect(fs.readFileSync(file(), 'utf-8')).toBe('{oops');
+
+			const old = (Date.now() - 60_000) / 1000;
+			fs.utimesSync(file(), old, old);
 			expect(as(200).acquire('b')).toEqual({ acquired: true });
 		});
 
@@ -170,6 +228,114 @@ describe('createProcessLock', () => {
 		it('reads a missing startedAt as epoch 0, which is stale', () => {
 			fs.writeFileSync(file(), JSON.stringify({ pid: 100, mode: 'a' }));
 			expect(as(200).inspect()).toMatchObject({ state: 'stale', reason: 'heartbeat quiet' });
+		});
+	});
+
+	// A busy machine can pause a process between any two system calls. Another Maestro that runs in
+	// that pause must never take a live lock for a corrupt one, and take over.
+	describe('two processes at the lock at one moment', () => {
+		it('keeps the lock when another process starts in the middle of a beat', () => {
+			const lock = as(100);
+			lock.acquire('a');
+			let other: ProcessLockAcquireResult | undefined;
+			during.write = () => (other = as(200).acquire('b'));
+
+			expect(lock.touch('a')).toBe('held');
+
+			expect(other).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
+		});
+
+		it('keeps a second process out while the first is in the middle of an acquire', () => {
+			let other: ProcessLockAcquireResult | 'waiting' | undefined;
+			during.write = () => (other = startMeanwhile(200));
+
+			expect(as(100).acquire('a')).toEqual({ acquired: true });
+
+			expect(other).toBe('waiting');
+			expect(written().pid).toBe(100);
+		});
+
+		it('keeps a second process out while a late owner is in the middle of its beat', () => {
+			const lock = as(100);
+			lock.acquire('a');
+			let other: ProcessLockAcquireResult | 'waiting' | undefined;
+			during.write = () => {
+				// The owner read its lock, then stood still until its beat counted as quiet.
+				now += SPEC.staleMs + 1;
+				other = startMeanwhile(200);
+			};
+
+			expect(lock.touch('a')).toBe('held');
+
+			expect(other).toBe('waiting');
+			expect(written().pid).toBe(100);
+		});
+
+		describe('an owner that stood still inside its guard until another process reclaimed it', () => {
+			/** The owner stands still past the stale window, and process 200 takes the lock meanwhile. */
+			function standStill(): void {
+				now += SPEC.staleMs + 1;
+				vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SPEC.staleMs + 1 });
+				try {
+					expect(as(200).acquire('b')).toEqual({ acquired: true });
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+
+			it('leaves the new owner its lock when it wakes before its write', () => {
+				const lock = as(100);
+				lock.acquire('a');
+				during.read = (read) => {
+					const own = read();
+					standStill();
+					return own;
+				};
+				expect(lock.touch('a')).toBe('lost');
+				expect(written().pid).toBe(200);
+			});
+
+			it('answers lost when it wakes in the middle of its write', () => {
+				const lock = as(100);
+				lock.acquire('a');
+				during.write = standStill;
+				expect(lock.touch('a')).toBe('lost');
+			});
+
+			it('does not acquire when it wakes in the middle of its write', () => {
+				during.write = standStill;
+				expect(() => as(100).acquire('a')).toThrow('took');
+			});
+		});
+
+		// An older Maestro creates the lock in place, so it is empty for a moment.
+		it('leaves an empty lock that another process has only just created', () => {
+			fs.writeFileSync(file(), '');
+			expect(() => as(200).acquire('b')).toThrow('still being written');
+			expect(as(100).touch('a')).toBe('held');
+			expect(fs.readFileSync(file(), 'utf-8')).toBe('');
+		});
+
+		it('leaves a lock that was created just after it found none', () => {
+			during.read = (read) => {
+				try {
+					return read();
+				} finally {
+					as(100).acquire('a');
+				}
+			};
+			expect(as(200).acquire('b')).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
+		});
+
+		it('does not take over a lock Windows refuses to open while a beat replaces it', () => {
+			as(100).acquire('a');
+			during.read = () => {
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+			};
+			expect(as(200).acquire('b')).toMatchObject({ acquired: false, heldBy: { pid: 100 } });
+			expect(written().pid).toBe(100);
 		});
 	});
 

@@ -48,6 +48,9 @@ import { historyEntryTabName } from '../../../../shared/maestro-lib/store/tab-di
 import { generateId } from '../../../utils/ids';
 import { logger } from '../../../utils/logger';
 import { cleanupExitedTabLogs } from './helpers/exitTabCleanup';
+import { settleOpenToolCalls } from '../../../../shared/types';
+import { takeStopRunHere } from '../../../services/turnInterrupt';
+import { withCanceledNote } from '../../../utils/canceledNote';
 import { chooseNextQueuedItem, exitQueueHoldContext } from './helpers/exitDequeue';
 import { takeNextRunnableQueueItem } from '../../../utils/executionQueue';
 import { queueItemHeld } from '../../../utils/queueHolds';
@@ -156,426 +159,365 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			timers.set(key, { timer, data, anyWork: true });
 		};
 
-		const unsubscribe = window.maestro.process.onExit(async (sessionId: string, code: number) => {
-			// Window scoping: only the window that owns the agent runs exit side
-			// effects (synopsis spawn, git refresh, history entry, queue dequeue).
-			// Events are broadcast to every window, so a non-owning window must bail
-			// here or those one-shot effects would fire once per open window.
-			if (!ownedGate.current?.(sessionId)) return;
-			if (sessionId.includes('-terminal-')) return;
-			// A web-desktop client passes the ownership gate (it mirrors every
-			// agent) but must only update what it RENDERS. The one-shot effects
-			// below - synopsis, History entry, stats row, git refresh, queue
-			// dequeue, spoken notification - belong to the desktop renderer alone.
-			const ownsSideEffects = sideEffectGate.current?.(sessionId) ?? true;
+		const unsubscribe = window.maestro.process.onExit(
+			async (sessionId: string, code: number, _signal, _neverStarted, canceled) => {
+				// Window scoping: only the window that owns the agent runs exit side
+				// effects (synopsis spawn, git refresh, history entry, queue dequeue).
+				// Events are broadcast to every window, so a non-owning window must bail
+				// here or those one-shot effects would fire once per open window.
+				if (!ownedGate.current?.(sessionId)) return;
+				if (sessionId.includes('-terminal-')) return;
+				// A web-desktop client passes the ownership gate (it mirrors every
+				// agent) but must only update what it RENDERS. The one-shot effects
+				// below - synopsis, History entry, stats row, git refresh, queue
+				// dequeue, spoken notification - belong to the desktop renderer alone.
+				const ownsSideEffects = sideEffectGate.current?.(sessionId) ?? true;
+				// A Stop pressed in a browser: only this window can write it into the saved transcript.
+				const stoppedElsewhere =
+					!takeStopRunHere(sessionId) && canceled === true && ownsSideEffects;
+				const endedLogs = (logs: LogEntry[]): LogEntry[] =>
+					stoppedElsewhere ? withCanceledNote(logs) : logs;
 
-			logger.info('[onExit] Process exit event received:', undefined, {
-				rawSessionId: sessionId,
-				exitCode: code,
-				timestamp: new Date().toISOString(),
-			});
+				logger.info('[onExit] Process exit event received:', undefined, {
+					rawSessionId: sessionId,
+					exitCode: code,
+					timestamp: new Date().toISOString(),
+				});
 
-			let actualSessionId: string;
-			let isFromAi: boolean;
-			let tabIdFromSession: string | undefined;
+				let actualSessionId: string;
+				let isFromAi: boolean;
+				let tabIdFromSession: string | undefined;
 
-			const aiTabMatch = sessionId.match(REGEX_AI_TAB);
-			if (aiTabMatch) {
-				actualSessionId = aiTabMatch[1];
-				tabIdFromSession = aiTabMatch[2];
-				isFromAi = true;
-			} else if (sessionId.endsWith('-terminal')) {
-				actualSessionId = sessionId.slice(0, -9);
-				isFromAi = false;
-			} else if (sessionId.includes('-batch-')) {
-				return;
-			} else {
-				actualSessionId = sessionId;
-				isFromAi = false;
-			}
-
-			// SAFETY CHECK: Verify the process is actually gone before mutating
-			// any per-tab state. We hold off on clearing `activeHiddenToolRef`
-			// until after this guard so a false-positive exit event doesn't
-			// drop bookkeeping for a process that's still alive.
-			if (isFromAi) {
-				try {
-					const activeProcesses = await window.maestro.process.getActiveProcesses();
-					const processStillRunning = activeProcesses.some((p) => p.sessionId === sessionId);
-					if (processStillRunning) {
-						logger.warn('[onExit] Process still running despite exit event, ignoring:', undefined, {
-							sessionId,
-							activeProcesses: activeProcesses.map((p) => p.sessionId),
-						});
-						return;
-					}
-				} catch (error) {
-					logger.error('[onExit] Failed to verify process status:', undefined, error);
+				const aiTabMatch = sessionId.match(REGEX_AI_TAB);
+				if (aiTabMatch) {
+					actualSessionId = aiTabMatch[1];
+					tabIdFromSession = aiTabMatch[2];
+					isFromAi = true;
+				} else if (sessionId.endsWith('-terminal')) {
+					actualSessionId = sessionId.slice(0, -9);
+					isFromAi = false;
+				} else if (sessionId.includes('-batch-')) {
+					return;
+				} else {
+					actualSessionId = sessionId;
+					isFromAi = false;
 				}
-			}
 
-			// Land everything the finished turn printed BEFORE anything below reads
-			// or extends its transcript. Drain any 120ms-batched thinking chunks and
-			// cancel pending throttled tool progress updates first so neither can
-			// fire across the turn-end boundary. Output is batched for up to a flush
-			// interval, and a `--print` run emits its whole reply on the final
-			// result, an instant before this exit. Without the flush the reply is
-			// still in the buffer when the reducer below appends the NEXT queued
-			// message's card, so the transcript reads "next question, previous
-			// answer": the turn that is now running looks finished, and the queue
-			// behind it looks stalled. It also left the toast and synopsis quoting
-			// the reply before last. (Issue #1022 added the flush further down,
-			// ahead of the spawn, which is after the card is already in place.)
-			if (isFromAi) {
-				drainThinkingForTab(actualSessionId, tabIdFromSession);
-				cancelPendingToolUpdates(actualSessionId, tabIdFromSession);
-			}
-			deps.batchedUpdater.flushNow();
-
-			if (isFromAi && tabIdFromSession) {
-				deps.activeHiddenToolRef.current?.delete(`${actualSessionId}:${tabIdFromSession}`);
-				// Agent Resilience: if an auto-retry resend is still 'in-flight' at
-				// exit, no retryable error re-scheduled it (agent-error fires before
-				// exit), so the resent turn settled - clear the pending retry.
-				clearRetryIfSettled(actualSessionId, tabIdFromSession);
-			}
-
-			let toastData: {
-				title: string;
-				summary: string;
-				groupName: string;
-				projectName: string;
-				duration: number;
-				agentSessionId?: string;
-				tabName?: string;
-				usageStats?: UsageStats;
-				prompt?: string;
-				response?: string;
-				sessionSizeKB?: string;
-				sessionId?: string;
-				tabId?: string;
-				agentType?: string;
-				projectPath?: string;
-				startTime?: number;
-				isRemote?: boolean;
-				/** The turn ended in an agent error (raised before this exit): it did not complete. */
-				endedOnError?: boolean;
-			} | null = null;
-			let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
-			let synopsisData: SynopsisData | null = null;
-			let synopsisDidWork = false;
-
-			// Agent Resilience: does a given tab have a retry counting down? Read
-			// AFTER clearRetryIfSettled above, so a resend that completed cleanly has
-			// already been cleared and only a genuinely pending retry reads true.
-			const isRetryPending = (tabId: string): boolean => hasPendingRetry(actualSessionId, tabId);
-			// The agent's pending retries, read ONCE so chooseNextQueuedItem and the
-			// reducer below walk the queue with the same holds: a retry holds its own
-			// tab's items, a provider-wall retry holds the whole agent (queueHolds.ts).
-			// If the two disagreed, a tab would be marked busy for a spawn that never
-			// happens, or an item would dequeue with nothing running it.
-			const retryHolds = queueRetryHolds(actualSessionId);
-			const exitHeld = (sess: Session) =>
-				queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds));
-
-			// Only the full owning renderer consumes the shared queue. Attached
-			// clients mirror its persisted decisions and never execute a second turn.
-			if (isFromAi && ownsSideEffects) {
-				const currentSession = getSessions().find((s) => s.id === actualSessionId);
-				if (currentSession) {
-					const queueDecision = chooseNextQueuedItem(currentSession, tabIdFromSession, retryHolds);
-					if (queueDecision.action === 'dequeue' && queueDecision.item) {
-						queuedItemToProcess = {
-							sessionId: actualSessionId,
-							item: queueDecision.item,
-						};
-					}
-
-					// Look up the completed tab in aiTabs first, then in orphanedThinkingTabs -
-					// tabs closed mid-thinking land in the orphan list, and their exit still
-					// needs to drive toast/synopsis side-effects.
-					const completedTab = tabIdFromSession
-						? currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
-							currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
-						: getActiveTab(currentSession);
-					const logs = completedTab?.logs || [];
-					let lastUserLog: LogEntry | undefined;
-					let lastAiLog: LogEntry | undefined;
-					for (let i = logs.length - 1; i >= 0; i--) {
-						const entry = logs[i];
-						if (!lastUserLog && entry.source === 'user') {
-							lastUserLog = entry;
-						} else if (!lastAiLog && (entry.source === 'stdout' || entry.source === 'ai')) {
-							lastAiLog = entry;
+				// SAFETY CHECK: Verify the process is actually gone before mutating
+				// any per-tab state. We hold off on clearing `activeHiddenToolRef`
+				// until after this guard so a false-positive exit event doesn't
+				// drop bookkeeping for a process that's still alive.
+				if (isFromAi) {
+					try {
+						const activeProcesses = await window.maestro.process.getActiveProcesses();
+						const processStillRunning = activeProcesses.some((p) => p.sessionId === sessionId);
+						if (processStillRunning) {
+							logger.warn(
+								'[onExit] Process still running despite exit event, ignoring:',
+								undefined,
+								{
+									sessionId,
+									activeProcesses: activeProcesses.map((p) => p.sessionId),
+								}
+							);
+							return;
 						}
-						if (lastUserLog && lastAiLog) break;
+					} catch (error) {
+						logger.error('[onExit] Failed to verify process status:', undefined, error);
 					}
-					const completedTabData =
-						currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
-						currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession);
-					const duration = completedTabData?.thinkingStartTime
-						? Date.now() - completedTabData.thinkingStartTime
-						: currentSession.thinkingStartTime
-							? Date.now() - currentSession.thinkingStartTime
-							: 0;
+				}
 
-					const sessionSizeBytes = logs.reduce((sum, log) => sum + (log.text?.length || 0), 0);
-					const sessionSizeKB = (sessionSizeBytes / 1024).toFixed(1);
+				// Land everything the finished turn printed BEFORE anything below reads
+				// or extends its transcript. Drain any 120ms-batched thinking chunks and
+				// cancel pending throttled tool progress updates first so neither can
+				// fire across the turn-end boundary. Output is batched for up to a flush
+				// interval, and a `--print` run emits its whole reply on the final
+				// result, an instant before this exit. Without the flush the reply is
+				// still in the buffer when the reducer below appends the NEXT queued
+				// message's card, so the transcript reads "next question, previous
+				// answer": the turn that is now running looks finished, and the queue
+				// behind it looks stalled. It also left the toast and synopsis quoting
+				// the reply before last. (Issue #1022 added the flush further down,
+				// ahead of the spawn, which is after the card is already in place.)
+				if (isFromAi) {
+					drainThinkingForTab(actualSessionId, tabIdFromSession);
+					cancelPendingToolUpdates(actualSessionId, tabIdFromSession);
+				}
+				deps.batchedUpdater.flushNow();
 
-					const effectiveGroupId =
-						currentSession.groupId ||
-						(currentSession.parentSessionId
-							? getSessions().find((s) => s.id === currentSession.parentSessionId)?.groupId
-							: undefined);
-					const sessionGroup = effectiveGroupId
-						? getGroups().find((g) => g.id === effectiveGroupId)
-						: null;
-					const groupName = sessionGroup?.name || 'Ungrouped';
-					const projectName =
-						currentSession.name || currentSession.cwd.split('/').pop() || 'Unknown';
+				if (isFromAi && tabIdFromSession) {
+					deps.activeHiddenToolRef.current?.delete(`${actualSessionId}:${tabIdFromSession}`);
+					// Agent Resilience: if an auto-retry resend is still 'in-flight' at
+					// exit, no retryable error re-scheduled it (agent-error fires before
+					// exit), so the resent turn settled - clear the pending retry.
+					clearRetryIfSettled(actualSessionId, tabIdFromSession);
+				}
 
-					let title = 'Task Complete';
-					if (lastUserLog?.text) {
-						const userText = lastUserLog.text.trim();
-						title = userText.length > 50 ? userText.substring(0, 47) + '...' : userText;
-					}
+				let toastData: {
+					title: string;
+					summary: string;
+					groupName: string;
+					projectName: string;
+					duration: number;
+					agentSessionId?: string;
+					tabName?: string;
+					usageStats?: UsageStats;
+					prompt?: string;
+					response?: string;
+					sessionSizeKB?: string;
+					sessionId?: string;
+					tabId?: string;
+					agentType?: string;
+					projectPath?: string;
+					startTime?: number;
+					isRemote?: boolean;
+					/** The turn ended in an agent error (raised before this exit): it did not complete. */
+					endedOnError?: boolean;
+				} | null = null;
+				let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
+				let synopsisData: SynopsisData | null = null;
+				let synopsisDidWork = false;
 
-					const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
+				// Agent Resilience: does a given tab have a retry counting down? Read
+				// AFTER clearRetryIfSettled above, so a resend that completed cleanly has
+				// already been cleared and only a genuinely pending retry reads true.
+				const isRetryPending = (tabId: string): boolean => hasPendingRetry(actualSessionId, tabId);
+				// The agent's pending retries, read ONCE so chooseNextQueuedItem and the
+				// reducer below walk the queue with the same holds: a retry holds its own
+				// tab's items, a provider-wall retry holds the whole agent (queueHolds.ts).
+				// If the two disagreed, a tab would be marked busy for a spawn that never
+				// happens, or an item would dequeue with nothing running it.
+				const retryHolds = queueRetryHolds(actualSessionId);
+				const exitHeld = (sess: Session) =>
+					queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds));
 
-					const agentSessionId = exitConversationId(currentSession, completedTab);
-					// Same label the tab strip draws, via the one formatter. A hand-rolled
-					// `substring(0, 8)` agrees with it on a UUID and disagrees on a Codex
-					// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
-					// entry recorded a placeholder that matched nothing on screen and that
-					// no "is this just the id?" check could recognize.
-					const tabName = historyEntryTabName(completedTab, agentSessionId);
-
-					toastData = {
-						title,
-						summary,
-						groupName,
-						projectName,
-						duration,
-						agentSessionId,
-						tabName,
-						usageStats: currentSession.usageStats,
-						prompt: lastUserLog?.text,
-						response: lastAiLog?.text,
-						sessionSizeKB,
-						sessionId: actualSessionId,
-						tabId: completedTab?.id,
-						agentType: currentSession.toolType,
-						projectPath: currentSession.cwd,
-						startTime: completedTabData?.thinkingStartTime || currentSession.thinkingStartTime,
-						isRemote: !!(
-							currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
-						),
-						// onAgentError lands before the exit and stamps the tab. An error from
-						// before this turn began (a stale stamp a queued send did not clear) is
-						// not this turn's outcome.
-						endedOnError:
-							!!completedTabData?.agentError &&
-							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
-					};
-
-					if (agentSessionId && shouldRunSynopsisOnExit(currentSession, completedTab)) {
-						synopsisDidWork = turnDidMeaningfulWork(
-							logs,
-							!!currentSession.pendingAICommandForSynopsis,
-							thinkingLogsRecorded(completedTab?.showThinking)
+				// Only the full owning renderer consumes the shared queue. Attached
+				// clients mirror its persisted decisions and never execute a second turn.
+				if (isFromAi && ownsSideEffects) {
+					const currentSession = getSessions().find((s) => s.id === actualSessionId);
+					if (currentSession) {
+						const queueDecision = chooseNextQueuedItem(
+							currentSession,
+							tabIdFromSession,
+							retryHolds
 						);
-						// Desktop document/spec-mode Auto Run synopsizes each task from this
-						// exit path: the synopsis is set up here and dispatched via
-						// runExitSynopsis/dispatchSynopsis (which ultimately calls
-						// spawnBackgroundSynopsisRef), rather than the batch runner invoking
-						// the synopsis spawn directly per task. Honor the active run's
-						// per-run model override so the synopsis spawns under the same model
-						// as the run's tasks, matching the CLI batch processor. Same
-						// precedence as every other spawn this run makes: run override wins
-						// over the session default. Effort is intentionally not threaded:
-						// SynopsisData.sessionConfig has no effort field.
-						const runModelOverride =
-							deps.getBatchStateRef.current?.(actualSessionId)?.runModelOverride;
-						// Without a run override, resume on the model this tab's turn was
-						// codified with at send (`turnModel`, which is the tab override
-						// falling back to the agent's). The synopsis resumes the SAME
-						// provider session, so a different model writes a model switch into
-						// that thread: Codex then warns "This session was recorded with model
-						// X but is resuming with Y" on the next real turn, and both turns
-						// read the whole transcript cold. An undefined `turnModel` means the
-						// provider default ran, so it is passed through as-is. A turn from a
-						// provider the agent has since left keeps the agent's model.
-						const turnModel =
-							completedTab?.turnProvider === currentSession.toolType
-								? completedTab.turnModel
-								: currentSession.customModel;
-						synopsisData = {
-							sessionId: actualSessionId,
-							cwd: currentSession.cwd,
-							projectRoot: currentSession.projectRoot,
-							agentSessionId,
-							command: currentSession.pendingAICommandForSynopsis || 'Save to History',
+						if (queueDecision.action === 'dequeue' && queueDecision.item) {
+							queuedItemToProcess = {
+								sessionId: actualSessionId,
+								item: queueDecision.item,
+							};
+						}
+
+						// Look up the completed tab in aiTabs first, then in orphanedThinkingTabs -
+						// tabs closed mid-thinking land in the orphan list, and their exit still
+						// needs to drive toast/synopsis side-effects.
+						const completedTab = tabIdFromSession
+							? currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
+								currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
+							: getActiveTab(currentSession);
+						const logs = completedTab?.logs || [];
+						let lastUserLog: LogEntry | undefined;
+						let lastAiLog: LogEntry | undefined;
+						for (let i = logs.length - 1; i >= 0; i--) {
+							const entry = logs[i];
+							if (!lastUserLog && entry.source === 'user') {
+								lastUserLog = entry;
+							} else if (!lastAiLog && (entry.source === 'stdout' || entry.source === 'ai')) {
+								lastAiLog = entry;
+							}
+							if (lastUserLog && lastAiLog) break;
+						}
+						const completedTabData =
+							currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
+							currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession);
+						const duration = completedTabData?.thinkingStartTime
+							? Date.now() - completedTabData.thinkingStartTime
+							: currentSession.thinkingStartTime
+								? Date.now() - currentSession.thinkingStartTime
+								: 0;
+
+						const sessionSizeBytes = logs.reduce((sum, log) => sum + (log.text?.length || 0), 0);
+						const sessionSizeKB = (sessionSizeBytes / 1024).toFixed(1);
+
+						const effectiveGroupId =
+							currentSession.groupId ||
+							(currentSession.parentSessionId
+								? getSessions().find((s) => s.id === currentSession.parentSessionId)?.groupId
+								: undefined);
+						const sessionGroup = effectiveGroupId
+							? getGroups().find((g) => g.id === effectiveGroupId)
+							: null;
+						const groupName = sessionGroup?.name || 'Ungrouped';
+						const projectName =
+							currentSession.name || currentSession.cwd.split('/').pop() || 'Unknown';
+
+						let title = 'Task Complete';
+						if (lastUserLog?.text) {
+							const userText = lastUserLog.text.trim();
+							title = userText.length > 50 ? userText.substring(0, 47) + '...' : userText;
+						}
+
+						const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
+
+						const agentSessionId = exitConversationId(currentSession, completedTab);
+						// Same label the tab strip draws, via the one formatter. A hand-rolled
+						// `substring(0, 8)` agrees with it on a UUID and disagrees on a Codex
+						// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
+						// entry recorded a placeholder that matched nothing on screen and that
+						// no "is this just the id?" check could recognize.
+						const tabName = historyEntryTabName(completedTab, agentSessionId);
+
+						toastData = {
+							title,
+							summary,
 							groupName,
 							projectName,
+							duration,
+							agentSessionId,
 							tabName,
+							usageStats: currentSession.usageStats,
+							prompt: lastUserLog?.text,
+							response: lastAiLog?.text,
+							sessionSizeKB,
+							sessionId: actualSessionId,
 							tabId: completedTab?.id,
-							lastSynopsisTime: completedTab?.lastSynopsisTime,
-							taskDuration: duration,
-							hostname: turnSenderHost(completedTab),
-							toolType: currentSession.toolType,
-							sessionConfig: {
-								customPath: currentSession.customPath,
-								customArgs: currentSession.customArgs,
-								customEnvVars: currentSession.customEnvVars,
-								customModel: runModelOverride ?? turnModel,
-								customContextWindow: currentSession.customContextWindow,
-								// Carry the agent's Claude token source into the synopsis spawn so
-								// it resolves the same TUI/Dynamic/API mode as a normal turn.
-								// Shared extractor guarantees the SAME complete triple - no
-								// partial/drifting forward possible.
-								...getClaudeTokenSourceFields(currentSession),
-							},
+							agentType: currentSession.toolType,
+							projectPath: currentSession.cwd,
+							startTime: completedTabData?.thinkingStartTime || currentSession.thinkingStartTime,
+							isRemote: !!(
+								currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
+							),
+							// onAgentError lands before the exit and stamps the tab. An error from
+							// before this turn began (a stale stamp a queued send did not clear) is
+							// not this turn's outcome.
+							endedOnError:
+								!!completedTabData?.agentError &&
+								completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 						};
+
+						if (agentSessionId && shouldRunSynopsisOnExit(currentSession, completedTab)) {
+							synopsisDidWork = turnDidMeaningfulWork(
+								logs,
+								!!currentSession.pendingAICommandForSynopsis,
+								thinkingLogsRecorded(completedTab?.showThinking)
+							);
+							// Desktop document/spec-mode Auto Run synopsizes each task from this
+							// exit path: the synopsis is set up here and dispatched via
+							// runExitSynopsis/dispatchSynopsis (which ultimately calls
+							// spawnBackgroundSynopsisRef), rather than the batch runner invoking
+							// the synopsis spawn directly per task. Honor the active run's
+							// per-run model override so the synopsis spawns under the same model
+							// as the run's tasks, matching the CLI batch processor. Same
+							// precedence as every other spawn this run makes: run override wins
+							// over the session default. Effort is intentionally not threaded:
+							// SynopsisData.sessionConfig has no effort field.
+							const runModelOverride =
+								deps.getBatchStateRef.current?.(actualSessionId)?.runModelOverride;
+							// Without a run override, resume on the model this tab's turn was
+							// codified with at send (`turnModel`, which is the tab override
+							// falling back to the agent's). The synopsis resumes the SAME
+							// provider session, so a different model writes a model switch into
+							// that thread: Codex then warns "This session was recorded with model
+							// X but is resuming with Y" on the next real turn, and both turns
+							// read the whole transcript cold. An undefined `turnModel` means the
+							// provider default ran, so it is passed through as-is. A turn from a
+							// provider the agent has since left keeps the agent's model.
+							const turnModel =
+								completedTab?.turnProvider === currentSession.toolType
+									? completedTab.turnModel
+									: currentSession.customModel;
+							synopsisData = {
+								sessionId: actualSessionId,
+								cwd: currentSession.cwd,
+								projectRoot: currentSession.projectRoot,
+								agentSessionId,
+								command: currentSession.pendingAICommandForSynopsis || 'Save to History',
+								groupName,
+								projectName,
+								tabName,
+								tabId: completedTab?.id,
+								lastSynopsisTime: completedTab?.lastSynopsisTime,
+								taskDuration: duration,
+								hostname: turnSenderHost(completedTab),
+								toolType: currentSession.toolType,
+								sessionConfig: {
+									customPath: currentSession.customPath,
+									customArgs: currentSession.customArgs,
+									customEnvVars: currentSession.customEnvVars,
+									customModel: runModelOverride ?? turnModel,
+									customContextWindow: currentSession.customContextWindow,
+									// Carry the agent's Claude token source into the synopsis spawn so
+									// it resolves the same TUI/Dynamic/API mode as a normal turn.
+									// Shared extractor guarantees the SAME complete triple - no
+									// partial/drifting forward possible.
+									...getClaudeTokenSourceFields(currentSession),
+								},
+							};
+						}
 					}
 				}
-			}
 
-			// Update state (pure function - no side effects)
-			updateSessionWith(actualSessionId, (s) => {
-				// If this exit belongs to a tab the user already closed while it was
-				// still thinking, the tab is no longer in s.aiTabs - it lives in
-				// s.orphanedThinkingTabs purely so the thinking pill can keep
-				// surfacing it. Drop it from orphans and recompute session-level
-				// busy state. Nothing else (queue, logs, synopsis, toast) needs to
-				// touch aiTabs because the tab is gone.
-				const orphanIndex =
-					tabIdFromSession && s.orphanedThinkingTabs
-						? s.orphanedThinkingTabs.findIndex((t) => t.id === tabIdFromSession)
-						: -1;
-				if (isFromAi && orphanIndex !== -1 && s.orphanedThinkingTabs) {
-					// Before retiring the orphan, drain any follow-up the user queued on
-					// it: a message queued on a tab keeps sending in the background after
-					// the tab is closed (fire-and-forget). The orphan stays parked - it
-					// carries the agent session id for continuity and is a valid dispatch
-					// target - until its queued work is gone.
-					const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
-						s.executionQueue,
-						exitHeld(s)
-					);
-					const otherTabsBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
-					const runNextOnOrphan =
-						!!nextItem &&
-						nextItem.tabId === tabIdFromSession &&
-						(nextItem.forceParallel || nextItem.readOnlyMode || !otherTabsBusy);
-
-					if (runNextOnOrphan && nextItem) {
-						// Keep the orphan, mark it thinking again, and dequeue the item here
-						// so it is not re-dispatched. processQueuedItem (queuedItemToProcess,
-						// computed above via chooseNextQueuedItem) performs the actual spawn
-						// against this same orphan tab id.
-						const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) => {
-							if (i !== orphanIndex) return tab;
-							const refreshed = {
-								...tab,
-								state: 'busy' as const,
-								thinkingStartTime: Date.now(),
-							};
-							// Record the queued user message on the orphan's own log so a
-							// later restore shows the background conversation. (The streamed
-							// response only routes back to the UI once the tab is restored.)
-							if (nextItem.type === 'message' && nextItem.text) {
-								const logEntry: LogEntry = {
-									id: generateId(),
-									timestamp: Date.now(),
-									source: 'user',
-									text: nextItem.text,
-									images: nextItem.images,
-									...sentFromFields(nextItem.originHost),
-									...(nextItem.forceParallel && { forceParallel: true }),
-								};
-								refreshed.logs = [...refreshed.logs, logEntry];
-							}
-							return refreshed;
-						});
-						return {
-							...s,
-							orphanedThinkingTabs: updatedOrphans,
-							executionQueue: remainingQueue,
-							state: 'busy' as SessionState,
-							busySource: 'ai',
-							thinkingStartTime: Date.now(),
-							currentCycleTokens: 0,
-							currentCycleBytes: 0,
-						};
-					}
-
-					// Items queued for this orphan that can't run yet (another tab is
-					// busy): keep the orphan parked so it survives to drain once the
-					// others finish. The idle-recovery path in useQueueProcessing then
-					// dispatches it when the session next goes idle.
-					const orphanHasPendingItems = s.executionQueue.some(
-						(item) => item.tabId === tabIdFromSession
-					);
-					if (orphanHasPendingItems) {
-						const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) =>
-							i === orphanIndex
-								? { ...tab, state: 'idle' as const, thinkingStartTime: undefined }
-								: tab
+				// Update state (pure function - no side effects)
+				updateSessionWith(actualSessionId, (s) => {
+					// If this exit belongs to a tab the user already closed while it was
+					// still thinking, the tab is no longer in s.aiTabs - it lives in
+					// s.orphanedThinkingTabs purely so the thinking pill can keep
+					// surfacing it. Drop it from orphans and recompute session-level
+					// busy state. Nothing else (queue, logs, synopsis, toast) needs to
+					// touch aiTabs because the tab is gone.
+					const orphanIndex =
+						tabIdFromSession && s.orphanedThinkingTabs
+							? s.orphanedThinkingTabs.findIndex((t) => t.id === tabIdFromSession)
+							: -1;
+					if (isFromAi && orphanIndex !== -1 && s.orphanedThinkingTabs) {
+						// Before retiring the orphan, drain any follow-up the user queued on
+						// it: a message queued on a tab keeps sending in the background after
+						// the tab is closed (fire-and-forget). The orphan stays parked - it
+						// carries the agent session id for continuity and is a valid dispatch
+						// target - until its queued work is gone.
+						const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
+							s.executionQueue,
+							exitHeld(s)
 						);
-						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
-						return {
-							...s,
-							orphanedThinkingTabs: updatedOrphans,
-							state:
-								anyAiTabStillBusy || (s.state === 'error' && s.agentError)
-									? s.state
-									: ('idle' as SessionState),
-							busySource: anyAiTabStillBusy ? s.busySource : undefined,
-							thinkingStartTime: anyAiTabStillBusy ? s.thinkingStartTime : undefined,
-						};
-					}
+						const otherTabsBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+						const runNextOnOrphan =
+							!!nextItem &&
+							nextItem.tabId === tabIdFromSession &&
+							(nextItem.forceParallel || nextItem.readOnlyMode || !otherTabsBusy);
 
-					// This orphan has no queued work of its own, so it's done draining -
-					// retire it. But the queue may still hold a runnable item for ANOTHER
-					// tab that the post-reducer dispatch (queuedItemToProcess, decided above
-					// by chooseNextQueuedItem) is about to spawn. We MUST dequeue that exact
-					// item and mark its target busy here, in lockstep with that spawn.
-					// Otherwise it stays queued and re-dispatches when its own process later
-					// exits (the message runs twice), and no tab shows busy while it runs
-					// (an invisible turn whose reply never routes to a tab). Gating on
-					// queuedItemToProcess keeps the reducer and the spawn perfectly in sync.
-					const orphansWithoutExited = s.orphanedThinkingTabs.filter((_, i) => i !== orphanIndex);
-					const { item: nextRunnable, remaining: remainingAfterNext } = takeNextRunnableQueueItem(
-						s.executionQueue,
-						exitHeld(s)
-					);
-					const dispatchesNext =
-						!!queuedItemToProcess &&
-						!!nextRunnable &&
-						queuedItemToProcess.item.id === nextRunnable.id;
-
-					if (dispatchesNext && nextRunnable) {
-						// Resolve against the session WITHOUT the just-retired orphan so the
-						// target is the item's real owner (another aiTab or another
-						// still-draining orphan); we already know it isn't this orphan.
-						const sessionAfterRetire: Session = {
-							...s,
-							orphanedThinkingTabs: orphansWithoutExited,
-						};
-						const target = resolveQueuedItemTarget(sessionAfterRetire, nextRunnable);
-						if (target) {
+						if (runNextOnOrphan && nextItem) {
+							// Keep the orphan, mark it thinking again, and dequeue the item here
+							// so it is not re-dispatched. processQueuedItem (queuedItemToProcess,
+							// computed above via chooseNextQueuedItem) performs the actual spawn
+							// against this same orphan tab id.
+							const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) => {
+								if (i !== orphanIndex) return tab;
+								const refreshed = {
+									...tab,
+									state: 'busy' as const,
+									thinkingStartTime: Date.now(),
+								};
+								// Record the queued user message on the orphan's own log so a
+								// later restore shows the background conversation. (The streamed
+								// response only routes back to the UI once the tab is restored.)
+								if (nextItem.type === 'message' && nextItem.text) {
+									const logEntry: LogEntry = {
+										id: generateId(),
+										timestamp: Date.now(),
+										source: 'user',
+										text: nextItem.text,
+										images: nextItem.images,
+										...sentFromFields(nextItem.originHost),
+										...(nextItem.forceParallel && { forceParallel: true }),
+									};
+									refreshed.logs = [...refreshed.logs, logEntry];
+								}
+								return refreshed;
+							});
 							return {
 								...s,
-								aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) =>
-									markTabRunningQueuedItem(tab, nextRunnable, s)
-								),
-								orphanedThinkingTabs:
-									orphansWithoutExited.length > 0
-										? mapSessionTab(orphansWithoutExited, target.tabId, (tab) =>
-												markTabRunningQueuedItem(tab, nextRunnable, s)
-											)
-										: undefined,
-								executionQueue: remainingAfterNext,
+								orphanedThinkingTabs: updatedOrphans,
+								executionQueue: remainingQueue,
 								state: 'busy' as SessionState,
 								busySource: 'ai',
 								thinkingStartTime: Date.now(),
@@ -583,85 +525,200 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								currentCycleBytes: 0,
 							};
 						}
-					}
 
-					// Nothing to dispatch - retire the orphan and recompute thinking state.
-					const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
-					const stillThinking =
-						anyAiTabStillBusy || orphansWithoutExited.some((tab) => tab.state === 'busy');
-					return {
-						...s,
-						orphanedThinkingTabs:
-							orphansWithoutExited.length > 0 ? orphansWithoutExited : undefined,
-						state:
-							stillThinking || (s.state === 'error' && s.agentError)
-								? s.state
-								: ('idle' as SessionState),
-						busySource: stillThinking ? s.busySource : undefined,
-						thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
-					};
-				}
-
-				if (isFromAi) {
-					const idleTab = (tab: AITab): AITab => ({
-						...tab,
-						logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-						state: 'idle' as const,
-						thinkingStartTime: undefined,
-					});
-					const idleExitedTabs = (tabs: AITab[] | undefined): AITab[] => {
-						if (!tabs?.length) return tabs ?? [];
-						if (tabIdFromSession) return mapSessionTab(tabs, tabIdFromSession, idleTab);
-						return tabs.map((tab) => (tab.state === 'busy' ? idleTab(tab) : tab));
-					};
-
-					if (s.state === 'error' && s.agentError) {
-						return {
-							...s,
-							state: 'error' as SessionState,
-							busySource: undefined,
-							thinkingStartTime: undefined,
-							aiTabs: s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs,
-						};
-					}
-
-					// Skip paused and held items: run the first item whose tab is free
-					// (the same walk chooseNextQueuedItem made), holding the rest in place.
-					const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
-						s.executionQueue,
-						exitHeld(s)
-					);
-					if (nextItem) {
-						// Guard: non-forceParallel, non-readOnly items must wait
-						// until ALL other tabs are idle to prevent write conflicts
-						const otherTabsBusy = s.aiTabs?.some(
-							(tab) => tab.id !== tabIdFromSession && tab.state === 'busy'
+						// Items queued for this orphan that can't run yet (another tab is
+						// busy): keep the orphan parked so it survives to drain once the
+						// others finish. The idle-recovery path in useQueueProcessing then
+						// dispatches it when the session next goes idle.
+						const orphanHasPendingItems = s.executionQueue.some(
+							(item) => item.tabId === tabIdFromSession
 						);
-						if (
-							!ownsSideEffects ||
-							(!nextItem.forceParallel && !nextItem.readOnlyMode && otherTabsBusy)
-						) {
-							// Don't dequeue - mark the exiting tab idle and keep session busy
-							const updatedAiTabs = tabIdFromSession
-								? mapSessionTab(s.aiTabs, tabIdFromSession, idleTab)
-								: s.aiTabs;
-							const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
+						if (orphanHasPendingItems) {
+							const updatedOrphans = s.orphanedThinkingTabs.map((tab, i) =>
+								i === orphanIndex
+									? { ...tab, state: 'idle' as const, thinkingStartTime: undefined }
+									: tab
+							);
+							const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
 							return {
 								...s,
-								state: anyTabStillBusy ? ('busy' as SessionState) : ('idle' as SessionState),
-								busySource: anyTabStillBusy ? s.busySource : undefined,
-								thinkingStartTime: anyTabStillBusy ? s.thinkingStartTime : undefined,
-								aiTabs: updatedAiTabs,
+								orphanedThinkingTabs: updatedOrphans,
+								state:
+									anyAiTabStillBusy || (s.state === 'error' && s.agentError)
+										? s.state
+										: ('idle' as SessionState),
+								busySource: anyAiTabStillBusy ? s.busySource : undefined,
+								thinkingStartTime: anyAiTabStillBusy ? s.thinkingStartTime : undefined,
 							};
 						}
 
-						const target = resolveQueuedItemTarget(s, nextItem);
+						// This orphan has no queued work of its own, so it's done draining -
+						// retire it. But the queue may still hold a runnable item for ANOTHER
+						// tab that the post-reducer dispatch (queuedItemToProcess, decided above
+						// by chooseNextQueuedItem) is about to spawn. We MUST dequeue that exact
+						// item and mark its target busy here, in lockstep with that spawn.
+						// Otherwise it stays queued and re-dispatches when its own process later
+						// exits (the message runs twice), and no tab shows busy while it runs
+						// (an invisible turn whose reply never routes to a tab). Gating on
+						// queuedItemToProcess keeps the reducer and the spawn perfectly in sync.
+						const orphansWithoutExited = s.orphanedThinkingTabs.filter((_, i) => i !== orphanIndex);
+						const { item: nextRunnable, remaining: remainingAfterNext } = takeNextRunnableQueueItem(
+							s.executionQueue,
+							exitHeld(s)
+						);
+						const dispatchesNext =
+							!!queuedItemToProcess &&
+							!!nextRunnable &&
+							queuedItemToProcess.item.id === nextRunnable.id;
 
-						if (!target) {
+						if (dispatchesNext && nextRunnable) {
+							// Resolve against the session WITHOUT the just-retired orphan so the
+							// target is the item's real owner (another aiTab or another
+							// still-draining orphan); we already know it isn't this orphan.
+							const sessionAfterRetire: Session = {
+								...s,
+								orphanedThinkingTabs: orphansWithoutExited,
+							};
+							const target = resolveQueuedItemTarget(sessionAfterRetire, nextRunnable);
+							if (target) {
+								return {
+									...s,
+									aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) =>
+										markTabRunningQueuedItem(tab, nextRunnable, s)
+									),
+									orphanedThinkingTabs:
+										orphansWithoutExited.length > 0
+											? mapSessionTab(orphansWithoutExited, target.tabId, (tab) =>
+													markTabRunningQueuedItem(tab, nextRunnable, s)
+												)
+											: undefined,
+									executionQueue: remainingAfterNext,
+									state: 'busy' as SessionState,
+									busySource: 'ai',
+									thinkingStartTime: Date.now(),
+									currentCycleTokens: 0,
+									currentCycleBytes: 0,
+								};
+							}
+						}
+
+						// Nothing to dispatch - retire the orphan and recompute thinking state.
+						const anyAiTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+						const stillThinking =
+							anyAiTabStillBusy || orphansWithoutExited.some((tab) => tab.state === 'busy');
+						return {
+							...s,
+							orphanedThinkingTabs:
+								orphansWithoutExited.length > 0 ? orphansWithoutExited : undefined,
+							state:
+								stillThinking || (s.state === 'error' && s.agentError)
+									? s.state
+									: ('idle' as SessionState),
+							busySource: stillThinking ? s.busySource : undefined,
+							thinkingStartTime: stillThinking ? s.thinkingStartTime : undefined,
+						};
+					}
+
+					if (isFromAi) {
+						const idleTab = (tab: AITab): AITab => ({
+							...tab,
+							logs: cleanupExitedTabLogs(endedLogs(tab.logs), tab.id, tab),
+							state: 'idle' as const,
+							thinkingStartTime: undefined,
+						});
+						const idleExitedTabs = (tabs: AITab[] | undefined): AITab[] => {
+							if (!tabs?.length) return tabs ?? [];
+							if (tabIdFromSession) return mapSessionTab(tabs, tabIdFromSession, idleTab);
+							return tabs.map((tab) => (tab.state === 'busy' ? idleTab(tab) : tab));
+						};
+
+						if (s.state === 'error' && s.agentError) {
+							return {
+								...s,
+								state: 'error' as SessionState,
+								busySource: undefined,
+								thinkingStartTime: undefined,
+								aiTabs: s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs,
+							};
+						}
+
+						// Skip paused and held items: run the first item whose tab is free
+						// (the same walk chooseNextQueuedItem made), holding the rest in place.
+						const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
+							s.executionQueue,
+							exitHeld(s)
+						);
+						if (nextItem) {
+							// Guard: non-forceParallel, non-readOnly items must wait
+							// until ALL other tabs are idle to prevent write conflicts
+							const otherTabsBusy = s.aiTabs?.some(
+								(tab) => tab.id !== tabIdFromSession && tab.state === 'busy'
+							);
+							if (
+								!ownsSideEffects ||
+								(!nextItem.forceParallel && !nextItem.readOnlyMode && otherTabsBusy)
+							) {
+								// Don't dequeue - mark the exiting tab idle and keep session busy
+								const updatedAiTabs = tabIdFromSession
+									? mapSessionTab(s.aiTabs, tabIdFromSession, idleTab)
+									: s.aiTabs;
+								const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
+								return {
+									...s,
+									state: anyTabStillBusy ? ('busy' as SessionState) : ('idle' as SessionState),
+									busySource: anyTabStillBusy ? s.busySource : undefined,
+									thinkingStartTime: anyTabStillBusy ? s.thinkingStartTime : undefined,
+									aiTabs: updatedAiTabs,
+								};
+							}
+
+							const target = resolveQueuedItemTarget(s, nextItem);
+
+							if (!target) {
+								return {
+									...s,
+									state: 'busy' as SessionState,
+									busySource: 'ai',
+									executionQueue: remainingQueue,
+									thinkingStartTime: Date.now(),
+									currentCycleTokens: 0,
+									currentCycleBytes: 0,
+								};
+							}
+
+							const updatedAiTabs = s.aiTabs.map((tab) => {
+								if (tab.id === target.tabId) {
+									const ended =
+										tab.id === tabIdFromSession
+											? { ...tab, logs: endedLogs(settleOpenToolCalls(tab.logs)) }
+											: tab;
+									return markTabRunningQueuedItem(ended, nextItem, s);
+								}
+								if (tabIdFromSession && tab.id === tabIdFromSession) {
+									return {
+										...tab,
+										logs: cleanupExitedTabLogs(endedLogs(tab.logs), tab.id, tab),
+										state: 'idle' as const,
+									};
+								}
+								return tab;
+							});
+
+							const updatedOrphans =
+								target.location === 'orphan' && s.orphanedThinkingTabs
+									? mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) =>
+											markTabRunningQueuedItem(tab, nextItem, s)
+										)
+									: s.orphanedThinkingTabs;
+
 							return {
 								...s,
 								state: 'busy' as SessionState,
 								busySource: 'ai',
+								aiTabs: updatedAiTabs,
+								...(updatedOrphans !== s.orphanedThinkingTabs && {
+									orphanedThinkingTabs: updatedOrphans,
+								}),
 								executionQueue: remainingQueue,
 								thinkingStartTime: Date.now(),
 								currentCycleTokens: 0,
@@ -669,285 +726,250 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							};
 						}
 
-						const updatedAiTabs = s.aiTabs.map((tab) => {
-							if (tab.id === target.tabId) {
-								return markTabRunningQueuedItem(tab, nextItem, s);
-							}
-							if (tabIdFromSession && tab.id === tabIdFromSession) {
-								return {
-									...tab,
-									logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-									state: 'idle' as const,
-								};
-							}
-							return tab;
-						});
+						const updatedAiTabs = s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs;
 
-						const updatedOrphans =
-							target.location === 'orphan' && s.orphanedThinkingTabs
-								? mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) =>
-										markTabRunningQueuedItem(tab, nextItem, s)
-									)
-								: s.orphanedThinkingTabs;
+						const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
+						const newState =
+							s.state === 'error' && s.agentError
+								? ('error' as SessionState)
+								: anyTabStillBusy
+									? ('busy' as SessionState)
+									: ('idle' as SessionState);
+						const newBusySource = anyTabStillBusy ? s.busySource : undefined;
+
+						logger.info('[onExit] Session state transition:', undefined, {
+							sessionId: s.id.substring(0, 8),
+							tabIdFromSession: tabIdFromSession?.substring(0, 8),
+							previousState: s.state,
+							newState,
+							previousBusySource: s.busySource,
+							newBusySource,
+							anyTabStillBusy,
+							tabStates: updatedAiTabs.map((t) => ({
+								id: t.id.substring(0, 8),
+								state: t.state,
+							})),
+						});
 
 						return {
 							...s,
-							state: 'busy' as SessionState,
-							busySource: 'ai',
+							state: newState,
+							busySource: newBusySource,
+							thinkingStartTime: anyTabStillBusy ? s.thinkingStartTime : undefined,
+							pendingAICommandForSynopsis: undefined,
 							aiTabs: updatedAiTabs,
-							...(updatedOrphans !== s.orphanedThinkingTabs && {
-								orphanedThinkingTabs: updatedOrphans,
-							}),
-							executionQueue: remainingQueue,
-							thinkingStartTime: Date.now(),
-							currentCycleTokens: 0,
-							currentCycleBytes: 0,
 						};
 					}
 
-					const updatedAiTabs = s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs;
+					// Terminal exit
+					const exitLog: LogEntry = {
+						id: generateId(),
+						timestamp: Date.now(),
+						source: 'system',
+						text: `Terminal process exited with code ${code}`,
+					};
 
-					const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
-					const newState =
-						s.state === 'error' && s.agentError
-							? ('error' as SessionState)
-							: anyTabStillBusy
-								? ('busy' as SessionState)
-								: ('idle' as SessionState);
-					const newBusySource = anyTabStillBusy ? s.busySource : undefined;
-
-					logger.info('[onExit] Session state transition:', undefined, {
-						sessionId: s.id.substring(0, 8),
-						tabIdFromSession: tabIdFromSession?.substring(0, 8),
-						previousState: s.state,
-						newState,
-						previousBusySource: s.busySource,
-						newBusySource,
-						anyTabStillBusy,
-						tabStates: updatedAiTabs.map((t) => ({
-							id: t.id.substring(0, 8),
-							state: t.state,
-						})),
-					});
+					const anyAiTabBusy = s.aiTabs?.some((tab) => tab.state === 'busy') || false;
 
 					return {
 						...s,
-						state: newState,
-						busySource: newBusySource,
-						thinkingStartTime: anyTabStillBusy ? s.thinkingStartTime : undefined,
-						pendingAICommandForSynopsis: undefined,
-						aiTabs: updatedAiTabs,
+						state: anyAiTabBusy ? s.state : ('idle' as SessionState),
+						busySource: anyAiTabBusy ? s.busySource : undefined,
+						// TODO: Remove shellLogs once terminal tabs migration is complete
+						...(ownsSideEffects &&
+							!s.terminalTabs?.length && { shellLogs: [...s.shellLogs, exitLog] }),
 					};
-				}
+				});
 
-				// Terminal exit
-				const exitLog: LogEntry = {
-					id: generateId(),
-					timestamp: Date.now(),
-					source: 'system',
-					text: `Terminal process exited with code ${code}`,
-				};
-
-				const anyAiTabBusy = s.aiTabs?.some((tab) => tab.state === 'busy') || false;
-
-				return {
-					...s,
-					state: anyAiTabBusy ? s.state : ('idle' as SessionState),
-					busySource: anyAiTabBusy ? s.busySource : undefined,
-					// TODO: Remove shellLogs once terminal tabs migration is complete
-					...(ownsSideEffects &&
-						!s.terminalTabs?.length && { shellLogs: [...s.shellLogs, exitLog] }),
-				};
-			});
-
-			// Settle any in-flight inline CLI handoff claimed by this renderer: even on
-			// web-desktop where `ownsSideEffects` is false, the renderer that dispatched
-			// the turn holds its own in-flight map entry and must settle/restore it.
-			// History, notification, and queue effects below remain gated.
-			if (isFromAi) {
-				const settledSession = getSessions().find((s) => s.id === actualSessionId);
-				const settledTabId = tabIdFromSession ?? settledSession?.activeTabId;
-				if (settledTabId) {
-					const turnSucceeded =
-						code === 0 && !(settledSession?.state === 'error' && settledSession?.agentError);
-					settleInFlightProviderHandoff(actualSessionId, settledTabId, turnSucceeded);
-				}
-			}
-
-			// Refresh git branches/tags after terminal command completes
-			if (!isFromAi && ownsSideEffects) {
-				const currentSession = getSessions().find((s) => s.id === actualSessionId);
-				if (currentSession) {
-					void (async () => {
-						const result = await refreshGitRefsAfterTerminalExit(currentSession);
-						if (!result) return;
-						updateSessionWith(actualSessionId, (s) => ({
-							...s,
-							gitBranches: result.gitBranches,
-							gitTags: result.gitTags,
-							gitRefsCacheTime: Date.now(),
-						}));
-					})();
-				}
-			}
-
-			// Fire side effects AFTER state update
-			if (ownsSideEffects && toastData?.startTime && toastData?.agentType) {
-				const sessionIdForStats = toastData.sessionId || actualSessionId;
-				const isAutoRunQuery = deps.getBatchStateRef.current
-					? deps.getBatchStateRef.current(sessionIdForStats).isRunning
-					: false;
-				const sessionForStats = getSessions().find((s) => s.id === sessionIdForStats);
-				// Per-turn token/cost deltas for THIS turn, keyed by the raw process
-				// id so concurrent turns on one agent stay separate. Never read
-				// `session.usageStats` here - that is the agent's running lifetime
-				// total, and writing it per row would re-count every earlier turn.
-				const turnUsage = drainTurnUsage(sessionId);
-
-				window.maestro.stats
-					.recordQuery({
-						sessionId: sessionIdForStats,
-						agentType: toastData.agentType,
-						source: isAutoRunQuery ? 'auto' : 'user',
-						startTime: toastData.startTime,
-						duration: toastData.duration,
-						projectPath: toastData.projectPath,
-						tabId: toastData.tabId,
-						isRemote: toastData.isRemote,
-						isWorktree: !!sessionForStats?.parentSessionId,
-						...turnUsageStatsFields(turnUsage),
-					})
-					.catch((err) => {
-						logger.warn('[onProcessExit] Failed to record query stats:', undefined, err);
-					});
-			}
-
-			// A message that asked for this turn's result to go to other agents
-			// ("then send what you find to @Backend") armed a hand-off on the tab;
-			// the turn is over, so forward its answer now. Flush first so the
-			// answer's trailing chunks are in the store. A retry still counting
-			// down means the turn will run again, so the hand-off waits for that
-			// run instead of forwarding the failed one.
-			if (isFromAi && ownsSideEffects && tabIdFromSession && !isRetryPending(tabIdFromSession)) {
-				deps.batchedUpdater.flushNow();
-				releaseMentionHandoff(actualSessionId, tabIdFromSession, { failed: code !== 0 });
-			}
-
-			// A turn refused on the context limit is recovered by compacting its
-			// session and resending, and that waits for exactly this: the failed
-			// process is gone and the tab is settled. After the state update above
-			// on purpose - the compaction marks the tab busy again, and the update
-			// would have idled it.
-			if (isFromAi && tabIdFromSession) {
-				noteFailedTurnExited(actualSessionId, tabIdFromSession);
-			}
-
-			if (queuedItemToProcess && ownsSideEffects) {
-				// Belt and braces for anything batched while this handler awaited
-				// (git refresh, stats): it must not merge into the next response's
-				// bubble (issue #1022). The flush that keeps the finished reply ahead
-				// of the next message's card is at the top of this handler.
-				deps.batchedUpdater.flushNow();
-				setTimeout(() => {
-					// This is the MAIN queue-drain path, and it used to reject into
-					// nothing at all. `processQueuedItem` throws on a dispatch failure by
-					// design, so an unhandled rejection here was how a spawn collision
-					// destroyed a user's prompt: dequeued, carded in the transcript, never
-					// sent, never put back. agentStore owns the recovery now; this only
-					// has to own the rejection.
-					deps.processQueuedItemRef
-						.current?.(queuedItemToProcess!.sessionId, queuedItemToProcess!.item)
-						.catch((err) => {
-							logger.error(
-								'[onProcessExit] Queued dispatch failed, item returned to queue',
-								undefined,
-								err
-							);
-						});
-				}, 0);
-			}
-
-			if (
-				toastData &&
-				!toastData.endedOnError &&
-				!(tabIdFromSession && isRetryPending(tabIdFromSession)) &&
-				(!queuedItemToProcess || useSettingsStore.getState().notificationHistoryQueuedReplies)
-			) {
-				// Retry attempts have failed, so they must not announce a successful completion.
-				setTimeout(() => {
-					window.maestro.logger.log('info', 'Agent process completed', 'App', {
-						agentSessionId: toastData!.agentSessionId,
-						group: toastData!.groupName,
-						project: toastData!.projectName,
-						durationMs: toastData!.duration,
-						sessionSizeKB: toastData!.sessionSizeKB,
-						prompt:
-							toastData!.prompt?.substring(0, 200) +
-							(toastData!.prompt && toastData!.prompt.length > 200 ? '...' : ''),
-						response:
-							toastData!.response?.substring(0, 500) +
-							(toastData!.response && toastData!.response.length > 500 ? '...' : ''),
-						inputTokens: toastData!.usageStats?.inputTokens,
-						outputTokens: toastData!.usageStats?.outputTokens,
-						cacheReadTokens: toastData!.usageStats?.cacheReadInputTokens,
-						totalCostUsd: toastData!.usageStats?.totalCostUsd,
-					});
-
-					const currentActiveSession = getSessions().find((s) => s.id === getActiveSessionId());
-					// A Quick Chat reply is read in the Quick Chat window (and an
-					// ephemeral one sits in a hidden tab a toast could not open), so it
-					// counts as watched: no visual toast, the audio cue still fires.
-					const completedSession = getSessions().find((s) => s.id === actualSessionId);
-					const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
-					const isQuickChatReply = isQuickChatTab(completedAiTab);
-					// A hidden tab main opened for unwatched work (a dispatch callback with
-					// no caller tab) finishes quietly: the entry still goes to the
-					// Notification Center, but nothing pops and no cue plays.
-					const isQuietReply = isQuietCompletionTab(completedAiTab);
-					const isViewingCompletedTab =
-						isQuickChatReply ||
-						(currentActiveSession?.id === actualSessionId &&
-							(!tabIdFromSession || currentActiveSession.activeTabId === tabIdFromSession));
-
-					const historyOnly = !!queuedItemToProcess || isViewingCompletedTab || isQuietReply;
-					notifyToast({
-						historyOnly,
-						type: 'success',
-						title: toastData!.title,
-						message: toastData!.summary,
-						group: toastData!.groupName,
-						project: toastData!.projectName,
-						taskDuration: toastData!.duration,
-						agentSessionId: toastData!.agentSessionId,
-						tabName: toastData!.tabName,
-						sessionId: toastData!.sessionId,
-						tabId: toastData!.tabId,
-					});
-					if (isViewingCompletedTab && !queuedItemToProcess) {
-						// Viewing the completed tab: the visual toast is suppressed (no need
-						// to pop a toast about the tab you're already watching), but the
-						// audio/TTS cue must still fire. Otherwise custom notifications are
-						// silently dropped whenever you watch an agent finish - the synopsis
-						// toast that does appear sets skipCustomNotification, so without this
-						// the completion would make no sound at all.
-						// The spoken cue runs a command on the HOST, so only the side-effect
-						// owner may fire it; the visual toast above is per client.
-						if (ownsSideEffects) {
-							triggerCustomNotification(toastData!.summary, {
-								agent: toastData!.projectName,
-								tab: toastData!.tabName,
-								group: toastData!.groupName,
-								task: toastData!.title,
-							});
-						}
+				// Settle any in-flight inline CLI handoff claimed by this renderer: even on
+				// web-desktop where `ownsSideEffects` is false, the renderer that dispatched
+				// the turn holds its own in-flight map entry and must settle/restore it.
+				// History, notification, and queue effects below remain gated.
+				if (isFromAi) {
+					const settledSession = getSessions().find((s) => s.id === actualSessionId);
+					const settledTabId = tabIdFromSession ?? settledSession?.activeTabId;
+					if (settledTabId) {
+						const turnSucceeded =
+							code === 0 && !(settledSession?.state === 'error' && settledSession?.agentError);
+						settleInFlightProviderHandoff(actualSessionId, settledTabId, turnSucceeded);
 					}
-				}, 0);
-			}
+				}
 
-			if (synopsisData && ownsSideEffects) {
-				dispatchSynopsis(synopsisData, synopsisDidWork);
+				// Refresh git branches/tags after terminal command completes
+				if (!isFromAi && ownsSideEffects) {
+					const currentSession = getSessions().find((s) => s.id === actualSessionId);
+					if (currentSession) {
+						void (async () => {
+							const result = await refreshGitRefsAfterTerminalExit(currentSession);
+							if (!result) return;
+							updateSessionWith(actualSessionId, (s) => ({
+								...s,
+								gitBranches: result.gitBranches,
+								gitTags: result.gitTags,
+								gitRefsCacheTime: Date.now(),
+							}));
+						})();
+					}
+				}
+
+				// Fire side effects AFTER state update
+				if (ownsSideEffects && toastData?.startTime && toastData?.agentType) {
+					const sessionIdForStats = toastData.sessionId || actualSessionId;
+					const isAutoRunQuery = deps.getBatchStateRef.current
+						? deps.getBatchStateRef.current(sessionIdForStats).isRunning
+						: false;
+					const sessionForStats = getSessions().find((s) => s.id === sessionIdForStats);
+					// Per-turn token/cost deltas for THIS turn, keyed by the raw process
+					// id so concurrent turns on one agent stay separate. Never read
+					// `session.usageStats` here - that is the agent's running lifetime
+					// total, and writing it per row would re-count every earlier turn.
+					const turnUsage = drainTurnUsage(sessionId);
+
+					window.maestro.stats
+						.recordQuery({
+							sessionId: sessionIdForStats,
+							agentType: toastData.agentType,
+							source: isAutoRunQuery ? 'auto' : 'user',
+							startTime: toastData.startTime,
+							duration: toastData.duration,
+							projectPath: toastData.projectPath,
+							tabId: toastData.tabId,
+							isRemote: toastData.isRemote,
+							isWorktree: !!sessionForStats?.parentSessionId,
+							...turnUsageStatsFields(turnUsage),
+						})
+						.catch((err) => {
+							logger.warn('[onProcessExit] Failed to record query stats:', undefined, err);
+						});
+				}
+
+				// A message that asked for this turn's result to go to other agents
+				// ("then send what you find to @Backend") armed a hand-off on the tab;
+				// the turn is over, so forward its answer now. Flush first so the
+				// answer's trailing chunks are in the store. A retry still counting
+				// down means the turn will run again, so the hand-off waits for that
+				// run instead of forwarding the failed one.
+				if (isFromAi && ownsSideEffects && tabIdFromSession && !isRetryPending(tabIdFromSession)) {
+					deps.batchedUpdater.flushNow();
+					releaseMentionHandoff(actualSessionId, tabIdFromSession, { failed: code !== 0 });
+				}
+
+				// A turn refused on the context limit is recovered by compacting its
+				// session and resending, and that waits for exactly this: the failed
+				// process is gone and the tab is settled. After the state update above
+				// on purpose - the compaction marks the tab busy again, and the update
+				// would have idled it.
+				if (isFromAi && tabIdFromSession) {
+					noteFailedTurnExited(actualSessionId, tabIdFromSession);
+				}
+
+				if (queuedItemToProcess && ownsSideEffects) {
+					// Belt and braces for anything batched while this handler awaited
+					// (git refresh, stats): it must not merge into the next response's
+					// bubble (issue #1022). The flush that keeps the finished reply ahead
+					// of the next message's card is at the top of this handler.
+					deps.batchedUpdater.flushNow();
+					setTimeout(() => {
+						// This is the MAIN queue-drain path, and it used to reject into
+						// nothing at all. `processQueuedItem` throws on a dispatch failure by
+						// design, so an unhandled rejection here was how a spawn collision
+						// destroyed a user's prompt: dequeued, carded in the transcript, never
+						// sent, never put back. agentStore owns the recovery now; this only
+						// has to own the rejection.
+						deps.processQueuedItemRef
+							.current?.(queuedItemToProcess!.sessionId, queuedItemToProcess!.item)
+							.catch((err) => {
+								logger.error(
+									'[onProcessExit] Queued dispatch failed, item returned to queue',
+									undefined,
+									err
+								);
+							});
+					}, 0);
+				}
+
+				if (
+					toastData &&
+					!toastData.endedOnError &&
+					!(tabIdFromSession && isRetryPending(tabIdFromSession)) &&
+					(!queuedItemToProcess || useSettingsStore.getState().notificationHistoryQueuedReplies)
+				) {
+					// Retry attempts have failed, so they must not announce a successful completion.
+					setTimeout(() => {
+						window.maestro.logger.log('info', 'Agent process completed', 'App', {
+							agentSessionId: toastData!.agentSessionId,
+							group: toastData!.groupName,
+							project: toastData!.projectName,
+							durationMs: toastData!.duration,
+							sessionSizeKB: toastData!.sessionSizeKB,
+							prompt:
+								toastData!.prompt?.substring(0, 200) +
+								(toastData!.prompt && toastData!.prompt.length > 200 ? '...' : ''),
+							response:
+								toastData!.response?.substring(0, 500) +
+								(toastData!.response && toastData!.response.length > 500 ? '...' : ''),
+							inputTokens: toastData!.usageStats?.inputTokens,
+							outputTokens: toastData!.usageStats?.outputTokens,
+							cacheReadTokens: toastData!.usageStats?.cacheReadInputTokens,
+							totalCostUsd: toastData!.usageStats?.totalCostUsd,
+						});
+
+						const currentActiveSession = getSessions().find((s) => s.id === getActiveSessionId());
+						// A Quick Chat reply is read in the Quick Chat window (and an
+						// ephemeral one sits in a hidden tab a toast could not open), so it
+						// counts as watched: no visual toast, the audio cue still fires.
+						const completedSession = getSessions().find((s) => s.id === actualSessionId);
+						const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
+						const isQuickChatReply = isQuickChatTab(completedAiTab);
+						// A hidden tab main opened for unwatched work (a dispatch callback with
+						// no caller tab) finishes quietly: the entry still goes to the
+						// Notification Center, but nothing pops and no cue plays.
+						const isQuietReply = isQuietCompletionTab(completedAiTab);
+						const isViewingCompletedTab =
+							isQuickChatReply ||
+							(currentActiveSession?.id === actualSessionId &&
+								(!tabIdFromSession || currentActiveSession.activeTabId === tabIdFromSession));
+
+						const historyOnly = !!queuedItemToProcess || isViewingCompletedTab || isQuietReply;
+						notifyToast({
+							historyOnly,
+							type: 'success',
+							title: toastData!.title,
+							message: toastData!.summary,
+							group: toastData!.groupName,
+							project: toastData!.projectName,
+							taskDuration: toastData!.duration,
+							agentSessionId: toastData!.agentSessionId,
+							tabName: toastData!.tabName,
+							sessionId: toastData!.sessionId,
+							tabId: toastData!.tabId,
+						});
+						if (isViewingCompletedTab && !queuedItemToProcess) {
+							// Viewing the completed tab: the visual toast is suppressed (no need
+							// to pop a toast about the tab you're already watching), but the
+							// audio/TTS cue must still fire. Otherwise custom notifications are
+							// silently dropped whenever you watch an agent finish - the synopsis
+							// toast that does appear sets skipCustomNotification, so without this
+							// the completion would make no sound at all.
+							// The spoken cue runs a command on the HOST, so only the side-effect
+							// owner may fire it; the visual toast above is per client.
+							if (ownsSideEffects) {
+								triggerCustomNotification(toastData!.summary, {
+									agent: toastData!.projectName,
+									tab: toastData!.tabName,
+									group: toastData!.groupName,
+									task: toastData!.title,
+								});
+							}
+						}
+					}, 0);
+				}
+
+				if (synopsisData && ownsSideEffects) {
+					dispatchSynopsis(synopsisData, synopsisDidWork);
+				}
 			}
-		});
+		);
 
 		return () => {
 			unsubscribe();

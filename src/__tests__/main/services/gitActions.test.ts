@@ -6,6 +6,7 @@ import { execFileNoThrow } from '../../../main/utils/execFile';
 import * as remoteGit from '../../../main/utils/remote-git';
 import {
 	commitGitAll,
+	commitGitPaths,
 	getGitReviewDiff,
 	runGitPathAction,
 } from '../../../main/services/gitActions';
@@ -67,6 +68,72 @@ describe('shared git actions in a real repository', () => {
 		expect(diff.error).toBeUndefined();
 		expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
 		expect(diff.stdout).toContain('diff --git a/new.txt b/new.txt');
+	});
+
+	const committed = async () =>
+		(await git('show', '--name-only', '--format=', '-m', '--first-parent', 'HEAD'))
+			.split('\n')
+			.filter(Boolean)
+			.sort();
+
+	it('commits exactly the listed files, not one that appeared since', async () => {
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'changed\n');
+		await fs.writeFile(path.join(cwd, 'new.txt'), 'new\n');
+		await fs.writeFile(path.join(cwd, 'another-agent.txt'), 'not on the list\n');
+		await git('add', '--', 'another-agent.txt');
+		expect(await commitGitPaths({ cwd }, 'Two files', ['tracked.txt', 'new.txt'])).toMatchObject({
+			success: true,
+			committed: true,
+		});
+		expect(await committed()).toEqual(['new.txt', 'tracked.txt']);
+		expect(await git('status', '--porcelain')).toBe('A  another-agent.txt\n');
+		expect(await commitGitPaths({ cwd }, 'Again', ['new.txt'])).toEqual({
+			success: true,
+			committed: false,
+		});
+	});
+
+	it('commits both names of a rename', async () => {
+		await git('mv', 'tracked.txt', 'renamed.txt');
+		await commitGitPaths({ cwd }, 'Rename', ['tracked.txt', 'renamed.txt']);
+		expect(await git('ls-files')).toBe('renamed.txt\n');
+		expect(await git('status', '--porcelain')).toBe('');
+	});
+
+	it('commits a list too long for one command line', async () => {
+		const files = Array.from({ length: 300 }, (_, i) => `${'long-name-'.repeat(12)}${i}.txt`);
+		await Promise.all(files.map((file) => fs.writeFile(path.join(cwd, file), 'x\n')));
+		await fs.writeFile(path.join(cwd, 'unlisted.txt'), 'x\n');
+		expect(await commitGitPaths({ cwd }, 'Many', files)).toMatchObject({ committed: true });
+		expect(await committed()).toHaveLength(300);
+		expect(await git('status', '--porcelain')).toBe('?? unlisted.txt\n');
+	});
+
+	it('commits a merge only with all of it on the list, and nothing else', async () => {
+		const main = (await git('branch', '--show-current')).trim();
+		await git('checkout', '-b', 'side');
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'side\n');
+		await fs.writeFile(path.join(cwd, 'side.txt'), 'side\n');
+		await git('add', '-A');
+		await git('commit', '-m', 'side');
+		await git('checkout', main);
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'main\n');
+		await git('commit', '-am', 'main');
+		expect((await execFileNoThrow('git', ['merge', 'side'], cwd)).exitCode).not.toBe(0);
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'both\n');
+		await fs.writeFile(path.join(cwd, 'another-agent.txt'), 'not on the list\n');
+
+		const head = await git('rev-parse', 'HEAD');
+		const partial = await commitGitPaths({ cwd }, 'Merge', ['tracked.txt']);
+		expect(partial).toMatchObject({ success: false, committed: false });
+		expect(partial.error).toContain('Not selected: side.txt');
+		expect(await git('rev-parse', 'HEAD')).toBe(head);
+
+		expect(await commitGitPaths({ cwd }, 'Merge', ['tracked.txt', 'side.txt'])).toMatchObject({
+			committed: true,
+		});
+		expect((await git('rev-list', '--parents', '-1', 'HEAD')).trim().split(' ')).toHaveLength(3);
+		expect(await git('status', '--porcelain')).toBe('?? another-agent.txt\n');
 	});
 
 	it('rejects outside paths without changing files or index', async () => {

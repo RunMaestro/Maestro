@@ -14,6 +14,7 @@ import {
 	seedWaveTelemetryDb,
 	type SqliteLikeDb,
 } from '../../helpers/crewFixtures';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
@@ -37,7 +38,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		fs.rmSync(outsideRoot, { recursive: true, force: true });
 	});
 
-	it('reads .local/wave-telemetry.sqlite strictly read-only, rejects symlinks, and degrades on SQLITE_BUSY', () => {
+	it('reads .local/wave-telemetry.sqlite strictly read-only and degrades on SQLITE_BUSY', () => {
 		// Missing DB -> 'missing', never creates it
 		const missingSnap = readWorkspaceWaveTelemetry(tempRoot);
 		expect(missingSnap.status).toBe('missing');
@@ -70,8 +71,11 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		} finally {
 			fs.rmSync(lockDir, { recursive: true, force: true });
 		}
+	});
 
-		// Symlinked DB -> 'unsafe_path'
+	it.skipIf(!canCreateFileSymlink)('rejects a symlinked .local/wave-telemetry.sqlite', () => {
+		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
+		createWaveTelemetryFixture(dbPath, 'WAL');
 		const symlinkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-wave-link-'));
 		try {
 			fs.mkdirSync(path.join(symlinkDir, '.local'), { recursive: true });
@@ -83,7 +87,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		}
 	});
 
-	it('reads root persona sidecars with allowlist schema, DLP/bidi scrubbing, 512 KB cap, and symlink refusal', () => {
+	it('reads root persona sidecars with allowlist schema, DLP/bidi scrubbing, and 512 KB cap', () => {
 		fs.writeFileSync(
 			path.join(tempRoot, '.crew.json'),
 			JSON.stringify({
@@ -110,11 +114,6 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 			JSON.stringify({ uxVerdicts: ['x'.repeat(MAX_SIDECAR_BYTES + 1024)] }),
 			'utf8'
 		);
-		// Symlinked .rainmaker.json -> refused cleanly
-		const secretOutside = path.join(outsideRoot, 'secret.json');
-		fs.writeFileSync(secretOutside, JSON.stringify({ activeOutcome: 'LEAKED' }), 'utf8');
-		fs.symlinkSync(secretOutside, path.join(tempRoot, '.rainmaker.json'));
-
 		// .rainmaker-inbox.jsonl with one valid line and one >4096 B line
 		fs.writeFileSync(
 			path.join(tempRoot, '.rainmaker-inbox.jsonl'),
@@ -140,13 +139,21 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		expect(snap.edgelord?.blockedVectors[1]).toContain('[REDACTED_API_KEY]');
 		expect(snap.edgelord?.openRisks[0]).toBe('Hidden bidi risk');
 		expect(snap.hipster).toBeNull();
-		expect(snap.rainmaker).toBeNull();
 		expect(snap.rainmakerInbox).toHaveLength(1);
 		expect(snap.rainmakerInbox[0].summary).toBe('Ship Floor #1');
+		expect(snap.warnings.some((w) => w.includes('.hipster.json'))).toBe(true);
+	});
+
+	it.skipIf(!canCreateFileSymlink)('refuses a symlinked root persona sidecar', () => {
+		const secretOutside = path.join(outsideRoot, 'secret.json');
+		fs.writeFileSync(secretOutside, JSON.stringify({ activeOutcome: 'LEAKED' }), 'utf8');
+		fs.symlinkSync(secretOutside, path.join(tempRoot, '.rainmaker.json'));
+
+		const snap = readWorkspaceSidecars(tempRoot);
+		expect(snap.rainmaker).toBeNull();
 		expect(snap.warnings.some((w) => w.includes('.rainmaker.json') && w.includes('symlink'))).toBe(
 			true
 		);
-		expect(snap.warnings.some((w) => w.includes('.hipster.json'))).toBe(true);
 	});
 
 	it('enforces max-4-workspace cap, supports pause/resume coalescing, and leaks zero handles after stopAll()', async () => {

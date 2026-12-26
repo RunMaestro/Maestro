@@ -18,6 +18,7 @@ import {
 } from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
 import { translationKnowledgePrompt } from '../../../shared/maestro-lib/translation/resources';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('native project discovery and shared launch binding', () => {
 	it('retains contradictory bodies as separate files and discloses the semantic limit', async () => {
@@ -72,27 +73,30 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('rejects a file alias outside the selected root while permitting canonical aliases inside it', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-leaf-alias-'));
-		try {
-			const project = path.join(root, 'project');
-			await fs.mkdir(project);
-			const external = path.join(root, 'external.md');
-			await fs.writeFile(external, 'unselected body');
-			await fs.writeFile(path.join(project, 'CLAUDE.md'), 'project instructions');
-			await fs.symlink(external, path.join(project, 'external-alias.md'));
-			await fs.symlink('CLAUDE.md', path.join(project, 'AGENTS.md'));
-			await expect(
-				assertTranslationTarget(path.join(project, 'external-alias.md'), project)
-			).rejects.toThrow('symlink');
-			await expect(
-				assertTranslationTarget(path.join(project, 'AGENTS.md'), project)
-			).resolves.toBeUndefined();
-			expect(await fs.readFile(external, 'utf8')).toBe('unselected body');
-		} finally {
-			await fs.rm(root, { recursive: true, force: true });
+	it.skipIf(!canCreateFileSymlink)(
+		'rejects a file alias outside the selected root while permitting canonical aliases inside it',
+		async () => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-leaf-alias-'));
+			try {
+				const project = path.join(root, 'project');
+				await fs.mkdir(project);
+				const external = path.join(root, 'external.md');
+				await fs.writeFile(external, 'unselected body');
+				await fs.writeFile(path.join(project, 'CLAUDE.md'), 'project instructions');
+				await fs.symlink(external, path.join(project, 'external-alias.md'));
+				await fs.symlink('CLAUDE.md', path.join(project, 'AGENTS.md'));
+				await expect(
+					assertTranslationTarget(path.join(project, 'external-alias.md'), project)
+				).rejects.toThrow('symlink');
+				await expect(
+					assertTranslationTarget(path.join(project, 'AGENTS.md'), project)
+				).resolves.toBeUndefined();
+				expect(await fs.readFile(external, 'utf8')).toBe('unselected body');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
 		}
-	});
+	);
 	it('skips all assets of an incompatible skill and retains owner execute for portable assets', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-assets-'));
 		try {
@@ -194,7 +198,7 @@ describe('native project discovery and shared launch binding', () => {
 			const external = path.join(root, 'external');
 			await fs.mkdir(project);
 			await fs.mkdir(external);
-			await fs.symlink(external, path.join(project, '.agents'), 'dir');
+			await fs.symlink(external, path.join(project, '.agents'), 'junction');
 			const resource = translationArtifact(
 				'skill',
 				'/source/SKILL.md',

@@ -248,6 +248,8 @@ export function setupExitListener(
 		}
 
 		if (neverStarted) safeSend('process:exit', sessionId, code, signal, true);
+		else if (settlement?.outcome === 'interrupted')
+			safeSend('process:exit', sessionId, code, signal, false, true);
 		else safeSend('process:exit', sessionId, code, signal);
 
 		// Broadcast exit to web clients

@@ -219,7 +219,7 @@ function TabBarInner({
 			if (!studio) return { left, right: containerRect.right - STICKY_RIGHT_WIDTH };
 			let right = containerRect.right;
 			const overflowGroup = container.querySelector(':scope > [data-studio-tab-overflow]');
-			for (const group of [overflowGroup, container.lastElementChild]) {
+			for (const group of [overflowGroup, stickyRightRef.current]) {
 				if (group && group !== stickyLeftRef.current) {
 					const bounds = group.getBoundingClientRect();
 					if (group === overflowGroup && container.hasAttribute('data-tabs-at-end')) {
@@ -701,9 +701,7 @@ function TabBarInner({
 		setHiddenTabIds((prev) =>
 			prev.length === hidden.length && prev.every((id, i) => id === hidden[i]) ? prev : hidden
 		);
-		// The "+" group is the strip's last child (its popover portals out).
-		const newTabGroup = container.lastElementChild;
-		if (newTabGroup instanceof HTMLElement) setNewTabGroupWidth(newTabGroup.offsetWidth);
+		if (stickyRightRef.current) setNewTabGroupWidth(stickyRightRef.current.offsetWidth);
 		// Finish all geometry reads before changing any chip's visibility.
 		container.toggleAttribute('data-tabs-at-end', atEnd);
 		for (const chip of changed) chip.toggleAttribute('data-studio-clipped');
@@ -736,7 +734,7 @@ function TabBarInner({
 		if (!container) return;
 		const chips = container.querySelectorAll<HTMLElement>(':scope > [data-tab-id]');
 		const search = stickyLeftRef.current;
-		const add = container.lastElementChild;
+		const add = stickyRightRef.current;
 		const overflow = container.querySelector<HTMLElement>(':scope > [data-studio-tab-overflow]');
 		const selected = container.querySelector<HTMLElement>(
 			':scope > [data-tab-id][aria-selected="true"]'
@@ -1608,15 +1606,18 @@ function TabBarInner({
 			/>
 
 			{/* Shows where the view sits in an overflowing strip, so tabs hidden past
-			    either edge are not a secret. -ml-0.5 cancels the bar's gap-0.5, which
-			    would otherwise hand the rail's zero-width anchor a gap of its own. */}
-			<ScrollPositionRail
-				scrollRef={tabBarRef}
-				insetStartRef={stickyLeftRef}
-				insetEndRef={stickyRightRef}
-				color={theme.colors.accent}
-				className="-ml-0.5"
-			/>
+			    either edge are not a secret. Studio's hidden-tab menu says that by name
+			    instead. -ml-0.5 cancels the bar's gap-0.5, which would otherwise hand
+			    the rail's zero-width anchor a gap of its own. */}
+			{!studio && (
+				<ScrollPositionRail
+					scrollRef={tabBarRef}
+					insetStartRef={stickyLeftRef}
+					insetEndRef={stickyRightRef}
+					color={theme.colors.accent}
+					className="-ml-0.5"
+				/>
+			)}
 		</div>
 	);
 }

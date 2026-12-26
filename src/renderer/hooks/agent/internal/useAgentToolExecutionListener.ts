@@ -139,6 +139,8 @@ function applyToolEventToStore(
 			const existingState = existing.metadata?.toolState;
 			const mergedState: NonNullable<LogEntry['metadata']>['toolState'] = {
 				...existingState,
+				// A result that lands after the turn was drawn ended says how the call really went.
+				...(newState?.status && { interrupted: undefined }),
 				...newState,
 				input: newState?.input ?? existingState?.input,
 			};

@@ -3,7 +3,7 @@ import { PanelLeftClose, PanelLeftOpen, Bell, Bot, MessageSquarePlus } from 'luc
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useFittingStep } from '../../hooks/ui/useOptionalLabelFits';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
@@ -115,6 +115,7 @@ export const SidebarActions = memo(function SidebarActions({
 }: SidebarActionsProps) {
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const studio = useSettingsStore(selectStudioEnabled);
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const toggleSidebarShortcutLabel = shortcuts.toggleSidebar?.keys?.length
 		? ` (${formatShortcutKeys(shortcuts.toggleSidebar.keys)})`
@@ -122,6 +123,25 @@ export const SidebarActions = memo(function SidebarActions({
 	const filterUnreadAgentsShortcutLabel = shortcuts.filterUnreadAgents?.keys?.length
 		? ` (${formatShortcutKeys(shortcuts.filterUnreadAgents.keys)})`
 		: '';
+
+	// Studio folds the bar from its header, filters beside Search and keeps Feedback
+	// in the menu. What is left here is what a plugin or Crew adds, if anything.
+	if (studio && leftSidebarOpen) {
+		return (
+			<div data-studio-sidebar-extras>
+				<PluginUiItemsSlot surface="sidebar" />
+				{crewEnabled && (
+					<Suspense fallback={null}>
+						<LazyCrewSidebarFooterSlot
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							shortcuts={shortcuts}
+						/>
+					</Suspense>
+				)}
+			</div>
+		);
+	}
 
 	return (
 		<div

@@ -65,7 +65,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | [Computer History](./computer-history)    | Data       | -                                      | Records what you read and type across your apps, locally, so any agent can recall it                                                            |
 | [MaestroRun](./maestro-run)               | Automation | -                                      | macOS only. Installs a signed launcher that holds one Full Disk Access grant for your scheduled scripts                                         |
 | [Dataview](./dataview)                    | Data       | -                                      | Renders Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview                                |
-| [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer                                      |
+| [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window that shows first who is waiting for you                                                                |
 | [Native Workbench](./native-workbench)    | Agents     | -                                      | Experimental. Warm native RPC/ACP processes for OMP, Pi, Antigravity, Grok, Qwen, and Factory Droid tabs, a jobs drawer, and scratchpad threads |
 
 Features without a shortcut are not opened from the keyboard: they change how something you already use behaves, rather than putting a new surface on screen.

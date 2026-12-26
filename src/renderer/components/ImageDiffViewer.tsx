@@ -40,7 +40,7 @@ export function ImageDiffViewer({
 			// Load old image from git HEAD (unless it's a new file)
 			if (!isNewFile) {
 				try {
-					const result = await window.maestro.git.showFile(cwd, 'HEAD', oldPath);
+					const result = await window.maestro.git.showFile(cwd, 'HEAD', oldPath, sshRemoteId);
 					if (result.error) {
 						setOldError(result.error);
 					} else if (result.content) {

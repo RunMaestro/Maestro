@@ -95,6 +95,13 @@ export const InputTextarea = memo(function InputTextarea({
 		if (!studio || isTerminalMode) return false;
 		return isConversationSession(selectActiveSession(s));
 	});
+	const activeTabWaiting = useSessionStore(
+		(s) =>
+			studio &&
+			!isTerminalMode &&
+			activeTabBusy &&
+			selectActiveSession(s)?.state === 'waiting_input'
+	);
 	const studioSubject = isConversation ? getProviderDisplayName(toolType) : agentName;
 
 	// The mentionable agent/group roster (from this agent's vantage point).
@@ -139,6 +146,7 @@ export const InputTextarea = memo(function InputTextarea({
 	return (
 		<ComposerTextarea
 			theme={theme}
+			awaitingAnswer={activeTabWaiting}
 			value={inputValue}
 			inputRef={inputRef}
 			placeholder={
@@ -151,13 +159,15 @@ export const InputTextarea = memo(function InputTextarea({
 							: isCommandModeDraft
 								? 'Run shell command... (! for AI Command, Esc for the agent)'
 								: studio
-									? activeTabBusy
-										? isPhone
-											? `Queue for ${studioSubject}...`
-											: `${studioSubject} is working. Your message will be queued`
-										: isPhone
-											? `Ask ${studioSubject}...`
-											: `Ask ${studioSubject} anything, or type / for commands`
+									? activeTabWaiting
+										? 'Waiting for your answer. A message will be queued'
+										: activeTabBusy
+											? isPhone
+												? `Queue for ${studioSubject}...`
+												: `${studioSubject} is working. Your message will be queued`
+											: isPhone
+												? `Ask ${studioSubject}...`
+												: `Ask ${studioSubject} anything, or type / for commands`
 									: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
 			}
 			spellCheck={spellCheckEnabled}

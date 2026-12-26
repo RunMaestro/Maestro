@@ -25,10 +25,13 @@ import { getBusyTabs } from './tabHelpers';
  * @param ownsSession Optional ownership predicate; when provided, only agents it
  *   accepts contribute thinking items (window scoping). When omitted, every
  *   session is included.
+ * @param includeWaiting Also list turns stopped on a question for the user, so
+ *   they can still be stopped.
  */
 export function buildThinkingItems(
 	sessions: Session[],
-	ownsSession?: (sessionId: string) => boolean
+	ownsSession?: (sessionId: string) => boolean,
+	includeWaiting = false
 ): ThinkingItem<Session>[] {
 	const items: ThinkingItem<Session>[] = [];
 	for (const session of sessions) {
@@ -43,7 +46,10 @@ export function buildThinkingItems(
 		// "Thinking..." (and a Stop button) for a tab that is doing nothing - and a
 		// held item parks it indefinitely.
 		const busyOrphans = (session.orphanedThinkingTabs ?? []).filter((tab) => tab.state === 'busy');
-		if (session.state === 'busy' && session.busySource === 'ai') {
+		if (
+			session.busySource === 'ai' &&
+			(session.state === 'busy' || (includeWaiting && session.state === 'waiting_input'))
+		) {
 			const busyTabs = getBusyTabs(session);
 			for (const tab of busyTabs) {
 				items.push({ session, tab });

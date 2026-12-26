@@ -23,6 +23,7 @@ import {
 	Music2,
 	LogOut,
 	MessageCircle,
+	MessageSquarePlus,
 	Gauge,
 	Link2,
 	Network,
@@ -37,6 +38,7 @@ import {
 import type { Theme } from '../../types';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
+import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
@@ -65,6 +67,8 @@ interface HamburgerMenuContentProps {
 	openWizard?: () => void;
 	startTour?: () => void;
 	setMenuOpen: (open: boolean) => void;
+	/** Studio keeps Feedback here; Classic has a button for it under the list. */
+	openFeedback?: () => void;
 }
 /** One clickable row of the menu: icon, label, description, and a trailing hint. */
 interface MenuRowProps {
@@ -150,7 +154,9 @@ export function HamburgerMenuContent({
 	openWizard,
 	startTour,
 	setMenuOpen,
+	openFeedback,
 }: HamburgerMenuContentProps) {
+	const feedbackDraft = useFeedbackDraftStore((s) => s.isMinimized);
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
@@ -533,6 +539,15 @@ export function HamburgerMenuContent({
 					label="Introductory Tour"
 					description="Learn how to use Maestro"
 					onSelect={select(startTour)}
+				/>
+			)}
+			{openFeedback && (
+				<MenuRow
+					theme={theme}
+					icon={MessageSquarePlus}
+					label={feedbackDraft ? 'Resume Feedback Draft' : 'Feedback'}
+					description="Tell us what works and what does not"
+					onSelect={select(openFeedback)}
 				/>
 			)}
 			<MenuRow

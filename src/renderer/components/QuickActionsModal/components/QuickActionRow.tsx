@@ -33,6 +33,7 @@ export const QuickActionRow = memo(function QuickActionRow({
 		<button
 			ref={isSelected ? selectedItemRef : null}
 			onClick={() => onClick(action)}
+			data-menu-selected={isSelected || undefined}
 			onMouseEnter={() => setIsHovered(true)}
 			onMouseLeave={() => setIsHovered(false)}
 			className="card-button w-full text-left px-4 py-3 flex items-center gap-3"

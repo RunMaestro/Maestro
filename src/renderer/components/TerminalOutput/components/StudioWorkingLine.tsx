@@ -6,6 +6,8 @@ interface StudioWorkingLineProps {
 	theme: Theme;
 	/** "Working" for an agent turn, "Running command" for a shell run. */
 	label: string;
+	/** The turn is stopped on a question for the user: a still dot, no spinner. */
+	waiting?: boolean;
 	/** When the turn started; the line counts up from it. */
 	startTime?: number;
 }
@@ -18,6 +20,7 @@ interface StudioWorkingLineProps {
 export const StudioWorkingLine = memo(function StudioWorkingLine({
 	theme,
 	label,
+	waiting,
 	startTime,
 }: StudioWorkingLineProps) {
 	return (
@@ -27,7 +30,15 @@ export const StudioWorkingLine = memo(function StudioWorkingLine({
 			role="status"
 			aria-live="polite"
 		>
-			<span className="shrink-0" data-studio-spinner aria-hidden="true" />
+			{waiting ? (
+				<span
+					data-studio-waiting-dot
+					style={{ backgroundColor: theme.colors.warning }}
+					aria-hidden="true"
+				/>
+			) : (
+				<span className="shrink-0" data-studio-spinner aria-hidden="true" />
+			)}
 			<span style={{ color: theme.colors.textMain }} data-studio-working-label>
 				{label}
 			</span>

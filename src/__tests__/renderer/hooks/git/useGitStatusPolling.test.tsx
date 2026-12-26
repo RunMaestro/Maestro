@@ -272,6 +272,26 @@ describe('useGitStatusPolling perf optimizations', () => {
 		expect(result.current.gitStatusMap.get('s2')?.branch).not.toBe('stale-branch');
 	});
 
+	it('loads the branch of a new thread once its folder turns out to be a repository', async () => {
+		const opened = makeSession('new', '/repo-new', false);
+		const { result, rerender } = renderHook(
+			({ sessions }) => useGitStatusPolling(sessions, { activeSessionId: 'new' }),
+			{ initialProps: { sessions: [opened] } }
+		);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(result.current.gitStatusMap.has('new')).toBe(false);
+
+		mockGit.info.mockClear();
+		rerender({ sessions: [makeSession('new', '/repo-new')] });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(mockGit.info).toHaveBeenCalled();
+		expect(result.current.gitStatusMap.has('new')).toBe(true);
+	});
+
 	it('batches active remote SSH git poll into 1 git:info({ includeNumstat: true }) call with zero git:numstat calls', async () => {
 		mockGit.info.mockResolvedValueOnce({
 			branch: 'remote-feat',

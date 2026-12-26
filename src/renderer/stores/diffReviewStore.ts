@@ -29,8 +29,10 @@ export type DiffReviewStore = ReviewCommentStore<DiffComment, DiffCommentAnchor>
  * a remote one is prefixed with its SSH remote id, because the same path on two
  * hosts is two different repositories.
  */
-export function diffReviewKey(cwd: string, sshRemoteId?: string | null): string {
-	return sshRemoteId ? `ssh:${sshRemoteId}|${cwd}` : cwd;
+export function diffReviewKey(cwd: string, sshRemoteId?: string | null, threadId?: string): string {
+	const repo = sshRemoteId ? `ssh:${sshRemoteId}|${cwd}` : cwd;
+	// In Studio many threads share a folder, and a review belongs to one of them.
+	return threadId ? `${repo}\0${threadId}` : repo;
 }
 
 export const useDiffReviewStore = createReviewCommentStore<DiffComment, DiffCommentAnchor>();

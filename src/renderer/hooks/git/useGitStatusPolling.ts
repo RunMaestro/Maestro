@@ -43,6 +43,8 @@ export interface GitStatusData {
  */
 export interface GitFileChange {
 	path: string;
+	/** The name a rename or copy has now. */
+	renamedTo?: string;
 	status: string;
 	additions: number;
 	deletions: number;
@@ -149,6 +151,7 @@ function gitStatusDataEqual(a: GitStatusData, b: GitStatusData): boolean {
 			return (
 				other &&
 				f.path === other.path &&
+				f.renamedTo === other.renamedTo &&
 				f.status === other.status &&
 				f.additions === other.additions &&
 				f.deletions === other.deletions
@@ -477,7 +480,7 @@ export function useGitStatusPolling(
 					}
 				}
 
-				let statusFiles: Array<{ path: string; status: string }>;
+				let statusFiles: Array<{ path: string; status: string; renamedTo?: string }>;
 				if (typeof extendedInfo.statusStdout === 'string') {
 					statusFiles = parseGitStatusPorcelain(extendedInfo.statusStdout);
 				} else {
@@ -510,6 +513,7 @@ export function useGitStatusPolling(
 
 					const change: GitFileChange = {
 						path: file.path,
+						...(file.renamedTo ? { renamedTo: file.renamedTo } : {}),
 						status: statusCode,
 						additions: stats.additions,
 						deletions: stats.deletions,
@@ -1080,14 +1084,18 @@ export function useGitStatusPolling(
 
 	// Refresh ONLY the newly active session on switch instead of triggering a
 	// full-fleet poll across every background session.
-	const prevActiveSessionIdRef = useRef<string | undefined>(activeSessionId);
+	// A new thread opens before its folder is known to be a repository, so the
+	// switch alone would leave its branch loading; poll again once it is known.
+	const activeIsGitRepo = sessions.find((s) => s.id === activeSessionId)?.isGitRepo === true;
+	const prevActiveRef = useRef({ id: activeSessionId, isGitRepo: activeIsGitRepo });
 	useEffect(() => {
-		const prev = prevActiveSessionIdRef.current;
-		prevActiveSessionIdRef.current = activeSessionId;
-		if (activeSessionId && activeSessionId !== prev) {
+		const prev = prevActiveRef.current;
+		prevActiveRef.current = { id: activeSessionId, isGitRepo: activeIsGitRepo };
+		if (!activeSessionId) return;
+		if (activeSessionId !== prev.id || (activeIsGitRepo && !prev.isGitRepo)) {
 			void pollSingleSession(activeSessionId);
 		}
-	}, [activeSessionId, pollSingleSession]);
+	}, [activeSessionId, activeIsGitRepo, pollSingleSession]);
 
 	return {
 		gitStatusMap,

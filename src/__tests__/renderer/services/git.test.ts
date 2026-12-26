@@ -144,7 +144,7 @@ D  deleted.ts
 
 			const result = await gitService.getStatus('/path/to/repo');
 
-			expect(result.files).toEqual([{ path: 'old.ts', status: 'R ' }]);
+			expect(result.files).toEqual([{ path: 'old.ts', renamedTo: 'new.ts', status: 'R ' }]);
 		});
 
 		test('extracts branch name from branch output', async () => {
