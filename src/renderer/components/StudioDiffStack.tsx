@@ -455,8 +455,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 									)}
 								</div>
 								{open &&
-									// The image viewer reads this machine's files only.
-									(file.isImage && !sshRemoteId ? (
+									(file.isImage ? (
 										<div className="p-3">
 											<ImageDiffViewer
 												oldPath={file.oldPath}
@@ -465,13 +464,12 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 												theme={theme}
 												isNewFile={file.isNewFile}
 												isDeletedFile={file.isDeletedFile}
+												sshRemoteId={sshRemoteId}
 											/>
 										</div>
-									) : file.isBinary || file.isImage ? (
+									) : file.isBinary ? (
 										<p className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
-											{file.isImage
-												? 'Image changed. Images on a remote host cannot be shown here.'
-												: 'Binary file changed'}
+											Binary file changed
 										</p>
 									) : (
 										file.parsedDiff.map((_, diffIndex) => (

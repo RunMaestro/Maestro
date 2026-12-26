@@ -166,6 +166,20 @@ describe('Studio diff actions', () => {
 		});
 	});
 
+	it('takes both sides of a changed image from the remote, never from this machine', async () => {
+		const error = 'Cannot read an image from a remote commit';
+		const showFile = vi.fn().mockResolvedValue({ error });
+		const readFile = vi.fn().mockResolvedValue('data:image/png;base64,bmV3');
+		window.maestro.git.showFile = showFile;
+		window.maestro.fs.readFile = readFile;
+		const changed = `diff --git a/logo.png b/logo.png\nindex 1234567..89abcde 100644\nBinary files a/logo.png and b/logo.png differ\n`;
+		render(<StudioDiffStack {...props} files={parseGitDiff(changed)} />);
+		expect(await screen.findByText(error)).toBeInTheDocument();
+		expect(document.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,bmV3');
+		expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'logo.png', 'remote');
+		expect(readFile).toHaveBeenCalledWith('/repo/logo.png', 'remote');
+	});
+
 	it('commits both names of a staged rename', async () => {
 		const gone = `diff --git a/src/old name.ts b/src/old name.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/old name.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
 		vi.mocked(gitService.getStatus).mockResolvedValue({
