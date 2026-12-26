@@ -1017,6 +1017,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Providers, accounts, and auth
 
+- **Provider logins on SSH hosts (Sign in Everywhere):** `buildSignInCheckScript()`, `readSignInCheck()`, `buildHostLoginCommand()`, `isProviderSignInUrl()` in `src/shared/hostSignIn.ts`; `checkHostSignIns()` in `src/main/host-sign-in/index.ts`; `signInQueueReducer()` in `src/renderer/utils/signInQueue.ts`
+- **A Claude token the user keeps on an SSH host:** `buildClaudeTokenLine()`, `buildClaudeTokenCheck()`, `CLAUDE_TOKEN_FILE` in `src/shared/claudeTokenFile.ts`
 - **Provider translation filesystems:** `TranslationFs` in `src/shared/maestro-lib/translation/fs-port.ts`; `localTranslationFs`, `localTranslationFsSync` in `translation/local-fs.ts`; `setMaestroLibSshTranslationFs()`, `resolveSshTranslationFs()` in `src/shared/maestro-lib/host.ts`
 - **SSH provider translation:** `createSshTranslationFs()` in `src/main/provider-translation-fs.ts`; `resolveSshTranslationHost()` in `src/main/provider-translation-ssh.ts`
 - **Codex translation import connection:** `openCodexTranslationConnection()` in `src/shared/maestro-lib/codex/connection.ts`
