@@ -63,7 +63,9 @@ describe('what is claimed for an agent', () => {
 	it('is asking only where the provider can ask from here', () => {
 		expect(protectionOf({ toolType: 'claude-code' })).toBe('asks');
 		expect(protectionOf({ toolType: 'claude-code', ssh: true })).toBe('stops');
-		expect(protectionOf({ toolType: 'omp' })).toBe('stops');
+		expect(protectionOf({ toolType: 'omp' })).toBe('blocks');
+		expect(protectionOf({ toolType: 'omp', ssh: true })).toBe('stops');
+		expect(protectionOf({ toolType: 'codex' })).toBe('stops');
 		expect(protectionOf({ toolType: 'hermes' })).toBe('told');
 	});
 });

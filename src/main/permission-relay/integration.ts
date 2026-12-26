@@ -20,6 +20,7 @@ import type { EventEmitter } from 'events';
 import * as fs from 'fs';
 import { logger } from '../utils/logger';
 import { permissionRelayServer } from './PermissionRelayServer';
+import { writeToolGuardExtension } from './tool-guard-extension';
 import {
 	registerSpawn,
 	resolvePending,
@@ -202,4 +203,21 @@ export async function preparePermissionRelayArgs(params: {
 	});
 
 	return args;
+}
+
+/** Extra arguments that make a turn of Oh My Pi ask Maestro before every tool call. */
+export async function prepareToolGuardArgs(params: {
+	sessionId: string;
+	tabId?: string;
+	userDataDir: string;
+}): Promise<string[]> {
+	const socketPath = await permissionRelayServer.ensureStarted(params.userDataDir);
+	cleanupSessionRelay(params.sessionId);
+	const { token, cleanup } = registerSpawn({ sessionId: params.sessionId, tabId: params.tabId });
+	const file = writeToolGuardExtension(params.userDataDir, socketPath, token);
+	sessionCleanups.set(params.sessionId, () => {
+		cleanup();
+		fs.rmSync(file, { force: true });
+	});
+	return ['--extension', file];
 }

@@ -1,4 +1,4 @@
-import { prepareDrivenTurn } from '../../../pianola/pianola-driven-turn';
+import { prepareDrivenTurn, refusesRiskyCalls } from '../../../pianola/pianola-driven-turn';
 import { pianolaNewTabSpawns } from '../../../pianola/pianola-new-tab-dispatch';
 import {
 	acquireProviderSessionWriter,
@@ -150,7 +150,11 @@ import {
 	applySystemPromptDelivery as placeSystemPrompt,
 	applyCopilotPreamble,
 } from '../../../../shared/maestro-lib/turns/args';
-import { cleanupSessionRelay, preparePermissionRelayArgs } from '../../../permission-relay';
+import {
+	cleanupSessionRelay,
+	preparePermissionRelayArgs,
+	prepareToolGuardArgs,
+} from '../../../permission-relay';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -1102,6 +1106,28 @@ async function handleProcessSpawnImpl(
 					],
 				}
 			);
+		}
+	}
+
+	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
+	if (refusesRiskyCalls(config.sessionId)) {
+		try {
+			finalArgs = [
+				...finalArgs,
+				...(await prepareToolGuardArgs({
+					sessionId: config.sessionId,
+					tabId: config.tabId,
+					userDataDir: app.getPath('userData'),
+				})),
+			];
+		} catch (e) {
+			return refuseSpawn('Pianola could not guard this turn, so it was not started.', {
+				cleanup: true,
+				log: [
+					'Failed to guard a driven turn',
+					{ sessionId: config.sessionId, error: errorText(e) },
+				],
+			});
 		}
 	}
 

@@ -77,6 +77,16 @@ describe('its permission requests', () => {
 			expect(await ask(risky), risky).toBeNull();
 	});
 
+	it('are refused at once where the provider cannot wait for a person', async () => {
+		prepareDrivenTurn(spawn({ toolType: 'omp' }));
+		expect(await ask('npx vitest run')).toMatchObject({ behavior: 'allow' });
+		expect(await ask('git push --force origin main')).toMatchObject({ behavior: 'deny' });
+		const run = (code: string) =>
+			decideDrivenPermission({ sessionId: 'a-ai-t' }, 'eval', { language: 'py', code });
+		expect(await run("import os; os.system('npm publish')")).toMatchObject({ behavior: 'deny' });
+		expect(await run('print(1)')).toMatchObject({ behavior: 'allow' });
+	});
+
 	it('are all left to the person when the agent asked anyway', async () => {
 		prepareDrivenTurn(spawn({ permissionMode: 'standard' }));
 		expect(await ask('npx vitest run')).toBeNull();
@@ -93,7 +103,7 @@ describe('stopping a turn', () => {
 	beforeEach(() => vi.clearAllMocks());
 
 	it('kills it at a hard stop and says at which', () => {
-		prepareDrivenTurn(spawn({ toolType: 'omp' }));
+		prepareDrivenTurn(spawn({ toolType: 'codex' }));
 		runs('npm test');
 		expect(processes.kill).not.toHaveBeenCalled();
 		runs('git push --force origin main');
@@ -106,7 +116,7 @@ describe('stopping a turn', () => {
 	});
 
 	it('does not touch a turn of the person, or one that is over', () => {
-		prepareDrivenTurn(spawn({ toolType: 'omp', pianolaDispatchId: undefined }));
+		prepareDrivenTurn(spawn({ toolType: 'codex', pianolaDispatchId: undefined }));
 		runs('npm publish');
 		prepareDrivenTurn(spawn({ toolType: 'omp' }));
 		processes.emit('exit', 'a-ai-t');

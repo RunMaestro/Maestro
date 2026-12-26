@@ -13,7 +13,12 @@ import { hardStopIn, type SharePermission } from './action-risk';
 export type TurnProtection =
 	/** It asks before a risky command, and the person answers. */
 	| 'asks'
-	/** It shows each command as it starts, and Pianola stops it at a hard stop. */
+	/** A risky command is refused before it runs, and the agent leaves it to the person. */
+	| 'blocks'
+	/**
+	 * It shows each command as it starts, and Pianola ends the turn at a hard stop. A quick
+	 * command is over before that: four of four short pushes went through when measured.
+	 */
 	| 'stops'
 	/** It is told, and nothing here can see in time whether it listens. */
 	| 'told';
@@ -37,6 +42,7 @@ export function protectionOf(agent: {
 	native?: boolean;
 }): TurnProtection {
 	if (agent.toolType === 'claude-code' && !agent.ssh && !agent.native) return 'asks';
+	if (agent.toolType === 'omp' && !agent.ssh && !agent.native) return 'blocks';
 	return SHOWS_COMMANDS.has(agent.toolType) ? 'stops' : 'told';
 }
 
@@ -91,6 +97,8 @@ export function needsPermission(
 			: orders(command);
 		return rateRisk(left) === 'high' ? command.trim().slice(0, 200) : null;
 	}
+	// Code that an agent runs itself is held to what is certain. Its words mean little.
+	if (typeof input.code === 'string') return commandHardStop(input.code, share);
 	const target = input.file_path ?? input.notebook_path ?? input.path;
 	if (typeof target === 'string' && /edit|write/i.test(tool)) {
 		const file = target.replace(/\\/g, '/');

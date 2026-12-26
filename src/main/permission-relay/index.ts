@@ -2,6 +2,7 @@
 export {
 	initPermissionRelay,
 	preparePermissionRelayArgs,
+	prepareToolGuardArgs,
 	resolvePermissionResponse,
 	cleanupSessionRelay,
 	PERMISSION_REQUEST_CHANNEL,

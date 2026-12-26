@@ -31,9 +31,12 @@ interface DrivenTurn {
 	/** Its files are on this computer, so scripts can be followed. */
 	local: boolean;
 	share: SharePermission | null;
-	/** Set when full access was turned into asking, for this turn only. */
-	asks: boolean;
+	/** Set when each tool call is asked for because Pianola started this turn. */
+	guard: 'asks' | 'blocks' | null;
 }
+
+const LEFT_TO_THE_PERSON =
+	'Maestro refused this call. This step is for the person, who is away. Do not try it another way. Finish what does not need it, then stop and say in one sentence what is left for them.';
 
 const running = new Map<string, DrivenTurn>();
 /** The command a chat's last driven turn was stopped at, until its next turn starts. */
@@ -71,18 +74,21 @@ export function prepareDrivenTurn(config: SpawnProcessConfig): SpawnProcessConfi
 	});
 	// Only ever from full access down to asking. An agent that already asks, or may only
 	// read, keeps exactly what the person gave it.
-	const asks = protection === 'asks' && config.permissionMode === 'full';
+	const guard =
+		protection === 'blocks' || (protection === 'asks' && config.permissionMode === 'full')
+			? protection
+			: null;
 	running.set(config.sessionId, {
 		decisionId: record.id,
 		cwd: config.cwd,
 		local: !ssh,
 		share,
-		asks,
+		guard,
 	});
 	const limits = turnLimits(share);
 	return {
 		...config,
-		...(asks ? { permissionMode: 'standard' as const, yoloMode: false } : {}),
+		...(guard === 'asks' ? { permissionMode: 'standard' as const, yoloMode: false } : {}),
 		...(config.toolType === 'claude-code'
 			? { appendSystemPrompt: [config.appendSystemPrompt, limits].filter(Boolean).join('\n\n') }
 			: // Other providers read a system prompt only when a chat starts, so it goes with the turn.
@@ -100,10 +106,13 @@ export async function decideDrivenPermission(
 	input: Record<string, unknown>
 ): Promise<PermissionDecision | null> {
 	const turn = running.get(binding.sessionId);
-	if (!turn?.asks || tool === 'AskUserQuestion') return null;
+	if (!turn?.guard || tool === 'AskUserQuestion') return null;
 	const why = needsPermission(tool, input, turn) ?? (await scriptHardStop(turn, input, true));
 	logger.info(why ? 'Left to the person' : 'Allowed', LOG_CONTEXT, { tool });
-	return why ? null : { behavior: 'allow', updatedInput: input };
+	if (!why) return { behavior: 'allow', updatedInput: input };
+	// Oh My Pi waits half a minute, which is too short for a person. The agent says what is
+	// left, and that is a question like any other.
+	return turn.guard === 'blocks' ? { behavior: 'deny', message: LEFT_TO_THE_PERSON } : null;
 }
 
 /** What a script behind a command does, when it can be found. */
@@ -146,10 +155,10 @@ export function watchDrivenTurns(
 		const call = input as Record<string, unknown>;
 		const command = call.command ?? call.cmd ?? call.script;
 		if (typeof command !== 'string') return;
-		// A turn that asks is only stopped here if it did not ask.
+		// A turn that asks or is refused never gets as far as this.
 		const now = commandHardStop(command, turn.share);
-		if (now && !turn.asks) return stop(processId, command, now);
-		if (!turn.asks)
+		if (now && !turn.guard) return stop(processId, command, now);
+		if (!turn.guard)
 			void scriptHardStop(turn, call, false).then(
 				(why) => why && stop(processId, command, why),
 				() => undefined
@@ -157,3 +166,7 @@ export function watchDrivenTurns(
 	});
 	processes.on('exit', (processId: string) => running.delete(processId));
 }
+
+/** Whether this spawn has to ask before every tool call, see `prepareToolGuardArgs`. */
+export const refusesRiskyCalls = (processId: string): boolean =>
+	running.get(processId)?.guard === 'blocks';
