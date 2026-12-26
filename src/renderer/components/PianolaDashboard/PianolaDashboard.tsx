@@ -37,6 +37,7 @@ import { RulesApproval } from './RulesApproval';
 import { ruleFromAsk } from './ruleText';
 import { RulesPage } from './RulesPage';
 import {
+	cannotRead,
 	refreshPianolaFeed,
 	usePianolaFeedPolling,
 	usePianolaFeedStore,
@@ -181,6 +182,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	};
 
 	const ready = loaded && state.kind !== 'loading';
+	const unread = driving && supervisor.loaded && cannotRead(supervisor.reader);
 	const readError = error ?? supervisor.error;
 	const unwatched = ready && state.kind === 'none';
 	// One list is "the" watch, so its switch belongs next to the status.
@@ -239,8 +241,12 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				<header className="pnl-status" data-state={state.kind} hidden={unwatched}>
 					<div className="pnl-status-text">
 						<h2 role="status">
-							<Dot tone={ready ? state.tone : 'busy'} />
-							{ready ? state.headline : 'Loading Pianola'}
+							<Dot tone={!ready ? 'busy' : unread ? 'warn' : state.tone} />
+							{!ready
+								? 'Loading Pianola'
+								: unread
+									? 'Finished turns wait to be read'
+									: state.headline}
 						</h2>
 						{ready && state.detail && <p className="pnl-soft">{state.detail}</p>}
 						{ready && isWatching && !driving && !error && (

@@ -194,7 +194,11 @@ function QuestionCard({
 					</Kind>
 				) : (
 					<Kind tone="warn" icon={HelpCircle}>
-						Question
+						{question.record.drive?.stuck
+							? 'Got stuck'
+							: question.record.classification.kind === 'none'
+								? 'Left to you'
+								: 'Question'}
 					</Kind>
 				)}
 				<strong>{question.agentName}</strong>
@@ -251,7 +255,7 @@ function QuestionCard({
 					{!highRisk && <ShieldQuestion className="w-3.5 h-3.5" aria-hidden="true" />}
 					<span>
 						{highRisk && !question.record.drive ? explainHighRisk(question.text) : why}
-						{timesAsked > 1 && ` Asked ${timesAsked} times so far.`}
+						{timesAsked > 1 && !question.record.drive && ` Asked ${timesAsked} times so far.`}
 					</span>
 				</div>
 			)}

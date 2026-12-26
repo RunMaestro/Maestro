@@ -236,6 +236,10 @@ export interface PianolaStatus {
  * Everything Pianola says anywhere, worked out in one place from what is known now.
  * The page, the Left Bar, the tab and the command line all read this.
  */
+/** Whether finished turns wait because no model answers. */
+export const cannotRead = ({ name, problem }: PianolaSupervisorSnapshot['reader']): boolean =>
+	!name || !!problem;
+
 export function readPianolaStatus(now = Date.now()): PianolaStatus {
 	const {
 		decisions,
@@ -301,7 +305,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 		entries,
 		chats,
 		away: away && awaySentences(away).length > 0 ? away : null,
-		headline: briefingHeadline(entries, chats, driving),
+		headline: briefingHeadline(entries, chats, driving, !!watching && cannotRead(watching.reader)),
 		state: deriveSupervisorState({
 			loaded: !!watching || !!watchError,
 			error: watchError,

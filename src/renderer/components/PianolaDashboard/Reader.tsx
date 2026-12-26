@@ -33,7 +33,7 @@ export function ReaderProblem({ reader }: { reader: PianolaSupervisorState['read
 			{reader.name
 				? `${reader.name} cannot be asked right now: ${reader.problem}.`
 				: "Pianola's agent runs on a CLI that cannot read turns."}{' '}
-			Until that is fixed, Pianola only does what needs no model, and more questions come to you.
+			Finished turns wait until then: nothing is sent to them and nothing is called finished.
 		</Notice>
 	);
 }

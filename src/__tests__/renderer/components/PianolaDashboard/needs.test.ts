@@ -62,6 +62,27 @@ describe('deriveNeeds', () => {
 		expect(questions(recorded(), tab)).toEqual([]);
 	});
 
+	it('lists a turn that asked nothing once Pianola left it to the person, and no other', () => {
+		const silent = (outcome: 'person' | 'done', status: 'waiting_human' | 'done') =>
+			recorded({
+				classification: {
+					kind: 'none',
+					risk: 'low',
+					topic: 'It does not start.',
+					confidence: 'high',
+				},
+				lifecycle: lifecycle({ status }),
+				drive: {
+					version: 1,
+					outcome,
+					reason: 'The last 3 exchanges changed nothing.',
+					stuck: true,
+				},
+			} as Partial<PianolaDecisionRecord>);
+		expect(questions(silent('person', 'waiting_human'))).toHaveLength(1);
+		expect(questions(silent('done', 'done'))).toEqual([]);
+	});
+
 	it('answers a tracked question through Pianola, and by plain message once that proof is gone', () => {
 		const record = recorded({ lifecycle: lifecycle() });
 		expect(questions(record)[0].reply).toBe('tracked');

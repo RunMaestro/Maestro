@@ -325,7 +325,12 @@ export function deriveNeeds(
 
 	for (const record of decisions) {
 		// A rehearsal or a program tick says nothing about the chat's real question.
-		if (record.dryRun || record.classification.kind === 'none') continue;
+		// A turn that asks nothing is still the person's when Pianola left it to them.
+		if (
+			record.dryRun ||
+			(record.classification.kind === 'none' && record.drive?.outcome !== 'person')
+		)
+			continue;
 		const { messageId } = record.classification.evidence ?? {};
 		if (messageId) recordedMessages.add(messageId);
 		const session = byId.get(record.agentId);

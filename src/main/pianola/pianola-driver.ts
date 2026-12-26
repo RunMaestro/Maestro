@@ -389,7 +389,8 @@ export class PianolaDriver {
 		const now = actions.context(decisionId);
 		if (!now || now.instructions !== context.instructions) return;
 		if (verdict.outcome === 'unread') return this.waitForReader(now.record, verdict.reason);
-		this.readerDown = false;
+		// A hard stop needs no reader, so it says nothing about whether one is back.
+		if (verdict.read) this.readerDown = false;
 		this.tries.delete(decisionId);
 		const drive: PianolaDriveRecord = {
 			version: 1,

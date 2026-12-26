@@ -164,13 +164,16 @@ export function composeBriefing({
 export function briefingHeadline(
 	entries: readonly BriefingEntry[],
 	{ moving }: DrivingData,
-	driving: boolean
+	driving: boolean,
+	/** No model can read finished turns, so everything that ended waits. */
+	unread = false
 ): string | null {
 	const [first] = entries;
 	if (first)
 		return first.type === 'question' || first.type === 'ask' || first.type === 'prompt'
 			? `${first.name}: ${first.line}`
 			: `${first.name} ${first.line}`;
+	if (driving && unread) return 'Cannot read finished turns right now';
 	return driving && moving.length > 0 ? `Keeping ${moving.length} going` : null;
 }
 

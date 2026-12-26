@@ -890,6 +890,25 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					}, 0);
 				}
 
+				// Nobody watches an agent that Pianola keeps going, so its failure has to say so.
+				if (
+					toastData?.endedOnError &&
+					ownsSideEffects &&
+					tabIdFromSession &&
+					isDrivenByPianola(actualSessionId) &&
+					!isRetryPending(tabIdFromSession)
+				)
+					notifyToast({
+						type: 'error',
+						title: 'It stopped on an error',
+						message: 'Pianola cannot go on there by itself. Open the chat to see why.',
+						group: toastData.groupName,
+						project: toastData.projectName,
+						tabName: toastData.tabName,
+						sessionId: toastData.sessionId,
+						tabId: toastData.tabId,
+					});
+
 				if (
 					toastData &&
 					!toastData.endedOnError &&

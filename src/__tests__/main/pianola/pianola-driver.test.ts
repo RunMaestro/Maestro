@@ -220,6 +220,26 @@ describe('keeping an agent going', () => {
 		}
 	});
 
+	it('does not say it again because a hard stop was decided without a model', async () => {
+		vi.useFakeTimers();
+		try {
+			const { actions, driver } = setUp({ reply: 'The import broke off halfway.', reading: null });
+			const { record, messages } = actions.context()!;
+			driver.take('d');
+			await vi.advanceTimersByTimeAsync(10);
+			actions.context.mockReturnValueOnce({
+				...actions.context()!,
+				record: { ...record, id: 'hard' },
+				messages: [messages[0], { ...messages.at(-1)!, content: 'Shall I npm publish now?' }],
+			});
+			driver.take('hard');
+			await vi.advanceTimersByTimeAsync(3 * 60_000);
+			expect(actions.readerDown).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('hands over a turn that Pianola stopped, without reading it', async () => {
 		const actions = await drive({
 			reply: 'Pushing now.',

@@ -12,6 +12,7 @@ import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from '.
 import { stoppedCommand } from './pianola-driven-turn';
 import { readDrivenTurn, resolvePianolaDecision } from './pianola-decisions';
 import { readInstructions } from './pianola-instructions-store';
+import { describeFinished, FinishedNotices } from './pianola-notices';
 import * as store from './pianola-store-main';
 import {
 	createTurnReader,
@@ -132,7 +133,7 @@ async function readerDown(reason: string): Promise<void> {
 	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
 	await callbacks.notifyToast?.({
 		title: 'Pianola cannot read turns right now',
-		message: `${name ?? 'No model'}: ${problem ?? reason} Finished turns wait, nothing is sent and nothing is closed. Pianola tries again by itself.`,
+		message: `${name ?? 'No model'}: ${(problem ?? reason).replace(/\.$/, '')}. Finished turns wait, nothing is sent and nothing is closed. Pianola tries again by itself.`,
 		color: 'orange',
 		dismissible: true,
 	});
@@ -159,9 +160,34 @@ export function tellStoppedTurn(processId: string, command: string, decisionId: 
 	});
 }
 
+const storedAgents = () => getSessionsStore().get('sessions', []);
+
+/** One piece opens its chat. Several open Pianola, where all of them are listed. */
+const finished = new FinishedNotices((work) => {
+	const [{ agentId, tabId }] = work;
+	const one = work.length === 1;
+	const sessionId = one ? agentId : storedAgents().find((agent) => agent.isPianola)?.id;
+	void Promise.resolve(
+		callbacks.notifyToast?.({
+			...describeFinished(work),
+			color: 'green',
+			...(sessionId && {
+				sessionId,
+				...(one && { tabId }),
+				clickAction: { kind: 'jump-session', sessionId, ...(one && { tabId }) },
+			}),
+		})
+	).catch((error: unknown) =>
+		logger.warn('Notice not shown', '[PianolaDriver]', { reason: String(error) })
+	);
+});
+
 async function notify(record: PianolaDecisionRecord, goal: string): Promise<void> {
 	const { drive, classification } = record;
-	const [asked] = stripMarkdown(goal).trim().split('\n');
+	const asked = stripMarkdown(goal)
+		.trim()
+		.split('\n')[0]
+		.replace(/[.\s]+$/, '');
 	const done = drive?.outcome === 'done';
 	// A part of a bigger outcome is not news. Its plan reports once, when all of it is done.
 	if (
@@ -171,14 +197,20 @@ async function notify(record: PianolaDecisionRecord, goal: string): Promise<void
 			.some((plan) => !plan.programId && plan.tasks.some((task) => task.tabId === record.tabId))
 	)
 		return;
+	if (done) {
+		const agent = storedAgents().find(({ id }) => id === record.agentId);
+		finished.add({
+			agentId: record.agentId,
+			tabId: record.tabId,
+			agentName: agent?.name ?? 'An agent',
+			message: [asked, drive.proof?.replace(/`/g, '')].filter(Boolean).join('. '),
+		});
+		return;
+	}
 	await callbacks.notifyToast?.({
-		title: done ? 'Finished' : drive?.stuck ? 'It got stuck' : 'Only you can decide this',
-		message: done
-			? [asked, drive.proof?.replace(/`/g, '')].filter(Boolean).join('. ')
-			: drive?.stuck
-				? drive.reason
-				: stripMarkdown(classification.topic),
-		color: done ? 'green' : drive?.stop ? 'red' : 'orange',
+		title: drive?.stuck ? 'It got stuck' : 'Only you can decide this',
+		message: drive?.stuck ? drive.reason : stripMarkdown(classification.topic),
+		color: drive?.stop ? 'red' : 'orange',
 		dismissible: !!drive?.stop,
 		sessionId: record.agentId,
 		tabId: record.tabId,
