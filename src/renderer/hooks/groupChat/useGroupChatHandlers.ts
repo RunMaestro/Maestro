@@ -404,6 +404,8 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		return () => {
 			unsubMessage();
 			unsubModeratorUsage?.();
+			// The reading belongs to the chat being left, not to the next one.
+			setModeratorUsage(null);
 		};
 	}, [activeGroupChatId]);
 

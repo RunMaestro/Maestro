@@ -7,6 +7,7 @@
 // Only add a new .test.ts path here if it genuinely needs a DOM or `forks`.
 export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/Concerto/concertoDesignerBridge.test.ts',
+	'src/__tests__/renderer/components/CuePipelineEditor/utils/stableFlowElements.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/FilesAutoRefreshModeParity.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/hooks/useAutoRefresh.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/hooks/useDragToMove.test.ts',
