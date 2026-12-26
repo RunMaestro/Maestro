@@ -145,6 +145,24 @@ describe('classifyRetryableError', () => {
 		}
 	});
 
+	it('does not take an unreachable quota service for a used-up quota', () => {
+		expect(
+			classifyRetryableError(
+				err({ type: 'unknown', message: 'The quota service could not be reached' })
+			)
+		).toBeNull();
+	});
+
+	it.each(['reached', 'exhausted'])(
+		'retries the "quota %s" notice Antigravity raises, which names no reset time',
+		(word) => {
+			const message = `Antigravity quota ${word}. Wait for the quota to reset and try again.`;
+			expect(classifyRetryableError(err({ agentId: 'antigravity', message }))).toBe(
+				'token-exhaustion'
+			);
+		}
+	);
+
 	it('classifies plan/quota exhaustion messages as token-exhaustion', () => {
 		for (const message of [
 			'Usage limit reached. Check your plan for available quota.',
@@ -258,6 +276,25 @@ describe('tokenExhaustionResetAt', () => {
 	it('returns undefined when nothing parseable is present', () => {
 		expect(tokenExhaustionResetAt(err({ message: 'Usage limit reached' }), now)).toBeUndefined();
 	});
+
+	it.each([
+		['2h51m1s', (2 * 3600 + 51 * 60 + 1) * 1000],
+		['4m9s', (4 * 60 + 9) * 1000],
+		['45s', 45 * 1000],
+		['1d 3h', 27 * 3600 * 1000],
+	])('reads every unit of "Resets in %s"', (duration, ms) => {
+		const e = err({ message: `Antigravity quota reached. Resets in ${duration}.` });
+		expect(tokenExhaustionResetAt(e, now)).toBe(now + ms + RESET_TIME_BUFFER_MS);
+	});
+
+	it.each(['Resets in 0s.', 'Resets in a while.', 'Resets in 3 monthly cycles.'])(
+		'reads no reset from "%s"',
+		(text) => {
+			expect(tokenExhaustionResetAt(err({ message: `Quota reached. ${text}` }), now)).toBe(
+				undefined
+			);
+		}
+	);
 
 	it('reads relative seconds from parsedJson retryAfter', () => {
 		const e = err({ message: 'quota exceeded', parsedJson: { retryAfter: 120 } });

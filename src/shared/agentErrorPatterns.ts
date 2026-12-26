@@ -1625,6 +1625,20 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 };
 
 /**
+ * Match a notice only where agy prints it: at the start of a line, or after an error that wraps
+ * it ("failed to generate: individual quota reached"), and with nothing but punctuation next.
+ * A synopsis can name the same notice ("Fixed: Model quota reached error in billing"), and
+ * `isFailedSynopsisResponse` discards a synopsis that matches. The wrapping text is bounded
+ * because a failed run's whole stderr is matched, and an open scan is quadratic on a long line.
+ */
+function agyNotice(notice: string, tail = ''): RegExp {
+	return new RegExp(
+		`(?:^|\\b(?:error|failed)\\b[^\\n]{0,200}:\\s*)${notice}(?=\\s*(?:[.:(]|$))${tail}`,
+		'im'
+	);
+}
+
+/**
  * Antigravity CLI (`agy`) error patterns.
  *
  * Antigravity authenticates against a Google account and shares the Gemini
@@ -1637,6 +1651,12 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
 			pattern: /not (?:signed in|authenticated)/i,
+			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6.
+			pattern: agyNotice('you are not logged into antigravity'),
 			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
 			recoverable: true,
 		},
@@ -1672,6 +1692,20 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 		{
 			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)/i,
 			message: 'Out of AI credits. Resume when your Antigravity quota resets.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6. RESOURCE_EXHAUSTED comes first only when the server sent a status. The
+			// message keeps "quota reached", which is what schedules the automatic retry, and the
+			// reset time, which that retry reads.
+			pattern: agyNotice(
+				'(?:individual|third-party|model) quota reached',
+				'(?:.*?\\bresets in ((?:\\d+[dhms]\\s*)+))?'
+			),
+			message: (match) =>
+				match[1]
+					? `Antigravity quota reached. Resets in ${match[1].trim()}.`
+					: 'Antigravity quota reached. Wait for the quota to reset and try again.',
 			recoverable: true,
 		},
 	],
