@@ -218,7 +218,16 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 					<h2 className="text-sm font-semibold">Permission required</h2>
 				</div>
 				<p className="text-xs mb-2" style={{ color: theme.colors.textDim }}>
-					{agentName} wants to use{' '}
+					{agentName}
+					{requestAgent && (
+						<>
+							{' in '}
+							<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+								{requestAgent.name}
+							</span>
+						</>
+					)}{' '}
+					wants to use{' '}
 					<span className="font-semibold" style={{ color: theme.colors.textMain }}>
 						{request.toolName}
 					</span>

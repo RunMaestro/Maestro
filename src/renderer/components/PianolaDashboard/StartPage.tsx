@@ -9,7 +9,12 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { FailureNotice, PnlButton } from './controls';
-import { ALWAYS_YOURS, InstructionField, type InstructionsState } from './Instructions';
+import {
+	ALWAYS_YOURS,
+	InstructionField,
+	SharingNote,
+	type InstructionsState,
+} from './Instructions';
 import type { PianolaStatus } from './usePianolaFeed';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 import { useKeepMoving } from './useKeepMoving';
@@ -102,6 +107,7 @@ export function StartPage({
 						disabled={busy}
 						onChange={setWords}
 					/>
+					<SharingNote words={words} />
 					<p className="pnl-soft mt-2">
 						{ALWAYS_YOURS}
 						{pianola &&

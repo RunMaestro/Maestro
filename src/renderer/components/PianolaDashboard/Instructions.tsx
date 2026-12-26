@@ -3,7 +3,7 @@
  * one for an agent or a group where it differs.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
 	allowsSharing,
 	draftLines,
@@ -14,7 +14,7 @@ import {
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { FailureNotice, PnlButton, Section } from './controls';
+import { FailureNotice, Notice, PnlButton, Section } from './controls';
 import { describeProtection } from './protection';
 import { pickableAgents } from './watch';
 import type { Session } from '../../types';
@@ -87,6 +87,47 @@ export function InstructionField({
 	);
 }
 
+const SHARING_WORDS = 'Push feature branches and open pull requests when the work is done.';
+
+/**
+ * Whether the words in a field allow pushing, said while they are typed. A permission is
+ * only taken from a plain sentence, so a wording that means yes to a person can be a no.
+ */
+export function SharingNote({
+	words,
+	quiet,
+	unsaved,
+}: {
+	words: string;
+	quiet?: boolean;
+	/** Nobody accepted this text yet, so it allows nothing until it is saved. */
+	unsaved?: boolean;
+}) {
+	const mentions = /\b(?:push\w*|branch(?:es)?|pull requests?|prs?|merge requests?)\b/i.test(words);
+	if (allowsSharing(words))
+		return quiet ? null : (
+			<p className="pnl-meta mt-2" role="status">
+				{unsaved ? 'Once you save them, these' : 'These'} words allow Pianola to push a branch that
+				a chat made for itself, and to open its pull request. Every other push comes to you.
+			</p>
+		);
+	if (!mentions)
+		return quiet ? null : (
+			<p className="pnl-meta mt-2" role="status">
+				Pushing and pull requests come to you. To allow them, add: {SHARING_WORDS}
+			</p>
+		);
+	return (
+		<div className="mt-2">
+			<Notice tone="warning">
+				This wording does not allow Pianola to push. It takes a plain sentence, and anything added
+				about pushing or pull requests counts as a condition. To allow it, write only this about
+				them: {SHARING_WORDS}
+			</Notice>
+		</div>
+	);
+}
+
 /** One saved text with its own Save, which only shows while there is something to save. */
 function SavedField({
 	label,
@@ -96,6 +137,8 @@ function SavedField({
 	disabled,
 	onSave,
 	onRemove,
+	note,
+	unsaved,
 }: {
 	label: string;
 	saved: string;
@@ -104,11 +147,15 @@ function SavedField({
 	disabled: boolean;
 	onSave: (text: string) => Promise<boolean>;
 	onRemove?: () => void;
+	/** What the text means, said while it is typed. */
+	note?: (text: string) => ReactNode;
+	/** The text is only a proposal so far, and can be saved as it is. */
+	unsaved?: boolean;
 }) {
 	const [text, setText] = useState(saved);
 	const [saving, setSaving] = useState(false);
 	useEffect(() => setText(saved), [saved]);
-	const changed = text.trim() !== saved.trim();
+	const changed = !!unsaved || text.trim() !== saved.trim();
 	return (
 		<div>
 			<InstructionField
@@ -119,6 +166,7 @@ function SavedField({
 				disabled={disabled || saving}
 				onChange={setText}
 			/>
+			{note?.(text)}
 			{(changed || onRemove) && !disabled && (
 				<div className="pnl-actions mt-2">
 					{changed && (
@@ -209,17 +257,14 @@ export function Instructions({
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
 					onSave={(text) => save('everything', text)}
+					unsaved={saved.everywhere === null}
+					note={(text) => <SharingNote words={text} unsaved={saved.everywhere === null} />}
 				/>
 				{error && (
 					<div className="mt-3">
 						<FailureNotice what="Not saved" error={error} />
 					</div>
 				)}
-				<p className="pnl-meta mt-2">
-					{allowsSharing(everywhere) && saved.everywhere !== null
-						? 'By these words Pianola may push a branch that a chat made for itself, and open its pull request. Every other push comes to you.'
-						: 'Pushing and pull requests come to you. To allow them, write: Push feature branches and open pull requests when the work is done.'}
-				</p>
 				{!canEdit && <p className="pnl-meta mt-2">Only the owner can change these.</p>}
 			</Section>
 			{driven.length > 0 && (
@@ -263,6 +308,7 @@ export function Instructions({
 									rows={2}
 									disabled={!canEdit}
 									onSave={(next) => save(subject, next)}
+									note={(next) => <SharingNote quiet words={`${everywhere}\n${next}`} />}
 									onRemove={() => void save(subject, '')}
 								/>
 							</div>
@@ -277,6 +323,7 @@ export function Instructions({
 									rows={2}
 									placeholder="Added to the ones above. Where they disagree, these win."
 									disabled={false}
+									note={(text) => <SharingNote quiet words={`${everywhere}\n${text}`} />}
 									onSave={async (text) => {
 										const id = added.key.slice(2);
 										const ok = await save(
