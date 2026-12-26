@@ -241,10 +241,21 @@ export function createProcessLock<M extends string = string>(
 	/**
 	 * Run a read, judge and write of the lock as one step, so no process acts on a lock another one
 	 * has just changed. The guard of a process that died is reclaimed at once, and that of one that
-	 * stands still after `staleMs`, when its lock is reclaimed too.
+	 * stands still after `staleMs`, when its lock is reclaimed too: `held` tells it so when it wakes.
 	 */
-	function exclusively<T>(step: () => T): T {
+	function exclusively<T>(step: (held: () => boolean) => T): T {
 		return withFileLockSync(`${file}.guard`, step, { staleMs: spec.staleMs });
+	}
+
+	/**
+	 * Write the lock, and say whether it is ours. Asked before the write, so a process that lost its
+	 * guard leaves the new owner's lock alone; and after it, because it can also stand still between
+	 * the two. It has then overwritten that lock, and neither may go on as the owner.
+	 */
+	function publish(info: ProcessLockInfo<M>, held: () => boolean): boolean {
+		if (!held()) return false;
+		atomicWriteFileSync(file, JSON.stringify(info, null, 2));
+		return held();
 	}
 
 	/** The file's text, or null when there is none. Throws when it is there and cannot be read. */
@@ -300,24 +311,25 @@ export function createProcessLock<M extends string = string>(
 			if (seen.state === 'live' && seen.info.pid !== deps.pid) {
 				return { acquired: false, heldBy: seen.info };
 			}
-			return exclusively(() => {
+			return exclusively((held) => {
 				const existing = readRaw();
 				if (existing && existing.pid !== deps.pid && isLive(existing)) {
 					return { acquired: false, heldBy: existing };
 				}
-				atomicWriteFileSync(file, JSON.stringify(buildInfo(mode), null, 2));
+				if (!publish(buildInfo(mode), held)) {
+					throw new Error(`Another process took ${file} over while this one stood still`);
+				}
 				return { acquired: true };
 			});
 		},
 
 		touch(mode) {
 			try {
-				return exclusively(() => {
+				return exclusively((held) => {
 					const existing = readRaw();
 					if (existing && existing.pid !== deps.pid && isLive(existing)) return 'lost';
 					const startedAt = existing?.pid === deps.pid ? existing.startedAt : undefined;
-					atomicWriteFileSync(file, JSON.stringify(buildInfo(mode, startedAt), null, 2));
-					return 'held';
+					return publish(buildInfo(mode, startedAt), held) ? 'held' : 'lost';
 				});
 			} catch {
 				// A failed read or write only ages the heartbeat; the next beat retries.
@@ -328,10 +340,10 @@ export function createProcessLock<M extends string = string>(
 		release() {
 			if (!fs.existsSync(file)) return;
 			try {
-				exclusively(() => {
+				exclusively((held) => {
 					const existing = readRaw();
 					if (existing && existing.pid !== deps.pid && isLive(existing)) return;
-					fs.unlinkSync(file);
+					if (held()) fs.unlinkSync(file);
 				});
 			} catch {
 				// One that cannot be read or removed is left: this pid is about to be gone, which
