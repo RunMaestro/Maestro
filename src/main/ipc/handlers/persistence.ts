@@ -81,6 +81,15 @@ import {
 } from '../../../shared/sessionPersistenceMerge';
 import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import {
+	applyAgentEnvVarChanges,
+	carryEnvVarsAcrossProviderSwitch,
+	listAgentEnvVars,
+	parseAgentEnvVarChanges,
+	type AgentEnvVarEntry,
+	type AgentEnvVarRecords,
+} from '../../../shared/agentEnvVarEdit';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -1884,6 +1893,88 @@ export function registerPersistenceHandlers(
 	});
 
 	/**
+	 * The stored agent whose env vars a client lists or edits. Refused when it runs
+	 * on another provider than the client shows: another client switched it, or this
+	 * client's own switch is not saved yet. The rows would be the wrong provider's.
+	 */
+	const requireEnvVarOwner = (sessionId: string, toolType: string): StoredSession => {
+		const session = sessionsStore.get('sessions', []).find((s) => s.id === sessionId);
+		if (!session) throw new Error('Agent not found');
+		if (session.toolType !== toolType)
+			throw new Error(
+				`The host has this agent on ${getAgentDisplayName(session.toolType)}, not ${getAgentDisplayName(toolType)}. Close this window and open it again`
+			);
+		return session;
+	};
+
+	/** Names (and account directories) of an agent's env vars, for a client that may not read values. */
+	ipcMain.handle(
+		'sessions:getEnvVars',
+		async (_event, sessionId: string, toolType: string): Promise<AgentEnvVarEntry[]> =>
+			listAgentEnvVars(requireEnvVarOwner(sessionId, toolType) as AgentEnvVarRecords)
+	);
+
+	/**
+	 * Change an agent's env vars one by one. A browser cannot save them through
+	 * `sessions:setMany`: it never sees the record, so its edit always reads as a
+	 * conflict there and the stored value wins (#2432).
+	 */
+	ipcMain.handle(
+		'sessions:editEnvVars',
+		queueWrite(
+			async (
+				event,
+				sessionId: string,
+				toolType: string,
+				rawChanges: unknown
+			): Promise<AgentEnvVarEntry[]> => {
+				const changes = parseAgentEnvVarChanges(rawChanges);
+				const previousSessions = sessionsStore.get('sessions', []);
+				const previous = requireEnvVarOwner(sessionId, toolType);
+				const { enabled, disabled } = applyAgentEnvVarChanges(
+					previous as AgentEnvVarRecords,
+					changes
+				);
+				const next: StoredSession = { ...previous };
+				// Grok keeps an explicit empty record: it replaces the provider-level set,
+				// where no record inherits it. Edit Agent on the desktop does the same.
+				const keepsEmpty = previous.toolType === 'grok' && previous.customEnvVars !== undefined;
+				if (Object.keys(enabled).length > 0 || keepsEmpty) next.customEnvVars = enabled;
+				else delete next.customEnvVars;
+				if (Object.keys(disabled).length > 0) next.customEnvVarsDisabled = disabled;
+				else delete next.customEnvVarsDisabled;
+				if (samePersistedValue(previous, next))
+					return listAgentEnvVars(previous as AgentEnvVarRecords);
+
+				const nextSessions = previousSessions.map((s) => (s === previous ? next : s));
+				writeSessionsToStore(nextSessions);
+				try {
+					await flushSessionWrites();
+				} catch (err) {
+					writeSessionsToStore(
+						undoRefusedSessionsSave(
+							sessionsStore.get('sessions', []),
+							previousSessions,
+							nextSessions,
+							new Set([sessionId])
+						)
+					);
+					throw err;
+				}
+				await onSessionsPersisted?.([], nextSessions, []);
+				// The desktop renderer spawns from its own copy, so it has to hear of this.
+				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
+					added: [],
+					removedIds: [],
+					updated: [next],
+					baselines: [previous],
+				});
+				return listAgentEnvVars(next as AgentEnvVarRecords);
+			}
+		)
+	);
+
+	/**
 	 * Incremental session persistence: merge a subset of dirty sessions into
 	 * the existing stored sessions, optionally removing some by id.
 	 *
@@ -1950,20 +2041,28 @@ export function registerPersistenceHandlers(
 						const hydratedBaseline = baseBaseline
 							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
 							: baseBaseline;
-						merged.push(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
-										: hydratedUpdate,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
+						const mergedSession = mergeSessionPersistenceChanges(
+							mergeDeferredSessionContent(
 								remote
-							)
+									? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
+									: hydratedUpdate,
+								prev
+							),
+							prev,
+							hydratedBaseline,
+							remote,
+							false,
+							remote
+						);
+						merged.push(
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										update,
+										baselineMap.get(prev.id)
+									)
+								: mergedSession
 						);
 						updateMap.delete(prev.id);
 					} else {
@@ -2241,22 +2340,28 @@ export function registerPersistenceHandlers(
 				const hydratedBaseline = baseBaseline
 					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
 					: baseBaseline;
+				const mergedSession = mergeSessionPersistenceChanges(
+					mergeDeferredSessionContent(
+						remote ? keepHostTabLogs(hydratedSession, prev, hydratedBaseline) : hydratedSession,
+						prev
+					),
+					prev,
+					hydratedBaseline,
+					remote,
+					false,
+					remote
+				);
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogs(hydratedSession, prev, hydratedBaseline)
-										: hydratedSession,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
-								remote
-							)
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										session,
+										baselineMap.get(session.id)
+									)
+								: mergedSession
 						)
 					).session
 				);
