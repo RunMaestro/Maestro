@@ -6,12 +6,15 @@
 
 import { memo, type CSSProperties, type ReactNode } from 'react';
 import type { Theme } from '../../../types';
+import { BAR_STRIPES } from './HorizontalBarList';
 
 export interface ChartLegendItem {
 	label: string;
 	color: string;
 	/** Render a thin line swatch instead of a square (e.g. for overlay lines). */
 	line?: boolean;
+	/** Diagonal stripes, matching a striped series. */
+	striped?: boolean;
 }
 
 export interface ChartCardProps {
@@ -79,7 +82,10 @@ export const ChartCard = memo(function ChartCard({
 							className={
 								item.line ? 'inline-block w-3 h-0.5' : 'inline-block w-2.5 h-2.5 rounded-sm'
 							}
-							style={{ backgroundColor: item.color }}
+							style={{
+								backgroundColor: item.color,
+								backgroundImage: item.striped ? BAR_STRIPES : undefined,
+							}}
 						/>
 						{item.label}
 					</span>

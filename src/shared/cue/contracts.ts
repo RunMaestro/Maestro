@@ -6,6 +6,7 @@ import type { PluginJson } from '../plugins/primitives';
  */
 
 import type { TaskSelectionMode, UsageStats } from '../types';
+import type { RefusalReason } from '../stats-types';
 import type { CueGateOnUnavailable } from './gate';
 import type { EffortLevel, ModelTier } from '../modelTiers';
 import type { RunOnTarget } from '../local-models/run-on';
@@ -916,6 +917,12 @@ export interface CueRunResult {
 	 * output never produced one.
 	 */
 	usage?: UsageStats | null;
+	/**
+	 * Set when a refusal is what ended the run, so the statistics count it as
+	 * refused and not as failed or completed. The run's `status` is unchanged, and
+	 * so is everything that follows from it (chains, alerts, History).
+	 */
+	refusal?: RefusalReason;
 	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy event governed this run. */
 	policyReceiptId?: string | null;
 	/** Canonical `policyId` associated with a `paused_policy`, `blocked_policy`, or waived run. */

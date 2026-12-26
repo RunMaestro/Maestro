@@ -7,5 +7,6 @@ export { GroupsView } from './GroupsView';
 export { ModelsView } from './ModelsView';
 export { OverviewView } from './OverviewView';
 export { ProviderUsageView } from './ProviderUsageView';
+export { RefusalsView } from './RefusalsView';
 export { ShortcutsView } from './ShortcutsView';
 export { TokensView } from './TokensView';

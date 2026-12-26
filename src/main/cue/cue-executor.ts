@@ -19,6 +19,7 @@ import type { SessionInfo } from '../../shared/types';
 import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import type { CueTurnLaunch } from '../../shared/cue/turn-settings';
+import type { TurnRefusal } from '../../shared/modelRefusal';
 import { parseRunOnTarget } from '../../shared/local-models/run-on';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
@@ -136,6 +137,11 @@ export interface CueExecutionConfig {
 	 * Must return quickly: the run's caller waits for it.
 	 */
 	onRunTranscript?: (run: CueRunTranscript) => void;
+	/** Called when the model refused in this run, recovered or not. */
+	onTurnRefusal?: (
+		run: { runId: string; agentId: string; toolType: string },
+		turn: TurnRefusal
+	) => void;
 	/**
 	 * The Maestro system prompt for the target agent (built in main from the
 	 * stored session). Delivered by `applySystemPromptDelivery`: the native flag
@@ -470,7 +476,14 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		endedAt: new Date().toISOString(),
 		providerSessionId: processResult.providerSessionId,
 		usage: processResult.usage ?? undefined,
+		...(processResult.endedByRefusal ? { refusal: 'model-declined' as const } : {}),
 	};
+	if (processResult.turnRefusal) {
+		config.onTurnRefusal?.(
+			{ runId, agentId: session.id, toolType: config.toolType },
+			processResult.turnRefusal
+		);
+	}
 
 	// After the result is built, so nothing the observer does is in its timing.
 	reportTranscript(

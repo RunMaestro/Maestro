@@ -11,6 +11,7 @@
 //   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI / Antigravity plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
 //   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
+//   maestro-cli stats-refusals [--range <r>] [--json]    -> Refusals tab: refused turns and their rate
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
 // All route through the running desktop app over the WebSocket bridge, which
@@ -22,7 +23,23 @@ import { ExitCode, exitCodeForError } from '../exit-codes';
 import { formatModelUsage } from '../output/formatter';
 import { AUTO_SLICE_LABEL } from '../../shared/delegation';
 import type { ModelUsage } from '../../shared/local-models/model-usage';
-import { isStatsTimeRange, STATS_TIME_RANGES, type StatsTimeRange } from '../../shared/stats-types';
+import {
+	isStatsTimeRange,
+	STATS_TIME_RANGES,
+	type RefusalSurface,
+	type StatsTimeRange,
+} from '../../shared/stats-types';
+import {
+	formatRefusalRate,
+	REFUSAL_OUTCOME_LABELS,
+	REFUSAL_OUTCOMES,
+	REFUSAL_REASON_LABELS,
+	REFUSAL_REASONS,
+	REFUSAL_SURFACE_LABELS,
+	type RefusalGroup,
+	type RefusalRate,
+	type RefusalStats,
+} from '../../shared/refusalStats';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
@@ -62,7 +79,11 @@ import {
 import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
-import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import type {
+	CueStatsAggregation,
+	CueStatsByGroup,
+	CueStatsTotals,
+} from '../../shared/cue-stats-types';
 import { cueAggregationStartNote } from '../../shared/cue/stats-since';
 import type {
 	AgentCountStats,
@@ -832,13 +853,16 @@ interface StatsCueOptions extends RangeOptions {
 	excludeTrigger?: string[];
 }
 
+const runOutcomes = (t: CueStatsTotals) =>
+	`${t.successCount} ok / ${t.failureCount} failed / ${t.refusedCount} refused`;
+
 function cueGroupLines(title: string, groups: CueStatsByGroup[]): string[] {
 	if (groups.length === 0) return [];
 	const lines = [`  ${title}:`];
 	for (const group of groups.slice(0, 10)) {
 		const t = group.totals;
 		lines.push(
-			`    ${group.label}: ${formatCount(t.occurrences)} runs (${t.successCount} ok / ${t.failureCount} failed), ${formatDurationHuman(t.totalDurationMs)}`
+			`    ${group.label}: ${formatCount(t.occurrences)} runs (${runOutcomes(t)}), ${formatDurationHuman(t.totalDurationMs)}`
 		);
 	}
 	if (groups.length > 10) lines.push(`    ... ${groups.length - 10} more (see --json)`);
@@ -866,7 +890,7 @@ export async function statsCue(options: StatsCueOptions): Promise<void> {
 			const p = data.durationPercentiles;
 			const lines = [
 				`Cue (${range})`,
-				`  Runs:            ${formatCount(t.occurrences)} (${t.successCount} ok / ${t.failureCount} failed)`,
+				`  Runs:            ${formatCount(t.occurrences)} (${runOutcomes(t)})`,
 				`  Time:            ${formatDurationHuman(t.totalDurationMs)}`,
 				`  Tokens:          ${formatTokensCompact(t.totalInputTokens)} in / ${formatTokensCompact(t.totalOutputTokens)} out`,
 			];
@@ -977,6 +1001,72 @@ export async function statsAgents(options: RangeOptions): Promise<void> {
 				for (const point of data.points) {
 					lines.push(`    ${formatCalendarDay(point.date)}: ${point.count}`);
 				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+function refusalRateText(rate: RefusalRate): string {
+	return `${formatRefusalRate(rate) ?? 'no rate'} (${formatCount(rate.refused)} of ${formatCount(rate.turns)} turns)`;
+}
+
+function refusalGroupLines(
+	title: string,
+	groups: RefusalGroup[],
+	labelOf: (key: string) => string = (key) => key || 'not given'
+): string[] {
+	if (groups.length === 0) return [];
+	return [
+		`    ${title}:`,
+		...groups
+			.slice(0, 10)
+			.map(
+				(group) =>
+					`      ${labelOf(group.key)}: ${formatCount(group.count)} (${formatCount(group.answered)} still answered)`
+			),
+		...(groups.length > 10 ? [`      ... ${groups.length - 10} more (see --json)`] : []),
+	];
+}
+
+/**
+ * `maestro-cli stats-refusals` - the Refusals tab: refused turns, what came of
+ * them, and the rate, with a model that declined and a tool call nobody could
+ * approve counted apart.
+ */
+export async function statsRefusals(options: RangeOptions): Promise<void> {
+	return runStatsRangeCommand<RefusalStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_refusal_stats', range }),
+		responseType: 'refusal_stats',
+		render: (range, data) => {
+			const lines = [`Refusals (${range}, ${windowLine(data.window)})`];
+			for (const reason of REFUSAL_REASONS) {
+				const stats = data.reasons[reason];
+				lines.push(`  ${REFUSAL_REASON_LABELS[reason]}: ${formatCount(stats.count)}`);
+				if (stats.count === 0) continue;
+				lines.push(`    Rate:          ${refusalRateText(stats.rate)}`);
+				for (const outcome of REFUSAL_OUTCOMES) {
+					if (stats.outcomes[outcome] > 0) {
+						lines.push(
+							`    ${REFUSAL_OUTCOME_LABELS[outcome]}: ${formatCount(stats.outcomes[outcome])}`
+						);
+					}
+				}
+				const agents = new Map(stats.byAgent.map((agent) => [agent.key, agent.name]));
+				lines.push(
+					...refusalGroupLines('By model', stats.byModel),
+					...refusalGroupLines('By category', stats.byCategory),
+					...refusalGroupLines('By agent', stats.byAgent, (key) => agents.get(key) ?? key),
+					...refusalGroupLines(
+						'By surface',
+						stats.bySurface,
+						(key) => REFUSAL_SURFACE_LABELS[key as RefusalSurface]
+					)
+				);
+			}
+			if (data.rateSince) {
+				lines.push(`  Note: rates count from ${formatCalendarDay(data.rateSince)}`);
 			}
 			console.log(lines.join('\n'));
 		},

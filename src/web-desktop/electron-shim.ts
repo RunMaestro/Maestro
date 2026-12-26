@@ -217,6 +217,7 @@ const BACKGROUND_CHANNELS = new Set([
 	'stats:record-shortcut-usage',
 	'stats:record-task',
 	'stats:record-wizard-run',
+	'stats:set-refusal-outcome',
 	'ompWorkbench:preloadCommands',
 	'ompWorkbench:getSessionSyncState',
 	'fs:cancelReadFile',

@@ -28,7 +28,7 @@ import type { CueRunAttribution } from './cue-run-attribution';
 import {
 	addRunTotals,
 	attributeCueEvents,
-	classifyStatus,
+	classifyRun,
 	computeDuration,
 	emptyRunTotals,
 	eventRunTotals,
@@ -61,6 +61,7 @@ export interface CueHourStats {
 	occurrences: number;
 	successCount: number;
 	failureCount: number;
+	refusedCount: number;
 	inputTokens: number;
 	outputTokens: number;
 }
@@ -133,12 +134,13 @@ function buildProfile(
 	const hours = new Map<number, CueHourStats>();
 	const durations: number[] = [];
 	for (const event of events) {
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		const tokens = attribution.tokensByEvent.get(event.id);
 		addHour(hours, new Date(event.createdAt).getHours(), {
 			occurrences: 1,
 			successCount: isSuccess ? 1 : 0,
 			failureCount: isFailure ? 1 : 0,
+			refusedCount: isRefused ? 1 : 0,
 			inputTokens: tokens?.inputTokens ?? 0,
 			outputTokens: tokens?.outputTokens ?? 0,
 		});
@@ -158,6 +160,7 @@ function buildProfile(
 				pipelineId: event.pipelineId ?? null,
 				agentType: attribution.agentTypeByEvent.get(event.id) ?? null,
 				status: event.status,
+				refusal: event.refusal ?? null,
 				startedAtMs: event.createdAt,
 				durationMs,
 				tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0,
@@ -175,6 +178,7 @@ function addHour(hours: Map<number, CueHourStats>, hour: number, stats: CueHourS
 	current.occurrences += stats.occurrences;
 	current.successCount += stats.successCount;
 	current.failureCount += stats.failureCount;
+	current.refusedCount += stats.refusedCount;
 	current.inputTokens += stats.inputTokens;
 	current.outputTokens += stats.outputTokens;
 }
@@ -257,6 +261,7 @@ export function serializeCueDailyProfile(profile: CueDailyProfile): SerializedCu
 				s.failureCount,
 				s.inputTokens,
 				s.outputTokens,
+				s.refusedCount,
 			])
 		),
 		durations: JSON.stringify(Array.from(profile.durations)),
@@ -273,8 +278,27 @@ export function parseCueDailyProfile(
 		type,
 		hours: new Map(
 			hours.map(
-				([hour, occurrences, successCount, failureCount, inputTokens, outputTokens]) =>
-					[hour, { occurrences, successCount, failureCount, inputTokens, outputTokens }] as const
+				([
+					hour,
+					occurrences,
+					successCount,
+					failureCount,
+					inputTokens,
+					outputTokens,
+					// Days rolled up before refusals were counted have no seventh number.
+					refusedCount = 0,
+				]) =>
+					[
+						hour,
+						{
+							occurrences,
+							successCount,
+							failureCount,
+							refusedCount,
+							inputTokens,
+							outputTokens,
+						},
+					] as const
 			)
 		),
 		durations: new Map(JSON.parse(serialized.durations) as Array<[number, number]>),

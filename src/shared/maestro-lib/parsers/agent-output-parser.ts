@@ -29,7 +29,7 @@
 import type { ToolType, AgentError, CallUsage, UsageStats } from '../../types';
 import { isValidAgentId } from '../../agentIds';
 import type { ClaudeCostState } from '../../claudeCostTracker';
-import type { ModelRefusal } from '../../modelRefusal';
+import type { TurnRefusal } from '../../modelRefusal';
 import type { CallTimingSignal } from '../../tokenSpeed';
 import type { TurnTerminal } from '../streaming/turn-outcome';
 
@@ -420,17 +420,23 @@ export interface AgentOutputParser {
 	extractNotice?(raw: unknown): string | null;
 
 	/**
-	 * The refusal a turn ended on, returned once, on the event that ends the
-	 * turn. Stateful: the host passes it every raw event exactly once, before
-	 * `detectErrorFromParsed`, because a provider can also report a refused turn
-	 * as a failed one. A refusal the provider recovered from by itself is not
-	 * returned.
+	 * What the model's refusals came to in a turn, returned once, on the event that
+	 * ends the turn. Stateful: the host passes it every raw event exactly once,
+	 * before `detectErrorFromParsed`, because a provider can also report a refused
+	 * turn as a failed one. Check `recovered` before acting: a refusal the provider
+	 * recovered from by itself is reported too, for the statistics.
 	 *
 	 * Optional. Implement it only from the provider's structured evidence.
 	 *
 	 * @param raw - The raw JSON object as the provider emitted it
 	 */
-	extractRefusal?(raw: unknown): ModelRefusal | null;
+	extractRefusal?(raw: unknown): TurnRefusal | null;
+
+	/**
+	 * The refusal of a turn whose process went away before it wrote its ending.
+	 * Called once, after the last event.
+	 */
+	endRefusal?(): TurnRefusal | null;
 
 	/**
 	 * Extract slash commands from an event (if present)

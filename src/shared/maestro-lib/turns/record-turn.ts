@@ -31,6 +31,7 @@
  */
 
 import { historyEntryTabName } from '../store/tab-display';
+import { modelDeclinedEvent } from '../stats/refusal-event-insert';
 import { TURN_CANCELED_NOTE, type LogEntryRecord } from '../store/transcript';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import type { NativeSessionBinding } from '../agents/providerSwap';
@@ -85,7 +86,7 @@ export interface RecordedTurn {
 	/** How it ended, from `runAgentTurn`'s `result`. */
 	completed: Pick<
 		CompletedTurn,
-		'outcome' | 'answerText' | 'sessionId' | 'usage' | 'error' | 'exit'
+		'outcome' | 'answerText' | 'sessionId' | 'usage' | 'error' | 'refusal' | 'exit'
 	>;
 	/** When the message was sent, epoch ms. */
 	startedAt: number;
@@ -558,6 +559,15 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 				(typeof agent.parentSessionId === 'string' && agent.parentSessionId !== ''),
 			...usageStatsToTurnFields(completed.usage),
 		});
+		if (completed.refusal) {
+			await statsRecorder.recordRefusal(
+				modelDeclinedEvent(completed.refusal, {
+					sessionId: agent.id,
+					agentType: provider,
+					surface: 'chat',
+				})
+			);
+		}
 
 		return { transcript, history, stats };
 	}

@@ -37,7 +37,7 @@ import { SummaryCardsRow } from './SummaryCardsRow';
 import { TimeSeriesChart } from './TimeSeriesChart';
 import { TriggerTypeChart } from './TriggerTypeChart';
 import { TriggerTypeFilter } from './TriggerTypeFilter';
-import { loadExcludedTriggers, saveExcludedTriggers } from './cueStatsUtils';
+import { loadExcludedTriggers, saveExcludedTriggers, successRate } from './cueStatsUtils';
 
 interface CueStatsProps {
 	timeRange: StatsTimeRange;
@@ -131,6 +131,8 @@ export const CueStats = memo(function CueStats({
 			? buildCueSummary({
 					runs: aggregation.totals.occurrences,
 					failures: aggregation.totals.failureCount,
+					refusals: aggregation.totals.refusedCount,
+					successRate: successRate(aggregation.totals),
 					pipelines: aggregation.byPipeline.length,
 				})
 			: null);

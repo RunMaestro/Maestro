@@ -12,10 +12,13 @@ import { memo, type ReactNode } from 'react';
 import type { Theme } from '../../../types';
 import { ChartTooltip } from '../../widgets';
 import { useBarChartFocus } from '../useBarChartFocus';
+import { BAR_STRIPES } from './HorizontalBarList';
 
 export interface VerticalBarSegment {
 	value: number;
 	color: string;
+	/** Diagonal stripes over the color. */
+	striped?: boolean;
 }
 
 export interface VerticalBarItem {
@@ -180,6 +183,7 @@ export const VerticalBarChart = memo(function VerticalBarChart({
 													style={{
 														height: `${segPct}%`,
 														backgroundColor: seg.color,
+														backgroundImage: seg.striped ? BAR_STRIPES : undefined,
 													}}
 												/>
 											);

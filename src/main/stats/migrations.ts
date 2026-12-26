@@ -56,8 +56,12 @@ import {
 	LOCAL_MODEL_RUNS_V15_COLUMNS,
 	CREATE_AUTO_DRIVE_EVENTS_SQL,
 	CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL,
+	CREATE_META_TABLE_SQL,
+	CREATE_REFUSAL_EVENTS_SQL,
+	CREATE_REFUSAL_EVENTS_INDEXES_SQL,
 	runStatements,
 } from './schema';
+import { setRefusalsSince } from './refusal-events';
 import { LOG_CONTEXT } from './utils';
 import { logger } from '../utils/logger';
 import { runSqliteMigrations, sqliteUserVersion } from '../utils/sqlite-migrations';
@@ -255,6 +259,12 @@ function getMigrations(): Migration[] {
 			description: 'Add auto_drive_events table for the turns Auto Drive looked at',
 			up: (db) => migrateV26(db),
 			isApplied: (db) => hasTable(db, 'auto_drive_events'),
+		},
+		{
+			version: 27,
+			description: 'Add refusal_events table for refused turns',
+			up: (db) => migrateV27(db),
+			isApplied: (db) => hasTable(db, 'refusal_events'),
 		},
 	];
 }
@@ -772,6 +782,18 @@ function migrateV26(db: Database.Database): void {
 	runStatements(db, CREATE_AUTO_DRIVE_EVENTS_SQL);
 	runStatements(db, CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL);
 	logger.debug('Created auto_drive_events table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v27: refusal_events, one row per refused turn. The day it starts is
+ * kept, so a rate never divides by turns from before refusals were recorded.
+ */
+function migrateV27(db: Database.Database): void {
+	runStatements(db, CREATE_REFUSAL_EVENTS_SQL);
+	runStatements(db, CREATE_REFUSAL_EVENTS_INDEXES_SQL);
+	db.prepare(CREATE_META_TABLE_SQL).run();
+	setRefusalsSince(db, Date.now());
+	logger.debug('Created refusal_events table', LOG_CONTEXT);
 }
 
 /**

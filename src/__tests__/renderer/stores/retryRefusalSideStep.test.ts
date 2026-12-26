@@ -46,6 +46,7 @@ const SESSION = 's-refusal';
 const TAB = 'tab-1';
 const PROVIDER_SESSION = 'claude-session-1';
 const REFUSAL: ModelRefusal = {
+	eventId: 'refusal-1',
 	model: 'claude-opus-5-5',
 	category: 'cyber',
 	explanation: 'Flagged.',
@@ -194,7 +195,12 @@ function refuse(item = queuedItem(), refusal = REFUSAL): boolean {
 	return scheduleRefusalSideStep(SESSION, TAB, refusal);
 }
 
+/** What was put on record about refusals, in order. */
+const outcomes = () => vi.mocked(window.maestro.stats.setRefusalOutcome).mock.calls;
+
 describe('automatic refusal side-stepping', () => {
+	beforeEach(() => vi.mocked(window.maestro.stats.setRefusalOutcome).mockClear());
+
 	it('deletes the exchange, asks the Refusal model, and leaves the tab on its own model', async () => {
 		expect(refuse()).toBe(true);
 		// The refused process still holds the provider session, so nothing moves yet.
@@ -243,6 +249,7 @@ describe('automatic refusal side-stepping', () => {
 		clearRetryIfSettled(SESSION, TAB);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(surfaced).not.toHaveBeenCalled();
+		expect(outcomes()).toEqual([['refusal-1', 'side-stepped']]);
 
 		// Every step is in the System Logs under one context.
 		const steps = info.mock.calls
@@ -272,6 +279,17 @@ describe('automatic refusal side-stepping', () => {
 		expect(leftStandingReasons()).toEqual(['The Refusal model refused the message too']);
 	});
 
+	it('puts the first refusal down as failed when the Refusal model refuses too', async () => {
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+		scheduleRefusalSideStep(SESSION, TAB, { ...REFUSAL, eventId: 'refusal-2' });
+		clearRetryIfSettled(SESSION, TAB);
+
+		// The second keeps the "left standing" it was recorded with.
+		expect(outcomes()).toEqual([['refusal-1', 'side-step-failed']]);
+	});
+
 	it('does nothing while the switch is off', () => {
 		useSettingsStore.setState({ refusalSideStepEnabled: false });
 		expect(refuse()).toBe(false);
@@ -279,12 +297,14 @@ describe('automatic refusal side-stepping', () => {
 		expect(toasts()).toEqual([]);
 		// Silent in the tab, but the System Logs say why.
 		expect(leftStandingReasons()).toEqual(['Side-step refusals is off']);
+		expect(outcomes()).toEqual([]);
 	});
 
 	it('leaves the refusal, and says why, when no Refusal model is set', () => {
 		useSettingsStore.setState({ modelMap: DEFAULT_MODEL_MAP });
 		expect(refuse()).toBe(false);
 		expect(toasts()).toEqual([expect.stringMatching(/No Refusal model is set/)]);
+		expect(outcomes()).toEqual([['refusal-1', 'side-step-failed']]);
 		// Also in the chat, with the provider's explanation, for a user who runs with toasts off.
 		expect(tab().logs).toHaveLength(5);
 		expect(tab().logs[4]).toMatchObject({
@@ -365,6 +385,7 @@ describe('automatic refusal side-stepping', () => {
 		expect(session().executionQueue).toEqual([]);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(toasts()).toEqual([expect.stringMatching(/disk full/)]);
+		expect(outcomes()).toEqual([['refusal-1', 'side-step-failed']]);
 	});
 
 	it('masks no error on a tab with no side-step under way', () => {

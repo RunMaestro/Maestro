@@ -10965,6 +10965,19 @@ Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and sho
 maestro-cli stats-activity --range week --json
 ```
 
+## `maestro-cli stats-refusals`
+
+Show refused turns, what came of them, and the refusal rate, by model, category, agent and surface
+
+| Option                | Description                                                      | Default |
+| --------------------- | ---------------------------------------------------------------- | ------- |
+| `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
+| `--json`              | Output the summary and the daily counts as JSON                  | -       |
+
+```bash
+maestro-cli stats-refusals --range month --json
+```
+
 ## `maestro-cli stats-export`
 
 Export everything the Usage Dashboard reads for a range (the Export button)

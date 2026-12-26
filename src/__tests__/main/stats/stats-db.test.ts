@@ -222,12 +222,12 @@ describe('StatsDB class (mocked)', () => {
 			// columns, the proxy_requests provider usage columns, the proxy_requests
 			// telemetry columns (effective mode, block counts, provider reportedness),
 			// the activity_counters table (v25), and the auto_drive_events table (v26).
-			expect(db.getTargetVersion()).toBe(26);
+			expect(db.getTargetVersion()).toBe(27);
 		});
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
 			mockDb.pragma.mockImplementation((sql: string) => {
-				if (sql === 'user_version') return [{ user_version: 26 }];
+				if (sql === 'user_version') return [{ user_version: 27 }];
 				return undefined;
 			});
 
@@ -243,7 +243,7 @@ describe('StatsDB class (mocked)', () => {
 			// by checking current version < target version
 
 			// Simulate a database that's already at the target version
-			let currentVersion = 26;
+			let currentVersion = 27;
 			mockDb.pragma.mockImplementation((sql: string) => {
 				if (sql === 'user_version') return [{ user_version: currentVersion }];
 				// Handle version updates from migration
@@ -258,8 +258,8 @@ describe('StatsDB class (mocked)', () => {
 			db.initialize();
 
 			// At target version, no pending migrations
-			expect(db.getCurrentVersion()).toBe(26);
-			expect(db.getTargetVersion()).toBe(26);
+			expect(db.getCurrentVersion()).toBe(27);
+			expect(db.getTargetVersion()).toBe(27);
 			expect(db.hasPendingMigrations()).toBe(false);
 		});
 

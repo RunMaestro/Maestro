@@ -1090,15 +1090,46 @@ describe('StdoutHandler', () => {
 			);
 		});
 
-		it('reports nothing for a turn the user stopped', () => {
+		it('puts a refusal the fallback answered on record, and tells the chat nothing', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
+			const chat = vi.fn();
+			const record = vi.fn();
+			emitter.on('model-refusal', chat);
+			emitter.on('turn-refused', record);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					id: 'msg_fallback',
+					model: 'claude-sonnet-5-5',
+					stop_reason: 'end_turn',
+					content: [{ type: 'text', text: 'Sure.' }],
+				},
+			});
+			sendJsonLine(handler, sessionId, { type: 'result', result: 'Sure.' });
+
+			expect(chat).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledTimes(1);
+			expect(record).toHaveBeenCalledWith(
+				sessionId,
+				'claude-code',
+				expect.objectContaining({ recovered: true })
+			);
+		});
+
+		it('reports nothing for a turn the user stopped, and still puts it on record', () => {
 			const { handler, emitter, sessionId } = createClaudeContext({ interrupted: true });
 			const refusalSpy = vi.fn();
+			const record = vi.fn();
 			emitter.on('model-refusal', refusalSpy);
+			emitter.on('turn-refused', record);
 
 			sendJsonLine(handler, sessionId, refusal);
 			sendJsonLine(handler, sessionId, refusedResult);
 
 			expect(refusalSpy).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledTimes(1);
 			expect(logger.info).not.toHaveBeenCalledWith(
 				'Model refused the turn',
 				expect.anything(),

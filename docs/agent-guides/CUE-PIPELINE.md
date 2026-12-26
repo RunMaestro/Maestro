@@ -368,7 +368,7 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 **Tables:**
 
 - `cue_events` - Event journal (`id`, `type`, `trigger_name`, `session_id`, `subscription_name`, `status`, `created_at`, `completed_at`, `payload`, plus additive `policy_receipt_id` and `policy_id`). Statuses include `paused_policy` and `blocked_policy`. Retention defaults to 14 days (`cueHistoryRetentionDays`).
-- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`.
+- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`. `refused_count` is apart from `failure_count`: a run is refused when `cue_events.refusal` is set, whatever its status (`classifyRun()` in `src/main/cue/stats/cue-run-totals.ts`).
 - `cue_daily_profiles` - Hourly split, run-duration histogram and slowest runs (JSON) per local day and trigger type, for the same days. Never pruned. Read by `getCueDailyProfiles()`.
 - `cue_event_queue` - Persisted execution queue (guarded physical table via `cuePhysicalTable`).
 - `cue_heartbeat` - Single-row table (`id=1`, `last_seen`) for sleep detection.

@@ -25,6 +25,11 @@
 import type { Session, UsageDashboardViewMode } from '../../types';
 import type { StatsAggregation } from '../../../shared/stats-types';
 import {
+	answeredRefusals,
+	formatRefusalRate,
+	type RefusalStats,
+} from '../../../shared/refusalStats';
+import {
 	formatCalendarDay,
 	formatCost,
 	formatHourOfDay,
@@ -208,14 +213,36 @@ export function buildAutoRunSummary(input: {
 export function buildCueSummary(input: {
 	runs: number;
 	failures: number;
+	refusals: number;
+	/** 0 to 1, as the tab's card shows it. */
+	successRate: number;
 	pipelines: number;
 }): string | null {
 	if (input.runs === 0) return null;
-	const successRate = Math.round(((input.runs - input.failures) / input.runs) * 100);
+	const wentWrong = input.failures + input.refusals > 0;
 	return join([
 		count(input.runs, 'run'),
 		input.pipelines > 0 ? count(input.pipelines, 'pipeline') : null,
-		input.failures > 0 ? `${formatNumber(input.failures)} failed` : `${successRate}% success`,
+		input.failures > 0 ? `${formatNumber(input.failures)} failed` : null,
+		input.refusals > 0 ? `${formatNumber(input.refusals)} refused` : null,
+		wentWrong ? null : `${Math.round(input.successRate * 100)}% success`,
+	]);
+}
+
+/**
+ * Refusals: how many turns were refused, how often that is, and how many still
+ * got an answer. Permission refusals are named apart, never added in.
+ */
+export function buildRefusalsSummary(stats: RefusalStats): string | null {
+	const declined = stats.reasons['model-declined'];
+	const permission = stats.reasons['permission-refused'];
+	const rate = formatRefusalRate(declined.rate);
+	const answered = answeredRefusals(declined.outcomes);
+	return join([
+		declined.count > 0 ? `${formatNumber(declined.count)} declined` : null,
+		declined.count > 0 && rate ? `${rate} of turns` : null,
+		answered > 0 ? `${formatNumber(answered)} still answered` : null,
+		permission.count > 0 ? `${formatNumber(permission.count)} permission refused` : null,
 	]);
 }
 
@@ -329,7 +356,7 @@ export function buildModalOwnedFooterSummary(
 		case 'tokens':
 			return buildTokensSummary(ctx.data);
 		default:
-			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'shortcuts',
+			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'refusals', 'shortcuts',
 			// 'models', 'provider-usage'.
 			return null;
 	}

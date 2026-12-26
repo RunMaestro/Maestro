@@ -38,7 +38,7 @@ The dashboard opens on the tab you last viewed, and on your default time range. 
 
 ## Dashboard Tabs
 
-**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Models**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
+**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Models**, **Activity**, **Refusals**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
 
 | Tab                | Appears when                                                                   |
 | ------------------ | ------------------------------------------------------------------------------ |
@@ -427,14 +427,32 @@ Cue deletes the details of runs older than its **history retention** setting (14
 When the selected range starts before the first day that has Cue statistics, the bottom of the dashboard shows that day in place of the run summary, for example "Cue stats start Dec 10, 2026".
 
 - **Trigger type chips** - One chip for each trigger type in the range. Turn a chip off to remove that trigger type from every panel below. This is useful when a frequent heartbeat trigger hides everything else.
-- **Summary cards** - **Runs**, **Success Rate** (runs that succeeded and failed), **Run Time** (with the average), and **Total Tokens** when any run used tokens. Run time counts completed runs only.
+- **Summary cards** - **Runs**, **Success Rate** (completed runs out of completed, failed, and refused runs), **Refused**, **Run Time** (with the average), and **Total Tokens** when any run used tokens. Run time counts completed runs only.
 - **Completed Run Duration Percentiles** - p50 to maximum run time of completed runs.
-- **Runs Over Time** - Runs per hour or per day, split into completed and failed, with tokens drawn as a line when there are any.
+- **Runs Over Time** - Runs per hour or per day, split into completed, failed, and refused (striped), with tokens drawn as a line when there are any.
 - **By Hour of Day** - When Cue runs in the day. Hours with failures are colored as warnings.
 - **By Trigger Type** - Runs for each trigger type.
-- **By Pipeline** - A sortable table with **Runs**, **Success Rate**, **Avg Run Time**, **Run Time**, **Total Tokens**, and **Total Cost** for each pipeline. Run time and its average count completed runs only.
+- **By Pipeline** - A sortable table with **Runs**, **Success Rate**, **Refused**, **Avg Run Time**, **Run Time**, **Total Tokens**, and **Total Cost** for each pipeline. Run time and its average count completed runs only.
 - **Tokens by Provider** - Shown when any run used tokens.
 - **Slowest Runs** - The slowest finished runs, with **Subscription**, **Provider**, **Status**, **Started**, **Duration**, and **Tokens**. A run that Maestro closed after a crash is not listed, because its time was downtime, not run time.
+
+A run is **refused** when the model declined the request and the turn ended there. It is not counted as failed or as completed. A run that the provider answered on its own fallback model is completed. A run that timed out, was stopped, or crashed is failed, even if the model had refused earlier. Runs paused or blocked by policy count as runs, but not in the success rate. Events stopped by a gate or by the injection screen are not runs. Runs from before Maestro recorded refusals keep the status they had.
+
+### Refusals
+
+Turns that were refused, for every agent, in the selected time range. There are two kinds. They are shown apart and never added together:
+
+- **Model declined** - The provider refused the request.
+- **Permission refused** - A tool call that nobody could approve. This section appears only when there is one to show.
+
+For each kind, the tab shows:
+
+- **Refused turns and refusal rate** - The rate is refused turns out of all turns in chats, Auto Run, and Cue. Read the two together: a busy day raises the count alone. Group Chat, consults, and Maestro's own background work are in the count but not in the rate, because their turns are not counted.
+- **Still answered and no answer** - A refused turn still got an answer when the provider recovered on its own fallback model, or when Maestro [side-stepped the refusal](./local-models#side-step-refusals).
+- **Refused Turns per Day** - The outcomes for each day, with that day's rate.
+- **Breakdowns** - What happened next, and refused turns by model, category, agent (with each agent's own rate), and surface.
+
+Maestro counts what the provider reports as a refusal. An answer that only sounds like one is not counted. Counting starts with the version that added this tab, so earlier refusals are not included.
 
 ### Shortcuts
 
@@ -569,7 +587,7 @@ The export contains:
 
 - Your agents, with the agent name and group name beside the agent id on every row.
 - Query events, with per-turn tokens and cost.
-- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, Auto Drive outcomes, wizard runs, daily shortcut presses, and multi-window use.
+- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, Auto Drive outcomes, refused turns, wizard runs, daily shortcut presses, and multi-window use.
 - The delegation totals and the split for each day.
 - Token use by agent, model, project, account, and over time, and token speed by provider, model, hour of day, and over time.
 - When Maestro Cue is on: Cue runs, and the Cue tab's totals by pipeline, agent, subscription, trigger type, hour of day, and over time.
@@ -590,6 +608,7 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
 | `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                        |
 | `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and each day |
+| `maestro-cli stats-refusals`   | The Refusals tab: refused turns, what came of them, and the refusal rate                                      |
 | `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
 | `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
 | `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                              |
@@ -623,6 +642,7 @@ Usage & Stats records this data in a local stats database:
 - **Multi-window use** - For each day, how many windows you opened and the most that were open at the same time.
 - **Resilience outages** - Each Agent Resilience outage, recorded when it ends.
 - **Auto Drive outcomes** - For each finished turn that Auto Drive looked at: the agent, the provider, the time, and what it did. The text is not kept.
+- **Refused turns** - For each refused turn: the agent, the provider, the model, the provider's category, where it ran, the time, and what happened next. The prompt, the answer, and the provider's explanation are not kept.
 - **Wizard runs** - Each Auto Run wizard conversation, with its counts of messages, documents, and tasks.
 
 Two more sources feed the dashboard but are not in the stats database:

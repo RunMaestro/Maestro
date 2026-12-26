@@ -6961,6 +6961,12 @@ const statsCommands: SubcommandMap = {
 		statsCmd.statsActivity,
 		{ json: 'Output totals and the daily counts as JSON' },
 	],
+	'stats-refusals': [
+		'Show refused turns, what came of them, and the refusal rate, by model, category, agent and surface',
+		rangeOpt(),
+		statsCmd.statsRefusals,
+		{ json: 'Output the summary and the daily counts as JSON' },
+	],
 	'stats-export': [
 		'Export everything the Usage Dashboard reads for a range (the Export button)',
 		{

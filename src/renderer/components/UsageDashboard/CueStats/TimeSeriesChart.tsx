@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useId, useMemo } from 'react';
 import { format } from 'date-fns';
 import type { Theme } from '../../../types';
 import type { CueTimeBucket } from '../../../../shared/cue-stats-types';
@@ -9,6 +9,7 @@ import { ChartTooltip } from '../../widgets';
 import { computeAxisLabelIndices, PHONE_AXIS_LABELS } from '../chartUtils';
 import { useBarChartFocus } from '../useBarChartFocus';
 import { ChartCard, type ChartLegendItem } from '../primitives';
+import { refusalColor } from '../refusalColors';
 
 const CHART_WIDTH = 600;
 const CHART_HEIGHT = 220;
@@ -17,7 +18,7 @@ const INNER_WIDTH = CHART_WIDTH - PADDING.left - PADDING.right;
 const INNER_HEIGHT = CHART_HEIGHT - PADDING.top - PADDING.bottom;
 
 /**
- * Runs per bucket (bars, split into failed / completed) with tokens overlaid
+ * Runs per bucket (bars, split into failed / refused / completed) with tokens overlaid
  * as a line. The series arrives zero-filled from main, so every hour or day of
  * the range has a slot and quiet periods read as gaps.
  */
@@ -45,6 +46,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 	const barColor = colorBlindMode ? COLORBLIND_AGENT_PALETTE[0] : `${theme.colors.accent}80`;
 	const successColor = theme.colors.success;
 	const failureColor = theme.colors.error;
+	const refusedColor = refusalColor(theme);
+	const refusedFillId = useId();
 
 	const { maxOccurrences, maxTokens, occurrenceTicks, tokenTicks } = useMemo(() => {
 		const maxOcc = Math.max(1, ...buckets.map((b) => b.occurrences));
@@ -87,11 +90,12 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 	});
 	const active = activeIndex !== null ? buckets[activeIndex] : null;
 	const describe = (b: CueTimeBucket) =>
-		`${format(new Date(b.bucketStartMs), labelFormat)}: ${formatNumber(b.occurrences)} runs, ${formatNumber(b.successCount)} completed, ${formatNumber(b.failureCount)} failed${showTokens ? `, ${formatTokensCompact(b.inputTokens + b.outputTokens)} tokens` : ''}`;
+		`${format(new Date(b.bucketStartMs), labelFormat)}: ${formatNumber(b.occurrences)} runs, ${formatNumber(b.successCount)} completed, ${formatNumber(b.failureCount)} failed, ${formatNumber(b.refusedCount)} refused${showTokens ? `, ${formatTokensCompact(b.inputTokens + b.outputTokens)} tokens` : ''}`;
 
 	const legend: ChartLegendItem[] = [
 		{ label: 'Completed', color: successColor },
 		{ label: 'Failed', color: failureColor },
+		{ label: 'Refused', color: refusedColor, striped: true },
 		...(showTokens ? [{ label: 'Tokens', color: tokenColor, line: true }] : []),
 	];
 
@@ -115,6 +119,18 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 				className="outline-none rounded focus-visible:ring-2"
 				data-testid="cue-stats-timeseries-chart"
 			>
+				<defs>
+					<pattern
+						id={refusedFillId}
+						width={5}
+						height={5}
+						patternUnits="userSpaceOnUse"
+						patternTransform="rotate(45)"
+					>
+						<rect width={5} height={5} fill={refusedColor} fillOpacity={0.45} />
+						<rect width={2.5} height={5} fill={refusedColor} />
+					</pattern>
+				</defs>
 				{occurrenceTicks.map((tick, idx) => (
 					<g key={`grid-${idx}`}>
 						<line
@@ -160,6 +176,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 					const height = Math.max(0, CHART_HEIGHT - PADDING.bottom - y);
 					const failHeight = b.occurrences > 0 ? (height * b.failureCount) / b.occurrences : 0;
 					const okHeight = b.occurrences > 0 ? (height * b.successCount) / b.occurrences : 0;
+					const refusedHeight = b.occurrences > 0 ? (height * b.refusedCount) / b.occurrences : 0;
 					const isActive = activeIndex === idx;
 					return (
 						<g
@@ -193,10 +210,20 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 									opacity={0.55}
 								/>
 							)}
-							{okHeight > 0 && (
+							{refusedHeight > 0 && (
 								<rect
 									x={x}
 									y={y + failHeight}
+									width={barWidth}
+									height={refusedHeight}
+									fill={`url(#${refusedFillId})`}
+									data-testid="cue-stats-time-refused"
+								/>
+							)}
+							{okHeight > 0 && (
+								<rect
+									x={x}
+									y={y + failHeight + refusedHeight}
 									width={barWidth}
 									height={okHeight}
 									fill={successColor}
@@ -247,7 +274,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({
 						<div>{formatNumber(active.occurrences)} runs</div>
 						<div>
 							{formatNumber(active.successCount)} completed / {formatNumber(active.failureCount)}{' '}
-							failed
+							failed / {formatNumber(active.refusedCount)} refused
 						</div>
 						{showTokens && (
 							<div>{formatTokensCompact(active.inputTokens + active.outputTokens)} tokens</div>

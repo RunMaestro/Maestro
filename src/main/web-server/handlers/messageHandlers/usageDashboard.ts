@@ -3,7 +3,7 @@
  * `maestro-cli stats-*` verbs.
  *
  * Handles: get_delegation_stats, get_cue_stats, get_plan_usage,
- * get_agent_count_stats, get_activity_stats, stats_export.
+ * get_agent_count_stats, get_activity_stats, get_refusal_stats, stats_export.
  *
  * Every handler calls the same main-process function the dashboard's IPC
  * handler does (`src/main/stats/usage-dashboard-reads.ts`,
@@ -18,6 +18,7 @@ import {
 	getAgentCountStats,
 	getDelegationStats,
 	getPlanUsageReport,
+	getRefusalStats,
 	getUsageActivityStats,
 	getUsageDashboardCueStats,
 } from '../../../stats/usage-dashboard-reads';
@@ -154,6 +155,21 @@ export function handleGetActivityStats(
 	}
 }
 
+/** get_refusal_stats - refused turns and their rate, by reason. */
+export function handleGetRefusalStats(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const range = readRange(ctx, client, message);
+	if (!range) return;
+	try {
+		reply(ctx, client, message, 'refusal_stats', getRefusalStats(range));
+	} catch (error) {
+		fail(ctx, client, message, `Failed to get refusal stats: ${errorText(error)}`);
+	}
+}
+
 /** stats_export - write the dashboard export to an absolute path. */
 export function handleStatsExport(
 	ctx: MessageHandlerContext,
@@ -184,5 +200,6 @@ export const USAGE_DASHBOARD_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_plan_usage: handleGetPlanUsage,
 	get_agent_count_stats: handleGetAgentCountStats,
 	get_activity_stats: handleGetActivityStats,
+	get_refusal_stats: handleGetRefusalStats,
 	stats_export: handleStatsExport,
 };

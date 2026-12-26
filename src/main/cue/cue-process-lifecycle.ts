@@ -21,6 +21,7 @@ import type {
 } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { captureException } from '../utils/sentry';
 import { stripAnsiCodes } from '../../shared/stringUtils';
+import type { TurnRefusal } from '../../shared/modelRefusal';
 import { resolveTurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { cueStatusForTurn } from './cue-turn-status';
 import { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
@@ -107,6 +108,10 @@ export interface ProcessRunResult {
 	providerSessionId: string | null;
 	/** Captured turn usage, or an unknown/provider receipt when no usage arrived. Null for command/shell runs. */
 	usage: UsageStats | null;
+	/** The model refused in this run, whether or not its own fallback answered after. */
+	turnRefusal?: TurnRefusal;
+	/** That refusal is what the turn ended on: it stood, and the turn ran to its end. */
+	endedByRefusal?: boolean;
 }
 
 /** Options controlling process execution */
@@ -223,6 +228,8 @@ class CueRunStreamCapture {
 	 * this the exit code alone settled those runs as completed.
 	 */
 	inBandError: AgentError | undefined;
+	/** What the turn's refusals came to, set by the event that ended the turn. */
+	turnRefusal: TurnRefusal | undefined;
 
 	constructor(private readonly toolType: string) {
 		// A fresh instance per run, never the shared registry parser: parsers keep
@@ -259,11 +266,13 @@ class CueRunStreamCapture {
 		const parser = this.parser;
 		if (!parser) return;
 
+		const raw = event.raw ?? event;
+		this.turnRefusal = parser.extractRefusal?.(raw) ?? this.turnRefusal;
+
 		// The same classifier desktop chat runs on every line. An in-turn API
 		// error notice is skipped: the provider may retry past it, and when it
 		// does not, the failed envelope that ends the turn is caught instead.
 		if (!this.inBandError) {
-			const raw = event.raw ?? event;
 			if (!parser.isProvisionalErrorNotice?.(raw)) {
 				this.inBandError = parser.detectErrorFromParsed?.(raw) ?? undefined;
 			}
@@ -753,6 +762,12 @@ export async function runProcess(
 				// An observer of the raw stream must not be able to change the result.
 			}
 		}
+		const endedByRefusal =
+			!!capture.turnRefusal &&
+			!capture.turnRefusal.recovered &&
+			(status === 'completed' || status === 'failed');
+		// A run that was stopped or crashed before its result still refused.
+		const turnRefusal = capture.turnRefusal ?? capture.parser?.endRefusal?.() ?? undefined;
 		return {
 			stdout: capture.getCleanStdout(),
 			stderr: extractCleanStderr(rawStderr, toolType),
@@ -761,6 +776,7 @@ export async function runProcess(
 			executionStarted: typeof turn.child.pid === 'number' || !exit.spawnError,
 			providerSessionId: capture.providerSessionId,
 			usage: capture.usage ?? toCueUsageStats(toolType),
+			...(turnRefusal ? { turnRefusal, endedByRefusal } : {}),
 		};
 	};
 

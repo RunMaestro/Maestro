@@ -2041,6 +2041,10 @@ app
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
+			const { recordRefusal } =
+				require('./stats/record-refusal') as typeof import('./stats/record-refusal');
+			const { modelDeclinedEvent } =
+				require('../shared/maestro-lib/stats/refusal-event-insert') as typeof import('../shared/maestro-lib/stats/refusal-event-insert');
 			const { beginCueRunCapture } =
 				require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 			const { executeCueShell } =
@@ -2204,6 +2208,16 @@ app
 					return buildMaestroSystemPromptForSession(sessionId);
 				},
 				getOnRunTranscript: (sessionId) => beginCueRunCapture(sessionId),
+				onTurnRefusal: ({ runId, agentId, toolType }, turn) =>
+					recordRefusal(
+						modelDeclinedEvent(turn, {
+							sessionId: agentId,
+							agentType: toolType,
+							surface: 'cue',
+							runId,
+						}),
+						store
+					),
 				reportAuthFailure: async (result, toolType, sshRemoteId) => {
 					reportCueAuthFailure(mainWindow, result, toolType as ToolType, sshRemoteId);
 				},

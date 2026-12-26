@@ -34,6 +34,7 @@ import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import type {
 	AutoDriveEvent,
+	RefusalEvent,
 	AutoRunSession,
 	AutoRunTask,
 	MultiWindowUsage,
@@ -87,6 +88,7 @@ export type UsageExportStatsSource = Pick<
 	| 'getSessionLifecycleEvents'
 	| 'getResilienceEvents'
 	| 'getAutoDriveEvents'
+	| 'getRefusalEvents'
 	| 'getWizardRuns'
 	| 'getShortcutUsageByDay'
 	| 'getMultiWindowUsage'
@@ -135,6 +137,8 @@ export interface UsageExportBundle {
 	sessionLifecycle: UsageExportLabeled<SessionLifecycleEvent>[];
 	resilienceEvents: UsageExportLabeled<ResilienceEvent>[];
 	autoDriveEvents: UsageExportLabeled<AutoDriveEvent>[];
+	/** One row per refused turn. The Cue runs among them name their run in `runId`. */
+	refusalEvents: UsageExportLabeled<RefusalEvent>[];
 	wizardRuns: UsageExportLabeled<WizardRun>[];
 	shortcutUsageByDay: ShortcutUsageDay[];
 	multiWindowUsage: MultiWindowUsage;
@@ -227,6 +231,7 @@ export function buildUsageExport(input: UsageExportInput): UsageExportBundle {
 		sessionLifecycle: db.getSessionLifecycleEvents(range).map(label),
 		resilienceEvents: db.getResilienceEvents(range).map(label),
 		autoDriveEvents: db.getAutoDriveEvents(range).map(label),
+		refusalEvents: db.getRefusalEvents(range).map(label),
 		wizardRuns: db.getWizardRuns(range).map(label),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		multiWindowUsage: db.getMultiWindowUsage(range),
@@ -248,6 +253,7 @@ export function countUsageExportRows(bundle: UsageExportBundle): Record<string, 
 		'session-lifecycle': bundle.sessionLifecycle.length,
 		'resilience-events': bundle.resilienceEvents.length,
 		'auto-drive-events': bundle.autoDriveEvents.length,
+		'refusal-events': bundle.refusalEvents.length,
 		'wizard-runs': bundle.wizardRuns.length,
 		'shortcut-usage-by-day': bundle.shortcutUsageByDay.length,
 		'delegation-totals': DELEGATION_SOURCES.length,
@@ -293,6 +299,7 @@ const TIMESTAMP_FIELDS = new Set([
 	'endedAt',
 	'resolvedAt',
 	'completedAt',
+	'refusedAt',
 	'startMs',
 	'peakOutputAtMs',
 	'bucketStartMs',
@@ -390,6 +397,21 @@ const AUTO_DRIVE_COLUMNS: readonly (keyof UsageExportLabeled<AutoDriveEvent>)[] 
 	...AGENT_LABEL_COLUMNS,
 ];
 
+const REFUSAL_COLUMNS: readonly (keyof UsageExportLabeled<RefusalEvent>)[] = [
+	'id',
+	'reason',
+	'outcome',
+	'sessionId',
+	'agentType',
+	'surface',
+	'model',
+	'category',
+	'runId',
+	'messageId',
+	'refusedAt',
+	...AGENT_LABEL_COLUMNS,
+];
+
 const WIZARD_RUN_COLUMNS: readonly (keyof UsageExportLabeled<WizardRun>)[] = [
 	'id',
 	'sessionId',
@@ -467,6 +489,7 @@ const CUE_TOTAL_COLUMNS = [
 	'occurrences',
 	'successCount',
 	'failureCount',
+	'refusedCount',
 	'totalDurationMs',
 	'totalInputTokens',
 	'totalOutputTokens',
@@ -486,6 +509,7 @@ const CUE_HOUR_COLUMNS = [
 	'occurrences',
 	'successCount',
 	'failureCount',
+	'refusedCount',
 ] as const satisfies readonly (keyof CueHourBucket)[];
 
 const CUE_TIME_SERIES_COLUMNS = [
@@ -493,6 +517,7 @@ const CUE_TIME_SERIES_COLUMNS = [
 	'occurrences',
 	'successCount',
 	'failureCount',
+	'refusedCount',
 	'inputTokens',
 	'outputTokens',
 ] as const satisfies readonly (keyof CueTimeBucket)[];
@@ -511,6 +536,7 @@ const CUE_CHAIN_NODE_COLUMNS = [
 	'pipelineId',
 	'agentType',
 	'status',
+	'refusal',
 	'startedAtMs',
 	'durationMs',
 	'inputTokens',
@@ -695,6 +721,7 @@ export function usageExportToCsvFiles(bundle: UsageExportBundle): UsageExportFil
 			name: 'auto-drive-events.csv',
 			content: rowsToCsv(bundle.autoDriveEvents, AUTO_DRIVE_COLUMNS),
 		},
+		{ name: 'refusal-events.csv', content: rowsToCsv(bundle.refusalEvents, REFUSAL_COLUMNS) },
 		{ name: 'wizard-runs.csv', content: rowsToCsv(bundle.wizardRuns, WIZARD_RUN_COLUMNS) },
 		{
 			name: 'shortcut-usage-by-day.csv',

@@ -12,7 +12,12 @@ import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
-import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	getDelegationByDay,
+	getDelegationTotals,
+	getRefusalStats,
+} from '../../stats/usage-dashboard-reads';
+import { setRefusalRecordedListener } from '../../stats/record-refusal';
 import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
 import { recordQueryEvent } from '../../stats/record-query';
 import type {
@@ -21,6 +26,7 @@ import type {
 	AutoRunTask,
 	SessionLifecycleEvent,
 	AutoDriveEvent,
+	RefusalOutcome,
 	ResilienceEvent,
 	WizardRun,
 	StatsTimeRange,
@@ -86,6 +92,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	// Query events are buffered, so the update is announced when the batch is
 	// committed: a dashboard that refetches on the event then reads the new rows.
 	setQueryEventsFlushListener(() => broadcastStatsUpdate(safeSend, 'query_events'));
+	setRefusalRecordedListener(() => broadcastStatsUpdate(safeSend, 'refusals'));
 
 	app.on('before-quit', () => {
 		try {
@@ -262,6 +269,17 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		run: (db, event: AutoDriveEvent) => db.recordAutoDriveEvent(event),
 	});
 
+	// The refusal itself is written in main when its turn ends; only the renderer
+	// that asks the message again knows what came of that.
+	registerStatsWrite({
+		channel: 'stats:set-refusal-outcome',
+		op: 'setRefusalOutcome',
+		table: 'refusals',
+		requireReady: true,
+		skipResult: false,
+		run: (db, id: string, outcome: RefusalOutcome) => db.setRefusalOutcome(id, outcome),
+	});
+
 	registerStatsWrite({
 		channel: 'stats:record-wizard-run',
 		op: 'recordWizardRun',
@@ -371,6 +389,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-auto-drive', 'getAutoDrive', (range: StatsTimeRange) =>
 		getStatsDB().getAutoDriveEvents(range)
+	);
+	registerStatsRead('stats:get-refusals', 'getRefusals', (range: StatsTimeRange) =>
+		getRefusalStats(range)
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)

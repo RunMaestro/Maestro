@@ -49,7 +49,7 @@ import { resolveCueEventAttribution } from './cue-run-attribution';
 import { localHourStart, type CueDailyProfile, type CueDailyStats } from './cue-daily-rollup';
 import {
 	addRunTotals,
-	classifyStatus,
+	classifyRun,
 	computeDuration,
 	emptyRunTotals,
 	eventRunTotals,
@@ -276,6 +276,7 @@ function emptyBucket(bucketStartMs: number): CueTimeBucket {
 		occurrences: 0,
 		successCount: 0,
 		failureCount: 0,
+		refusedCount: 0,
 		inputTokens: 0,
 		outputTokens: 0,
 	};
@@ -321,9 +322,10 @@ function buildTimeSeries(
 	for (const event of events) {
 		const bucket = bucketAt(event.createdAt);
 		bucket.occurrences += 1;
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
+		if (isRefused) bucket.refusedCount += 1;
 		const tokens = tokensByEvent.get(event.id) ?? null;
 		if (tokens) {
 			bucket.inputTokens += tokens.inputTokens;
@@ -336,6 +338,7 @@ function buildTimeSeries(
 			bucket.occurrences += stats.occurrences;
 			bucket.successCount += stats.successCount;
 			bucket.failureCount += stats.failureCount;
+			bucket.refusedCount += stats.refusedCount;
 			bucket.inputTokens += stats.inputTokens;
 			bucket.outputTokens += stats.outputTokens;
 		}
@@ -376,6 +379,7 @@ function buildChains(
 				pipelineId: null,
 				agentType: null,
 				status: 'unknown',
+				refusal: null,
 				startedAtMs: sorted[0]?.createdAt ?? 0,
 				durationMs: null,
 				inputTokens: 0,
@@ -395,6 +399,7 @@ function buildChains(
 				pipelineId: event.pipelineId ?? null,
 				agentType,
 				status: event.status,
+				refusal: event.refusal ?? null,
 				startedAtMs: event.createdAt,
 				durationMs: computeDuration(event),
 				inputTokens: tokens?.inputTokens ?? 0,
@@ -433,15 +438,17 @@ function buildHourOfDay(events: CueStatsEventRecord[], profiles: CueDayProfile[]
 		occurrences: 0,
 		successCount: 0,
 		failureCount: 0,
+		refusedCount: 0,
 	}));
 	for (const event of events) {
 		const hour = new Date(event.createdAt).getHours();
 		const bucket = buckets[hour];
 		if (!bucket) continue;
 		bucket.occurrences += 1;
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
+		if (isRefused) bucket.refusedCount += 1;
 	}
 	for (const { hours } of profiles) {
 		for (const [hour, stats] of hours) {
@@ -450,6 +457,7 @@ function buildHourOfDay(events: CueStatsEventRecord[], profiles: CueDayProfile[]
 			bucket.occurrences += stats.occurrences;
 			bucket.successCount += stats.successCount;
 			bucket.failureCount += stats.failureCount;
+			bucket.refusedCount += stats.refusedCount;
 		}
 	}
 	return buckets;

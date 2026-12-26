@@ -14,7 +14,8 @@ import { BAR_CHART_GRID_CLASS, BAR_CHART_GRID_STYLE, BAR_CHART_ROW_STYLE } from 
 import { ShowMoreButton } from '../ShowMoreButton';
 import { useBarChartFocus } from '../useBarChartFocus';
 
-export const WORKTREE_BAR_STRIPES =
+/** Diagonal stripes over a fill, so color is not the only thing that tells it apart. */
+export const BAR_STRIPES =
 	'repeating-linear-gradient(45deg, rgba(255,255,255,0.18) 0 4px, transparent 4px 8px)';
 
 export interface HorizontalBarItem {
@@ -204,7 +205,7 @@ export const HorizontalBarList = memo(function HorizontalBarList({
 										width: `${barWidth}%`,
 										backgroundColor: item.color,
 										opacity,
-										backgroundImage: item.striped ? WORKTREE_BAR_STRIPES : undefined,
+										backgroundImage: item.striped ? BAR_STRIPES : undefined,
 										transition: 'width 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease',
 									}}
 									data-testid={barTestId}

@@ -24,6 +24,7 @@ const reads = {
 	getPlanUsageReport: vi.fn(),
 	getAgentCountStats: vi.fn(),
 	getUsageActivityStats: vi.fn(),
+	getRefusalStats: vi.fn(),
 };
 vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getDelegationStats: (...args: unknown[]) => reads.getDelegationStats(...args),
@@ -31,6 +32,7 @@ vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getPlanUsageReport: (...args: unknown[]) => reads.getPlanUsageReport(...args),
 	getAgentCountStats: (...args: unknown[]) => reads.getAgentCountStats(...args),
 	getUsageActivityStats: (...args: unknown[]) => reads.getUsageActivityStats(...args),
+	getRefusalStats: (...args: unknown[]) => reads.getRefusalStats(...args),
 }));
 
 const mockExportUsageData = vi.fn();
@@ -119,6 +121,15 @@ describe('Usage Dashboard bridge handlers', () => {
 		expect(reads.getAgentCountStats).toHaveBeenCalledWith('year');
 		expect(await send({ type: 'get_activity_stats' })).toMatchObject({ type: 'activity_stats' });
 		expect(reads.getUsageActivityStats).toHaveBeenCalledWith('week');
+	});
+
+	it('get_refusal_stats answers with the shared read for the range', async () => {
+		reads.getRefusalStats.mockReturnValue({ range: 'month' });
+		expect(await send({ type: 'get_refusal_stats', range: 'month' })).toMatchObject({
+			type: 'refusal_stats',
+			data: { range: 'month' },
+		});
+		expect(reads.getRefusalStats).toHaveBeenCalledWith('month');
 	});
 
 	it('stats_export runs the same export the dashboard button does', async () => {

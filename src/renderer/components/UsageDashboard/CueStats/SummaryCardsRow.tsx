@@ -1,5 +1,5 @@
 import { memo, useMemo } from 'react';
-import { CheckCircle2, Clock, Coins, Zap } from 'lucide-react';
+import { Ban, CheckCircle2, Clock, Coins, Zap } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { CueStatsTotals, CueTimeBucket } from '../../../../shared/cue-stats-types';
 import {
@@ -10,10 +10,12 @@ import {
 } from '../../../../shared/formatters';
 import { StatCardGrid } from '../../widgets';
 import type { StatCardDatum } from '../../widgets';
+import { refusalColor } from '../refusalColors';
 import {
 	averageRunMs,
 	formatPercent,
 	lastBucketCounts,
+	SUCCESS_RATE_NOTE,
 	successRate,
 	totalTokens,
 } from './cueStatsUtils';
@@ -40,12 +42,12 @@ export const SummaryCardsRow = memo(function SummaryCardsRow({
 		() => lastBucketCounts(timeSeries, (b) => b.inputTokens + b.outputTokens),
 		[timeSeries]
 	);
+	const refusedTrend = useMemo(
+		() => lastBucketCounts(timeSeries, (b) => b.refusedCount),
+		[timeSeries]
+	);
 	const successTrend = useMemo(
-		() =>
-			lastBucketCounts(timeSeries, (b) => {
-				const tracked = b.successCount + b.failureCount;
-				return tracked === 0 ? 0 : Math.round((b.successCount / tracked) * 100);
-			}),
+		() => lastBucketCounts(timeSeries, (b) => Math.round(successRate(b) * 100)),
 		[timeSeries]
 	);
 
@@ -59,6 +61,14 @@ export const SummaryCardsRow = memo(function SummaryCardsRow({
 			trend: successTrend,
 			color: theme.colors.success,
 			caption: `${formatNumber(totals.successCount)} ok / ${formatNumber(totals.failureCount)} failed`,
+		},
+		{
+			label: 'Refused',
+			icon: Ban,
+			value: totals.refusedCount,
+			trend: refusedTrend,
+			color: refusalColor(theme),
+			caption: 'not counted as failed',
 		},
 		{
 			label: 'Run Time',
@@ -88,6 +98,9 @@ export const SummaryCardsRow = memo(function SummaryCardsRow({
 	return (
 		<div data-testid="cue-stats-summary-cards">
 			<StatCardGrid theme={theme} cards={cards} minColumnWidth={180} />
+			<p className="mt-2 text-xs" style={{ color: theme.colors.textDim }}>
+				{SUCCESS_RATE_NOTE}
+			</p>
 		</div>
 	);
 });

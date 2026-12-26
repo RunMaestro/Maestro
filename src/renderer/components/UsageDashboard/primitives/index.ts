@@ -1,7 +1,7 @@
 export { ChartCard, type ChartCardProps, type ChartLegendItem } from './ChartCard';
 export {
 	HorizontalBarList,
-	WORKTREE_BAR_STRIPES,
+	BAR_STRIPES,
 	type HorizontalBarItem,
 	type HorizontalBarListProps,
 } from './HorizontalBarList';

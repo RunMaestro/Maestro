@@ -727,6 +727,7 @@ describe('cue-db additive column migration', () => {
 					{ name: 'stream_usage_json' },
 					{ name: 'policy_receipt_id' },
 					{ name: 'policy_id' },
+					{ name: 'refusal' },
 				];
 			}
 			return originalPragma?.(query);

@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import { app } from 'electron';
 import { logger } from '../utils/logger';
 import { isSqliteCorruptionError } from '../../shared/sqliteErrors';
+import type { AgentTurnDay } from '../../shared/refusalStats';
 import type {
 	QueryEvent,
 	AutoRunSession,
@@ -22,6 +23,8 @@ import type {
 	AutoRunTurnsByHour,
 	SessionLifecycleEvent,
 	AutoDriveEvent,
+	RefusalEvent,
+	RefusalOutcome,
 	ResilienceEvent,
 	WizardRun,
 	LocalModelRun,
@@ -65,6 +68,13 @@ import {
 	getSessionLifecycleEvents,
 } from './session-lifecycle';
 import { recordAutoDriveEvent, getAutoDriveEvents } from './auto-drive-events';
+import {
+	recordRefusalEvent,
+	setRefusalOutcome,
+	getRefusalEvents,
+	getRefusalsSince,
+	getAgentTurnDays,
+} from './refusal-events';
 import { recordResilienceEvent, getResilienceEvents } from './resilience';
 import { recordWizardRun, getWizardRuns } from './wizard-runs';
 import {
@@ -1170,6 +1180,30 @@ export class StatsDB {
 
 	getAutoDriveEvents(range: StatsTimeRange): AutoDriveEvent[] {
 		return getAutoDriveEvents(this.database, range);
+	}
+
+	// ============================================================================
+	// Refusal Events (delegated)
+	// ============================================================================
+
+	recordRefusalEvent(event: RefusalEvent): boolean {
+		return recordRefusalEvent(this.database, event);
+	}
+
+	setRefusalOutcome(id: string, outcome: RefusalOutcome): boolean {
+		return setRefusalOutcome(this.database, id, outcome);
+	}
+
+	getRefusalEvents(range: StatsTimeRange): RefusalEvent[] {
+		return getRefusalEvents(this.database, range);
+	}
+
+	getRefusalsSince(): number | null {
+		return getRefusalsSince(this.database);
+	}
+
+	getAgentTurnDays(since: number): AgentTurnDay[] {
+		return getAgentTurnDays(this.database, since);
 	}
 
 	// ============================================================================

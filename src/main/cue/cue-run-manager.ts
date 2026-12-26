@@ -122,7 +122,7 @@ const MAX_CUE_ERROR_MESSAGE_CHARS = 2000;
  * signal the Activity Log and History filter on.
  */
 function completionInfoFromResult(
-	result: Pick<CueRunResult, 'status' | 'stdout' | 'stderr' | 'exitCode' | 'usage'>
+	result: Pick<CueRunResult, 'status' | 'stdout' | 'stderr' | 'exitCode' | 'usage' | 'refusal'>
 ): CueEventCompletionInfo {
 	const trimmed = result.stderr?.trim() ?? '';
 	const errorMessage =
@@ -136,6 +136,7 @@ function completionInfoFromResult(
 		outputExcerpt: excerpt,
 		fullOutput,
 		streamUsageJson: result.usage ? JSON.stringify(result.usage) : null,
+		refusal: result.refusal,
 	};
 }
 

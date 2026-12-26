@@ -16,7 +16,8 @@
  *    fallback model instead. The turn goes on and ends in an answer.
  *
  * The last form is why a refusal is judged when the turn ENDS and not when the
- * row arrives: acting on the row would throw away an answer Claude recovered.
+ * row arrives: acting on the row would throw away an answer Claude recovered. A
+ * recovered refusal is still reported, marked so, because the statistics count it.
  *
  * Pure and dependency-free.
  */
@@ -37,6 +38,17 @@ export interface ModelRefusal {
 	explanation?: string;
 	/** The refused user message's id in the provider's session, when reported. */
 	userMessageId?: string;
+	/** The statistics row this refusal was recorded as (`refusal_events.id`), once it has one. */
+	eventId?: string;
+}
+
+/** What one turn's refusals came to, reported once when the turn is over. */
+export interface TurnRefusal {
+	refusal: ModelRefusal;
+	/** The provider's own fallback answered, so the turn did not fail. */
+	recovered: boolean;
+	/** The provider's id of the refused message, for telling copies of it apart. */
+	messageId?: string;
 }
 
 /** The refusal on one Claude assistant message, with its raw `stop_details`. */
@@ -123,27 +135,54 @@ export function claudeRefusalNoticeFrame(raw: unknown): JsonRecord | null {
 }
 
 export interface RefusalTracker {
-	/** Read one raw event. Returns the refusal on the event that ends a refused turn, else null. */
-	observe(raw: unknown): ModelRefusal | null;
+	/**
+	 * Read one raw event. Returns what the turn's refusals came to on the event that
+	 * ends a turn with one, else null.
+	 */
+	observe(raw: unknown): TurnRefusal | null;
+	/**
+	 * The process is gone. Returns the refusal of a turn that never wrote its ending
+	 * (stopped, timed out, crashed), else null.
+	 */
+	end(): TurnRefusal | null;
 }
 
 /**
  * Follow one Claude process and say, on each turn's `result` event, whether the
- * turn ended refused. A refusal followed by a real reply on the main thread was
- * recovered by Claude Code and is dropped. A subagent's refusal is the parent
- * turn's business, so rows with a `parent_tool_use_id` are ignored.
+ * model refused in that turn and whether the refusal stands. A refusal followed by
+ * a real reply on the main thread was recovered by Claude Code. A subagent's
+ * refusal is the parent turn's business, so rows with a `parent_tool_use_id` are
+ * ignored.
  */
 export function createClaudeRefusalTracker(): RefusalTracker {
 	let pending: ModelRefusal | null = null;
 	let pendingMessageId: string | undefined;
+	/** The turn's newest refusal that a reply or the fallback model overtook. */
+	let recovered: ModelRefusal | null = null;
+	let recoveredMessageId: string | undefined;
 
 	const note = (refusal: ModelRefusal, messageId?: string) => {
 		pending = { ...pending, ...compact(refusal) };
 		pendingMessageId = messageId ?? pendingMessageId;
 	};
-	const clear = () => {
+	const recover = () => {
+		if (!pending) return;
+		recovered = pending;
+		recoveredMessageId = pendingMessageId;
 		pending = null;
 		pendingMessageId = undefined;
+	};
+	/** The turn is over: say what stands, and start the next one clean. */
+	const settle = (endedRefused: boolean): TurnRefusal | null => {
+		const standing = pending ?? (endedRefused ? (recovered ?? {}) : null);
+		const refusal = standing ?? recovered;
+		const messageId = pending ? pendingMessageId : recoveredMessageId;
+		pending = null;
+		pendingMessageId = undefined;
+		recovered = null;
+		recoveredMessageId = undefined;
+		if (!refusal) return null;
+		return { refusal, recovered: !standing, ...(messageId ? { messageId } : {}) };
 	};
 
 	return {
@@ -164,20 +203,19 @@ export function createClaudeRefusalTracker(): RefusalTracker {
 				// message itself is not a reply, and neither is Claude Code's notice.
 				const isReply =
 					message?.model !== '<synthetic>' && !(id !== undefined && id === pendingMessageId);
-				if (pending && isReply) clear();
+				if (isReply) recover();
 				return null;
 			}
 
 			if (event.type === 'system') {
-				if (event.subtype === 'model_refusal_no_fallback') note(parseClaudeRefusalNotice(event));
-				else if (event.subtype === 'model_refusal_fallback') clear();
+				if (!CLAUDE_REFUSAL_NOTICES.has(event.subtype)) return null;
+				note(parseClaudeRefusalNotice(event));
+				if (event.subtype === 'model_refusal_fallback') recover();
 				return null;
 			}
 
-			if (event.type !== 'result') return null;
-			const refusal = pending ?? (event.stop_reason === 'refusal' ? {} : null);
-			clear();
-			return refusal;
+			return event.type === 'result' ? settle(event.stop_reason === 'refusal') : null;
 		},
+		end: () => settle(false),
 	};
 }

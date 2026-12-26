@@ -79,6 +79,7 @@ import {
 } from '../services/refusalSideStep';
 import { redactForModel } from '../../shared/relevantContext';
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../shared/modelRefusal';
+import type { RefusalOutcome } from '../../shared/stats-types';
 import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
@@ -700,7 +701,27 @@ function scheduleTimer(
 	);
 }
 
+/**
+ * Recorded refusals being asked again, by retry key, until it is known what came
+ * of that. Apart from the entry: an outage during the re-ask replaces the entry,
+ * and the refusal is still the same one.
+ */
+const refusalsAskedAgain = new Map<string, string>();
+
+function recordRefusalOutcome(eventId: string | undefined, outcome: RefusalOutcome): void {
+	if (!eventId) return;
+	window.maestro.stats
+		.setRefusalOutcome(eventId, outcome)
+		.catch((error) => logger.warn('Outcome not counted', REFUSAL_LOG_CONTEXT, error));
+}
+
+function settleAskedAgain(key: string, outcome: RefusalOutcome): void {
+	recordRefusalOutcome(refusalsAskedAgain.get(key), outcome);
+	refusalsAskedAgain.delete(key);
+}
+
 function removeEntry(key: string): void {
+	refusalsAskedAgain.delete(key);
 	clearTimer(key);
 	stopProviderWatch(key);
 	setRetry(key, null);
@@ -712,6 +733,9 @@ function finishRetryEntry(
 	failureMessage?: string
 ): void {
 	resolveOutage(entry.outageId, status, failureMessage);
+	// A stop settles nothing: the refusal stands as it was recorded.
+	if (status === 'recovered') settleAskedAgain(entry.key, 'side-stepped');
+	if (status === 'failed') settleAskedAgain(entry.key, 'side-step-failed');
 	removeEntry(entry.key);
 }
 
@@ -1413,8 +1437,11 @@ export function scheduleRefusalSideStep(
 	if (prior?.status === 'scheduled') return leaveStanding('A retry is already scheduled');
 
 	const decision = decideRefusalSideStep(sessionId, tabId, snapshots.get(key)?.item, refusal);
+	// The re-ask was refused too. Its own refusal is on record; this settles the first.
+	settleAskedAgain(key, 'side-step-failed');
 	if (decision.kind === 'ignore') return leaveStanding(decision.reason);
 	if (decision.kind === 'blocked') {
+		recordRefusalOutcome(refusal.eventId, 'side-step-failed');
 		reportRefusalNotSideStepped(sessionId, tabId, decision.message, refusal.explanation);
 		return false;
 	}
@@ -1449,6 +1476,7 @@ export function scheduleRefusalSideStep(
 		heldItemId: item.id,
 		refusal: { step: decision.step, removed: false },
 	});
+	if (refusal.eventId) refusalsAskedAgain.set(key, refusal.eventId);
 	holdFailedItemInQueue(sessionId, tabId, item);
 
 	logger.info('Side-stepping a refusal once the turn ends', REFUSAL_LOG_CONTEXT, {
@@ -1521,6 +1549,7 @@ function abandonRefusalSideStep(entry: RetryEntry, reason: string): void {
 	const { sessionId, tabId } = entry;
 	settleTab(sessionId, tabId);
 	if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+	settleAskedAgain(entry.key, 'side-step-failed');
 	// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.
 	removeEntry(entry.key);
 	if (entry.refusal?.error) raiseAgentError(`${sessionId}-ai-${tabId}`, entry.refusal.error);

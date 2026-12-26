@@ -10,7 +10,12 @@
 
 import { getStatsDB } from './singleton';
 import { getTimeRangeStart } from './utils';
-import { getCueRunIntervals, getCueRunTotals, getCueRunTotalsByDay } from '../cue/cue-db';
+import {
+	getCueAgentTurnDays,
+	getCueRunIntervals,
+	getCueRunTotals,
+	getCueRunTotalsByDay,
+} from '../cue/cue-db';
 import { getCueStatsAggregation } from '../cue/stats/cue-stats-query';
 import { getGroupsStore, getSessionsStore } from '../stores/getters';
 import {
@@ -34,6 +39,7 @@ import { dropSnapshotsForMissingAccounts } from '../stores/quotaAccountsStore';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { StatsTimeRange } from '../../shared/stats-types';
 import type { CueStatsAggregation } from '../../shared/cue-stats-types';
+import { summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
 import {
 	delegationPercent,
 	type DelegationDay,
@@ -205,6 +211,29 @@ export function getUsageActivityStats(
 		shortcutTotal: db.getShortcutUsageTotal(range),
 		shortcutUsageByShortcut: db.getShortcutUsageByShortcut(range),
 		autoRunTurnsByHour: db.getAutoRunTurnsByHour(range),
+		now,
+	});
+}
+
+// ============================================================================
+// Refusals
+// ============================================================================
+
+/**
+ * Refused turns for the range, with their rate. Chat and Auto Run turns are
+ * counted in the stats DB and Cue runs in the Cue DB, so they join here.
+ */
+export function getRefusalStats(range: StatsTimeRange, now: number = Date.now()): RefusalStats {
+	const db = getStatsDB();
+	const since = db.getRefusalsSince() ?? now;
+	const from = Math.max(since, getTimeRangeStart(range, now));
+	const names = new Map(readAgentDirectory().agents.map((agent) => [agent.id, agent.name]));
+	return summarizeRefusals({
+		range,
+		events: db.getRefusalEvents(range),
+		turns: [...db.getAgentTurnDays(from), ...getCueAgentTurnDays(from)],
+		since,
+		agentName: (id) => names.get(id) || null,
 		now,
 	});
 }

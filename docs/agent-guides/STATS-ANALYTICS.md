@@ -287,6 +287,25 @@ server's close handler.
   writer to compile. `proxy-requests-telemetry.test.ts` checks that a row which states everything
   fills every column of the real table.
 
+#### `refusal_events` (Migration v27)
+
+One row per refused turn: `reason` (`model-declined` or `permission-refused`), `outcome`
+(`recovered`, `side-stepped`, `side-step-failed`, `standing`), the agent, provider, surface, model
+and category. It never holds the prompt, the answer or the provider's explanation: `RefusalEvent`
+has no field for them.
+
+- **Main writes it when the turn ends.** The process manager emits `turn-refused` for every refused
+  turn, and `setupRefusalListener()` files it. Cue spawns outside the process manager and records
+  its own. A runtime with no desktop writes through `StatsRecorder.recordRefusal()`.
+- **A recovered refusal is a row and not a failure.** `model-refusal`, which the chat acts on, is
+  still sent only for a refusal that stood.
+- **Only the renderer knows what a side-step came to**, so it updates the row
+  (`stats:set-refusal-outcome`). The insert is `OR IGNORE`, so a repeat never undoes that.
+- **The rate** divides refusals by turns on the surfaces whose turns are counted (chat, Auto Run,
+  Cue), from `_meta.refusals_since` on. Group Chat, consults and Maestro's own work have counts only.
+- **`permission-refused` has no writer yet.** The table, the export, the CLI and the tab read it. A
+  Cue run sets it through `CueRunResult.refusal`.
+
 #### `auto_drive_events` (Migration v26)
 
 One row per finished turn Auto Drive looked at, written by the renderer's
@@ -383,6 +402,7 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v24     | Add `effective_mode`, block counts and provider reportedness to `proxy_requests`                                           |
 | v25     | Add `activity_counters` table                                                                                              |
 | v26     | Add `auto_drive_events` table                                                                                              |
+| v27     | Add `refusal_events` table, and stamp `_meta.refusals_since`                                                               |
 
 To add a new migration:
 
@@ -588,19 +608,21 @@ duration forever.
 
 ### Recording
 
-| Handler                         | Description                                                             |
-| ------------------------------- | ----------------------------------------------------------------------- |
-| `stats:record-query`            | Buffer a `QueryEvent` (see Broadcast for when it is announced).         |
-| `stats:start-autorun`           | Insert an `AutoRunSession` with `duration: 0`. Returns the ID.          |
-| `stats:end-autorun`             | Update an `AutoRunSession` with final `duration` and `tasksCompleted`.  |
-| `stats:record-task`             | Insert an `AutoRunTask` for a completed task within an Auto Run.        |
-| `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                    |
-| `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`. |
-| `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                              |
-| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                    |
-| `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                       |
-| `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                     |
-| `stats:record-image-annotation` | Insert an image annotation save.                                        |
+| Handler                         | Description                                                              |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| `stats:record-query`            | Buffer a `QueryEvent` (see Broadcast for when it is announced).          |
+| `stats:start-autorun`           | Insert an `AutoRunSession` with `duration: 0`. Returns the ID.           |
+| `stats:end-autorun`             | Update an `AutoRunSession` with final `duration` and `tasksCompleted`.   |
+| `stats:record-task`             | Insert an `AutoRunTask` for a completed task within an Auto Run.         |
+| `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                     |
+| `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`.  |
+| `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                               |
+| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                     |
+| `stats:set-refusal-outcome`     | Say what became of a refusal main recorded (side-stepped, or it failed). |
+| `stats:get-refusals`            | The Refusals tab's summary (`summarizeRefusals()`), rate included.       |
+| `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                        |
+| `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                      |
+| `stats:record-image-annotation` | Insert an image annotation save.                                         |
 
 ### Querying
 
@@ -694,7 +716,8 @@ the blocks come from the panel's own fetch, not the shared aggregation.
 
 Every write broadcasts `stats:updated` with the `StatsTable` it touched as the
 event argument (`'query_events'`, `'auto_run'`, `'session_lifecycle'`,
-`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`, `'auto_drive'`), to
+`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`, `'auto_drive'`,
+`'refusals'`), to
 EVERY window (`BrowserWindow.getAllWindows()`, since any window can open the
 dashboard) and to web-desktop bridge clients.
 
@@ -917,6 +940,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Formatting, IDs, and pricing
 
+- **Recording a refused turn, and what refusals add up to:** `modelDeclinedEvent()` in `src/shared/maestro-lib/stats/refusal-event-insert.ts`, `recordRefusal()` in `src/main/stats/record-refusal.ts`; `summarizeRefusals()`, `formatRefusalRate()` in `src/shared/refusalStats.ts`
+- **The color of a refusal in a chart:** `refusalColor(theme)` in `src/renderer/components/UsageDashboard/refusalColors.ts`, `BAR_STRIPES` in `src/renderer/components/UsageDashboard/primitives/HorizontalBarList.tsx`
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
 - **All-time peaks (busiest token hour, most delegated day):** `readTokenHourPeaks()` in `src/main/stats/token-hour-peaks.ts`, `delegationDayPeaks()` in `src/shared/delegation.ts`, joined by `leaderboardPeaks()` in `src/shared/leaderboardActivity.ts`

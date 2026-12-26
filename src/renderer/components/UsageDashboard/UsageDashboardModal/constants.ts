@@ -39,5 +39,6 @@ export const BASE_VIEW_MODE_TABS: UsageDashboardTab[] = [
 	{ value: 'models', label: 'Models' },
 	{ value: 'activity', label: 'Activity' },
 	{ value: 'autorun', label: 'Auto Run' },
+	{ value: 'refusals', label: 'Refusals' },
 	{ value: 'shortcuts', label: 'Shortcuts' },
 ];

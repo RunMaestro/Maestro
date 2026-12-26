@@ -66,7 +66,10 @@ describe('Auto Run turns: a refused effort', () => {
 			paths: resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } }),
 			repository: { getAgent: () => record, ...(writeRefusal ? { writeRefusal } : {}) },
 			registry: createProcessRegistry({ waitMs: 2_000 }),
-			statsRecorder: { recordQuery: async () => ({ ok: true, id: 'q1' }) },
+			statsRecorder: {
+				recordQuery: async () => ({ ok: true, id: 'q1' }),
+				recordRefusal: async () => ({ ok: true, id: 'r1' }),
+			},
 			host: { bundledPromptsDir: BUNDLED_PROMPTS },
 			deps: {
 				now: () => Date.now(),
@@ -237,7 +240,10 @@ describe('Auto Run turns: a refused effort', () => {
 				paths: resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } }),
 				repository: { getAgent: () => record },
 				registry: createProcessRegistry({ waitMs: 2_000 }),
-				statsRecorder: { recordQuery: async () => ({ ok: true, id: 'q1' }) },
+				statsRecorder: {
+					recordQuery: async () => ({ ok: true, id: 'q1' }),
+					recordRefusal: async () => ({ ok: true, id: 'r1' }),
+				},
 				host: { bundledPromptsDir: BUNDLED_PROMPTS },
 				deps: {
 					now: () => Date.now(),

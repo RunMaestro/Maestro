@@ -17,6 +17,7 @@ import {
 	type TurnHandlers,
 	type TurnProcessSpec,
 } from './start-turn';
+import type { TurnRefusal } from '../../modelRefusal';
 import { TurnCapture } from './turn-capture';
 
 export interface RunTurnOptions extends Omit<StartTurnOptions, 'parser'> {
@@ -44,6 +45,8 @@ export interface CompletedTurn {
 	 * the caller words it from `exit`.
 	 */
 	error: AgentError | undefined;
+	/** Set when the model refused the turn, recovered or not. */
+	refusal?: TurnRefusal;
 	exit: TurnExit;
 }
 
@@ -140,6 +143,7 @@ export function runTurn(
 			sessionId: capture.sessionId,
 			usage: capture.usage,
 			error,
+			refusal: capture.endRefusal(),
 			exit,
 		};
 	});
