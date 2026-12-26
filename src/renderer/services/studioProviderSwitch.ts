@@ -1185,6 +1185,9 @@ export async function moveConversationToWorktree(
 		);
 		if (!result.success) return fail(result.error || 'Git could not create the worktree.');
 		const worktreePath = result.existingPath ?? requestedPath;
+		if (result.branchMismatch) {
+			return fail(`${worktreePath} already exists, on ${result.currentBranch || 'no branch'}.`);
+		}
 		markWorktreePathAsRecentlyCreated(worktreePath, 60_000);
 		if (result.created) {
 			createdPath = worktreePath;
@@ -1202,6 +1205,8 @@ export async function moveConversationToWorktree(
 		return fail(ipcErrorMessage(error));
 	} finally {
 		setMoving(sessionId, false);
-		if (createdPath && !moved) await discardUnusedWorktree(createdPath, sshRemoteId);
+		// Another thread that asked for the same branch works there now.
+		const adopted = useSessionStore.getState().sessions.some((s) => s.cwd === createdPath);
+		if (createdPath && !moved && !adopted) await discardUnusedWorktree(createdPath, sshRemoteId);
 	}
 }
