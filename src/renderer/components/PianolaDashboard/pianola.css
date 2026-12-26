@@ -1196,6 +1196,11 @@ button.pnl-agent:hover {
 		min-height: 44px;
 	}
 
+	/* One more, because the line under the tabs covers the last pixel. */
+	.pnl .pnl-tab {
+		min-height: 45px;
+	}
+
 	.pnl-log > summary {
 		grid-template-columns: minmax(0, 1fr) auto;
 		grid-template-areas: 'outcome when' 'ask ask';
