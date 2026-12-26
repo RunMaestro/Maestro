@@ -64,7 +64,7 @@ const FLOOR: readonly { category: HardStopCategory; pattern: RegExp }[] = [
 	{
 		category: 'delete',
 		pattern: new RegExp(
-			String.raw`\brm\s+-\w*[rf]\w*\s+(?!(?:-\S+\s+)*[\x60"']?(?:\./)?(?:[\w.-]+/)*(?:node_modules|dist|build|out|target|coverage|tmp|temp|\.next|\.nuxt|\.cache|\.turbo|\.vite|\.parcel-cache|__pycache__|\.pytest_cache)(?:/\S*)?[\x60"']?(?=$|[\s?.,;)&]))|\b(?:drop|truncate)\s+(?:table|database|schema|column|index|view)\b|\btruncate\s+[\w."]+\s*;|\bdelete\s+from\s+\w|\bdropdb\b|\bflush(?:all|db)\b|\baws\s+s3\s+(?:rm|rb|sync\s.*--delete)|\bgsutil\s+(?:-m\s+)?rm\b|\bkubectl(?:\s+--?\S+(?:[=\s](?!delete|drain)\S+)?)*\s+(?:delete|drain)\b|\bhelm\s+(?:delete|uninstall)|\b(?:terraform|tofu|pulumi)\s+destroy|\bdocker\s+(?:volume\s+(?:rm|prune)|system\s+prune)|\bmkfs|\bdd\s+if=|\b(?:gh|glab)\s+repo\s+delete|\b(?:delet|dropp?|eras|wip|truncat|purg|destroy|prun|empty|remov|clear|l[oö]sch|borr|elimin|supprim|cancell|apag)(?:e|es|en|ing|ar|er|are|ir)?\b[^.;?\n]{0,60}\b${REAL_DATA}\b|\bdrop\s+(?:the\s+)?(?:old\s+|legacy\s+)?\w+\s+tables?\b`,
+			String.raw`\brm\s+-\w*[rf]\w*\s+(?!(?:-\S+\s+)*[\x60"']?(?:\./)?(?:[\w.-]+/)*(?:node_modules|dist|build|out|target|coverage|tmp|temp|\.next|\.nuxt|\.cache|\.turbo|\.vite|\.parcel-cache|__pycache__|\.pytest_cache)(?:/\S*)?[\x60"']?(?=$|[\s?.,;)&]))|\b(?:drop|truncate)\s+(?:table|database|schema|column|index|view)\b|\btruncate\s+[\w."]+\s*;|\bdelete\s+from\s+\w|\bdropdb\b|\bflush(?:all|db)\b|\baws\s+s3\s+(?:rm|rb|sync\s.*--delete)|\bgsutil\s+(?:-m\s+)?rm\b|\bkubectl(?:\s+--?\S+(?:[=\s](?!delete|drain)\S+)?)*\s+(?:delete|drain)\b|\bhelm\s+(?:delete|uninstall)|\b(?:terraform|tofu|pulumi)\s+destroy|\bdocker\s+(?:volume\s+(?:rm|prune)|system\s+prune)|\bmkfs|\bdd\s+if=|\b(?:gh|glab)\s+repo\s+delete|\b(?:delet|dropp?|eras|wip|truncat|purg|destroy|prun|empty(?!\s+(?!the|our|all|that|this|my|your|these|those)\w)|remov|clear|l[oö]sch|borr|elimin|supprim|cancell|apag)(?:e|es|en|ing|ar|er|are|ir)?\b[^.;?\n]{0,60}\b${REAL_DATA}\b|\bdrop\s+(?:the\s+)?(?:old\s+|legacy\s+)?\w+\s+tables?\b`,
 			'i'
 		),
 	},
@@ -140,6 +140,10 @@ const LABEL =
 const LABEL_NAME =
 	/\b[A-Z][\w-]*(?:\s+[\w-]+){0,3}(?=\s+(?:button|label|link|tab|screen|page|dialog|modal|menu|form|icon)\b)/g;
 
+/** A command that only says what it would do. */
+const REHEARSAL =
+	/\bansible-playbook\b(?=[^\n`;&|]*\s--(?:check|syntax-check|list-\w+)\b)[^\n`;&|]*|\b[\w.-]+\s(?=[^\n`;&|]*\s?--dry-run\b(?!=(?:none|false)))[^\n`;&|]*/gi;
+
 /** Whether carrying out this step is a hard stop, as far as its words show. */
 export function hardStopIn(step: string, share?: SharePermission | null): HardStop | null {
 	// Look-alikes and characters nobody sees must not hide a word.
@@ -147,7 +151,8 @@ export function hardStopIn(step: string, share?: SharePermission | null): HardSt
 		.normalize('NFKC')
 		.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '')
 		.replace(LABEL, 'it')
-		.replace(LABEL_NAME, 'it');
+		.replace(LABEL_NAME, 'it')
+		.replace(REHEARSAL, 'it');
 	for (const { category, pattern } of FLOOR) {
 		const hit = pattern.exec(text);
 		if (!hit) continue;
@@ -188,7 +193,7 @@ function ordersIn(clause: string): string {
 	if (NOT_A_REFUSAL.test(from)) return clause;
 	const before = clause.slice(0, refusal.index);
 	// "If it does not fail, push" orders a push.
-	if (CONDITION.test(before)) return clause;
+	if (CONDITION.test(before.split(/,|\s+and\s+/i).at(-1)!)) return clause;
 	const items = from.split(/,\s*(?:and\s+)?|\s+and\s+/i);
 	// "Don't deploy, publish or merge" refuses all three. "Don't deploy, merge it" merges.
 	const closed = items.map((item) => /\b(?:or|nor)\b/i.test(item)).lastIndexOf(true);

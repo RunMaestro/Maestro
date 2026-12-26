@@ -241,6 +241,22 @@ describe('keeping an agent going', () => {
 		}
 	});
 
+	it('hands over a turn that nobody could read for twelve hours, and never calls it finished', async () => {
+		const { actions, driver } = setUp({ reply: 'All done.', reading: null });
+		const current = actions.context()!;
+		const old = new Date(Date.now() - 13 * 3_600_000).toISOString();
+		actions.context.mockReturnValue({
+			...current,
+			messages: current.messages.map((message) => ({ ...message, timestamp: old })),
+		});
+		driver.take('d');
+		await vi.waitFor(() => expect(actions.notify).toHaveBeenCalledTimes(1));
+		expect(actions.settle.mock.calls.at(-1)![0]).toMatchObject({
+			drive: { outcome: 'person' },
+			lifecycle: { status: 'waiting_human' },
+		});
+	});
+
 	it('hands the chat over when its next message could not be sent', async () => {
 		const { actions, driver } = setUp({
 			reply: 'The first part is in.',

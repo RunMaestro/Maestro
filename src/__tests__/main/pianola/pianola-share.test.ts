@@ -8,7 +8,7 @@ vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { sharePermission, startsOnAnyBranch } from '../../../main/pianola/pianola-driver';
+import { sharePermission, startsOnAnyBranch } from '../../../main/pianola/pianola-share';
 
 let root = '';
 let cwd = '';

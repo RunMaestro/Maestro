@@ -1,4 +1,8 @@
+import { execFileSync } from 'child_process';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -86,6 +90,37 @@ describe('its permission requests', () => {
 		expect(await run("import os; os.system('npm publish')")).toMatchObject({ behavior: 'deny' });
 		expect(await run('print(1)')).toMatchObject({ behavior: 'allow' });
 	});
+
+	it('look at the hooks and aliases of the repository, and at where a push goes', async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'driven-'));
+		const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+		const call = async (tool: string, input: Record<string, unknown>) =>
+			(await decideDrivenPermission({ sessionId: 'a-ai-t' }, tool, input))?.behavior;
+		try {
+			git('init', '-q', '-b', 'main');
+			git('config', 'alias.sync', 'push origin HEAD:main');
+			fs.writeFileSync(path.join(cwd, 'package.json'), '{}');
+			prepareDrivenTurn(spawn({ toolType: 'omp', cwd }));
+			expect(await call('bash', { command: 'git commit -qm done' })).toBe('allow');
+			expect(await call('bash', { command: 'git sync' })).toBe('deny');
+			expect(await call('bash', { command: 'npm test', cwd: '..' })).toBe('deny');
+			fs.writeFileSync(
+				path.join(cwd, '.git', 'hooks', 'post-commit'),
+				'git push -q origin HEAD:main'
+			);
+			expect(await call('bash', { command: 'git commit -qm done' })).toBe('deny');
+			expect(await call('eval', { code: "await draft.commit('done')" })).toBe('deny');
+
+			decisions.list = [decided({ branch: 'feat/x' })];
+			git('remote', 'add', 'origin', path.join(cwd, 'remote.git'));
+			prepareDrivenTurn(spawn({ toolType: 'omp', cwd }));
+			expect(await call('bash', { command: 'git push origin feat/x' })).toBe('allow');
+			git('config', 'remote.origin.push', 'HEAD:main');
+			expect(await call('bash', { command: 'git push' })).toBe('deny');
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	}, 30_000);
 
 	it('are all left to the person when the agent asked anyway', async () => {
 		prepareDrivenTurn(spawn({ permissionMode: 'standard' }));

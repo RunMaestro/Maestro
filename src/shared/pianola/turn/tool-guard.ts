@@ -107,6 +107,12 @@ export function onlyLooks(words: readonly string[]): boolean {
 	return LOOKS.has(name);
 }
 
+/** Runs checks. The name of a test file says nothing about what is done. */
+const CHECKS =
+	/^(?:vitest|jest|mocha|pytest|eslint|prettier|tsc|biome|ruff|mypy|rspec|phpunit|playwright|ctest)$/;
+const onlyChecks = (words: readonly string[]): boolean =>
+	CHECKS.test(programName(words[/^(?:npx|bunx|pnpx)$/.test(words[0] ?? '') ? 1 : 0] ?? ''));
+
 /** Asked to only say what it would do. */
 const isRehearsal = (words: readonly string[]): boolean =>
 	words.some((word) => /^--dry-?run(?:=(?!none|false).*)?$/.test(word)) ||
@@ -232,6 +238,11 @@ function runStop(run: Run, share: SharePermission | null): string | null {
 		return `| ${name}`;
 	if (/^(?:rm|unlink|shred)$/.test(name) && piped) return `xargs ${name}`;
 	if (name === 'find') return words.join(' ').slice(0, 120);
+	if (
+		name === 'rm' &&
+		words.slice(1).every((word) => word.startsWith('-') || DISPOSABLE.test(word))
+	)
+		return null;
 	const git = name === 'git' ? gitWords(words) : null;
 	const plain = git?.words ?? [name, ...words.slice(1)];
 	const allowed = git?.elsewhere ? null : share;
@@ -335,7 +346,10 @@ export function needsPermission(
 		const runs = runsOf(command, aliases);
 		if (runs.some(({ elevated }) => elevated)) return command.trim().slice(0, 200);
 		const left = runs
-			.filter(({ words, code }) => code === undefined && !onlyLooks(words) && !isRehearsal(words))
+			.filter(
+				({ words, code }) =>
+					code === undefined && !onlyLooks(words) && !isRehearsal(words) && !onlyChecks(words)
+			)
 			.map(({ words }) => withoutProse(words))
 			.join('\n')
 			.replace(share ? /\bgit\s+push\b|\bgh\s+pr\s+create\b/gi : /$^/, ' ');

@@ -2,7 +2,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import type { SharePermission } from '../../shared/pianola/turn/action-risk';
 import { fileHardStop } from '../../shared/pianola/turn/tool-guard';
 import { execFileNoThrow } from '../utils/execFile';
 import { lookUp } from './pianola-look-up';
@@ -107,16 +106,6 @@ const RUNS_HOOKS =
 	/\bgit\b[^\n;&|]*\s(?:commit|merge|pull|rebase|cherry-pick|revert|am|checkout|switch)\b/;
 
 /** What a command sets off through a hook, or null. */
-export async function hookStopOf(
-	command: string,
-	cwd: string,
-	share: SharePermission | null
-): Promise<string | null> {
-	if (RUNS_HOOKS.test(command)) {
-		const { stop } = await hookReport(cwd, 'commit');
-		if (stop) return stop;
-	}
-	return share && /\bgit\b[^\n;&|]*\spush\b/.test(command)
-		? ((await hookReport(cwd, 'push')).stop ?? null)
-		: null;
+export async function hookStopOf(command: string, cwd: string): Promise<string | null> {
+	return RUNS_HOOKS.test(command) ? ((await hookReport(cwd, 'commit')).stop ?? null) : null;
 }

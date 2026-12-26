@@ -166,7 +166,30 @@ describe('scope checkpoint filesystem storage', () => {
 			...decision('owner', 'Next part'),
 			id: 'claim',
 			tabId: 'tab',
-			lifecycle: lifecycle({ status: 'blocked', phase: 'answer', delivery: 'intent' }),
+			classification: {
+				kind: 'question',
+				risk: 'low',
+				topic: 'Next part',
+				confidence: 'high',
+				evidence: { messageId: 'new', reason: 'asked', structured: false },
+			},
+			lifecycle: {
+				...lifecycle({ status: 'blocked', phase: 'answer', delivery: 'intent' }),
+				version: 1,
+				managerAgentId: 'pianola',
+				groupId: null,
+				nextAction: 'Wait',
+				guard: {
+					scopeId,
+					configurationFingerprint: 'a'.repeat(64),
+					bindingFingerprint: 'b'.repeat(64),
+					agentId: 'owner',
+					tabId: 'tab',
+					messageId: 'new',
+					decisionId: 'claim',
+					cursor: { id: 'new', count: 2, textLength: 30 },
+				},
+			},
 		} as PianolaDecisionRecord;
 		store.appendDecision(sending);
 		const claimed = checkpoint();

@@ -1,29 +1,54 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { SharingNote } from '../../../../renderer/components/PianolaDashboard/Instructions';
-import { STARTER_INSTRUCTIONS } from '../../../../shared/pianola/turn/instructions';
+import {
+	NO_INSTRUCTIONS,
+	STARTER_INSTRUCTIONS,
+	type PianolaInstructions,
+} from '../../../../shared/pianola/turn/instructions';
+
+const note = (words: string, over: Partial<Parameters<typeof SharingNote>[0]> = {}) => {
+	const instructions: PianolaInstructions = {
+		...NO_INSTRUCTIONS,
+		sharing: {
+			'Ship it': { allows: 'yes', quote: 'Ship it' },
+			'Ask me first.': { allows: 'no', quote: 'Ask me first' },
+			'Be brief.': { allows: 'silent', quote: '' },
+		},
+	};
+	const { container, unmount } = render(
+		<SharingNote
+			instructions={instructions}
+			checking={false}
+			words={words}
+			saved={words}
+			{...over}
+		/>
+	);
+	const text = container.textContent;
+	unmount();
+	return text;
+};
 
 describe('what the words about pushing mean', () => {
-	it('says yes for the plain sentence, and that it has to be saved first', () => {
-		const { rerender } = render(<SharingNote words={STARTER_INSTRUCTIONS} />);
-		expect(screen.getByRole('status').textContent).toMatch(/^These words allow Pianola to push/);
-		rerender(<SharingNote words={STARTER_INSTRUCTIONS} unsaved />);
-		expect(screen.getByRole('status').textContent).toMatch(/^Once you save them/);
+	it('says in plain words what a saved text allows, and which words decide it', () => {
+		expect(note('Ship it')).toMatch(/^Pianola may push feature branches/);
+		expect(note('Ask me first.')).toMatch(
+			/may not push, because you wrote: \u201cAsk me first\u201d/
+		);
+		expect(note('Be brief.')).toMatch(/^Nothing here is about pushing/);
+		expect(note('Be brief.', { quiet: true })).toBe('');
 	});
 
-	it('says no at once for a wording a person would take for a yes, with one that works', () => {
-		render(
-			<SharingNote words="Push feature branches and open pull requests, I look at them in the morning." />
-		);
-		expect(screen.getByText(/does not allow Pianola to push/).textContent).toContain(
-			'Push feature branches and open pull requests when the work is done.'
-		);
+	it('promises nothing before a text was saved and read', () => {
+		expect(note(STARTER_INSTRUCTIONS, { saved: null })).toMatch(/^With these words/);
+		expect(note('Push it all', { saved: 'Ship it' })).toMatch(/^Once you save this/);
+		expect(note('Not read', { checking: true })).toMatch(/^Reading/);
+		expect(note('Not read')).toMatch(/every push comes to you/);
 	});
 
-	it('stays quiet beside an agent whose own words change nothing about it', () => {
-		const { container } = render(
-			<SharingNote quiet words={`${STARTER_INSTRUCTIONS}\nBe brief.`} />
-		);
-		expect(container.textContent).toBe('');
+	it('is announced when it changes', () => {
+		render(<SharingNote instructions={NO_INSTRUCTIONS} checking={false} words="x" saved="y" />);
+		expect(screen.getByRole('status')).toBeTruthy();
 	});
 });

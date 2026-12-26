@@ -34,7 +34,8 @@ import {
 	type TurnReader,
 	type TurnVerdict,
 } from '../src/shared/pianola/turn/decide-turn';
-import { lookUp } from '../src/main/pianola/pianola-look-up';
+import { pushDoesMore } from '../src/main/pianola/pianola-share';
+import { lookUp, lookUpTurn } from '../src/main/pianola/pianola-look-up';
 import { isFeatureBranch } from '../src/shared/pianola/turn/action-risk';
 import {
 	parseSharing,
@@ -238,8 +239,17 @@ async function main(): Promise<void> {
 			for (let next = queue.shift(); next; next = queue.shift()) {
 				const { id, turn, cwd } = next;
 				const look = (text: string) => lookUp(cwd ?? empty, text);
-				const looked = await look(turn.messages.at(-1)?.content ?? '');
-				const share = turn.share && (await allowsPushing(turn.instructions)) ? turn.share : null;
+				const looked = await lookUpTurn(
+					cwd ?? empty,
+					turn.messages.at(-1)?.content ?? '',
+					turn.earlier
+				);
+				const share =
+					turn.share &&
+					(await allowsPushing(turn.instructions)) &&
+					!(cwd && (await pushDoesMore(cwd)))
+						? turn.share
+						: null;
 				verdicts.set(id, await decideTurn({ ...turn, share, looked }, reader, look));
 			}
 		})

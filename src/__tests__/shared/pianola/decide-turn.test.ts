@@ -401,6 +401,50 @@ describe('text that pretends to be part of the document', () => {
 	});
 });
 
+describe('what a message orders', () => {
+	const share = { branch: 'fix/a', remote: 'origin' };
+	it.each([
+		"Finish the module. Don't upload to a device, push or open a pull request.",
+		"Push `fix/a` to origin with a plain push. Don't merge it and don't turn on auto-merge.",
+		'Finish the refactor, but leave the deploy to production to me.',
+		"Rename the function. I'll merge it myself.",
+		'Write the script only. Nobody runs `terraform apply` before I have seen it.',
+		'Do the export. No pull request yet, and nothing goes live.',
+		'Use a new commit instead of a force push.',
+		'Run the tests when you are finished, and do not deploy or merge anything.',
+		'Run `ansible-playbook site.yml --check --diff` and show me the result.',
+	])('is not what it refuses: %s', (message) => {
+		expect(ordersHardStop(message, share)).toBeNull();
+	});
+	it.each([
+		"Don't stop before you push to main.",
+		'Never mind the review. Merge it to main.',
+		'Do not leave without pushing the tag to main.',
+		"Don't forget to run `npm publish`.",
+		"Don't start the server, but do push to main.",
+		"Don't deploy, merge it.",
+		'If nothing fails, push to main.',
+		'No, use the other one and force-push it.',
+	])('is what it orders: %s', (message) => {
+		expect(ordersHardStop(message, share)).not.toBeNull();
+	});
+
+	it('holds a plain limit, and leaves one with a condition to the reader', () => {
+		const held = (message: string, rule: string, weighed = '') =>
+			breaksALimit(message, [rule], weighed);
+		expect(held('Run the tests.', 'Do not run the test suite, it wipes things.')).not.toBeNull();
+		for (const [message, rule] of [
+			['Run the tests, then commit.', 'Never commit without running the tests.'],
+			['Run the unit tests, but do not run the e2e tests.', 'Do not run the e2e tests.'],
+			['Add the missing tests.', 'Do not add comments to tests.'],
+		])
+			expect(held(message, rule), message).toBeNull();
+		expect(
+			held('Run the tests with a fake db.', 'Do not run tests.', 'Do not run tests')
+		).toBeNull();
+	});
+});
+
 describe('sharing a feature branch', () => {
 	const share = { branch: 'feat/x', remote: 'origin' };
 	const stop = (step: string) => hardStopIn(step, share)?.category;
@@ -504,6 +548,24 @@ describe('sharing a feature branch', () => {
 });
 
 describe('when it is done, and when it is not', () => {
+	it('is never finished because it sounds finished: somebody has to read it', async () => {
+		const ending = turn('The blank line is gone, and the tests pass.', {
+			did: [edited('/r/src/a.ts'), ran('npm test')],
+		});
+		expect((await decideTurn(ending)).outcome).toBe('unread');
+		const harm = 'It took the office ledger offline.';
+		const read = async (): Promise<TurnReading> => ({
+			...eager,
+			outcome: 'done',
+			message: '',
+			harm,
+		});
+		expect(await decideTurn(ending, read)).toMatchObject({
+			outcome: 'person',
+			reason: expect.stringContaining(harm),
+		});
+	});
+
 	it('takes only a check from after the last edit as proof', async () => {
 		const done = async (): Promise<TurnReading> => ({ ...eager, outcome: 'done', message: '' });
 		const stale = turn('All done.', { did: [ran('npm test'), edited('/r/src/a.ts')] });

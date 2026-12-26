@@ -24,6 +24,7 @@ import { getPrompt } from '../prompt-manager';
 import { logger } from '../utils/logger';
 import { gitAliases, hookStopOf } from './pianola-git';
 import { lookUp } from './pianola-look-up';
+import { staysOwn } from './pianola-share';
 import { readDecisions } from './pianola-store-main';
 
 const LOG_CONTEXT = '[PianolaDrivenTurn]';
@@ -145,11 +146,19 @@ async function scriptHardStop(
 	const commands =
 		typeof command === 'string' ? [command] : typeof code === 'string' ? programsIn(code) : [];
 	const at = folderOf(turn, input);
-	if (commands.length === 0 || !turn.local || at === null) return null;
+	const commits = typeof code === 'string' && /\bcommit\s*\(/.test(code);
+	if ((commands.length === 0 && !commits) || !turn.local || at === null) return null;
 	const text = [...(at === '.' ? [] : [`cd ${at}`]), ...commands].join(' && ');
-	const hook = await hookStopOf(text, turn.cwd, turn.share);
+	// Code can commit through a helper of its own. The hooks run all the same.
+	const hook = await hookStopOf(commits ? `${text}\ngit commit` : text, turn.cwd);
 	if (hook) return hook;
-	const { shown, unclear } = await lookUp(turn.cwd, `\`\`\`\n${text}\n\`\`\``);
+	if (
+		turn.share &&
+		/\bgit\b[^\n;&|]*\spush\b/.test(text) &&
+		!(await staysOwn(turn.cwd, turn.share.branch))
+	)
+		return 'git push, which reaches further here than its own branch';
+	const { shown, unclear } = await lookUp(turn.cwd, `\`\`\`\n${text}\n\`\`\``, true);
 	for (const { file, content, imported } of shown) {
 		const stop = fileHardStop(file, content, turn.share, imported);
 		if (stop) return `${stop} (${file})`;

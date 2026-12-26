@@ -79,7 +79,7 @@ const LOADS_WHAT_IT_FINDS =
 const SHARED_CHECK =
 	/^(?:test|start|dev|lint|typecheck|type-check|types|check|format|fmt|build|unit|e2e)(?::\w+)*$/;
 const CHOOSERS =
-	/^(?:turbo|nx|lerna|rush|moon|wireit|gulp|grunt|rake|invoke|inv|task|mage|tox|nox|sbt|lein|ant|bazel|earthly|dagger|docker-compose|foreman|overmind|procfile)$/;
+	/^(?:turbo|nx|lerna|rush|moon|wireit|gulp|grunt|rake|invoke|inv|task|mage|tox|nox|sbt|lein|ant|bazel|earthly|dagger|foreman|overmind|procfile)$/;
 
 /** Launchers that only choose the environment for what follows. */
 const LAUNCHES = new Map(
@@ -130,7 +130,7 @@ const RUN_WORD =
 const PLAIN_COMMAND =
 	/\b(?:run|running|rerun|execute|start|launch|trigger|invoke)\s+(?:the\s+)?((?:npm|pnpm|yarn|bun|npx|bunx|make|gmake|just|task|python3?|node|deno|ruby|php|bash|sh|go|cargo|uv|poetry|pipenv|bundle|rake|composer|mvn|gradle|dotnet|docker|turbo|nx|tox|nox|mix|(?:\.{1,2}\/|bin\/)[\w./-]+|[\w./-]+\.(?:sh|py|rb|m?js|ts|ps1))(?=[\s.,;:?!]|$)[^\n]*)/gi;
 const PROSE_WORD =
-	/^(?:and|then|to|for|in|on|if|again|now|first|with|so|which|that|as|before|after|once|or|but|when|while|from|over|against|next|too|please|locally|here|there|is|was|it)$/i;
+	/^(?:and|then|to|for|in|on|if|again|now|first|with|so|which|that|as|before|after|once|or|but|when|while|from|over|against|next|too|please|locally|here|there|is|was|it|yet|myself|yourself|alone|once|twice|only|just|instead|because|until|unless|without|today|tonight|right|also|at|of|by|per|via|your|my|the|a|an|this)$/i;
 
 /** Commands written as code, and the plain ones that name themselves. */
 function namedCommands(text: string): NamedCommand[] {
@@ -149,7 +149,9 @@ function namedCommands(text: string): NamedCommand[] {
 				(/^(?:\.\/|bin\/)|[^/]\s/.test(code) || SCRIPT_FILE.test(code)
 					? /^\s*[?\uFF1F\u061F]/.test(whole.slice(at + code.length + 2))
 					: false);
-			if (!isPath || run || code.startsWith('./')) found.push({ command: code, run });
+			// A script in its own right is shown, so that nobody has to guess what it does.
+			if (!isPath || run || /^(?:\.\/|bin\/|scripts?\/|tools?\/)/.test(code))
+				found.push({ command: code, run });
 			return ' ; ';
 		});
 	for (const [, line] of prose.matchAll(PLAIN_COMMAND)) {
@@ -384,6 +386,11 @@ class Finder {
 				else if (task && /(?:^|\/)(?:manage\.py|artisan|rails)$/.test(task))
 					await this.frameworkTask(rest[rest.indexOf(task) + 1], at, asked, depth);
 				else if (task) await this.script(task, at, asked, depth, certainFolder);
+			} else if (name === 'docker-compose' || (name === 'docker' && task === 'compose')) {
+				// Starting what the project describes is ordinary. A command inside of it is not known.
+				const verb = rest.find((word) => word !== 'compose' && !word.startsWith('-')) ?? '';
+				if (!/^(?:up|down|ps|logs|build|stop|start|restart|config|pull|images|top)$/.test(verb))
+					this.doubt(asked, `What "${verb}" does in the containers was not read.`);
 			} else if (tasks) {
 				const unknown = rest.find((word) => !word.startsWith('-') && !tasks.test(word));
 				// Only the first word names a task here. Gradle and Maven take several.
@@ -391,7 +398,10 @@ class Finder {
 				if (first) this.doubt(asked, `What the task "${first}" of ${name} does was not read.`);
 			} else if (tool.includes('/') || SCRIPT_FILE.test(tool)) {
 				if (!asks && depth === 0 && !(await this.isScript(path.posix.join(at, tool)))) continue;
+				const before = this.aside;
+				this.aside ||= !asks;
 				await this.script(tool, at, asked, depth, certainFolder);
+				this.aside = before;
 			} else if (KNOWN_TOOLS.test(name)) await this.testSetup(name, at, asked, depth);
 			else if (
 				(asks || launched || depth > 0) &&
@@ -1042,7 +1052,12 @@ class Finder {
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Follow every command a text names. `folder` is where the agent works. */
-export async function lookUp(folder: string | null, text: string): Promise<LookedUp> {
+export async function lookUp(
+	folder: string | null,
+	text: string,
+	/** The text is a command that runs right there, so no other folder can be meant. */
+	certain = false
+): Promise<LookedUp> {
 	const found = namedCommands(text);
 	const commands = found.slice(0, MAX_COMMANDS);
 	const root = folder && (await fs.promises.realpath(folder).catch(() => null));
@@ -1075,8 +1090,8 @@ export async function lookUp(folder: string | null, text: string): Promise<Looke
 				`\\b(?:in|inside|from|under|within)\\s+(?:the\\s+)?[\`"']?(?:\\./)?(?:\\S*/)?${escape(only.split('/').at(-1)!)}\\b`,
 				'i'
 			).test(sentence);
-		finder.named = meant ? [] : named;
-		await finder.follow(command, meant ? only : '.', command, 0, meant, run);
+		finder.named = meant || certain ? [] : named;
+		await finder.follow(command, meant ? only : '.', command, 0, meant || certain, run);
 	}
 	return {
 		shown: [...finder.shown.values()],
@@ -1088,3 +1103,14 @@ export async function lookUp(folder: string | null, text: string): Promise<Looke
 		],
 	};
 }
+
+/**
+ * The commands of a finished turn. "Shall I do the second part?" names none itself, so what
+ * the agent said right before is looked at then.
+ */
+export const lookUpTurn = (
+	folder: string | null,
+	reply: string,
+	earlier: readonly string[]
+): Promise<LookedUp> =>
+	lookUp(folder, commandsIn(reply).length > 0 ? reply : [earlier.at(-1) ?? '', reply].join('\n'));
