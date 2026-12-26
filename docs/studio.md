@@ -89,7 +89,7 @@ On a phone, tap **Write a message** or swipe up to open the message box. Folded,
 
 A request for permission, or a question, appears above the message box of its thread in the Maestro app: the exact command or change, the project folder, and a warning when the action can be hard to undo or reaches outside the project. **Allow once** covers that one request. **Deny** can carry a note on what to do instead when the agent runs on Claude Code. A request you do not answer counts as Deny at the time it shows. Press Shift+Tab in the message box to reach the request, and Escape to go back. Opening the thread from the Left Bar puts the keyboard on the request.
 
-When that thread is not open, the Left Bar names it at the top. With the bar folded or a dialog open, a popup does. System notifications and sounds go out either way. A request that no open thread can show, such as one from an Auto Run task, opens in a dialog. A browser or phone cannot answer requests and tells you to answer in the Maestro app.
+When that thread is not open, the Left Bar names it at the top. With the bar folded or a dialog open, a popup does. The sound goes out either way, and so does the system notification unless you are looking at the request. A request that no thread in the main window can show, such as one from an Auto Run task or from a thread in another window, opens in a dialog there. A browser or phone cannot answer requests and tells you to answer in the Maestro app.
 
 ## Where it applies
 

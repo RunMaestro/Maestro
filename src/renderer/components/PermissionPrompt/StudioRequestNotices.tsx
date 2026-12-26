@@ -8,14 +8,16 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useStudioBarSpeaks } from '../../hooks/ui/useStudioBarSpeaks';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { revealHiddenCharacters } from '../../../shared/stringUtils';
+import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { describeAction, threadOfRequest } from './describeRequest';
 
 /**
- * Studio: say that a thread waits for an answer when nothing on screen shows it: not its own
- * thread, and not the open Left Bar, whose first group names it. The system notification, sound
- * and history entry go out once either way. A popup stays until it is answered or shown elsewhere,
- * and opens the thread on a click. With a dialog in the way, the click shows the request over it
- * (`onOpenDialog`).
+ * Studio: say that a thread waits for an answer. The sound and history entry go out once, whatever
+ * is on screen, and so does the system notification unless the person is looking at the request.
+ * A popup is only for a request nothing on screen shows: not its own thread, not the open Left Bar,
+ * whose first group names it, and not the dialog that asks for a thread of another window. It stays
+ * until the request is answered or shown elsewhere, and opens the thread on a click. With a dialog
+ * in the way, the click shows the request over it (`onOpenDialog`).
  */
 export function StudioRequestNotices({
 	onOpenDialog,
@@ -45,14 +47,17 @@ export function StudioRequestNotices({
 			}
 			if (settled) announced.current.delete(requestId);
 		}
+		const { sessions } = useSessionStore.getState();
+		const sessionsHere = scopeSessionsToOwningWindow(sessions, ownsSession);
 		for (const request of queue) {
 			const { requestId } = request;
+			const thread = threadOfRequest(request, sessions);
+			if (!thread) continue;
 			const again = announced.current.has(requestId);
-			if (inline.has(requestId) && !covered) continue;
-			// Already up, dismissed by the person, or named by the bar.
-			if (again && (announced.current.get(requestId) || (inBar && !covered))) continue;
-			const thread = threadOfRequest(request, useSessionStore.getState().sessions);
-			if (!thread || (ownsSession && !ownsSession(thread.session.id))) continue;
+			const inThread = inline.has(requestId) && !covered;
+			const onScreen = inThread || (inBar && !covered) || !threadOfRequest(request, sessionsHere);
+			// Already up, dismissed by the person, or shown without a popup.
+			if (again && (announced.current.get(requestId) || onScreen)) continue;
 			const agentName = getAgentDisplayName(thread.session.toolType);
 			const question = request.kind === 'question' && request.questions?.[0]?.question;
 			const toastId = notifyToast({
@@ -66,7 +71,7 @@ export function StudioRequestNotices({
 				dismissible: true,
 				showWhenToastsOff: true,
 				skipHistory: again,
-				skipOsNotification: again,
+				skipOsNotification: again || (inThread && document.hasFocus()),
 				skipCustomNotification: again,
 				onClick: () => {
 					if (coveredRef.current) {
@@ -77,9 +82,8 @@ export function StudioRequestNotices({
 					jumpToAgent(thread.session.id, { tabId: thread.tab.id, stayInTiledGroup: true });
 				},
 			});
-			const named = inBar && !covered;
-			if (named) removeToast(toastId);
-			announced.current.set(requestId, named ? null : toastId);
+			if (onScreen) removeToast(toastId);
+			announced.current.set(requestId, onScreen ? null : toastId);
 		}
 	}, [queue, inlineNow, covered, inBar, ownsSession, onOpenDialog]);
 

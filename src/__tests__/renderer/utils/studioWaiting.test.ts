@@ -26,6 +26,9 @@ describe('studioWaitingLabel', () => {
 		expect(studioWaitingLabel(logs, { computer: 'studio-pc' })).toBe(
 			'Waiting for permission to run a command. Answer in the Maestro app on studio-pc'
 		);
+		expect(studioWaitingLabel(logs, 'main window')).toBe(
+			'Waiting for permission to run a command. Answer in the main window'
+		);
 		expect(
 			studioWaitingLabel([row('user', 'Ask'), row('tool', 'AskUserQuestion', 'running')])
 		).toBe('Waiting for your answer to a question');

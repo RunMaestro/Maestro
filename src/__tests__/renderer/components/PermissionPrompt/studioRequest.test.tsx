@@ -11,9 +11,16 @@ import {
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
+import type * as WindowContextModule from '../../../../renderer/contexts/WindowContext';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
+
+let ownsSession: ((sessionId: string) => boolean) | undefined;
+vi.mock('../../../../renderer/contexts/WindowContext', async (importOriginal) => ({
+	...(await importOriginal<typeof WindowContextModule>()),
+	useWindowContextOptional: () => ownsSession && { ownsSession },
+}));
 
 const session = createMockSession({
 	id: 'agent',
@@ -53,6 +60,7 @@ afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
 	vi.clearAllMocks();
+	ownsSession = undefined;
 	usePermissionRequestStore.setState({ queue: [], inline: new Set(), focusRequestId: null });
 	useNotificationStore.setState({ toasts: [] });
 	useUIStore.setState({ leftSidebarOpen: true });
@@ -117,6 +125,46 @@ it('leaves the popup to the open Left Bar, and raises it when the bar is folded 
 	]);
 	act(() => useUIStore.setState({ leftSidebarOpen: true }));
 	expect(useNotificationStore.getState().toasts).toEqual([]);
+});
+
+it('asks in a dialog for a thread that another window holds', () => {
+	ownsSession = () => false;
+	show(false);
+	ask(request('a', 'npm test'));
+	expect(screen.getByRole('dialog', { name: 'Permission request' })).toBeTruthy();
+	expect(screen.getByText('Fix invoices, in billing')).toBeTruthy();
+	expect(useNotificationStore.getState().toasts).toEqual([]);
+	vi.advanceTimersByTime(1000);
+	fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+	expect(respond).toHaveBeenCalledWith('a', { behavior: 'allow' });
+});
+
+it.each([
+	['with a system notification while the person is in another program', false, 1],
+	['without one while they look at it', true, 0],
+])('sounds and records a request its own thread shows, %s', (_case, focused, shown) => {
+	vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
+	const speak = vi.fn(async () => ({}));
+	const notify = vi.fn(async () => ({}));
+	Object.assign(window.maestro.notification, { speak, show: notify });
+	useNotificationStore.setState((s) => ({
+		history: [],
+		config: {
+			...s.config,
+			audioFeedbackEnabled: true,
+			audioFeedbackCommand: 'say',
+			osNotificationsEnabled: true,
+			historyEnabled: true,
+		},
+	}));
+	show(true);
+	ask(request('a', 'npm test'));
+	const { toasts, history } = useNotificationStore.getState();
+	expect(toasts).toEqual([]);
+	expect(history.map((entry) => entry.title)).toEqual(['Fix invoices needs you']);
+	expect(speak).toHaveBeenCalledTimes(1);
+	expect(notify).toHaveBeenCalledTimes(shown);
+	useNotificationStore.setState(useNotificationStore.getInitialState());
 });
 
 it('falls back to a dialog for a request no thread can show', () => {
