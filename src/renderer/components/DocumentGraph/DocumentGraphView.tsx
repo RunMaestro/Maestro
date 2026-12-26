@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -167,22 +167,13 @@ function convertGraphSlice(
 }
 
 function useDismissibleOverlayLayer(active: boolean, dismiss: () => void) {
-	const { registerLayer, unregisterLayer } = useLayerStack();
-	const dismissRef = useRef(dismiss);
-	dismissRef.current = dismiss;
-	useEffect(() => {
-		if (!active) return;
-		const id = registerLayer({
-			type: 'overlay',
-			priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-			blocksLowerLayers: false,
-			capturesFocus: false,
-			focusTrap: 'none',
-			allowClickOutside: true,
-			onEscape: () => dismissRef.current(),
-		});
-		return () => unregisterLayer(id);
-	}, [active, registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.DOCUMENT_GRAPH + 1, undefined, dismiss, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		capturesFocus: false,
+		focusTrap: 'none',
+		enabled: active,
+	});
 }
 
 function ToolbarPillButton({
@@ -599,7 +590,7 @@ export function DocumentGraphView({
 	// Preview navigation history (for back/forward through wiki link clicks)
 	const [previewHistory, setPreviewHistory] = useState<PreviewEntry[]>([]);
 	const [previewHistoryIndex, setPreviewHistoryIndex] = useState(-1);
-	/** Bumped when the graph's root or remote changes, so a preview read for the old one is dropped. */
+	/** Bumped on every open, close, Back and Forward, so only the newest preview read is shown. */
 	const previewTargetRef = useRef(0);
 
 	// All markdown files discovered during scanning (for wiki-link resolution)
@@ -651,8 +642,6 @@ export function DocumentGraphView({
 	const previewContentRef = useRef<HTMLDivElement>(null);
 	const [graphDimensions, setGraphDimensions] = useState({ width: 800, height: 600 });
 
-	// Layer stack for escape handling
-	const { registerLayer, unregisterLayer } = useLayerStack();
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
@@ -1594,7 +1583,7 @@ export function DocumentGraphView({
 
 			setPreviewLoading(true);
 			setPreviewError(null);
-			const target = previewTargetRef.current;
+			const target = ++previewTargetRef.current;
 
 			try {
 				const remoteId = from ? from.remoteId : fileOpRemoteId(sshRemoteId);
@@ -1628,7 +1617,7 @@ export function DocumentGraphView({
 				setPreviewFile(null);
 				setPreviewError(err instanceof Error ? err.message : 'Failed to load preview.');
 			} finally {
-				setPreviewLoading(false);
+				if (target === previewTargetRef.current) setPreviewLoading(false);
 			}
 		},
 		[rootPath, sshRemoteId, previewHistoryIndex]
@@ -1638,6 +1627,7 @@ export function DocumentGraphView({
 	 * Close the preview panel and clear navigation history
 	 */
 	const handlePreviewClose = useCallback(() => {
+		previewTargetRef.current += 1;
 		setPreviewFile(null);
 		setPreviewLoading(false);
 		setPreviewError(null);
@@ -1649,7 +1639,6 @@ export function DocumentGraphView({
 	// and images resolve there. When the graph moves to another root or remote (the agent
 	// changed under it), the preview closes, and a read still in flight for it lands nowhere.
 	useEffect(() => {
-		previewTargetRef.current += 1;
 		handlePreviewClose();
 	}, [rootPath, sshRemoteId, handlePreviewClose]);
 
@@ -1659,6 +1648,9 @@ export function DocumentGraphView({
 		(delta: -1 | 1) => {
 			const nextIndex = clampedPreviewHistoryIndex + delta;
 			if (nextIndex < 0 || nextIndex >= previewHistory.length) return;
+			previewTargetRef.current += 1;
+			setPreviewLoading(false);
+			setPreviewError(null);
 			setPreviewHistoryIndex(nextIndex);
 			setPreviewFile(previewHistory[nextIndex]);
 			requestAnimationFrame(() => {
@@ -1699,33 +1691,19 @@ export function DocumentGraphView({
 	 * Register preview panel with layer stack when open.
 	 * Escape closes the preview and returns focus to the graph.
 	 */
-	useEffect(() => {
-		if (previewFile || previewLoading || previewError) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-				blocksLowerLayers: false,
-				capturesFocus: true,
-				focusTrap: 'lenient',
-				allowClickOutside: true,
-				onEscape: () => {
-					handlePreviewClose();
-					// Return focus to the mind map container
-					requestAnimationFrame(() => {
-						mindMapContainerRef.current?.focus();
-					});
-				},
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [
-		previewFile,
-		previewLoading,
-		previewError,
-		registerLayer,
-		unregisterLayer,
-		handlePreviewClose,
-	]);
+	const handlePreviewEscape = useCallback(() => {
+		handlePreviewClose();
+		// Return focus to the mind map container
+		requestAnimationFrame(() => {
+			mindMapContainerRef.current?.focus();
+		});
+	}, [handlePreviewClose]);
+	useModalLayer(MODAL_PRIORITIES.DOCUMENT_GRAPH + 1, undefined, handlePreviewEscape, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		focusTrap: 'lenient',
+		enabled: !!(previewFile || previewLoading || previewError),
+	});
 
 	/**
 	 * Focus the preview content area when preview file loads.
