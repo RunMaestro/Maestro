@@ -26,6 +26,7 @@ import {
 import { useTabStore } from '../../stores/tabStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useAgentStore } from '../../stores/agentStore';
+import { resendFailedMessage } from '../../services/failedMessageRetry';
 import { signInAfterError } from '../../services/signInPrompt';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { useQuitWhenIdleStore } from '../../stores/quitWhenIdleStore';
@@ -175,6 +176,7 @@ export function useModalHandlers(
 		[agentErrorModalSessionId]
 	);
 	const errorSession = useSessionStore(errorSessionSelector) ?? null;
+	const shownTabId = useModalStore((s) => s.getData('agentError')?.tabId);
 
 	// ====================================================================
 	// Quit Handlers
@@ -268,7 +270,11 @@ export function useModalHandlers(
 		} else {
 			const activeTab = currentSession.aiTabs.find((t) => t.id === currentSession.activeTabId);
 			if (!activeTab?.agentError) return;
-			useModalStore.getState().openModal('agentError', { sessionId: currentSession.id });
+			useModalStore.getState().openModal('agentError', {
+				sessionId: currentSession.id,
+				// Another tab may have failed since; these are the details of this one.
+				...(selectStudioEnabled(useSettingsStore.getState()) ? { tabId: activeTab.id } : {}),
+			});
 		}
 	}, []);
 
@@ -310,13 +316,13 @@ export function useModalHandlers(
 
 	// The CLI never started, so the fix is an install, not a restart. The install
 	// runs in its own terminal dialog, which replays the failed turn on Retry.
-	const handleInstallAfterError = useCallback((sessionId: string) => {
+	const handleInstallAfterError = useCallback((sessionId: string, tabId?: string) => {
 		const session = selectSessionById(sessionId)(useSessionStore.getState());
 		const store = useModalStore.getState();
 		store.closeModal('agentError');
 		store.openModal('providerInstall', {
 			sessionId,
-			tabId: session?.agentErrorTabId,
+			tabId: tabId ?? session?.agentErrorTabId,
 			reason: session?.agentError?.message,
 		});
 	}, []);
@@ -326,7 +332,16 @@ export function useModalHandlers(
 	const isHistorical = !!historicalAgentError;
 	const effectiveError = isHistorical
 		? historicalAgentError
-		: (errorSession?.agentError ?? undefined);
+		: shownTabId
+			? errorSession?.aiTabs.find((tab) => tab.id === shownTabId)?.agentError
+			: (errorSession?.agentError ?? undefined);
+
+	// The tab this failure belongs to, which need not be the open one.
+	const errorTabId =
+		shownTabId ??
+		errorSession?.agentErrorTabId ??
+		errorSession?.aiTabs.find((tab) => tab.agentError?.timestamp === effectiveError?.timestamp)?.id;
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// Use the agent error recovery hook to get recovery actions
 	// Historical errors get no recovery actions (they're read-only)
@@ -342,14 +357,25 @@ export function useModalHandlers(
 			!isHistorical && errorSession ? () => handleRetryAfterError(errorSession.id) : undefined,
 		onClearError:
 			!isHistorical && errorSession ? () => handleClearAgentError(errorSession.id) : undefined,
+		onResend:
+			studio && !isHistorical && errorSession && errorTabId
+				? () => {
+						useModalStore.getState().closeModal('agentError');
+						resendFailedMessage(errorSession.id, errorTabId);
+					}
+				: undefined,
 		onRestartAgent:
 			!isHistorical && errorSession
 				? () => handleRestartAgentAfterError(errorSession.id)
 				: undefined,
 		onAuthenticate:
-			!isHistorical && errorSession ? () => signInAfterError(errorSession.id) : undefined,
+			!isHistorical && errorSession
+				? () => signInAfterError(errorSession.id, shownTabId)
+				: undefined,
 		onInstall:
-			!isHistorical && errorSession ? () => handleInstallAfterError(errorSession.id) : undefined,
+			!isHistorical && errorSession
+				? () => handleInstallAfterError(errorSession.id, shownTabId)
+				: undefined,
 		isRemote: isSessionRemote(errorSession),
 	});
 
@@ -616,7 +642,7 @@ export function useModalHandlers(
 	// Agent Error: Jump to Failing Tab
 	// ====================================================================
 
-	const failingTabId = !isHistorical ? errorSession?.agentErrorTabId : undefined;
+	const failingTabId = !isHistorical ? (shownTabId ?? errorSession?.agentErrorTabId) : undefined;
 	const isAlreadyOnFailingTab =
 		errorSession != null &&
 		failingTabId != null &&

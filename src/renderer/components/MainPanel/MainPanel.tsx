@@ -1,5 +1,4 @@
 import React, {
-	useEffect,
 	useRef,
 	useCallback,
 	useMemo,
@@ -25,7 +24,7 @@ import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
 import { jumpToAgent } from '../../services/agentNavigation';
 import { signInAfterError } from '../../services/signInPrompt';
-import { registerFailedMessageRetry } from '../../services/failedMessageRetry';
+import { resendFailedMessage } from '../../services/failedMessageRetry';
 import { isArchivedConversation } from '../../utils/studioThreads';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
@@ -439,18 +438,9 @@ export const MainPanel = React.memo(
 		}, [studio, activeSession?.id, activeSession?.toolType, activeTab?.id]);
 		const activeTabError = activeTab?.agentError;
 		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
-		const { onReplayMessage, onClearAgentError } = props;
 		const retryFailedMessage = useCallback(() => {
-			const failed = activeTab?.logs.filter((log) => log.source === 'user').pop();
-			if (!failed) return;
-			onClearAgentError?.();
-			onReplayMessage?.(failed.text, failed.images);
-		}, [activeTab?.logs, onClearAgentError, onReplayMessage]);
-
-		useEffect(() => {
-			registerFailedMessageRetry(retryFailedMessage);
-			return () => registerFailedMessageRetry(null);
-		}, [retryFailedMessage]);
+			if (activeSession?.id && activeTab?.id) resendFailedMessage(activeSession.id, activeTab.id);
+		}, [activeSession?.id, activeTab?.id]);
 
 		const { onShowAgentErrorModal, onClearAgentError: clearAgentError } = props;
 		// An archived thread is at rest: its error stays in the transcript.

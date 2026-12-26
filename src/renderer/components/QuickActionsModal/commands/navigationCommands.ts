@@ -13,8 +13,9 @@ interface BuildNavigationCommandsArgs {
 	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	addNewSession: () => void;
-	/** Studio only: start a thread in the active one's folder. */
+	/** Studio only: start a thread in the active one's project. */
 	onNewThread?: () => void;
+	newThreadFolder?: string;
 	deleteSession: (id: string) => void;
 	openWizard?: () => void;
 	getOpenInLabel: (platform: string) => string;
@@ -52,6 +53,7 @@ export function buildNavigationCommands({
 	setRightPanelOpen,
 	addNewSession,
 	onNewThread,
+	newThreadFolder,
 	deleteSession,
 	openWizard,
 	getOpenInLabel,
@@ -75,7 +77,7 @@ export function buildNavigationCommands({
 		commands.push({
 			id: 'newThread',
 			label: 'Start Another Thread',
-			subtext: activeSession ? `In ${getBasename(activeSession.cwd)}` : undefined,
+			subtext: newThreadFolder ? `In ${getBasename(newThreadFolder)}` : undefined,
 			action: () => {
 				setQuickActionOpen(false);
 				onNewThread();

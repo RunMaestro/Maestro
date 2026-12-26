@@ -234,8 +234,8 @@ export function acquireDataDirLock(
 	const verify = (): DataDirVerdict => {
 		let state = lock.inspect();
 		if (state.state === 'stale' && state.info.pid === deps.pid) {
-			// Only our own beat is late. `touch` does not say whether the beat was written, so look again.
-			lock.touch(mode);
+			// Only our own beat is late. `held` does not say whether the beat was written, so look again.
+			if (lock.touch(mode) === 'lost') return { ok: false, reason: TAKEN_OVER };
 			state = lock.inspect();
 		}
 		if ((state.state !== 'live' && state.state !== 'stale') || state.info.pid !== deps.pid) {

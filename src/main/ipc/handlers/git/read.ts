@@ -762,7 +762,12 @@ export function registerReadHandlers(): void {
 			if (sshRemoteId) {
 				// The SSH channel carries text, so image bytes would arrive damaged.
 				if (isImageFile(filePath)) return { error: 'Cannot read an image from a remote commit' };
-				const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId);
+				const { sshRemote, effectiveRemoteCwd, missingRemoteError } = resolveGitContext(
+					cwd,
+					sshRemoteId
+				);
+				// Without the remote, Git would run here and read this machine's files.
+				if (missingRemoteError) return { error: missingRemoteError };
 				const result = await execGit(
 					['show', `${ref}:${filePath}`],
 					cwd,

@@ -13,6 +13,7 @@ import {
 } from 'react-diff-view';
 import type { Theme } from '../types';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
+import { notifyToast } from '../stores/notificationStore';
 import type { ParsedFileDiff } from '../utils/gitDiffParser';
 import { studioCodeColor } from '../utils/studioTheme';
 import { languageFromFilePath } from './TerminalOutput/utils/toolPresentation';
@@ -103,6 +104,18 @@ const tokenRenderer =
 		);
 	};
 
+/** Whether a text is the one these hunks were cut from: a commit since then moves the lines. */
+function isBaseOf(text: string, hunks: HunkData[]): boolean {
+	const lines = text.split('\n');
+	return hunks.every((hunk) =>
+		hunk.changes.every((change) => {
+			if (change.type === 'insert') return true;
+			const at = change.type === 'normal' ? change.oldLineNumber : change.lineNumber;
+			return lines[at - 1]?.replace(/\r$/, '') === change.content.replace(/\r$/, '');
+		})
+	);
+}
+
 /** Hidden lines shown per click, so a long file never opens at once. */
 const EXPAND_LINES = 60;
 
@@ -113,17 +126,15 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 	theme,
 	viewType,
 	review,
-	cwd,
-	sshRemoteId,
+	readBase,
 }: {
 	file: ParsedFileDiff;
 	diffIndex: number;
 	theme: Theme;
 	viewType: GitDiffViewType;
 	review?: StudioDiffReviewProps;
-	/** The folder the file's committed version is read from, on this machine or the remote. */
-	cwd: string;
-	sshRemoteId?: string;
+	/** Reads the text the old side was taken from. Left out, hidden lines stay hidden. */
+	readBase?: (path: string) => Promise<{ content?: string; error?: string }>;
 }) {
 	const diff = file.parsedDiff[diffIndex];
 	const [source, setSource] = useState<string>();
@@ -166,14 +177,26 @@ export const StudioFileDiff = memo(function StudioFileDiff({
 		[diff.hunks]
 	);
 
-	// The lines between two changes, read from the last commit when asked for.
-	const canExpand = !file.isNewFile && !file.isDeletedFile;
+	// The lines between two changes, read when asked for.
+	const canExpand = !!readBase && !file.isNewFile && !file.isDeletedFile;
 	const sourceLines = source?.replace(/\n$/, '').split('\n').length;
 	const expand = async (from: number, to?: number) => {
 		let text = source;
 		if (text === undefined) {
-			text = (await window.maestro.git.showFile(cwd, 'HEAD', file.oldPath, sshRemoteId)).content;
-			if (text === undefined || latest.current.diff !== diff) return;
+			const base = await readBase!(file.oldPath);
+			if (latest.current.diff !== diff) return;
+			text = base.content;
+			if (text === undefined || !isBaseOf(text, diff.hunks)) {
+				notifyToast({
+					color: 'yellow',
+					title: 'Hidden lines not shown',
+					message:
+						text === undefined
+							? base.error || 'The file could not be read.'
+							: 'The file was committed since this comparison was made. Open the review again.',
+				});
+				return;
+			}
 			setSource(text);
 		}
 		const end = to ?? Math.min(from + EXPAND_LINES, text.replace(/\n$/, '').split('\n').length + 1);

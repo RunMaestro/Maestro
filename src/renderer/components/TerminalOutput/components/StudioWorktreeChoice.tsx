@@ -6,6 +6,7 @@ import { resolveGitCwd, resolveGitSshRemoteId } from '../../../hooks/git/useGitA
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { gitService } from '../../../services/git';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { useThreadMoveStore } from '../../../stores/threadMoveStore';
 import { moveConversationToWorktree } from '../../../services/studioProviderSwitch';
 
 /**
@@ -16,7 +17,7 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 	const session = useSessionStore((s) => s.sessions.find((x) => x.id === sessionId));
 	const [open, setOpen] = useState(false);
 	const [branch, setBranch] = useState(`thread/${sessionId.slice(0, 6)}`);
-	const [creating, setCreating] = useState(false);
+	const creating = useThreadMoveStore((s) => s.moving.has(sessionId));
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const inputId = useId();
 	const { getBranchInfo } = useGitBranch();
@@ -51,16 +52,18 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 
 	const create = async () => {
 		if (creating || !branch.trim()) return;
-		setCreating(true);
 		await moveConversationToWorktree(sessionId, branch);
-		setCreating(false);
 	};
 
 	return (
 		<>
 			<button ref={buttonRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
 				<span className="truncate">
-					{onBranch ? `Current checkout, on ${onBranch}` : 'Current checkout'}
+					{creating
+						? 'Making its worktree...'
+						: onBranch
+							? `Current checkout, on ${onBranch}`
+							: 'Current checkout'}
 				</span>
 				<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 			</button>

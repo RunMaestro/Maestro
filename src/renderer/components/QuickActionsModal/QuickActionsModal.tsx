@@ -60,7 +60,7 @@ import { outputSearchKeyFor } from '../../utils/outputSearch';
 import { logger } from '../../utils/logger';
 import { createDebugPackage } from '../../services/debugPackage';
 import { createQuickConversation } from '../../services/studioProviderSwitch';
-import { isUntouchedThread } from '../../utils/studioThreads';
+import { isUntouchedThread, projectPlacement } from '../../utils/studioThreads';
 import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
@@ -563,6 +563,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		() => sessions.find((s) => s.id === activeSessionId),
 		[sessions, activeSessionId]
 	);
+	const activeProject = activeSession ? projectPlacement(activeSession) : undefined;
+
 	// The group a "Move Group to ..." command carries: a worktree child is filed
 	// under its parent's group, the same unit the window move relocates.
 	const activeWindowGroupId = useMemo(
@@ -1103,9 +1105,18 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setRightPanelOpen,
 				addNewSession,
 				onNewThread:
-					studio && activeSession
-						? () => void createQuickConversation({ workingDir: activeSession.cwd })
+					// A project on another host takes no quick thread, here as in the Left Bar.
+					studio && activeProject && !activeProject.hostedHostId
+						? () =>
+								void createQuickConversation({
+									workingDir: activeProject.path,
+									sshRemoteId: activeProject.sshRemoteId,
+									groupKey: activeProject.key,
+									registerNewSession: windowCtx?.registerNewSession,
+									isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+								})
 						: undefined,
+				newThreadFolder: activeProject?.path,
 				deleteSession,
 				openWizard,
 				getOpenInLabel,

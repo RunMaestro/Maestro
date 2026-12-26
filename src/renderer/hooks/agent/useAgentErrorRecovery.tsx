@@ -55,6 +55,8 @@ export interface UseAgentErrorRecoveryOptions {
 	onNewSession?: () => void;
 	/** Callback to retry the last operation */
 	onRetry?: () => void;
+	/** Studio: send the failed message again, in the tab where it failed. Replaces retry and restart. */
+	onResend?: () => void;
 	/** Callback to clear the error and resume */
 	onClearError?: () => void;
 	/** Callback to restart the agent */
@@ -262,6 +264,8 @@ function getRecoveryActionsForError(
 }
 
 const STUDIO_LABELS: Partial<Record<string, string>> = {
+	authenticate: 'Sign in',
+	retry: 'Try Again',
 	'restart-agent': 'Try Again',
 	'new-session': 'Start Fresh',
 };
@@ -280,7 +284,15 @@ export function useAgentErrorRecovery(
 		if (!error) return [];
 		const actions = getRecoveryActionsForError(error, agentId, options);
 		// Studio's words: the failure is a thread's, and these say what to do next.
-		return studio ? actions.map((a) => ({ ...a, label: STUDIO_LABELS[a.id] ?? a.label })) : actions;
+		if (!studio) return actions;
+		const { onResend } = options;
+		return actions.map((a) => ({
+			...a,
+			label: STUDIO_LABELS[a.id] ?? a.label,
+			...(onResend && (a.id === 'retry' || a.id === 'restart-agent')
+				? { description: 'Send the message that failed again', onClick: onResend }
+				: {}),
+		}));
 	}, [
 		studio,
 		error,
@@ -290,6 +302,7 @@ export function useAgentErrorRecovery(
 		options.isRemote,
 		options.onNewSession,
 		options.onRestartAgent,
+		options.onResend,
 		options.onRetry,
 	]);
 

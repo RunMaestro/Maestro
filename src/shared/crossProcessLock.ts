@@ -331,12 +331,16 @@ function releaseLock(lockPath: string, instanceId: string): void {
  * callers decide whether to degrade (write unlocked, which is still torn-proof
  * thanks to the atomic rename) or fail.
  *
+ * A holder that stood still for longer than `staleMs` can wake up without the
+ * lock. `fn` is given `held`, which says whether the lock is still ours, for a
+ * caller that must not go on, or must not report success, when it is not.
+ *
  * Not re-entrant: calling it again for the same path from inside `fn` waits
  * for itself until the timeout.
  */
 export function withFileLockSync<T>(
 	lockPath: string,
-	fn: () => T,
+	fn: (held: () => boolean) => T,
 	options: FileLockOptions = {}
 ): T {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
@@ -378,7 +382,7 @@ export function withFileLockSync<T>(
 	}
 
 	try {
-		return fn();
+		return fn(() => readLockHolder(lockPath)?.instanceId === holder.instanceId);
 	} finally {
 		releaseLock(lockPath, holder.instanceId);
 	}

@@ -208,6 +208,8 @@ export interface WizardResumeModalData {
 /** Agent error modal data */
 export interface AgentErrorModalData {
 	sessionId: string;
+	/** Studio: the tab whose failure to show. Left out, the agent's latest one. */
+	tabId?: string;
 	/** Direct error for displaying historical errors from chat log entries */
 	historicalError?: AgentError;
 }

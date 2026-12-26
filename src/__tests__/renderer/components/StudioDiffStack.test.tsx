@@ -6,6 +6,7 @@ import { GitDiffViewer } from '../../../renderer/components/GitDiffViewer';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { gitService } from '../../../renderer/services/git';
 import { parseGitDiff } from '../../../renderer/utils/gitDiffParser';
+import { parseGitStatusPorcelain } from '../../../shared/gitUtils';
 import { mockTheme } from '../../helpers/mockTheme';
 
 const { refreshGitStatus, notifyToast } = vi.hoisted(() => ({
@@ -127,20 +128,77 @@ describe('Studio diff actions', () => {
 		expect(header('src/b.ts')).toHaveAttribute('aria-expanded', 'false');
 	});
 
-	it.each([undefined, 'remote'])(
-		'opens hidden lines where the files are (remote: %s)',
-		async (id) => {
+	describe('hidden lines', () => {
+		const files = parseGitDiff(patch('src/a.ts').replace('@@ -1 +1 @@', '@@ -3 +3 @@'));
+		const hidden = () => screen.queryByRole('button', { name: 'Show 2 hidden lines' });
+		const live = { ...props, files, onRefresh: vi.fn().mockResolvedValue(undefined) };
+
+		it.each([undefined, 'remote'])('are read where the files are (remote: %s)', async (id) => {
 			const showFile = vi.fn().mockResolvedValue({ content: 'one\ntwo\nold\n' });
 			window.maestro.git.showFile = showFile;
-			const files = parseGitDiff(patch('src/a.ts').replace('@@ -1 +1 @@', '@@ -3 +3 @@'));
-			render(<StudioDiffStack {...props} files={files} sshRemoteId={id} />);
-			fireEvent.click(screen.getByRole('button', { name: 'Show 2 hidden lines' }));
-			await waitFor(() => expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'src/a.ts', id));
+			render(<StudioDiffStack {...live} sshRemoteId={id} />);
+			fireEvent.click(hidden()!);
+			// Relative to the folder reviewed, which can be below the top of the repository.
+			await waitFor(() => expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', './src/a.ts', id));
+			await waitFor(() => expect(hidden()).toBeNull());
+		});
+
+		it('are not offered for a saved comparison, whose old side is no commit', () => {
+			render(<StudioDiffStack {...props} files={files} />);
+			expect(hidden()).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Show lines below' })).toBeNull();
+		});
+
+		it.each([
+			['a commit has moved the lines', { content: 'zero\none\ntwo\nold\n' }, /committed since/],
+			['they cannot be read', { error: 'SSH remote not found: r' }, /SSH remote not found/],
+		])('stay hidden, and say why, when %s', async (_when, reply, message) => {
+			window.maestro.git.showFile = vi.fn().mockResolvedValue(reply);
+			render(<StudioDiffStack {...live} />);
+			fireEvent.click(hidden()!);
 			await waitFor(() =>
-				expect(screen.queryByRole('button', { name: 'Show 2 hidden lines' })).toBeNull()
+				expect(notifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ message: expect.stringMatching(message) })
+				)
 			);
-		}
-	);
+			expect(hidden()).not.toBeNull();
+			expect(screen.queryByText('zero')).toBeNull();
+		});
+	});
+
+	it('takes both sides of a changed image from the remote, never from this machine', async () => {
+		const error = 'Cannot read an image from a remote commit';
+		const showFile = vi.fn().mockResolvedValue({ error });
+		const readFile = vi.fn().mockResolvedValue('data:image/png;base64,bmV3');
+		window.maestro.git.showFile = showFile;
+		window.maestro.fs.readFile = readFile;
+		const changed = `diff --git a/logo.png b/logo.png\nindex 1234567..89abcde 100644\nBinary files a/logo.png and b/logo.png differ\n`;
+		render(<StudioDiffStack {...props} files={parseGitDiff(changed)} />);
+		expect(await screen.findByText(error)).toBeInTheDocument();
+		expect(document.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,bmV3');
+		expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'logo.png', 'remote');
+		expect(readFile).toHaveBeenCalledWith('/repo/logo.png', 'remote');
+	});
+
+	it('commits both names of a staged rename', async () => {
+		const gone = `diff --git a/src/old name.ts b/src/old name.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/old name.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
+		vi.mocked(gitService.getStatus).mockResolvedValue({
+			files: parseGitStatusPorcelain('R  "src/old name.ts" -> src/new.ts\n M src/b.ts\n'),
+		});
+		render(
+			<StudioWorkingDiff {...props} diffText={gone + patch('src/new.ts') + patch('src/b.ts')} />
+		);
+		await screen.findByRole('button', { name: /^Staged/ });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Rename' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit 2 files' }));
+		await waitFor(() =>
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Rename', 'remote', [
+				'src/old name.ts',
+				'src/new.ts',
+			])
+		);
+	});
 
 	it('opens with a deleted file folded and the others open', () => {
 		const gone = `diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n`;
@@ -159,7 +217,10 @@ describe('Studio diff actions', () => {
 		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Fix review' } });
 		fireEvent.click(screen.getByRole('button', { name: 'Commit 2 files' }));
 		await waitFor(() =>
-			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Fix review', 'remote', undefined)
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Fix review', 'remote', [
+				'src/a.ts',
+				'src/b.ts',
+			])
 		);
 	});
 

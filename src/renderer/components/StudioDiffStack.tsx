@@ -143,6 +143,17 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 		setViewed(next);
 		setOpen(pathOf(file), !on);
 	};
+	// Only the working tree is compared with the last commit. A saved comparison
+	// has two texts of its own, which it does not hand over.
+	const live = !!onRefresh;
+	const readBase = useMemo(
+		() =>
+			live
+				? // `./`: the review names files from this folder, `HEAD:` from the repository's top.
+					(path: string) => window.maestro.git.showFile(cwd, 'HEAD', `./${path}`, sshRemoteId)
+				: undefined,
+		[live, cwd, sshRemoteId]
+	);
 	const viewedCount = files.filter(isViewed).length;
 	const [listOpen, setListOpen] = useState(false);
 	const jumpTo = (path: string) => {
@@ -178,8 +189,8 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 							cwd,
 							message!,
 							sshRemoteId,
-							// Everything goes through the plain commit, which also works mid-merge.
-							selected.length < allFiles.length ? selected : undefined
+							// Always by name: a file that appeared since was never on this list.
+							selected
 						)
 					: await gitService[action](cwd, selected, sshRemoteId);
 			if (action === 'commit' && result.success) setCommitOpen(false);
@@ -453,6 +464,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 												theme={theme}
 												isNewFile={file.isNewFile}
 												isDeletedFile={file.isDeletedFile}
+												sshRemoteId={sshRemoteId}
 											/>
 										</div>
 									) : file.isBinary ? (
@@ -468,8 +480,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 												theme={theme}
 												viewType={viewType}
 												review={review}
-												cwd={cwd}
-												sshRemoteId={sshRemoteId}
+												readBase={readBase}
 											/>
 										))
 									))}

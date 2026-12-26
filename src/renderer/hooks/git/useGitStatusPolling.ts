@@ -43,6 +43,8 @@ export interface GitStatusData {
  */
 export interface GitFileChange {
 	path: string;
+	/** The name a rename or copy has now. */
+	renamedTo?: string;
 	status: string;
 	additions: number;
 	deletions: number;
@@ -149,6 +151,7 @@ function gitStatusDataEqual(a: GitStatusData, b: GitStatusData): boolean {
 			return (
 				other &&
 				f.path === other.path &&
+				f.renamedTo === other.renamedTo &&
 				f.status === other.status &&
 				f.additions === other.additions &&
 				f.deletions === other.deletions
@@ -477,7 +480,7 @@ export function useGitStatusPolling(
 					}
 				}
 
-				let statusFiles: Array<{ path: string; status: string }>;
+				let statusFiles: Array<{ path: string; status: string; renamedTo?: string }>;
 				if (typeof extendedInfo.statusStdout === 'string') {
 					statusFiles = parseGitStatusPorcelain(extendedInfo.statusStdout);
 				} else {
@@ -510,6 +513,7 @@ export function useGitStatusPolling(
 
 					const change: GitFileChange = {
 						path: file.path,
+						...(file.renamedTo ? { renamedTo: file.renamedTo } : {}),
 						status: statusCode,
 						additions: stats.additions,
 						deletions: stats.deletions,

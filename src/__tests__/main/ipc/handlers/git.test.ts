@@ -2193,6 +2193,16 @@ describe('Git IPC handlers', () => {
 			expect(result).toEqual({ content: 'remote text' });
 		});
 
+		it('never reads this machine for a remote that is gone', async () => {
+			mockSettingsStore.get.mockReturnValue([]);
+			mockGit(ok('text of the local folder with the same path'));
+
+			expect(
+				await invoke('git:showFile', '/test/repo', 'HEAD', 'src/a.ts', 'missing-remote')
+			).toEqual({ error: 'SSH remote not found: missing-remote' });
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
+
 		it.each([
 			{
 				label: 'should recognize image files and read them via the async buffer exec',
