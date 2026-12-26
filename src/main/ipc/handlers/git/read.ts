@@ -16,6 +16,7 @@ import {
 	statLocalGitLogSignature,
 	type LocalGitConfigStat,
 } from '../../../utils/git-local';
+import type { SshRemoteConfig } from '../../../../shared/types';
 import { logger } from '../../../utils/logger';
 import { mapWithConcurrency } from '../../../utils/concurrency';
 import {
@@ -813,6 +814,10 @@ export function registerReadHandlers(): void {
 		}
 	);
 
+	// The folder's own path inside its repository, ending in a slash; empty at the top.
+	const readPrefix = async (cwd: string, sshRemote?: SshRemoteConfig): Promise<string> =>
+		(await execGit(['rev-parse', '--show-prefix'], cwd, sshRemote, sshRemote && cwd)).stdout.trim();
+
 	// Get the root directory of the git repository
 	// Supports SSH remote execution via optional sshRemoteId parameter
 	registerGitHandler(
@@ -826,7 +831,7 @@ export function registerReadHandlers(): void {
 				if (!result.success) {
 					throw new Error(result.error || 'Not a git repository');
 				}
-				return { root: result.data };
+				return { root: result.data, prefix: await readPrefix(cwd, sshConfig) };
 			}
 
 			// Local execution
@@ -834,7 +839,7 @@ export function registerReadHandlers(): void {
 			if (result.exitCode !== 0) {
 				throw new Error(result.stderr || 'Not a git repository');
 			}
-			return { root: result.stdout.trim() };
+			return { root: result.stdout.trim(), prefix: await readPrefix(cwd) };
 		},
 		'ipc'
 	);

@@ -1175,7 +1175,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		>
 			{!hasFiles && studio && workingTree && sessionId ? (
 				<div className="flex-1 flex items-center justify-center p-6">
-					<StudioCleanTree theme={theme} sessionId={sessionId} />
+					<StudioCleanTree theme={theme} sessionId={sessionId} reviewedCwd={cwd} />
 				</div>
 			) : !hasFiles ? (
 				<div className="flex-1 flex items-center justify-center">

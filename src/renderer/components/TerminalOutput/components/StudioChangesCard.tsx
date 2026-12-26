@@ -1,12 +1,12 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import type { LogEntry } from '../../../types';
+import type { LogEntry, Session } from '../../../types';
 import { useGitDetail } from '../../../contexts/GitStatusContext';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { resolveGitCwd, resolveGitSshRemoteId } from '../../../hooks/git/useGitAgentActions';
 import { gitService } from '../../../services/git';
 import { selectModalOpen, useModalStore } from '../../../stores/modalStore';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { editedPaths, isEditedPath } from '../../../utils/threadChanges';
+import { editedFiles, editedPaths, pathInFolder } from '../../../utils/threadChanges';
 import { projectFolderDisplayName } from '../../../utils/studioThreads';
 
 const NO_LOGS: readonly LogEntry[] = [];
@@ -30,37 +30,57 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 	onReview: () => void;
 }) {
 	const { getFileDetails } = useGitDetail();
+	const of = <T,>(read: (session: Session) => T) => {
+		return (s: { sessions: Session[] }) => {
+			const session = s.sessions.find((candidate) => candidate.id === sessionId);
+			return session && read(session);
+		};
+	};
+	const cwd = useSessionStore(of(resolveGitCwd));
+	const sshRemoteId = useSessionStore(of(resolveGitSshRemoteId));
+	const isGitRepo = useSessionStore(of((session) => session.isGitRepo));
+	const folder = useSessionStore(
+		of((session) => projectFolderDisplayName(session.worktreeOf || session.cwd))
+	);
 	const edited = useMemo(() => editedPaths(logs), [logs]);
-	const folder = useSessionStore((s) => {
-		const session = s.sessions.find((candidate) => candidate.id === sessionId);
-		return session && projectFolderDisplayName(session.worktreeOf || session.cwd);
-	});
+	const [place, setPlace] = useState<{ root?: string; prefix?: string }>();
+	useEffect(() => {
+		setPlace(undefined);
+		if (!cwd || !isGitRepo) return;
+		let live = true;
+		void gitService.getFolderPlace(cwd, sshRemoteId).then((next) => {
+			if (live) setPlace(next);
+		});
+		return () => {
+			live = false;
+		};
+	}, [cwd, sshRemoteId, isGitRepo]);
 	// A phone browser polls no file list, to save its connection, so the list is
 	// read here instead: when a turn rests, and again after the review closes.
 	const readsItself = usePhoneLayout();
 	const reviewing = useModalStore(selectModalOpen('gitDiff'));
 	const [read, setRead] = useState<{ path: string; renamedTo?: string }[]>();
+	// Another folder's files say nothing about this one.
+	useEffect(() => setRead(undefined), [cwd, sshRemoteId]);
 	useEffect(() => {
-		if (!readsItself || reviewing) return;
-		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-		if (!session?.isGitRepo) return;
+		if (!readsItself || reviewing || !cwd || !isGitRepo) return;
 		let live = true;
-		void gitService
-			.getStatus(resolveGitCwd(session), resolveGitSshRemoteId(session))
-			.then((status) => {
-				if (live) setRead(status.files);
-			});
+		void gitService.getStatus(cwd, sshRemoteId).then((status) => {
+			if (live) setRead(status.files);
+		});
 		return () => {
 			live = false;
 		};
-	}, [readsItself, reviewing, edited, sessionId]);
+	}, [readsItself, reviewing, edited, cwd, sshRemoteId, isGitRepo]);
 	const changes: readonly { path: string; renamedTo?: string }[] | undefined = readsItself
 		? read
 		: getFileDetails(sessionId)?.fileChanges;
-	// A renamed file goes by the name it has now.
-	const uncommitted = changes?.map((file) => ({ path: file.renamedTo ?? file.path }));
-	if (!uncommitted?.length) return null;
-	const own = uncommitted.filter((file) => isEditedPath(edited, file.path));
+	// The files the review will list. A renamed one goes by the name it has now.
+	const uncommitted = changes?.flatMap(
+		(file) => pathInFolder(file.renamedTo ?? file.path, place?.prefix) ?? []
+	);
+	if (!cwd || !uncommitted?.length) return null;
+	const own = [...editedFiles(edited, uncommitted, { cwd, ...place })];
 	const others = uncommitted.length - own.length;
 
 	return (
@@ -68,9 +88,7 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 			<p>
 				{own.length > 0 ? (
 					<>
-						<span title={own.map((file) => file.path).join('\n')}>
-							Changed {own.map((file) => nameOf(file.path)).join(', ')}
-						</span>
+						<span title={own.join('\n')}>Changed {own.map(nameOf).join(', ')}</span>
 						{others > 0 && <small>{`${others} more uncommitted here`}</small>}
 					</>
 				) : (

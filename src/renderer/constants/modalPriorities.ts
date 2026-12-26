@@ -519,6 +519,9 @@ export const MODAL_PRIORITIES = {
 	 * the menu first. */
 	GIT_PILL_MENU: 220,
 
+	/** A "..." menu in Studio's review: Escape closes it, not the review under it. */
+	STUDIO_DIFF_MENU: 223,
+
 	/** Header notification center popover - same tier as the git pill menu:
 	 * Escape closes the popover before anything underneath it. */
 	NOTIFICATION_CENTER: 221,

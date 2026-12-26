@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Theme } from '../types';
-import { decodePatchPath, parseGitDiff } from '../utils/gitDiffParser';
-import { editedPaths, isEditedPath } from '../utils/threadChanges';
+import { parseGitDiff } from '../utils/gitDiffParser';
+import { editedFiles, editedPaths, pathInFolder } from '../utils/threadChanges';
 import { gitService, type GitStatus } from '../services/git';
 import { useGitDetail } from '../contexts/GitStatusContext';
 import { useSessionStore } from '../stores/sessionStore';
@@ -37,6 +37,7 @@ export function StudioWorkingDiff({
 }) {
 	const [currentDiff, setCurrentDiff] = useState(diffText);
 	const [status, setStatus] = useState<GitStatus | null>(null);
+	const [place, setPlace] = useState<{ root?: string; prefix?: string }>();
 	const { refreshGitStatus } = useGitDetail();
 	// Generation counter invalidated whenever the repository identity, incoming
 	// diff snapshot, or mount lifecycle changes, preventing stale refresh
@@ -44,8 +45,13 @@ export function StudioWorkingDiff({
 	const repoGenRef = useRef(0);
 	const readStatus = useCallback(async () => {
 		const gen = repoGenRef.current;
-		const next = await gitService.getStatus(cwd, sshRemoteId);
-		if (gen === repoGenRef.current && !next.timedOut) setStatus(next);
+		const [next, folder] = await Promise.all([
+			gitService.getStatus(cwd, sshRemoteId),
+			gitService.getFolderPlace(cwd, sshRemoteId),
+		]);
+		if (gen !== repoGenRef.current) return;
+		setPlace(folder);
+		if (!next.timedOut) setStatus(next);
 	}, [cwd, sshRemoteId]);
 	useEffect(() => {
 		repoGenRef.current += 1;
@@ -62,15 +68,13 @@ export function StudioWorkingDiff({
 		for (const file of status?.files ?? []) {
 			if (file.status[0] === ' ' || file.status[0] === '?') continue;
 			// The review lists both names of a rename, and a commit needs both.
-			if (file.status[0] === 'R') map.set(decodePatchPath(file.path, '') ?? file.path, 'staged');
-			const name = file.renamedTo ?? file.path;
-			map.set(
-				decodePatchPath(name, '') ?? name,
-				file.status[1] === ' ' ? 'staged' : 'partly staged'
-			);
+			const was = file.status[0] === 'R' && pathInFolder(file.path, place?.prefix);
+			if (was) map.set(was, 'staged');
+			const name = pathInFolder(file.renamedTo ?? file.path, place?.prefix);
+			if (name) map.set(name, file.status[1] === ' ' ? 'staged' : 'partly staged');
 		}
 		return map;
-	}, [status]);
+	}, [status, place]);
 
 	const logs = useSessionStore((s) => {
 		const session = s.sessions.find((x) => x.id === sessionId);
@@ -79,10 +83,9 @@ export function StudioWorkingDiff({
 	const [threadPaths, turnPaths] = useMemo(() => {
 		const changed = files.map((file) => (file.isDeletedFile ? file.oldPath : file.newPath));
 		return [false, true].map((lastTurnOnly) => {
-			const edited = editedPaths(logs ?? [], lastTurnOnly);
-			return new Set(changed.filter((path) => isEditedPath(edited, path)));
+			return editedFiles(editedPaths(logs ?? [], lastTurnOnly), changed, { cwd, ...place });
 		});
-	}, [files, logs]);
+	}, [files, logs, cwd, place]);
 
 	const refresh = async () => {
 		const gen = repoGenRef.current;

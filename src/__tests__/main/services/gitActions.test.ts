@@ -123,6 +123,18 @@ describe('shared git actions in a real repository', () => {
 		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'both\n');
 		await fs.writeFile(path.join(cwd, 'another-agent.txt'), 'not on the list\n');
 
+		// Another agent stages its file while this commit is being prepared.
+		const real = remoteGit.execGit;
+		const spy = vi.spyOn(remoteGit, 'execGit').mockImplementation(async (args, ...rest) => {
+			const result = await real(args, ...rest);
+			if (args.includes('add')) await real(['add', '--', 'another-agent.txt'], cwd);
+			return result;
+		});
+		const raced = await commitGitPaths({ cwd }, 'Merge', ['tracked.txt', 'side.txt']);
+		spy.mockRestore();
+		expect(raced.error).toContain('Not selected: another-agent.txt');
+		await git('reset', '-q', '--', 'another-agent.txt');
+
 		const head = await git('rev-parse', 'HEAD');
 		const partial = await commitGitPaths({ cwd }, 'Merge', ['tracked.txt']);
 		expect(partial).toMatchObject({ success: false, committed: false });

@@ -17,6 +17,8 @@ import type {
 import { createIpcMethod } from './ipcWrapper';
 import { withBridgeReadRecovery } from '../../shared/bridgeError';
 
+const folderPlaces = new Map<string, Promise<{ root?: string; prefix?: string }>>();
+
 export interface GitStatus {
 	files: Array<{
 		path: string;
@@ -186,6 +188,28 @@ export const gitService = {
 			errorContext: 'Git review diff',
 			rethrow: true,
 		});
+	},
+
+	/**
+	 * Where a folder is in its repository. `git status` counts paths from the top, a review from
+	 * the folder. A folder keeps its place, so each is asked about once.
+	 */
+	getFolderPlace(cwd: string, sshRemoteId?: string): Promise<{ root?: string; prefix?: string }> {
+		const key = `${sshRemoteId ?? ''}\0${cwd}`;
+		let place = folderPlaces.get(key);
+		if (!place) {
+			place = createIpcMethod({
+				call: async (): Promise<{ root?: string; prefix?: string }> => {
+					const { success, root, prefix } = await window.maestro.git.getRepoRoot(cwd, sshRemoteId);
+					if (!success) folderPlaces.delete(key);
+					return { root, prefix };
+				},
+				errorContext: 'Git folder place',
+				defaultValue: {},
+			});
+			folderPlaces.set(key, place);
+		}
+		return place;
 	},
 
 	/**

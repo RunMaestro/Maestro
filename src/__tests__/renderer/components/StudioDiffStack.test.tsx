@@ -22,6 +22,7 @@ vi.mock('../../../renderer/services/git', () => ({
 		stage: vi.fn(),
 		unstage: vi.fn(),
 		getStatus: vi.fn(),
+		getFolderPlace: vi.fn(),
 		revert: vi.fn(),
 		commitAll: vi.fn(),
 		getReviewDiff: vi.fn(),
@@ -80,6 +81,7 @@ beforeEach(() => {
 	vi.mocked(gitService.stage).mockResolvedValue({ success: true });
 	vi.mocked(gitService.revert).mockResolvedValue({ success: true });
 	vi.mocked(gitService.getStatus).mockResolvedValue({ files: [] });
+	vi.mocked(gitService.getFolderPlace).mockResolvedValue({ root: '/repo', prefix: '' });
 	vi.mocked(gitService.commitAll).mockResolvedValue({ success: true, committed: true });
 	vi.mocked(gitService.getReviewDiff).mockResolvedValue({ diff: '' });
 	refreshGitStatus.mockResolvedValue(undefined);
@@ -178,6 +180,21 @@ describe('Studio diff actions', () => {
 		expect(document.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,bmV3');
 		expect(showFile).toHaveBeenCalledWith('/repo', 'HEAD', 'logo.png', 'remote');
 		expect(readFile).toHaveBeenCalledWith('/repo/logo.png', 'remote');
+	});
+
+	it('offers the staged file of the folder reviewed, not one below it with the same end', async () => {
+		vi.mocked(gitService.getFolderPlace).mockResolvedValue({ root: '/', prefix: 'repo/' });
+		vi.mocked(gitService.getStatus).mockResolvedValue({
+			files: parseGitStatusPorcelain('M  repo/a.ts\n M repo/repo/a.ts\nM  outside.ts\n'),
+		});
+		render(<StudioWorkingDiff {...props} diffText={patch('a.ts') + patch('repo/a.ts')} />);
+		await screen.findByRole('button', { name: /^Staged/ });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'One' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit 1 file' }));
+		await waitFor(() =>
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'One', 'remote', ['a.ts'])
+		);
 	});
 
 	it('commits both names of a staged rename', async () => {
