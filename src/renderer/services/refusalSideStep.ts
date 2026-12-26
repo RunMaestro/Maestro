@@ -14,6 +14,7 @@
  */
 
 import { modelMapSlotLabel } from '../../shared/local-models/model-map';
+import { RUN_ON_TEST_PROMPT } from '../../shared/local-models/run-on';
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../shared/modelRefusal';
 import {
 	planRefusalSideStep,
@@ -33,7 +34,9 @@ import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionS
 import { useSettingsStore } from '../stores/settingsStore';
 import type { AITab, LogEntry, QueuedItem, QueuedTurnSettings, Session } from '../types';
 import { readTabContextUsage } from '../utils/contextUsage';
+import { helperTurnLaunch } from '../utils/helperTurnLaunch';
 import { generateId } from '../utils/ids';
+import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { isAnswerEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
@@ -310,6 +313,68 @@ export function noteRefusalStands(
 		text: [`Refusal not side-stepped: ${reason}`, explanation].filter(Boolean).join('\n\n'),
 	};
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, note] }));
+}
+
+/** How long a provider's own model gets to answer the readiness check. */
+const PROVIDER_READY_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
+ * Whether the Refusal model answers right now. Undefined when it does, else why not.
+ *
+ * Asked before the refused exchange is deleted, with a turn that carries none of the
+ * conversation: a server can list its models and still refuse every message (one
+ * whose attestation fails does), so only a finished turn counts. It runs where the
+ * message would, with the same harness, key and SSH remote.
+ */
+export async function refusalModelProblem(
+	sessionId: string,
+	tabId: string,
+	step: RefusalSideStep
+): Promise<string | undefined> {
+	const session = getSessionById(sessionId);
+	const tab = getSessionAiTab(sessionId, tabId);
+	if (!session || !tab) return 'The tab is gone.';
+	const { model, runOn } = step.settings;
+	const provider = step.settings.provider ?? resolveTurnProvider(tab, session);
+	const launch = helperTurnLaunch(session, tab, provider);
+	const ssh = launch.sessionSshRemoteConfig;
+	try {
+		if (runOn?.type === 'source') {
+			const result = await window.maestro.localModels.runOn.test({
+				subject: {
+					toolType: provider,
+					cwd: (ssh?.enabled && ssh.workingDirOverride) || launch.cwd,
+					customPath: launch.customPath,
+					customArgs: launch.customArgs,
+					customEnvVars: launch.customEnvVars,
+					sshRemoteConfig: ssh,
+				},
+				target: runOn,
+			});
+			return result.ok ? undefined : result.message;
+		}
+		const reply = await window.maestro.context.groomContext(
+			launch.cwd,
+			provider,
+			RUN_ON_TEST_PROMPT,
+			{
+				sshRemoteConfig: ssh,
+				customPath: launch.customPath,
+				customArgs: launch.customArgs,
+				customEnvVars: launch.customEnvVars,
+				customModel: model,
+				claudeTokenSource: launch.claudeTokenSource,
+				readOnly: true,
+				disableTools: true,
+				timeoutMs: PROVIDER_READY_TIMEOUT_MS,
+				ownerAgentId: sessionId,
+				exactProvider: true,
+			}
+		);
+		return reply.trim() ? undefined : 'It returned an empty reply.';
+	} catch (error) {
+		return ipcErrorMessage(error, 'The check did not run.');
+	}
 }
 
 /** The refused message, taken out of the tab. Write it back with {@link restoreRefusedMessage}. */

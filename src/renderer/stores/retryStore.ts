@@ -73,6 +73,7 @@ import {
 import {
 	decideRefusalSideStep,
 	noteRefusalStands,
+	refusalModelProblem,
 	removeRefusedExchange,
 	restoreRefusedMessage,
 	type RefusalSideStep,
@@ -1473,7 +1474,10 @@ export function noteRefusedTurnError(sessionId: string, tabId: string, error: Ag
 	return true;
 }
 
-/** Swap the refused exchange for the message alone. Returns true when it can be sent again. */
+/**
+ * Swap the refused exchange for the message alone, once the Refusal model is known to
+ * answer. Returns true when the message can be sent again.
+ */
 async function removeRefusalBeforeReask(
 	key: string,
 	entry: RetryEntry,
@@ -1481,6 +1485,27 @@ async function removeRefusalBeforeReask(
 ): Promise<boolean> {
 	const { sessionId, tabId } = entry;
 	markTabRepairing(sessionId, tabId);
+
+	// Deleting first and asking second leaves the person with neither the refusal nor an answer.
+	const problem = await refusalModelProblem(sessionId, tabId, step);
+	const checked = getRetry(key);
+	if (!checked?.refusal || checked.outageId !== entry.outageId) {
+		logger.info('Stop pressed during the readiness check; nothing removed', REFUSAL_LOG_CONTEXT, {
+			key,
+		});
+		return false;
+	}
+	if (problem) {
+		abandonRefusalSideStep(
+			checked,
+			`${step.pill.toModel} cannot answer now, so your message was not sent to it and nothing was deleted. ${problem}`
+		);
+		return false;
+	}
+	logger.info('The Refusal model answers; removing the refused exchange', REFUSAL_LOG_CONTEXT, {
+		key,
+	});
+
 	const removal = await removeRefusedExchange(sessionId, tabId, step);
 
 	const current = getRetry(key);

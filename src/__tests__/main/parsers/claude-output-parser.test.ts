@@ -1375,11 +1375,56 @@ describe('ClaudeOutputParser', () => {
 			expect(parser.isProvisionalErrorNotice(connectionLost)).toBe(true);
 		});
 
-		it('keeps the bare tag when the notice text matches no pattern', () => {
+		it("reports the notice's own words when they match no pattern", () => {
 			expect(parser.detectErrorFromParsed(connectionLost)).toMatchObject({
 				type: 'unknown',
-				message: 'server_error',
+				message: 'API Error: Connection lost mid-response. The response above may be incomplete.',
 			});
+		});
+
+		it('keeps the bare tag when the notice has no text', () => {
+			expect(
+				parser.detectErrorFromParsed({
+					...connectionLost,
+					message: { ...connectionLost.message, content: [] },
+				})
+			).toMatchObject({ type: 'unknown', message: 'server_error' });
+		});
+
+		// Captured from `claude --print` against a gateway that answers 424. The error
+		// dialog read "unknown", which is the tag.
+		it.each([
+			"API Error: 424 Adverserial's server failed its attestation check, so ACK did not send this message.",
+			// The gateway's reason quotes a network fault that is not the user's own.
+			"API Error: 424 Adverserial's server is not reachable, so ACK did not send this message. ACK's reason: could not reach the attestation endpoint: [Errno 54] Connection reset by peer.",
+		])("shows the server's message for a 424: %s", (text) => {
+			const shown = { type: 'unknown', message: text, recoverable: true };
+			expect(
+				parser.detectErrorFromParsed({
+					type: 'assistant',
+					error: 'unknown',
+					is_api_error_message: true,
+					api_error_status: 424,
+					api_error_type: 'invalid_request_error',
+					message: {
+						model: '<synthetic>',
+						role: 'assistant',
+						stop_reason: 'stop_sequence',
+						content: [{ type: 'text', text }],
+					},
+					session_id: 'sess-1',
+				})
+			).toMatchObject(shown);
+			expect(
+				parser.detectErrorFromParsed({
+					type: 'result',
+					subtype: 'success',
+					is_error: true,
+					api_error_status: 424,
+					result: text,
+					session_id: 'sess-1',
+				})
+			).toMatchObject(shown);
 		});
 
 		// Captured live from `claude --print` when the transcript outgrew the

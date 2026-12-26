@@ -314,9 +314,10 @@ maestro-cli models assign git-drafts agent-model           # point a task at a s
 Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals** set to the Refusal model (**Models -> System Two**, the first row of the task list), Maestro handles it in the same tab:
 
 1. It waits for the refused turn to end.
-2. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
-3. It asks the **Refusal model** the same message, with the conversation or the [relevant part of it](#what-the-refusal-model-gets). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
-4. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
+2. It asks the Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
+3. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
+4. It asks the **Refusal model** the same message, with the conversation or the [relevant part of it](#what-the-refusal-model-gets). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
+5. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
 
 The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on. If you pick the provider your agents already use, pick one of its models too: its default model can be the one that refused, so Maestro leaves the refusal and says why.
 

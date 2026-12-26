@@ -1420,6 +1420,8 @@ describe('StdoutHandler', () => {
 		// Captured live: Claude Code emitted this mid-turn, retried the call itself,
 		// and kept working. Raising it at once put the tab into the blocking error
 		// state and queued the next message behind a process that was still busy.
+		const noticeText =
+			'API Error: Connection lost mid-response. The response above may be incomplete.';
 		const connectionLost = {
 			type: 'assistant',
 			error: 'server_error',
@@ -1430,7 +1432,7 @@ describe('StdoutHandler', () => {
 				content: [
 					{
 						type: 'text',
-						text: 'API Error: Connection lost mid-response. The response above may be incomplete.',
+						text: noticeText,
 					},
 				],
 			},
@@ -1461,7 +1463,7 @@ describe('StdoutHandler', () => {
 
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(proc.errorEmitted).toBe(false);
-			expect(proc.provisionalError?.message).toBe('server_error');
+			expect(proc.provisionalError?.message).toBe(noticeText);
 		});
 
 		it('drops the notice when the model keeps working', () => {
@@ -1482,7 +1484,7 @@ describe('StdoutHandler', () => {
 			sendJsonLine(handler, sessionId, { type: 'system', subtype: 'api_retry', attempt: 1 });
 
 			expect(errorSpy).not.toHaveBeenCalled();
-			expect(proc.provisionalError?.message).toBe('server_error');
+			expect(proc.provisionalError?.message).toBe(noticeText);
 		});
 
 		// The renderer reads output that arrives after an error as recovery and
@@ -1502,7 +1504,7 @@ describe('StdoutHandler', () => {
 			expect(errorSpy).toHaveBeenCalledTimes(1);
 			expect(errorSpy).toHaveBeenCalledWith(
 				sessionId,
-				expect.objectContaining({ message: 'server_error', sessionId })
+				expect.objectContaining({ message: noticeText, sessionId })
 			);
 			expect(proc.errorEmitted).toBe(true);
 			expect(proc.provisionalError).toBeUndefined();

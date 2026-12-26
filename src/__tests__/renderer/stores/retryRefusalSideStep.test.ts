@@ -92,6 +92,10 @@ function toasts() {
 	return useNotificationStore.getState().toasts.map((toast) => toast.message);
 }
 
+/** One short turn on the Refusal model: a provider's own, and one on a model source. */
+const askProvider = vi.fn<typeof window.maestro.context.groomContext>();
+const askSource = () => vi.mocked(window.maestro.localModels.runOn.test);
+
 const deleteMessagePair = () => vi.mocked(window.maestro.agentSessions.deleteMessagePair);
 
 /** Lets the caller decide when the provider transcript edit answers. */
@@ -157,6 +161,11 @@ beforeEach(() => {
 			}),
 		],
 	} as never);
+	askProvider.mockReset().mockResolvedValue('ready');
+	window.maestro.context = { ...window.maestro.context, groomContext: askProvider };
+	askSource()
+		.mockReset()
+		.mockResolvedValue({ ok: true, model: '', label: '', reply: 'ready' } as never);
 	deleteMessagePair().mockReset();
 	deleteMessagePair().mockResolvedValue({ success: true, linesRemoved: 2 });
 	dispatched = [];
@@ -251,6 +260,7 @@ describe('automatic refusal side-stepping', () => {
 		expect(steps).toEqual([
 			'Asking with the whole conversation',
 			'Side-stepping a refusal once the turn ends',
+			'The Refusal model answers; removing the refused exchange',
 			'Refused exchange removed; asking the Refusal model',
 		]);
 	});
@@ -377,6 +387,8 @@ describe('automatic refusal side-stepping', () => {
 		refuse();
 		noteFailedTurnExited(SESSION, TAB);
 		expect(tab().state).toBe('busy');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(deleteMessagePair()).toHaveBeenCalledTimes(1);
 
 		expect(cancelTurnRepair(SESSION, TAB)).toBe(1);
 		finish({ success: true, linesRemoved: 2 });
@@ -389,6 +401,100 @@ describe('automatic refusal side-stepping', () => {
 		expect(last).toMatchObject({ source: 'user', text: 'explain' });
 		expect(last.queuedItemId).toBeUndefined();
 		expect(tab().logs.some((entry) => entry.refusalSideStep)).toBe(false);
+	});
+});
+
+describe('the Refusal model must answer before anything is deleted', () => {
+	const SOURCE = { type: 'endpoint', endpointId: 'adverserial', model: 'cyberseek' } as const;
+	const NOT_REACHABLE =
+		"Claude Code did not complete a turn on CyberSeek: API Error: 424 Adverserial's server is not reachable.";
+
+	const useSource = () =>
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: SOURCE } });
+
+	/** Nothing was deleted or sent, the tab is free, and the chat says why. */
+	function expectRefusalStands(reason: RegExp) {
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(dispatched).toEqual([]);
+		const logs = tab().logs;
+		expect(logs.slice(0, 4).map((entry) => entry.id)).toEqual(['m0', 'r0', 'm1', 'r1']);
+		expect(logs).toHaveLength(5);
+		expect(logs[4]).toMatchObject({ source: 'system', text: expect.stringMatching(reason) });
+		expect(toasts()).toEqual([expect.stringMatching(reason)]);
+		expect(tab().state).toBe('idle');
+		expect(session().executionQueue).toEqual([]);
+		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
+	}
+
+	it('leaves the refusal, with the reason, when a model source cannot serve a turn', async () => {
+		useSource();
+		askSource().mockResolvedValue({
+			ok: false,
+			code: 'run-on-test-turn-failed',
+			message: NOT_REACHABLE,
+		});
+		refuse();
+		noteRefusedTurnError(SESSION, TAB, REFUSAL_ERROR);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expectRefusalStands(/cannot answer now[\s\S]*424 Adverserial's server is not reachable/);
+		// The error the side-step had masked is the user's again.
+		expect(surfaced).toHaveBeenCalledTimes(1);
+	});
+
+	it('asks the source the message would run on, and sends none of the conversation', async () => {
+		useSource();
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(askSource()).toHaveBeenCalledTimes(1);
+		const [request] = askSource().mock.calls[0];
+		expect(request).toMatchObject({
+			subject: { toolType: 'claude-code' },
+			target: { type: 'source', endpointId: 'adverserial' },
+		});
+		expect(JSON.stringify(request)).not.toMatch(/explain|hello/);
+		expect(askSource().mock.invocationCallOrder[0]).toBeLessThan(
+			deleteMessagePair().mock.invocationCallOrder[0]
+		);
+		expect(dispatched).toHaveLength(1);
+	});
+
+	it.each([
+		['fails', () => askProvider.mockRejectedValue(new Error('Grooming error: quota exceeded'))],
+		['returns nothing', () => askProvider.mockResolvedValue('  ')],
+	])("leaves the refusal when a provider's own model %s", async (_how, arrange) => {
+		arrange();
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expectRefusalStands(/cannot answer now[\s\S]*(quota exceeded|empty reply)/);
+		expect(askProvider).toHaveBeenCalledWith(
+			expect.any(String),
+			'claude-code',
+			expect.not.stringContaining('explain'),
+			expect.objectContaining({ customModel: 'sonnet', exactProvider: true, disableTools: true })
+		);
+	});
+
+	it('removes nothing when Stop lands during the check', async () => {
+		let answer!: (reply: string) => void;
+		askProvider.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		expect(tab().state).toBe('busy');
+
+		expect(cancelTurnRepair(SESSION, TAB)).toBe(1);
+		answer('ready');
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(dispatched).toEqual([]);
+		expect(tab().logs.map((entry) => entry.id)).toEqual(['m0', 'r0', 'm1', 'r1']);
+		expect(session().executionQueue).toEqual([]);
 	});
 });
 
