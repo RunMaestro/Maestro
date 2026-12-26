@@ -266,11 +266,13 @@ export async function migratePianolaLegacyWatches(
 			return stored;
 		}
 		const startsDriving = scope.drive === true && existing?.drive !== true;
+		const changesStanding =
+			scope.drive !== existing?.drive || scope.onlyWatch !== existing?.onlyWatch;
 		if (
 			existing?.legacyMigration &&
 			!active.length &&
 			!selectionChanged &&
-			!startsDriving &&
+			!changesStanding &&
 			canonicalJson(existing.delegationPolicy ?? null) ===
 				canonicalJson(scope.delegationPolicy ?? null)
 		) {
@@ -544,13 +546,14 @@ export async function configurePianolaScope(
 			if (ownerAuthorized && target.selection?.mode === 'everything') {
 				const already = everythingTarget(current);
 				// Asking again for what is already so changes nothing about who is left out.
-				if (already && already.id !== target.id)
+				if (already && already.id !== target.id) {
+					const { drive: _was, onlyWatch: _chose, ...kept } = already;
 					target = {
-						...already,
+						...kept,
 						managerAgentId: target.managerAgentId,
-						...(target.drive ? { drive: true as const } : {}),
+						...(target.drive ? { drive: true as const } : { onlyWatch: true as const }),
 					};
-				else if (!already) target = foldIntoEverything(target, current, snapshot.owners);
+				} else if (!already) target = foldIntoEverything(target, current, snapshot.owners);
 			}
 			if (
 				ownerAuthorized &&
@@ -657,12 +660,18 @@ export async function configurePianolaScope(
 					};
 			// A CLI request is only a trigger for the stored consent. Its ID, label,
 			// enabled flag, timestamps, worker options and policy confer no rights.
+			// The owner's last word holds: to keep them moving, or to only watch.
+			const chosen: Pick<PianolaSupervisedTarget, 'drive' | 'onlyWatch'> | null =
+				!ownerAuthorized || !(target.drive || target.onlyWatch)
+					? null
+					: target.drive
+						? { drive: true, onlyWatch: undefined }
+						: { drive: undefined, onlyWatch: true };
 			return existing
 				? {
 						...existing,
+						...chosen,
 						selection: ownerAuthorized ? target.selection! : existing.selection,
-						// The button turns driving on. It is turned off on its own, by anybody.
-						...(ownerAuthorized && target.drive ? { drive: true as const } : {}),
 						managerAgentId: ownerAuthorized ? target.managerAgentId : existing.managerAgentId,
 						delegationPolicy: policy,
 					}

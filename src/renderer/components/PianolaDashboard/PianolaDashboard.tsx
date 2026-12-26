@@ -95,7 +95,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const sessions = useSessionStore((state) => state.sessions);
 	const supervisor = usePianolaSupervisor();
 	const status = usePianolaStatus();
-	const { state, overview, coverage, driving, judgeDown, needs, portfolio, tasksHeld } = status;
+	const { state, overview, coverage, driving, held, judgeDown, needs, portfolio, tasksHeld } =
+		status;
 	const { entries, chats, away } = status;
 	const instructions = useInstructions();
 	const [offering, setOffering] = useState(false);
@@ -286,7 +287,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								{only?.target.enabled && state.kind !== 'stopped' && (
 									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
 										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
-										{driving ? 'Pause everything' : 'Pause'}
+										{driving && coverage.mode === 'everything' ? 'Pause everything' : 'Pause'}
 									</PnlButton>
 								)}
 								{driving && (
@@ -362,11 +363,13 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						<div className="pnl-now">
 							{away && <Away away={away} onOpen={onJumpToAgent} />}
 							{driving && <ReaderProblem reader={supervisor.reader} />}
-							{!driving && supervisor.canConfigure && !readError && (
+							{!driving && state.kind !== 'paused' && supervisor.canConfigure && !readError && (
 								<div className="pnl-offer">
 									<p>
-										Pianola only watches. It can also answer your agents and keep them going until
-										the work is done.
+										{held === 'only-watch'
+											? 'Pianola only watches. No rule and no judge answers. '
+											: 'Pianola watches, and answers only where a rule or a judge of yours does. '}
+										It can also keep your agents going until the work is done.
 									</p>
 									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
 								</div>
@@ -432,6 +435,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							judgeName={judgeName}
 							judgeDown={judgeDown}
 							driving={driving}
+							onlyWatching={held === 'only-watch'}
 							explained={damaged.files.length > 0 || !!readError}
 							decisions={decisions}
 							onEdit={editRule}
@@ -463,6 +467,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 					{current === 'programs' && ready && (
 						<ProgramsPage
 							portfolio={portfolio}
+							held={held}
 							onShowNeeds={() => goTo('now')}
 							onOpen={onJumpToAgent}
 						/>

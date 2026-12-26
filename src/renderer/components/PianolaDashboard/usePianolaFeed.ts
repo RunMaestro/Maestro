@@ -13,6 +13,7 @@ import { create } from 'zustand';
 import type { PianolaDamagedFile } from '../../../main/pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
 import { judgeInUse } from '../../../shared/pianola/judge-answers';
+import { holdsBack } from '../../../shared/pianola/pianola-standing';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { awaySentences, AWAY_AFTER_MS, deriveAway, type AwaySummary } from './away';
 import { composeBriefing, briefingHeadline, briefingReport, type BriefingEntry } from './briefing';
@@ -215,6 +216,8 @@ export interface PianolaStatus {
 	coverage: PianolaCoverage;
 	/** Pianola answers and continues the agents, as opposed to only watching them. */
 	driving: boolean;
+	/** Why plans, programs and watches without a list send nothing right now. */
+	held: ReturnType<typeof holdsBack>;
 	/** The agent that judges, while it is in use and cannot work. */
 	judgeDown?: StoppedChat;
 	needs: NeedsData;
@@ -287,6 +290,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 			})
 		: NOTHING;
 	const driving = targets.some((target) => target.enabled && target.drive === true);
+	const held = holdsBack(targets);
 	const judgeDown = needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges);
 	const tasksHeld = portfolio.waiting.length > 0 ? (watching?.rulesChangedFor ?? []) : [];
 	const seen = sessions.filter((session) => coverage.seen.has(session.id));
@@ -300,6 +304,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 		overview,
 		coverage,
 		driving,
+		held,
 		judgeDown,
 		tasksHeld,
 		entries,
@@ -315,7 +320,7 @@ export function readPianolaStatus(now = Date.now()): PianolaStatus {
 				.flatMap(({ chats: stopped }) => stopped)
 				.filter((chat) => chat.signedOut && !chat.judges),
 			unreadable: damaged.map((file) => file.id),
-			judging: !!watching && judgeInUse(watching.judge),
+			judging: !!watching && !held && judgeInUse(watching.judge),
 			driving,
 			everything: coverage.mode === 'everything',
 		}),

@@ -2,9 +2,10 @@
 
 import type { PianolaBriefProgram } from '../../../shared/pianola/pianola-programs';
 import { formatRelativeTime } from '../../../shared/formatters';
-import { Dot, FailureNotice, PnlButton, Section, type Tone } from './controls';
+import { Dot, FailureNotice, Notice, PnlButton, Section, type Tone } from './controls';
 import { usePianolaAction } from './ProgramItems';
 import { programNeeds, type PortfolioData, type ProgramGroup } from './programs';
+import type { PianolaStatus } from './usePianolaFeed';
 
 const tasks = (n: number): string => (n === 1 ? '1 task' : `${n} tasks`);
 
@@ -107,15 +108,24 @@ function Groups<T extends { key: string }>({
 
 export function ProgramsPage({
 	portfolio,
+	held,
 	onShowNeeds,
 	onOpen,
 }: {
 	portfolio: PortfolioData;
+	/** Why no task is started right now. */
+	held: PianolaStatus['held'];
 	onShowNeeds: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	return (
 		<>
+			{held && (
+				<Notice tone="accent-color">
+					{held === 'paused' ? 'Pianola is paused' : 'Pianola only watches'}, so it starts no task
+					and sends nothing for a plan. They go on when it keeps your agents moving again.
+				</Notice>
+			)}
 			{portfolio.programs.length > 0 && (
 				<Section title="Programs">
 					<ul className="pnl-rows">

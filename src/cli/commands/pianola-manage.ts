@@ -136,7 +136,7 @@ export async function pianolaWatchAll(
 			kind: 'watch-scope',
 			enabled: true,
 			managerAgentId: manager.id,
-			drive: options.onlyWatch !== true,
+			...(options.onlyWatch ? { onlyWatch: true } : { drive: true }),
 			selection: everythingSelection(),
 		},
 		{ requestOwnerApproval: true }

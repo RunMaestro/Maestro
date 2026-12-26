@@ -664,6 +664,8 @@ export interface PianolaSupervisedTarget {
 	managerAgentId?: string;
 	/** Watch-scope only: Pianola answers and continues these agents by itself. Absent means it does not. */
 	drive?: true;
+	/** Watch-scope only: Pianola sends nothing here, see `onlyWatches`. Absent on lists that never chose. */
+	onlyWatch?: true;
 	delegationPolicy?: PianolaDelegationPolicy;
 	/** Durable handover tombstone: never executable, even if enabled is edited later. */
 	migratedToScopeId?: string;
@@ -758,7 +760,8 @@ export function validatePianolaSupervisedTarget(raw: unknown): PianolaSupervised
 		target.selection = selection;
 		target.managerAgentId = raw.managerAgentId;
 		// Nothing but a plain yes from the owner ever turns this on.
-		if (raw.drive === true) target.drive = true;
+		if (raw.drive === true && raw.onlyWatch !== true) target.drive = true;
+		if (raw.onlyWatch === true) target.onlyWatch = true;
 	}
 
 	if (raw.migratedToScopeId !== undefined) {

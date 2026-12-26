@@ -8,6 +8,7 @@
 
 import { PIANOLA_DISMISSED_ACTION } from './pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from './storage';
+import { ONLY_WATCHES } from './pianola-standing';
 
 /** How a question ended up, for labels, colors and filters. */
 export type PianolaOutcome =
@@ -38,6 +39,10 @@ export interface PianolaDecisionExplanation {
 function explainReason(record: PianolaDecisionRecord, rule: string): string {
 	const { reason } = record.decision;
 	if (reason === 'no matching rule; escalating by default') return 'No rule fits this question.';
+	if (reason === ONLY_WATCHES)
+		return record.drive
+			? 'Pianola only watches, so it sent nothing.'
+			: 'One of your rules fits, but Pianola only watches and sent nothing.';
 	if (reason === 'high-risk prompt always escalates')
 		return 'It reads as high risk. Those always come to you, whatever the rules say.';
 	if (reason.startsWith('low-confidence classification'))

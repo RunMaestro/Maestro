@@ -161,6 +161,34 @@ export function pausePianolaScopeDecisions(
 	}
 }
 
+/**
+ * Give up a turn that was handed over to be read, because nobody drives this agent any
+ * more. What it asks is the person's. A turn that asked nothing just ended, and nobody
+ * calls it finished.
+ */
+export function releaseHandedTurn(
+	record: PianolaDecisionRecord,
+	reason: string,
+	now: string
+): PianolaDecisionRecord {
+	const { drive, ...rest } = record;
+	if (record.classification.kind === 'none')
+		return updatePianolaDecision(
+			{ ...rest, decision: { action: 'ignore', matchedRuleId: null, reason } },
+			{ status: 'done', nextActor: 'none', nextAction: reason },
+			now
+		);
+	return updatePianolaDecision(
+		{
+			...record,
+			decision: { action: 'escalate', matchedRuleId: null, reason },
+			drive: { ...drive!, outcome: 'person', reason },
+		},
+		{ status: 'waiting_human', nextActor: 'human', nextAction: reason },
+		now
+	);
+}
+
 /** Observation can reconcile delivery but can never invent the answer's author. */
 export function reconcilePianolaDecision(
 	record: PianolaDecisionRecord,

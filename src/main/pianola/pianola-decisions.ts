@@ -42,6 +42,9 @@ import { canonicalJson } from '../../shared/canonicalJson';
 import { stripMarkdown } from '../../shared/markdown';
 import { PERSON_WRITING_REASON } from '../../shared/sessionHistoryMessages';
 import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
+import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
+import type { PianolaMessage } from '../../shared/pianola/types';
+import { ONLY_WATCHES, onlyWatches } from '../../shared/pianola/pianola-standing';
 
 type NativeCallbacks = Partial<
 	Pick<
@@ -106,6 +109,19 @@ function currentAsk(callbacks: NativeCallbacks, record: PianolaDecisionRecord) {
 }
 
 /**
+ * Every message of Pianola's passes here, whoever wrote it, and once more right before it
+ * starts a turn. The person's own answer is theirs to give in any standing.
+ */
+function requireSending(record: PianolaDecisionRecord, store: DecisionStore): void {
+	if (record.lifecycle?.source.kind === 'human') return;
+	const scope = store
+		.readSupervisorTargets()
+		.find(({ id }) => id === record.lifecycle?.guard.scopeId);
+	if (!scope?.enabled || !scope.selection) throw new Error('Pianola is paused here');
+	if (onlyWatches({ ...scope, selection: scope.selection })) throw new Error(ONLY_WATCHES);
+}
+
+/**
  * Deliver an already claimed decision after rechecking native authority and risk. Journal
  * accepted, rejected or unknown outcomes; transport uncertainty retains the hold and
  * requires reconciliation rather than resend.
@@ -124,6 +140,7 @@ async function sendClaimedDecision(
 	let sent = false;
 	let held = false;
 	try {
+		requireSending(record, store);
 		const guard = record.lifecycle!.guard;
 		const native = guard.cursor.native;
 		const question = guard.nativeQuestion;
@@ -163,6 +180,7 @@ async function sendClaimedDecision(
 					destination.tabId,
 					(boundaryId) => {
 						requireEncoreFeature(getSettingsStore(), 'pianola', 'PianolaDisabled');
+						requireSending(record, store);
 						if (judged) requireJudgeAnswers();
 						if (!boundaryId) throw new Error('Native decision reply boundary required');
 						const snapshot = pianolaScopeSnapshotFromDesktop({
@@ -480,6 +498,51 @@ export function readDrivenTurn(
 	};
 }
 
+/**
+ * The same after a restart or a pause, when the live record of the turn is gone. It comes
+ * from the stored chat, and only while that still ends with the very row it was handed over
+ * with. Good enough to read and to report, never to send: no live turn is there to prove
+ * what a message would answer.
+ */
+export function readStoredTurn(
+	callbacks: NativeCallbacks,
+	record: PianolaDecisionRecord,
+	store: DecisionStore = defaultStore
+): ReturnType<typeof readDrivenTurn> {
+	const snapshot = pianolaScopeSnapshotFromDesktop({
+		success: true,
+		...callbacks.listDesktopSessions?.(),
+	});
+	const { guard } = record.lifecycle!;
+	const targets = store.readSupervisorTargets();
+	const list = targets.find(({ id }) => id === guard.scopeId);
+	const tab = snapshot.tabs.find(
+		(entry) => entry.agentId === record.agentId && entry.tabId === record.tabId
+	);
+	if (!list?.enabled || list.drive !== true || !tab || tab.busy || tab.paused)
+		throw new Error('Pianola does not drive this agent now');
+	const owned = resolvePianolaScopeOwnership(
+		tab,
+		snapshot.owners,
+		targets.flatMap((target) =>
+			target.selection && target.managerAgentId
+				? [{ ...target, selection: target.selection, managerAgentId: target.managerAgentId }]
+				: []
+		),
+		targets.filter((target) => target.kind === 'watch')
+	);
+	if (owned.kind !== 'scope' || owned.scopeId !== guard.scopeId)
+		throw new Error('Pianola does not cover this agent any more');
+	const rows = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
+	if (rows.at(-1)?.id !== guard.cursor.id) throw new Error('The chat moved on');
+	return {
+		messages: rows.slice(rows.map(({ role }) => role).lastIndexOf('user')) as PianolaMessage[],
+		observedHigh: record.classification.risk === 'high',
+		openedAt: tab.createdAt,
+		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
+	};
+}
+
 /** The actor is supplied by the native transport, never by an answer's text. */
 export async function resolvePianolaDecision(
 	callbacks: NativeCallbacks,
@@ -552,6 +615,9 @@ export async function resolvePianolaDecision(
 	);
 	if (scope.managerAgentId !== life.managerAgentId) throw new Error('Decision manager changed');
 	if (drive && scope.drive !== true) throw new Error('Pianola does not drive this agent any more');
+	// Refused before it is claimed, so that the question stays open for the person.
+	if (actor.kind !== 'human' && request.answer !== undefined && onlyWatches(scope))
+		throw new Error(ONLY_WATCHES);
 	if (actor.kind === 'manager') {
 		const managerTab = snapshot.tabs.find(
 			(tab) => tab.agentId === actor.agentId && tab.tabId === actor.tabId

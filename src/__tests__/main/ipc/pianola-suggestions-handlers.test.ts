@@ -506,6 +506,33 @@ describe('program controls IPC', () => {
 		expect(supervisor.reconcile).toHaveBeenCalledOnce();
 		expect(saved).toEqual([{ ...original, tabId: 'new', enabled: false }]);
 	});
+	it('keeps the word "Only watch" on every list, and leaves other targets alone', async () => {
+		const list: PianolaSupervisedTarget = {
+			id: '11111111-1111-4111-8111-111111111111',
+			kind: 'watch-scope',
+			enabled: true,
+			createdAt: 1,
+			managerAgentId: 'pianola',
+			drive: true,
+			selection: {
+				mode: 'agents-and-groups',
+				label: 'Some',
+				agentIds: ['lead'],
+				groupIds: [],
+				excludedAgentIds: [],
+			},
+		};
+		const plan = { id: 'plan', kind: 'orchestrate', planId: 'p', enabled: true, createdAt: 1 };
+		let saved = [list, plan] as PianolaSupervisedTarget[];
+		store.readSupervisorTargets.mockReturnValue(saved);
+		store.updateSupervisorTargetsAsync.mockImplementation(
+			async (update) => (saved = update(saved) as typeof saved)
+		);
+		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });
+		await handlers.get('pianola:set-drive')!({}, false);
+		const { drive: _was, ...kept } = list;
+		expect(saved).toEqual([{ ...kept, onlyWatch: true }, plan]);
+	});
 	it('pauses and restores only the program orchestrator and lead watch', async () => {
 		store.readPrograms.mockReturnValue([
 			{ id: 'product', status: 'active', leadAgentId: 'lead', updatedAt: 1 },

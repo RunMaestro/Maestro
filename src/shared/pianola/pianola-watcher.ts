@@ -21,6 +21,7 @@ import type { PianolaDecisionRecord, PianolaProfileEntry } from './storage';
 import { classifyMessages, classifyTurnEnd } from './pianola-classifier';
 import { enrichWithAwaitingInput } from './pianola-awaiting-detector';
 import { decide } from './pianola-policy';
+import { ONLY_WATCHES } from './pianola-standing';
 
 /** Reason of a finished turn that its host decides. The wording marks a handoff everywhere. */
 export const PIANOLA_DRIVE_REASON = 'handed off to Pianola to keep the work going';
@@ -434,6 +435,8 @@ export async function runWatchIteration(
 		 * question or not. Its host reads the turn and holds what only a person may allow.
 		 */
 		drive?: boolean;
+		/** The owner said "Only watch": nothing is sent, and what asks is the person's. */
+		onlyWatch?: boolean;
 		/** Enrollment eligibility must not remove messages needed for risk context. */
 		canActOnMessage?: (messageId: string) => boolean;
 		/** Authenticated native turn history; independent of current row contents. */
@@ -519,14 +522,19 @@ export async function runWatchIteration(
 	}
 
 	const rules = deps.readRules();
-	const decision = decide(classification, rules, {
+	const ruled = decide(classification, rules, {
 		projectPath: target.projectPath,
 		tabId: target.tabId,
 		agentId: target.agentId,
 		groupId: target.groupId,
 	});
 
-	if (options.drive && !options.dryRun && deps.requestJudgment) {
+	const decision: PianolaDecision =
+		options.onlyWatch && ruled.action === 'auto_answer'
+			? { action: 'escalate', matchedRuleId: null, reason: ONLY_WATCHES }
+			: ruled;
+
+	if (options.drive && !options.onlyWatch && !options.dryRun && deps.requestJudgment) {
 		const rule = rules.find((entry) => entry.id === decision.matchedRuleId);
 		// A rule the person wrote comes first, also one that says to leave this alone.
 		const settledByRule =
@@ -550,6 +558,7 @@ export async function runWatchIteration(
 		uncoveredEscalation &&
 		classification.risk !== 'high' &&
 		!options.dryRun &&
+		!options.onlyWatch &&
 		(!!deps.resolveProfile || !!deps.resolveContext) &&
 		!!deps.requestJudgment;
 

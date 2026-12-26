@@ -38,7 +38,7 @@ The repository has to prove the rest, before the message is sent and again right
 
 - The branch was made in this clone, for this chat, and not from somebody else's branch.
 - The push goes to `origin`, under the same name, and takes nothing else along.
-- No merge bot is set up, and every hook and workflow that a push or a pull request starts is one that Maestro can follow and that only checks. Anything it cannot follow counts as more than a check.
+- No merge bot is set up, and every hook and workflow that a push of this branch or its pull request into the main branch can start is one that Maestro can follow and that only checks. Anything it cannot follow, or a filter it cannot decide, counts as more than a check. A pull request into another branch comes to you.
 
 ### How a turn is decided
 
@@ -87,7 +87,13 @@ Write what you want done at the bottom of the page, or in Pianola's chat. Pianol
 
 ### Starting, pausing, taking over
 
-**Pause everything** stops at once, also for a turn that is being read. While you type in a chat, Pianola does not write there. Turning driving on, taking an agent back in, and changing the instructions are yours alone. An agent can ask for them from the command line, and Maestro then asks you in a dialog.
+**Pause everything** stops at once, also for a turn that is being read, for plans and programs, and for watches from the command line. Its last check is right before a message would start a turn, so one on its way is refused.
+
+**Only watch** sends nothing at all: no rule answers, no judge is asked, no plan starts a task. What an agent asks comes to you. A list from before this choice existed keeps answering by its rules and its judge until you press a button.
+
+Turns that were waiting to be read when Maestro was restarted, or when you paused, are read afterwards. Pianola closes what is done and brings you the rest, with the message it would have sent, because it cannot prove any more what that message would answer.
+
+While you type in a chat, Pianola does not write there. Turning driving on, taking an agent back in, and changing the instructions are yours alone. An agent can ask for them from the command line, and Maestro then asks you in a dialog.
 
 If you used Pianola before, nothing changes until you press the button. Your list keeps watching what it watched, with the rules and judge you allowed. Agents you had left out or paused stay left out.
 

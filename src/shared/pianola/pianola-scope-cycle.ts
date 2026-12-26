@@ -48,8 +48,10 @@ import {
 	startPianolaDecision,
 	updatePianolaDecision,
 	reconcilePianolaDecision,
+	releaseHandedTurn,
 	pausePianolaScopeDecisions,
 } from './pianola-decision-lifecycle';
+import { ONLY_WATCHES, onlyWatches } from './pianola-standing';
 
 export interface PianolaScopeSnapshotTab extends PianolaScopeTab {
 	agentSessionId?: string | null;
@@ -1059,6 +1061,12 @@ export async function runPianolaScopeCycle(
 				)
 					continue;
 				let observed = reconcilePianolaDecision(record, tab, messages, deps.watch.now());
+				if (
+					scope.drive !== true &&
+					observed.drive?.outcome === 'reading' &&
+					observed.lifecycle!.status === 'mira_processing'
+				)
+					observed = releaseHandedTurn(observed, ONLY_WATCHES, deps.watch.now());
 				const life = observed.lifecycle!;
 				// A selection edit can leave the same ask and owner in place. Rebind
 				// only an unsent answer (or an already delivered judgment), never an
@@ -1352,6 +1360,7 @@ export async function runPianolaScopeCycle(
 				{
 					...options,
 					drive: scope.drive === true,
+					onlyWatch: onlyWatches(scope),
 					canActOnMessage: (messageId) => actionableIds.has(messageId),
 					observedRisk: tab.cursor?.native
 						? maxRisk(

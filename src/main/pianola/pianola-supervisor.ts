@@ -52,6 +52,7 @@ import { pausePianolaScopeDecisions } from '../../shared/pianola/pianola-decisio
 import { planProgress } from '../../shared/pianola/pianola-tasks';
 import { PIANOLA_PROGRAMS_FILENAME, PIANOLA_PLANS_FILENAME } from '../../shared/pianola/storage';
 import type { PianolaSupervisedTarget, PianolaSupervisedKind } from '../../shared/pianola/storage';
+import { holdsBack } from '../../shared/pianola/pianola-standing';
 
 const LOG_CONTEXT = '[PianolaSupervisor]';
 
@@ -184,7 +185,17 @@ export class PianolaSupervisor {
 		const pausedLeads = new Set(
 			programs.filter((program) => paused.has(program.id)).map((program) => program.leadAgentId)
 		);
-		return readSupervisorTargets().filter((target) => {
+		const all = readSupervisorTargets();
+		const held = holdsBack(all);
+		return all.filter((target) => {
+			// "Pause everything" and "Only watch" are about plans and programs as well. A watch
+			// from the command line may go on looking while Pianola only watches.
+			if (
+				held &&
+				target.kind !== 'watch-scope' &&
+				!(held === 'only-watch' && target.kind === 'watch')
+			)
+				return false;
 			if (target.kind === 'program') return !paused.has(target.programId ?? '');
 			if (target.kind === 'watch')
 				return !target.migratedToScopeId && !pausedLeads.has(target.agentId);

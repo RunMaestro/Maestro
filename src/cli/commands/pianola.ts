@@ -19,7 +19,11 @@ import {
 	appendPianolaDecision,
 	readPianolaDecisions,
 	getPianolaProfile,
+	readPianolaSupervisorTargets,
 } from '../services/pianola-store';
+import { everythingTarget } from '../../shared/pianola/pianola-everything';
+import { pianolaOwnerSelectionState } from '../../shared/pianola/pianola-scope';
+import { holdsBack } from '../../shared/pianola/pianola-standing';
 import { readSettingValue } from '../services/storage';
 import { MaestroClient } from '../services/maestro-client';
 import {
@@ -84,6 +88,24 @@ export async function readPianolaScopeSnapshot(client: Pick<MaestroClient, 'send
 		'desktop_sessions_list'
 	);
 	return pianolaScopeSnapshotFromDesktop(response);
+}
+
+/**
+ * Whether the owner's word about all of Maestro keeps this watch from answering: it only
+ * watches, it is paused, or this agent was left out. Asked before every look at the chat.
+ */
+async function mayNotAnswer(
+	client: Pick<MaestroClient, 'sendCommand'>,
+	agentId: string
+): Promise<boolean> {
+	const targets = readPianolaSupervisorTargets();
+	if (holdsBack(targets)) return true;
+	const everything = everythingTarget(targets);
+	if (everything?.selection?.mode !== 'everything') return false;
+	const { owners } = await readPianolaScopeSnapshot(client);
+	const byId = new Map(owners.map((owner) => [owner.id, owner]));
+	const owner = byId.get(agentId);
+	return !owner || pianolaOwnerSelectionState(everything.selection, owner, byId) !== 'selected';
 }
 
 export interface PianolaWatchOptions {
@@ -431,7 +453,10 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 			const target: WatchTarget = { tabId, agentId, projectPath: resp.projectPath };
 			const messages = resp.messages ?? [];
 			try {
-				const iteration = await runWatchIteration(messages, target, state, deps, { dryRun });
+				const iteration = await runWatchIteration(messages, target, state, deps, {
+					dryRun,
+					onlyWatch: await mayNotAnswer(client, agentId),
+				});
 				state = iteration.state;
 			} catch (error) {
 				// Unexpected failure (e.g. an audit write failed before dispatch).

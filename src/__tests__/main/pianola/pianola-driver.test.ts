@@ -14,6 +14,7 @@ import { resolveReaderChoice } from '../../../main/pianola/pianola-turn-reader';
 import { PIANOLA_DRIVE_REASON } from '../../../shared/pianola/pianola-watcher';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaMessage } from '../../../shared/pianola/types';
+import { reconcilePianolaDecision } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { TurnReading } from '../../../shared/pianola/turn/decide-turn';
 import { edited, ran } from '../../shared/pianola/turnScenarios';
 
@@ -236,6 +237,99 @@ describe('keeping an agent going', () => {
 			driver.take('hard');
 			await vi.advanceTimersByTimeAsync(3 * 60_000);
 			expect(actions.readerDown).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('takes up a turn nobody holds after a restart, and gives it to the person when it cannot', async () => {
+		const open = setUp({ reply: 'The first part is in.', context: { readOnly: true } });
+		await open.driver.resume();
+		await vi.waitFor(() => expect(open.actions.notify).toHaveBeenCalledTimes(1));
+		// Read from the stored chat. Nothing can prove what a message would answer now.
+		expect(open.actions.send).not.toHaveBeenCalled();
+		expect(open.actions.notify.mock.calls[0][0].drive).toMatchObject({
+			outcome: 'person',
+			reason: expect.stringContaining('Add the test you mentioned.'),
+		});
+		const over = setUp({
+			reply: 'All of it is in.',
+			context: { readOnly: true },
+			reading: says({ outcome: 'done', message: '' }),
+		});
+		await over.driver.resume();
+		await vi.waitFor(() =>
+			expect(over.actions.settle).toHaveBeenCalledWith(
+				expect.objectContaining({ drive: expect.objectContaining({ outcome: 'done' }) })
+			)
+		);
+
+		const lost = setUp({ reply: 'x' });
+		lost.actions.context.mockReturnValue(null);
+		for (let sweep = 0; sweep < 3; sweep += 1) {
+			expect(lost.actions.notify).not.toHaveBeenCalled();
+			await lost.driver.resume();
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		expect(lost.actions.notify).toHaveBeenCalledTimes(1);
+		expect(lost.actions.settle).toHaveBeenCalledWith(
+			expect.objectContaining({
+				drive: expect.objectContaining({ outcome: 'person' }),
+				lifecycle: expect.objectContaining({ status: 'waiting_human' }),
+			})
+		);
+	});
+
+	it('reads every turn of a long queue, however slow the reader is', async () => {
+		vi.useFakeTimers();
+		try {
+			const records = new Map(
+				Array.from({ length: 14 }, (_, n) => {
+					const record = finished(`d${n}`);
+					return [
+						record.id,
+						{
+							...record,
+							tabId: `t${n}`,
+							lifecycle: {
+								...record.lifecycle!,
+								delivery: 'accepted' as const,
+								guard: { ...record.lifecycle!.guard, messageId: 'r' },
+								deadlineAt: Date.now() + 10 * 60_000,
+							},
+						},
+					];
+				})
+			);
+			const { actions } = setUp({ reply: 'The first part is in.' });
+			const first = actions.context()!;
+			const readTurns = vi.fn(
+				(turn: unknown) =>
+					new Promise<TurnReading>((resolve) => setTimeout(() => resolve(says()), 5 * 60_000))
+			);
+			const driver = new PianolaDriver({
+				...actions,
+				context: (id) => {
+					const record = records.get(id)!;
+					return record.lifecycle.status === 'mira_processing' ? { ...first, record } : null;
+				},
+				decisions: () => [...records.values()],
+				settle: async (record) => void records.set(record.id, record as never),
+				read: readTurns as never,
+			});
+			for (const id of records.keys()) driver.take(id);
+			const tab = { busy: false, paused: false } as never;
+			for (let minute = 0; minute < 30; minute += 1) {
+				await vi.advanceTimersByTimeAsync(60_000);
+				// The worker looks at every open claim, as it does in the app.
+				for (const record of records.values())
+					records.set(
+						record.id,
+						reconcilePianolaDecision(record, tab, first.messages, new Date().toISOString()) as never
+					);
+			}
+			expect(readTurns).toHaveBeenCalledTimes(14);
+			expect(actions.send).toHaveBeenCalledTimes(14);
 		} finally {
 			vi.useRealTimers();
 		}

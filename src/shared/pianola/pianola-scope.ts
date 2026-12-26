@@ -132,6 +132,8 @@ export interface PianolaScopeCandidate {
 	selection: PianolaScopeSelection;
 	/** The owner pressed the button: Pianola answers and continues these agents by itself. */
 	drive?: true;
+	/** The owner chose "Only watch": nothing is sent to these agents, not by a rule either. */
+	onlyWatch?: true;
 }
 
 export interface PianolaExplicitWatch {

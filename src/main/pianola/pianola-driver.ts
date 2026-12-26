@@ -61,6 +61,8 @@ export interface DriverContext {
 	sharing: boolean;
 	/** What ties the checked-out branch to this chat. */
 	branchOwner: BranchOwner;
+	/** The turn is only known from the stored chat, so nothing can be sent for it. */
+	readOnly?: true;
 	/** The command that made Pianola stop this turn itself. */
 	stopped?: string;
 	/** Where the agent works, on this machine. Null when it works on another one. */
@@ -68,8 +70,11 @@ export interface DriverContext {
 }
 
 export interface DriverActions {
-	/** Null once this turn is no longer the one to decide. */
-	context: (decisionId: string) => DriverContext | null;
+	/**
+	 * Null once this turn is no longer the one to decide. An orphan was handed over before a
+	 * restart or a pause, and is read from the stored chat.
+	 */
+	context: (decisionId: string, orphan?: boolean) => DriverContext | null;
 	decisions: () => PianolaDecisionRecord[];
 	/** Send through the fenced path. Resolves to an error text, or null when it was taken. */
 	send: (decisionId: string, message: string, drive: PianolaDriveRecord) => Promise<string | null>;
@@ -183,6 +188,13 @@ function provenBefore(chain: readonly PianolaDecisionRecord[]): string | undefin
 	return undefined;
 }
 
+/** Well within the time a claim lasts. */
+const KEEP_MS = 3 * 60_000;
+/** This often a turn without a holder is looked at before it goes to the person. */
+const LOST_AFTER = 3;
+const LOST = 'Maestro was restarted or paused before a model read this. Look at it yourself.';
+const unsent = (message: string): string =>
+	`Maestro was restarted or paused, so this was not sent: "${message.slice(0, 300)}"`;
 const NOT_READ = 'No model could read this for twelve hours. Look at it yourself.';
 const NOT_SENT = 'Its next message could not be sent, so the agent stands still.';
 
@@ -193,14 +205,71 @@ export class PianolaDriver {
 	/** How often a turn could not be read so far. */
 	private readonly tries = new Map<string, number>();
 	private readerDown = false;
+	/** Turns that wait for a model to come back. Each has a timer of its own. */
+	private readonly waiting = new Set<string>();
+	/** Turns found without anybody reading them, and how often they could not be read. */
+	private readonly orphans = new Map<string, number>();
+	private keeper: ReturnType<typeof setInterval> | null = null;
 	constructor(private readonly actions: DriverActions) {}
 
 	/** Take one handed-over turn. Returns at once; the claim says that it is being read. */
 	take(decisionId: string): void {
 		if (this.known.has(decisionId)) return;
+		this.waiting.delete(decisionId);
 		this.known.add(decisionId);
+		// The claim runs out when nobody holds it any more, not while it stands in line.
+		this.keeper ??= setInterval(() => void this.keepClaims(), KEEP_MS);
+		this.keeper.unref?.();
 		this.queue.push(decisionId);
 		this.next();
+	}
+
+	/**
+	 * Take up turns that were handed over and that nobody holds: Maestro was restarted, or
+	 * driving was paused meanwhile. The caller asks again and again, see `lost`.
+	 */
+	async resume(): Promise<void> {
+		for (const record of this.actions.decisions()) {
+			const { id } = record;
+			if (!awaitsDriver(record) || this.known.has(id) || this.waiting.has(id)) continue;
+			if (!this.orphans.has(id)) this.orphans.set(id, 0);
+			this.take(id);
+		}
+		await this.keepClaims();
+	}
+
+	/** Every turn in line or being read stays claimed for as long as this process lives. */
+	private async keepClaims(): Promise<void> {
+		for (const id of [...this.known]) {
+			// Read again each time: another one may have been settled while this waited.
+			const record = this.actions.decisions().find((entry) => entry.id === id);
+			if (!record || !this.known.has(id) || !awaitsDriver(record)) continue;
+			const now = new Date();
+			await this.actions
+				.settle(
+					updatePianolaDecision(
+						record,
+						{ deadlineAt: now.getTime() + READ_GRACE_MS },
+						now.toISOString()
+					)
+				)
+				.catch((error: unknown) =>
+					// Somebody settled it in this very moment, or the log is busy. There is a next time.
+					logger.info('Claim not renewed', LOG_CONTEXT, { reason: String(error) })
+				);
+		}
+	}
+
+	/** A turn without a holder that cannot be read. It may only need a moment, so not at once. */
+	private async lost(decisionId: string): Promise<void> {
+		const tried = this.orphans.get(decisionId);
+		if (tried === undefined) return;
+		this.orphans.set(decisionId, tried + 1);
+		if (tried + 1 < LOST_AFTER) return;
+		this.orphans.delete(decisionId);
+		const record = this.actions.decisions().find(({ id }) => id === decisionId);
+		if (record && awaitsDriver(record))
+			await this.close(record, { version: 1, outcome: 'person', stuck: true, reason: LOST }, '');
 	}
 
 	private next(): void {
@@ -217,6 +286,10 @@ export class PianolaDriver {
 				.finally(() => {
 					this.reading -= 1;
 					this.known.delete(id);
+					if (this.known.size === 0 && this.keeper) {
+						clearInterval(this.keeper);
+						this.keeper = null;
+					}
 					this.next();
 				});
 		}
@@ -224,8 +297,9 @@ export class PianolaDriver {
 
 	private async drive(decisionId: string): Promise<void> {
 		const { actions } = this;
-		const context = actions.context(decisionId);
-		if (!context) return;
+		const orphan = this.orphans.has(decisionId);
+		const context = actions.context(decisionId, orphan);
+		if (!context) return this.lost(decisionId);
 		const { record, messages } = context;
 		const decisions = actions.decisions();
 		const chat = readChat(context.history);
@@ -282,7 +356,7 @@ export class PianolaDriver {
 			read: verdict.read,
 		});
 		// The person may have written, paused or changed something while it was read.
-		const now = actions.context(decisionId);
+		const now = actions.context(decisionId, orphan);
 		if (!now || now.instructions !== context.instructions) return;
 		const goal = chat.requests.at(-1) ?? '';
 		if (verdict.outcome === 'unread') {
@@ -312,6 +386,13 @@ export class PianolaDriver {
 			...(verdict.outcome === 'person' && verdict.stop ? { stop: verdict.stop } : {}),
 			...(verdict.outcome === 'person' && verdict.stuck ? { stuck: true as const } : {}),
 		};
+		this.orphans.delete(decisionId);
+		if (verdict.outcome === 'send' && context.readOnly)
+			return this.close(
+				now.record,
+				{ ...drive, outcome: 'person', stuck: true, reason: unsent(verdict.message) },
+				goal
+			);
 		if (verdict.outcome === 'send') {
 			for (let attempt = 1; ; attempt += 1) {
 				try {
@@ -360,6 +441,7 @@ export class PianolaDriver {
 				new Date().toISOString()
 			)
 		);
+		this.waiting.add(record.id);
 		setTimeout(() => this.take(record.id), delay).unref?.();
 		if (this.readerDown) return;
 		this.readerDown = true;

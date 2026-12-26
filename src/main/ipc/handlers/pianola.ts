@@ -1201,7 +1201,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				for (const target of lists) {
 					const { migration } = await wrappedSupervisorAdd(
 						event,
-						{ ...target, drive: true },
+						{ ...target, drive: true, onlyWatch: undefined },
 						() => true
 					);
 					if (migration?.status === 'NeedsConfiguration')
@@ -1209,7 +1209,11 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				}
 			} else {
 				await mods.store.updateSupervisorTargetsAsync((current) =>
-					current.map(({ drive: _was, ...target }) => target)
+					current.map(({ drive: _was, ...target }) =>
+						isPianolaWatchSelection(target.selection)
+							? { ...target, onlyWatch: true as const }
+							: target
+					)
 				);
 				supervisor.reconcile();
 			}

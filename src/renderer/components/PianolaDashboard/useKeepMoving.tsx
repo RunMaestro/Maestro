@@ -37,7 +37,7 @@ export function useKeepMoving(
 					kind: 'watch-scope',
 					enabled: true,
 					managerAgentId: pianolaId,
-					...(options.drive ? { drive: true } : {}),
+					...(options.drive ? { drive: true } : { onlyWatch: true }),
 					selection: everythingSelection(),
 				})
 			);

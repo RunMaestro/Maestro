@@ -2,7 +2,11 @@
 
 import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { stripMarkdown } from '../../shared/markdown';
-import { updatePianolaDecision } from '../../shared/pianola/pianola-decision-lifecycle';
+import {
+	releaseHandedTurn,
+	updatePianolaDecision,
+} from '../../shared/pianola/pianola-decision-lifecycle';
+import { ONLY_WATCHES } from '../../shared/pianola/pianola-standing';
 import type { PianolaDecisionRecord } from '../../shared/pianola/storage';
 import {
 	allowsSharing,
@@ -18,7 +22,7 @@ import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
 import { stoppedCommand } from './pianola-driven-turn';
-import { readDrivenTurn, resolvePianolaDecision } from './pianola-decisions';
+import { readDrivenTurn, readStoredTurn, resolvePianolaDecision } from './pianola-decisions';
 import { getPrompt } from '../prompt-manager';
 import { readInstructions, writeSharing } from './pianola-instructions-store';
 import { describeFinished, FinishedNotices } from './pianola-notices';
@@ -104,12 +108,14 @@ function wordsFor(
 	};
 }
 
-function context(decisionId: string): DriverContext | null {
+function context(decisionId: string, orphan = false): DriverContext | null {
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return null;
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	if (!record || !awaitsDriver(record)) return null;
 	try {
-		const { messages, observedHigh, owners, openedAt } = readDrivenTurn(callbacks, record);
+		const { messages, observedHigh, owners, openedAt } = orphan
+			? readStoredTurn(callbacks, record)
+			: readDrivenTurn(callbacks, record);
 		const agent = getSessionsStore()
 			.get('sessions', [])
 			.find((session) => session?.id === record.agentId);
@@ -129,6 +135,7 @@ function context(decisionId: string): DriverContext | null {
 					: {}),
 			},
 			...(stopped ? { stopped } : {}),
+			...(orphan ? { readOnly: true as const } : {}),
 			cwd: owners.get(record.agentId)?.remote === false ? owners.get(record.agentId)!.cwd : null,
 		};
 	} catch (error) {
@@ -140,6 +147,8 @@ function context(decisionId: string): DriverContext | null {
 		return null;
 	}
 }
+
+const PAUSED = 'Pianola was paused before it answered';
 
 async function send(
 	decisionId: string,
@@ -153,6 +162,21 @@ async function send(
 	);
 	if (outcome.status !== 'rejected') return null;
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
+	const list = store
+		.readSupervisorTargets()
+		.find(({ id }) => id === record?.lifecycle?.guard.scopeId);
+	// The person switched to only watching, or paused, while this was on its way. That is
+	// their word, not a failure: what the agent asked is still open, and nothing was sent.
+	if (record?.lifecycle && !(list?.enabled && list.drive)) {
+		await store.appendDecisionAsync(
+			releaseHandedTurn(
+				{ ...record, drive },
+				list?.enabled ? ONLY_WATCHES : PAUSED,
+				new Date().toISOString()
+			)
+		);
+		return null;
+	}
 	// Not taken because the person took over is no news. Anything else is theirs to see.
 	const snapshot = pianolaScopeSnapshotFromDesktop({
 		success: true,
@@ -267,8 +291,7 @@ async function notify(record: PianolaDecisionRecord, goal: string): Promise<void
 	});
 }
 
-/** Read and settle one finished turn that was just handed over. */
-export function driveHandedTurn(native: Callbacks, decisionId: string): void {
+function theDriver(native: Callbacks): PianolaDriver {
 	callbacks = native;
 	driver ??= new PianolaDriver({
 		context,
@@ -279,5 +302,30 @@ export function driveHandedTurn(native: Callbacks, decisionId: string): void {
 		readerDown,
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,
 	});
-	driver.take(decisionId);
+	return driver;
+}
+
+/** Read and settle one finished turn that was just handed over. */
+export function driveHandedTurn(native: Callbacks, decisionId: string): void {
+	theDriver(native).take(decisionId);
+}
+
+const RESUME_EVERY_MS = 30_000;
+let resumedAt = 0;
+
+/**
+ * Take up handed-over turns that nobody holds, after a restart or a pause. Called with
+ * every census of a worker, and looks at most twice a minute.
+ */
+export function resumeHandedTurns(native: Callbacks): void {
+	const now = Date.now();
+	if (!readerDeps || now - resumedAt < RESUME_EVERY_MS) return;
+	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return;
+	if (!store.readSupervisorTargets().some((target) => target.enabled && target.drive)) return;
+	resumedAt = now;
+	void theDriver(native)
+		.resume()
+		.catch((error: unknown) =>
+			logger.warn('Handed turns not taken up', '[PianolaDriver]', { reason: String(error) })
+		);
 }

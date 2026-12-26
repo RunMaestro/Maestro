@@ -26,7 +26,7 @@ export const everythingSelection = (
 
 type WatchTargetList = PianolaSupervisedTarget & { selection: PianolaWatchSelection };
 
-const watchLists = (targets: readonly PianolaSupervisedTarget[]): WatchTargetList[] =>
+export const watchLists = (targets: readonly PianolaSupervisedTarget[]): WatchTargetList[] =>
 	targets.filter(
 		(target): target is WatchTargetList =>
 			target.kind === 'watch-scope' && isPianolaWatchSelection(target.selection)
@@ -66,10 +66,10 @@ export function foldIntoEverything(
 			paused.some((list) => covers(list, owner)) ||
 			(unticked.includes(owner.id) && !isCovered(owner))
 	);
-	const { drive: _was, ...kept } = base;
+	const { drive: _was, onlyWatch: _chose, ...kept } = base;
 	return {
 		...kept,
-		...(requested.drive ? { drive: true as const } : {}),
+		...(requested.drive ? { drive: true as const } : { onlyWatch: true as const }),
 		selection: everythingSelection({ agentIds: leftOut.map((owner) => owner.id) }),
 	};
 }

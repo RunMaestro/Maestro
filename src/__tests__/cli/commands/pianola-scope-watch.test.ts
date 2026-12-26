@@ -187,6 +187,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { registerSessionCallbacks } from '../../../main/web-server/callbacks/sessionCallbacks';
+import { everythingSelection } from '../../../shared/pianola/pianola-everything';
 import { createPianolaFsStore } from '../../../shared/pianola/fs-store';
 import {
 	runPianolaScopeCycle,
@@ -263,6 +264,10 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 		'stream-tool',
 		'stream-source',
 		'human-answer-observed-in-flight',
+		'only-watch',
+		'only-watch-everything',
+		'only-watch-while-sending',
+		'pause-while-sending',
 		// Last: its lost receipt keeps the destination fenced.
 		'unknown',
 	] as const)('preserves the observation and final boundary for %s', async (mode) => {
@@ -356,13 +361,17 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				enabled: true,
 				createdAt: 1,
 				managerAgentId: 'manager',
-				selection: {
-					mode: 'agents-and-groups',
-					label: 'Selected',
-					agentIds: ['agent'],
-					groupIds: [],
-					excludedAgentIds: [],
-				},
+				...(mode === 'only-watch' ? { onlyWatch: true as const } : {}),
+				selection:
+					mode === 'only-watch-everything'
+						? everythingSelection()
+						: {
+								mode: 'agents-and-groups',
+								label: 'Selected',
+								agentIds: ['agent'],
+								groupIds: [],
+								excludedAgentIds: [],
+							},
 			},
 		]);
 		store.writeRules([
@@ -447,6 +456,14 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				checkpoint.tabs[0].baseline!.questionSignatures = ['a'.repeat(64)];
 				store.writeScopeCheckpoint(checkpoint);
 			}
+			if (mode === 'only-watch-while-sending')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().map((target) => ({ ...target, onlyWatch: true }))
+				);
+			if (mode === 'pause-while-sending')
+				store.writeSupervisorTargets(
+					store.readSupervisorTargets().map((target) => ({ ...target, enabled: false }))
+				);
 			if (mode === 'disable') settings.enabled = false;
 			if (mode === 'rule-revoked') store.writeRules([]);
 			if (mode === 'late-human' || mode === 'stream-late-human')
@@ -716,6 +733,15 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 			}
 			if (mode === 'unknown')
 				expect(store.readScopeCheckpoint(scopeId)?.tabs[0].unresolvedIntent).toBeTruthy();
+			if (mode === 'only-watch' || mode === 'only-watch-everything')
+				// The rule stays silent, and the question reaches the person.
+				expect(store.readDecisions()).toEqual([
+					expect.objectContaining({
+						dispatched: false,
+						decision: expect.objectContaining({ action: 'escalate' }),
+						lifecycle: expect.objectContaining({ status: 'waiting_human' }),
+					}),
+				]);
 			if (mode === 'human-answer-observed-in-flight') {
 				await expect(
 					resolvePianolaDecision(

@@ -11,7 +11,7 @@ import type { PianolaRule } from '../../../shared/pianola/types';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
-import { ConfirmDialog, FailureNotice, PnlButton, Section } from './controls';
+import { ConfirmDialog, FailureNotice, Notice, PnlButton, Section } from './controls';
 import { JudgeStep } from './JudgeStep';
 import {
 	describeUsage,
@@ -38,6 +38,7 @@ export function RulesPage({
 	judgeName,
 	judgeDown,
 	driving,
+	onlyWatching,
 	explained,
 	decisions,
 	onEdit,
@@ -52,6 +53,8 @@ export function RulesPage({
 	judgeDown?: StoppedChat;
 	/** The instructions above decide. Rules are the exception then, and nobody judges. */
 	driving: boolean;
+	/** Nothing answers, so what stands below only holds once Pianola may send again. */
+	onlyWatching: boolean;
 	/** A notice above already names what keeps the rules from loading. */
 	explained: boolean;
 	decisions: readonly PianolaDecisionRecord[];
@@ -79,6 +82,12 @@ export function RulesPage({
 
 	return (
 		<>
+			{onlyWatching && (
+				<Notice tone="accent-color">
+					Pianola only watches. No rule and no judge answers until you let it keep your agents
+					moving.
+				</Notice>
+			)}
 			{state.error && !explained && (
 				<FailureNotice
 					what="The rules could not be loaded"
