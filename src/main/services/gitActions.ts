@@ -355,6 +355,11 @@ export async function commitGitPaths(
 		const add = await run(target, ['add', '-A', '--', ...chunk]);
 		if (add.exitCode !== 0) return { ...failure(add, 'add'), committed: false };
 	}
+	if (merging) {
+		// Somebody may have staged another file since the first look.
+		const { error } = await missingFromMerge(target, selected);
+		if (error) return { success: false, committed: false, error };
+	}
 	const commit = merging
 		? await run(target, ['commit', '-m', message])
 		: await commitSelected(target, message, selected);

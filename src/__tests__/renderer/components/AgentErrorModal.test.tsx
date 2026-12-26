@@ -81,7 +81,8 @@ describe('Try Again in the failure details, in Studio', () => {
 			sessionId: 'failed',
 			tabId: 'broken',
 		});
-		expect(useSessionStore.getState().sessions[0].agentError).toBeUndefined();
+		// Not cleared here: the send may still be refused, and clears it once it is accepted.
+		expect(useSessionStore.getState().sessions[0].aiTabs[1].agentError).toBe(error);
 		expect(useModalStore.getState().isOpen('agentError')).toBe(false);
 	});
 
@@ -110,6 +111,15 @@ describe('Try Again in the failure details, in Studio', () => {
 			sessionId: 'failed',
 			tabId: 'first',
 		});
+
+		act(() => result.current.handleShowAgentErrorModal());
+		act(() => result.current.recoveryActions.find((a) => a.id === 'new-session')!.onClick());
+		const [failed] = useSessionStore.getState().sessions;
+		expect(failed.aiTabs.map((tab) => tab.agentError?.message)).toEqual([
+			undefined,
+			'It stopped',
+			undefined,
+		]);
 	});
 
 	it("runs a group chat's own recovery and sends nothing", () => {

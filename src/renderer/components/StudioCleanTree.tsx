@@ -10,26 +10,44 @@ import { useSessionStore } from '../stores/sessionStore';
 
 const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
 
-/** Nothing left to review: where the committed work goes next. */
-export function StudioCleanTree({ theme, sessionId }: { theme: Theme; sessionId: string }) {
+/** Nothing left to review: where the committed work goes next, while the thread is still there. */
+export function StudioCleanTree({
+	theme,
+	sessionId,
+	reviewedCwd,
+}: {
+	theme: Theme;
+	sessionId: string;
+	/** The folder the review was opened on; its thread's terminal may have moved on since. */
+	reviewedCwd: string;
+}) {
 	const session = useSessionStore((s) => s.sessions.find((x) => x.id === sessionId));
 	const { branch, ahead, push, pushRunning, canCreatePR, createPR, prRunning, switchBranch } =
 		useGitAgentActions(session);
 	const hasRemote = Boolean(useGitBranch().getBranchInfo(sessionId)?.remote);
 	const cwd = session && resolveGitCwd(session);
 	const sshRemoteId = session && resolveGitSshRemoteId(session);
-	const [defaultBranch, setDefaultBranch] = useState<string>();
+	// `undefined` until Git has answered: until then no branch is known to be another one.
+	const [defaultBranch, setDefaultBranch] = useState<string | null>();
 	useEffect(() => {
+		setDefaultBranch(undefined);
 		if (!cwd) return;
 		let live = true;
 		void window.maestro.git.getDefaultBranch(cwd, sshRemoteId).then((result) => {
-			if (live) setDefaultBranch(result.branch);
+			if (live) setDefaultBranch(result.branch ?? null);
 		});
 		return () => {
 			live = false;
 		};
 	}, [cwd, sshRemoteId]);
 	const onDefault = branch !== undefined && branch === defaultBranch;
+	if (cwd !== reviewedCwd) {
+		return (
+			<div data-studio-clean-tree>
+				<h3 style={{ color: theme.colors.textMain }}>Everything is committed</h3>
+			</div>
+		);
+	}
 
 	return (
 		<div data-studio-clean-tree>
@@ -41,7 +59,7 @@ export function StudioCleanTree({ theme, sessionId }: { theme: Theme; sessionId:
 						? `${commits(ahead)} on ${branch} ${ahead === 1 ? 'is' : 'are'} not pushed yet.`
 						: `Nothing left to review${branch ? ` on ${branch}` : ''}.`}
 			</p>
-			{hasRemote && (
+			{hasRemote && defaultBranch !== undefined && (
 				<div data-studio-diff-actions>
 					{(ahead > 0 || !onDefault) && (
 						<button type="button" onClick={push}>

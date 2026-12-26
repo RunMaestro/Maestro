@@ -32,6 +32,10 @@ export function hasAnswer(selection: QuestionSelection): boolean {
 	return selection.selectedLabels.length > 0 || (selection.otherText?.trim().length ?? 0) > 0;
 }
 
+function answerLabel(question: QuestionForAnswer): string {
+	return question.header?.trim() || question.question.trim();
+}
+
 /**
  * Format the answers to `questions` into the `message` string. Each question
  * becomes one line: `<header or question>: <answer(s)>`. Multiple selected
@@ -50,8 +54,12 @@ export function encodeQuestionAnswer(
 		if (other) {
 			answers.push(other);
 		}
-		const label = q.header?.trim() || q.question.trim();
-		return `${label}: ${answers.length > 0 ? answers.join(', ') : '(no answer)'}`;
+		return `${answerLabel(q)}: ${answers.length > 0 ? answers.join(', ') : '(no answer)'}`;
 	});
 	return lines.join('\n');
+}
+
+/** Whether a refusal's text is an answer from {@link encodeQuestionAnswer}, and not a real failure. */
+export function isEncodedAnswer(questions: QuestionForAnswer[], message: string): boolean {
+	return questions.length > 0 && questions.every((q) => message.includes(`${answerLabel(q)}: `));
 }

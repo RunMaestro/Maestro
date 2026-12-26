@@ -13,6 +13,7 @@ const committed = () => git('show', '--name-status', '--format=', 'HEAD').trim()
 beforeEach(() => {
 	repo = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-commit-paths-'));
 	git('init', '-q');
+	git('config', 'commit.gpgsign', 'false');
 	git('config', 'user.name', 'Test');
 	git('config', 'user.email', 'test@example.com');
 	git('config', 'core.autocrlf', 'false');

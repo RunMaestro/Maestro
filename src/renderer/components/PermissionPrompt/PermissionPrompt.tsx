@@ -23,6 +23,7 @@ import { ShieldQuestion, Check, X, MessagesSquare } from 'lucide-react';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { describeAction, threadOfRequest } from './describeRequest';
@@ -31,6 +32,7 @@ import { StudioRequest } from './StudioRequest';
 import { StudioRequestNotices } from './StudioRequestNotices';
 import { useSessionStore } from '../../stores/sessionStore';
 import { getBaseSessionId } from '../../utils/sessionIdParser';
+import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
 interface PermissionPromptProps {
@@ -45,11 +47,17 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 	const queue = usePermissionRequestStore((s) => s.queue);
 	const studio = useSettingsStore(selectStudioEnabled);
 	const [openedId, setOpenedId] = useState<string | null>(null);
-	// Studio asks inside the thread (`StudioRequestSlot`). A dialog is left for a request no
-	// thread shows, and for one opened from its notice while another dialog covers the thread.
+	// Studio asks inside the thread (`StudioRequestDock`). A dialog is left for a request no
+	// thread of this window shows (only the main window is sent the request itself), and for one
+	// opened from its notice while another dialog covers the thread.
+	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const studioDialogId = useSessionStore((s) =>
 		studio
-			? queue.find((r) => r.requestId === openedId || !threadOfRequest(r, s.sessions))?.requestId
+			? queue.find(
+					(r) =>
+						r.requestId === openedId ||
+						!threadOfRequest(r, scopeSessionsToOwningWindow(s.sessions, ownsSession))
+				)?.requestId
 			: undefined
 	);
 	const request = studio ? queue.find((r) => r.requestId === studioDialogId) : queue[0];

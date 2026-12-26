@@ -786,7 +786,7 @@ function ThinkingStatusPillInner({
 	const requestOf = (item: ThinkingItem) =>
 		requests.find((request) => {
 			const { baseSessionId, tabId } = parseSessionId(request.sessionId);
-			return baseSessionId === item.session.id && tabId === item.tab?.id;
+			return baseSessionId === item.session.id && (!item.tab || tabId === item.tab.id);
 		});
 	// Opens the waiting thread with the keyboard on its request.
 	const openWaitingTurn = (item: ThinkingItem) => {

@@ -37,6 +37,11 @@ describe('agentErrorCause', () => {
 		).toBe('Claude Code stopped: API Error: 500 Internal server error');
 	});
 
+	it('takes a line that starts with a level in brackets for text, not for JSON', () => {
+		const stderr = '[{"type":"event","da\n[ERROR] Failed to start\n';
+		expect(agentErrorCause(crash({ stderr }))).toBe('Claude Code stopped: [ERROR] Failed to start');
+	});
+
 	it('says so when the agent printed no reason', () => {
 		expect(agentErrorCause(crash({ stdout: '{"type":"system"}' }))).toBe(
 			'Claude Code stopped with exit code 1 and did not say why.'

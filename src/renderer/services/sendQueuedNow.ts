@@ -15,5 +15,11 @@ export async function stopTurnAndSendQueued(sessionId: string, itemId: string): 
 		?.executionQueue.find((queued) => queued.id === itemId);
 	if (!item || !(await moveQueuedItemSettled(sessionId, itemId, 0))) return;
 	if (!(await flushSessionPersistenceNow())) return;
+	// The turn may have ended meanwhile, and this message be the one that runs now.
+	const waits = useSessionStore
+		.getState()
+		.sessions.find((session) => session.id === sessionId)
+		?.executionQueue.some((queued) => queued.id === itemId);
+	if (!waits) return;
 	await interruptTurnFromUI(sessionId, item.tabId, { sendNext: true });
 }

@@ -3,6 +3,9 @@ import type { Theme } from '../../types';
 import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useArchiveUndoStore } from '../../stores/archiveUndoStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { useSessionStore } from '../../stores/sessionStore';
+import { isArchivedConversation } from '../../utils/studioThreads';
 
 const UNDO_MS = 10_000;
 
@@ -31,7 +34,17 @@ export function StudioSidebarNotices({ theme }: { theme: Theme }) {
 						type="button"
 						onClick={() => {
 							clear();
-							void unarchiveConversation(archived.id, { silent: true });
+							void unarchiveConversation(archived.id, { silent: true }).then((restored) => {
+								const { sessions } = useSessionStore.getState();
+								const thread = sessions.find((session) => session.id === archived.id);
+								if (restored || !thread || !isArchivedConversation(thread)) return;
+								useArchiveUndoStore.getState().offer(archived);
+								notifyToast({
+									type: 'error',
+									title: 'Failed to restore thread',
+									message: `Could not save "${archived.name}". It is still archived.`,
+								});
+							});
 						}}
 					>
 						Undo

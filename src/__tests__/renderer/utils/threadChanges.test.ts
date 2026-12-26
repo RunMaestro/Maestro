@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LogEntry } from '../../../renderer/types';
-import { editedPaths, isEditedPath } from '../../../renderer/utils/threadChanges';
+import { editedFiles, editedPaths, pathInFolder } from '../../../renderer/utils/threadChanges';
 
 let at = 0;
 const log = (source: LogEntry['source'], text: string, toolState?: object) =>
@@ -23,20 +23,53 @@ const logs = [
 	edit('src/second.ts'),
 ];
 
+const files = [
+	'src/first.ts',
+	'src/second.ts',
+	'src/only-read.ts',
+	'src/refused.ts',
+	'packages/api/src/first.ts',
+];
+
 describe('files a thread changed', () => {
 	it('lists what its edits touched, not what it read or failed to change', () => {
-		const edited = editedPaths(logs);
-		expect(isEditedPath(edited, 'src/first.ts')).toBe(true);
-		expect(isEditedPath(edited, 'src/second.ts')).toBe(true);
-		expect(isEditedPath(edited, 'src/only-read.ts')).toBe(false);
-		expect(isEditedPath(edited, 'src/refused.ts')).toBe(false);
+		expect([...editedFiles(editedPaths(logs), files, { cwd: 'c:/work/api' })]).toEqual([
+			'src/first.ts',
+			'src/second.ts',
+		]);
 	});
 
 	it('can be limited to the last turn', () => {
 		expect(editedPaths(logs, true)).toEqual(['src/second.ts']);
 	});
 
-	it('does not claim a file that only shares the end of its name', () => {
-		expect(isEditedPath(['src/second.ts'], 'src/not-second.ts')).toBe(false);
+	it('claims the one file an edit names, not another that ends the same way', () => {
+		const nested = editedPaths([edit('/repo/packages/api/src/first.ts')]);
+		expect([...editedFiles(nested, files, { cwd: '/repo' })]).toEqual([
+			'packages/api/src/first.ts',
+		]);
+		expect([...editedFiles(['src/first.ts'], files, { cwd: '/repo' })]).toEqual(['src/first.ts']);
+		expect([...editedFiles(['/elsewhere/src/first.ts'], files, { cwd: '/repo' })]).toEqual([]);
+	});
+
+	it('finds a file through the real path of a linked folder', () => {
+		const place = { cwd: '/tmp/repo/sub', root: '/private/tmp/repo', prefix: 'sub/' };
+		expect([...editedFiles(['/private/tmp/repo/sub/src/first.ts'], files, place)]).toEqual([
+			'src/first.ts',
+		]);
+	});
+
+	it('reads the files of a Codex change', () => {
+		const input = '/repo/src/first.ts (update)\n/repo/src/second.ts (delete)';
+		const change = log('tool', 'apply_patch', { status: 'completed', input });
+		expect([...editedFiles(editedPaths([change]), files, { cwd: '/repo' })]).toEqual([
+			'src/first.ts',
+			'src/second.ts',
+		]);
+	});
+
+	it('names a status path from the folder, and leaves out what is outside it', () => {
+		expect(pathInFolder('"sub/new name.ts"', 'sub/')).toBe('new name.ts');
+		expect(pathInFolder('other/a.ts', 'sub/')).toBeUndefined();
 	});
 });

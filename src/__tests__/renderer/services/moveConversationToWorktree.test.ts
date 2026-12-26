@@ -71,4 +71,33 @@ describe('giving a thread its own worktree', () => {
 			expect(removeWorktree).toHaveBeenCalledWith('/work/worktrees/fix', false, undefined);
 		}
 	});
+
+	it('does not take a folder that is on another branch', async () => {
+		const { done, ready } = beginMove({
+			created: false,
+			branchMismatch: true,
+			currentBranch: 'release',
+		});
+		ready();
+		expect(await done).toBe(false);
+		expect(thread()).toMatchObject({ cwd: '/work/app' });
+		expect(thread().worktreeBranch).toBeUndefined();
+	});
+
+	it('keeps a worktree another thread works in by now', async () => {
+		const { done, ready } = beginMove();
+		useSessionStore.setState((s) => ({
+			sessions: [
+				{
+					...s.sessions[0],
+					archivedAt: 1,
+					aiTabs: [{ ...s.sessions[0].aiTabs[0], agentSessionId: 'x' }],
+				},
+				createMockSession({ id: 'other', cwd: '/work/worktrees/fix' }),
+			],
+		}));
+		ready();
+		expect(await done).toBe(false);
+		expect(removeWorktree).not.toHaveBeenCalled();
+	});
 });

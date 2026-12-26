@@ -296,7 +296,7 @@ export function createGitApi() {
 		),
 		getRepoRoot: invoke<
 			[cwd: string, sshRemoteId?: string],
-			{ success: boolean; root?: string; error?: string }
+			{ success: boolean; root?: string; prefix?: string; error?: string }
 		>('getRepoRoot'),
 		worktreeSetup: invoke<
 			[

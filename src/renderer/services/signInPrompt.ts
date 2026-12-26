@@ -28,10 +28,12 @@ export function announceAuthFailure(failure: ReportAuthFailureParams): void {
 		if (opened) openDialog();
 		return;
 	}
-	const { activeSessionId } = useSessionStore.getState();
+	const { activeSessionId, sessions } = useSessionStore.getState();
+	const openTabId = sessions.find((s) => s.id === activeSessionId)?.activeTabId;
 	const onScreen =
 		!failure.fromPipeline &&
 		activeSessionId === failure.sessionId &&
+		(!failure.tabId || failure.tabId === openTabId) &&
 		useGroupChatStore.getState().activeGroupChatId === null;
 	if (onScreen) return;
 	const session = selectSessionById(failure.sessionId)(useSessionStore.getState());
@@ -54,10 +56,12 @@ export function signInAfterError(sessionId: string, tabId?: string): void {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const { providerKey } = reportAuthFailure({
 		sessionId,
-		message: session?.agentError?.message ?? 'The provider rejected the stored credentials.',
+		message:
+			(session?.aiTabs.find((tab) => tab.id === tabId)?.agentError ?? session?.agentError)
+				?.message ?? 'The provider rejected the stored credentials.',
 		tabId: tabId ?? session?.agentErrorTabId,
 	});
-	useAgentStore.getState().authenticateAfterError(sessionId);
+	useAgentStore.getState().authenticateAfterError(sessionId, tabId);
 	const store = useModalStore.getState();
 	store.closeModal('agentError');
 	if (providerKey) store.openModal('reauth', { providerKey, startLogin: true });

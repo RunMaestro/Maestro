@@ -177,8 +177,12 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				// A Stop pressed in a browser: only this window can write it into the saved transcript.
 				const stoppedElsewhere =
 					!takeStopRunHere(sessionId) && canceled === true && ownsSideEffects;
-				const endedLogs = (logs: LogEntry[]): LogEntry[] =>
-					stoppedElsewhere ? withCanceledNote(logs) : logs;
+				// A failure at the end means Maestro ended the turn itself, after a sleep it did not survive.
+				const endedLogs = (logs: LogEntry[]): LogEntry[] => {
+					const last = logs[logs.length - 1];
+					const failed = !!last?.agentError || !!last?.retryOutageId;
+					return stoppedElsewhere && !failed ? withCanceledNote(logs) : logs;
+				};
 
 				logger.info('[onExit] Process exit event received:', undefined, {
 					rawSessionId: sessionId,

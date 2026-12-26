@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import type { Theme } from '../types';
 import { AnchoredMenuPopover } from './ui/AnchoredMenuPopover';
+import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 
 export interface StudioDiffMenuItem {
 	label: string;
@@ -22,6 +24,16 @@ export function StudioDiffMenu({
 }) {
 	const [open, setOpen] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement>(null);
+	// The review is a layer itself, and Escape goes to the topmost one.
+	useModalLayer(
+		MODAL_PRIORITIES.STUDIO_DIFF_MENU,
+		label,
+		() => {
+			setOpen(false);
+			buttonRef.current?.focus();
+		},
+		{ enabled: open, focusTrap: 'none', capturesFocus: false, blocksLowerLayers: false }
+	);
 	return (
 		<>
 			<button

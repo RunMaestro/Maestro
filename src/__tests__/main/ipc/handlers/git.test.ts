@@ -2408,7 +2408,18 @@ describe('Git IPC handlers', () => {
 				['rev-parse', '--show-toplevel'],
 				cwd
 			);
-			expect(result).toEqual(expected);
+			expect(result).toMatchObject(expected);
+		});
+
+		it('says where below the top the folder is', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_command, args) =>
+				ok(args?.includes('--show-prefix') ? 'packages/api/\n' : '/work/repo\n')
+			);
+			expect(await invoke('git:getRepoRoot', '/work/repo/packages/api')).toEqual({
+				success: true,
+				root: '/work/repo',
+				prefix: 'packages/api/',
+			});
 		});
 	});
 

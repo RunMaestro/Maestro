@@ -284,11 +284,12 @@ export function useModalHandlers(
 	}, []);
 
 	const handleStartNewSessionAfterError = useCallback(
-		(sessionId: string) => {
+		(sessionId: string, tabId?: string) => {
 			const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 			useAgentStore.getState().startNewSessionAfterError(sessionId, {
 				saveToHistory: defaultSaveToHistory,
 				showThinking: defaultShowThinking,
+				tabId,
 			});
 			useModalStore.getState().closeModal('agentError');
 			setTimeout(() => inputRef.current?.focus(), 0);
@@ -351,12 +352,14 @@ export function useModalHandlers(
 		sessionId: errorSession?.id || '',
 		onNewSession:
 			!isHistorical && errorSession
-				? () => handleStartNewSessionAfterError(errorSession.id)
+				? () => handleStartNewSessionAfterError(errorSession.id, shownTabId)
 				: undefined,
 		onRetry:
 			!isHistorical && errorSession ? () => handleRetryAfterError(errorSession.id) : undefined,
 		onClearError:
-			!isHistorical && errorSession ? () => handleClearAgentError(errorSession.id) : undefined,
+			!isHistorical && errorSession
+				? () => handleClearAgentError(errorSession.id, shownTabId)
+				: undefined,
 		onResend:
 			studio && !isHistorical && errorSession && errorTabId
 				? () => {

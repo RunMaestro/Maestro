@@ -24,6 +24,12 @@ describe('lastDefaultModel', () => {
 		expect(lastDefaultModel(sessions, fresh)).toBe('opus');
 	});
 
+	it('takes the model of the chat that ran last, not of the last chat', () => {
+		const two = thread('two', 100, 'sonnet');
+		two.aiTabs.unshift(...thread('newer', 200, 'opus').aiTabs);
+		expect(lastDefaultModel([fresh, two, thread('other', 150, 'haiku')], fresh)).toBe('opus');
+	});
+
 	it('ignores a model someone picked, another provider, and another computer', () => {
 		const picked = thread('picked', 50, 'haiku', { customModel: 'haiku' });
 		const codex = thread('codex', 60, 'gpt-5', { toolType: 'codex' });

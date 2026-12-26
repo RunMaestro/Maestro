@@ -316,6 +316,34 @@ describe('useInputProcessing', () => {
 		});
 	});
 
+	it('clears the failure of a message sent again when it is accepted, also into the queue', async () => {
+		const failure = {
+			type: 'agent_crashed' as const,
+			message: 'Stopped',
+			recoverable: true,
+			agentId: 'claude-code' as const,
+			timestamp: 5,
+		};
+		const session = createMockSession({
+			state: 'busy',
+			aiTabs: [
+				createMockTab({ id: 'tab-1', state: 'busy' }),
+				createMockTab({ id: 'tab-2', state: 'idle', agentError: failure }),
+			],
+			activeTabId: 'tab-1',
+		});
+		await runInput({ activeSession: session }, 'Again', {
+			tabId: 'tab-2',
+			resend: true,
+			images: [],
+		});
+		const [after] = useSessionStore.getState().sessions;
+		expect(after.executionQueue.map((item) => [item.tabId, item.text])).toEqual([
+			['tab-2', 'Again'],
+		]);
+		expect(after.aiTabs[1].agentError).toBeUndefined();
+	});
+
 	it('keeps the draft and sends nothing while the thread moves to its worktree', async () => {
 		const session = makeTabSession();
 		useThreadMoveStore.getState().setMoving(session.id, true);

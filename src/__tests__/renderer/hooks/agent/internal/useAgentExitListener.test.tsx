@@ -122,6 +122,32 @@ describe('useAgentExitListener', () => {
 		expect(updated.state).toBe('idle');
 	});
 
+	it('does not say the user stopped a turn that failed after a sleep', async () => {
+		const failure = {
+			id: 'failed',
+			timestamp: 2,
+			source: 'error' as const,
+			text: 'No answer after the computer woke up',
+			agentError: { type: 'network_error', message: 'x', recoverable: true, timestamp: 2 },
+		};
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'sess-1',
+					aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', logs: [failure as any] })],
+					activeTabId: 'tab-1',
+					state: 'busy',
+				}),
+			],
+		} as any);
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await (handler as any)('sess-1-ai-tab-1', 0, undefined, false, true);
+		});
+		const { logs } = useSessionStore.getState().sessions[0].aiTabs[0];
+		expect(logs.map((log) => log.id)).toEqual(['failed']);
+	});
+
 	it('writes the canceled line for a Stop pressed in a browser, and not for its own', async () => {
 		const ask = { id: 'ask', timestamp: 1, source: 'user' as const, text: 'go' };
 		const seed = () =>

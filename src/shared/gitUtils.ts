@@ -99,9 +99,13 @@ export function parseGitStatusPorcelain(stdout: string): GitFileStatus[] {
 		// Porcelain format: XY PATH or XY PATH -> NEWPATH (for renames)
 		// XY is exactly 2 characters, followed by a space, then the path
 		const status = line.substring(0, 2);
-		const [path, renamedTo] = line.substring(3).split(' -> ');
+		const names = line.substring(3);
+		// Git quotes a name that has spaces, so one that contains the arrow is quoted whole.
+		const renamed = /[RC]/.test(status) && /^("(?:[^"\\]|\\.)*"|.*?) -> (.+)$/.exec(names);
 
-		files.push(renamedTo ? { path, status, renamedTo } : { path, status });
+		files.push(
+			renamed ? { path: renamed[1], status, renamedTo: renamed[2] } : { path: names, status }
+		);
 	}
 
 	return files;
