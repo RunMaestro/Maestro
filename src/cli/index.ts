@@ -4198,6 +4198,16 @@ registerSubcommands(
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
 		],
+		'rendered <file>': [
+			"Show when a note's Dataview blocks were last rendered, and whether each output is still current",
+			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
+			(file, options) => dataviewCmdMod.dataviewRendered(file, options),
+		],
+		'refresh <file>': [
+			"Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)",
+			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
+			(file, options) => dataviewCmdMod.dataviewRefresh(file, options),
+		],
 		tasks: [
 			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
 			{

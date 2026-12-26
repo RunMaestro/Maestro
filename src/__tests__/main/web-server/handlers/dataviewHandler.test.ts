@@ -26,6 +26,7 @@ const service = {
 	queryFile: vi.fn(),
 	indexStatus: vi.fn(),
 	rebuildIndex: vi.fn(),
+	noteRenderStatus: vi.fn(),
 	trustRoot: vi.fn(),
 	untrustRoot: vi.fn(),
 	trustedRootList: vi.fn(),
@@ -103,6 +104,25 @@ describe('dataview_command handler', () => {
 		service.trustedRootList.mockReturnValue(['/vault']);
 		handler = new WebSocketMessageHandler();
 		client = createMockClient();
+	});
+
+	it('rendered answers when the blocks of a note were rendered', async () => {
+		const status = { root: '/vault', path: 'a.md', renderedAt: 5, blocks: [] };
+		service.noteRenderStatus.mockResolvedValue(status);
+		const reply = await send({ action: 'rendered', filePath: '/vault/a.md', agentId: 'agent-1' });
+		expect(service.noteRenderStatus).toHaveBeenCalledWith({
+			filePath: '/vault/a.md',
+			agentId: 'agent-1',
+		});
+		expect(reply).toMatchObject({ success: true, response: status });
+	});
+
+	it('refresh, which runs scripts, is refused to a browser client', async () => {
+		const reply = await send({ action: 'refresh', filePath: '/vault/a.md', agentId: 'agent-1' });
+		expect(reply).toMatchObject({
+			success: false,
+			error: 'Dataview refresh is available to maestro-cli only',
+		});
 	});
 
 	it('query runs the source against the note', async () => {
@@ -228,7 +248,7 @@ describe('dataview_command handler', () => {
 
 	it('wires renderer onChange and onTrustedRootsChange listeners once on CLI-first Dataview use', async () => {
 		const safeSend = vi.fn();
-		registerDataviewHandlers({ safeSend });
+		registerDataviewHandlers({ safeSend, getMainWindow: () => null });
 		client = createMockClient(true);
 
 		// CLI runs trust BEFORE any desktop IPC call has ever happened.

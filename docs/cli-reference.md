@@ -4598,6 +4598,24 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 | `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
 | `--json`       | Output as JSON (for scripting)                                       | -       |
 
+## `maestro-cli dataview rendered <file>`
+
+Show when a note's Dataview blocks were last rendered, and whether each output is still current
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
+## `maestro-cli dataview refresh <file>`
+
+Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
 ## `maestro-cli dataview tasks`
 
 List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)

@@ -45,7 +45,8 @@ function setState<T>(key: string, patch: Partial<ResourceState<T>>): void {
 	listeners.get(key)?.forEach((notify) => notify());
 }
 
-function subscribeKey(key: string, notify: () => void): () => void {
+/** Hear every change of a key's entry (data, error, fetching). Returns the unsubscribe function. */
+export function subscribeCachedResource(key: string, notify: () => void): () => void {
 	let set = listeners.get(key);
 	if (!set) {
 		set = new Set();
@@ -61,6 +62,31 @@ function subscribeKey(key: string, notify: () => void): () => void {
 /** The cached value for a key, if any (no fetch). */
 export function readCachedResource<T>(key: string): T | undefined {
 	return getState<T>(key).data;
+}
+
+/** Why the key's last fetch failed, or null. */
+export function cachedResourceError(key: string): string | null {
+	return getState(key).error;
+}
+
+/** Whether a fetch of the key is running, as its subscribers last heard. */
+export function isCachedResourceFetching(key: string): boolean {
+	return getState(key).fetching;
+}
+
+/** The fetch in flight for a key, settling when it lands or fails (never rejects); undefined when there is none. */
+export function cachedResourceFetch(key: string): Promise<void> | undefined {
+	return inflight.get(key)?.then(() => undefined);
+}
+
+/** Whether anything on screen reads the key now. */
+export function isCachedResourceWatched(key: string): boolean {
+	return listeners.has(key);
+}
+
+/** Put a value the caller already holds into the cache, as if a fetch had answered it. */
+export function writeCachedResource<T>(key: string, data: T): void {
+	setState<T>(key, { data, error: null, fetchedAt: Date.now() });
 }
 
 /**
@@ -144,7 +170,7 @@ export function useCachedResource<T>(
 	onErrorRef.current = options.onError;
 
 	const subscribe = useCallback(
-		(notify: () => void) => (key ? subscribeKey(key, notify) : () => {}),
+		(notify: () => void) => (key ? subscribeCachedResource(key, notify) : () => {}),
 		[key]
 	);
 	const state = useSyncExternalStore(subscribe, () => (key ? getState<T>(key) : EMPTY));

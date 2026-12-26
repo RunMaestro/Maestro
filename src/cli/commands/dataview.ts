@@ -12,6 +12,10 @@
 //   input that starts with `=` is an inline expression.
 // - `tasks` lists every task in an agent's vault through the Tasks modal's
 //   filters (`buildTaskBrowserQuery()`); `--print-query` prints the query alone.
+// - `rendered <file>` says when the note's blocks were last rendered and whether
+//   each output is still current; `refresh <file>` renders them all again, scripts
+//   included, in the app's window. They are the File Preview's Dataview time and
+//   its refresh button.
 // - `index status [<root>]` and `index rebuild <root>` read and reset an index.
 // - `trust <root>`, `untrust <root>`, and `trusted` edit and list the vaults
 //   whose DataviewJS blocks run without asking (D3). The CLI never runs a
@@ -30,6 +34,7 @@ import { ExitCode, exitWith } from '../exit-codes';
 import { resolveCliPath } from '../utils/parse';
 import { resolveOwningAgent } from '../utils/owning-agent';
 import { formatTextTable } from '../output/formatter';
+import { formatDateTime } from '../../shared/formatters';
 import { encoreDisabledCode, encoreDisabledMessage } from '../utils/encore-gate';
 import { normalizeTrustedRoot } from '../../shared/dataview/trust';
 import {
@@ -46,6 +51,8 @@ import type {
 	DataviewFileQueryResult,
 	DataviewIndexStatus,
 	DataviewInlineResult,
+	DataviewNoteRefreshResponse,
+	DataviewNoteRenderStatus,
 	DataviewQueryResponse,
 	DataviewResult,
 	DataviewTrustResponse,
@@ -331,6 +338,57 @@ export async function dataviewEval(
 		console.log(valueText(dv, result.value));
 	} else {
 		printResult(dv, result);
+	}
+	if (failed) exitWith(ExitCode.GeneralError);
+}
+
+function printNoteRender(filePath: string, status: DataviewNoteRenderStatus): void {
+	if (status.blocks.length === 0) {
+		console.log(`No dataview blocks in ${filePath}.`);
+		return;
+	}
+	const time = (at: number | null) => (at === null ? 'not rendered' : formatDateTime(at));
+	console.log(`Rendered: ${time(status.renderedAt)}`);
+	console.log(
+		formatTextTable(
+			['LINE', 'BLOCK', 'RENDERED', 'CURRENT'],
+			status.blocks.map((block) => [
+				String(block.line),
+				block.language,
+				time(block.renderedAt),
+				block.renderedAt === null ? '-' : block.current ? 'yes' : 'no',
+			]),
+			{ maxWidth: terminalWidth() }
+		)
+	);
+}
+
+/** `maestro-cli dataview rendered <file>`: when the note's kept output was rendered. */
+export async function dataviewRendered(file: string, options: DataviewCliOptions): Promise<void> {
+	const filePath = resolveCliPath(file);
+	const agentId = resolveNoteAgent(filePath, options);
+	const status = await send<DataviewNoteRenderStatus>('rendered', { filePath, agentId }, options);
+	if (options.json) console.log(JSON.stringify({ success: true, ...status }));
+	else printNoteRender(filePath, status);
+}
+
+/** `maestro-cli dataview refresh <file>`: render every block of the note again, whatever is kept. */
+export async function dataviewRefresh(file: string, options: DataviewCliOptions): Promise<void> {
+	const filePath = resolveCliPath(file);
+	const agentId = resolveNoteAgent(filePath, options);
+	const { problems, ...status } = await send<DataviewNoteRefreshResponse>(
+		'refresh',
+		{ filePath, agentId },
+		options
+	);
+	const failed = problems.length > 0;
+	if (options.json) {
+		console.log(JSON.stringify({ success: !failed, ...status, problems }));
+	} else {
+		printNoteRender(filePath, status);
+		for (const { language, line, message } of problems) {
+			console.error(`Error: ${language} block (line ${line}): ${message}`);
+		}
 	}
 	if (failed) exitWith(ExitCode.GeneralError);
 }

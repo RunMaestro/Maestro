@@ -137,6 +137,7 @@ import {
 	useDataviewEnabled,
 	type DataviewDocumentScope,
 } from '../Markdown/components/DataviewDocumentContext';
+import { useDataviewNoteRender } from '../../hooks/file/useDataviewNoteRender';
 import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
 import type { PluggableList } from 'unified';
 import { useFileReview } from './useFileReview';
@@ -1337,7 +1338,10 @@ export const FilePreview = React.memo(
 			};
 		}, [dataviewEnabled, dataviewSurface]);
 		const dataviewFilePath = file?.path;
-		const dataviewContentHash = useDataviewContentHash(markdownSource, dataviewEnabled);
+		const dataviewContentHash = useDataviewContentHash(
+			isMarkdown ? (file?.content ?? '') : '',
+			dataviewEnabled
+		);
 		const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 			if (!dataviewEnabled || !sessionId || !dataviewFilePath) return null;
 			return {
@@ -1358,6 +1362,11 @@ export const FilePreview = React.memo(
 			stableToggleTask,
 			dataviewContentHash,
 		]);
+		// Starts every Dataview block of the note, and times them for the header.
+		const dataviewRender = useDataviewNoteRender(
+			isMarkdown ? dataviewScope : null,
+			file?.content ?? ''
+		);
 
 		// Memoize ReactMarkdown components to prevent infinite render loops
 		// The img component was causing loops because MarkdownImage useEffect sets state,
@@ -2530,6 +2539,7 @@ export const FilePreview = React.memo(
 					hasChanges={hasChanges}
 					isSaving={isSaving}
 					fileStats={fileStats}
+					dataviewRender={dataviewRender}
 					tokenCount={tokenCount}
 					taskCounts={taskCounts}
 					showStatsBar={showStatsBar}

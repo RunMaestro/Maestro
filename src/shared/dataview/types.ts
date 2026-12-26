@@ -308,6 +308,8 @@ export type DataviewCommandAction =
 	| 'queryFile'
 	| 'status'
 	| 'rebuild'
+	| 'rendered'
+	| 'refresh'
 	| 'trust'
 	| 'untrust'
 	| 'trusted';

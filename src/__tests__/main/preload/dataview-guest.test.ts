@@ -3,8 +3,8 @@
 /**
  * @file dataview-guest.test.ts
  * @description The bridge-only preload of DataviewJS guests (src/main/preload/dataview-guest.ts, D4). It
- * forwards to-host envelopes from the page's own window to the host and nothing else, lets `open.link` and
- * `toggle.task` through only for a real click (one each, while its activation lasts), relays host messages
+ * forwards to-host envelopes from the page's own window to the host and nothing else, lets `open.link`,
+ * `toggle.task`, and `run.live` through only for a real click (one each, while its activation lasts), relays host messages
  * into the page, applies the theme in the isolated world, and exposes nothing on `window`.
  */
 
@@ -84,10 +84,11 @@ describe('dataview-guest preload: guest to host', () => {
 		expect(sendToHost).not.toHaveBeenCalled();
 	});
 
-	it('drops open.link and toggle.task that no click is behind', () => {
+	it('drops open.link, toggle.task, and run.live that no click is behind', () => {
 		activation.isActive = true;
 		post(toHost(openLink));
 		post(toHost(toggleTask));
+		post(toHost({ type: 'run.live' }));
 		expect(sendToHost).not.toHaveBeenCalled();
 	});
 

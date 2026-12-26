@@ -30,6 +30,10 @@ import type {
 } from '../../shared/dataview/types';
 import type { SandboxSnapshotPayload } from '../../shared/dataview/sandboxProtocol';
 import type {
+	DataviewNoteRefreshOutcome,
+	DataviewNoteRefreshRequest,
+	DataviewRenderCacheCheckRequest,
+	DataviewRenderCacheHit,
 	DataviewRenderCacheKey,
 	DataviewRenderCachePutRequest,
 } from '../../shared/dataview/renderCache';
@@ -50,7 +54,13 @@ export function createDataviewApi() {
 		status: (request?: DataviewStatusRequest): Promise<DataviewIndexStatus[]> =>
 			ipcRenderer.invoke('dataview:status', request ?? {}),
 		/** A block's cached output for exactly this content of the note, or null (desktop only). */
-		renderCacheGet: invoke<[request: DataviewRenderCacheKey], unknown>('renderCacheGet'),
+		renderCacheGet: invoke<[request: DataviewRenderCacheKey], DataviewRenderCacheHit | null>(
+			'renderCacheGet'
+		),
+		/** The index revision a cached output is current at, or null once the vault changed since (desktop only). */
+		renderCacheCheck: invoke<[request: DataviewRenderCacheCheckRequest], number | null>(
+			'renderCacheCheck'
+		),
 		/** Keep a block's output for this content of the note; false when it was too large (desktop only). */
 		renderCachePut: invoke<[request: DataviewRenderCachePutRequest], boolean>('renderCachePut'),
 		/** Drop a root's cache and index it again; resolves once the full scan has finished. */
@@ -77,6 +87,14 @@ export function createDataviewApi() {
 		/** Fires when an open index changes (DV-7). Returns the unsubscribe function. */
 		onChanged: (handler: (event: DataviewChangeEvent) => void): (() => void) =>
 			subscribeIpc('dataview:changed', handler),
+		/** Main asks this window to refresh a note (`maestro-cli dataview refresh`). Returns the unsubscribe function. */
+		onRefreshNote: (
+			handler: (request: DataviewNoteRefreshRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('dataview:refreshNote', handler),
+		/** Answer an `onRefreshNote` request. */
+		sendRefreshNoteResult: (responseChannel: string, outcome: DataviewNoteRefreshOutcome): void => {
+			ipcRenderer.send(responseChannel, outcome);
+		},
 	};
 }
 
