@@ -315,6 +315,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function replayThroughCli(recording: TurnRecording): Promise<AgentResult> {
 	const controller = new AbortController();
+	const spawned = Promise.withResolvers<void>();
+	mockSpawn.mockImplementationOnce(() => {
+		spawned.resolve();
+		return mockChild;
+	});
 	const resultPromise = spawnAgent(
 		recording.toolType,
 		'/project',
@@ -322,10 +327,10 @@ async function replayThroughCli(recording: TurnRecording): Promise<AgentResult> 
 		recording.agentSessionIdBeforeStart,
 		{ signal: controller.signal }
 	);
-	// Wait for the spawn itself, not a fixed number of ticks: some agents load a
-	// module on demand first (Antigravity's step store), and output emitted
-	// before the spawn reaches no listener.
-	await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
+	// Wait for the spawn itself, however long it takes: some agents load a module
+	// on demand first (Antigravity's step store), and output emitted before the
+	// spawn reaches no listener. A turn that ends without one fails its own checks.
+	await Promise.race([spawned.promise, resultPromise]);
 	await tick();
 
 	for (const chunk of recording.chunks) mockStdout.emit('data', Buffer.from(chunk));
