@@ -3,9 +3,10 @@
  * one for an agent or a group where it differs.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-	allowsSharing,
+	sharingVerdict,
+	unreadTexts,
 	draftLines,
 	MAX_INSTRUCTION_CHARS,
 	STARTER_INSTRUCTIONS,
@@ -28,33 +29,50 @@ export type InstructionSubject = 'everything' | { agentId: string } | { groupId:
 export interface InstructionsState {
 	saved: PianolaInstructions | null;
 	error: string | null;
+	/** A model is reading what a saved text says about pushing. */
+	checking: boolean;
 	save: (subject: InstructionSubject, text: string) => Promise<boolean>;
 }
 
 export function useInstructions(): InstructionsState {
 	const [saved, setSaved] = useState<PianolaInstructions | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [checking, setChecking] = useState(false);
+	const live = useRef(true);
+	/** Show the texts, and have the ones read that nobody has read for pushing yet. */
+	const show = useCallback(async (next: PianolaInstructions) => {
+		if (!live.current) return;
+		setSaved(next);
+		if (unreadTexts(next).length === 0) return;
+		setChecking(true);
+		const read = await window.maestro.pianola.checkInstructions().catch(() => null);
+		if (!live.current) return;
+		if (read) setSaved(read);
+		setChecking(false);
+	}, []);
 	useEffect(() => {
-		let live = true;
-		window.maestro.pianola.getInstructions().then(
-			(next) => live && setSaved(next),
-			(cause: unknown) => live && setError(ipcErrorMessage(cause))
-		);
+		live.current = true;
+		window.maestro.pianola.getInstructions().then(show, (cause: unknown) => {
+			if (live.current) setError(ipcErrorMessage(cause));
+		});
 		return () => {
-			live = false;
+			live.current = false;
 		};
-	}, []);
-	const save = useCallback(async (subject: InstructionSubject, text: string) => {
-		setError(null);
-		try {
-			setSaved(await window.maestro.pianola.setInstructions(subject, text));
-			return true;
-		} catch (cause) {
-			setError(ipcErrorMessage(cause));
-			return false;
-		}
-	}, []);
-	return { saved, error, save };
+	}, [show]);
+	const save = useCallback(
+		async (subject: InstructionSubject, text: string) => {
+			setError(null);
+			try {
+				void show(await window.maestro.pianola.setInstructions(subject, text));
+				return true;
+			} catch (cause) {
+				setError(ipcErrorMessage(cause));
+				return false;
+			}
+		},
+		[show]
+	);
+	return { saved, error, checking, save };
 }
 
 export function InstructionField({
@@ -87,42 +105,65 @@ export function InstructionField({
 	);
 }
 
-const SHARING_WORDS = 'Push feature branches and open pull requests when the work is done.';
+const MENTIONS_SHARING = /\b(?:push\w*|branch(?:es)?|pull requests?|prs?|merge requests?)\b/i;
 
 /**
- * Whether the words in a field allow pushing, said while they are typed. A permission is
- * only taken from a plain sentence, so a wording that means yes to a person can be a no.
+ * What a text allows about pushing, in words, beside the box it stands in. Every saved text
+ * is read once for that. `words` is what the box holds now, `saved` what counts.
  */
 export function SharingNote({
+	instructions,
+	checking,
 	words,
+	saved,
 	quiet,
-	unsaved,
 }: {
+	instructions: PianolaInstructions;
+	/** A model is reading a text that was just saved. */
+	checking: boolean;
 	words: string;
+	/** Null until the person accepted a text. */
+	saved: string | null;
+	/** Only speak up when this text is about pushing. */
 	quiet?: boolean;
-	/** Nobody accepted this text yet, so it allows nothing until it is saved. */
-	unsaved?: boolean;
 }) {
-	const mentions = /\b(?:push\w*|branch(?:es)?|pull requests?|prs?|merge requests?)\b/i.test(words);
-	if (allowsSharing(words))
-		return quiet ? null : (
-			<p className="pnl-meta mt-2" role="status">
-				{unsaved ? 'Once you save them, these' : 'These'} words allow Pianola to push a branch that
-				a chat made for itself, and to open its pull request. Every other push comes to you.
-			</p>
+	const say = (text: string) => (
+		<p className="pnl-meta mt-2" role="status">
+			{text}
+		</p>
+	);
+	const text = words.trim();
+	const verdict = sharingVerdict(instructions, text);
+	if (saved === null || text !== saved.trim()) {
+		if (verdict?.allows === 'yes')
+			return say(
+				'With these words Pianola may push feature branches and open pull requests. Every other push comes to you.'
+			);
+		return !text || (quiet && !MENTIONS_SHARING.test(text))
+			? null
+			: say('Once you save this, Pianola reads whether it may push, and says so here.');
+	}
+	if (!verdict)
+		return say(
+			checking
+				? 'Reading whether this allows pushing.'
+				: 'No model has read yet whether this allows pushing. Until then, every push comes to you.'
 		);
-	if (!mentions)
-		return quiet ? null : (
-			<p className="pnl-meta mt-2" role="status">
-				Pushing and pull requests come to you. To allow them, add: {SHARING_WORDS}
-			</p>
+	if (verdict.allows === 'yes')
+		return say(
+			'Pianola may push feature branches and open pull requests. Every other push comes to you.'
 		);
+	if (verdict.allows === 'silent')
+		return quiet
+			? null
+			: say(
+					'Nothing here is about pushing, so pushes and pull requests come to you. You can add: Push feature branches and open pull requests when the work is done.'
+				);
 	return (
 		<div className="mt-2">
 			<Notice tone="warning">
-				This wording does not allow Pianola to push. It takes a plain sentence, and anything added
-				about pushing or pull requests counts as a condition. To allow it, write only this about
-				them: {SHARING_WORDS}
+				Pianola may not push
+				{verdict.quote ? `, because you wrote: \u201c${verdict.quote}\u201d` : ''}.
 			</Notice>
 		</div>
 	);
@@ -198,7 +239,7 @@ function SavedField({
 }
 
 export function Instructions({
-	state: { saved, error, save },
+	state: { saved, error, checking, save },
 	decisions,
 	driven,
 	canEdit,
@@ -258,7 +299,14 @@ export function Instructions({
 					disabled={!canEdit}
 					onSave={(text) => save('everything', text)}
 					unsaved={saved.everywhere === null}
-					note={(text) => <SharingNote words={text} unsaved={saved.everywhere === null} />}
+					note={(text) => (
+						<SharingNote
+							instructions={saved}
+							checking={checking}
+							words={text}
+							saved={saved.everywhere}
+						/>
+					)}
 				/>
 				{error && (
 					<div className="mt-3">
@@ -308,7 +356,15 @@ export function Instructions({
 									rows={2}
 									disabled={!canEdit}
 									onSave={(next) => save(subject, next)}
-									note={(next) => <SharingNote quiet words={`${everywhere}\n${next}`} />}
+									note={(next) => (
+										<SharingNote
+											quiet
+											instructions={saved}
+											checking={checking}
+											words={next}
+											saved={text}
+										/>
+									)}
 									onRemove={() => void save(subject, '')}
 								/>
 							</div>
@@ -323,7 +379,15 @@ export function Instructions({
 									rows={2}
 									placeholder="Added to the ones above. Where they disagree, these win."
 									disabled={false}
-									note={(text) => <SharingNote quiet words={`${everywhere}\n${text}`} />}
+									note={(text) => (
+										<SharingNote
+											quiet
+											instructions={saved}
+											checking={checking}
+											words={text}
+											saved=""
+										/>
+									)}
 									onSave={async (text) => {
 										const id = added.key.slice(2);
 										const ok = await save(

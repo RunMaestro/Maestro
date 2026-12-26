@@ -48,6 +48,7 @@ const says = (over: Partial<TurnReading> = {}): TurnReading => ({
 	question: '',
 	open: '',
 	limits: '',
+	harm: '',
 	step: 'add the test',
 	outside: '',
 	effect: 'none',
@@ -88,7 +89,7 @@ function setUp({
 			.map(({ role, content, timestamp }) => ({ role, content, timestamp })),
 		observedHigh: false,
 		instructions: '',
-		sharing: '',
+		sharing: false,
 		cwd: null,
 		branchOwner: { since: 0 },
 		...context,
@@ -238,6 +239,20 @@ describe('keeping an agent going', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('hands the chat over when its next message could not be sent', async () => {
+		const { actions, driver } = setUp({
+			reply: 'The first part is in.',
+			reading: says({ outcome: 'send', kind: 'continue', message: 'Go on with the rest.' }),
+		});
+		actions.send.mockResolvedValue('Renderer refused the decision message');
+		driver.take('d');
+		await vi.waitFor(() => expect(actions.notify).toHaveBeenCalledTimes(1));
+		expect(actions.settle.mock.calls.at(-1)![0]).toMatchObject({
+			drive: { outcome: 'person', stuck: true },
+			lifecycle: { status: 'waiting_human' },
+		});
 	});
 
 	it('hands over a turn that Pianola stopped, without reading it', async () => {

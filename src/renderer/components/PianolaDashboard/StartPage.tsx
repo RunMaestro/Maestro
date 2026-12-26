@@ -4,7 +4,7 @@
  */
 
 import { useState } from 'react';
-import { STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
+import { NO_INSTRUCTIONS, STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
@@ -107,7 +107,7 @@ export function StartPage({
 						disabled={busy}
 						onChange={setWords}
 					/>
-					<SharingNote words={words} />
+					<SharingNote instructions={NO_INSTRUCTIONS} checking={false} words={words} saved={null} />
 					<p className="pnl-soft mt-2">
 						{ALWAYS_YOURS}
 						{pianola &&

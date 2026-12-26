@@ -7,6 +7,7 @@
  * here ends with the turn, and nothing here ever gives an agent more than it had.
  */
 
+import * as path from 'path';
 import type { SpawnProcessConfig } from '../ipc/handlers/process/spawn-types';
 import type { PermissionDecision, RelaySpawnBinding } from '../permission-relay/types';
 import type { ProcessManager } from '../process-manager';
@@ -14,11 +15,14 @@ import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/na
 import type { SharePermission } from '../../shared/pianola/turn/action-risk';
 import {
 	commandHardStop,
+	fileHardStop,
 	needsPermission,
 	protectionOf,
 } from '../../shared/pianola/turn/tool-guard';
+import { programsIn } from '../../shared/pianola/turn/shell-text';
 import { getPrompt } from '../prompt-manager';
 import { logger } from '../utils/logger';
+import { gitAliases, hookStopOf } from './pianola-git';
 import { lookUp } from './pianola-look-up';
 import { readDecisions } from './pianola-store-main';
 
@@ -36,7 +40,7 @@ interface DrivenTurn {
 }
 
 const LEFT_TO_THE_PERSON =
-	'Maestro refused this call. This step is for the person, who is away. Do not try it another way. Finish what does not need it, then stop and say in one sentence what is left for them.';
+	'Maestro refused this call. This step is for the person, who is away. Do not try it another way. If only a part of a longer command is risky, run the rest without it. Finish what does not need it, then stop and say in one sentence what is left for them.';
 
 const running = new Map<string, DrivenTurn>();
 /** The command a chat's last driven turn was stopped at, until its next turn starts. */
@@ -107,7 +111,14 @@ export async function decideDrivenPermission(
 ): Promise<PermissionDecision | null> {
 	const turn = running.get(binding.sessionId);
 	if (!turn?.guard || tool === 'AskUserQuestion') return null;
-	const why = needsPermission(tool, input, turn) ?? (await scriptHardStop(turn, input, true));
+	const at = folderOf(turn, input);
+	const why =
+		at === null
+			? 'a command in another folder'
+			: (needsPermission(tool, input, {
+					...turn,
+					aliases: turn.local ? await gitAliases(path.join(turn.cwd, at)) : {},
+				}) ?? (await scriptHardStop(turn, input, true)));
 	logger.info(why ? 'Left to the person' : 'Allowed', LOG_CONTEXT, { tool });
 	if (!why) return { behavior: 'allow', updatedInput: input };
 	// Oh My Pi waits half a minute, which is too short for a person. The agent says what is
@@ -115,17 +126,32 @@ export async function decideDrivenPermission(
 	return turn.guard === 'blocks' ? { behavior: 'deny', message: LEFT_TO_THE_PERSON } : null;
 }
 
-/** What a script behind a command does, when it can be found. */
+/** Where a call runs, seen from the agent's folder. Null when that is outside of it. */
+function folderOf(turn: DrivenTurn, input: Record<string, unknown>): string | null {
+	const cwd = input.cwd ?? input.workdir;
+	if (typeof cwd !== 'string' || !cwd) return '.';
+	const at = path.relative(turn.cwd, path.resolve(turn.cwd, cwd)).replace(/\\/g, '/');
+	return at.startsWith('..') || path.isAbsolute(at) ? null : at || '.';
+}
+
+/** What the scripts and hooks behind a call do, when they can be found. */
 async function scriptHardStop(
 	turn: DrivenTurn,
 	input: Record<string, unknown>,
 	strict: boolean
 ): Promise<string | null> {
 	const command = input.command ?? input.cmd ?? input.script;
-	if (typeof command !== 'string' || !turn.local) return null;
-	const { shown, unclear } = await lookUp(turn.cwd, `\`\`\`\n${command}\n\`\`\``);
-	for (const { file, content } of shown) {
-		const stop = commandHardStop(content, turn.share);
+	const code = input.code;
+	const commands =
+		typeof command === 'string' ? [command] : typeof code === 'string' ? programsIn(code) : [];
+	const at = folderOf(turn, input);
+	if (commands.length === 0 || !turn.local || at === null) return null;
+	const text = [...(at === '.' ? [] : [`cd ${at}`]), ...commands].join(' && ');
+	const hook = await hookStopOf(text, turn.cwd, turn.share);
+	if (hook) return hook;
+	const { shown, unclear } = await lookUp(turn.cwd, `\`\`\`\n${text}\n\`\`\``);
+	for (const { file, content, imported } of shown) {
+		const stop = fileHardStop(file, content, turn.share, imported);
 		if (stop) return `${stop} (${file})`;
 	}
 	return strict && unclear.length > 0 ? `${unclear[0].command}. ${unclear[0].why}` : null;

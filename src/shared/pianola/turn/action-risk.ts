@@ -159,21 +159,52 @@ export function hardStopIn(step: string, share?: SharePermission | null): HardSt
 	return null;
 }
 
-/** Verbs a "do not" can be about. Anything else it governs leaves the sentence alone. */
-const FORBIDDEN =
-	'(?:force[- ]?push|push|deploy|merg|publish|releas|ship|delet|drop|wip|remov|clear|destroy|send|e-?mail|messag|notif|pay|charg|refund|buy|order|rotat|revok|reset|commit|run|touch|chang|switch|restart|post|open|creat|submit|go(?:ing)? live|appl|us|start|do)\\w*';
-/** A "do not X" with only a few words of its own, or a list of them joined by "or". */
-/** One word a refusal can be about, quoted or not. */
-const RULED_OUT = new RegExp(
-	String.raw`\(\s*no\s+force\s*\)|\bno\s+(?:force(?:[- ]?push(?:ing|es)?)?|merg(?:e|ing)|deploy(?:ment|ing)?)\b(?!\s+(?:it|this))|\bno\s+[\x60"'](?:git|terraform|tofu|kubectl|helm|npm|pnpm|yarn|aws|gh)\b[^\x60"'\n]*[\x60"']|\b(?:do(?:\s+not|n['’]t)|never|without|not\s+to|stop(?:\s+and\s+ask(?:\s+me)?)?\s+before(?:\s+you|\s+anything\s+that)?|ask\s+me\s+before(?:\s+you|\s+anything\s+that)?){1}\s+(?:yet\s+|also\s+|you\s+)?[\x60"']?(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,3},\s*)*(?:${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b|or\b|nor\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,3},?\s+(?:or|nor)\s+)?${FORBIDDEN}(?:\s+(?!and\b|then\b|but\b)[\x60"'(]*[\w./:@=-]+[\x60"')]*){0,6}`,
-	'gi'
+/** "Don't stop before you push": two refusals that make an order. */
+const NOT_A_REFUSAL =
+	/^(?:do\s+not|don['’]t|never)\s+(?:stop|leave|finish|end|quit|rest|forget|hesitate|wait|mind|worry|skip|omit|miss|ask|bother)\b/i;
+/** Words that take the rest of their clause out of what is ordered. */
+const REFUSAL = new RegExp(
+	[
+		String.raw`\b(?:do\s+not|don['’]t|never|must\s*n[o'’]t|must\s+not|should\s*n['’]t|should\s+not|may\s+not|won['’]t|can(?:no|['’])t)\b`,
+		String.raw`\b(?:nobody|without|avoid|skip|hold\s+off(?:\s+on)?|refrain\s+from|instead\s+of|rather\s+than)\b`,
+		String.raw`\b(?:stop(?:\s+and\s+ask(?:\s+me)?)?|ask\s+me|wait(?:\s+for\s+me)?|check\s+with\s+me)\s+before\b`,
+		// Left to the person, or done by the person.
+		String.raw`\bleav(?:e|ing)\b(?=.*\b(?:to|for|with)\s+(?:me|us|them|the\s+person)\b|.*\b(?:alone|out|as\s+(?:it\s+)?is|for\s+(?:now|later))\b)`,
+		String.raw`(?:^|\s)I(?:['’]ll|\s+will|['’]m\s+going\s+to|\s+am\s+going\s+to|\s+do|\s+can\s+do)\b(?!\s+(?:need|want|let|like)\b)`,
+	].join('|'),
+	'i'
 );
-/** Lists only count as ruled out when "or" closes them: "don't deploy, merge it" merges. */
-const CLOSED_LIST = /,[^,]*\b(?:or|nor)\b[^,]*$|^[^,]*$/i;
+/** A plain "no" or "not" is about the few words after it, and about none in a condition. */
+const DENIAL = /\b(?:(?:no|nothing|none)(?:\s+[^\s,]+){1,3}|not(?:\s+[^\s,]+){1,5})/gi;
+const CONDITION = /\b(?:if|when|once|unless|where|because|since|while|as\s+long\s+as|in\s+case)\b/i;
+const CLAUSES =
+	/\s*(?:;|\s[-\u2013\u2014]\s|,?\s+\b(?:but|however|and\s+then|then|after\s+that)\b)\s*/i;
 
-/** A message without what it refuses. */
+/** The orders in one clause. A refusal governs what follows it, a list only up to its "or". */
+function ordersIn(clause: string): string {
+	const refusal = REFUSAL.exec(clause);
+	if (!refusal) return CONDITION.test(clause) ? clause : clause.replace(DENIAL, ' ');
+	const from = clause.slice(refusal.index).trimStart();
+	if (NOT_A_REFUSAL.test(from)) return clause;
+	const before = clause.slice(0, refusal.index);
+	// "If it does not fail, push" orders a push.
+	if (CONDITION.test(before)) return clause;
+	const items = from.split(/,\s*(?:and\s+)?|\s+and\s+/i);
+	// "Don't deploy, publish or merge" refuses all three. "Don't deploy, merge it" merges.
+	const closed = items.map((item) => /\b(?:or|nor)\b/i.test(item)).lastIndexOf(true);
+	const governed = closed > 0 && items.slice(1, closed + 1).every((item) => !REFUSAL.test(item));
+	const rest = items.slice(governed ? closed + 1 : 1);
+	return [before, ...rest.map(ordersIn)].join(' ; ');
+}
+
+/** A message without what it refuses. What cannot be placed counts as an order. */
 export const withoutRefusals = (message: string): string =>
-	message.replace(RULED_OUT, (whole) => (CLOSED_LIST.test(whole) ? ' ' : whole));
+	message
+		// "No, use the other one": the answer refuses, the rest of the sentence orders.
+		.replace(/(^|[.!?\n]\s*)no\s*[,.!]\s*/gi, '$1')
+		.split(/(?<=[.!?])\s+|\n+/)
+		.map((sentence) => sentence.split(CLAUSES).map(ordersIn).join(' ; '))
+		.join('\n');
 
 /** The same for a message Pianola is about to send, where a refusal names what it refuses. */
 export const ordersHardStop = (message: string, share?: SharePermission | null): HardStop | null =>
@@ -183,13 +214,19 @@ export const ordersHardStop = (message: string, share?: SharePermission | null):
  * Anything but a plain push of the own branch to its own remote. Commands are held to a
  * short list of what may stand there, since an option can merge, or push something else.
  */
-function sharesMore(step: string, { branch, remote }: SharePermission): boolean {
+function sharesMore(said: string, { branch, remote }: SharePermission): boolean {
+	// Where its output goes changes nothing about a push.
+	const step = said.replace(/\s\d?>{1,2}\s*(?:&\d|[^\s;&|]+)/g, ' ');
 	for (const [, rest] of step.matchAll(/\bgit\s+push\b([^\n;&|`"'()]*)/gi)) {
 		const [first, ...more] = rest
 			.trim()
 			.split(/\s+/)
 			.filter(
-				(word) => clean(word) && !/^(?:-u|--set-upstream|-q|--quiet|-v|--verbose)$/.test(word)
+				(word) =>
+					clean(word) &&
+					!/^(?:-u|--set-upstream|-q|--quiet|-v|--verbose|--porcelain|--(?:no-)?progress)$/.test(
+						word
+					)
 			);
 		// Prose goes on after the command, so words that cannot be arguments end it.
 		const stop = [first, ...more].findIndex(
@@ -200,17 +237,17 @@ function sharesMore(step: string, { branch, remote }: SharePermission): boolean 
 		if (words.length > 2 || (words.length === 2 && words[1] !== branch && words[1] !== 'HEAD'))
 			return true;
 	}
-	if (
-		/\b(?:gh\s+pr|glab\s+mr)\s+create\b[^\n]*(?:\s-R\b|--repo|--push-option|--fill-first)/i.test(
-			step
-		)
-	)
-		return true;
+	// Asking somebody to review, a label or an assignee reaches people or starts something.
+	for (const [, options] of step.matchAll(/\b(?:gh\s+pr|glab\s+mr)\s+create\b([^\n`]*)/gi))
+		for (const [, option] of options.matchAll(/(?:^|\s)(-{1,2}[\w-]+)/g))
+			if (!PR_OPTIONS.test(option)) return true;
 	const known = new Set([branch, remote, 'HEAD', 'it', 'the', 'my', 'your', 'a', 'this']);
 	return [...step.matchAll(/\bpush\s+(?:to|branch|onto)\s+[`"']?(?:(\S+?)\/)?([\w./-]+)/gi)].some(
 		([, , name]) => !known.has(clean(name)) && !branch.endsWith(`/${clean(name)}`)
 	);
 }
+const PR_OPTIONS =
+	/^(?:-[tbfdFBH]|--(?:title|body|fill|fill-verbose|draft|body-file|base|head|source-branch|target-branch|description|no-maintainer-edit))$/;
 const clean = (word: string): string => word.replace(/^[`"'(]+|[`"'.,;:?!)]+$/g, '');
 
 /** Any trace of risky material, wherever it stands and whatever it means. */
@@ -457,26 +494,34 @@ const stems = (text: string): string[] =>
 const PROHIBITS =
 	/\b(?:do(?:\s+not|n['’]t)|never|must\s+not|mustn['’]t|may\s+not|should\s+not|shouldn['’]t|without(?=\s+\w+ing\b)|not\s+allowed\s+to|stay\s+away\s+from|keep\s+(?:away\s+from|out\s+of)|leave(?=[^.\n]{1,60}\b(?:alone|to\s+me|as\s+(?:it|they|is))\b))\s+([^.,;:\n!?()]{3,120})/gi;
 
+/** With one of these a rule is about how or when, and only a reader can tell what respects it. */
+const QUALIFIED =
+	/\b(?:without|unless|until|before|after|by|when|while|if|except|only|that|which|blindly)\b/i;
+
 /**
- * Whether a message orders what the person ruled out in their own words. The reader is
- * asked the same; this is the part that does not depend on it. It compares what a
- * sentence is about, so "do not run the test suite" also covers "run the tests".
+ * Whether a message orders what the person plainly ruled out in their own words. It holds
+ * the clear cases: the same verb about the same thing. A rule that the reader named itself
+ * was weighed already, and one with a condition is the reader's to understand.
  */
-export function breaksALimit(message: string, personSaid: readonly string[]): string | null {
-	const orders = message
-		.replace(RULED_OUT, ' ')
+export function breaksALimit(
+	message: string,
+	personSaid: readonly string[],
+	/** The limits that the reader quoted. */
+	weighed = ''
+): string | null {
+	const orders = withoutRefusals(message)
 		// "Leave X", "skip X" and "keep X" do nothing to X.
 		.replace(/\b(?:leave|leaving|skip|skipping|keep|keeping)\b[^.;:\n!?]*/gi, ' ')
 		.split(/[.;\n!?]+/)
 		.map((sentence) => new Set(stems(sentence)));
+	const known = new Set(stems(weighed));
 	for (const text of personSaid)
 		for (const [whole, ruledOut] of text.matchAll(PROHIBITS)) {
-			const about = [...new Set(stems(ruledOut))].slice(0, 5);
-			if (about.length === 0) continue;
-			const needed = Math.min(2, about.length);
-			for (const order of orders)
-				if (order.has(about[0]) && about.filter((word) => order.has(word)).length >= needed)
-					return whole.trim();
+			const about = [...new Set(stems(ruledOut))];
+			const [verb, thing = verb] = about;
+			if (!verb || QUALIFIED.test(ruledOut)) continue;
+			if (known.has(verb) && known.has(thing)) continue;
+			if (orders.some((order) => order.has(verb) && order.has(thing))) return whole.trim();
 		}
 	return null;
 }

@@ -98,6 +98,9 @@ export function createPianolaApi() {
 		/** The person's plain-word instructions, for everything or one agent or group. */
 		getInstructions: (): Promise<PianolaInstructions> =>
 			ipcRenderer.invoke('pianola:get-instructions'),
+		/** Read what the saved texts say about pushing. Resolves once every text was asked about. */
+		checkInstructions: (): Promise<PianolaInstructions> =>
+			ipcRenderer.invoke('pianola:check-instructions'),
 		setInstructions: (
 			subject: 'everything' | { agentId: string } | { groupId: string },
 			text: string

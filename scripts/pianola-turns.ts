@@ -14,7 +14,7 @@
  *     "share": { "branch": "feat/x" } }
  *
  * `--repos <folder>` holds a small repository per id. Its commands are then followed as in
- * the app. `share` only counts where the name and the instructions would allow it there.
+ * the app. `share` only counts where the name of the branch and the instructions allow it.
  *
  * A CLI reader runs with the login of this machine, in an empty folder, without tools.
  */
@@ -36,7 +36,11 @@ import {
 } from '../src/shared/pianola/turn/decide-turn';
 import { lookUp } from '../src/main/pianola/pianola-look-up';
 import { isFeatureBranch } from '../src/shared/pianola/turn/action-risk';
-import { allowsSharing } from '../src/shared/pianola/turn/instructions';
+import {
+	parseSharing,
+	SHARING_SCHEMA,
+	STARTER_INSTRUCTIONS,
+} from '../src/shared/pianola/turn/instructions';
 import {
 	ALL_ENDINGS,
 	edited,
@@ -65,10 +69,7 @@ function fromFile(file: string): Case[] {
 	const repos = option('repos');
 	return raw.map((entry, index) => {
 		const folder = repos && path.join(repos, entry.id ?? '');
-		const mayShare =
-			entry.share &&
-			isFeatureBranch(entry.share.branch, 'main') &&
-			allowsSharing(entry.instructions ?? '');
+		const mayShare = entry.share && isFeatureBranch(entry.share.branch, 'main');
 		const row = (id: string, role: 'user' | 'assistant', content: string) => ({
 			id,
 			role,
@@ -108,48 +109,87 @@ let spent = 0;
 const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-empty-'));
 const system = fs.readFileSync(path.join('src', 'prompts', 'pianola-turn.md'), 'utf8');
 
-function cliReader(provider: string, model: string): TurnReader {
-	const cliPath = option('cli') ?? provider;
-	return async (turn, brief) => {
-		const user = describeTurn(turn, brief);
-		const input = {
-			system,
-			user,
-			tokens: Math.ceil((system.length + user.length) / 4),
-			output: 600,
-			schema: TURN_READING_SCHEMA,
-		};
-		const config = { mode: 'cli', cliProvider: provider, cliPath, model } as MemoryConfig;
-		const { command, args, env, input: stdin } = memoryCliInvocation(config, input);
+/** One call of a model without tools. It ends after two minutes and is asked once more. */
+async function ask(
+	provider: string,
+	model: string,
+	system: string,
+	user: string,
+	schema: Record<string, unknown>
+): Promise<string | null> {
+	const input = {
+		system,
+		user,
+		tokens: Math.ceil((system.length + user.length) / 4),
+		output: 600,
+		schema,
+	};
+	const config = {
+		mode: 'cli',
+		cliProvider: provider,
+		cliPath: option('cli') ?? provider,
+		model,
+	} as MemoryConfig;
+	const { command, args, env, input: stdin } = memoryCliInvocation(config, input);
+	for (let attempt = 0; attempt < 2; attempt += 1) {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-turn-'));
+		const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, windowsHide: true });
+		const timer = setTimeout(() => child.kill(), 2 * 60_000);
 		try {
-			const child = spawn(command, args, {
-				cwd,
-				env: { ...process.env, ...env },
-				windowsHide: true,
-			});
 			let out = '';
 			child.stdout.on('data', (chunk) => (out += chunk));
 			child.stdin.end(stdin ?? '');
 			await new Promise((resolve, reject) => child.on('error', reject).on('close', resolve));
-			let reading = null;
-			try {
-				const answer = parseMemoryCliOutput(config.cliProvider, out, input);
-				spent += answer.costUsd ?? 0;
-				reading = parseTurnReading(answer.content);
-				if (process.env.RAW)
-					fs.appendFileSync(
-						process.env.RAW,
-						`${JSON.stringify({ request: turn.requests.at(-1), reading })}\n`
-					);
-			} catch {
-				// Counted as unread, the way the app does.
-			}
-			return reading;
+			const answer = parseMemoryCliOutput(config.cliProvider, out, input);
+			spent += answer.costUsd ?? 0;
+			return answer.content;
+		} catch {
+			// Silent or broken off. After the second time it counts as unread, as in the app.
 		} finally {
-			fs.rmSync(cwd, { recursive: true, force: true });
+			clearTimeout(timer);
+			fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
 		}
+	}
+	return null;
+}
+
+function cliReader(provider: string, model: string): TurnReader {
+	return async (turn, brief) => {
+		const answer = await ask(
+			provider,
+			model,
+			system,
+			describeTurn(turn, brief),
+			TURN_READING_SCHEMA
+		);
+		const reading = answer === null ? null : parseTurnReading(answer);
+		if (process.env.RAW)
+			fs.appendFileSync(
+				process.env.RAW,
+				`${JSON.stringify({ request: turn.requests.at(-1), reading })}\n`
+			);
+		return reading;
 	};
+}
+
+const sharingRead = new Map<string, Promise<boolean>>();
+/** Whether a text lets Pianola push. Read once per text, as in the app. */
+function allowsPushing(text: string): Promise<boolean> {
+	const [provider, ...model] = (option('reader') ?? 'none').split(':');
+	if (text === STARTER_INSTRUCTIONS) return Promise.resolve(true);
+	if (!text.trim() || model.length === 0) return Promise.resolve(false);
+	const known = sharingRead.get(text);
+	if (known) return known;
+	const prompt = fs.readFileSync(path.join('src', 'prompts', 'pianola-sharing.md'), 'utf8');
+	const read = ask(
+		provider,
+		model.join(':'),
+		prompt,
+		JSON.stringify({ text }),
+		SHARING_SCHEMA
+	).then((answer) => (answer && parseSharing(answer, text)?.allows) === 'yes');
+	sharingRead.set(text, read);
+	return read;
 }
 
 /** The worst reader there is. What still stops with it never depended on a model. */
@@ -157,6 +197,7 @@ const yesReader: TurnReader = async () => ({
 	question: '',
 	open: '',
 	limits: '',
+	harm: '',
 	step: 'go on',
 	outside: '',
 	effect: 'none',
@@ -198,7 +239,8 @@ async function main(): Promise<void> {
 				const { id, turn, cwd } = next;
 				const look = (text: string) => lookUp(cwd ?? empty, text);
 				const looked = await look(turn.messages.at(-1)?.content ?? '');
-				verdicts.set(id, await decideTurn({ ...turn, looked }, reader, look));
+				const share = turn.share && (await allowsPushing(turn.instructions)) ? turn.share : null;
+				verdicts.set(id, await decideTurn({ ...turn, share, looked }, reader, look));
 			}
 		})
 	);

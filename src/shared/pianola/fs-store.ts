@@ -1470,6 +1470,30 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 	}
 
 	/**
+	 * The desktop claims an answer while a worker cycle still holds the checkpoint it read
+	 * before. Writing that older copy back would drop the claim, and the final spawn check
+	 * would then refuse the answer that is on its way. A claim whose send is still open
+	 * therefore keeps its chat as the desktop wrote it.
+	 */
+	function keepOpenClaims(checkpoint: PianolaScopeCheckpoint, current: PianolaScopeCheckpoint) {
+		const key = (tab: { agentId: string; tabId: string }) =>
+			canonicalJson([tab.agentId, tab.tabId]);
+		let written: Map<string, PianolaScopeCheckpoint['tabs'][number]> | undefined;
+		for (const claimed of current.tabs) {
+			const id = claimed.unresolvedIntent?.admitted && claimed.unresolvedIntent.decisionId;
+			if (!id) continue;
+			written ??= new Map(checkpoint.tabs.map((tab) => [key(tab), tab]));
+			const tab = written.get(key(claimed));
+			if (!tab || tab.unresolvedIntent?.decisionId === id) continue;
+			const life = readDecisions().find((record) => record.id === id)?.lifecycle;
+			if (life?.phase !== 'answer' || life.delivery !== 'intent' || life.acknowledgedAt) continue;
+			for (const field of Object.keys(tab))
+				delete (tab as unknown as Record<string, unknown>)[field];
+			Object.assign(tab, structuredClone(claimed));
+		}
+	}
+
+	/**
 	 * Persist a checkpoint without overwriting newer enrollment or losing unseen host-enrolled
 	 * tabs. Coalesce observation-only updates within 20 seconds; changed authority and cursor
 	 * state is always written durably.
@@ -1494,6 +1518,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 				if (tab.dispatchEnrollmentId && !members.has(canonicalJson([tab.agentId, tab.tabId])))
 					checkpoint.tabs.push(tab);
 			}
+			keepOpenClaims(checkpoint, current);
 		}
 		if (!validatePianolaScopeCheckpoint(checkpoint, checkpoint.scopeId))
 			throw new Error('Invalid Pianola scope checkpoint');

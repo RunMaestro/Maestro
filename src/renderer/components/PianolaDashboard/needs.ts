@@ -328,7 +328,9 @@ export function deriveNeeds(
 		// A turn that asks nothing is still the person's when Pianola left it to them.
 		if (
 			record.dryRun ||
-			(record.classification.kind === 'none' && record.drive?.outcome !== 'person')
+			(record.classification.kind === 'none' &&
+				record.drive?.outcome !== 'person' &&
+				!notSent(record))
 		)
 			continue;
 		const { messageId } = record.classification.evidence ?? {};
@@ -582,6 +584,10 @@ function replyRoute(record: PianolaDecisionRecord, untracked: boolean): OpenQues
 		return tracked && record.classification.risk !== 'high' ? 'tracked' : 'chat';
 	return tracked ? 'tracked' : 'message';
 }
+
+/** Pianola's own message to an agent that never provably arrived. */
+const notSent = ({ drive, lifecycle }: PianolaDecisionRecord): boolean =>
+	!!drive && !!lifecycle && ['unknown', 'rejected'].includes(lifecycle.delivery);
 
 /**
  * Whether this record is still the user's to settle. When the chat cannot be read

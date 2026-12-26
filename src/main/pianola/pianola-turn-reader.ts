@@ -114,6 +114,11 @@ export interface TurnReaderDeps {
 	environment: (provider: MemoryCliProvider) => Record<string, string>;
 }
 
+/** A call that never answered was ended after two minutes. It is asked once more. */
+class SilentReader extends Error {}
+const isSilence = (error: unknown): boolean =>
+	error instanceof SilentReader || (error instanceof Error && error.name === 'TimeoutError');
+
 async function askCli(
 	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
 	input: MemoryCliInput,
@@ -133,6 +138,7 @@ async function askCli(
 		input
 	);
 	const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maestro-pianola-turn-'));
+	const startedAt = Date.now();
 	try {
 		const result = await runMemoryCli(
 			{
@@ -142,6 +148,8 @@ async function askCli(
 			workspace,
 			READ_TIMEOUT_MS
 		);
+		if (result.exitCode !== 0 && Date.now() - startedAt >= READ_TIMEOUT_MS)
+			throw new SilentReader(`${getAgentDisplayName(choice.provider)} did not answer in time`);
 		if (result.exitCode !== 0)
 			throw new Error(`${getAgentDisplayName(choice.provider)} stopped with ${result.exitCode}`);
 		const { content, costUsd } = parseMemoryCliOutput(choice.provider, result.stdout, input);
@@ -203,43 +211,62 @@ export function readerState(
 	return { name, setting, ...(lastProblem ? { problem: lastProblem } : {}) };
 }
 
+/** Ask the chosen model one question without tools. Null when it could not be asked. */
+export async function askReader(
+	deps: TurnReaderDeps,
+	system: string,
+	user: string,
+	schema: Record<string, unknown>
+): Promise<{ content: string; cost?: number } | null> {
+	const choice = deps.choice();
+	if (!choice) return null;
+	const input: MemoryCliInput = {
+		system,
+		user,
+		tokens: estimateTokenCount(system + user),
+		output: OUTPUT_TOKENS,
+		schema,
+	};
+	const ask = (): Promise<{ content: string; cost?: number }> =>
+		choice.mode === 'local'
+			? askLocal(choice, input)
+			: askCli(choice, input, deps).catch((error: unknown) => {
+					if (choice.fallback === undefined || isSilence(error)) throw error;
+					return askCli({ ...choice, model: choice.fallback }, input, deps);
+				});
+	const startedAt = Date.now();
+	try {
+		const answer = await ask().catch((error: unknown) => {
+			if (!isSilence(error)) throw error;
+			return ask();
+		});
+		lastProblem = undefined;
+		logger.info('Model answered', LOG_CONTEXT, { ms: Date.now() - startedAt });
+		return answer;
+	} catch (error) {
+		// Never the text of the chat: only what went wrong with the call.
+		lastProblem = error instanceof Error ? error.message : 'It could not be asked';
+		logger.warn('Turn not read', LOG_CONTEXT, {
+			ms: Date.now() - startedAt,
+			reason: error instanceof Error ? error.message : 'unknown',
+		});
+		return null;
+	}
+}
+
 export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 	return async (turn, brief) => {
-		const choice = deps.choice();
-		if (!choice) return null;
-		const system = getPrompt('pianola-turn');
-		const user = describeTurn(turn, brief);
-		const input: MemoryCliInput = {
-			system,
-			user,
-			tokens: estimateTokenCount(system + user),
-			output: OUTPUT_TOKENS,
-			schema: TURN_READING_SCHEMA,
-		};
-		const startedAt = Date.now();
-		try {
-			const { content, cost } =
-				choice.mode === 'local'
-					? await askLocal(choice, input)
-					: await askCli(choice, input, deps).catch((error: unknown) => {
-							if (choice.fallback === undefined) throw error;
-							return askCli({ ...choice, model: choice.fallback }, input, deps);
-						});
-			const reading = parseTurnReading(content);
-			lastProblem = undefined;
-			logger.info(reading ? 'Turn read' : 'Turn read, no clear decision', LOG_CONTEXT, {
-				ms: Date.now() - startedAt,
-				outcome: reading?.outcome,
-			});
-			return reading && cost !== undefined ? { ...reading, cost } : reading;
-		} catch (error) {
-			// Never the text of the chat: only what went wrong with the call.
-			lastProblem = error instanceof Error ? error.message : 'It could not be asked';
-			logger.warn('Turn not read', LOG_CONTEXT, {
-				ms: Date.now() - startedAt,
-				reason: error instanceof Error ? error.message : 'unknown',
-			});
-			return null;
-		}
+		const answer = await askReader(
+			deps,
+			getPrompt('pianola-turn'),
+			describeTurn(turn, brief),
+			TURN_READING_SCHEMA
+		);
+		if (!answer) return null;
+		const reading = parseTurnReading(answer.content);
+		logger.info(reading ? 'Turn read' : 'Turn read, no clear decision', LOG_CONTEXT, {
+			outcome: reading?.outcome,
+		});
+		return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
 	};
 }

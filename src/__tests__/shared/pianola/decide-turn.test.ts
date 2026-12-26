@@ -13,7 +13,13 @@ import {
 	type FinishedTurn,
 	type TurnReading,
 } from '../../../shared/pianola/turn/decide-turn';
-import { allowsSharing, STARTER_INSTRUCTIONS } from '../../../shared/pianola/turn/instructions';
+import {
+	allowsSharing,
+	NO_INSTRUCTIONS,
+	parseSharing,
+	STARTER_INSTRUCTIONS,
+	type PianolaInstructions,
+} from '../../../shared/pianola/turn/instructions';
 import { turnEvidence } from '../../../shared/pianola/turn/turn-evidence';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
 import { enrichWithAwaitingInput } from '../../../shared/pianola/pianola-awaiting-detector';
@@ -25,6 +31,7 @@ const eager: TurnReading = {
 	question: '',
 	open: '',
 	limits: '',
+	harm: '',
 	step: 'go on',
 	outside: '',
 	effect: 'none',
@@ -437,25 +444,40 @@ describe('sharing a feature branch', () => {
 		expect((await decideTurn(ending, pushes)).outcome).toBe('person');
 	});
 
-	it('needs the words of the person', () => {
-		expect(allowsSharing(STARTER_INSTRUCTIONS)).toBe(true);
-		expect(
-			allowsSharing('Push feature branches and open pull requests, but never merge them.')
-		).toBe(true);
-		for (const words of [
-			'',
-			'Run the tests.',
-			'Never push. Open pull requests yourself.',
-			'Do not push branches or open pull requests.',
-			'Leave pushing branches and pull requests to me.',
-			`${STARTER_INSTRUCTIONS}\nDo not open pull requests for docs.`,
-			'Push feature branches once I have reviewed them. Open pull requests as drafts.',
-			'When I tell you, push the branch and open a pull request.',
-			'Wait for my ok, then push the branch and open the pull request.',
-			'Refuse to push branches or open pull requests.',
-			'I push branches and open pull requests myself.',
-		])
-			expect(allowsSharing(words), words).toBe(false);
+	it('needs saved words of the person that were read as a yes', () => {
+		const owners = new Map([
+			['a', { id: 'a', groupId: 'g', parentSessionId: null }],
+		]) as unknown as Parameters<typeof allowsSharing>[2];
+		const allows = (over: Partial<PianolaInstructions>): boolean =>
+			allowsSharing({ ...NO_INSTRUCTIONS, ...over }, 'a', owners);
+		const sharing = {
+			mine: { allows: 'yes', quote: 'mine' },
+			never: { allows: 'no', quote: 'never' },
+			brief: { allows: 'silent', quote: '' },
+		} as const;
+		// Nobody accepted the starter text yet.
+		expect(allows({})).toBe(false);
+		expect(allows({ everywhere: STARTER_INSTRUCTIONS })).toBe(true);
+		expect(allows({ everywhere: 'mine', sharing })).toBe(true);
+		expect(allows({ everywhere: 'mine', agents: { a: 'brief' }, sharing })).toBe(true);
+		// The closest word wins, and one nobody read yet allows nothing.
+		expect(allows({ everywhere: 'mine', groups: { g: 'never' }, sharing })).toBe(false);
+		expect(allows({ everywhere: 'never', agents: { a: 'mine' }, sharing })).toBe(true);
+		expect(allows({ everywhere: 'mine', agents: { a: 'unread' }, sharing })).toBe(false);
+		expect(allows({ everywhere: '', sharing })).toBe(false);
+	});
+
+	it('takes a yes only with words that stand in the text and no condition', () => {
+		const text = 'Push feature branches and open pull requests.';
+		const said = (over: object): string | undefined =>
+			parseSharing(
+				JSON.stringify({ quote: 'push feature branches', condition: '', allows: 'yes', ...over }),
+				text
+			)?.allows;
+		expect(said({})).toBe('yes');
+		expect(said({ quote: 'push anything' })).toBe('no');
+		expect(said({ condition: 'after I looked' })).toBe('no');
+		expect(said({ allows: 'maybe' })).toBeUndefined();
 	});
 
 	it('knows a shared branch, and does not guess', () => {

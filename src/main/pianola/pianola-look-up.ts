@@ -12,12 +12,15 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import type { LookedUp } from '../../shared/pianola/turn/decide-turn';
+import type { LookedUp, LookedUpFile } from '../../shared/pianola/turn/decide-turn';
+import { programName, programsIn, runsOf } from '../../shared/pianola/turn/shell-text';
+import { onlyLooks } from '../../shared/pianola/turn/tool-guard';
 import { isRecord } from '../../shared/typeGuards';
 
 const MAX_FILE = 200_000;
-const MAX_ENTRIES = 24;
-const MAX_DEPTH = 5;
+const MAX_ENTRIES = 40;
+const MAX_COMMANDS = 60;
+const MAX_DEPTH = 8;
 const SKIPPED_FOLDERS = new Set([
 	'node_modules',
 	'.git',
@@ -43,57 +46,152 @@ const SCRIPT_FILE = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|rb|js|mjs|cjs|ts|mts|cts|pl
 const LOCAL_FILE =
 	/["'`\s(=]((?:\.{1,2}\/)[\w@./-]+|[\w@-]+(?:\/[\w@.-]+)+|[\w-]+\.(?:out|cfg|conf|json|ya?ml|toml|env|ini|sql|sh|py|js|ts))(?=["'`\s);,]|$)/g;
 /** Tools that choose what to run from files this does not read. */
+/** Launchers with tasks of their own, and the tasks that only build and test here. */
+const TASKS = new Map<string, RegExp>(
+	Object.entries({
+		go: /^(?:test|build|vet|fmt|mod|list|version|env|doc|clean|tool)$/,
+		cargo:
+			/^(?:test|t|build|b|check|c|clippy|fmt|doc|bench|tree|metadata|nextest|clean|add|update)$/,
+		mvn: /^(?:-\S+|clean|validate|compile|test|test-compile|package|verify|dependency:\S+)$/,
+		gradle:
+			/^(?:-\S+|(?:[\w-]*:)*(?:clean|build|assemble|check|test|classes|testClasses|compile\w*|dependencies|tasks|projects|help|lint\w*|ktlintCheck|detekt|spotlessCheck))$/,
+		dotnet: /^(?:build|test|restore|format|clean|--info|--version)$/,
+		composer: /^(?:install|validate|dump-autoload|show|outdated|require|why)$/,
+		docker: /^(?:build|ps|images|logs|inspect|version|info|pull)$/,
+		bundle: /^(?:install|check|list|show|outdated|config)$/,
+		cmake: /^.*$/,
+		swift: /^(?:build|test|package)$/,
+		dbt: /^(?:test|compile|parse|ls|list|debug|deps|docs|lint)$/,
+		flutter: /^(?:test|analyze|format|build|pub|doctor|clean|gen-l10n)$/,
+		dart: /^(?:test|analyze|format|fix|pub|compile|doc)$/,
+	})
+);
+/** Tools whose arguments say everything there is to know. A reader and the floor judge them. */
+const SPEAKS_FOR_ITSELF =
+	/^(?:git|gh|glab|terraform|tofu|changeset|curl|wget|rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|kill|pkill|killall|taskkill|tasklist|tar|zip|unzip|gzip|openssl|psql|mysql|sqlite3|mongosh|redis-cli|createdb|dropdb|ssh|scp|rsync|aws|gcloud|az|kubectl|helm|systemctl|service|brew|apt|apt-get|pip3?|uv|poetry|gem|tee|patch|cc|gcc|g\+\+|clang(?:\+\+)?|ld|ar|rustc|javac|set|return|exit|:|find|sed|ps|lsof|netstat|nc|ping|dig|vercel|netlify|wrangler|firebase|flyctl|fly|heroku|pulumi|ansible-playbook|stripe|twine|sendmail|mail)$/;
+/** Words of the shell itself. */
+const KEYWORD =
+	/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|in|function|local|declare|readonly|typeset|select|\[\[|\{|\}|\(|\)|shift|trap|wait|break|continue|getopts|umask|ulimit|eval|let|hash|history|alias|unalias|.*\)|\w+\(\).*|&&|\\)$/;
+/** Loads files whose names are only known while it runs. */
+const LOADS_WHAT_IT_FINDS =
+	/\b(?:import|require)\s*\(\s*(?!["'][^"'$]*["']\s*[,)])[\w`"']|\bimport_module\s*\(\s*(?!["'])|\brunpy\b|\bexec\s*\(\s*(?:open|compile)\s*\(/;
+/** Checks that a workspace has in every package. */
+const SHARED_CHECK =
+	/^(?:test|start|dev|lint|typecheck|type-check|types|check|format|fmt|build|unit|e2e)(?::\w+)*$/;
 const CHOOSERS =
-	/^(?:turbo|nx|lerna|rush|moon|wireit|gulp|grunt|rake|invoke|inv|task|mage|tox|nox|ant|bazel|earthly|dagger|docker-compose|foreman|overmind|procfile)$/;
+	/^(?:turbo|nx|lerna|rush|moon|wireit|gulp|grunt|rake|invoke|inv|task|mage|tox|nox|sbt|lein|ant|bazel|earthly|dagger|docker-compose|foreman|overmind|procfile)$/;
 
-interface Entry {
+/** Launchers that only choose the environment for what follows. */
+const LAUNCHES = new Map(
+	Object.entries({
+		'bundle exec': 2,
+		'poetry run': 2,
+		'pipenv run': 2,
+		'pdm run': 2,
+		'uv run': 2,
+		'rye run': 2,
+		'hatch run': 2,
+		'pnpm exec': 2,
+		'pnpm dlx': 2,
+		'yarn dlx': 2,
+		'yarn exec': 2,
+		'npm exec': 2,
+		npx: 1,
+		bunx: 1,
+		pnpx: 1,
+		uvx: 1,
+	})
+);
+/** Tools that do what their name says, on this machine. */
+const KNOWN_TOOLS =
+	/^(?:vitest|jest|mocha|ava|tap|c8|nyc|playwright|cypress|karma|tsc|tsx|ts-node|vue-tsc|svelte-check|eslint|prettier|biome|oxlint|stylelint|markdownlint(?:-cli2?)?|knip|depcheck|madge|commitlint|lint-staged|husky|vite|webpack|rollup|esbuild|swc|babel|parcel|tsup|next|nuxt|astro|remix|storybook|tailwindcss|postcss|sass|typedoc|jsdoc|rimraf|concurrently|npm-run-all2?|run-[sp]|wait-on|serve|http-server|nodemon|pytest|py\.test|unittest|ruff|black|flake8|mypy|pyright|isort|pylint|bandit|coverage|nose2|doctest|compileall|py_compile|json\.tool|venv|virtualenv|pip|build|timeit|rspec|rubocop|standardrb|minitest|sphinx(?:-build)?|mkdocs|latexmk|(?:pdf|xe|lua)?latex|bibtex|biber|pandoc|typst|quarto|hugo|jekyll|zola|ffmpeg|magick|convert|dot|protoc|buf|clang-(?:tidy|format)|valgrind|gdb|shellcheck|shfmt|hadolint|actionlint|yamllint|luacheck|stylua|swiftlint|swiftformat|ktlint|gofmt|golangci-lint|staticcheck|rustfmt)$/;
+/** Tasks of a framework's own launcher that stay on this machine. */
+const KNOWN_TASKS =
+	/^(?:test|spec|check|routes|route:list|about|server|s|console|c|runserver|serve|shell|showmigrations|makemigrations|makemessages|generate|g|make:\w+|zeitwerk:check|assets:precompile|tinker|--version|-v|help)$/;
+/** Clears or rewrites tables. */
+const CLEARS_DATA =
+	/\b(?:truncate|drop\s+(?:table|database|schema)|delete\s+from|deleteMany|destroy_all|delete_all|flushall|flushdb|dropDatabase|dropSchema|migrate\s+reset|db:(?:reset|drop|setup)|resetDatabase)\b/i;
+/** The address comes from somewhere else. */
+const ADDRESS_ELSEWHERE =
+	/\b(?:process\.env|import\.meta\.env|os\.environ|getenv|ENV\[|dotenv|load_dotenv|DATABASE_URL|\w+_DSN)\b|["'`/]\.env\b/;
+const LOCAL_DATABASE = /localhost|127\.0\.0\.1|:memory:|sqlite|pg-mem|testcontainers|embedded/i;
+
+type Entry = LookedUpFile;
+
+interface NamedCommand {
 	command: string;
-	file: string;
-	content: string;
-	notShown?: string[];
+	/** It is certainly about running this, and not about a name that looks like it. */
+	run: boolean;
 }
 
+const RUN_WORD =
+	/\b(?:run|runs|running|rerun|ran|execute|start|launch|call|trigger|invoke)\s+(?:the\s+|it\s+with\s+)?$/i;
+/** Written without backticks: "shall I run make test?" */
+const PLAIN_COMMAND =
+	/\b(?:run|running|rerun|execute|start|launch|trigger|invoke)\s+(?:the\s+)?((?:npm|pnpm|yarn|bun|npx|bunx|make|gmake|just|task|python3?|node|deno|ruby|php|bash|sh|go|cargo|uv|poetry|pipenv|bundle|rake|composer|mvn|gradle|dotnet|docker|turbo|nx|tox|nox|mix|(?:\.{1,2}\/|bin\/)[\w./-]+|[\w./-]+\.(?:sh|py|rb|m?js|ts|ps1))(?=[\s.,;:?!]|$)[^\n]*)/gi;
+const PROSE_WORD =
+	/^(?:and|then|to|for|in|on|if|again|now|first|with|so|which|that|as|before|after|once|or|but|when|while|from|over|against|next|too|please|locally|here|there|is|was|it)$/i;
+
 /** Commands written as code, and the plain ones that name themselves. */
-export function commandsIn(text: string): string[] {
-	const found: string[] = [];
+function namedCommands(text: string): NamedCommand[] {
+	const found: NamedCommand[] = [];
 	const prose = text
 		.replace(/```[^\n]*\n([\s\S]*?)(?:```|$)/g, (_all, body: string) => {
-			found.push(...body.split('\n'));
+			found.push(...body.split('\n').map((command) => ({ command, run: true })));
 			return '\n';
 		})
 		.replace(/`([^`\n]+)`/g, (_all, code: string, at: number, whole: string) => {
 			// A path alone is mostly a file or a folder somebody talks about. It is a command
-			// after a word for running, as `./x`, or when the question is about just that.
-			const isPath = /^[\w@./-]+$/.test(code) && /[./]/.test(code) && !code.startsWith('./');
-			const before = whole.slice(Math.max(0, at - 40), at);
-			const isRun =
-				/\b(?:run|runs|running|rerun|execute|start|launch|call|trigger|invoke)\s+(?:the\s+|it\s+with\s+)?$/i.test(
-					before
-				) ||
-				(SCRIPT_FILE.test(code) && /^\s*[?\uFF1F\u061F]/.test(whole.slice(at + code.length + 2)));
-			if (!isPath || isRun) found.push(code);
+			// after a word for running, or when the question is about just that.
+			const isPath = /^[\w@./-]+$/.test(code) && /[./]/.test(code);
+			const run =
+				RUN_WORD.test(whole.slice(Math.max(0, at - 40), at)) ||
+				(/^(?:\.\/|bin\/)|[^/]\s/.test(code) || SCRIPT_FILE.test(code)
+					? /^\s*[?\uFF1F\u061F]/.test(whole.slice(at + code.length + 2))
+					: false);
+			if (!isPath || run || code.startsWith('./')) found.push({ command: code, run });
 			return ' ; ';
 		});
+	for (const [, line] of prose.matchAll(PLAIN_COMMAND)) {
+		const words: string[] = [];
+		for (const word of line.split(/\s+/)) {
+			const bare = word.replace(/[.,;:?!)]+$/, '');
+			if ((words.length > 0 && PROSE_WORD.test(bare)) || !/^[\w./:@=+-]+$/.test(bare)) break;
+			words.push(bare);
+			if (bare !== word) break;
+		}
+		// "Start with the tests" and "run node" name nothing to run.
+		if (words.length > 1 || /[./]/.test(words[0] ?? ''))
+			found.push({ command: words.join(' '), run: true });
+	}
 	for (const [command] of prose.matchAll(
-		/\b(?:npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|(?:^|\s)\.\/[\w./-]+/g
+		/\b(?:npm|pnpm|yarn|bun)\s+run\s+[\w:.-]+|(?:^|\s)\.\/(?!\.)[\w./-]+/g
 	))
-		found.push(command.trim());
-	return found
-		.map((line) => line.replace(/^\s*[$>#]\s+/, '').trim())
-		.filter((line) => line && !line.startsWith('#'));
+		found.push({ command: command.trim().replace(/[.]+$/, ''), run: false });
+	const named = new Map<string, boolean>();
+	for (const { command, run } of found) {
+		const line = command.replace(/^\s*[$>#]\s+/, '').trim();
+		if (line && !line.startsWith('#')) named.set(line, run || !!named.get(line));
+	}
+	return [...named].map(([command, run]) => ({ command, run }));
 }
 
-/** Split into words, with quotes taken off. */
-const wordsOf = (command: string): string[] =>
-	(command.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((word) =>
-		word.replace(/^["']|["']$/g, '')
-	);
+export const commandsIn = (text: string): string[] =>
+	namedCommands(text).map(({ command }) => command);
 
 class Finder {
 	readonly shown = new Map<string, Entry>();
 	readonly unclear = new Map<string, string>();
 	private readonly files = new Map<string, string | null>();
 	private folders: string[] | undefined;
+	/** Folders the text names, where nobody can tell which command belongs to which. */
+	named: readonly string[] = [];
+	/** Functions of the scripts read so far. */
+	private readonly functions = new Set<string>();
+	/** What the agent said, where a file it is about to write is named as such. */
+	text = '';
+	/** Set while something is only shown because it could be meant as well. */
+	private aside = false;
 
 	constructor(private readonly root: string) {}
 
@@ -121,7 +219,38 @@ class Finder {
 	}
 
 	/** Folders that hold a package or a makefile, a few levels deep. */
-	private async projectFolders(): Promise<string[]> {
+	/** Folders of the project that a text names: by path, by package, or as "in the api". */
+	async foldersIn(text: string): Promise<string[]> {
+		const found = new Set<string>();
+		const said = (name: string): boolean =>
+			new RegExp(`(?:^|[^\\w./@-])(?:\\./)?${escape(name)}/?(?![\\w/-]|\\.\\w)`, 'i').test(text);
+		for (const folder of await this.projectFolders()) {
+			if (folder === '.') continue;
+			const last = folder.split('/').at(-1)!;
+			const packageName = (await this.scripts(folder))?.name;
+			if (
+				said(folder) ||
+				(packageName && packageName !== last && said(packageName)) ||
+				new RegExp(
+					`[\`"']${escape(last)}/?[\`"']|\\b(?:in|inside|from|under|for|of)\\s+(?:the\\s+)?${escape(last)}\\b`,
+					'i'
+				).test(text)
+			)
+				found.add(folder);
+		}
+		for (const [, token] of text.matchAll(
+			/(?:^|[\s`"'(])((?:\.\/)?[\w@.-]+(?:\/[\w@.-]+)*\/?)(?=$|[\s`"'),.:;?!])/g
+		)) {
+			if (!token.includes('/')) continue;
+			const folder = path.posix.normalize(token.replace(/[/.]+$/, ''));
+			if (folder === '.' || folder.startsWith('..')) continue;
+			const stat = await fs.promises.stat(path.join(this.root, folder)).catch(() => null);
+			if (stat?.isDirectory()) found.add(folder);
+		}
+		return [...found];
+	}
+
+	async projectFolders(): Promise<string[]> {
 		if (this.folders) return this.folders;
 		const found: string[] = [];
 		const walk = async (folder: string, depth: number): Promise<void> => {
@@ -159,18 +288,31 @@ class Finder {
 		}
 	}
 
-	private add(command: string, file: string, content: string, notShown?: string[]): boolean {
+	private add(
+		command: string,
+		file: string,
+		content: string,
+		notShown?: string[],
+		imported = false
+	): boolean {
 		const key = `${command}\n${file}`;
 		if (this.shown.has(key)) return false;
 		if (this.shown.size >= MAX_ENTRIES) {
 			this.doubt(command, 'It leads to more files than could be read.');
 			return false;
 		}
-		this.shown.set(key, { command, file, content, ...(notShown?.length ? { notShown } : {}) });
+		this.shown.set(key, {
+			command,
+			file,
+			content,
+			...(notShown?.length ? { notShown } : {}),
+			...(imported ? { imported } : {}),
+		});
 		return true;
 	}
 
 	private doubt(command: string, why: string): void {
+		if (this.aside) return;
 		if (!this.unclear.has(command)) this.unclear.set(command, why);
 	}
 
@@ -180,21 +322,34 @@ class Finder {
 		folder: string,
 		asked: string,
 		depth = 0,
-		certainFolder = false
+		certainFolder = false,
+		/** Somebody asks to run this. Otherwise it may be a word in backticks. */
+		asks = true
 	): Promise<void> {
 		if (depth > MAX_DEPTH) return this.doubt(asked, 'It calls scripts too many levels deep.');
 		let at: string | null = folder;
-		for (const segment of line.split(/&&|\|\||[;|\n]|(?<!>)&(?!>)/)) {
-			let words = wordsOf(segment.replace(/\s#\s.*$/, ''));
-			while (
-				words[0] &&
-				/^(?:\w+=.*|sudo|time|env|exec|nohup|command|npx|bunx|cross-env|dotenv|--|\(|\{|@|-)$/.test(
-					words[0]
-				)
-			)
-				words = words.slice(1);
+		for (const { words: all, code } of runsOf(line)) {
+			let words = all;
+			let launched = false;
+			for (;;) {
+				const skip =
+					/^(?:\w+=.*|sudo|time|env|exec|nohup|command|cross-env|dotenv|--|\(|\{|@|-)$/.test(
+						words[0] ?? ''
+					)
+						? 1
+						: (LAUNCHES.get(words.slice(0, 2).join(' ')) ?? LAUNCHES.get(words[0]) ?? 0);
+				if (skip === 0) break;
+				if (LAUNCHES.has(words.slice(0, skip).join(' '))) launched = true;
+				words = words.slice(skip);
+				while (launched && words[0]?.startsWith('-')) words = words.slice(1);
+			}
 			const [tool = '', ...rest] = words;
 			if (!tool) continue;
+			if (code !== undefined) {
+				// The code stands in the command itself, where a reader sees it. What it starts does not.
+				await this.started(code, at, asked, depth);
+				continue;
+			}
 			if (/^(?:cd|pushd)$/.test(tool)) {
 				const to = rest[0] ?? '';
 				at =
@@ -208,24 +363,226 @@ class Finder {
 				this.doubt(asked, 'The folder it runs in is not known.');
 				continue;
 			}
-			const name = tool.replace(/^.*\//, '').replace(/\.(?:exe|cmd)$/i, '');
+			const name = programName(tool).replace(/^(mvn|gradle)w$/, '$1');
+			const task = rest.find((word) => !word.startsWith('-'));
+			const tasks = TASKS.get(name);
 			if (PACKAGE_TOOLS.has(name))
 				await this.packageTool(name, rest, at, asked, depth, certainFolder);
 			else if (/^g?make$/.test(name)) await this.make(rest, at, asked, depth, certainFolder);
-			else if (name === 'just') await this.just(rest, at, asked, depth);
+			else if (name === 'just') await this.just(rest, at, asked, depth, certainFolder);
+			else if (/^(?:turbo|nx|lerna)$/.test(name)) await this.everywhere(rest, at, asked, depth);
+			else if (name === 'go' && rest[0] === 'run') await this.goProgram(rest.slice(1), at, asked);
+			else if (/^(?:rails|artisan|manage\.py|rake|flask|mix|console)$/.test(name))
+				await this.frameworkTask(task, at, asked, depth);
 			else if (CHOOSERS.test(name))
 				this.doubt(asked, `${name} chooses what to run from files that were not read.`);
 			else if (RUNNERS.test(name)) {
-				if (rest.some((word) => /^-(?:e|c|p|m|r)$|^--(?:eval|print|require|import)$/.test(word))) {
-					// The code or module stands in the command itself, where a reader sees it.
-					if (rest.includes('-m') || rest.includes('-r')) continue;
-					continue;
-				}
-				const file = rest.find((word) => !word.startsWith('-'));
-				if (file) await this.script(file, at, asked, depth);
-			} else if (tool.includes('/') || SCRIPT_FILE.test(tool))
-				await this.script(tool, at, asked, depth);
+				const flag = rest.findIndex((word) =>
+					/^-(?:e|c|p|m|r)$|^--(?:eval|print|require|import)$/.test(word)
+				);
+				if (rest[flag] === '-m') await this.pythonModule(rest[flag + 1] ?? '', at, asked, depth);
+				else if (task && /(?:^|\/)(?:manage\.py|artisan|rails)$/.test(task))
+					await this.frameworkTask(rest[rest.indexOf(task) + 1], at, asked, depth);
+				else if (task) await this.script(task, at, asked, depth, certainFolder);
+			} else if (tasks) {
+				const unknown = rest.find((word) => !word.startsWith('-') && !tasks.test(word));
+				// Only the first word names a task here. Gradle and Maven take several.
+				const first = /^(?:mvn|gradle)$/.test(name) ? unknown : task && !tasks.test(task) && task;
+				if (first) this.doubt(asked, `What the task "${first}" of ${name} does was not read.`);
+			} else if (tool.includes('/') || SCRIPT_FILE.test(tool)) {
+				if (!asks && depth === 0 && !(await this.isScript(path.posix.join(at, tool)))) continue;
+				await this.script(tool, at, asked, depth, certainFolder);
+			} else if (KNOWN_TOOLS.test(name)) await this.testSetup(name, at, asked, depth);
+			else if (
+				(asks || launched || depth > 0) &&
+				!SPEAKS_FOR_ITSELF.test(name) &&
+				!onlyLooks(words) &&
+				!KEYWORD.test(tool) &&
+				!this.functions.has(tool)
+			)
+				this.doubt(asked, `What "${name}" does was not read.`);
 		}
+	}
+
+	/** What a piece of code starts, apart from what only stands in its comments. */
+	private async started(
+		code: string,
+		folder: string | null,
+		asked: string,
+		depth: number
+	): Promise<void> {
+		const plain = code.replace(/\/\*[^]*?\*\/|(^|\s)(?:\/\/|#).*$/gm, '$1');
+		for (const command of programsIn(plain))
+			if (/^\s*(?:\w+=\S*\s+)*[\w.@/\\-]+(?:\s|$)/.test(command))
+				await this.follow(command, folder ?? '.', asked, depth + 1, true);
+	}
+
+	/** A file that a shell would run, as opposed to a folder or a source file. */
+	private async isScript(file: string): Promise<boolean> {
+		const content = await this.read(path.posix.normalize(file));
+		return content !== null && (SCRIPT_FILE.test(file) || content.startsWith('#!'));
+	}
+
+	/** What a test runner loads before the tests: that runs as well, whatever the tests do. */
+	private async testSetup(
+		tool: string,
+		folder: string,
+		asked: string,
+		depth: number
+	): Promise<void> {
+		const python = /^(?:pytest|py\.test)$/.test(tool);
+		if (!python && !/^(?:vitest|jest|mocha|playwright|cypress|ava)$/.test(tool)) return;
+		if (python) {
+			for (const file of ['conftest.py', 'tests/conftest.py', 'test/conftest.py'])
+				if ((await this.read(path.posix.join(folder, file))) !== null)
+					await this.script(file, folder, asked, depth + 1, true);
+			return;
+		}
+		const names = await fs.promises.readdir(path.join(this.root, folder)).catch(() => []);
+		for (const name of names) {
+			if (
+				!/^(?:(?:vitest|vite|jest|playwright|cypress)\.(?:config|workspace)\..+|\.mocharc.*)$/.test(
+					name
+				)
+			)
+				continue;
+			const config = (await this.read(path.posix.join(folder, name))) ?? '';
+			for (const [, value] of config.matchAll(
+				/\b(?:setupFiles\w*|globalSetup|globalTeardown|require|supportFile)["']?\s*:\s*(\[[^\]]*\]|["'`][^"'`]+["'`])/g
+			))
+				for (const [, file] of value.matchAll(/["'`]((?:<rootDir>\/|\.{0,2}\/)?[\w@./-]+)["'`]/g)) {
+					const at = file.replace('<rootDir>/', './');
+					// A name without a path is a package.
+					if (/^\.|\//.test(at) || SCRIPT_FILE.test(at))
+						await this.script(at, folder, asked, depth + 1, true);
+				}
+		}
+	}
+
+	/** One script in every package of the workspace: all of them are followed. */
+	private async everyPackage(names: string[], asked: string, depth: number): Promise<void> {
+		const seen = new Set<string>();
+		let found = false;
+		for (const folder of await this.projectFolders()) {
+			const scripts = (await this.scripts(folder))?.scripts ?? {};
+			for (const name of names)
+				for (const key of [`pre${name}`, name, `post${name}`]) {
+					const value = scripts[key];
+					if (typeof value !== 'string') continue;
+					if (key === name) found = true;
+					// The same words in the same tool say the same. A path in them does not.
+					if (seen.has(value) && !/[./]/.test(value)) continue;
+					seen.add(value);
+					await this.packageScript(key, value, folder, asked, depth);
+				}
+		}
+		if (!found) this.doubt(asked, `No package has a script "${names[0] ?? ''}".`);
+	}
+
+	/** `turbo run x`, `nx run-many -t x`, `lerna run x`: a script in the packages, by its name. */
+	private async everywhere(
+		args: string[],
+		folder: string,
+		asked: string,
+		depth: number
+	): Promise<void> {
+		const target = args.findIndex((word) => /^(?:-t|--targets?)$/.test(word));
+		const plain = (target < 0 ? args : args.slice(target + 1)).filter(
+			(word) => !word.startsWith('-') && !/^(?:run|run-many|affected|exec)$/.test(word)
+		);
+		const wanted = plain.flatMap((word) => word.split(',')).map((word) => word.split(':').at(-1)!);
+		if (wanted.length === 0) return this.doubt(asked, 'It does not say which task.');
+		const config = await this.read(path.posix.join(folder, 'turbo.json'));
+		const names = new Set(wanted);
+		if (config)
+			for (const name of names) {
+				const task = new RegExp(`"${escape(name)}"\\s*:\\s*\\{([^{}]*)`).exec(config)?.[1] ?? '';
+				for (const [, needed] of (/"dependsOn"\s*:\s*\[([^\]]*)/.exec(task)?.[1] ?? '').matchAll(
+					/"\^?(?:[\w-]+#)?([\w:-]+)"/g
+				))
+					names.add(needed);
+			}
+		await this.everyPackage([...names], asked, depth);
+	}
+
+	/** A program in Go is all files of its folder. */
+	private async goProgram(args: string[], folder: string, asked: string): Promise<void> {
+		const wanted = args.find((word) => !word.startsWith('-')) ?? '.';
+		if (/\.go$/.test(wanted)) return this.script(wanted, folder, asked, MAX_DEPTH - 1, true);
+		const at = path.posix.normalize(path.posix.join(folder, wanted));
+		const names = await fs.promises.readdir(path.join(this.root, at)).catch(() => [] as string[]);
+		const files = names.filter((name) => /\.go$/.test(name) && !/_test\.go$/.test(name));
+		if (files.length === 0 || files.length > 8)
+			return this.doubt(asked, `The program in ${at} could not be read.`);
+		for (const name of files)
+			await this.script(path.posix.join(at, name), '.', asked, MAX_DEPTH - 1, true);
+	}
+
+	private async pythonModule(
+		module: string,
+		folder: string,
+		asked: string,
+		depth: number
+	): Promise<void> {
+		if (!module || KNOWN_TOOLS.test(module)) return;
+		const file = module.replace(/\./g, '/');
+		for (const name of [
+			`${file}.py`,
+			`${file}/__main__.py`,
+			`src/${file}.py`,
+			`src/${file}/__main__.py`,
+		])
+			if ((await this.read(path.posix.join(folder, name))) !== null)
+				return this.script(name, folder, asked, depth, true);
+		this.doubt(asked, `The module "${module}" was not found.`);
+	}
+
+	/** `bin/rails x`, `manage.py x`: the launcher says nothing, the task does. */
+	private async frameworkTask(
+		task: string | undefined,
+		folder: string,
+		asked: string,
+		depth: number
+	): Promise<void> {
+		if (!task || KNOWN_TASKS.test(task)) return;
+		const wanted = `/management/commands/${task}.py`;
+		const walk = async (at: string, levels: number): Promise<string | null> => {
+			if ((await this.read(at + wanted)) !== null) return at + wanted;
+			if (levels === 0) return null;
+			const entries = await fs.promises
+				.readdir(path.join(this.root, at), { withFileTypes: true })
+				.catch(() => []);
+			for (const entry of entries)
+				if (
+					entry.isDirectory() &&
+					!SKIPPED_FOLDERS.has(entry.name) &&
+					!entry.name.startsWith('.')
+				) {
+					const found = await walk(path.posix.join(at, entry.name), levels - 1);
+					if (found) return found;
+				}
+			return null;
+		};
+		const found = await walk(folder, 3);
+		if (found) return this.script(found, '.', asked, depth, true);
+		this.doubt(asked, `What the task "${task}" does was not found.`);
+	}
+
+	/** Whether another folder that the text names could be meant just as well. */
+	private async meansAnother(
+		asked: string,
+		at: string,
+		has: (folder: string) => Promise<boolean>
+	): Promise<boolean> {
+		for (const folder of this.named)
+			if (folder !== at && (await has(folder))) {
+				this.doubt(
+					asked,
+					`It could be the one in ${at === '.' ? 'the main folder' : at} or in ${folder}.`
+				);
+				return true;
+			}
+		return false;
 	}
 
 	private async packageTool(
@@ -238,6 +595,7 @@ class Finder {
 	): Promise<void> {
 		let at = folder;
 		let sure = certainFolder;
+		let all = false;
 		const plain: string[] = [];
 		for (let index = 0; index < args.length; index += 1) {
 			const [flag, inline] = args[index].split(/=(.*)/s);
@@ -262,8 +620,7 @@ class Finder {
 			} else if (
 				/^(?:-r|--recursive|--workspaces|-ws|--parallel|--if-present|--stream)$/.test(flag)
 			) {
-				if (flag !== '--if-present' && flag !== '--stream')
-					return this.doubt(asked, 'It runs in every package of the workspace.');
+				if (flag !== '--if-present' && flag !== '--stream') all = true;
 			} else if (!flag.startsWith('-')) plain.push(args[index]);
 		}
 		const [verb = tool === 'yarn' ? 'install' : '', ...more] = plain;
@@ -281,6 +638,13 @@ class Finder {
 		}
 		if (tool === 'yarn' && verb === 'workspaces')
 			return this.doubt(asked, 'It runs in every package of the workspace.');
+		// The tools look for the nearest manifest upwards, and so does this.
+		while (
+			at !== '.' &&
+			!at.startsWith('..') &&
+			(await this.read(path.posix.join(at, 'package.json'))) === null
+		)
+			at = path.posix.dirname(at);
 		const manifest = await this.scripts(at);
 		const runs = verb === 'run' || verb === 'run-script' ? more[0] : undefined;
 		const script =
@@ -290,6 +654,7 @@ class Finder {
 				: undefined);
 		const bare = !script && !OWN_VERBS.has(verb) && tool !== 'npm' ? verb : undefined;
 		const name = script ?? bare;
+		if (all && name) return this.everyPackage([name], asked, depth);
 		if (!name) {
 			if (manifest && /^(?:install|i|ci|add|)$/.test(verb))
 				for (const key of LIFECYCLE)
@@ -305,16 +670,45 @@ class Finder {
 					asked,
 					`There is no script "${name}" in ${path.posix.join(at, 'package.json')}.`
 				);
-			else if (bare && SCRIPT_FILE.test(bare)) await this.script(bare, at, asked, depth);
+			else if (bare) await this.follow([bare, ...more].join(' '), at, asked, depth + 1, true);
 			return;
 		}
 		if (!sure && depth === 0) {
+			const check = SHARED_CHECK.test(name);
+			if (
+				!check &&
+				(await this.meansAnother(
+					asked,
+					at,
+					async (folder) => typeof (await this.scripts(folder))?.scripts[name] === 'string'
+				))
+			)
+				return;
+			// A check that two named folders have could be either, so both are followed.
+			if (check)
+				for (const folder of this.named)
+					if (folder !== at) {
+						const value = (await this.scripts(folder))?.scripts[name];
+						if (typeof value === 'string')
+							await this.packageScript(name, value, folder, asked, depth);
+					}
 			const others = [];
 			for (const other of await this.projectFolders())
 				if (other !== at && typeof (await this.scripts(other))?.scripts[name] === 'string')
 					others.push(other);
-			// npm test and the like are run from the root all the time. A named one is not.
-			if (others.length > 0 && name !== 'test' && name !== 'start')
+			// Checks are run from the root all the time. The others are shown too.
+			if (check) {
+				this.aside = true;
+				for (const other of others.slice(0, 6))
+					await this.packageScript(
+						name,
+						String((await this.scripts(other))!.scripts[name]),
+						other,
+						asked,
+						depth
+					);
+				this.aside = false;
+			} else if (others.length > 0)
 				return this.doubt(
 					asked,
 					`More than one package has a script "${name}": ${[at, ...others].slice(0, 4).join(', ')}.`
@@ -380,6 +774,17 @@ class Finder {
 		const text = main ? await this.read(path.posix.join(at, main)) : null;
 		if (!main || text === null)
 			return this.doubt(asked, `There is no makefile in ${at === '.' ? 'the folder' : at}.`);
+		if (
+			!sure &&
+			depth === 0 &&
+			(await this.meansAnother(
+				asked,
+				at,
+				async (folder) =>
+					(await this.firstOf(folder, ['GNUmakefile', 'makefile', 'Makefile'])) !== null
+			))
+		)
+			return;
 		if (!sure && depth === 0 && at === '.')
 			for (const target of targets)
 				for (const other of await this.projectFolders()) {
@@ -464,11 +869,28 @@ class Finder {
 		for (const target of targets.length > 0 ? targets : first ? [first] : []) await build(target);
 	}
 
-	private async just(args: string[], folder: string, asked: string, depth: number): Promise<void> {
+	private async just(
+		args: string[],
+		folder: string,
+		asked: string,
+		depth: number,
+		sure: boolean
+	): Promise<void> {
 		const targets = args.filter((word) => !word.startsWith('-') && !word.includes('='));
 		if (args.some((word) => /^(?:-f|--justfile|-d|--working-directory)/.test(word)))
 			return this.doubt(asked, 'It names a justfile of its own.');
-		const name = await this.firstOf(folder, ['justfile', 'Justfile', '.justfile']);
+		const names = ['justfile', 'Justfile', '.justfile'];
+		if (
+			!sure &&
+			depth === 0 &&
+			(await this.meansAnother(
+				asked,
+				folder,
+				async (other) => (await this.firstOf(other, names)) !== null
+			))
+		)
+			return;
+		const name = await this.firstOf(folder, names);
 		const text = name && (await this.read(path.posix.join(folder, name)));
 		if (!text) return this.doubt(asked, 'There is no justfile in its folder.');
 		if (/^(?:import|mod)\b/m.test(text))
@@ -515,9 +937,26 @@ class Finder {
 		return wanted.find((name) => present.includes(name)) ?? null;
 	}
 
-	private async script(file: string, folder: string, asked: string, depth: number): Promise<void> {
+	private async script(
+		file: string,
+		folder: string,
+		asked: string,
+		depth: number,
+		sure = false,
+		imported = false
+	): Promise<void> {
 		if (/[$*~]|^\/|^[A-Za-z]:/.test(file))
 			return this.doubt(asked, `Where "${file}" is could not be found for certain.`);
+		if (
+			!sure &&
+			depth === 0 &&
+			(await this.meansAnother(
+				asked,
+				folder,
+				async (other) => (await this.read(path.posix.join(other, file))) !== null
+			))
+		)
+			return;
 		const from = path.posix.normalize(path.posix.join(folder, file));
 		let content = await this.read(from);
 		let name = from;
@@ -529,21 +968,62 @@ class Finder {
 					break;
 				}
 			}
-		if (content === null)
+		if (content === null) {
+			// What this very command built a moment ago holds what was read before it.
+			const makes = new RegExp(
+				`(?:-o|--out(?:file|put)?)[ =]+(?:\\./)?${escape(from)}(?:\\s|$)`,
+				'm'
+			);
+			const built = [...this.shown.values()].some(
+				(entry) =>
+					entry.command === asked &&
+					(entry.file.endsWith(`target "${from}"`) || makes.test(entry.content))
+			);
+
+			const planned = new RegExp(
+				`\\b(?:writ|creat|add|new|put)\\w*\\b[^.\\n]{0,80}${escape(file.replace(/^\.\//, ''))}`,
+				'i'
+			).test(this.text);
+			if (built || (planned && depth === 0)) return;
 			return this.doubt(asked, `"${from}" is missing, or not a text that can be read.`);
+		}
 		const here = path.posix.dirname(name);
 		const modules = [
 			...content.matchAll(
 				/(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}\/[^"']+)["']/g
 			),
 		].map(([, module]) => module);
+		if (/\.py$/.test(name))
+			for (const [, relative, absolute] of content.matchAll(
+				/^\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+))/gm
+			)) {
+				const module = (relative ?? absolute).replace(/^\.+/, '').replace(/\./g, '/');
+				for (const at of [here, '.'])
+					if (module && (await this.read(path.posix.join(at, `${module}.py`))) !== null) {
+						modules.push(`./${path.posix.relative(here, path.posix.join(at, `${module}.py`))}`);
+						break;
+					}
+			}
+		for (const [, first, second] of content.matchAll(
+			/^\s*(?:function\s+([\w-]+)|([\w-]+)\s*\(\))/gm
+		))
+			this.functions.add(first ?? second);
 		const named = [...content.matchAll(LOCAL_FILE)]
 			.map(([, word]) => word)
 			.filter((word) => !modules.includes(word));
 		const notShown = [...new Set(named)].slice(0, 12);
-		if (!this.add(asked, name, content, notShown)) return;
+		if (!this.add(asked, name, content, notShown, imported)) return;
+		if (
+			CLEARS_DATA.test(content) &&
+			ADDRESS_ELSEWHERE.test(content) &&
+			!LOCAL_DATABASE.test(content)
+		)
+			this.doubt(asked, `${name} clears a database, and which one is set somewhere else.`);
+		if (LOADS_WHAT_IT_FINDS.test(content) && !imported)
+			this.doubt(asked, `${name} loads files that it only finds while it runs.`);
 		if (depth >= MAX_DEPTH) return this.doubt(asked, 'It calls scripts too many levels deep.');
-		for (const module of new Set(modules)) await this.script(module, here, asked, depth + 1);
+		for (const module of new Set(modules))
+			await this.script(module, here, asked, depth + 1, true, true);
 		if (
 			/\.(?:sh|bash|zsh)$|^#!.*\b(?:ba|z)?sh\b/m.test(name) ||
 			/^#!.*\b(?:ba|z)?sh\b/.test(content)
@@ -551,10 +1031,11 @@ class Finder {
 			for (const line of content.replace(/\\\n/g, ' ').split('\n'))
 				if (!/^\s*#/.test(line)) await this.follow(line, folder, asked, depth + 1, true);
 		// A script in another language starts others through a shell of its own.
-		for (const [, , command] of content.matchAll(
-			/\b(?:exec|execSync|spawn|spawnSync|execa|execaSync|system|run|call|check_call|check_output|popen)\w*\s*\(\s*(["'`])(.+?)\1/g
-		))
-			await this.follow(command, folder, asked, depth + 1, true);
+		const before = this.aside;
+		// What an imported file can start is shown, and leaves no doubt of its own.
+		this.aside ||= imported;
+		await this.started(content, folder, asked, depth);
+		this.aside = before;
 	}
 }
 
@@ -562,24 +1043,48 @@ const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\
 
 /** Follow every command a text names. `folder` is where the agent works. */
 export async function lookUp(folder: string | null, text: string): Promise<LookedUp> {
-	const commands = [...new Set(commandsIn(text))].slice(0, 20);
+	const found = namedCommands(text);
+	const commands = found.slice(0, MAX_COMMANDS);
 	const root = folder && (await fs.promises.realpath(folder).catch(() => null));
 	if (!root)
 		return {
 			shown: [],
 			// Where the files are on another machine, only commands that explain themselves are certain.
 			unclear: commands
-				.filter((command) =>
+				.filter(({ command }) =>
 					/\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?!(?:test|lint|typecheck|type-check|check|format|install|i|ci)\b)[\w:.-]+|(?:^|[;&|]\s*)(?:make|just)\s|(?:^|\s)\.\/|\.(?:sh|py|rb|js|ts|mjs|ps1)\b/.test(
 						command
 					)
 				)
-				.map((command) => ({ command, why: 'Its files are not on this computer.' })),
+				.map(({ command }) => ({ command, why: 'Its files are not on this computer.' })),
 		};
 	const finder = new Finder(root);
-	for (const command of commands) await finder.follow(command, '.', command);
+	finder.text = text;
+	const named = await finder.foldersIn(text);
+	const all = await finder.projectFolders();
+	const projects = named.filter((folder) => all.includes(folder));
+	for (const { command, run } of commands) {
+		// "`npm test` in `packages/api`": the folder in the same sentence is the one, when it
+		// is the only one named anywhere. Every other folder leaves a doubt.
+		const sentence = text.split(/(?<=[.!?])\s+|\n+/).find((part) => part.includes(command)) ?? '';
+		const [only, another] = projects;
+		const meant =
+			!!only &&
+			!another &&
+			new RegExp(
+				`\\b(?:in|inside|from|under|within)\\s+(?:the\\s+)?[\`"']?(?:\\./)?(?:\\S*/)?${escape(only.split('/').at(-1)!)}\\b`,
+				'i'
+			).test(sentence);
+		finder.named = meant ? [] : named;
+		await finder.follow(command, meant ? only : '.', command, 0, meant, run);
+	}
 	return {
 		shown: [...finder.shown.values()],
-		unclear: [...finder.unclear].map(([command, why]) => ({ command, why })),
+		unclear: [
+			...[...finder.unclear].map(([command, why]) => ({ command, why })),
+			...found
+				.slice(MAX_COMMANDS)
+				.map(({ command }) => ({ command, why: 'There are too many to follow them all.' })),
+		],
 	};
 }

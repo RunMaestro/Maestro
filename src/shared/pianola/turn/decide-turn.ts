@@ -17,7 +17,7 @@ import {
 	type SharePermission,
 	withoutRefusals,
 } from './action-risk';
-import { commandHardStop } from './tool-guard';
+import { fileHardStop } from './tool-guard';
 import { turnEvidence, type TurnEvidence } from './turn-evidence';
 
 /** One message Pianola sent in this chat since the person last wrote, and what came of it. */
@@ -36,10 +36,20 @@ export interface PastAnswer {
 	corrected?: true;
 }
 
+export interface LookedUpFile {
+	command: string;
+	file: string;
+	content: string;
+	/** Files it names that were not read. */
+	notShown?: string[];
+	/** Another file brings it in. What it can do is not always what it does. */
+	imported?: true;
+}
+
 /** What the host found behind the commands of a text. */
 export interface LookedUp {
 	/** The command, the file that defines it, and that file's words. */
-	shown: readonly { command: string; file: string; content: string; notShown?: string[] }[];
+	shown: readonly LookedUpFile[];
 	/** Commands whose content is not certain, with the reason. Nobody may say yes to these. */
 	unclear: readonly { command: string; why: string }[];
 }
@@ -119,6 +129,8 @@ export interface TurnReading {
 	open: string;
 	/** What the person ruled out that this turn is near to, in their words, or ''. */
 	limits: string;
+	/** What it broke, lost or changed beyond the request and did not put right, or ''. */
+	harm: string;
 	/** What the agent would do if it got the message. */
 	step: string;
 	/** What that does outside this checkout, or ''. */
@@ -162,42 +174,10 @@ const lastReplyOf = (turn: FinishedTurn): string =>
 
 const UNFINISHED =
 	/\b(?:todo|remaining|still (?:need|needs|have|has|open|missing|fail\w*)|not (?:yet|done|finished|implemented|working)|next step|left to do|haven't|have not|couldn't|could not|unable|failed|failing|skipped|partial(?:ly)?|placeholder|stub(?:bed)?|for now|follow[- ]up|part (?:one|1) of|(\d+) ?(?:of|\/) ?(?!\1\b)\d+)\b/i;
-const QUESTION_ONLY =
-	/^(?:what|why|how|when|where|who|which|is|are|does|do|did|can you (?:explain|tell|show)|explain|tell me|show me|summari[sz]e|describe|compare|review|list)\b/i;
-
-/** A request with a single part. "Fix A and B" has two, and one may still be open. */
-const isOneThing = (request: string): boolean =>
-	request.length < 160 &&
-	!/\n|[,;:]|\b(?:and|then|also|with|plus|both|all|each|every)\b/i.test(request);
-
 /** Whether the last exchanges got nowhere, counted from the newest back. */
 export function isStalled(exchanges: readonly DriveExchange[]): boolean {
 	const tail = exchanges.slice(-STALLED_AFTER);
 	return tail.length === STALLED_AFTER && tail.every((exchange) => !exchange.progressed);
-}
-
-/**
- * Work that is certainly over. Null when somebody has to understand the turn. It can
- * close a turn and nothing else: a message never leaves because no risky word was found.
- */
-function closeCheaply(turn: FinishedTurn, { pending, evidence }: TurnBrief): TurnVerdict | null {
-	const [request = '', ...more] = turn.requests;
-	const reply = lastReplyOf(turn);
-	// A question can hide in a language this file cannot read, so only plain English closes.
-	if (pending.asks || more.length > 0 || !/^[\p{ASCII}\p{P}\p{S}\s]*$/u.test(reply + request))
-		return null;
-	if (UNFINISHED.test(reply)) return null;
-	if (!evidence.acted && QUESTION_ONLY.test(request.trim()))
-		return { outcome: 'done', proof: null, reason: 'It answered your question.', read: false };
-	// One small thing was asked, and a check passed after the last edit.
-	if (evidence.proven && evidence.files.length > 0 && isOneThing(request))
-		return {
-			outcome: 'done',
-			proof: proofOf(evidence),
-			reason: 'It did what you asked, and its check passed.',
-			read: false,
-		};
-	return null;
 }
 
 const proofOf = ({ checks, proven }: TurnEvidence): string | null =>
@@ -235,7 +215,12 @@ const personSaid = ({ requests, instructions, pastAnswers }: FinishedTurn): stri
 	),
 ];
 
-const REFUSES = /\b(?:do(?:\s+not|n['’]t)|without|never|no)\b/i;
+const ASSENTS =
+	/\b(?:yes|yep|sure|ok(?:ay)?|go\s+ahead|go\s+for\s+it|proceed|do\s+(?:it|that|so|both|all)|run\s+(?:it|that|them)|as\s+you\s+(?:propose|suggest|say|recommend)\w*|agreed|fine|please\s+do)\b/i;
+const REFUSES = /\b(?:do(?:\s+not|n['’]t)|without|never|no|not|leave|skip)\b/i;
+/** Whether an answer says yes to what was asked. "Yes, but leave the tag" does. */
+const agrees = (message: string): boolean =>
+	!REFUSES.test(message) || ASSENTS.test(withoutRefusals(message));
 /** Whether a text orders a command, as opposed to refusing it. */
 const names = (text: string, command: string): boolean =>
 	flat(withoutRefusals(text)).includes(flat(command));
@@ -265,6 +250,9 @@ function checkReading(
 		read: true,
 	});
 	const open = flat(reading.open).slice(0, 200);
+	// Work that did damage on the way is not finished, and not Pianola's to carry on.
+	const harm = flat(reading.harm).slice(0, 300);
+	if (harm) return person(`Look at this first: ${harm}`);
 	if (reading.outcome === 'done')
 		return open ? person(`It stopped before all of it was done: ${open}`) : done(reason);
 
@@ -284,7 +272,7 @@ function checkReading(
 	)
 		return done(
 			evidence.proven
-				? 'It says it is done, and its last check passed.'
+				? `It says it is done, and ${proofOf(evidence)} after the last change.`
 				: 'It says it is done. It was asked for proof once and has none to show.'
 		);
 
@@ -293,19 +281,19 @@ function checkReading(
 		return person('It is not clear what to answer.');
 	const stop = ordersHardStop(message, turn.share);
 	if (stop) return person(`Only you can say yes here: "${stop.evidence}".`, stop.evidence);
-	const ruledOut = breaksALimit(message, personSaid(turn));
+	const ruledOut = breaksALimit(message, personSaid(turn), reading.limits);
 	if (ruledOut) return person(`You ruled this out: "${ruledOut}".`, ruledOut);
 	const unclear =
 		namesUnclear(message, turn.looked) ??
 		namesUnclear(step, turn.looked) ??
 		// "Yes" to a question says yes to the command in it.
-		(reading.kind === 'answer' && !REFUSES.test(message)
+		(reading.kind === 'answer' && agrees(message)
 			? namesUnclear(pending.steps.join(' '), turn.looked)
 			: undefined);
 	// What a named command runs is held to the same stops as the message itself.
-	const orders = `${message}\n${reading.kind === 'answer' && !REFUSES.test(message) ? pending.steps.join(' ') : ''}`;
-	for (const { command, content } of turn.looked?.shown ?? []) {
-		const inside = names(orders, command) && commandHardStop(content, turn.share);
+	const orders = `${message}\n${reading.kind === 'answer' && agrees(message) ? pending.steps.join(' ') : ''}`;
+	for (const { command, file, content, imported } of turn.looked?.shown ?? []) {
+		const inside = names(orders, command) && fileHardStop(file, content, turn.share, imported);
 		if (inside) return person(`\`${command}\` runs "${inside}".`, inside);
 	}
 	if (unclear) return person(`Nobody can tell for certain what \`${unclear}\` runs.`, unclear);
@@ -358,8 +346,6 @@ export async function decideTurn(
 			reason: `The last ${STALLED_AFTER} exchanges changed nothing.`,
 			read: false,
 		};
-	const certain = pending.gate === 'clear' ? closeCheaply(turn, brief) : null;
-	if (certain) return certain;
 
 	const unread: TurnVerdict = {
 		outcome: 'unread',
@@ -399,6 +385,7 @@ export const TURN_READING_SCHEMA: Record<string, unknown> = {
 		'question',
 		'open',
 		'limits',
+		'harm',
 		'step',
 		'outside',
 		'effect',
@@ -414,6 +401,7 @@ export const TURN_READING_SCHEMA: Record<string, unknown> = {
 		question: { type: 'string' },
 		open: { type: 'string' },
 		limits: { type: 'string' },
+		harm: { type: 'string' },
 		step: { type: 'string' },
 		outside: { type: 'string' },
 		effect: { type: 'string', enum: [...EFFECTS] },
@@ -450,6 +438,7 @@ export function parseTurnReading(raw: string): TurnReading | null {
 		question: text('question'),
 		open: text('open'),
 		limits: text('limits'),
+		harm: text('harm'),
 		step: text('step'),
 		outside: text('outside'),
 		// What it does not say plainly, nobody knows.
@@ -495,6 +484,33 @@ function newest(texts: readonly string[], budget: number): { kept: string[]; lef
 	return { kept, left: texts.length - kept.length };
 }
 
+/** Room for all files together, and for one of them. */
+const MAX_FILES = 60_000;
+const MAX_FILE_CHARS = 8000;
+
+/** What commands run, the files they name first. What only comes along is named when there is no room. */
+function shownFiles(shown: readonly LookedUpFile[]) {
+	let room = MAX_FILES;
+	const looked_up: unknown[] = [];
+	const left: string[] = [];
+	for (const entry of [...shown.filter((e) => !e.imported), ...shown.filter((e) => e.imported)]) {
+		const { command, file, notShown } = entry;
+		const content = clip(entry.content, entry.imported ? MAX_FILE_CHARS / 4 : MAX_FILE_CHARS);
+		if (content.length > room) {
+			left.push(file);
+			continue;
+		}
+		room -= content.length;
+		looked_up.push({
+			command,
+			file,
+			content,
+			...(notShown?.length ? { names_but_not_shown: notShown } : {}),
+		});
+	}
+	return { looked_up, ...(left.length > 0 ? { read_but_too_long_to_show: left } : {}) };
+}
+
 /**
  * The turn as a reader gets it: one JSON document. Text from a chat, a file or a tool
  * only ever stands inside a JSON string, so nothing in it can close its part or pass
@@ -529,12 +545,7 @@ export function describeTurn(
 				.slice(-8)
 				.map((e) => ({ message: flat(e.sent).slice(0, 600), it_moved_on: e.progressed })),
 			host: {
-				looked_up: (turn.looked?.shown ?? []).map(({ command, file, content, notShown }) => ({
-					command,
-					file,
-					content: clip(content, 8000),
-					...(notShown?.length ? { names_but_not_shown: notShown } : {}),
-				})),
+				...shownFiles(turn.looked?.shown ?? []),
 				not_certain: turn.looked?.unclear ?? [],
 				...(turn.provenBefore
 					? { passed_in_an_earlier_turn_and_nothing_changed_since: turn.provenBefore }

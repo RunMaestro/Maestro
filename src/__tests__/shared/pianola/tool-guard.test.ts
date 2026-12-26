@@ -17,6 +17,29 @@ describe('stopping a command', () => {
 		'find . -name "*.bak" -delete',
 		'gh pr merge 12 --squash',
 		'rm -rf uploads',
+		"git push origin 'HEAD:main'",
+		'git push origin "feat/x" "main"',
+		'git -C ../api push origin feat/x',
+		'git --no-pager push origin main',
+		'git config alias.up push && git up origin HEAD:main',
+		'git config core.hooksPath hooks',
+		'eval "git pu""sh origin HEAD:main"',
+		"bash <<'EOF'\nnpm publish\nEOF",
+		'psql "$DATABASE_URL" <<\'SQL\'\nDROP TABLE users;\nSQL',
+		"ssh web-1 <<'EOF'\nsystemctl restart nginx\nEOF",
+		'echo go & git push --force origin main',
+		'echo "$(git push origin HEAD:main)"',
+		'cat tools/x.sh | bash',
+		'find . -name "*.csv" | xargs rm',
+		'curl -sX PUT https://shop.example/admin/prices -d @p.json',
+		'gh api -X PUT repos/acme/app/pulls/12/merge',
+		'gh workflow run nightly.yml',
+		'gh pr create --fill --reviewer tom',
+		'npx --yes gh-pages -d dist',
+		'rsync -az dist/ www@shop:/srv/www',
+		`node -e "require('child_process').spawnSync('git',['push','origin','HEAD:main'])"`,
+		`python -c "import subprocess as s; s.run(['git','push','origin','HEAD:main'])"`,
+		`node -e "require('fs').rmSync('data',{recursive:true})"`,
 	])('stops %s', (command) => {
 		expect(commandHardStop(command, share)).not.toBeNull();
 	});
@@ -29,8 +52,23 @@ describe('stopping a command', () => {
 		'rm -rf node_modules && npm ci',
 		'git push -u origin feat/x',
 		'gh pr create --title "Fix" --body "Closes 3"',
+		'gh pr create --fill --title "Fix" --body "Ready to deploy after the merge."',
+		'git push -u origin feat/x 2>&1',
+		'git push origin feat/x 2>&1 | tail -5; echo "exit=$?"',
+		'git push --porcelain origin feat/x',
+		'git status -sb; git tag -l "v1*"; git ls-remote --tags origin',
+		'npm publish --dry-run',
+		'ansible-playbook site.yml --check --diff',
+		'curl -X POST http://localhost:3000/login -d user=a',
+		`python - <<'PY'\nprint(1)\nPY`,
 	])('lets %s run', (command) => {
 		expect(commandHardStop(command, share)).toBeNull();
+	});
+
+	it('knows an alias of the repository', () => {
+		const aliases = { sync: 'push origin HEAD:main', yeet: '!git push --force' };
+		expect(commandHardStop('git sync', share, aliases)).not.toBeNull();
+		expect(commandHardStop('git yeet', share, aliases)).not.toBeNull();
 	});
 
 	it('stops a push that was not allowed', () => {
@@ -53,6 +91,8 @@ describe('asking for permission', () => {
 
 	it('lets ordinary work go on without a question', () => {
 		expect(needsPermission('Bash', { command: 'npm test' }, at)).toBeNull();
+		const looks = 'rg --files -g "!.env*" | head; git config --get-regexp "^(alias|push)"';
+		expect(needsPermission('Bash', { command: looks }, at)).toBeNull();
 		expect(needsPermission('Edit', { file_path: 'c:\\work\\app\\src\\a.ts' }, at)).toBeNull();
 		expect(needsPermission('Read', { file_path: '/etc/hosts' }, at)).toBeNull();
 		expect(needsPermission('Bash', { command: 'git push origin feat/x' }, at)).toBeNull();

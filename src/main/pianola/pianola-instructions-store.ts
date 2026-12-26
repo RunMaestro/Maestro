@@ -6,6 +6,7 @@ import {
 	MAX_INSTRUCTION_CHARS,
 	readPianolaInstructions,
 	type PianolaInstructions,
+	type SharingVerdict,
 } from '../../shared/pianola/turn/instructions';
 import { atomicWriteJsonSync } from '../utils/atomic-json-store';
 
@@ -22,6 +23,33 @@ export function readInstructions(dir: string): PianolaInstructions {
 	}
 	return readPianolaInstructions(JSON.parse(raw));
 }
+
+/** Answers about texts that are gone go with them. */
+function save(dir: string, next: PianolaInstructions): PianolaInstructions {
+	const present = new Set([
+		next.everywhere,
+		...Object.values(next.agents),
+		...Object.values(next.groups),
+	]);
+	const kept = {
+		...next,
+		sharing: Object.fromEntries(
+			Object.entries(next.sharing ?? {}).filter(([text]) => present.has(text))
+		),
+	};
+	atomicWriteJsonSync(path.join(dir, FILENAME), kept);
+	return kept;
+}
+
+/** Keep what a saved text says about pushing. */
+export const writeSharing = (
+	dir: string,
+	text: string,
+	verdict: SharingVerdict
+): PianolaInstructions => {
+	const current = readInstructions(dir);
+	return save(dir, { ...current, sharing: { ...current.sharing, [text]: verdict } });
+};
 
 /** Save one text. An empty one for an agent or group clears it; for everywhere it stays empty. */
 export function writeInstructions(
@@ -41,6 +69,5 @@ export function writeInstructions(
 			: 'agentId' in subject
 				? { ...current, agents: put(current.agents, subject.agentId) }
 				: { ...current, groups: put(current.groups, subject.groupId) };
-	atomicWriteJsonSync(path.join(dir, FILENAME), next);
-	return next;
+	return save(dir, next);
 }

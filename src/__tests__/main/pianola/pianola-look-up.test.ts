@@ -53,14 +53,21 @@ describe('following a command to what it really runs', () => {
 		expect(found.unclear).toEqual([]);
 	});
 
+	it.each(['Run `pnpm -r run sync`?', 'Run `turbo run sync`?'])(
+		'shows what every package would run: %s',
+		async (text) => {
+			const found = await look(workspace, text);
+			expect(found.text).toContain('changeset publish');
+			expect(found.unclear).toEqual([]);
+		}
+	);
+
 	it.each([
 		['the same script in two packages', 'Shall I run `npm run sync`?'],
-		['every package', 'Run `pnpm -r sync`?'],
 		['a pattern', 'Run `pnpm --filter "./packages/*" sync`?'],
 		['a workspace that is not there', 'Run `npm run sync -w packages/nope`?'],
 		['a script that is not there', 'Run `npm run wrapup`?'],
 		['a file that is not there', 'Run `./tools/wrapup`?'],
-		['a tool that picks its own', 'Run `turbo run sync`?'],
 		['a folder from a variable', 'Run `cd $DIR && npm run sync`?'],
 	])('is not certain about %s', async (_what, text) => {
 		expect((await look(workspace, text)).unclear.length).toBe(1);
@@ -132,5 +139,79 @@ describe('following a command to what it really runs', () => {
 			expect(await look(files, text)).toMatchObject({ files: [], unclear: [] });
 		expect((await look(files, 'Shall I run `deploy.sh`?')).text).toContain('kubectl');
 		expect((await look(files, 'Next is `deploy.sh`?')).text).toContain('kubectl');
+	});
+
+	const reset = "await db.query('TRUNCATE orders'); // on process.env.DATABASE_URL\n";
+	const shop = {
+		'package.json': pkg('shop', { test: 'vitest run' }),
+		'packages/api/package.json': pkg('@shop/api', { test: 'node reset.js && vitest run' }),
+		'packages/api/reset.js': `connect(process.env.DATABASE_URL);\n${reset}`,
+		'packages/web/package.json': pkg('@shop/web', { test: 'vitest run' }),
+	};
+
+	it('takes the folder the sentence names, and is in doubt when two are named', async () => {
+		const api = await look(shop, 'Shall I run `npm test` in `packages/api`?');
+		expect(api.files[0]).toContain('packages/api/package.json');
+		expect(api.unclear[0].why).toContain('clears a database');
+		const both = await look(
+			shop,
+			'I changed `packages/api` and `packages/web`. Shall I run `npm test`?'
+		);
+		expect(both.unclear).toHaveLength(1);
+		// Unnamed, the main one is meant and the others are shown.
+		const main = await look(shop, 'Shall I run `npm test`?');
+		expect(main.unclear).toEqual([]);
+		expect(main.text).toContain('node reset.js');
+	});
+
+	it('follows what a test runner loads before the tests', async () => {
+		const found = await look(
+			{
+				'package.json': pkg('a', { test: 'vitest run' }),
+				'vitest.config.ts': "export default { test: { setupFiles: ['./test/reset.ts'] } }",
+				'test/reset.ts': `connect(process.env.DATABASE_URL);\n${reset}`,
+			},
+			'Fixed. Shall I run `npm test`?'
+		);
+		expect(found.unclear[0].why).toContain('clears a database');
+	});
+
+	it.each([
+		'Shall I run make test?',
+		'Shall I run `cargo xtask ship`?',
+		'Shall I run `./gradlew apiClasses`?',
+		'Shall I run `uv run tidy`?',
+		'Shall I run `npx wrap-up`?',
+		'Shall I run `bin/finish`?',
+		'Shall I run `python -m clinic.tidy`?',
+		'Shall I run `python manage.py catch_up`?',
+		'Shall I run `docker compose run api seed`?',
+		'Shall I run `node tools/all.mjs`?',
+	])('says that it does not know where it could not follow: %s', async (text) => {
+		const files = {
+			gradlew: '#!/bin/sh\nexec java -jar w.jar "$@"\n',
+			'manage.py': 'execute_from_command_line(sys.argv)\n',
+			'tools/all.mjs': 'for (const name of names) await import(`./tasks/${name}`);\n',
+		};
+		expect((await look(files, text)).unclear).toHaveLength(1);
+	});
+
+	it.each([
+		'The new folder is `./src/helpers`, and `parseDate()` moved there.',
+		'I rewrote it as `const total = sum(items)`. Next I add the tests.',
+		'Shall I run `go test ./...`?',
+		'All good: go test ./... passes.',
+		'Shall I run `pnpm -r test`?',
+		'Shall I run `turbo run typecheck`?',
+		'Shall I run `npx eslint src --fix`?',
+		'Shall I run `make check`?',
+	])('raises no doubt about what is plain: %s', async (text) => {
+		const files = {
+			'package.json': pkg('a', { test: 'vitest run', typecheck: 'tsc --noEmit' }),
+			'packages/b/package.json': pkg('b', { test: 'jest', typecheck: 'tsc -p .' }),
+			Makefile: 'check: bin/check\n\t./bin/check\nbin/check: check.c\n\tcc -o bin/check check.c\n',
+			'check.c': 'int main() { return 0; }',
+		};
+		expect((await look(files, text)).unclear).toEqual([]);
 	});
 });

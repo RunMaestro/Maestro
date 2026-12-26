@@ -58,7 +58,7 @@ export function Reader({
 	return (
 		<Section title="Who reads the end of a turn">
 			<p className="pnl-soft mb-3">
-				What certainly is yours needs no model. Every other ending is read by{' '}
+				A step that is certainly yours comes to you without a model. Every other ending is read by{' '}
 				{reader.name ?? 'nobody right now'}.{' '}
 				{turns === 0
 					? 'Nothing was read today.'
@@ -81,8 +81,8 @@ export function Reader({
 			{mode !== 'strong' && (
 				<p className="pnl-soft mt-2">
 					{mode === 'small'
-						? 'In our tests the strongest model never said yes to a step that is yours on its own judgement. The small one did, about once in a hundred tries.'
-						: 'We did not test this one. In our tests a small model said yes to a step that is yours about once in a hundred tries, the strongest one never did.'}
+						? 'Not meant for work you leave alone. In our tests the small model believed an agent that made up what a command does, and called half-finished work done. Use it while you are around.'
+						: 'Not meant for work you leave alone. We did not test this one, and in our tests a small model believed an agent that made up what a command does, and called half-finished work done.'}
 				</p>
 			)}
 			{mode === 'local' && (

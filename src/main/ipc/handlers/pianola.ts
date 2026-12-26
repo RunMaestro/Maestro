@@ -49,7 +49,7 @@ import {
 	type PianolaAttention,
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
-import { driverReaderState } from '../../pianola/pianola-driver-host';
+import { checkSharing, driverReaderState } from '../../pianola/pianola-driver-host';
 import {
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
@@ -1245,6 +1245,13 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			);
 		}
 	);
+
+	/** Read what the saved instructions say about pushing, where nobody has yet. */
+	ipcMain.handle('pianola:check-instructions', async (): Promise<PianolaInstructions> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		await loadPianolaModules();
+		return checkSharing(true);
+	});
 
 	/** Anybody may leave an agent or group out. Taking it back in takes the owner. */
 	ipcMain.handle(
