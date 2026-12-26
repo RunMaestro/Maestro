@@ -79,6 +79,7 @@ import {
 } from '../../shared/computer-history/digestBody';
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
+import { atomicWriteFile } from '../utils/atomic-json-store';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 
 /** Mirrors ConsultAgentParams / ConsultAgentResult from the web-server types. */
@@ -431,7 +432,8 @@ export class DigestScheduler {
 		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
 		if (footer) parts.push('', footer);
 		const body = [...parts, ''].join('\n');
-		await fs.writeFile(abs, body, { encoding: 'utf-8', mode: STORE_FILE_MODE });
+		// Whole or not at all: agents and the app read digests, and a file that exists counts as written.
+		await atomicWriteFile(abs, body, { mode: STORE_FILE_MODE });
 	}
 
 	/** One 15-minute digest for one closed segment. */

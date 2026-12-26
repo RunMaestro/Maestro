@@ -49,6 +49,9 @@ function scheduler(consult: (p: { question: string }) => Promise<Answer>) {
 
 const isRollup = (q: string) => q.startsWith('You are writing a 6-hour');
 const flush = () => new Promise((r) => setTimeout(r, 30));
+/** The scheduler reports a roll-up once its file is whole. */
+const rollupWritten = (s: DigestScheduler) =>
+	vi.waitFor(() => expect(s.status().lastRollupFile).not.toBeNull(), { timeout: 8_000 });
 
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rollup-'));
@@ -74,7 +77,7 @@ describe('6-hour roll-up', () => {
 		const s = scheduler(consult);
 		s.onSegmentClosed(entryFor(LAST_WINDOW), LAST_WINDOW);
 		const out = path.join(dir, ...ROLLUP_FILE);
-		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		await rollupWritten(s);
 		expect(order).toEqual(['15m', '6h']);
 		const rollupQuestion = consult.mock.calls[1][0].question;
 		// Paths, never contents, plus the untrusted rule.
@@ -112,7 +115,8 @@ describe('6-hour roll-up', () => {
 		await flush();
 		expect(consult).not.toHaveBeenCalled();
 		s.tick(null);
-		await vi.waitFor(() => expect(fs.existsSync(path.join(dir, ...ROLLUP_FILE))).toBe(true));
+		await rollupWritten(s);
+		expect(fs.existsSync(path.join(dir, ...ROLLUP_FILE))).toBe(true);
 		// Queued at most once per block.
 		s.tick(null);
 		s.onSegmentClosed(entryFor(LAST_WINDOW, 0), LAST_WINDOW);
