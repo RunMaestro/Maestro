@@ -12,6 +12,7 @@ import type { WindowState } from '../stores/types';
 import type { WindowRegistry } from '../window-registry';
 import { saveAllWindowStates } from '../window-state-persistence';
 import { tunnelManager as tunnelManagerInstance } from '../tunnel-manager';
+import { devServerManager } from '../dev-server';
 import { markStableLinkOffline } from '../web-server/live-mode';
 import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
@@ -520,6 +521,12 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// Clear power save blocker AFTER killAll() to prevent late process output
 		// from re-arming the blocker via addBlockReason()
 		powerManager.clearAllReasons();
+
+		// Stop all managed dev servers so no child dev-server processes linger.
+		logger.info('Stopping managed dev servers', 'Shutdown');
+		devServerManager.stopAll().catch((err: unknown) => {
+			logger.error(`Error stopping dev servers: ${err}`, 'Shutdown');
+		});
 
 		// Stop tunnel and web server (fire and forget). The stable link relay is
 		// told first, so its page says offline rather than forwarding to a dead tunnel.

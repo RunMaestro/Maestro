@@ -22,6 +22,9 @@ export { AuthRoutes } from './authRoutes';
 
 export { ConcertoRoutes } from './concertoRoutes';
 
+export { DevServerProxyRoutes } from './devServerProxyRoutes';
+export type { DevServerProxyTarget, ResolveDevServerTarget } from './devServerProxyRoutes';
+
 export { MediaRoutes } from './mediaRoutes';
 
 export { ImageRoutes } from './imageRoutes';

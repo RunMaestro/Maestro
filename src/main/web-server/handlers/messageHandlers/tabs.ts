@@ -26,6 +26,8 @@ import {
 import { parseDesignPickCommandRequest } from '../../../../shared/designPickCommands';
 import { readBrowserPickTarget } from '../../../../shared/coworkingBrowser';
 import { parseOpenBrowserTabUrl } from '../../../../shared/browserTabUrl';
+import { parseLoopbackTarget } from '../../../../shared/devServer';
+import { devServerManager } from '../../../dev-server';
 import {
 	BROWSER_VIEWPORT_PRESETS,
 	parseBrowserViewportPreset,
@@ -536,6 +538,16 @@ export function handleOpenBrowserTab(
 	// Background tabs are created without moving the user: the active agent
 	// is left alone and the new tab does not become the visible one.
 	const background = message.background === true;
+
+	// If the browser tab points at a local dev server (e.g. localhost:5173),
+	// proactively register it for tunnel proxying so remote web-desktop clients
+	// can preview it immediately without manual setup.
+	if (parseLoopbackTarget(openUrl)) {
+		void devServerManager.resolveLoopbackUrl(openUrl, {
+			sessionId,
+			sessionName: session.name,
+		});
+	}
 
 	ctx.callbacks
 		.openBrowserTab(sessionId, openUrl, { background })

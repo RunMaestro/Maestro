@@ -19,6 +19,7 @@ import { logger } from '../utils/logger';
 import { createSafeSend, isWebContentsAvailable } from '../utils/safe-send';
 import { tunnelManager as defaultTunnelManager } from '../tunnel-manager';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
+import { devServerManager } from '../dev-server';
 import type { WebServer, WebServerOptions } from './WebServer';
 import type { SettingsStoreInterface } from '../stores/types';
 import {
@@ -130,6 +131,24 @@ export function configureLiveMode(deps: LiveModeDependencies): void {
 	if (autoStartOnAtLaunch === null) {
 		autoStartOnAtLaunch = deps.settingsStore.get<boolean>('webInterfaceAutoStart', false) === true;
 	}
+	devServerManager.setUrlContextProvider(() => {
+		const webServer = deps.getWebServer();
+		const excludedPorts = new Set<number>();
+		if (webServer && webServer.isActive()) {
+			excludedPorts.add(webServer.getPort());
+		}
+		const maestroVitePort = process.env.VITE_PORT ? parseInt(process.env.VITE_PORT, 10) : 17173;
+		if (Number.isInteger(maestroVitePort) && maestroVitePort > 0) {
+			excludedPorts.add(maestroVitePort);
+		}
+		const tunnelStatus = defaultTunnelManager.getStatus();
+		return {
+			previewToken: webServer?.isActive() ? webServer.getPreviewToken() : null,
+			lanBaseUrl: isLiveModeOn(webServer) ? webServer.getUrl() : null,
+			tunnelBaseUrl: tunnelStatus.isRunning ? tunnelStatus.url : null,
+			excludedPorts,
+		};
+	});
 }
 
 /** The registered deps, or null before startup wires them. */
@@ -616,6 +635,7 @@ export function notifyLiveModeChanged(
 	tunnel: TunnelManagerLike = defaultTunnelManager
 ): void {
 	const state = getLiveModeState(webServer, tunnel);
+	devServerManager.notifyUrlsChanged();
 	for (const win of BrowserWindow.getAllWindows()) {
 		try {
 			if (isWebContentsAvailable(win)) {

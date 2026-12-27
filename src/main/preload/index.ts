@@ -18,6 +18,7 @@ import {
 } from './settings';
 import { createContextApi } from './context';
 import { createWebApi, createWebserverApi, createLiveApi } from './web';
+import { createDevServerApi } from './devServer';
 import { createWebLoginApi } from './webLogin';
 import { createPromptLinksApi } from './promptLinks';
 import {
@@ -149,6 +150,9 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Tunnel API (Cloudflare)
 	tunnel: createTunnelApi(),
+
+	// Dev Server API (auto-setup + tunnel proxy)
+	devServer: createDevServerApi(),
 
 	// SSH Remote API
 	sshRemote: createSshRemoteApi(),
@@ -319,6 +323,7 @@ export {
 	createShellsApi,
 	createShellApi,
 	createTunnelApi,
+	createDevServerApi,
 	createSyncApi,
 	createDevtoolsApi,
 	createPowerApi,
@@ -707,3 +712,7 @@ export type {
 	// From terminalScrollback
 	TerminalScrollbackApi,
 } from './terminalScrollback';
+export type {
+	// From devServer
+	DevServerApi,
+} from './devServer';

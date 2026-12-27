@@ -35,6 +35,11 @@ export interface MaestroWebClientConfig {
 	 */
 	concertoToken?: string;
 	/**
+	 * Dedicated token for the dev-server reverse-proxy routes (`/$previewToken/p/:id/`).
+	 * Separate from `securityToken` so proxied apps cannot read Maestro's master token.
+	 */
+	previewToken?: string;
+	/**
 	 * The Web Login account this page was served to, or `null` for the desktop
 	 * and for every client when the gate is off. What the
 	 * renderer draws as "signed in as". Optional so a page served by an older

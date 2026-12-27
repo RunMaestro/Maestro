@@ -87,6 +87,14 @@ import {
 	handleLiveStableLinkSet,
 } from './liveMode';
 import {
+	handleDevServerList,
+	handleDevServerDetect,
+	handleDevServerStart,
+	handleDevServerExpose,
+	handleDevServerStop,
+	handleDevServerLogs,
+} from './devServer';
+import {
 	handleSupportPackageCreate,
 	handleFeedbackCheckAuth,
 	handleFeedbackGhLoginCommand,
@@ -828,6 +836,30 @@ export class WebSocketMessageHandler {
 
 			case 'live_tunnel_start':
 				void handleLiveTunnelStart(ctx, client, message);
+				break;
+
+			case 'dev_server_list':
+				handleDevServerList(ctx, client, message);
+				break;
+
+			case 'dev_server_detect':
+				handleDevServerDetect(ctx, client, message);
+				break;
+
+			case 'dev_server_start':
+				void handleDevServerStart(ctx, client, message);
+				break;
+
+			case 'dev_server_expose':
+				void handleDevServerExpose(ctx, client, message);
+				break;
+
+			case 'dev_server_stop':
+				void handleDevServerStop(ctx, client, message);
+				break;
+
+			case 'dev_server_logs':
+				handleDevServerLogs(ctx, client, message);
 				break;
 
 			case 'live_tunnel_stop':

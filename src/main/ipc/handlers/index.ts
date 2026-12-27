@@ -60,6 +60,7 @@ import {
 	WebHandlerDependencies,
 } from './web';
 import { registerWebLoginHandlers } from './webLogin';
+import { registerDevServerHandlers, DevServerHandlerDependencies } from './devServer';
 import { registerPromptLinkHandlers } from './promptLinks';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
 import { registerNotificationHistoryHandlers } from './notification-history';
@@ -144,6 +145,8 @@ export {
 };
 export type { WebHandlerDependencies };
 export { registerWebLoginHandlers };
+export { registerDevServerHandlers };
+export type { DevServerHandlerDependencies };
 export { registerPromptLinkHandlers };
 export { registerLeaderboardHandlers };
 export type { LeaderboardHandlerDependencies };
@@ -414,6 +417,10 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	registerCoworkingHandlers({ getMainWindow: deps.getMainWindow });
 	// Register Browser Session handlers (clear per-partition browsing data)
 	registerBrowserSessionHandlers();
+	// Register Dev Server handlers (auto-detect, start, expose, and proxy dev servers)
+	registerDevServerHandlers({
+		safeSend: createSafeSend(deps.getMainWindow),
+	});
 	// Register multi-window handlers (windows:* channel surface). The registry
 	// and window manager are injected in main/index.ts at app-ready; default to
 	// null getters so the handlers compile and report "not initialized" until

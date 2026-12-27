@@ -195,6 +195,24 @@ A reverse proxy must forward the original `Host` header (nginx: `proxy_set_heade
 A reverse proxy must forward the original `Host` header (nginx: `proxy_set_header Host $host;`, Caddy does this by default). Maestro refuses browser requests whose `Origin` does not match the `Host` they were sent to.
 </Note>
 
+## Dev Servers Through the Tunnel
+
+When an agent builds or runs a web application locally, Maestro can automatically set up a dev server and proxy it (HTTP and WebSockets/HMR) through the same web server and Cloudflare tunnel — no extra `cloudflared` process required.
+
+- **Auto-detect & start:** Click **Start** under **Dev Servers** in the LIVE panel, or run `maestro-cli dev-server start --tunnel`. Maestro inspects the workspace (`.maestro/dev-server.json`, `package.json` for Vite/Next.js/Nuxt/Astro/SvelteKit/Remix/CRA/Angular, Python Django/FastAPI/Flask, Go, Rust, Rails, or static `index.html` served by a built-in loopback HTTP server), starts the server, and publishes its LAN and tunnel URLs.
+- **Automatic port detection:** When a terminal or agent prints a `http://localhost:<port>` URL — or opens a Browser Tab to a local port — Maestro probes the port and automatically exposes it through the tunnel.
+- **Remote Browser Tab preview:** Opening a `localhost:<port>` Browser Tab from the web interface on a phone or remote laptop renders the proxied dev server directly in an embedded preview instead of a dead `localhost` link.
+- **Token isolation:** Proxied dev servers are served under a dedicated per-server preview token (`/<previewToken>/p/<id>/`), separate from Maestro's master control token, so scripts inside a previewed app cannot access Maestro's API or WebSocket bridge.
+
+```bash
+maestro-cli dev-server detect --agent <name>            # inspect detected dev command
+maestro-cli dev-server start --agent <name> --tunnel    # auto-start + ensure tunnel
+maestro-cli dev-server expose 3000 --tunnel             # expose an existing local port
+maestro-cli dev-server list                             # list active dev servers & URLs
+maestro-cli dev-server logs <id-or-port>                # view recent server output
+maestro-cli dev-server stop <id-or-port>                # stop server or remove port
+```
+
 ## Connection Handling
 
 The browser talks to the desktop app over a WebSocket. If the connection drops (the phone sleeps, you switch apps, the network changes), the page reconnects and then reloads itself so it picks up everything that happened while it was away; the desktop app is the single source of truth. Anything you typed during the gap but had not yet sent needs to be sent again.

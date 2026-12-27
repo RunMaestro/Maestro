@@ -53,11 +53,13 @@ import {
 	ApiRoutes,
 	AuthRoutes,
 	ConcertoRoutes,
+	DevServerProxyRoutes,
 	ImageRoutes,
 	MediaRoutes,
 	StaticRoutes,
 	WsRoute,
 } from './routes';
+import { devServerManager } from '../dev-server';
 import { MEDIA_PATH_PARAM_MAX_LENGTH } from './routes/mediaRoutes';
 import {
 	ERROR_RESPONSE_CACHE_CONTROL,
@@ -277,6 +279,11 @@ export class WebServer {
 	// Regenerated every startup - documents are in-memory and never outlive it.
 	private concertoToken: string = randomUUID().replace(/-/g, '');
 
+	// Dedicated token for the dev-server reverse proxy (`/$previewToken/p/:id/`).
+	// Deliberately NOT the master securityToken so code running inside a proxied
+	// dev server cannot read Maestro's master token or access `/$securityToken/*`.
+	private previewToken: string = randomUUID().replace(/-/g, '');
+
 	// Whether the server listens on the LAN (Live Mode) or loopback only.
 	private readonly lanAccess: boolean;
 
@@ -312,6 +319,7 @@ export class WebServer {
 	private apiRoutes: ApiRoutes;
 	private authRoutes: AuthRoutes;
 	private concertoRoutes: ConcertoRoutes;
+	private devServerProxyRoutes: DevServerProxyRoutes;
 	private mediaRoutes: MediaRoutes;
 	private imageRoutes: ImageRoutes;
 	private staticRoutes: StaticRoutes;
@@ -377,13 +385,17 @@ export class WebServer {
 		this.apiRoutes = new ApiRoutes(this.securityToken, this.rateLimitConfig);
 		this.authRoutes = new AuthRoutes(this.securityToken);
 		this.concertoRoutes = new ConcertoRoutes(this.concertoToken);
+		this.devServerProxyRoutes = new DevServerProxyRoutes(this.previewToken, (serverId) =>
+			devServerManager.getProxyTarget(serverId)
+		);
 		this.mediaRoutes = new MediaRoutes(this.securityToken);
 		this.imageRoutes = new ImageRoutes(this.securityToken);
 		this.staticRoutes = new StaticRoutes(
 			this.securityToken,
 			this.webAssetsPath,
 			this.webDesktopPath,
-			this.concertoToken
+			this.concertoToken,
+			this.previewToken
 		);
 		this.wsRoute = new WsRoute(this.securityToken);
 
@@ -456,6 +468,13 @@ export class WebServer {
 	 */
 	getSecurityToken(): string {
 		return this.securityToken;
+	}
+
+	/**
+	 * Get the dedicated dev-server reverse-proxy token.
+	 */
+	getPreviewToken(): string {
+		return this.previewToken;
 	}
 
 	/**
@@ -1042,7 +1061,12 @@ export class WebServer {
 		// is added.
 		this.server.addHook(
 			'onRequest',
-			tokenlessPathHook([`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH])
+			tokenlessPathHook([
+				`/${this.securityToken}`,
+				`/${this.concertoToken}`,
+				`/${this.previewToken}`,
+				TUNNEL_PROBE_PATH,
+			])
 		);
 
 		// No CORS plugin on purpose: every legitimate client is same-origin (the
@@ -1199,6 +1223,9 @@ export class WebServer {
 
 		// Concerto HTML documents for browser clients (no custom-scheme handler).
 		this.concertoRoutes.registerRoutes(this.server);
+
+		// Dev server reverse proxy (HTTP + WebSocket/HMR) through the active WebServer/tunnel.
+		this.devServerProxyRoutes.registerRoutes(this.server);
 
 		// Local audio/video for browser clients, same reason: no maestro-media://.
 		this.mediaRoutes.registerRoutes(this.server);

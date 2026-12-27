@@ -39,6 +39,7 @@ import {
 	registerAttachmentsHandlers,
 	registerWebHandlers,
 	registerWebLoginHandlers,
+	registerDevServerHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
@@ -113,6 +114,11 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Web Login account management - desktop-only, the bridge refuses every
 	// `webLogin:*` channel. See src/main/ipc/handlers/webLogin.ts.
 	registerWebLoginHandlers();
+
+	// Automatic dev server setup and tunnel reverse-proxy management.
+	registerDevServerHandlers({
+		safeSend: deps.safeSend,
+	});
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.

@@ -11,6 +11,7 @@ import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import { NamedTunnelSection } from './NamedTunnelSection';
 import { StableLinkSection } from './StableLinkSection';
+import { DevServersSection } from './DevServersSection';
 import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
 
 /**
@@ -429,6 +430,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						</div>
 					)}
 				</div>
+
+				{/* Dev Servers: auto-managed and detected local servers proxied through the tunnel */}
+				<DevServersSection theme={theme} activeUrlTab={activeUrlTab} setCopyFlash={setCopyFlash} />
 
 				{/* URL and QR Code Section */}
 				<div className="p-3 border-b" style={{ borderColor: theme.colors.border }}>

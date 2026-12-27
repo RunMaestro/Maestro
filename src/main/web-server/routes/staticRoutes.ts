@@ -97,17 +97,21 @@ export class StaticRoutes {
 	// the renderer can point a Movement's iframe at an HTTP URL the browser can
 	// actually load (the desktop app uses the maestro-concerto:// scheme instead).
 	private concertoToken: string;
+	// Dedicated token for the dev server reverse proxy (`/$previewToken/p/:id/`).
+	private previewToken: string;
 
 	constructor(
 		securityToken: string,
 		webAssetsPath: string | null,
 		webDesktopPath: string | null,
-		concertoToken: string
+		concertoToken: string,
+		previewToken: string = ''
 	) {
 		this.securityToken = securityToken;
 		this.webAssetsPath = webAssetsPath;
 		this.webDesktopPath = webDesktopPath;
 		this.concertoToken = concertoToken;
+		this.previewToken = previewToken;
 	}
 
 	/**
@@ -177,6 +181,7 @@ export class StaticRoutes {
           apiBase: "/${token}/api",
           wsUrl: "/${token}/ws",
           concertoToken: ${JSON.stringify(this.concertoToken)},
+          previewToken: ${JSON.stringify(this.previewToken)},
           webLoginRequired: ${JSON.stringify(auth.required)},
           webLoginUser: ${jsonForScript(auth.user ?? null)}
         };

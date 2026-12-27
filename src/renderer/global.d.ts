@@ -2338,6 +2338,26 @@ interface MaestroAPI {
 			stableLink: import('../shared/stableLink').StableLinkSummary | null;
 		}>;
 	};
+	devServer: {
+		list: (sessionId?: string) => Promise<import('../shared/devServer').DevServerEntry[]>;
+		detect: (cwd: string) => Promise<import('../shared/devServer').DetectedDevCommand | null>;
+		start: (
+			request: import('../shared/devServer').StartDevServerRequest
+		) => Promise<import('../shared/devServer').StartDevServerResult>;
+		expose: (
+			request: import('../shared/devServer').ExposeDevServerRequest
+		) => Promise<import('../shared/devServer').ExposeDevServerResult>;
+		stop: (idOrPort: string) => Promise<{ success: boolean; error?: string }>;
+		stopAll: () => Promise<{ success: boolean }>;
+		resolveUrl: (
+			rawUrl: string,
+			meta?: { sessionId?: string; sessionName?: string }
+		) => Promise<import('../shared/devServer').ResolveDevServerUrlResult>;
+		getLogs: (idOrPort: string, tail?: number) => Promise<string[] | null>;
+		onChanged: (
+			handler: (servers: import('../shared/devServer').DevServerEntry[]) => void
+		) => () => void;
+	};
 	sshRemote: {
 		saveConfig: (config: {
 			id?: string;

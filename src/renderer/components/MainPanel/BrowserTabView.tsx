@@ -40,6 +40,7 @@ import {
 	toWebviewSrc,
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { parseLoopbackTarget } from '../../../shared/devServer';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import {
 	buildGuestFindPositionsScript,
@@ -392,6 +393,59 @@ export const BrowserTabView = React.memo(
 		// instead. All the webview-driven effects below no-op because webviewRef
 		// stays null when the guest element is never mounted.
 		const webDesktop = isWebDesktop();
+		// When viewing a localhost dev server tab over web-desktop (LAN or Cloudflare
+		// tunnel), resolve the loopback URL to a same-origin proxied preview path so
+		// remote devices can interact with the running app directly inside the tab.
+		const loopbackTarget = useMemo(
+			() => (webDesktop ? parseLoopbackTarget(tab.url) : null),
+			[webDesktop, tab.url]
+		);
+		const [remotePreviewState, setRemotePreviewState] = useState<{
+			status: 'idle' | 'loading' | 'ready' | 'error';
+			proxyPath: string | null;
+			error: string | null;
+		}>({ status: 'idle', proxyPath: null, error: null });
+		const [remotePreviewReloadKey, setRemotePreviewReloadKey] = useState(0);
+
+		const resolveRemotePreview = useCallback(async () => {
+			if (!webDesktop || !loopbackTarget) return;
+			const resolveFn = window.maestro?.devServer?.resolveUrl;
+			if (!resolveFn) {
+				setRemotePreviewState({
+					status: 'error',
+					proxyPath: null,
+					error: 'Dev server tunnel proxy is unavailable on this host',
+				});
+				return;
+			}
+			setRemotePreviewState({ status: 'loading', proxyPath: null, error: null });
+			try {
+				const res = await resolveFn(tab.url);
+				if (res.success && res.proxyPath) {
+					setRemotePreviewState({ status: 'ready', proxyPath: res.proxyPath, error: null });
+				} else {
+					setRemotePreviewState({
+						status: 'error',
+						proxyPath: null,
+						error: res.error ?? `Nothing is listening on localhost:${loopbackTarget.port}`,
+					});
+				}
+			} catch (err) {
+				setRemotePreviewState({
+					status: 'error',
+					proxyPath: null,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}, [webDesktop, loopbackTarget, tab.url]);
+
+		useEffect(() => {
+			if (!webDesktop || !loopbackTarget) {
+				setRemotePreviewState({ status: 'idle', proxyPath: null, error: null });
+				return;
+			}
+			void resolveRemotePreview();
+		}, [webDesktop, loopbackTarget, resolveRemotePreview]);
 		// Design Mode needs a live page to pick from: not the blank tab, and not
 		// the web build, whose <webview> is inert. This guard only hides the
 		// overlay; it never turns Design Mode off, so a load that passes through
@@ -1478,29 +1532,116 @@ export const BrowserTabView = React.memo(
 					data-testid="browser-tab-host"
 				>
 					{webDesktop ? (
-						<div
-							className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
-							data-testid="browser-tab-web-placeholder"
-						>
-							<Globe className="w-8 h-8" style={{ color: theme.colors.textDim }} />
-							{/* Only linkify http(s) URLs. Skipping other schemes keeps a
-							    `javascript:`/`data:` href (XSS on click) from ever rendering,
-							    and noreferrer avoids leaking the token-bearing app URL. */}
-							{isHttpBrowserTabUrl(tab.url) ? (
-								<a
-									href={tab.url}
-									target="_blank"
-									rel="noopener noreferrer"
-									className="text-sm underline break-all"
-									style={{ color: theme.colors.accent }}
+						loopbackTarget ? (
+							remotePreviewState.status === 'ready' && remotePreviewState.proxyPath ? (
+								<div
+									className="flex h-full w-full flex-col"
+									data-testid="browser-tab-web-tunneled-preview"
 								>
-									{tab.url}
-								</a>
-							) : null}
-							<p className="text-sm" style={{ color: theme.colors.textDim }}>
-								Browser tabs are available in the desktop app
-							</p>
-						</div>
+									<div
+										className="flex items-center justify-between gap-2 px-3 py-1.5 border-b text-xs shrink-0"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textDim,
+										}}
+									>
+										<div className="flex items-center gap-2 min-w-0">
+											<span className="w-2 h-2 rounded-full bg-green-500 shrink-0" />
+											<span className="truncate font-mono">
+												Tunneled preview &middot; localhost:{loopbackTarget.port}
+											</span>
+										</div>
+										<div className="flex items-center gap-2 shrink-0">
+											<button
+												type="button"
+												onClick={() => setRemotePreviewReloadKey((k) => k + 1)}
+												className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-white/10 transition-colors"
+												style={{ color: theme.colors.textMain }}
+												title="Reload tunneled preview"
+											>
+												<RotateCw className="w-3 h-3" />
+												<span>Reload</span>
+											</button>
+											<a
+												href={remotePreviewState.proxyPath}
+												target="_blank"
+												rel="noopener noreferrer"
+												className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-white/10 transition-colors"
+												style={{ color: theme.colors.accent }}
+												title="Open tunneled preview in a new browser tab"
+											>
+												<ExternalLink className="w-3 h-3" />
+												<span>Open</span>
+											</a>
+										</div>
+									</div>
+									<iframe
+										key={`${remotePreviewState.proxyPath}:${remotePreviewReloadKey}`}
+										src={remotePreviewState.proxyPath}
+										title={tab.title || getBrowserTabTitle(tab.url)}
+										className="w-full flex-1 border-0 bg-white"
+									/>
+								</div>
+							) : (
+								<div
+									className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
+									data-testid="browser-tab-web-tunneled-status"
+								>
+									{remotePreviewState.status === 'loading' ? (
+										<>
+											<Spinner size={24} color={theme.colors.accent} />
+											<p className="text-sm" style={{ color: theme.colors.textDim }}>
+												Connecting to localhost:{loopbackTarget.port} through tunnel…
+											</p>
+										</>
+									) : (
+										<>
+											<Globe className="w-8 h-8" style={{ color: theme.colors.textDim }} />
+											<p className="text-sm" style={{ color: theme.colors.textDim }}>
+												{remotePreviewState.error ??
+													`Could not reach localhost:${loopbackTarget.port} through tunnel`}
+											</p>
+											<button
+												type="button"
+												onClick={() => void resolveRemotePreview()}
+												className="px-3 py-1.5 rounded text-xs font-medium border hover:bg-white/10 transition-colors"
+												style={{
+													color: theme.colors.accent,
+													borderColor: theme.colors.border,
+												}}
+											>
+												Retry connection
+											</button>
+										</>
+									)}
+								</div>
+							)
+						) : (
+							<div
+								className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
+								data-testid="browser-tab-web-placeholder"
+							>
+								<Globe className="w-8 h-8" style={{ color: theme.colors.textDim }} />
+								{/* Only linkify http(s) URLs. Skipping other schemes keeps a
+								    `javascript:`/`data:` href (XSS on click) from ever rendering,
+								    and noreferrer avoids leaking the token-bearing app URL. */}
+								{isHttpBrowserTabUrl(tab.url) ? (
+									<a
+										href={tab.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										className="text-sm underline break-all"
+										style={{ color: theme.colors.accent }}
+									>
+										{tab.url}
+									</a>
+								) : null}
+								<p className="text-sm" style={{ color: theme.colors.textDim }}>
+									Browser tabs are available in the desktop app
+								</p>
+							</div>
+						)
 					) : (
 						// The stage is the box the page is shown in. At Fit it is the whole
 						// tab; at a preset it is the scaled page, centered, with the tab's

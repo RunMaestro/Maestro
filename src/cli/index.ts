@@ -222,6 +222,14 @@ import {
 	liveTunnelConfig,
 	liveStableLink,
 } from './commands/live';
+import {
+	devServerList,
+	devServerDetect,
+	devServerStart,
+	devServerExpose,
+	devServerStop,
+	devServerLogs,
+} from './commands/dev-server';
 import { setVerbosity } from './output/verbosity';
 import { pianolaWatch, pianolaRules, pianolaAddRule, pianolaLog } from './commands/pianola';
 import { pianolaLearn } from './commands/pianola-learn';
@@ -2587,6 +2595,72 @@ live
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((action, options) => liveStableLink(action, options));
+
+// Dev server commands - automatically set up project dev servers and proxy them through the tunnel
+const devServer = program
+	.command('dev-server')
+	.description(
+		'Auto-detect, start, expose, and stop local dev servers proxied through Maestro and its tunnel'
+	);
+
+devServer
+	.command('list')
+	.description('List managed and auto-detected local dev servers with their LAN and tunnel URLs')
+	.option('-a, --agent <name-or-id>', 'Filter dev servers to a specific agent')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => devServerList(options));
+
+devServer
+	.command('detect')
+	.description('Auto-detect how to start a dev server in a project directory')
+	.option('-a, --agent <name-or-id>', 'Inspect this agent’s working directory')
+	.option('--cwd <dir>', 'Project directory to inspect (defaults to current directory)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => devServerDetect(options));
+
+devServer
+	.command('start')
+	.description(
+		'Auto-detect and start a project dev server, proxying it through Maestro’s web server and tunnel'
+	)
+	.option(
+		'-a, --agent <name-or-id>',
+		'Associate with an agent and default to its working directory'
+	)
+	.option('--cwd <dir>', 'Project directory (defaults to agent cwd or current directory)')
+	.option('-c, --command <cmd>', 'Custom command to run instead of auto-detection')
+	.option('-p, --port <port>', 'Preferred port (sets PORT env var or static server port)')
+	.option('--label <name>', 'Display label for the server')
+	.option('--restart', 'Restart if a managed dev server is already running for this directory')
+	.option('--tunnel', 'Also ensure Live Mode and the Cloudflare tunnel are running')
+	.option('--open', 'Open the dev server in a Maestro Browser Tab (requires --agent)')
+	.option('--background', 'With --open, open the Browser Tab without focusing it')
+	.option('--focus', 'With --open, focus the Browser Tab')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => devServerStart(options));
+
+devServer
+	.command('expose <port>')
+	.description('Expose an already-running localhost:<port> server through Maestro and its tunnel')
+	.option('-a, --agent <name-or-id>', 'Associate with an agent')
+	.option('--label <name>', 'Display label for the exposed server')
+	.option('--tunnel', 'Also ensure Live Mode and the Cloudflare tunnel are running')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((port, options) => devServerExpose(port, options));
+
+devServer
+	.command('stop [id-or-port]')
+	.description('Stop a managed dev server or unregister an exposed port')
+	.option('--all', 'Stop all active dev servers')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((idOrPort, options) => devServerStop(idOrPort, options));
+
+devServer
+	.command('logs <id-or-port>')
+	.description('Print recent stdout/stderr lines from a managed dev server')
+	.option('-n, --tail <lines>', 'Number of lines to show (default: 50)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((idOrPort, options) => devServerLogs(idOrPort, options));
 
 // Encore commands - list and toggle experimental Encore features (applies live)
 const encore = program

@@ -7,6 +7,7 @@ import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { groupChatEmitters } from '../ipc/handlers/groupChat';
 import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
+import { devServerManager } from '../dev-server';
 
 /**
  * Maximum buffer size per session (10MB).
@@ -240,6 +241,15 @@ export function setupDataListener(
 
 		// Desktop channel: coalesce into ~16ms windows to cut IPC message volume.
 		queueData(sessionId, data);
+
+		// Passively detect local dev servers printed by terminals or agents so they
+		// are immediately available through the tunnel proxy.
+		if (!REGEX_BATCH_SESSION.test(sessionId) && !REGEX_SYNOPSIS_SESSION.test(sessionId)) {
+			const observedBaseSessionId = sessionId.endsWith('-terminal')
+				? sessionId.replace(/-terminal$/, '')
+				: sessionId.replace(REGEX_AI_SUFFIX, '');
+			devServerManager.observeProcessOutput(observedBaseSessionId, data);
+		}
 
 		// Broadcast to web clients - extract base session ID (remove -ai or -terminal suffix)
 		// IMPORTANT: Skip PTY terminal output (-terminal suffix) as it contains raw ANSI codes.
