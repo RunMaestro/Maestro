@@ -3,8 +3,12 @@
  * Handles process output data including group chat buffering and web broadcasting.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { setupDataListener } from '../data-listener';
+import { groupChatEmitters } from '../../ipc/handlers/groupChat';
+import { MODERATOR_LIVE_OUTPUT_NAME } from '../../../shared/group-chat-types';
+import { REGEX_MODERATOR_SESSION } from '../../constants';
+import { parseParticipantSessionId } from '../../group-chat/session-parser';
 import type { ProcessManager } from '../../process-manager';
 import type { SafeSendFn } from '../../utils/safe-send';
 import type { ProcessListenerDependencies } from '../types';
@@ -206,6 +210,51 @@ describe('Data Listener', () => {
 				'GroupChat:Debug',
 				expect.stringContaining('WARNING: Buffer size')
 			);
+		});
+	});
+
+	describe('Group Chat Live Output (peek)', () => {
+		const CHAT_ID = '550e8400-e29b-41d4-a716-446655440000';
+		const originalEmit = groupChatEmitters.emitParticipantLiveOutput;
+		const emitLiveOutput = vi.fn<NonNullable<typeof groupChatEmitters.emitParticipantLiveOutput>>();
+
+		beforeEach(() => {
+			groupChatEmitters.emitParticipantLiveOutput = emitLiveOutput;
+			// The real pattern and parser: which session maps to which buffer is the point.
+			mockPatterns.REGEX_MODERATOR_SESSION = REGEX_MODERATOR_SESSION;
+			mockOutputParser.parseParticipantSessionId = vi.fn(parseParticipantSessionId);
+			setupListener();
+		});
+
+		afterEach(() => {
+			groupChatEmitters.emitParticipantLiveOutput = originalEmit;
+		});
+
+		it.each([
+			['routing', `group-chat-${CHAT_ID}-moderator-1702934567890`],
+			['synthesis', `group-chat-${CHAT_ID}-moderator-synthesis-1702934567890`],
+		])('streams moderator %s output under the reserved name', (_turn, sessionId) => {
+			eventHandlers.get('raw-stdout')?.(sessionId, 'chunk');
+
+			expect(emitLiveOutput).toHaveBeenCalledTimes(1);
+			expect(emitLiveOutput).toHaveBeenCalledWith(CHAT_ID, MODERATOR_LIVE_OUTPUT_NAME, 'chunk');
+		});
+
+		it('keeps a participant named "Moderator" apart from the moderator', () => {
+			eventHandlers.get('raw-stdout')?.(
+				`group-chat-${CHAT_ID}-participant-Moderator-1702934567890`,
+				'chunk'
+			);
+
+			expect(emitLiveOutput).toHaveBeenCalledTimes(1);
+			expect(emitLiveOutput).toHaveBeenCalledWith(CHAT_ID, 'Moderator', 'chunk');
+			expect(MODERATOR_LIVE_OUTPUT_NAME).not.toBe('Moderator');
+		});
+
+		it('ignores sessions outside a group chat', () => {
+			eventHandlers.get('raw-stdout')?.('regular-session-123', 'chunk');
+
+			expect(emitLiveOutput).not.toHaveBeenCalled();
 		});
 	});
 

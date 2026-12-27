@@ -530,6 +530,16 @@ export type GroupChatState = 'idle' | 'moderator-thinking' | 'agent-working';
 export const GROUP_CHAT_USER_NAME = 'You';
 
 /**
+ * The name the moderator's chunks carry on the participant live-output channel,
+ * and so its half of the `{groupChatId}:{name}` buffer key.
+ *
+ * Empty on purpose. An agent may be called "Moderator", so the display name would
+ * mix two agents' output in one buffer. `parseParticipantSessionId` never yields
+ * an empty name, so no participant's output can land here.
+ */
+export const MODERATOR_LIVE_OUTPUT_NAME = '';
+
+/**
  * Type of history entry in a group chat
  */
 // 'user' is the conductor's own message into the room. It carries no cost or

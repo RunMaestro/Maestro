@@ -6,6 +6,7 @@
 import type { ProcessManager } from '../process-manager';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { groupChatEmitters } from '../ipc/handlers/groupChat';
+import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
 
 /**
  * Maximum buffer size per session (10MB).
@@ -141,11 +142,21 @@ export function setupDataListener(
 		safeSend('process:command-exit', sessionId, code);
 	});
 
-	// Listen to raw stdout for live output streaming to group chat participant peek panels.
+	// Listen to raw stdout for live output streaming to group chat peek panels
+	// (the moderator's, on routing and synthesis turns alike, and each participant's).
 	// The 'data' event for stream-json sessions only fires at turn completion (result ready),
 	// so we need raw-stdout to stream chunks in real time during agent work.
 	processManager.on('raw-stdout', (sessionId: string, chunk: string) => {
 		if (!sessionId.startsWith(GROUP_CHAT_PREFIX)) return;
+		const moderatorMatch = sessionId.match(REGEX_MODERATOR_SESSION);
+		if (moderatorMatch) {
+			groupChatEmitters.emitParticipantLiveOutput?.(
+				moderatorMatch[1],
+				MODERATOR_LIVE_OUTPUT_NAME,
+				chunk
+			);
+			return;
+		}
 		const participantInfo = outputParser.parseParticipantSessionId(sessionId);
 		if (participantInfo) {
 			groupChatEmitters.emitParticipantLiveOutput?.(
