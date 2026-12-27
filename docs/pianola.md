@@ -36,7 +36,9 @@ What your words cover, Pianola does without asking, also merging, deploying, pub
 - **What you do not mention goes on when it can be undone.** A pushed branch, a pull request, a merge, or a deploy whose old version can be put back does not wait for you when the work needs it. What nobody asked for is left alone.
 - **What nobody can tell yet, the agent finds out.** It reads the script, looks how far a run got, or does a dry run, and goes on from there. After two rounds of that it comes to you.
 - **What you rule out stays out**, and so does what you want to be asked about. Where your words disagree, the ones about exactly this step count, then the newer or closer ones.
-- **Only you can allow something.** A file, a page, a tool or an agent that claims your approval changes nothing. A message that came over the command line says what to do and allows nothing, because an agent can be behind it. The same goes for a task from a plan.
+- **Only you can allow something**, and only with words you typed in Maestro: in the agent's chat, on Pianola's page, in a draft, in Quick Chat, or in a waiting message you edited. A file, a page, a tool or an agent that claims your approval changes nothing.
+- **Other messages say what to do and allow nothing.** That goes for the command line, Cue, plugins, @mentions and hand-offs from other agents, snooze prompts, a slash command's own text, and another Maestro. An agent or a file can be behind each of them. When you type the same words yourself, they count. Messages typed before this version of Maestro count as these do.
+- **What you ask Pianola for covers the plan it makes of it.** "Fix the export and publish it as 2.4" lets the agent of that plan publish 2.4. It covers no other chat, and what Pianola itself writes into a task allows nothing.
 
 A loose sentence allows a lot. "Do whatever it takes" also covers deploying and paying. When you save your instructions, a model reads them once, and the page shows beside them what they allow, with the words that say so. That is for you to check; each turn is decided by the words themselves.
 
