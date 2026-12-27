@@ -16,7 +16,7 @@
  *
  * Security:
  * - Token regenerated on each app restart (unless Persistent Web Link is enabled)
- * - Invalid/missing token gets a bare 404 that names nothing (see undisclosed.ts)
+ * - Invalid/missing token redirects to the website, the same for every path (see tokenless.ts)
  * - No access without knowing the token
  * - Bound to 127.0.0.1 unless created with `lanAccess` (Live Mode), so the
  *   always-on CLI channel is never reachable from the network
@@ -70,11 +70,7 @@ import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
 import { LiveSessionManager, CallbackRegistry } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
-import {
-	undisclosedClientError,
-	undisclosedFrameworkErrors,
-	undisclosedPathHook,
-} from './undisclosed';
+import { plainClientError, tokenlessFrameworkErrors, tokenlessPathHook } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 
 // Import shared types from canonical location
@@ -335,9 +331,9 @@ export class WebServer {
 				maxParamLength: MEDIA_PATH_PARAM_MAX_LENGTH,
 			},
 			// Fastify answers these two before any hook runs, so the hook in
-			// setupMiddleware cannot cover them (see undisclosed.ts).
-			frameworkErrors: undisclosedFrameworkErrors,
-			clientErrorHandler: undisclosedClientError,
+			// setupMiddleware cannot cover them (see tokenless.ts).
+			frameworkErrors: tokenlessFrameworkErrors,
+			clientErrorHandler: plainClientError,
 		});
 
 		// Use provided token (persistent mode) or generate a new one (ephemeral mode)
@@ -1041,11 +1037,12 @@ export class WebServer {
 
 	private async setupMiddleware(): Promise<void> {
 		// First, ahead of every hook that can answer: a request outside these
-		// prefixes gets a bare 404 whatever it asked for, WebSocket upgrades
-		// included. A route outside them stays hidden until its prefix is added.
+		// prefixes is redirected to the website whatever it asked for, WebSocket
+		// upgrades included. A route outside them is unreachable until its prefix
+		// is added.
 		this.server.addHook(
 			'onRequest',
-			undisclosedPathHook([`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH])
+			tokenlessPathHook([`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH])
 		);
 
 		// No CORS plugin on purpose: every legitimate client is same-origin (the

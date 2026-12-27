@@ -8,7 +8,7 @@
  * - TUNNEL_PROBE_PATH - Answers the tunnel monitor
  * - /$TOKEN - Web-desktop interface served from the web-desktop bundle
  *
- * What a request WITHOUT the token gets is tested in ../undisclosed.test.ts,
+ * What a request WITHOUT the token gets is tested in ../tokenless.test.ts,
  * against the real server.
  */
 
@@ -120,8 +120,8 @@ describe('StaticRoutes', () => {
 		});
 
 		it('registers nothing outside the token prefix except the tunnel probe', () => {
-			// A readable path here (/health, /og.png) is how a scanner learns
-			// that the server is Maestro.
+			// tokenlessPathHook redirects every other path before it reaches a
+			// route, so one registered here would never answer.
 			const outside = [...mockFastify.routes.keys()].filter(
 				(route) => !route.startsWith(`GET:/${securityToken}`)
 			);

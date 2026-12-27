@@ -13,7 +13,7 @@
  * - /$TOKEN/session/:sessionId - Deprecated deep link, serves the desktop interface
  *
  * Anything else, `/` and a wrong token included, never reaches a route: see
- * ../undisclosed.ts.
+ * ../tokenless.ts.
  */
 
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';

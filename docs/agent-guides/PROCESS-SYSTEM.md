@@ -284,14 +284,14 @@ http://IP:PORT/$TOKEN/ws                 -> WebSocket
 http://IP:PORT/$TOKEN/assets/*           -> Static assets
 http://IP:PORT/$TOKEN/manifest.json      -> PWA manifest
 http://IP:PORT/$TOKEN/sw.js              -> Service worker
-http://IP:PORT/<anything else>           -> Bare 404 (no body)
+http://IP:PORT/<anything else>           -> 302 to https://runmaestro.ai (no body)
 ```
 
 ### Security
 
 - UUID security token required in all URLs. The two exceptions are unguessable too: the Concerto token prefix and the tunnel monitor's `TUNNEL_PROBE_PATH` (`src/main/tunnel-health.ts`), both random per launch
 - Token regenerated per app restart (ephemeral mode) or persisted in settings (persistent web link mode)
-- Without a valid prefix every request gets the same bare 404, so a visitor cannot tell the server is Maestro. One `onRequest` hook does this (`undisclosedPathHook` in `src/main/web-server/undisclosed.ts`), ahead of the origin policy and body parsing. A new route outside the token prefix stays hidden until its prefix is added to that hook
+- Without a valid prefix every request gets the same 302 to `https://runmaestro.ai`, with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The target is a constant, never built from the request. One `onRequest` hook does this (`tokenlessPathHook` in `src/main/web-server/tokenless.ts`), ahead of the origin policy and body parsing. A new route outside the token prefix cannot be reached until its prefix is added to that hook
 - Token validated as UUID v4 format when loading from storage
 - Session IDs and tab IDs sanitized to alphanumeric+hyphens to prevent XSS injection in HTML responses
 

@@ -25,12 +25,12 @@
  *   login page rather than reconnect forever.
  *
  * Paths outside the token prefix are never touched here: the Concerto routes (a
- * different, read-only token), the tunnel probe, and everything `undisclosed.ts`
- * has already answered with a bare 404.
+ * different, read-only token), the tunnel probe, and everything `tokenless.ts`
+ * has already redirected to the website.
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { isUnderPathPrefix, pathOfUrl } from '../undisclosed';
+import { isUnderPathPrefix, pathOfUrl } from '../tokenless';
 import {
 	isWebLoginEnabled,
 	isWebRequestAuthorized,

@@ -178,7 +178,7 @@ http://host:port/$SECURITY_TOKEN/desktop             # Same bundle, explicit pat
 http://host:port/$SECURITY_TOKEN/session/$SESSION_ID # Deep link into a session
 ```
 
-The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop` and `/session/:id` all serve the web-desktop bundle's `index.html`. A request without the token gets a bare 404 that names nothing (`undisclosed.ts`), and the link-preview image is hosted on `runmaestro.ai` (`social-preview.ts`) so no brand asset has to be served without a token.
+The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop` and `/session/:id` all serve the web-desktop bundle's `index.html`. A request without the token is redirected to `https://runmaestro.ai`, the same for every path (`tokenless.ts`). The link-preview image is hosted there too (`social-preview.ts`), because this server serves nothing without a token.
 
 ### Web Login (Encore Feature `webLogin`)
 

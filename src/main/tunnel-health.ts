@@ -32,8 +32,8 @@ export const CLOUDFLARED_METRICS_PATTERN = /Starting metrics server on ([^\s/]+)
 export const TUNNEL_EDGE_HOST = 'region1.v2.argotunnel.com';
 
 /**
- * The path the public URL is probed on. The web server gives every visitor
- * without a token the same bare 404, so a fixed health route would give it away.
+ * The path the public URL is probed on. The web server redirects every
+ * request without a token to the website, so the probe needs a path of its own.
  * This one is random per launch and known only to this process: it proves the
  * tunnel reaches THIS server, needs no Web Login exemption, and keeps the
  * security token out of the probe.
