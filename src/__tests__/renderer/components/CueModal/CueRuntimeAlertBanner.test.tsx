@@ -325,7 +325,26 @@ describe('CueSafetyHeaderPill', () => {
 		);
 
 		expect(screen.getByTestId('cue-safety-overrides-pill')).toHaveTextContent(
-			'1 Active Override · 30m'
+			'1 Active Override · ends in 30m'
+		);
+
+		rerender(
+			<CueSafetyHeaderPill
+				theme={mockTheme}
+				presetLabel="Balanced"
+				waivers={[
+					waiver,
+					{ ...waiver, waiverId: 'w2', expiresAt: NOW + 10 * 60_000 },
+					{ ...waiver, waiverId: 'w3', expiresAt: null },
+				]}
+				escalations={[makeEscalation()]}
+				nowMs={NOW}
+				onOpenSafety={onOpenSafety}
+				onOpenEscalations={onOpenEscalations}
+			/>
+		);
+		expect(screen.getByTestId('cue-safety-overrides-pill')).toHaveTextContent(
+			'3 Active Overrides · next ends in 10m'
 		);
 		fireEvent.click(screen.getByTestId('cue-safety-pending-pill'));
 		expect(onOpenEscalations).toHaveBeenCalledTimes(1);
