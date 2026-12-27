@@ -6,10 +6,12 @@ import { THEMES } from '../../../shared/themes';
 const solarized = THEMES['solarized-light'];
 const WHITE_ON_BLACK = '\x1b[97;40m FAIL \x1b[0m done';
 
-/** The color set closest to `text`, in `ansi-to-html` output. */
-function colorOf(html: string, text: string): string | undefined {
+/** The color set closest to `text`, in `ansi-to-html` output. Fails when none is set. */
+function colorOf(html: string, text: string): string {
 	const before = html.slice(0, html.indexOf(text));
-	return [...before.matchAll(/style="color:(#[\da-f]+)"/gi)].at(-1)?.[1];
+	const color = [...before.matchAll(/style="color:(#[\da-f]+)"/gi)].at(-1)?.[1];
+	expect(color, `a color set on "${text}"`).toBeDefined();
+	return color!;
 }
 
 describe('colored output on its own background', () => {
@@ -17,7 +19,7 @@ describe('colored output on its own background', () => {
 		const html = createAnsiConverter(solarized).toHtml(WHITE_ON_BLACK);
 
 		const background = /background-color:(#[\da-f]+)/i.exec(html)![1];
-		expect(contrastRatio(colorOf(html, 'FAIL')!, background)).toBeGreaterThanOrEqual(
+		expect(contrastRatio(colorOf(html, 'FAIL'), background)).toBeGreaterThanOrEqual(
 			AA_LARGE_CONTRAST
 		);
 		expect(html.replace(/<[^>]*>/g, '')).toBe(' FAIL  done');
@@ -26,7 +28,7 @@ describe('colored output on its own background', () => {
 	it('corrects text with a background and no color of its own', () => {
 		const html = createAnsiConverter(solarized).toHtml('\x1b[1;40mbold\x1b[0m');
 		expect(
-			contrastRatio(colorOf(html, 'bold')!, solarized.colors.ansiBlack!)
+			contrastRatio(colorOf(html, 'bold'), solarized.colors.ansiBlack!)
 		).toBeGreaterThanOrEqual(AA_LARGE_CONTRAST);
 	});
 

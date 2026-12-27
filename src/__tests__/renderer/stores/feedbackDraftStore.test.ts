@@ -165,6 +165,35 @@ describe('feedbackDraftStore', () => {
 		});
 	});
 
+	it('saveActiveDraftForRestart also waits for a save queued behind the first one', async () => {
+		const store = useFeedbackDraftStore.getState();
+		const save = window.maestro.feedback.drafts.save;
+		const land: Array<() => void> = [];
+		let stamp = 0;
+		save.mockImplementation(async (draft: FeedbackDraft) => {
+			await new Promise<void>((resolve) => land.push(resolve));
+			return { draft: { ...draft, id: draft.id || 'minted', updatedAt: ++stamp } };
+		});
+		store.setActiveDraft(makeDraft({ id: '', inputDraft: 'a' }));
+		const saves = [store.saveDraft(makeDraft({ id: '', inputDraft: 'a' }))];
+		// Minimize: this one waits for the first save's id before it writes.
+		saves.push(store.saveDraft(makeDraft({ id: '', inputDraft: 'b' })));
+		store.setActiveDraft(makeDraft({ id: '', inputDraft: 'c' }));
+		const quitSave = store.saveActiveDraftForRestart();
+
+		for (const text of ['a', 'b', 'c']) {
+			await vi.waitFor(() => expect(land).toHaveLength(1), { interval: 1 });
+			expect(save.mock.lastCall?.[0].inputDraft).toBe(text);
+			land.pop()!();
+		}
+		await Promise.all([...saves, quitSave]);
+
+		expect(save).toHaveBeenCalledTimes(3);
+		expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'minted' }), {
+			baseUpdatedAt: 2,
+		});
+	});
+
 	it('saveActiveDraftForRestart is a no-op when the editor is empty', async () => {
 		useFeedbackDraftStore.setState({ activeDraft: null });
 

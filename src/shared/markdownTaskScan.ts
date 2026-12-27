@@ -30,6 +30,13 @@ const FENCE_RUN = /^(`{3,}|~{3,})/;
 /** Leading indentation and any list markers a fence can open behind. */
 const LIST_MARKERS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*/;
 
+/** How many columns wide leading text is, with tab stops every four columns. */
+function columnWidth(text: string): number {
+	let width = 0;
+	for (const char of text) width += char === '\t' ? 4 - (width % 4) : 1;
+	return width;
+}
+
 /** A backtick fence has no backtick after it: "```a``` b" on one line is inline code. */
 function isInlineCodeSpan(text: string, fence: string): boolean {
 	return fence[0] === '`' && text.includes('`', fence.length);
@@ -49,11 +56,18 @@ export function forEachMarkdownLine(
 	let inFencedCode = false;
 	let fenceChar: '`' | '~' | null = null;
 	let openFenceLength = 0;
+	/** Where the text of the list item a fence opened in begins; 0 for a fence outside one. */
+	let fenceColumn = 0;
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
+		// A line indented less than its list item ends the item, and with it an open fence.
+		if (inFencedCode && line.trim() && columnWidth(/^\s*/.exec(line)![0]) < fenceColumn) {
+			inFencedCode = false;
+		}
 		// Only an OPENING fence can follow a list marker (`- ```sh`): inside a block that is content.
-		const fenceText = inFencedCode ? line.trimStart() : line.replace(LIST_MARKERS, '');
+		const lead = LIST_MARKERS.exec(line)![0];
+		const fenceText = inFencedCode ? line.trimStart() : line.slice(lead.length);
 		const fenceMatch = fenceText.match(FENCE_RUN);
 		if (fenceMatch) {
 			const currentFenceChar = fenceMatch[1][0] as '`' | '~';
@@ -61,6 +75,7 @@ export function forEachMarkdownLine(
 				inFencedCode = true;
 				fenceChar = currentFenceChar;
 				openFenceLength = fenceMatch[1].length;
+				fenceColumn = lead.trim() ? columnWidth(lead) : 0;
 				continue;
 			}
 			// CommonMark: a closing fence carries nothing but trailing whitespace.

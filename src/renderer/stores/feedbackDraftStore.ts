@@ -118,9 +118,9 @@ interface FeedbackDraftState {
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
 
-// The latest save still running, whoever asked for it. A quit or restart save waits for it: both
-// would start from the same stored copy, and main keeps the second one as another draft.
-let latestSave: Promise<string | null> | null = null;
+// Every save still running, one that waits for the minted id above included. A quit or restart
+// save waits for them all: two saves from the same stored copy become two drafts in main.
+const runningSaves = new Set<Promise<string | null>>();
 
 // Lifts a restart pause that no release reached (the restarting window went
 // away mid-attempt), so the editor never stays paused for good.
@@ -230,7 +230,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			// Leave the existing list in place if the read fails.
 		}
 	},
-	saveDraft: async (draft, options) => {
+	saveDraft: (draft, options) => {
 		// A brand-new draft (no persisted id yet) can be saved from several
 		// paths at once - the Save Draft button plus minimize/Save & Close -
 		// before the first save resolves and patches the active id. Each such
@@ -241,7 +241,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		// Read once, before any await: a reuse of the minted id below must still
 		// count as a save for the editor that was open when this call began.
 		const generation = editorGeneration;
-		const write = async (target: FeedbackDraft): Promise<string | null> => {
+		const run = async (target: FeedbackDraft): Promise<string | null> => {
 			try {
 				const { draft: saved, kept } = options
 					? await window.maestro.feedback.drafts.save(target, options)
@@ -278,36 +278,29 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 				return null;
 			}
 		};
-		const run = async (target: FeedbackDraft): Promise<string | null> => {
-			const save = write(target);
-			latestSave = save;
+		const start = async (): Promise<string | null> => {
+			if (draft.id) return run(draft);
+			if (pendingNewDraftSave) {
+				const mintedId = await pendingNewDraftSave;
+				if (mintedId) {
+					return run({ ...draft, id: mintedId });
+				}
+				// The in-flight first save failed; fall through and retry as new.
+			}
+			const pending = run(draft);
+			pendingNewDraftSave = pending;
 			try {
-				return await save;
+				return await pending;
 			} finally {
-				if (latestSave === save) latestSave = null;
+				if (pendingNewDraftSave === pending) pendingNewDraftSave = null;
 			}
 		};
-		const isNewDraft = !draft.id;
-		if (isNewDraft && pendingNewDraftSave) {
-			const mintedId = await pendingNewDraftSave;
-			if (mintedId) {
-				return run({ ...draft, id: mintedId });
-			}
-			// The in-flight first save failed; fall through and retry as new.
-		}
-		if (!isNewDraft) {
-			return run(draft);
-		}
-		const pending = run(draft);
-		pendingNewDraftSave = pending;
-		try {
-			return await pending;
-		} finally {
-			if (pendingNewDraftSave === pending) pendingNewDraftSave = null;
-		}
+		const save = start().finally(() => runningSaves.delete(save));
+		runningSaves.add(save);
+		return save;
 	},
 	saveActiveDraftForRestart: async () => {
-		while (latestSave) await latestSave;
+		while (runningSaves.size > 0) await Promise.all(runningSaves);
 		const state = get();
 		if (!state.activeDraft) return true;
 		const stored = state.persistedDraft;
@@ -359,7 +352,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		// A first save still in flight belongs to the closed editor; a new draft
 		// must mint its own id instead of reusing that one, and must not wait for it.
 		pendingNewDraftSave = null;
-		latestSave = null;
+		runningSaves.clear();
 		set((state) => ({
 			isMinimized: false,
 			hasDraft: false,

@@ -71,13 +71,21 @@ describe('forEachMarkdownLine', () => {
 describe('fences forEachMarkdownLine recognises', () => {
 	const tasksIn = (...lines: string[]) => listUncheckedTaskTexts(lines.join('\n'));
 
-	it.each(['- ```sh', '1. ```sh', '- - ~~~'])(
-		'reads the tasks after a block opened by %j',
-		(open) => {
-			const close = open.includes('~') ? '  ~~~' : '  ```';
-			expect(tasksIn(open, '  - [ ] example', close, '- [ ] Ship')).toEqual(['Ship']);
-		}
-	);
+	it.each([
+		['- ```sh', '  ', '```'],
+		['1. ```sh', '   ', '```'],
+		['- - ~~~', '    ', '~~~'],
+	])('reads the tasks after a block opened by %j', (open, indent, close) => {
+		const doc = [open, `${indent}- [ ] example`, `${indent}${close}`, '- [ ] Ship'];
+		expect(tasksIn(...doc)).toEqual(['Ship']);
+	});
+
+	it('ends a block left open in a list item where the item ends', () => {
+		expect(tasksIn('- ```md', '  - [ ] example', '', '- [ ] Ship')).toEqual(['Ship']);
+		expect(tasksIn('-\t```md', '\t- [ ] example', '- [ ] Ship')).toEqual(['Ship']);
+		// Outside a list, an open block runs to the end of the document.
+		expect(tasksIn('```md', '- [ ] example', '', '- [ ] Ship')).toEqual([]);
+	});
 
 	it('does not close a block on a line that mixes both fence characters', () => {
 		expect(tasksIn('```', '```~', '- [ ] example', '```', '- [ ] Ship')).toEqual(['Ship']);
