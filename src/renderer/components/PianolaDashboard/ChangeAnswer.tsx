@@ -30,6 +30,7 @@ export function ChangeAnswer({
 				sessionId: tell.agentId,
 				tabId: tell.tabId,
 				text: `About "${question}": ${wanted}`,
+				typed: wanted,
 				expandCommands: false,
 			});
 			if (!taken) return setError('Not sent: that chat is closed.');

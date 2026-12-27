@@ -28,6 +28,8 @@ export interface SessionHistoryMessage {
 	sentFrom?: string;
 	/** A user message that Pianola sent, by the decision it came from. */
 	byPianola?: string;
+	/** A user message a person typed, and which words (`typedFields()`). */
+	typed?: true | string;
 }
 
 export interface GetSessionHistoryOptions {
@@ -45,6 +47,7 @@ export interface HistoryLog {
 	timestamp?: unknown;
 	sentFrom?: unknown;
 	byPianola?: unknown;
+	typed?: unknown;
 }
 
 /** `stdout` is `assistant`: legacy and non-AI flows store replies under it. */
@@ -92,6 +95,9 @@ export function toSessionHistoryMessages(
 			timestamp: new Date(logTimestamp(log)).toISOString(),
 			...(typeof log.sentFrom === 'string' && log.sentFrom ? { sentFrom: log.sentFrom } : {}),
 			...(typeof log.byPianola === 'string' && log.byPianola ? { byPianola: log.byPianola } : {}),
+			...(log.typed === true || (typeof log.typed === 'string' && log.typed)
+				? { typed: log.typed }
+				: {}),
 		};
 	});
 }

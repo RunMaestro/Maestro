@@ -185,6 +185,7 @@ export function OutcomeBox() {
 				sessionId: pianola.id,
 				tabId: tab.id,
 				text: `Get this done: ${wanted}`,
+				typed: wanted,
 				expandCommands: false,
 			});
 		setSent(taken ? 'sent' : 'failed');

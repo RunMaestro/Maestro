@@ -157,7 +157,9 @@ function QuestionCard({
 			return;
 		}
 		const { agentId, tabId } = question;
-		if (enqueuePromptForTab({ sessionId: agentId, tabId, text, expandCommands: true })) {
+		if (
+			enqueuePromptForTab({ sessionId: agentId, tabId, text, typed: text, expandCommands: true })
+		) {
 			notifyCenterFlash({ message: done, color: 'theme' });
 			withdrawToasts(tabId);
 		} else setError('Not sent: that chat is closed.');

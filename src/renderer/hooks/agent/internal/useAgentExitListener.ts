@@ -513,6 +513,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 										source: 'user',
 										text: nextItem.text,
 										images: nextItem.images,
+										...(nextItem.typed && { typed: nextItem.typed }),
 										...sentFromFields(nextItem.originHost),
 										...(nextItem.forceParallel && { forceParallel: true }),
 									};

@@ -1,3 +1,4 @@
+import type { TypedMark } from '../../shared/typedWords';
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
@@ -315,6 +316,9 @@ export interface LogEntry {
 	sentFrom?: string;
 	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
 	byPianola?: string;
+	// For user messages - a person typed it here, and which words (`typedFields()`). Absent for
+	// every other sender, so that only a person's words can allow Pianola something.
+	typed?: TypedMark;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -523,6 +527,8 @@ export interface QueuedItemEditPatch {
 	text: string;
 	images: string[];
 	turnSettings: QueuedTurnSettings;
+	/** A person typed this edit in a modal. A script's edit takes the mark off the message. */
+	byPerson?: boolean;
 }
 
 /**
@@ -609,6 +615,8 @@ export interface QueuedItem {
 	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
 	 */
 	automated?: boolean;
+	/** A person typed it here, and which words. Goes with it into the chat (`LogEntry.typed`). */
+	typed?: TypedMark;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)

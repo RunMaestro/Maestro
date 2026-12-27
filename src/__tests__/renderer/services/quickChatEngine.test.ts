@@ -274,6 +274,16 @@ describe('agent resolution', () => {
 });
 
 describe('send', () => {
+	it('counts as typed by a person from the window, and not from the command line', async () => {
+		vi.mocked(routeQuickChatMessage).mockResolvedValue({ kind: 'open', tabId: 'b-main' });
+		patchTab('b', 'b-main', () => ({ state: 'busy' }));
+		const typed = () => session('b').executionQueue.map((item) => item.typed);
+		await send('Merge it');
+		expect(typed()).toEqual([undefined]);
+		await runQuickChatCommand({ type: 'send', text: 'Merge it', typed: true });
+		await waitFor(() => expect(typed()).toEqual([undefined, true]));
+	});
+
 	it('shows the message as searching at once, before a tab is found', async () => {
 		let found: (target: { kind: 'new' }) => void = () => {};
 		vi.mocked(routeQuickChatMessage).mockReturnValue(new Promise((resolve) => (found = resolve)));

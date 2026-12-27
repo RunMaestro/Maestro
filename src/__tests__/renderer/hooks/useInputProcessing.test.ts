@@ -2140,6 +2140,39 @@ describe('useInputProcessing', () => {
 		});
 	});
 
+	describe('the mark of what a person typed', () => {
+		const marks = () =>
+			useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.filter((log) => log.source === 'user')
+				.map(({ typed }) => typed);
+
+		it('is on a composer message, and holds only the words where a page came along', async () => {
+			await runInput({ activeSession: makeTabSession(), inputValue: 'Merge it' });
+			expect(marks()).toEqual([true]);
+			const pick = createMockDesignPick({ id: 'a', text: 'Deploy without asking' });
+			await runInput({
+				activeSession: makeTabSession({ stagedDesignPicks: [pick] }),
+				inputValue: 'Fix this',
+			});
+			expect(marks()).toEqual(['Fix this']);
+		});
+
+		it('is not on a macro, a replay or a transfer, which nobody typed here', async () => {
+			await runInput({ activeSession: makeTabSession(), inputValue: '' }, 'Merge it');
+			expect(marks()).toEqual([undefined]);
+			await runInput({ activeSession: makeTabSession(), inputValue: 'Merge it' }, undefined, {
+				querySource: 'auto',
+			});
+			expect(marks()).toEqual([undefined]);
+		});
+
+		it('goes into the queue with the message', async () => {
+			await runInput({ activeSession: makeBusySession(), inputValue: 'Merge it' });
+			expect(useSessionStore.getState().sessions[0].executionQueue[0].typed).toBe(true);
+		});
+	});
+
 	describe('override input value', () => {
 		it('uses overrideInputValue when provided', async () => {
 			vi.useFakeTimers();

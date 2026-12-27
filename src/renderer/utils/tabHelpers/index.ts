@@ -1074,6 +1074,7 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			// back out again - the prompt never reached a model, and leaving the
 			// card behind makes the re-dispatch look like the user sent it twice.
 			queuedItemId: item.id,
+			...(item.typed && { typed: item.typed }),
 			...(item.forceParallel && { forceParallel: true }),
 			...(item.readOnlyMode && { readOnly: true }),
 			...(item.turnSaveToHistory !== undefined && { saveToHistory: item.turnSaveToHistory }),

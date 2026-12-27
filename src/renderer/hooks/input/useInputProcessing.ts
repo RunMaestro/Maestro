@@ -1,3 +1,4 @@
+import { typedFields } from '../../../shared/typedWords';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import type {
 	Session,
@@ -711,6 +712,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// text in. Only a composer submit consumes the composer: the others never
 			// read the draft, so its text, staged images, and command mode stay put.
 			const isComposerSubmit = overrideInputValue === undefined;
+			// A macro, a replay or a transfer sends text that nobody typed for this chat just now.
+			const typedHere = isComposerSubmit && querySource === 'user';
 			const inputValueAtSubmit = overrideInputValue ?? getInputValue();
 			let effectiveInputValue = inputValueAtSubmit;
 			// When the caller passes explicit images (e.g. a replayed message's
@@ -1176,6 +1179,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							text: commandText,
 							images: effectiveImages,
 							slashCommand: true,
+							...(typedHere && { typed: commandText }),
 						}),
 						querySource,
 						commandDescription: queuedCommand.description,
@@ -1362,6 +1366,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...(typedHere && typedFields(typedText, effectiveInputValue)),
 				...originHostFields(),
 				...designPickFields,
 				...queuedMentionFields(crossAgentMentionPlan),
@@ -1431,6 +1436,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					source: 'user' as const,
 					text: effectiveInputValue,
 					images: [...effectiveImages],
+					...(typedHere && typedFields(typedText, effectiveInputValue)),
 					...sentFromFields(),
 				} satisfies LogEntry;
 
@@ -1624,6 +1630,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				source: 'user' as const,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...(typedHere && typedFields(typedText, effectiveInputValue)),
 				...sentFromFields(),
 				...(isReadOnlyEntry && { readOnly: true }),
 				...(isForceParallel && { forceParallel: true }),
