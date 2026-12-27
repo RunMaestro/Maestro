@@ -3,6 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { tailnetDestination } from '../tailnet';
 import { lanDestination } from '../lan';
 import { connectionOrigin } from '../discovery/types';
+import { isTokenlessRedirect } from '../../web-server/tokenless';
 import { PAIR_PATH, type PairingTransport, type Route } from './protocol';
 export interface PrivateRouteOptions {
 	signal?: AbortSignal;
@@ -107,6 +108,10 @@ export function pairingTransport(route: Route, send?: typeof request): PairingTr
 								} catch {
 									/* Non-JSON 403 falls through to authentication-required-use-manual. */
 								}
+							}
+							if (isTokenlessRedirect(res.statusCode, res.headers?.location)) {
+								reject(new Error('pairing-disabled'));
+								return;
 							}
 							if (
 								res.statusCode === 401 ||

@@ -2,6 +2,7 @@ import { LITE_MIN_SETUP_REVISION, type Candidate } from '../../../shared/lite-di
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { resolvePrivateRoute } from '../pairing/transport';
+import { isTokenlessRedirect } from '../../web-server/tokenless';
 import { candidate, DISCOVERY_PATH, DISCOVERY_PROTOCOL, DISCOVERY_VERSION } from './types';
 import { PROTOCOL, SCOPE, CONNECT_PATH, CONNECTION_CAPABILITIES } from '../pairing/protocol';
 
@@ -195,17 +196,15 @@ export async function probeService(
 						res.on('error', finalize403);
 						return;
 					}
-					const auth = status === 401 || status === 403 || (status >= 300 && status < 400);
+					const disabled = status === 404 || isTokenlessRedirect(status, res.headers?.location);
+					const auth =
+						!disabled && (status === 401 || status === 403 || (status >= 300 && status < 400));
 					finish({
 						...row,
-						availability: auth
-							? 'auth-required'
-							: status === 404
-								? 'pairing-disabled'
-								: 'unreachable',
+						availability: auth ? 'auth-required' : disabled ? 'pairing-disabled' : 'unreachable',
 						detail: auth
 							? 'Existing Web Login or Access authorization is required. Use a saved or manual connection; PIN cannot bypass it.'
-							: status === 404
+							: disabled
 								? 'No attended Maestro pairing service is available at this endpoint.'
 								: 'The advertised service is currently unavailable.',
 					});

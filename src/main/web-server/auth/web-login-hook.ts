@@ -24,8 +24,9 @@
  *   itself (see `wsRoute.ts`), which is what tells the browser to go to the
  *   login page rather than reconnect forever.
  *
- * Routes outside the token prefix (`/`, `/health`, `/og.png`) and the Concerto
- * routes (a different, read-only token) are never touched.
+ * Paths outside the token prefix are never touched here: the Concerto routes (a
+ * different, read-only token), the tunnel probe, and everything `tokenless.ts`
+ * has already redirected to the website.
  *
  * A request is read twice, and it skips the session check only when both
  * readings say it may (see {@link isUnauthenticatedWebRequest}): the route the
@@ -37,6 +38,7 @@
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { isUnderPathPrefix, pathOfUrl } from '../tokenless';
 import {
 	isWebLoginEnabled,
 	isWebRequestAuthorized,
@@ -58,18 +60,9 @@ const ALLOWED_EXACT = new Set([
 /** Path prefixes under `/<token>` that are reachable without a session. */
 const ALLOWED_PREFIXES = ['/auth/', '/icons/', '/desktop/assets/', '/session/'];
 
-/** Strip the query string and any trailing fragment - only the path is matched. */
-function pathOf(url: string): string {
-	const q = url.indexOf('?');
-	const path = q === -1 ? url : url.slice(0, q);
-	const h = path.indexOf('#');
-	return h === -1 ? path : path.slice(0, h);
-}
-
 /** Whether `path` is the token root or a path under it. */
 function isUnderToken(token: string, path: string): boolean {
-	const prefix = `/${token}`;
-	return path === prefix || path.startsWith(`${prefix}/`);
+	return isUnderPathPrefix(path, `/${token}`);
 }
 
 /**
@@ -105,7 +98,7 @@ function isOpenPath(token: string, path: string): boolean {
 function decodedPathSegments(url: string): string[] | null {
 	if (!url.startsWith('/')) return null;
 	try {
-		return pathOf(url)
+		return pathOfUrl(url)
 			.split('/')
 			.map((segment) => decodeURIComponent(segment));
 	} catch (error) {

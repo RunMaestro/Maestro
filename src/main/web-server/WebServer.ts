@@ -25,7 +25,7 @@ import type {
  *
  * Security:
  * - Token regenerated on each app restart (unless Persistent Web Link is enabled)
- * - Invalid/missing token redirects to website
+ * - Invalid/missing token redirects to the website, the same for every path (see tokenless.ts)
  * - No access without knowing the token
  * - Bound to 127.0.0.1 unless created with `lanAccess` (Live Mode), so the
  *   always-on CLI channel is never reachable from the network
@@ -50,6 +50,7 @@ import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
+import { REMOTE_DESKTOP_PATHS } from '../lite/pairing/protocol';
 
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
@@ -94,6 +95,13 @@ import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
 import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
+import {
+	isUnderPathPrefix,
+	plainClientError,
+	tokenlessFrameworkErrors,
+	tokenlessPathHook,
+} from './tokenless';
+import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 
 // Import shared types from canonical location
 import type {
@@ -304,6 +312,10 @@ export class WebServer {
 			routerOptions: {
 				maxParamLength: MEDIA_PATH_PARAM_MAX_LENGTH,
 			},
+			// Fastify answers these two before any hook runs, so the hook in
+			// setupMiddleware cannot cover them (see tokenless.ts).
+			frameworkErrors: tokenlessFrameworkErrors,
+			clientErrorHandler: plainClientError,
 		});
 
 		// Use provided token (persistent mode) or generate a new one (ephemeral mode)
@@ -642,6 +654,25 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// First, ahead of every hook that can answer: a request outside these
+		// prefixes is redirected to the website whatever it asked for, WebSocket
+		// upgrades included. A route outside them is unreachable until its prefix
+		// is added. The remote desktop paths are readable, so they exist only while
+		// the user has that access on.
+		this.server.addHook(
+			'onRequest',
+			tokenlessPathHook(
+				[`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH],
+				(path, request) =>
+					REMOTE_DESKTOP_PATHS.some((prefix) => isUnderPathPrefix(path, prefix)) &&
+					this.litePairing.servesConnection(
+						request.headers.host,
+						request.ip,
+						request.raw.socket.localAddress
+					)
+			)
+		);
+
 		// No CORS plugin on purpose: every legitimate client is same-origin (the
 		// web interface this server serves) or not a browser (maestro-cli), so a
 		// cross-origin page gets no Access-Control-Allow-Origin and cannot read
@@ -698,11 +729,7 @@ export class WebServer {
 					retryAfter: context.after,
 				};
 			},
-			allowList: (request: FastifyRequest) => {
-				if (!this.rateLimitConfig.enabled) return true;
-				if (request.url === '/health') return true;
-				return false;
-			},
+			allowList: () => !this.rateLimitConfig.enabled,
 			keyGenerator: (request: FastifyRequest) => {
 				return request.ip;
 			},
@@ -795,7 +822,7 @@ export class WebServer {
 			() => true,
 			app.getVersion()
 		);
-		// Setup static routes (web-desktop SPA, PWA files, health check). The
+		// Setup static routes (web-desktop SPA, PWA files, tunnel probe). The
 		// desktop bundle is served at the token root and at /<token>/desktop -
 		// see StaticRoutes.registerRoutes.
 		this.staticRoutes.registerRoutes(this.server);

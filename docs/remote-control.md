@@ -294,6 +294,10 @@ desktop/assets, API, files/media, Concerto and WebSockets. Direct requests requi
 both the selected destination socket and an eligible source: a current Tailscale
 peer for Tailscale, or a private address on the selected interface's subnet for LAN.
 Forwarded headers or a forged Host header cannot substitute for those checks.
+
+These paths answer only while Remote Desktop Access is on, and only over the connection
+type you turned on. At any other time they redirect to https://runmaestro.ai, like every
+request without the security token.
 Application access additionally requires a valid, non-revoked device credential.
 
 Lite checks up to 32 eligible online peers from its existing Tailscale network map,

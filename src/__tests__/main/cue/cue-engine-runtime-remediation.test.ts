@@ -555,15 +555,16 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(freshGuards.checkRateLimit('sess-1\u0000sub-a', 1, now + 1000).allowed).toBe(false);
 		});
 
-		it('does not evict live capped chain counters when map reaches 10,000 chains', () => {
+		it('does not evict capped or repeated chain counters when map reaches 10,000 chains', () => {
 			const guards = new CueRuntimeGuards();
 			const t0 = 1_700_000_000_000;
 			// Insert chain-0 first and exhaust its cap of 1
 			expect(guards.tryConsumeChainRun('chain-0', 1, t0).allowed).toBe(true);
 			expect(guards.tryConsumeChainRun('chain-0', 1, t0 + 1).allowed).toBe(false);
 
-			// Fill remaining 9,999 live slots
+			// Fill remaining 9,999 live slots with chains that ran twice
 			for (let i = 1; i < 10_000; i++) {
+				expect(guards.tryConsumeChainRun(`chain-${i}`, 5, t0 + 2).allowed).toBe(true);
 				expect(guards.tryConsumeChainRun(`chain-${i}`, 5, t0 + 2).allowed).toBe(true);
 			}
 
@@ -578,6 +579,23 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(guards.tryConsumeChainRun('chain-overflow', 5, t0 + 25 * 60 * 60 * 1000).allowed).toBe(
 				true
 			);
+		});
+
+		it('admits new chains past 10,000 one-run chains and keeps the looping one', () => {
+			const guards = new CueRuntimeGuards();
+			const t0 = 1_700_000_000_000;
+			expect(guards.tryConsumeChainRun('loop', 2, t0).allowed).toBe(true);
+			expect(guards.tryConsumeChainRun('loop', 2, t0).allowed).toBe(true);
+
+			// More one-run chains in a day than the map holds, as heartbeats make.
+			for (let i = 0; i < 10_050; i++) {
+				expect(guards.tryConsumeChainRun(`tick-${i}`, 25, t0 + i).allowed).toBe(true);
+			}
+
+			expect(guards.tryConsumeChainRun('loop', 2, t0 + 20_000).allowed).toBe(false);
+			// The oldest one-run chain made the room; the newest is still counted.
+			expect(guards.getChainRunCount('tick-0')).toBe(0);
+			expect(guards.getChainRunCount('tick-10049')).toBe(1);
 		});
 
 		it('expires out-of-order usage samples by timestamp rather than insertion order', () => {

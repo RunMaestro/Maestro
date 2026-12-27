@@ -64,6 +64,11 @@ function CueSafetyHeaderPillInner({
 		[shortestExpiry, nowMs]
 	);
 
+	// A bare duration reads as "how long this has been on", so say what it counts down to.
+	const expiryLabel = shortestTtlLabel
+		? `${activeWaivers.length === 1 ? 'ends' : 'next ends'} in ${shortestTtlLabel}`
+		: null;
+
 	return (
 		<div className="flex items-center gap-1.5" data-testid="cue-safety-header-pills">
 			{/* Preset / Active Overrides pill -> jumps to Safety tab */}
@@ -71,20 +76,20 @@ function CueSafetyHeaderPillInner({
 				<button
 					type="button"
 					onClick={onOpenSafety}
-					className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors hover:opacity-90 cursor-pointer"
+					className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap transition-colors hover:opacity-90 cursor-pointer"
 					style={{
 						backgroundColor: `${theme.colors.warning}15`,
 						borderColor: `${theme.colors.warning}60`,
 						color: theme.colors.warning,
 						fontVariantNumeric: 'tabular-nums',
 					}}
-					title={`${activeWaivers.length} active safety ${activeWaivers.length === 1 ? 'override' : 'overrides'} (${presetLabel} preset). Click to inspect or revoke.`}
+					title={`${activeWaivers.length} active safety ${activeWaivers.length === 1 ? 'override' : 'overrides'} (${presetLabel} preset)${expiryLabel ? `, ${expiryLabel}` : ''}. Click to inspect or revoke.`}
 					data-testid="cue-safety-overrides-pill"
 				>
 					<ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
 					<span>
 						{activeWaivers.length} Active {activeWaivers.length === 1 ? 'Override' : 'Overrides'}
-						{shortestTtlLabel ? ` · ${shortestTtlLabel}` : ''}
+						{expiryLabel && <span className="hidden md:inline">{` · ${expiryLabel}`}</span>}
 					</span>
 				</button>
 			) : (

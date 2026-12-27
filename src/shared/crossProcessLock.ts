@@ -61,6 +61,23 @@ export function backoffDelayMs(
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const FS_OP_RETRIES = 4;
 
+/** Whether `err` is one of the errors Windows raises for a file that is briefly busy. */
+export function isTransientFsError(err: unknown): boolean {
+	const code = (err as NodeJS.ErrnoException | null)?.code;
+	return code !== undefined && TRANSIENT_FS_CODES.has(code);
+}
+
+/**
+ * Whether Windows refused a lock file because it is briefly busy, most often because the
+ * last holder's unlink has not finished. Elsewhere the same codes are permission problems.
+ */
+export function isWindowsBusyRefusal(
+	err: unknown,
+	platform: NodeJS.Platform = process.platform
+): boolean {
+	return platform === 'win32' && isTransientFsError(err);
+}
+
 /**
  * Unlink `filePath` with brief jittered retries for transient Windows errors
  * (`EPERM`, `EBUSY`, `EACCES`). No-op if `filePath` is already gone (`ENOENT`).
@@ -73,7 +90,7 @@ export function unlinkWithRetry(filePath: string): void {
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
 			if (code === 'ENOENT') return;
-			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			if (!isTransientFsError(err) || attempt >= FS_OP_RETRIES) throw err;
 			sleepSync(backoffDelayMs(attempt, 10, 100));
 		}
 	}
@@ -89,8 +106,7 @@ export function readFileWithRetry(filePath: string): string {
 		try {
 			return fs.readFileSync(filePath, 'utf-8');
 		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
-			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			if (!isTransientFsError(err) || attempt >= FS_OP_RETRIES) throw err;
 			sleepSync(backoffDelayMs(attempt, 10, 100));
 		}
 	}
@@ -112,8 +128,7 @@ export function retryWhileFileIsOpen(operation: () => void, budgetMs = 0): void 
 			operation();
 			return;
 		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
-			if (!code || !TRANSIENT_FS_CODES.has(code)) throw err;
+			if (!isTransientFsError(err)) throw err;
 			if (attempt >= FS_OP_RETRIES && Date.now() >= deadline) throw err;
 			sleepSync(backoffDelayMs(attempt, 10, 100));
 		}
@@ -300,7 +315,7 @@ function tryCreateLock(
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code;
 		if (code === 'EEXIST') return { ok: false };
-		if (code && TRANSIENT_FS_CODES.has(code)) return { ok: false, transientError: err };
+		if (isTransientFsError(err)) return { ok: false, transientError: err };
 		throw err;
 	}
 	try {
