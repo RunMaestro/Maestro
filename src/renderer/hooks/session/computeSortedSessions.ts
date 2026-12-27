@@ -181,7 +181,11 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	const studioThreadGroups = studio
 		? groupConversationsByProject(
 				sessions.filter(
-					(s) => isStudioProjectThread(s) && (s.id === activeSessionId || !isUntouchedThread(s))
+					(s) =>
+						isStudioProjectThread(s) &&
+						(s.id === activeSessionId ||
+							!isUntouchedThread(s) ||
+							worktreeChildrenByParent.has(s.id))
 				),
 				showUnreadAgentsOnly ? [] : (studioProjectFolders ?? [])
 			)
