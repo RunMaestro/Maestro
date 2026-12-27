@@ -208,6 +208,8 @@ export interface WizardResumeModalData {
 /** Agent error modal data */
 export interface AgentErrorModalData {
 	sessionId: string;
+	/** Studio: the tab whose failure to show. Left out, the agent's latest one. */
+	tabId?: string;
 	/** Direct error for displaying historical errors from chat log entries */
 	historicalError?: AgentError;
 }
@@ -231,6 +233,11 @@ export interface ReauthModalData {
 	 * have no agent at all.
 	 */
 	host?: ReauthHost;
+	/**
+	 * A person's click asked for this login, so it starts with the dialog. Without it the dialog
+	 * waits on its own Sign in button: a failed turn must never start a login by itself.
+	 */
+	startLogin?: true;
 }
 
 /**

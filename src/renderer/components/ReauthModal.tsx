@@ -82,10 +82,18 @@ export interface ReauthModalProps {
 	 * account login (Usage Dashboard) passes a host built for that account.
 	 */
 	session: ReauthHost;
+	/** A person's click opened the dialog for this login: run it at once. */
+	startLogin?: boolean;
 	onClose: () => void;
 }
 
-export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProps) {
+export function ReauthModal({
+	theme,
+	outage,
+	session,
+	startLogin = false,
+	onClose,
+}: ReauthModalProps) {
 	const defaultShell = useSettingsStore((s) => s.defaultShell);
 	const shellArgs = useSettingsStore((s) => s.shellArgs);
 	const viewerShellEnvVars = useSettingsStore((s) => s.shellEnvVars);
@@ -106,6 +114,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 		[session.id]
 	);
 
+	// The click counts for one agent: the open dialog can turn to another one that failed.
+	const [signInFor, setSignInFor] = useState<string | null>(null);
+	const loginStarted = startLogin || signInFor === ptySessionId;
 	const [status, setStatus] = useState<LoginTerminalStatus>('starting');
 	const [spawnError, setSpawnError] = useState<string | null>(null);
 	const [envExpanded, setEnvExpanded] = useState(false);
@@ -410,7 +421,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 								: 'The login session ended. Resume to re-run everything that failed.'
 							: status === 'running'
 								? `Complete the provider login above, then ${closesOnly ? 'close this dialog' : 'resume'}.`
-								: 'Starting the login shell...';
+								: loginStarted
+									? 'Starting the login shell...'
+									: `Sign in, then ${closesOnly ? 'close this dialog' : 'resume'}.`;
 
 	const statusColor = loginBlockedReason
 		? theme.colors.warning
@@ -649,7 +662,23 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 					</p>
 				)}
 
-				{commandLine && (
+				{commandLine && !loginStarted && (
+					<button
+						// Never focused for the person: the dialog can open while they type.
+						type="button"
+						onClick={() => setSignInFor(ptySessionId)}
+						className="self-start px-4 py-1.5 rounded text-sm font-medium"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+						data-testid="reauth-sign-in"
+					>
+						Sign in to {agentName}
+					</button>
+				)}
+
+				{commandLine && loginStarted && (
 					<LoginTerminal
 						theme={theme}
 						ptySessionId={ptySessionId}

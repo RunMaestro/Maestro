@@ -163,6 +163,8 @@ export interface CodexAccountAccess {
 	daybreakDefault: boolean;
 	/** Top-level `model = "..."` in config.toml: what an unpinned agent runs. */
 	defaultModel: string | null;
+	/** Top-level `model_reasoning_effort = "..."`: the effort an unpinned agent runs. */
+	defaultEffort: string | null;
 }
 
 interface RawCodexCacheModel {
@@ -201,22 +203,25 @@ export function parseCodexModelAccess(cache: unknown): CodexModelAccess[] | null
 }
 
 /**
- * The two top-level config.toml keys that decide an unset agent's request:
- * `daybreak` and `model`. Only lines before the first `[table]` count, since a
- * key under `[profiles.x]` does not apply to a plain launch. No TOML library:
- * both values are scalars on one line.
+ * The top-level config.toml keys that decide an unset agent's request:
+ * `daybreak`, `model` and `model_reasoning_effort`. Only lines before the first
+ * `[table]` count, since a key under `[profiles.x]` does not apply to a plain
+ * launch. No TOML library: the values are scalars on one line.
  */
 export function parseCodexConfigDefaults(toml: string): {
 	daybreakDefault: boolean;
 	defaultModel: string | null;
+	defaultEffort: string | null;
 } {
 	const firstTable = toml.search(/^\s*\[/m);
 	const top = firstTable === -1 ? toml : toml.slice(0, firstTable);
 	const daybreak = /^\s*daybreak\s*=\s*(true|false)\b/m.exec(top);
 	const model = /^\s*model\s*=\s*["']([^"'\n]+)["']/m.exec(top);
+	const effort = /^\s*model_reasoning_effort\s*=\s*["']([^"'\n]+)["']/m.exec(top);
 	return {
 		daybreakDefault: daybreak?.[1] === 'true',
 		defaultModel: model?.[1]?.trim() || null,
+		defaultEffort: effort?.[1]?.trim() || null,
 	};
 }
 

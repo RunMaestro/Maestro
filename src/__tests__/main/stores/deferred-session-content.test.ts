@@ -54,6 +54,7 @@ describe('projectWebSession', () => {
 		expect(projected.deferredContent).toEqual({
 			tabIds: ['tab-a', 'tab-b', 'tab-s'],
 			commands: true,
+			lastActivityAt: 3,
 		});
 	});
 

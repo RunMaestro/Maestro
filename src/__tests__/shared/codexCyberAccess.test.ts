@@ -209,18 +209,18 @@ describe('parseCodexModelAccess', () => {
 });
 
 describe('parseCodexConfigDefaults', () => {
-	it('reads top-level daybreak and model', () => {
+	it('reads top-level daybreak, model and effort', () => {
 		expect(
 			parseCodexConfigDefaults(
 				'model = "gpt-6-sol"\nmodel_reasoning_effort = "high"\ndaybreak = true\n'
 			)
-		).toEqual({ daybreakDefault: true, defaultModel: 'gpt-6-sol' });
+		).toEqual({ daybreakDefault: true, defaultModel: 'gpt-6-sol', defaultEffort: 'high' });
 	});
 
 	it('ignores keys under a table, which do not apply to a plain launch', () => {
 		expect(
 			parseCodexConfigDefaults('[profiles.cyber]\nmodel = "gpt-6-sol"\ndaybreak = true\n')
-		).toEqual({ daybreakDefault: false, defaultModel: null });
+		).toEqual({ daybreakDefault: false, defaultModel: null, defaultEffort: null });
 	});
 
 	it('treats daybreak = false and a missing key as off', () => {
@@ -403,7 +403,7 @@ describe('describeCodexModelIssue', () => {
 		expect(describeCodexModelIssue(null, 'gpt-6-sol', 'daybreak_blue')).toBeNull();
 		expect(
 			describeCodexModelIssue(
-				{ models: null, daybreakDefault: true, defaultModel: null },
+				{ models: null, daybreakDefault: true, defaultModel: null, defaultEffort: null },
 				'x',
 				null
 			)
@@ -511,11 +511,17 @@ describe('the Daybreak switch', () => {
 	it('is absent without a models cache or without a Daybreak model', () => {
 		expect(describeCodexDaybreak(null, {})).toBeNull();
 		expect(
-			describeCodexDaybreak({ models: null, daybreakDefault: true, defaultModel: null }, {})
+			describeCodexDaybreak(
+				{ models: null, daybreakDefault: true, defaultModel: null, defaultEffort: null },
+				{}
+			)
 		).toBeNull();
 		const plain = catalog().filter((m) => m.slug === 'gpt-6.3-astra');
 		expect(
-			describeCodexDaybreak({ models: plain, daybreakDefault: true, defaultModel: null }, {})
+			describeCodexDaybreak(
+				{ models: plain, daybreakDefault: true, defaultModel: null, defaultEffort: null },
+				{}
+			)
 		).toBeNull();
 	});
 });

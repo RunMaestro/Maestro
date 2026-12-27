@@ -8,6 +8,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ToastContainer } from '../../../renderer/components/Toast';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import type { Toast } from '../../../renderer/stores/notificationStore';
+import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
 
 vi.mock('../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
@@ -53,7 +54,7 @@ describe('Toast action buttons', () => {
 			}),
 		]);
 
-		render(<ToastContainer theme={mockTheme} />);
+		render(<ToastContainer theme={mockTheme} />, { wrapper: LayerStackProvider });
 		expect(screen.getAllByTestId('toast-action').map((b) => b.textContent)).toEqual([
 			'Copy path',
 			'Reveal',

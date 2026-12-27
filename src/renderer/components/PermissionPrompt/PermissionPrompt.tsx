@@ -8,49 +8,35 @@
  *   - subscribes to `window.maestro.process.onPermissionRequest` and enqueues
  *     each request into permissionRequestStore,
  *   - drops a session's pending requests when its process exits,
- *   - renders the head-of-queue request with Allow / Deny actions.
+ *   - renders the head-of-queue request with Allow / Deny actions. In Studio the asking thread
+ *     draws its own request, so this only announces the ones off screen and asks for those no
+ *     thread can show.
  *
  * Answering sends the decision back through the relay
  * (`respondPermission`), which unblocks the awaiting Claude tool call.
  * Escape denies (fail-safe: the agent gets a clear "no", never a hang).
  */
 
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldQuestion, Check, X, MessagesSquare } from 'lucide-react';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import {
-	usePermissionRequestStore,
-	selectActivePermissionRequest,
-	type PermissionRequestUI,
-} from '../../stores/permissionRequestStore';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { describeAction, threadOfRequest } from './describeRequest';
 import { QuestionPrompt } from './QuestionPrompt';
+import { StudioRequest } from './StudioRequest';
+import { StudioRequestNotices } from './StudioRequestNotices';
 import { useSessionStore } from '../../stores/sessionStore';
 import { getBaseSessionId } from '../../utils/sessionIdParser';
+import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
 interface PermissionPromptProps {
 	theme: Theme;
-}
-
-/** Best-effort one-line summary of the requested tool action. */
-function describeAction(request: PermissionRequestUI): string {
-	const input = request.input || {};
-	const command = input.command;
-	if (typeof command === 'string' && command.trim().length > 0) {
-		return command;
-	}
-	const filePath = input.file_path ?? input.path ?? input.filePath;
-	if (typeof filePath === 'string' && filePath.length > 0) {
-		return filePath;
-	}
-	try {
-		return JSON.stringify(input);
-	} catch {
-		return '(unable to display input)';
-	}
 }
 
 function PermissionPromptInner({ theme }: PermissionPromptProps) {
@@ -58,15 +44,31 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 	const respond = usePermissionRequestStore((s) => s.respond);
 	const retainPending = usePermissionRequestStore((s) => s.retainPending);
 	const clearSession = usePermissionRequestStore((s) => s.clearSession);
-	const request = usePermissionRequestStore(selectActivePermissionRequest);
+	const queue = usePermissionRequestStore((s) => s.queue);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const [openedId, setOpenedId] = useState<string | null>(null);
+	// Studio asks inside the thread (`StudioRequestDock`). A dialog is left for a request no
+	// thread of this window shows (only the main window is sent the request itself), and for one
+	// opened from its notice while another dialog covers the thread.
+	const ownsSession = useWindowContextOptional()?.ownsSession;
+	const studioDialogId = useSessionStore((s) =>
+		studio
+			? queue.find(
+					(r) =>
+						r.requestId === openedId ||
+						!threadOfRequest(r, scopeSessionsToOwningWindow(s.sessions, ownsSession))
+				)?.requestId
+			: undefined
+	);
+	const request = studio ? queue.find((r) => r.requestId === studioDialogId) : queue[0];
 	// The request carries the spawn id; its agent says which provider is asking.
 	const requestSessionId = request?.sessionId;
-	const agentToolType = useSessionStore((s) => {
+	const requestAgent = useSessionStore((s) => {
 		if (!requestSessionId) return undefined;
 		const baseId = getBaseSessionId(requestSessionId);
-		return s.sessions.find((agent) => agent.id === baseId)?.toolType;
+		return s.sessions.find((agent) => agent.id === baseId);
 	});
-	const agentName = agentToolType ? getAgentDisplayName(agentToolType) : 'The agent';
+	const agentName = requestAgent ? getAgentDisplayName(requestAgent.toolType) : 'The agent';
 
 	// Wire the IPC listeners once.
 	useEffect(() => {
@@ -129,6 +131,40 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 			containerRef: dialogRef,
 		}
 	);
+
+	if (studio) {
+		return (
+			<>
+				<StudioRequestNotices dialogRequestId={studioDialogId} onOpenDialog={setOpenedId} />
+				{request &&
+					createPortal(
+						<div
+							className="fixed inset-0 flex items-center justify-center"
+							// Opened over whatever dialog covers the thread (the tallest sits at 10002).
+							style={{ backgroundColor: 'rgba(0,0,0,0.45)', zIndex: 10003 }}
+						>
+							<div
+								ref={dialogRef}
+								role="dialog"
+								aria-label={isQuestion ? `Question from ${agentName}` : 'Permission request'}
+								data-studio-request
+								style={{ backgroundColor: theme.colors.bgSidebar }}
+							>
+								<StudioRequest
+									key={request.requestId}
+									theme={theme}
+									request={request}
+									session={requestAgent}
+									showThread
+									focusDeny
+								/>
+							</div>
+						</div>,
+						document.body
+					)}
+			</>
+		);
+	}
 
 	if (!request) {
 		return null;

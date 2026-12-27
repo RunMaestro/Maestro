@@ -19,6 +19,8 @@ import type { Theme, Shortcut } from '../types';
 import { useClickOutside } from '../hooks/ui/useClickOutside';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { WelcomeContent } from './WelcomeContent';
+import { StudioFirstRun } from './StudioFirstRun';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
@@ -47,6 +49,7 @@ export function EmptyStateView({
 	onCheckForUpdates,
 	onStartTour,
 }: EmptyStateViewProps) {
+	const studio = useSettingsStore(selectStudioEnabled);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const menuRef = useRef<HTMLDivElement>(null);
 
@@ -254,24 +257,31 @@ export function EmptyStateView({
 				</div>
 			</div>
 
-			{/* Main Content: Centered Empty State */}
-			<div className="flex-1 flex flex-col items-center justify-center px-4">
-				<WelcomeContent theme={theme} showGetStarted />
-
-				{/* Action Button */}
-				<div className="flex items-center justify-center mt-8">
-					<button
-						onClick={onNewAgent}
-						className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
-					>
-						<Bot className="w-5 h-5" />
-						Create your first agent
-					</button>
+			{studio ? (
+				<div className="flex-1 flex flex-col justify-center px-6">
+					<StudioFirstRun theme={theme} onNewAgent={onNewAgent} />
+					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
 				</div>
+			) : (
+				/* Main Content: Centered Empty State */
+				<div className="flex-1 flex flex-col items-center justify-center px-4">
+					<WelcomeContent theme={theme} showGetStarted />
 
-				<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
-			</div>
+					{/* Action Button */}
+					<div className="flex items-center justify-center mt-8">
+						<button
+							onClick={onNewAgent}
+							className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
+							style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+						>
+							<Bot className="w-5 h-5" />
+							Create your first agent
+						</button>
+					</div>
+
+					<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
+				</div>
+			)}
 		</div>
 	);
 }

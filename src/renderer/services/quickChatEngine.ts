@@ -106,6 +106,7 @@ import {
 	type DailyRolloverDecision,
 } from '../../shared/quickChatDaily';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
+import { noteStopRunHere } from './turnInterrupt';
 
 /**
  * The name a tab Quick Chat creates carries when automatic tab naming is off.
@@ -176,7 +177,9 @@ function hostCardIndex(logs: LogEntry[], anchor: string | null): number {
 /** Stop the reply running in one tab, on the machine that runs the agent's turns. */
 function interruptTab(session: Session, tabId: string): Promise<unknown> {
 	if (hostedTargetOf(session)) return interruptHostedTurn(session, tabId);
-	return window.maestro.process.interrupt(`${session.id}-ai-${tabId}`).catch(() => false);
+	const processId = `${session.id}-ai-${tabId}`;
+	noteStopRunHere(processId);
+	return window.maestro.process.interrupt(processId).catch(() => false);
 }
 
 /** Wait for every turn of `c` still on its way to a host, so its queue item id is the host's. */

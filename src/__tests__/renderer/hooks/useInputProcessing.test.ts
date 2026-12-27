@@ -89,6 +89,7 @@ import {
 } from '../../../renderer/stores/retryStore';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
+import { useThreadMoveStore } from '../../../renderer/stores/threadMoveStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
 import { BridgeTransportError } from '../../../shared/bridgeError';
@@ -313,6 +314,45 @@ describe('useInputProcessing', () => {
 			await runInput({ activeSession: null }, 'test message');
 			expect(mockSetSessions).not.toHaveBeenCalled();
 		});
+	});
+
+	it('clears the failure of a message sent again when it is accepted, also into the queue', async () => {
+		const failure = {
+			type: 'agent_crashed' as const,
+			message: 'Stopped',
+			recoverable: true,
+			agentId: 'claude-code' as const,
+			timestamp: 5,
+		};
+		const session = createMockSession({
+			state: 'busy',
+			aiTabs: [
+				createMockTab({ id: 'tab-1', state: 'busy' }),
+				createMockTab({ id: 'tab-2', state: 'idle', agentError: failure }),
+			],
+			activeTabId: 'tab-1',
+		});
+		await runInput({ activeSession: session }, 'Again', {
+			tabId: 'tab-2',
+			resend: true,
+			images: [],
+		});
+		const [after] = useSessionStore.getState().sessions;
+		expect(after.executionQueue.map((item) => [item.tabId, item.text])).toEqual([
+			['tab-2', 'Again'],
+		]);
+		expect(after.aiTabs[1].agentError).toBeUndefined();
+	});
+
+	it('keeps the draft and sends nothing while the thread moves to its worktree', async () => {
+		const session = makeTabSession();
+		useThreadMoveStore.getState().setMoving(session.id, true);
+		await runInput({ activeSession: session, inputValue: 'Start here' });
+		useThreadMoveStore.getState().setMoving(session.id, false);
+		expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		expect(mockProcessQueuedItemRef.current).not.toHaveBeenCalled();
+		expect(mockSetInputValue).not.toHaveBeenCalled();
+		expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Message not sent yet');
 	});
 
 	describe('command mode', () => {
@@ -1488,6 +1528,28 @@ describe('useInputProcessing', () => {
 			expect(mockSetInputValue).toHaveBeenCalledWith('');
 		});
 
+		it('clears the failure of a message the host took again, and keeps it when it was refused', async () => {
+			const agentError = { type: 'network_error', message: 'Boom', timestamp: 1 } as never;
+			const failed = createMockSession({ liftedTo, state: 'error', agentError });
+			const tabId = failed.activeTabId;
+			const session = {
+				...failed,
+				agentErrorTabId: tabId,
+				aiTabs: failed.aiTabs.map((tab) => (tab.id === tabId ? { ...tab, agentError } : tab)),
+			};
+			const live = () => useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			const resend = () =>
+				runInput({ activeSession: session, inputValue: '' }, 'hello', { resend: true, tabId });
+
+			vi.mocked(sendHostedTurn).mockResolvedValueOnce(null);
+			await resend();
+			expect(live().agentError).toBeDefined();
+			vi.mocked(sendHostedTurn).mockResolvedValueOnce({ status: 'started' });
+			await resend();
+			expect(live().agentError).toBeUndefined();
+			expect(live().aiTabs.find((tab) => tab.id === tabId)?.agentError).toBeUndefined();
+		});
+
 		it('uses the edited SSH fallback after the agent comes home with hosting off', async () => {
 			vi.mocked(sendHostedTurn).mockClear();
 			useSettingsStore.setState({ federationHostedAgents: false });
@@ -2376,6 +2438,18 @@ describe('useInputProcessing', () => {
 			expect(updated.aiTabs[0].state).toBe('busy');
 			expect(updated.executionQueue).toHaveLength(1);
 			expect(updated.executionQueue[0].text).toBe('where is my answer');
+		});
+
+		it('keeps an agent waiting on the user when a message is queued behind its question', async () => {
+			const session = createMockSession({ state: 'waiting_input' });
+			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([
+				makeActiveProcess(session),
+			]);
+			await runInput({ activeSession: session, inputValue: 'then the docs' });
+
+			const updated = getFirstUpdatedSession(session);
+			expect(updated.state).toBe('waiting_input');
+			expect(updated.executionQueue).toHaveLength(1);
 		});
 
 		it('queues when active process reconciliation fails', async () => {

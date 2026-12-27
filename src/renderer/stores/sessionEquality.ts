@@ -1,4 +1,5 @@
 import type { AITab, Session } from '../types';
+import { isUntouchedThread } from '../utils/studioThreads';
 
 // Fields on Session that the sidebar (SessionList, useSessionCategories) actually
 // reads to render. Streaming-heavy fields (aiLogs, shellLogs, workLog, usageStats,
@@ -78,6 +79,8 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 			x.isLive !== y.isLive ||
 			x.inputMode !== y.inputMode ||
 			x.activeTabId !== y.activeTabId ||
+			// Typing in, or attaching to, an empty Studio thread brings its row back.
+			isUntouchedThread(x) !== isUntouchedThread(y) ||
 			!modeFieldsEqual(x, y)
 		) {
 			return false;

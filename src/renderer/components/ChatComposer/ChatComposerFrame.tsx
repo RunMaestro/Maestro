@@ -23,7 +23,7 @@
  * strip, then inside the box `inputHeader` and `textarea`, then `belowInput`.
  */
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
@@ -37,6 +37,8 @@ import {
 } from '../InputArea/components/ToolbarControls';
 import { QuitWhenIdleIndicator } from '../QuitWhenIdleIndicator';
 import { StagedImagesStrip } from '../InputArea/components/StagedImagesStrip';
+import { ImageAttachInput } from './ImageAttachInput';
+import { studioResolvedModelName } from '../../utils/modelFamily';
 import {
 	buildSlotRemap,
 	moveStagedImage,
@@ -238,6 +240,7 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 	const toastAvoidRef = useToastAvoidZone();
 	const studio = useSettingsStore(selectStudioEnabled);
 	const zoneRef = avoidToasts ? toastAvoidRef : undefined;
+	const foldedAttachRef = useRef<HTMLInputElement>(null);
 	const phone = usePhoneLayout();
 	const resolvedSetStagedImages = setStagedImages ?? NOOP_SET_STAGED_IMAGES;
 
@@ -310,6 +313,18 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 		</div>
 	);
 
+	const canAttach = capabilities.imageAttach && !!setStagedImages;
+	const foldedImages =
+		studio && stagedImages?.length
+			? `${stagedImages.length} ${stagedImages.length === 1 ? 'image' : 'images'} attached`
+			: '';
+	const inheritedModel = toolbarProps?.lastReportedModel || toolbarProps?.cliDefaultModel;
+	const dockModel = !capabilities.modelEffort
+		? undefined
+		: toolbarProps?.currentModel || inheritedModel
+			? studioResolvedModelName(toolbarProps?.currentModel, inheritedModel)
+			: 'CLI default';
+
 	// Folded: keep live above-composer status (such as Auto Run progress) visible
 	// above the Studio mobile dock so running status never vanishes when reading.
 	if (fold.isFolded) {
@@ -330,8 +345,26 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 					onToggle={fold.toggle}
 					busy={isBusy}
 					hasDraft={hasDraft}
-					draftText={draftValue}
+					draftText={draftValue || foldedImages}
+					dock={
+						studio
+							? {
+									model: dockModel,
+									onAttach: canAttach ? () => foldedAttachRef.current?.click() : undefined,
+									onSend,
+								}
+							: undefined
+					}
 				/>
+				{studio && canAttach && (
+					<ImageAttachInput
+						ref={foldedAttachRef}
+						setStagedImages={resolvedSetStagedImages}
+						showFlashNotification={showFlashNotification}
+						reportComponent={imageReportComponent ?? 'ChatComposerFrame'}
+						checkFile={checkImageFile}
+					/>
+				)}
 			</>
 		);
 		return avoidToasts ? <div ref={zoneRef}>{handle}</div> : handle;

@@ -138,6 +138,9 @@ export interface MainPanelContentProps {
 	activeSession: Session;
 	activeTab: AITab | null;
 	theme: Theme;
+	onReviewChanges?: () => void;
+	/** Studio: why the thread stopped, docked where the person types, or above the content without one. */
+	failureNotice?: React.ReactNode;
 
 	// File preview props (from useFilePreviewHandlers)
 	activeFileTabId?: string | null;
@@ -361,6 +364,8 @@ export interface MainPanelContentProps {
 	// Model/Effort quick-change pills
 	currentModel?: string;
 	currentEffort?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
@@ -377,6 +382,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		activeSession,
 		activeTab,
 		theme,
+		onReviewChanges,
+		failureNotice,
 		activeFileTabId,
 		activeFileTab,
 		activeBrowserTabId,
@@ -534,6 +541,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,
@@ -998,7 +1007,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	}, [refreshFileTree, activeSession.id]);
 	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
 
-	return (
+	const content = (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
 		/* Content wrapper: always-rendered relative container so terminal overlay covers
 		     only the content area. Terminal sessions are mounted here regardless of whether
@@ -1188,6 +1197,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								ref={terminalOutputRef}
 								session={activeSession}
 								theme={theme}
+								onReviewChanges={onReviewChanges}
 								fontFamily={chatFontFamily}
 								activeFocus={activeFocus}
 								outputSearchOpen={outputSearchOpen}
@@ -1258,6 +1268,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{shouldShowInputArea && (
 				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
+						failureNotice={failureNotice}
+						onReviewChanges={onReviewChanges}
 						session={activeSession}
 						theme={theme}
 						setInputValue={setInputValue}
@@ -1351,6 +1363,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						// Model/Effort quick-change pills
 						currentModel={currentModel}
 						currentEffort={currentEffort}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
@@ -1534,6 +1548,15 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 				);
 			})}
 		</div>
+	);
+
+	return (
+		<>
+			{/* Without a message box to stand above, it stands above the content, where a browser
+			    tab or a terminal cannot cover it. */}
+			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
+			{content}
+		</>
 	);
 });
 

@@ -60,7 +60,16 @@ describe('gitUtils', () => {
 		it('parses renamed files', () => {
 			const output = 'R  old-name.ts -> new-name.ts\n';
 			const result = parseGitStatusPorcelain(output);
-			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ' }]);
+			expect(result).toEqual([{ path: 'old-name.ts', status: 'R ', renamedTo: 'new-name.ts' }]);
+		});
+
+		it('keeps a name that contains the rename arrow whole', () => {
+			expect(
+				parseGitStatusPorcelain('R  old.ts -> "new -> name.ts"\n M "literal -> suffix.ts"\n')
+			).toEqual([
+				{ path: 'old.ts', status: 'R ', renamedTo: '"new -> name.ts"' },
+				{ path: '"literal -> suffix.ts"', status: ' M' },
+			]);
 		});
 
 		it('parses deleted files', () => {

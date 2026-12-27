@@ -22,6 +22,8 @@ The rule: a local agent, an SSH agent, and a hosted SSH agent look and behave th
 
 The one permitted visual difference is the **mode pill**: one small `LOCAL`, `REMOTE`, or `HOSTED` pill, drawn by `AgentModePill` (`SessionList/AgentModePill.tsx`, over `FederationBadge`) with the same props in every place a mode is shown: the Left Bar row, the collapsed Left Bar's hover card, the Main Window header, the `@` mention picker's agent rows, the Group Chat participant card, and the Process Monitor's agent rows. No surface draws a remote's name or a transport mark of its own. Its color and hover card carry the mode's state (the host's connection, a failed SSH run, a blocked automatic move). No other mark names the mode: no remote-name pill, no server icon, no separate transport badge. The `GIT` pill and the branch pill say only "git repository" and draw the same in every mode. Any other place where SSH or hosted takes its own UI branch is a defect. Fix it by collapsing to the same component and props, and route only the action through the transport.
 
+Studio's Main Window header and `@` picker pass `omitLocal`, so there the pill draws only `REMOTE` and `HOSTED`. The pill decides that itself; those surfaces do not read the mode.
+
 **Progress denominator: 101.** Closed rows (✅ or 🔒) out of 101 is the progress number. The denominator does not change: a difference found later goes in a "Found later" section and is not counted. Rounds 2 and 3 add their own rows below (a second reading from the known gaps, and a third from the first live comparison of the three modes in the running app); each has its own count.
 
 ## Legend

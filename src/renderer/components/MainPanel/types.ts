@@ -19,6 +19,7 @@ import type { ForceSendEligibility, SteerEligibility } from '../../utils/executi
 import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface SlashCommand {
+	source?: string;
 	command: string;
 	description: string;
 }

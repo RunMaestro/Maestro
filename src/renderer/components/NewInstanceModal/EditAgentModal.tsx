@@ -52,6 +52,7 @@ import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
 import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { sessionNoun } from '../../utils/sessionNoun';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { BLANK_ENV_VAR_KEY, withBlankEnvVarRow } from '../../../shared/envVarCatalog';
@@ -1045,6 +1046,7 @@ export function EditAgentModal({
 
 	if (!isOpen || !session) return null;
 
+	const noun = sessionNoun(session);
 	const agentName = getAgentDisplayName(selectedToolType);
 	// Whether a turn of this agent can run through the claude TUI, as the form
 	// stands now, by the spawn's own rule (`claudeTurnMayUseTui()`): the same
@@ -1060,7 +1062,7 @@ export function EditAgentModal({
 	return (
 		<Modal
 			theme={theme}
-			title={`Edit Agent: ${session.name}`}
+			title={`Edit ${noun}: ${session.name}`}
 			priority={MODAL_PRIORITIES.NEW_INSTANCE}
 			onClose={onClose}
 			width={600}
@@ -1071,7 +1073,7 @@ export function EditAgentModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-						Edit Agent: {session.name}
+						Edit {noun}: {session.name}
 					</h2>
 					<div className="flex items-center gap-2">
 						<button
@@ -1118,7 +1120,7 @@ export function EditAgentModal({
 					ref={nameInputRef}
 					id="edit-agent-name-input"
 					theme={theme}
-					label="Agent Name"
+					label={`${noun} Name`}
 					value={instanceName}
 					onChange={setInstanceName}
 					placeholder=""

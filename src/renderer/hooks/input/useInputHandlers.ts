@@ -62,6 +62,7 @@ import {
 	dispatchCrossAgentMentions,
 	type CrossAgentMentionPlan,
 } from '../../services/crossAgentMentions';
+import { registerMessageResend } from '../../services/failedMessageRetry';
 import { formatFileMention, stripMentionQuotes } from '../../../shared/mentionPatterns';
 import { IMAGE_EXTENSIONS } from '../../utils/fileExplorerIcons/shared';
 import { screenshotReferenceLabel } from '../../utils/stagedImageOrder';
@@ -781,6 +782,13 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			...(activeSession && { sessionId: activeSession.id, tabId: activeTab?.id }),
 			images: images ?? [],
 		});
+	}, []);
+
+	useEffect(() => {
+		registerMessageResend((text, images, target) => {
+			void processInputRef.current(text, { ...target, images: images ?? [], resend: true });
+		});
+		return () => registerMessageResend(null);
 	}, []);
 
 	const handlePaste = useCallback(

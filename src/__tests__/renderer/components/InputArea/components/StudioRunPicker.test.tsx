@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderPickerPill } from '../../../../../renderer/components/InputArea/components/ProviderPickerPill';
+import { StudioRunPicker } from '../../../../../renderer/components/InputArea/components/StudioRunPicker';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
 import {
 	consumePendingProviderHandoff,
@@ -60,7 +60,18 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 	});
 }
 
-describe('ProviderPickerPill & inline provider handoff', () => {
+const Picker = (props: Partial<React.ComponentProps<typeof StudioRunPicker>>) => (
+	<StudioRunPicker
+		theme={mockTheme}
+		offersModel={false}
+		availableModels={[]}
+		availableEfforts={[]}
+		{...props}
+	/>
+);
+const trigger = () => screen.getByRole('button', { name: /^Claude Code .*Change$/ });
+
+describe('StudioRunPicker & inline provider handoff', () => {
 	beforeEach(() => {
 		studioEnabled = true;
 		useAgentStore.setState({
@@ -75,25 +86,26 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		useStudioThreadsStore.setState({ defaultCli: 'claude-code' });
 	});
 
-	it('hides when Studio is off or in terminal mode, and renders consistently across agent modes', () => {
+	it('names the agent, model and effort in one control, and only what is known', () => {
 		const session = makeSession();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		const { rerender } = render(<Picker session={session} />);
+		expect(trigger()).toHaveTextContent(/^Claude Code$/);
 
-		studioEnabled = false;
-		const { container, rerender } = render(
-			<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={false} />
+		rerender(
+			<Picker
+				session={session}
+				offersModel
+				currentModel="opus"
+				lastReportedModel="claude-opus-4-5-20251101"
+				currentEffort="high"
+				availableModels={['opus']}
+				availableEfforts={['', 'high']}
+				onModelChange={vi.fn()}
+				onEffortChange={vi.fn()}
+			/>
 		);
-		expect(container).toBeEmptyDOMElement();
-
-		studioEnabled = true;
-		rerender(<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={true} />);
-		expect(container).toBeEmptyDOMElement();
-
-		const sshSession = makeSession({
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
-		});
-		rerender(<ProviderPickerPill theme={mockTheme} session={sshSession} isTerminalMode={false} />);
-		expect(screen.getByRole('button', { name: /CLI provider: Claude Code/i })).toBeInTheDocument();
+		expect(trigger()).toHaveTextContent(/^Claude CodeOpus 4\.5high$/);
 	});
 
 	it('switches CLI mid-thread, parks the outgoing session, and queues typed pendingProviderHandoff without touching pendingMergedContext', () => {
@@ -118,13 +130,13 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		});
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 
-		render(<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={false} />);
+		render(<Picker session={session} />);
 
-		fireEvent.click(screen.getByRole('button', { name: /CLI provider: Claude Code/i }));
-		expect(screen.getByRole('menu', { name: 'Choose CLI provider' })).toBeInTheDocument();
+		fireEvent.click(trigger());
+		expect(screen.getByRole('dialog', { name: 'What answers next' })).toBeInTheDocument();
 		expect(screen.queryByText('Terminal')).not.toBeInTheDocument();
 
-		fireEvent.click(screen.getByRole('menuitemradio', { name: /Codex/i }));
+		fireEvent.click(screen.getByRole('radio', { name: /Codex/i }));
 
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.toolType).toBe('codex');
@@ -286,18 +298,19 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		const busy = makeSession({ state: 'busy' });
 		useSessionStore.setState({ sessions: [busy], activeSessionId: busy.id });
 
-		render(<ProviderPickerPill theme={mockTheme} session={busy} isTerminalMode={false} />);
+		render(<Picker session={busy} />);
 
-		expect(screen.getByRole('button', { name: /CLI provider: Claude Code/i })).toBeDisabled();
+		fireEvent.click(trigger());
+		expect(screen.getByRole('radio', { name: /Codex/i })).toBeDisabled();
 	});
 
 	it('lets the user star another CLI as default without switching the active thread', () => {
 		const session = makeSession();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 
-		render(<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={false} />);
+		render(<Picker session={session} />);
 
-		fireEvent.click(screen.getByRole('button', { name: /CLI provider: Claude Code/i }));
+		fireEvent.click(trigger());
 		fireEvent.click(screen.getByRole('button', { name: /Set Codex as default CLI/i }));
 
 		expect(useStudioThreadsStore.getState().defaultCli).toBe('codex');
@@ -316,8 +329,9 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		expect(res.blockedReason).toMatch(/host machine/i);
 		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
 
-		render(<ProviderPickerPill theme={mockTheme} session={hosted} isTerminalMode={false} />);
-		expect(screen.getByRole('button', { name: /CLI provider: Claude Code/i })).toBeDisabled();
+		render(<Picker session={hosted} />);
+		fireEvent.click(trigger());
+		expect(screen.getByRole('radio', { name: /Codex/i })).toBeDisabled();
 	});
 
 	it('peeks and consumes pendingProviderHandoff cleanly for managed queue dispatch', () => {
@@ -415,13 +429,10 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 				sshRemoteId: 'ssh-box-1',
 				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-box-1' },
 			});
-			const { rerender } = render(
-				<ProviderPickerPill theme={mockTheme} session={sshSession} isTerminalMode={false} />
-			);
+			const { rerender } = render(<Picker session={sshSession} />);
 			// Streaming creates a new session object with updated logs on the same SSH host.
 			rerender(
-				<ProviderPickerPill
-					theme={mockTheme}
+				<Picker
 					session={{
 						...sshSession,
 						aiTabs: [
@@ -434,7 +445,6 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 							},
 						],
 					}}
-					isTerminalMode={false}
 				/>
 			);
 			expect(detectMock).toHaveBeenCalledTimes(1);
