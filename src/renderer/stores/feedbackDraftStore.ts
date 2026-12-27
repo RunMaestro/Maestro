@@ -88,21 +88,14 @@ interface FeedbackDraftState {
 	/** Upsert a draft, refresh the list, and return its persisted id */
 	saveDraft: (draft: FeedbackDraft, options?: FeedbackDraftSaveOptions) => Promise<string | null>;
 	/**
-	 * Persist whatever the open editor currently holds. Called on the way out of
-	 * the app so an unsaved draft survives a quit; a no-op when the editor is
-	 * empty. Resolves to the persisted id, or null when there was nothing to save
-	 * or the write failed.
-	 */
-	saveActiveDraft: () => Promise<string | null>;
-	/**
-	 * Persist the open editor for a restart. An editor with changes it has not
-	 * written saves them; another window may hold the same draft, so the write
-	 * is guarded by the stored copy this editor started from (see
-	 * `FeedbackDraftSaveOptions.baseUpdatedAt`). An editor with nothing new
-	 * leaves the stored copy as it is: that is this one, or newer text another
-	 * window saved over it, and writing again could only put older text back.
-	 * Its copy goes back only if the stored one is gone, dropped by the draft
-	 * limit when another save added a draft (see
+	 * Persist the open editor for a restart or a quit; a no-op when it is empty.
+	 * An editor with changes it has not written saves them; another window may
+	 * hold the same draft, so the write is guarded by the stored copy this
+	 * editor started from (see `FeedbackDraftSaveOptions.baseUpdatedAt`). An
+	 * editor with nothing new leaves the stored copy as it is: that is this one,
+	 * or newer text another window saved over it, and writing again could only
+	 * put older text back. Its copy goes back only if the stored one is gone,
+	 * dropped by the draft limit when another save added a draft (see
 	 * `FeedbackDraftSaveOptions.ifMissing`). Resolves false when the write
 	 * failed.
 	 */
@@ -299,11 +292,6 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		} finally {
 			if (pendingNewDraftSave === pending) pendingNewDraftSave = null;
 		}
-	},
-	saveActiveDraft: async () => {
-		const draft = get().activeDraft;
-		if (!draft) return null;
-		return get().saveDraft(draft);
 	},
 	saveActiveDraftForRestart: async () => {
 		const state = get();

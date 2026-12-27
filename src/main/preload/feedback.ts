@@ -94,8 +94,9 @@ export interface FeedbackApi {
 		) => Promise<FeedbackDraftSaveResult<FeedbackDraft>>;
 		delete: (id: string) => Promise<Record<string, never>>;
 		/**
-		 * During a restart: have every other app window save its open draft.
-		 * Resolves with each window's draft revision, or why the restart waits.
+		 * Before a restart or a quit: have every other app window save its open
+		 * draft. Resolves with each window's draft revision, or why it could not
+		 * be saved: a restart then waits, a quit goes ahead.
 		 */
 		saveOpenForRestart: () => Promise<FeedbackRestartDraftSaveResult>;
 		/**

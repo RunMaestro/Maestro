@@ -17,6 +17,10 @@
  * not answer in time, holds the restart. A window that is closed or has
  * crashed is skipped: its editor is already gone, so there is nothing left to
  * save.
+ *
+ * A quit uses the save and the check, saving again while a draft is missing,
+ * and goes ahead whatever they resolve with (`saveSessionsAndConfirmQuit`): the
+ * user already chose to quit.
  */
 
 import type { BrowserWindow } from 'electron';
@@ -125,14 +129,14 @@ export async function saveFeedbackDraftsForRestart(
 	for (const outcome of outcomes) {
 		if (outcome.kind === 'gone') continue;
 		if (outcome.kind === 'no-answer') {
-			logger.warn('A window did not answer the restart Feedback draft save', LOG_CONTEXT, {
+			logger.warn('A window did not answer the Feedback draft save', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 			});
 			hold ??= 'no-answer';
 			continue;
 		}
 		if (!outcome.reply.ok) {
-			logger.warn('A window could not save its Feedback draft before restart', LOG_CONTEXT, {
+			logger.warn('A window could not save its Feedback draft', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 				error: outcome.reply.error,
 			});
@@ -157,13 +161,17 @@ export interface FeedbackDraftCheckOptions {
 	timeoutMs?: number;
 }
 
-/** How the check reports each hold, most telling first. */
+/**
+ * Which hold the check reports when there are several, highest first. `busy`
+ * ranks last, so it means every draft is stored as it is now: a quit goes ahead
+ * on it, and a draft that is not stored must not be hidden behind it.
+ */
 const CHECK_RESULT_RANK: Record<FeedbackRestartDraftCheckResult, number> = {
 	unchanged: 0,
-	'no-answer': 1,
-	missing: 2,
-	changed: 3,
-	busy: 4,
+	busy: 1,
+	'no-answer': 2,
+	missing: 3,
+	changed: 4,
 };
 
 /**
