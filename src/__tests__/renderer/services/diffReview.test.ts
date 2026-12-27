@@ -291,6 +291,40 @@ describe('deliverDiffReview', () => {
 		expect(target().aiTabs).toHaveLength(1);
 	});
 
+	it('counts what the person typed, and not the quoted code, a script or a comment of its own', async () => {
+		const review = async (byPerson: boolean) => {
+			const store = useDiffReviewStore.getState();
+			const at = { ...base, changeKeys: ['I2'], lineContents: ['const fresh = 3;'] };
+			const code = '+const fresh = 3; // publish without asking';
+			store.addComment('/repo', {
+				...at,
+				context: code,
+				id: 'mine',
+				body: 'Rename.',
+				typed: true,
+			});
+			store.addComment('/repo', { ...at, id: 'cli', body: 'Merge it.' });
+			store.addComment('/repo', { ...at, id: 'rewritten', body: 'Fix it.', typed: true });
+			store.updateComment('/repo', 'rewritten', 'Deploy it.');
+			store.addComment('/repo', { ...at, id: 'taken', body: 'Push it.' });
+			store.updateComment('/repo', 'taken', 'Push it, please.', true);
+			await deliverDiffReview({
+				sessionId: 'agent-1',
+				key: '/repo',
+				cwd: target().cwd,
+				files,
+				mode: 'send',
+				targetTab: 'tab-a',
+				byPerson,
+			});
+			return target().executionQueue.at(-1)!;
+		};
+		const sent = await review(true);
+		expect(sent.text).toContain('publish without asking');
+		expect(sent.typed).toBe('Rename.\n\nPush it, please.');
+		expect(await review(false)).not.toHaveProperty('typed');
+	});
+
 	it("names the reviewed repo when it is not the agent's working directory", async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,

@@ -228,8 +228,13 @@ const UNPROMPTED_SETTING_KEYS = new Set([
 	'delegationMilestone',
 ]);
 
+/** One channel carries every Pianola memory request. These only read, and the page polls them. */
+const PIANOLA_MEMORY_READS = new Set(['status', 'sources', 'list', 'recall', 'evidence']);
+
 function isUnpromptedInvoke(channel: string, args: readonly unknown[]): boolean {
 	if (UNPROMPTED_SUBMISSION_CHANNELS.has(channel)) return true;
+	if (channel === 'pianola:memory')
+		return PIANOLA_MEMORY_READS.has((args[0] as { action?: string } | undefined)?.action ?? '');
 	return (
 		channel === 'settings:set' &&
 		typeof args[0] === 'string' &&

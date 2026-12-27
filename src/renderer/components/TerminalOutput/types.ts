@@ -11,6 +11,7 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
+import type { TypedMark } from '../../../shared/typedWords';
 import type Convert from 'ansi-to-html';
 
 /** Structured result from summarizeToolInput for richer rendering */
@@ -71,7 +72,7 @@ export interface LogItemProps {
 	markdownEditMode: boolean;
 	onToggleMarkdownEditMode: () => void;
 	// Replay message callback (AI mode only)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	// File linking support
 	fileTree?: FileNode[];
 	cwd?: string;
@@ -254,7 +255,7 @@ export interface TerminalOutputProps {
 	initialIsAtBottom?: boolean; // Whether the tab was following the bottom when it lost focus; undefined means legacy tab / treated as "was at bottom"
 	markdownEditMode: boolean; // Whether to show raw markdown or rendered markdown for AI responses
 	setMarkdownEditMode: (value: boolean) => void; // Toggle markdown mode
-	onReplayMessage?: (text: string, images?: string[]) => void; // Replay a user message
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void; // Replay a user message
 	onForkConversation?: (logId: string) => void; // Fork conversation from a specific message
 	fileTree?: FileNode[]; // File tree for linking file references
 	cwd?: string; // Current working directory for proximity-based matching

@@ -411,8 +411,9 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				dropEditor();
 				const body = draft.body.trim();
 				const exists = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === draft.id);
-				if (body && draft.id && exists) store.updateComment(reviewKey, draft.id, body);
-				else if (body) store.addComment(reviewKey, { ...draft.anchor, id: generateId(), body });
+				if (body && draft.id && exists) store.updateComment(reviewKey, draft.id, body, true);
+				else if (body)
+					store.addComment(reviewKey, { ...draft.anchor, id: generateId(), body, typed: true });
 				if (body) {
 					notifyCenterFlash({
 						message: 'The lines your unfinished comment was on have changed',
@@ -520,9 +521,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			// dropping what the user typed.
 			const stillThere = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === current.id);
 			if (current.id && stillThere) {
-				store.updateComment(reviewKey, current.id, trimmed);
+				store.updateComment(reviewKey, current.id, trimmed, true);
 			} else {
-				store.addComment(reviewKey, { ...current.anchor, id: generateId(), body: trimmed });
+				store.addComment(reviewKey, {
+					...current.anchor,
+					id: generateId(),
+					body: trimmed,
+					typed: true,
+				});
 			}
 			closeEditor();
 		},
@@ -596,6 +602,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					files: parsedFiles,
 					mode,
 					targetTab,
+					byPerson: true,
 				});
 				if (!result.ok) return false;
 				dropEditor();
@@ -987,9 +994,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			const store = useDiffReviewStore.getState();
 			const stillThere = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === current.id);
 			if (current.id && stillThere) {
-				store.updateComment(reviewKey, current.id, trimmed);
+				store.updateComment(reviewKey, current.id, trimmed, true);
 			} else {
-				store.addComment(reviewKey, { ...current.anchor, id: generateId(), body: trimmed });
+				store.addComment(reviewKey, {
+					...current.anchor,
+					id: generateId(),
+					body: trimmed,
+					typed: true,
+				});
 			}
 		}
 		dropEditor();

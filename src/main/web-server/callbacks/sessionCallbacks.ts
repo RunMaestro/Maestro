@@ -20,6 +20,7 @@ import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-st
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import { getDeferredStoreWriteRevision, onDeferredStoreWrite } from '../../stores/deferred-writes';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
+import { runsOverSsh } from '../../../shared/executionTarget';
 import {
 	HOSTED_AGENTS_SETTING,
 	hostedPointer,
@@ -50,6 +51,15 @@ import {
 } from '../../../shared/sessionHistoryMessages';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { requestFromRenderer } from './remoteRequest';
+
+/** Where an agent runs, for Pianola: here, here through ssh, or on another Maestro. */
+const ownerPlace = (session: Record<string, any>): { remote: boolean; ssh?: true } => ({
+	remote:
+		!!session.sshRemoteId ||
+		!!session.sshRemote ||
+		session.sessionSshRemoteConfig?.enabled === true,
+	...(runsOverSsh(session) ? { ssh: true as const } : {}),
+});
 
 /** How long `session show` waits for the renderer's live transcript before the store answers. */
 const LIVE_HISTORY_TIMEOUT_MS = 1500;
@@ -462,7 +472,7 @@ export function registerSessionCallbacks(
 				parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
 				groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
 				isPianola: s.isPianola === true,
-				remote: !!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+				...ownerPlace(s),
 			}));
 			const stripTabs: DesktopStripTabEntry[] = [];
 			for (const s of sessions) {
@@ -493,10 +503,7 @@ export function registerSessionCallbacks(
 						parentSessionId:
 							typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null,
 						isPianola: parent.isPianola === true,
-						remote:
-							!!parent.sshRemoteId ||
-							!!parent.sshRemote ||
-							parent.sessionSshRemoteConfig?.enabled === true,
+						...ownerPlace(parent),
 					});
 					parentId = typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null;
 				}
@@ -568,8 +575,7 @@ export function registerSessionCallbacks(
 							ancestors,
 							lineageComplete,
 							isPianola: s.isPianola === true,
-							remote:
-								!!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+							...ownerPlace(s),
 							errorPaused: s.agentErrorPaused === true,
 							paused:
 								s.agentErrorPaused === true ||

@@ -587,6 +587,7 @@ function QuickChatWindow() {
 		const ok = await run({
 			type: 'send',
 			text,
+			typed: true,
 			...(staged.length > 0 && { images: staged }),
 		});
 		if (!ok) {

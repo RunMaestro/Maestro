@@ -19,6 +19,8 @@
 
 import { useCallback, useState } from 'react';
 import type { LogEntry } from '../../types';
+import { typedMarkOf } from '../../../shared/typedWords';
+import type { ProcessInputOptions } from '../input/useInputProcessing';
 import { getSessionById, updateAiTab } from '../../stores/sessionStore';
 import { getSessionDisplayName } from '../../utils/sessionHelpers';
 import { contextGroomingService, buildContextTransferPrompt } from '../../services/contextGroomer';
@@ -35,12 +37,7 @@ export interface StartRecoveryOptions {
 }
 
 export interface UseSessionRecoveryDeps {
-	processInputRef: React.MutableRefObject<
-		(
-			text?: string,
-			options?: { forceParallel?: boolean; images?: string[]; sessionId?: string; tabId?: string }
-		) => void
-	>;
+	processInputRef: React.MutableRefObject<(text?: string, options?: ProcessInputOptions) => void>;
 }
 
 export interface UseSessionRecoveryResult {
@@ -135,7 +132,11 @@ ${conversationText}
 
 				// Pin session/tab from recovery start - the user may have switched focus
 				// during grooming.
-				deps.processInputRef.current(lastUserPrompt, { sessionId, tabId });
+				deps.processInputRef.current(lastUserPrompt, {
+					sessionId,
+					tabId,
+					...typedMarkOf(tab.logs, lastUserPrompt),
+				});
 			} catch (err) {
 				const message = err instanceof Error ? err.message : 'Unknown recovery error';
 				setRecoveryError(message);

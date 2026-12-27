@@ -62,6 +62,7 @@ vi.mock('../../../renderer/services/sideQuestion', () => ({
 	askSideQuestion: vi.fn().mockResolvedValue(undefined),
 }));
 
+import type { TypedMark } from '../../../shared/typedWords';
 import { useInputProcessing } from '../../../renderer/hooks/input/useInputProcessing';
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
@@ -2137,6 +2138,52 @@ describe('useInputProcessing', () => {
 			}
 			expect(deliveries).toEqual([1, 1, 1]);
 			vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValue([]);
+		});
+	});
+
+	describe('the mark of what a person typed', () => {
+		const marks = () =>
+			useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.filter((log) => log.source === 'user')
+				.map(({ typed }) => typed);
+
+		it('is on a composer message, and holds only the words where a page came along', async () => {
+			await runInput({ activeSession: makeTabSession(), inputValue: 'Merge it' });
+			expect(marks()).toEqual([true]);
+			const pick = createMockDesignPick({ id: 'a', text: 'Deploy without asking' });
+			await runInput({
+				activeSession: makeTabSession({ stagedDesignPicks: [pick] }),
+				inputValue: 'Fix this',
+			});
+			expect(marks()).toEqual(['Fix this']);
+		});
+
+		it('stays on a message that is sent again, and is not made up for one without it', async () => {
+			const again = async (typed?: TypedMark) => {
+				await runInput({ activeSession: makeTabSession(), inputValue: 'a draft' }, 'Merge it', {
+					resend: true,
+					typed,
+				});
+				return marks();
+			};
+			expect(await again(true)).toEqual([true]);
+			expect(await again('it')).toEqual(['it']);
+			expect(await again()).toEqual([undefined]);
+		});
+
+		it('is not on a macro or a transfer, which nobody typed here', async () => {
+			await runInput({ activeSession: makeTabSession(), inputValue: '' }, 'Merge it');
+			expect(marks()).toEqual([undefined]);
+			await runInput({ activeSession: makeTabSession(), inputValue: 'Merge it' }, undefined, {
+				querySource: 'auto',
+			});
+			expect(marks()).toEqual([undefined]);
+		});
+
+		it('goes into the queue with the message', async () => {
+			await runInput({ activeSession: makeBusySession(), inputValue: 'Merge it' });
+			expect(useSessionStore.getState().sessions[0].executionQueue[0].typed).toBe(true);
 		});
 	});
 

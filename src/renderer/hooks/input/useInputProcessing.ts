@@ -1,3 +1,4 @@
+import { typedFields, type TypedMark } from '../../../shared/typedWords';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import type {
 	Session,
@@ -552,6 +553,8 @@ export type BatchState = BatchRunState;
 export type ProcessInputOptions = {
 	/** A message that failed, going to the AI tab it failed in, whatever is open now. */
 	resend?: boolean;
+	/** The mark of the message that is sent again. A text without one is nobody's words. */
+	typed?: TypedMark;
 	/** Automatic context sends must retain their origin instead of inheriting a composer click. */
 	querySource?: QueuedItem['querySource'];
 	forceParallel?: boolean;
@@ -711,6 +714,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// text in. Only a composer submit consumes the composer: the others never
 			// read the draft, so its text, staged images, and command mode stay put.
 			const isComposerSubmit = overrideInputValue === undefined;
+			// A macro or a transfer sends text that nobody typed for this chat just now. A message
+			// that is sent again keeps the words it had, and gets none it had not.
+			const typedOf = (text: string): string | undefined => {
+				if (isComposerSubmit) return querySource === 'user' ? text : undefined;
+				return options?.typed === true ? text : options?.typed;
+			};
 			const inputValueAtSubmit = overrideInputValue ?? getInputValue();
 			let effectiveInputValue = inputValueAtSubmit;
 			// When the caller passes explicit images (e.g. a replayed message's
@@ -1176,6 +1185,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							text: commandText,
 							images: effectiveImages,
 							slashCommand: true,
+							typed: typedOf(commandText),
 						}),
 						querySource,
 						commandDescription: queuedCommand.description,
@@ -1362,6 +1372,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...typedFields(typedOf(typedText), effectiveInputValue),
 				...originHostFields(),
 				...designPickFields,
 				...queuedMentionFields(crossAgentMentionPlan),
@@ -1431,6 +1442,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					source: 'user' as const,
 					text: effectiveInputValue,
 					images: [...effectiveImages],
+					...typedFields(typedOf(typedText), effectiveInputValue),
 					...sentFromFields(),
 				} satisfies LogEntry;
 
@@ -1624,6 +1636,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				source: 'user' as const,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...typedFields(typedOf(typedText), effectiveInputValue),
 				...sentFromFields(),
 				...(isReadOnlyEntry && { readOnly: true }),
 				...(isForceParallel && { forceParallel: true }),

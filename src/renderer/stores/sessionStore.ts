@@ -453,6 +453,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 			...(logEntry.queuedItemId && { queuedItemId: logEntry.queuedItemId }),
 			...(logEntry.forceParallel && { forceParallel: true }),
 			...(logEntry.sentFrom && { sentFrom: logEntry.sentFrom }),
+			...(logEntry.typed && { typed: logEntry.typed }),
 		};
 
 		get().updateSession(sessionId, (session) => {

@@ -635,6 +635,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 									source: 'user',
 									text: nextItem.text,
 									images: nextItem.images,
+									...(nextItem.typed && { typed: nextItem.typed }),
 								}
 							: null;
 

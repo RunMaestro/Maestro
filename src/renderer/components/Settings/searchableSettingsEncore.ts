@@ -362,7 +362,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Pianola',
 		description:
-			'Autonomous manager agent (Beta). Watches your agents, auto-answers low-risk prompts from your rules, and escalates uncertain or high-risk ones. Can send messages to agents on your behalf',
+			'Watches the agents you choose and brings their questions to one place. Answers only what your rules cover, and can send those answers to agents for you (Beta)',
 		keywords: [
 			'pianola',
 			'autonomous',
@@ -379,12 +379,21 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-pianola-web-owner',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Your web account',
+		description: 'The Web Login account that may choose which agents Pianola watches.',
+		keywords: ['pianola', 'web login', 'browser', 'phone', 'owner', 'account', 'watch'],
+		requiresEncore: 'pianola',
+	},
+	{
 		id: 'encore-pianola-auto-fix',
 		tab: 'encore',
 		tabLabel: 'Plugins',
 		label: 'Automatic repairs',
 		description:
-			'Pianola supervision and bounded automatic repairs. Merge requires separate approval and is unavailable automatically.',
+			'Let Pianola send up to three repair attempts when a planned task fails its check. Nothing is merged automatically.',
 		keywords: [
 			'pianola',
 			'autopilot',

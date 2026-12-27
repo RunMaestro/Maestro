@@ -66,6 +66,8 @@ export interface LogEntryRecord extends UnknownFields {
 	delivered?: boolean;
 	/** User messages: the hostname of the computer it was sent from (`TurnInput.originHost`). */
 	sentFrom?: string;
+	/** The words a person typed (`typedFields()`), on a message of theirs. */
+	typed?: true | string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;

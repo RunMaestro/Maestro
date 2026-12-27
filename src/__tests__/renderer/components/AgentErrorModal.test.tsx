@@ -51,7 +51,7 @@ describe('Try Again in the failure details, in Studio', () => {
 						createMockAITab({
 							id: 'broken',
 							agentError: error,
-							logs: [said('2', 'Rotate the keys')],
+							logs: [{ ...said('2', 'Rotate the keys'), typed: true }],
 						}),
 					],
 					activeTabId: 'fine',
@@ -80,6 +80,7 @@ describe('Try Again in the failure details, in Studio', () => {
 		expect(resend).toHaveBeenCalledWith('Rotate the keys', undefined, {
 			sessionId: 'failed',
 			tabId: 'broken',
+			typed: true,
 		});
 		// Not cleared here: the send may still be refused, and clears it once it is accepted.
 		expect(useSessionStore.getState().sessions[0].aiTabs[1].agentError).toBe(error);

@@ -54,6 +54,7 @@ import { useTabStore } from '../../stores/tabStore';
 import { useLayerSnapshot } from '../../contexts/LayerStackContext';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { TypedMark } from '../../../shared/typedWords';
 import {
 	deliverDesignPick,
 	designPickTargets,
@@ -306,7 +307,7 @@ export interface MainPanelContentProps {
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	onInputBlur?: () => void;
 	onOpenPromptComposer?: () => void;
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	onForkConversation?: (logId: string) => void;
 	onSessionRecover?: (opts: {
 		sessionId: string;

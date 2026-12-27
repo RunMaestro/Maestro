@@ -15,8 +15,8 @@
  * - that the Enable switch sits in the header row on every tile, and that
  *   flipping the switch never moves the user's tab,
  * - that capability/service disclosure is gated behind the Permissions tab,
- * - the disabled first-party hint, Pianola's moved Open-Pianola entry (which
- *   dismisses Settings so its modal is not hidden behind it), and the
+ * - the disabled first-party hint, Pianola's Open-Pianola entry (which
+ *   dismisses Settings so its workspace is not hidden behind it), and the
  *   plugin Configure (grant + edit) → setting-inputs flow,
  * - that the removed action-row affordances (extension-configure-builtin, and
  *   extension-configure / extension-open-pianola in the action row) are gone.
@@ -34,6 +34,9 @@ import type { EncoreFeatureFlags, Theme } from '../../../../../renderer/types';
 import type { PluginRecord } from '../../../../../shared/plugins/plugin-registry';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
+import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { useUIStore } from '../../../../../renderer/stores/uiStore';
+import { createMockSession } from '../../../../helpers/mockSession';
 import type {
 	AggregatedContributions,
 	PanelContribution,
@@ -325,7 +328,7 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 	it('shows Open Pianola inside the Settings sub-tab (not the action row)', () => {
 		renderDetails({ ext: builtinTile('pianola', true) });
 
-		// Pianola is configurable via its own modal → Settings is the default tab.
+		// Pianola links to its workspace from here → Settings is the default tab.
 		expect(screen.getByTestId('extension-subtab-settings')).toHaveAttribute(
 			'aria-selected',
 			'true'
@@ -335,16 +338,23 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 		expect(screen.getByTestId('extension-settings-panel').contains(openBtn)).toBe(true);
 	});
 
-	it('closes Settings when Open Pianola is clicked, so the modal is not hidden behind it', () => {
+	it('closes Settings and shows the pinned Pianola agent when Open Pianola is clicked', async () => {
+		const pianola = createMockSession({ id: 'pianola', name: 'Pianola', isPianola: true });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'other' }), pianola],
+			activeSessionId: 'other',
+		});
+		useUIStore.setState({ pianolaView: 'chat', pianolaPage: 'memory' });
 		useModalStore.getState().closeAll();
 		useModalStore.getState().openModal('settings', { tab: 'general' });
 		renderDetails({ ext: builtinTile('pianola', true) });
 
 		fireEvent.click(screen.getByTestId('extension-open-pianola'));
 
-		// Settings is the topmost modal, so it MUST be gone before Pianola shows.
+		// Settings covers the workspace, so it MUST be gone before Pianola shows.
 		expect(useModalStore.getState().isOpen('settings')).toBe(false);
-		expect(useModalStore.getState().isOpen('pianolaModal')).toBe(true);
+		await waitFor(() => expect(useSessionStore.getState().activeSessionId).toBe('pianola'));
+		expect(useUIStore.getState()).toMatchObject({ pianolaView: 'dashboard', pianolaPage: 'now' });
 	});
 
 	it('shows the disabled hint on the Settings tab when Pianola is off', () => {
@@ -353,7 +363,7 @@ describe('ExtensionDetails sub-tabs - Pianola', () => {
 
 		expect(screen.queryByTestId('extension-open-pianola')).not.toBeInTheDocument();
 		expect(screen.getByTestId('extension-settings-disabled-hint')).toHaveTextContent(
-			'Enable Pianola to open its manager and rules.'
+			'Turn Pianola on to choose which agents it watches.'
 		);
 	});
 });

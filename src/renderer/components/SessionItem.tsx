@@ -1,5 +1,5 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
-import React, { memo } from 'react';
+import React, { lazy, memo, Suspense } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
@@ -38,6 +38,10 @@ import { abbreviateGroupName } from '../../shared/formatters';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
+
+const PianolaNeedsBadge = lazy(() =>
+	import('./PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaNeedsBadge }))
+);
 
 // ============================================================================
 // SessionItem - Unified session item component for all list contexts
@@ -533,6 +537,11 @@ const SessionItemInner = memo(function SessionItemInner({
 						>
 							{session.name}
 						</span>
+						{session.isPianola && (
+							<Suspense fallback={null}>
+								<PianolaNeedsBadge theme={theme} />
+							</Suspense>
+						)}
 						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
 						    Hidden when the Cue Encore Feature is off, or when the user has hidden it. */}
 						{cueIndicatorVisible && (

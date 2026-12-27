@@ -699,3 +699,36 @@ describe('native new-tab Pianola admission adapter', () => {
 		expect(f.events).not.toContain('spawn');
 	});
 });
+
+describe('a message of the person beside one that Pianola is sending', () => {
+	it('goes first, and the other one is refused instead', () => {
+		pianolaNewTabSpawns.hold('a', 't');
+		pianolaNewTabSpawns.arm(
+			'a',
+			't',
+			() => {},
+			() => {},
+			'driven',
+			{
+				captured() {},
+				notStarted() {},
+				yields: true,
+			}
+		);
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t')).not.toThrow();
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t', 'driven')).toThrow('DispatchFenceUnavailable');
+	});
+
+	it('does not break into a dispatch that did not agree to it', () => {
+		pianolaNewTabSpawns.hold('a', 't');
+		pianolaNewTabSpawns.arm(
+			'a',
+			't',
+			() => {},
+			() => {},
+			'task'
+		);
+		expect(() => pianolaNewTabSpawns.claim('a-ai-t')).toThrow('DispatchIdentityMismatch');
+		pianolaNewTabSpawns.cancelHold('a', 't');
+	});
+});

@@ -59,6 +59,7 @@ export function deliverDiffReview({
 	mode,
 	background,
 	targetTab = NEW_AI_TAB,
+	byPerson,
 }: {
 	sessionId: string;
 	key: string;
@@ -69,6 +70,8 @@ export function deliverDiffReview({
 	background?: boolean;
 	/** The AI tab that takes the review. Default: a new one. */
 	targetTab?: string;
+	/** The person sends it from the viewer (`ReviewDeliveryOptions`). */
+	byPerson?: boolean;
 }): Promise<DiffReviewDeliveryResult> {
 	const comments = useDiffReviewStore.getState().commentsByKey[key] ?? [];
 	// The diff is taken where the agent's git view points (its terminal's cwd in
@@ -85,6 +88,7 @@ export function deliverDiffReview({
 		mode,
 		background,
 		targetTab,
+		byPerson,
 	});
 }
 

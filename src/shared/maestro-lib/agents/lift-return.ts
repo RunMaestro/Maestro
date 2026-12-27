@@ -38,6 +38,7 @@
  * than the local one does not replace it.
  */
 
+import { withoutTyped } from '../../typedWords';
 import type { ClientError, MaestroClient } from '../client/types';
 import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
@@ -505,7 +506,7 @@ export async function runReturnFromHost(
 					});
 				}
 				if (!transcript.ok) return await failRead(transcript.error);
-				return { ...tab, logs: transcript.value };
+				return { ...tab, logs: withoutTyped(transcript.value) };
 			};
 			const withLogs: AITabRecord[] = [];
 			/**

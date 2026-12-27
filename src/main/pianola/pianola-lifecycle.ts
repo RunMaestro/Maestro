@@ -13,6 +13,8 @@ import { PianolaSupervisor } from './pianola-supervisor';
 import { PianolaRelearnScheduler } from './pianola-relearn-scheduler';
 import { runRelearnJob } from './pianola-relearn';
 import { initializePianolaMemory } from './memory-host';
+import { configurePianolaDriver } from './pianola-driver-host';
+import { PIANOLA_READER_SETTING, resolveReaderChoice } from './pianola-turn-reader';
 import { discoverMemoryCliProviders, readMemoryCliEnvironments } from './memory-provider-discovery';
 import type { AgentDetector } from '../agents/detector';
 import type { PianolaMemoryHost } from './memory-host';
@@ -97,6 +99,16 @@ export function createPianolaLifecycle(deps: PianolaLifecycleDependencies): Pian
 				log: (line) => deps.logger.info(line, '[PianolaRelearn]'),
 			});
 		},
+	});
+
+	configurePianolaDriver({
+		choice: () =>
+			resolveReaderChoice(
+				deps.settingsStore.get(PIANOLA_READER_SETTING),
+				deps.sessionsStore.get('sessions', []).find((session) => session?.isPianola === true)
+			),
+		discover: () => discoverMemoryCliProviders(deps.agentDetector, deps.agentConfigsStore),
+		environment: (provider) => readMemoryCliEnvironments(deps.agentConfigsStore)[provider] ?? {},
 	});
 
 	return {

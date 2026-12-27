@@ -1013,6 +1013,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							text: nativeText,
 							aiCommand: { command: item.command, description: 'Grok native command' },
 							queuedItemId: item.id,
+							...(item.typed && { typed: item.typed }),
 							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
@@ -1120,6 +1121,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							// this entry is written before the spawn, so a spawn that throws
 							// has to be able to take it back out again.
 							queuedItemId: item.id,
+							...(item.typed && { typed: item.typed }),
 							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},

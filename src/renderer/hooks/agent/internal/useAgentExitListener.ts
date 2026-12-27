@@ -37,6 +37,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { notifyToast, triggerCustomNotification } from '../../../stores/notificationStore';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isQuickChatTab } from '../../../services/quickChatEngine';
+import { JUDGE_HANDOFF_OPENING } from '../../../../shared/pianola/ask-toast';
 import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
 import {
 	getActiveTab,
@@ -80,6 +81,7 @@ import type {
 	UsageStats,
 } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
+import { isDrivenByPianola } from '../../../services/pianolaDriving';
 import { sentFromFields } from '../../../services/thisComputer';
 
 export interface UseAgentExitListenerDeps {
@@ -511,6 +513,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 										source: 'user',
 										text: nextItem.text,
 										images: nextItem.images,
+										...(nextItem.typed && { typed: nextItem.typed }),
 										...sentFromFields(nextItem.originHost),
 										...(nextItem.forceParallel && { forceParallel: true }),
 									};
@@ -892,6 +895,25 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					}, 0);
 				}
 
+				// Nobody watches an agent that Pianola keeps going, so its failure has to say so.
+				if (
+					toastData?.endedOnError &&
+					ownsSideEffects &&
+					tabIdFromSession &&
+					isDrivenByPianola(actualSessionId) &&
+					!isRetryPending(tabIdFromSession)
+				)
+					notifyToast({
+						type: 'error',
+						title: 'It stopped on an error',
+						message: 'Pianola cannot go on there by itself. Open the chat to see why.',
+						group: toastData.groupName,
+						project: toastData.projectName,
+						tabName: toastData.tabName,
+						sessionId: toastData.sessionId,
+						tabId: toastData.tabId,
+					});
+
 				if (
 					toastData &&
 					!toastData.endedOnError &&
@@ -928,7 +950,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// A hidden tab main opened for unwatched work (a dispatch callback with
 						// no caller tab) finishes quietly: the entry still goes to the
 						// Notification Center, but nothing pops and no cue plays.
-						const isQuietReply = isQuietCompletionTab(completedAiTab);
+						const isQuietReply =
+							isQuietCompletionTab(completedAiTab) ||
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
+							isDrivenByPianola(actualSessionId);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&

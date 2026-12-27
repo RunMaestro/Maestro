@@ -24,8 +24,8 @@ import path from 'path';
 import { generateUUID } from '../../../../shared/uuid';
 import { dispatchSupervision } from './dispatchSupervision';
 import { PianolaNewTabDispatch } from '../../../pianola/pianola-new-tab-dispatch';
+import { pianolaRuleSetRevision } from '../../../pianola/rule-set-revision';
 import { pianolaScopeSnapshotFromDesktop } from '../../../../shared/pianola/pianola-scope-cycle';
-import { createHash } from 'crypto';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { captureException } from '../../../utils/sentry';
 
@@ -88,7 +88,7 @@ export function newTabAdmission(ctx: MessageHandlerContext): PianolaNewTabDispat
 			ruleSetRevision: () => {
 				const result = store.readRulesResult();
 				if (result.malformed) throw new Error('PianolaRulesUnavailable');
-				return createHash('sha256').update(canonicalJson(result.rules)).digest('hex');
+				return pianolaRuleSetRevision(result.rules);
 			},
 			executeCommand: (...args) => ctx.callbacks.executeCommand!(...args),
 			enqueueCommand: (...args) => ctx.callbacks.enqueueCommand!(...args),
