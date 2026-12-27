@@ -43,13 +43,16 @@
  *     turn must not hold it: that tab would be busy until the end, and the wait
  *     for its own agent to go idle could never finish. An agent that watches the
  *     cascade from main's own tabs has the same problem until main is done.
+ *   - A release kicked off while branches are out of step waits in
+ *     lib/release-queue.mjs. A cascade that finishes starts it; one that is given
+ *     up on drops it and says so, so it cannot start days later by surprise.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseCascadeLock, takeCascadeLock } from './lib/cascade-lock.mjs';
 import {
 	COMMAND_TURN,
 	STAGES,
@@ -65,12 +68,13 @@ import {
 } from './lib/cascade-plan.mjs';
 import { PR_FIELDS, recentPrSearch, reviewPrompt, triagePrs } from './lib/cascade-prs.mjs';
 import { newRun, reportBlocks, runNotes } from './lib/cascade-report.mjs';
+import { agentsIn } from './lib/checkout-agents.mjs';
+import { kickoffArgs, takeQueuedRelease } from './lib/release-queue.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WAIT_SCRIPT = path.join(ROOT, 'scripts', 'wait-for-agent.mjs');
 const CLI =
 	process.env.MAESTRO_CLI || '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
-const LOCK = path.join(os.tmpdir(), 'maestro-cascade.lock');
 const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
 const TAB_NAME = 'Cascade';
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
@@ -83,9 +87,9 @@ const RETRY_WAIT_MS = 30 * 60 * 1000;
 const TIMED_OUT = 5;
 
 class Stop extends Error {
-	constructor(message, { code = 1, agentId, tabId } = {}) {
+	constructor(message, { code = 1, agentId, tabId, holder } = {}) {
 		super(message);
-		Object.assign(this, { code, agentId, tabId });
+		Object.assign(this, { code, agentId, tabId, holder });
 	}
 }
 
@@ -174,14 +178,13 @@ function checkoutOf(branch) {
  * runner is the Claude Code one, because COMMAND_TURN names Claude models.
  */
 function agentsAt(cwd, agents) {
-	const here = agents.filter((agent) => agent.cwd && path.resolve(agent.cwd) === cwd);
-	const runners = here.filter((agent) => agent.toolType === 'claude-code');
+	const { runners, neighbors } = agentsIn(cwd, agents);
 	if (runners.length !== 1) {
 		throw new Stop(`${runners.length} Claude Code agents work in ${cwd}, need exactly 1`, {
 			code: 2,
 		});
 	}
-	return { agent: runners[0], neighbors: here.filter((agent) => agent !== runners[0]) };
+	return { agent: runners[0], neighbors };
 }
 
 function readState({ branch, cwd }, sourceSha) {
@@ -396,29 +399,6 @@ function runStage(stage) {
 	report(stage, { status: 'done', endedAt: Date.now() });
 }
 
-/** One cascade at a time. A lock left by a dead process is taken over. */
-function takeLock() {
-	try {
-		fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' });
-	} catch (error) {
-		if (error.code !== 'EEXIST') throw error;
-		const owner = Number(fs.readFileSync(LOCK, 'utf-8'));
-		if (owner && spawnSync('kill', ['-0', String(owner)]).status === 0) {
-			throw new Stop(`a cascade is already running (pid ${owner})`, { code: 2 });
-		}
-		fs.writeFileSync(LOCK, String(process.pid));
-	}
-}
-
-/** Only this process's own lock: another cascade may start while this one waits for an answer. */
-function releaseLock() {
-	try {
-		if (fs.readFileSync(LOCK, 'utf-8') === String(process.pid)) fs.rmSync(LOCK);
-	} catch (error) {
-		if (error.code !== 'ENOENT') throw error;
-	}
-}
-
 function toast(title, message, color, { agentId, tabId } = {}) {
 	const target = agentId ? ['--agent', agentId, ...(tabId ? ['--tab', tabId] : [])] : [];
 	try {
@@ -455,7 +435,8 @@ function printPlan() {
 function runCascade() {
 	const previous = run;
 	run = null;
-	takeLock();
+	const holder = takeCascadeLock();
+	if (holder) throw new Stop(`a cascade is already running (pid ${holder})`, { code: 2, holder });
 	const stages = findStages();
 	run = newRun(
 		stages.map((stage) => stage.branch),
@@ -525,6 +506,36 @@ function wantsRetry(title, { owner, agentId, tabId }) {
 	}
 }
 
+/** Start the release that waited for this cascade, if there is one. */
+function startQueuedRelease() {
+	const queued = takeQueuedRelease(ROOT);
+	if (!queued) return;
+	const args = [path.join(ROOT, 'scripts', 'release.mjs'), ...kickoffArgs(queued)];
+	log(`starting the queued release: ${args.slice(1).join(' ')}`);
+	const { status, stdout, stderr } = spawnSync(process.execPath, args, {
+		cwd: ROOT,
+		encoding: 'utf-8',
+	});
+	console.log(stdout);
+	if (status === 0) {
+		toast('Release started', stdout.trim(), 'green');
+	} else {
+		console.error(stderr);
+		toast('The queued release did not start', stderr.trim(), 'red');
+	}
+}
+
+/** The branches never got in step, so the release that waited for them is off. */
+function dropQueuedRelease() {
+	if (!takeQueuedRelease(ROOT)) return;
+	log('dropped the queued release');
+	toast(
+		'Queued release dropped',
+		'The cascade did not finish. Run the release command again to queue it.',
+		'orange'
+	);
+}
+
 function main() {
 	const args = process.argv.slice(2);
 	const dryRun = args.includes('--dry-run');
@@ -532,11 +543,17 @@ function main() {
 		console.error('Usage: node scripts/cascade.mjs [--dry-run]');
 		return 2;
 	}
-	process.on('exit', releaseLock);
+	process.on('exit', () => releaseCascadeLock());
 	for (;;) {
 		try {
-			if (dryRun) printPlan();
-			else runCascade();
+			if (dryRun) {
+				printPlan();
+				return 0;
+			}
+			runCascade();
+			// Free the lock first: the release refuses to tag while a cascade holds it.
+			releaseCascadeLock();
+			startQueuedRelease();
 			return 0;
 		} catch (error) {
 			const failed = run?.stages.find((stage) => stage.status === 'error');
@@ -544,10 +561,14 @@ function main() {
 			console.error(`${where}: ${error.message}`);
 			const code = error instanceof Stop ? error.code : 1;
 			if (dryRun) return code;
-			releaseLock();
+			releaseCascadeLock();
 			const retry = failed ? wantsRetry(where, error) : null;
 			if (retry === null) toast(where, error.message, 'red', error);
-			if (!retry) return code;
+			if (!retry) {
+				// The cascade that is running still owes the queued release its start.
+				if (!error.holder) dropQueuedRelease();
+				return code;
+			}
 			log('trying again');
 		}
 	}
