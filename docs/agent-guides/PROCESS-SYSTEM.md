@@ -282,7 +282,7 @@ All listeners receive a `ProcessListenerDependencies` object containing:
 - Group chat moderator exit: loads chat, parses buffered output via `extractTextFromStreamJson()`, routes response (checks for @mentions), sets state to idle. Includes retry logic for transient chat load failures.
 - Group chat participant exit: parses buffered output, handles session recovery (detects `session_not_found`, respawns with recovery context), routes agent response, triggers synthesis when all participants have responded
 - Regular sessions: forwards via `safeSend('process:exit', ...)`
-- Web broadcast: extracts base session ID, broadcasts `session_exit`
+- Web broadcast: extracts base session ID, broadcasts `session_exit` with the exit code. A chat tab's turn adds `tabId`; a settled turn adds `outcome` (`completed`, `completed-with-warning`, `interrupted`, `crashed`) and `answerCaptured`. A batch or synopsis run has no `tabId`, and a terminal has no `outcome`
 
 **wakatime-listener.ts** - WakaTime integration:
 
