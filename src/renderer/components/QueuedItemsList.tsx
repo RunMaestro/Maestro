@@ -721,7 +721,12 @@ function QueuedItemRow({
 		? { label: 'Send now', title: steerTitle ?? '', onClick: onSteer }
 		: showForceSendButton && canForceSend
 			? { label: 'Send now', title: forceSendTitle ?? '', onClick: onForceSend }
-			: onStopAndSend && !isPaused && !isWaitingForConnection && !isAwaitingConsult
+			: onStopAndSend &&
+				  !isPaused &&
+				  !isWaitingForConnection &&
+				  !isAwaitingConsult &&
+				  // Stopping gives up the retry, and the message it holds with it.
+				  !isHeldForRetry
 				? {
 						label: 'Stop and send',
 						title: 'Stop the turn that is running and send this message next',
