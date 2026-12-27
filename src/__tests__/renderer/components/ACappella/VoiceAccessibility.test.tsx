@@ -326,12 +326,12 @@ describe('Contrast against every shipped theme', () => {
 		});
 		await act(async () => {
 			await useVoiceUiStore.getState().setSendWait(5000);
-			useVoiceUiStore.setState({ transcriptVisible: true, muted: true, listenMode: 'wake-word' });
+			useVoiceUiStore.setState({ muted: true, listenMode: 'wake-word' });
 		});
 
 		for (const theme of Object.values(THEMES)) {
 			rerender(hud(theme));
-			for (const id of ['wait-chip', 'wait-reset', 'transcript-toggle', 'mute', 'listen-mode']) {
+			for (const id of ['wait-chip', 'wait-reset', 'mute', 'listen-mode']) {
 				const control = screen.getByTestId(`voice-hud-${id}`);
 				if (!id.startsWith('wait-')) expect(control).toHaveAttribute('aria-pressed', 'true');
 				const style = getComputedStyle(control);

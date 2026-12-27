@@ -1406,6 +1406,7 @@ describe('read opportunities', () => {
 			'recentCompressions',
 			'readOpportunities',
 			'recovery',
+			'conflicts',
 		]);
 		expect(JSON.stringify(report.usage)).not.toContain('opportunities');
 		expect(JSON.stringify(report.usage)).not.toContain('recovery');
