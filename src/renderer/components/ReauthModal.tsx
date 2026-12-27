@@ -114,8 +114,9 @@ export function ReauthModal({
 		[session.id]
 	);
 
-	const [signInClicked, setSignInClicked] = useState(false);
-	const loginStarted = startLogin || signInClicked;
+	// The click counts for one agent: the open dialog can turn to another one that failed.
+	const [signInFor, setSignInFor] = useState<string | null>(null);
+	const loginStarted = startLogin || signInFor === ptySessionId;
 	const [status, setStatus] = useState<LoginTerminalStatus>('starting');
 	const [spawnError, setSpawnError] = useState<string | null>(null);
 	const [envExpanded, setEnvExpanded] = useState(false);
@@ -665,7 +666,7 @@ export function ReauthModal({
 					<button
 						// Never focused for the person: the dialog can open while they type.
 						type="button"
-						onClick={() => setSignInClicked(true)}
+						onClick={() => setSignInFor(ptySessionId)}
 						className="self-start px-4 py-1.5 rounded text-sm font-medium"
 						style={{
 							backgroundColor: theme.colors.accent,
