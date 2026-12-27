@@ -7,7 +7,11 @@
 /** Objects holding a lazy property, so a copy can keep it lazy without checking every object's descriptors. */
 const lazyHosts = new WeakSet<object>();
 
-/** Define `key` on `target` as an ordinary enumerable property whose value `compute` supplies when first read. */
+/**
+ * Define `key` on `target` as an ordinary enumerable property whose value `compute` supplies when first read.
+ * Assigning to it replaces the value on `target` only, as on any property: `dv` wraps a page's arrays in
+ * place, and a note's own script may set a page's fields.
+ */
 export function defineLazyProperty<T>(target: object, key: string, compute: () => T): void {
 	let state: { value: T } | null = null;
 	lazyHosts.add(target);
@@ -15,6 +19,14 @@ export function defineLazyProperty<T>(target: object, key: string, compute: () =
 		configurable: true,
 		enumerable: true,
 		get: () => (state ??= { value: compute() }).value,
+		set: (value: T) => {
+			Object.defineProperty(target, key, {
+				configurable: true,
+				enumerable: true,
+				writable: true,
+				value,
+			});
+		},
 	});
 }
 

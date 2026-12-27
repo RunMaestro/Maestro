@@ -32,6 +32,16 @@ describe('lazy properties', () => {
 		expect(copy.lists).toBe(source.lists);
 		expect(compute).toHaveBeenCalledTimes(1);
 	});
+
+	it('takes an assignment on one object and leaves its copies alone', () => {
+		const source: Record<string, unknown> = {};
+		defineLazyProperty(source, 'lists', () => [1]);
+		const copy = copyProperties(source, (value) => value);
+		source.lists = [2];
+		expect(source).toEqual({ lists: [2] });
+		expect(copyProperties(source, (value) => value)).toEqual({ lists: [2] });
+		expect(copy.lists).toEqual([1]);
+	});
 });
 
 describe('queries over pages whose lists load on demand', () => {

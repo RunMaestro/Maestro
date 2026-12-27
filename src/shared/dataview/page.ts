@@ -63,10 +63,12 @@ export function parseRawPage(input: PageInput, options: ParsePageOptions = {}): 
 	const { metadata, warnings } = extractMetadata(content);
 	for (const warning of warnings) options.onWarning?.({ path: input.path, ...warning });
 
+	// A file system reports fractions of a millisecond. A stored page's dates have none, so one kept here
+	// would make the same page compare differently before and after a restart.
 	return parseVendoredPage(
 		input.path,
 		content,
-		{ ctime: input.ctime, mtime: input.mtime, size: input.size },
+		{ ctime: Math.floor(input.ctime), mtime: Math.floor(input.mtime), size: input.size },
 		metadata
 	);
 }
