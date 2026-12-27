@@ -419,15 +419,14 @@ export async function migratePianolaLegacyWatches(
 					(watch) => watch.agentId === tab.agentId && watch.tabId === tab.tabId
 				);
 				// The person asked for exactly this: a chat that stands still at a turn the host
-				// can prove is taken from there, not from its next one.
+				// can prove is taken from there, not from its next one. A new chat may still be
+				// settling, and is then read as soon as that is over.
 				const goesOn =
 					startsDriving &&
 					replacement.enabled &&
-					tab.cursorAvailable &&
-					!!tab.cursor?.native &&
-					!tab.busy &&
 					!tab.paused &&
-					!saved?.unresolvedIntent;
+					!saved?.unresolvedIntent &&
+					(tab.cursorAvailable ? !!tab.cursor?.native && !tab.busy : !!tab.turnStart);
 				if (goesOn) deps.takeOverQuestions?.(tab.agentId, tab.tabId);
 				if (
 					saved &&
@@ -437,7 +436,13 @@ export async function migratePianolaLegacyWatches(
 						(previouslySelected(tab) && existing?.managerAgentId === scope.managerAgentId))
 				)
 					continue;
-				const handover = !tab.cursorAvailable && !tab.busy ? tab.historicalHandover : undefined;
+				const handover = tab.cursorAvailable
+					? undefined
+					: goesOn
+						? tab.turnStart
+						: tab.busy
+							? undefined
+							: tab.historicalHandover;
 				if (!tab.cursorAvailable && !handover) {
 					// A running legacy watcher owns this chat; it cannot be retired
 					// without a proven boundary between its work and the new owner's.
@@ -457,7 +462,10 @@ export async function migratePianolaLegacyWatches(
 						status: 'suspended' as const,
 						unresolvedIntent: saved?.unresolvedIntent ?? null,
 						bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
-						handover: replacement.enabled && !tab.paused && !tab.busy ? tab.turnBarrier : undefined,
+						handover:
+							replacement.enabled && !tab.paused && !(tab.busy && tab.turnStart)
+								? tab.turnBarrier
+								: undefined,
 						coverage: {
 							observedAt: snapshot.capturedAt,
 							status: tab.paused ? ('paused' as const) : ('blocked' as const),
@@ -478,13 +486,16 @@ export async function migratePianolaLegacyWatches(
 					emptyEnrollment: handover ? undefined : tab.enrollment,
 					handover: replacement.enabled && !tab.paused ? handover : undefined,
 					baseline: goesOn ? null : tab.cursor,
-					baselineBusy: false,
+					// Still at work when the person switched this on: its end is read, also when that
+					// is the text it was writing just then.
+					baselineBusy: startsDriving && tab.busy && !tab.paused && !!tab.cursor?.native,
 					nativeStreamingBaseline: false,
 					historicalNativeQuestions: !goesOn && !!tab.cursor?.native,
 					// The same chat, not looked at yet: the next cycle reads this very turn.
-					lastSeen: goesOn
-						? { ...tab.cursor!, native: { ...tab.cursor!.native!, revision: 0 } }
-						: tab.cursor,
+					lastSeen:
+						goesOn && tab.cursor
+							? { ...tab.cursor, native: { ...tab.cursor.native!, revision: 0 } }
+							: tab.cursor,
 					state: initialWatchState(),
 					status: tab.paused ? ('suspended' as const) : ('active' as const),
 					unresolvedIntent: saved?.unresolvedIntent ?? null,

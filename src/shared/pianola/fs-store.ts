@@ -1532,6 +1532,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 			...value,
 			lastSnapshotAt: undefined,
 			nextTabIndex: undefined,
+			outsideTurns: value.outsideTurns,
 			tabs: value.tabs.map((tab) => ({
 				...tab,
 				// The cycle may set these optional fields to undefined. JSON

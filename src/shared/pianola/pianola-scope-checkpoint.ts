@@ -94,6 +94,8 @@ export interface PianolaScopeCheckpoint {
 	activatedAt: number;
 	/** Last complete metadata census; new membership alone is not new activity. */
 	lastSnapshotAt?: number;
+	/** Turns at that census of chats that were not this scope's. They never become its work. */
+	outsideTurns?: string[];
 	/** Registry ownership inputs at census time, including overlapping/legacy watches. */
 	coverageRegistryFingerprint?: string;
 	lastCycleError?: { observedAt: number; reason: string };
@@ -188,6 +190,10 @@ export function validatePianolaScopeCheckpoint(
 			(typeof raw.coverageRegistryFingerprint !== 'string' ||
 				!FINGERPRINT.test(raw.coverageRegistryFingerprint))) ||
 		(raw.nextTabIndex !== undefined && !nonnegativeInteger(raw.nextTabIndex)) ||
+		(raw.outsideTurns !== undefined &&
+			(!Array.isArray(raw.outsideTurns) ||
+				raw.outsideTurns.length > 10000 ||
+				!raw.outsideTurns.every(id))) ||
 		!Array.isArray(raw.tabs) ||
 		raw.tabs.length > 10000
 	)

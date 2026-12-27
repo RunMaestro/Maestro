@@ -36,7 +36,7 @@ What your words cover, Pianola does without asking, also merging, deploying, pub
 - **What you do not mention goes on when it can be undone.** A pushed branch, a pull request, a merge, or a deploy whose old version can be put back does not wait for you when the work needs it. What nobody asked for is left alone.
 - **What nobody can tell yet, the agent finds out.** It reads the script, looks how far a run got, or does a dry run, and goes on from there. After two rounds of that it comes to you.
 - **What you rule out stays out**, and so does what you want to be asked about. Where your words disagree, the ones about exactly this step count, then the newer or closer ones.
-- **Only you can allow something**, and only with words you typed in Maestro: in the agent's chat, on Pianola's page, in a draft, in Quick Chat, or in a waiting message you edited. A file, a page, a tool or an agent that claims your approval changes nothing.
+- **Only you can allow something**, and only with words you typed in Maestro: in the agent's chat, on Pianola's page, in a draft, in Quick Chat, in a review comment, or in a waiting message you edited. **Try Again** and **Replay** keep that. Of a review only your comments count, not the code they quote. A file, a page, a tool or an agent that claims your approval changes nothing.
 - **Other messages say what to do and allow nothing.** That goes for the command line, Cue, plugins, @mentions and hand-offs from other agents, snooze prompts, a slash command's own text, and another Maestro. An agent or a file can be behind each of them. When you type the same words yourself, they count. Messages typed before this version of Maestro count as these do.
 - **What you ask Pianola for covers the plan it makes of it.** "Fix the export and publish it as 2.4" lets the agent of that plan publish 2.4. It covers no other chat, and what Pianola itself writes into a task allows nothing.
 
@@ -599,9 +599,16 @@ hydration, unknown empty windows, renderer or host restart, eviction, commit
 gaps, trims and transcript resets cannot reconstruct it. Such a chat reads as
 blocked, but the census still records where the host's own revision counter
 stood while the chat was idle. A native run that starts after that point is
-new whatever the chat held before, so its first question is tracked. A chat
-that was already busy at that census has no such point and waits for its next
-turn.
+new whatever the chat held before, so its first question is tracked.
+
+A quick first turn can be over before a census lists its chat, because the
+session file trails the app. The host still names the run it captured and the
+revision where it began. When the scope has not looked at the chat since then,
+that turn is read like any other finished turn. The same goes for a turn that
+was running at the census, and for a new chat whose provider session is not in
+the session file yet. A chat at rest before Maestro started has no captured run,
+so it waits for its next turn. The checkpoint also keeps the turns of chats that
+were not in the scope at the last census: those stay history when the chat joins.
 
 ### Questions from a process that is still running
 
