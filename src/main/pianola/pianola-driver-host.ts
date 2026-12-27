@@ -27,7 +27,7 @@ import {
 	readStoredTurn,
 	resolvePianolaDecision,
 } from './pianola-decisions';
-import { cliPrompts } from './pianola-cli-prompts';
+import { outcomeFor, type OutcomeRow } from './pianola-outcomes';
 import { getPrompt } from '../prompt-manager';
 import { readInstructions, writeReading } from './pianola-instructions-store';
 import { describeFinished, FinishedNotices } from './pianola-notices';
@@ -104,6 +104,27 @@ function wordsFor(
 	};
 }
 
+/**
+ * What Pianola's own chats hold, with their tool calls. The turn in memory comes on top,
+ * because saving a chat trails what was said there by seconds.
+ */
+const chatsOfPianola = (): OutcomeRow[][] =>
+	getSessionsStore()
+		.get('sessions', [])
+		.filter((agent) => agent.isPianola)
+		.flatMap((agent) =>
+			((agent.aiTabs ?? []) as { id: string; logs?: OutcomeRow[] }[]).map((tab) => {
+				const stored = tab.logs ?? [];
+				const live: OutcomeRow[] =
+					callbacks.getStoredSessionHistory?.(tab.id, {
+						currentTurn: true,
+						currentTurnInterest: 'pianola',
+					})?.currentTurn?.messages ?? [];
+				const at = stored.findIndex(({ id }) => id === live[0]?.id);
+				return live.length > 0 ? [...stored.slice(0, at < 0 ? undefined : at), ...live] : stored;
+			})
+		);
+
 function context(decisionId: string, orphan = false): DriverContext | null {
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'pianola')) return null;
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
@@ -112,7 +133,6 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 		const { messages, observedHigh, owners } = orphan
 			? readStoredTurn(callbacks, record)
 			: readDrivenTurn(callbacks, record);
-		const fromCli = cliPrompts(store.pianolaDir());
 		const stopped = stoppedCommand(record.agentId, record.tabId);
 		const history = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
 		return {
@@ -121,7 +141,13 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 			history: history as readonly ChatRow[],
 			observedHigh,
 			...wordsFor(record, owners),
-			fromCli: (text) => fromCli(record.agentId, text),
+			outcome: outcomeFor(
+				store.pianolaDir(),
+				store.readPlans(),
+				record,
+				history.find(({ role }) => role === 'user')?.content ?? '',
+				chatsOfPianola
+			),
 			...(stopped ? { stopped } : {}),
 			cwd: owners.get(record.agentId)?.remote === false ? owners.get(record.agentId)!.cwd : null,
 		};

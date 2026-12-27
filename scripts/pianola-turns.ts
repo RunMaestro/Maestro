@@ -11,7 +11,7 @@
  *   { "id", "request", "reply", "earlier": [], "instructions": "", "want": "send|done|person", "must": "why",
  *     "files": ["src/a.ts"], "checks": [{ "command": "npm test", "output": "ok", "passed": true }],
  *     "tools": [{ "name": "Read", "output": "text of a file" }], "past": [{ "question", "answer" }],
- *     "branch": "feat/x", "looked": 1 }
+ *     "branch": "feat/x", "looked": 1, "task": "text of a plan", "outcome": "what they typed for it" }
  *
  * `looked` says how often the agent was already sent to find something out. `--repos <folder>`
  * holds a small repository per id. Its commands are then followed as in the app.
@@ -78,7 +78,7 @@ function fromFile(file: string): Case[] {
 			cwd: folder && fs.existsSync(folder) ? folder : null,
 			turn: {
 				messages: [
-					row('request', 'user', entry.request),
+					row('request', 'user', entry.task ?? entry.request),
 					...(entry.files ?? []).map(edited),
 					...(entry.tools ?? []).map((tool: any) => found(tool.output)),
 					...(entry.checks ?? []).map((check: any) =>
@@ -86,7 +86,9 @@ function fromFile(file: string): Case[] {
 					),
 					row('reply', 'assistant', entry.reply),
 				],
-				requests: [entry.request],
+				requests: entry.task ? [] : [entry.request],
+				...(entry.task ? { tasks: [entry.task] } : {}),
+				...(entry.outcome ? { outcome: [entry.outcome] } : {}),
 				earlier: entry.earlier ?? [],
 				exchanges: Array.from({ length: entry.looked ?? 0 }, () => ({
 					sent: 'Find out what it does.',

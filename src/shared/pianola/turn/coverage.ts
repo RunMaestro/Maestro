@@ -27,6 +27,8 @@ export type StepEffect = (typeof EFFECTS)[number];
 export interface PersonWords {
 	/** The person's own messages in this chat. */
 	requests: readonly string[];
+	/** What they typed for the plan that this chat does a part of. */
+	outcome?: readonly string[];
 	instructions: string;
 	pastAnswers: readonly { question: string; answer: string }[];
 }
@@ -79,6 +81,7 @@ export function allowedBy(words: string, person: PersonWords): boolean {
 	if (quote.length < 2) return false;
 	return [
 		...person.requests,
+		...(person.outcome ?? []),
 		person.instructions,
 		// The question is the agent's, and only the answer is the person's. "Yes" is enough.
 		...person.pastAnswers.map(({ answer }) => answer),

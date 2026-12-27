@@ -13,6 +13,7 @@ import { lookUp, lookUpTurn } from './pianola-look-up';
 import { captureException } from '../utils/sentry';
 import { updatePianolaDecision } from '../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord, PianolaDriveRecord } from '../../shared/pianola/storage';
+import { typedWordsOf } from '../../shared/typedWords';
 import { PIANOLA_DRIVE_REASON } from '../../shared/pianola/pianola-watcher';
 import type { PianolaMessage } from '../../shared/pianola/types';
 import {
@@ -45,6 +46,8 @@ export interface ChatRow {
 	timestamp: string;
 	/** Pianola sent it. */
 	byPianola?: string;
+	/** A person typed it, and which words. */
+	typed?: true | string;
 }
 
 export interface DriverContext {
@@ -58,8 +61,8 @@ export interface DriverContext {
 	instructions: string;
 	/** Their saved profile. It says how they tend to decide, and allows nothing. */
 	profile?: string;
-	/** Whether a message in this chat came over the command line, where an agent can be behind it. */
-	fromCli: (text: string) => boolean;
+	/** What the person typed for the plan that this chat works for. */
+	outcome?: readonly string[];
 	/** The command that made Pianola stop this turn itself. */
 	stopped?: string;
 	/** Where the agent works, on this machine. Null when it works on another one. */
@@ -88,11 +91,12 @@ export interface DriverActions {
 	readerDown: (reason: string) => Promise<void>;
 }
 
-/** The person's own messages, the work others gave the agent, and what it said between them. */
-export function readChat(
-	history: readonly ChatRow[],
-	fromCli: (text: string) => boolean = () => false
-): {
+/**
+ * What the person typed, the work others gave the agent, and what it said between them. Only
+ * words with the mark of a person are theirs. Whatever else stands in a chat under their name
+ * is work: a command line, a schedule, a plugin, another agent or another machine wrote it.
+ */
+export function readChat(history: readonly ChatRow[]): {
 	requests: string[];
 	tasks: string[];
 	earlier: string[];
@@ -112,8 +116,11 @@ export function readChat(
 		if (row.role === 'user' && row.content.trim()) {
 			// A chat that Pianola's plan opened starts with the task. The rest are its answers.
 			if (row.byPianola && index !== users[0]) return;
-			(row.byPianola || fromCli(row.content) ? tasks : requests).push(row.content);
-			goal = row.content;
+			const words = typedWordsOf({ text: row.content, typed: row.typed });
+			if (words !== null) requests.push(words);
+			// A command or a page that came along says what to do, and allows nothing.
+			if (words !== row.content) tasks.push(row.content);
+			goal = words ?? row.content;
 			lastRequestAt = row.timestamp;
 		} else if (row.role === 'assistant' && index < lastUser) earlier.push(row.content);
 	});
@@ -323,7 +330,7 @@ export class PianolaDriver {
 		if (!context) return this.lost(decisionId);
 		const { record, messages } = context;
 		const decisions = actions.decisions();
-		const chat = readChat(context.history, context.fromCli);
+		const chat = readChat(context.history);
 		const before = [...decisions]
 			.reverse()
 			.find((entry) => entry.id !== decisionId && entry.tabId === record.tabId && !!entry.drive);
@@ -353,6 +360,7 @@ export class PianolaDriver {
 			messages,
 			requests: chat.requests,
 			tasks: chat.tasks,
+			...(context.outcome?.length ? { outcome: context.outcome } : {}),
 			earlier: chat.earlier,
 			exchanges: driveExchanges(decisions, record, chat.lastRequestAt, progressed),
 			...(proven ? { provenBefore: proven } : {}),

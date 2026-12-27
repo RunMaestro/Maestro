@@ -88,10 +88,14 @@ function setUp({
 		messages,
 		history: messages
 			.filter(({ role }) => role !== 'tool')
-			.map(({ role, content, timestamp }) => ({ role, content, timestamp })),
+			.map(({ role, content, timestamp }) => ({
+				role,
+				content,
+				timestamp,
+				...(role === 'user' ? { typed: true as const } : {}),
+			})),
 		observedHigh: false,
 		instructions: '',
-		fromCli: () => false,
 		cwd: null,
 		...context,
 	}));
@@ -178,26 +182,29 @@ describe('keeping an agent going', () => {
 		expect(actions.notify).toHaveBeenCalledTimes(1);
 	});
 
-	it('takes nobody else for the person: not the command line, not a plan, not an open browser', async () => {
-		const words = 'Publish the package when it is done.';
-		const parts = [
-			{
-				does: 'publish',
-				effect: 'release' as const,
-				undo: false,
-				words,
-				condition: '',
-				met: 'no' as const,
-			},
-		];
-		const asked = (context: Partial<DriverContext>, log: PianolaDecisionRecord[] = []) =>
-			drive({
-				reply: 'Shall I publish it?',
-				reading: says({ message: 'Yes, publish it.', parts }),
-				context,
-				log,
-			});
-		const history = [{ role: 'user', content: words, timestamp: at(0) }];
+	const publishes = (context: Partial<DriverContext>, log: PianolaDecisionRecord[] = []) =>
+		drive({
+			reply: 'Shall I publish it?',
+			reading: says({
+				message: 'Yes, publish it.',
+				parts: [
+					{
+						does: 'publish',
+						effect: 'release',
+						undo: false,
+						words: 'publish the package when it is done',
+						condition: '',
+						met: 'no',
+					},
+				],
+			}),
+			context,
+			log,
+		});
+	const words = 'Publish the package when it is done.';
+	const row = (over: object) => ({ role: 'user', content: words, timestamp: at(0), ...over });
+
+	it('takes nobody else for the person, and takes them by the same words later', async () => {
 		const answered = (actorId: string) =>
 			({
 				...finished('before'),
@@ -207,14 +214,34 @@ describe('keeping an agent going', () => {
 				decision: { action: 'auto_answer', answer: words, matchedRuleId: null, reason: '' },
 				lifecycle: { source: { kind: 'human', actorId } },
 			}) as unknown as PianolaDecisionRecord;
-		for (const mine of [await asked({ history }), await asked({}, [answered('desktop')])])
-			expect(mine.send).toHaveBeenCalledTimes(1);
 		for (const others of [
-			await asked({ history, fromCli: (text) => text === words }),
-			await asked({ history: [{ ...history[0], byPianola: 'plan-1' }] }),
-			await asked({}, [answered('web-owner')]),
+			// Without the mark: the command line, Cue, a plugin, another agent, another machine.
+			await publishes({ history: [row({})] }),
+			await publishes({ history: [row({ byPianola: 'plan-1' })] }),
+			// The text of a command or a page that came along with what they typed.
+			await publishes({ history: [row({ typed: '/ship' })] }),
+			await publishes({}, [answered('web-owner')]),
 		])
 			expect(others.send).not.toHaveBeenCalled();
+		for (const mine of [
+			await publishes({ history: [row({ typed: true })] }),
+			await publishes({ history: [row({}), row({ typed: true })] }),
+			await publishes({}, [answered('desktop')]),
+		])
+			expect(mine.send).toHaveBeenCalledTimes(1);
+	});
+
+	it('goes by the outcome the person typed for a plan, and not by the text of its task', async () => {
+		const task = [row({ byPianola: 'plan-1' })];
+		const covered = await publishes({ history: task, outcome: [words] });
+		expect(covered.send).toHaveBeenCalledTimes(1);
+		expect(covered.read).toHaveBeenCalledWith(
+			expect.objectContaining({ requests: [], tasks: [words], outcome: [words] }),
+			expect.anything()
+		);
+		expect(
+			(await publishes({ history: task, outcome: ['Fix the export.'] })).send
+		).not.toHaveBeenCalled();
 	});
 
 	it('says with the finished work what was put right on the way', async () => {

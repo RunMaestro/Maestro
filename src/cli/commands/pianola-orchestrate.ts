@@ -17,6 +17,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { planMarks } from '../../shared/pianola/plan-marks';
 import { spawn } from 'child_process';
 import { killProcessTreeNow } from '../../main/utils/processTree';
 import { readSettingValue } from '../services/storage';
@@ -877,7 +878,14 @@ export function pianolaPlanSet(options: PianolaPlanSetOptions): void {
 		return fail(error instanceof Error ? error.message : String(error));
 	}
 	if (options.json) {
-		console.log(JSON.stringify({ success: true, planId: plan.id, taskCount: plan.tasks.length }));
+		console.log(
+			JSON.stringify({
+				success: true,
+				planId: plan.id,
+				taskCount: plan.tasks.length,
+				tasks: planMarks(plan),
+			})
+		);
 	} else {
 		console.log(`Saved Pianola plan ${plan.id} (${plan.tasks.length} task(s)).`);
 	}
@@ -911,8 +919,17 @@ export async function pianolaPlanRevise(
 		process.exitCode = 1;
 		return;
 	}
+	const revised = getPianolaPlan(planId);
 	if (options.json)
-		console.log(JSON.stringify({ success: true, planId, taskId, status: 'pending' }));
+		console.log(
+			JSON.stringify({
+				success: true,
+				planId,
+				taskId,
+				status: 'pending',
+				...(revised ? { tasks: planMarks(revised) } : {}),
+			})
+		);
 	else console.log(`Revised Pianola task ${planId}/${taskId}; awaiting supervised dispatch.`);
 }
 

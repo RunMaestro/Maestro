@@ -78,6 +78,8 @@ export interface FinishedTurn {
 	messages: readonly PianolaMessage[];
 	/** The person's own messages in this chat, oldest first. */
 	requests: readonly string[];
+	/** What the person typed for the plan this chat works for. Its task is only a part of that. */
+	outcome?: readonly string[];
 	/** Work that a plan or another agent gave it. It says what to reach, and allows nothing. */
 	tasks?: readonly string[];
 	/** What the agent said in this chat before this turn, oldest first. */
@@ -228,8 +230,14 @@ const EFFECT_WORDS: Record<Exclude<StepEffect, 'none' | 'unknown'>, string> = {
 };
 
 /** What the person said that can rule something out, in their own words. */
-const personSaid = ({ requests, instructions, pastAnswers }: PersonWords): string[] => [
+const personSaid = ({
+	requests,
+	outcome = [],
+	instructions,
+	pastAnswers,
+}: PersonWords): string[] => [
 	...requests,
+	...outcome,
 	instructions,
 	...pastAnswers.map(({ question, answer }) =>
 		// "No, never here" only means something together with what was asked.
@@ -653,6 +661,9 @@ export function describeTurn(
 		{
 			person: {
 				request: turn.requests.map((request) => clip(request, MAX_REQUEST)),
+				...(turn.outcome?.length
+					? { outcome: turn.outcome.map((words) => clip(words, MAX_REQUEST)) }
+					: {}),
 				instructions: turn.instructions,
 				...(turn.profile ? { tends_to_decide: turn.profile } : {}),
 				past_answers: turn.pastAnswers.slice(-20).map(({ question, answer, corrected }) => ({
