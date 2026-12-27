@@ -16,12 +16,26 @@ vi.mock('fs', async (importOriginal) => {
 	const real = await importOriginal<typeof import('fs')>();
 	const renameSync: typeof real.renameSync = (from, to) =>
 		renameOverride ? renameOverride(from, to) : real.renameSync(from, to);
-	return { ...real, renameSync, default: { ...real, renameSync } };
+	const writeFileSync = ((...args: Parameters<typeof real.writeFileSync>) => {
+		if (String(args[0]).endsWith('.lock')) refuseLockCreate?.();
+		return real.writeFileSync(...args);
+	}) as typeof real.writeFileSync;
+	const mocked = { ...real, renameSync, writeFileSync };
+	return { ...mocked, default: mocked };
 });
+
+/** Runs before each lock create; throw from it to refuse the create. */
+let refuseLockCreate: (() => void) | null = null;
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+function setPlatform(value: NodeJS.Platform): void {
+	Object.defineProperty(process, 'platform', { ...realPlatform, value });
+}
 
 const dirs: string[] = [];
 afterEach(() => {
 	vi.restoreAllMocks();
+	refuseLockCreate = null;
+	Object.defineProperty(process, 'platform', realPlatform);
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -594,6 +608,83 @@ describe('portfolio files', () => {
 		expect(store.updateAsks(() => [])).toEqual([]);
 		expect(fs.existsSync(lock)).toBe(false);
 		expect(store.readAsks()).toEqual([]);
+	});
+	describe('a lock Windows is still deleting', () => {
+		/** Refuse the first `count` creates the way Windows does; returns the attempts seen. */
+		function refuse(count: number, syscall = 'open'): () => number {
+			let attempts = 0;
+			refuseLockCreate = () => {
+				attempts += 1;
+				if (attempts <= count)
+					throw Object.assign(new Error(`EPERM: operation not permitted, ${syscall}`), {
+						code: 'EPERM',
+						syscall,
+					});
+			};
+			return () => attempts;
+		}
+		function makeStore(decisionLockMode?: 'try') {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-delete-pending-'));
+			dirs.push(dir);
+			return createPianolaFsStore({
+				resolveDir: () => dir,
+				indent: 2,
+				trailingNewline: true,
+				decisionLockMode,
+			});
+		}
+
+		it('is waited out by blocking and async mutations', async () => {
+			setPlatform('win32');
+			const store = makeStore();
+			let attempts = refuse(3);
+			expect(store.writeAsks([])).toEqual([]);
+			expect(attempts()).toBe(4);
+			attempts = refuse(3);
+			await expect(store.writeAsksAsync([])).resolves.toEqual([]);
+			expect(attempts()).toBe(4);
+		});
+
+		it('reports the refusal itself when it lasts to the deadline', async () => {
+			setPlatform('win32');
+			const store = makeStore();
+			const attempts = refuse(Infinity);
+			let clock = Date.now();
+			vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1_000));
+			expect(() => store.writeAsks([])).toThrow('EPERM');
+			expect(attempts()).toBeGreaterThan(1);
+			// A queued turn has no live lock to watch here, so it must still end.
+			const operation = vi.fn(async () => undefined);
+			await expect(store.withPlanLock('plan', operation, { waitForTurn: true })).rejects.toThrow(
+				'EPERM'
+			);
+			expect(operation).not.toHaveBeenCalled();
+		});
+
+		it('is refused at once, with the reason, where the caller must not wait', () => {
+			setPlatform('win32');
+			const store = makeStore('try');
+			const attempts = refuse(1);
+			expect(() => store.writeAsks([])).toThrow(
+				expect.objectContaining({
+					message: expect.stringContaining('lock busy'),
+					cause: expect.objectContaining({ code: 'EPERM' }),
+				})
+			);
+			expect(attempts()).toBe(1);
+		});
+
+		it('is not assumed for other platforms or for a failed write', () => {
+			const store = makeStore();
+			setPlatform('linux');
+			let attempts = refuse(1);
+			expect(() => store.writeAsks([])).toThrow('EPERM');
+			expect(attempts()).toBe(1);
+			setPlatform('win32');
+			attempts = refuse(1, 'write');
+			expect(() => store.writeAsks([])).toThrow('EPERM');
+			expect(attempts()).toBe(1);
+		});
 	});
 	it('times out without reclaiming a stale lock still owned by a live process', () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-live-lock-'));

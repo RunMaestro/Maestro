@@ -68,6 +68,17 @@ export function isTransientFsError(err: unknown): boolean {
 }
 
 /**
+ * Whether Windows refused a lock file because it is briefly busy, most often because the
+ * last holder's unlink has not finished. Elsewhere the same codes are permission problems.
+ */
+export function isWindowsBusyRefusal(
+	err: unknown,
+	platform: NodeJS.Platform = process.platform
+): boolean {
+	return platform === 'win32' && isTransientFsError(err);
+}
+
+/**
  * Unlink `filePath` with brief jittered retries for transient Windows errors
  * (`EPERM`, `EBUSY`, `EACCES`). No-op if `filePath` is already gone (`ENOENT`).
  */
