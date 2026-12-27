@@ -1,20 +1,18 @@
-import { useCallback, useMemo, useState, type ComponentType } from 'react';
+import { Fragment, useCallback, useContext, useMemo, useState, type ComponentType } from 'react';
 import type { Theme } from '../../../../types';
 import { AntigravityPlanUsage } from '../../AntigravityPlanUsage';
 import { ClaudePlanUsage } from '../../ClaudePlanUsage';
 import { CodexPlanUsage } from '../../CodexPlanUsage';
 import { buildQuotaSummary, mergeQuotaTotals, type QuotaTotals } from '../../footerSummary';
 import type { PlanUsagePanelProps } from '../../quota/PlanUsagePanel';
-import { QuotaRefreshButton } from '../../quota/quotaPrimitives';
+import { ProviderUsageStrip } from '../../quota/ProviderUsageStrip';
 import {
-	useAllQuotaSourcesBusy,
 	useAvailableQuotaSources,
 	type QuotaProviderId,
 	type QuotaSource,
 } from '../../quota/quotaSources';
-import { useQuotaRefreshAction } from '../../quota/useQuotaRefresh';
 import { usePublishFooterSummary } from '../../useFooterSummary';
-import { DashboardSection } from '../components';
+import { DashboardSection, DashboardSectionNavContext } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
 
 const SOURCE_PANELS: Record<QuotaProviderId, ComponentType<PlanUsagePanelProps>> = {
@@ -32,6 +30,7 @@ interface ProviderUsageViewProps {
 /** The Provider Usage tab: every source with a plan quota, one group each, A to Z. */
 export function ProviderUsageView({ theme, onShowAccountAgents }: ProviderUsageViewProps) {
 	const sources = useAvailableQuotaSources();
+	const { navigateToSection } = useContext(DashboardSectionNavContext);
 	const [totals, setTotals] = useState<Partial<Record<QuotaProviderId, QuotaTotals>>>({});
 	const handleTotalsChange = useCallback(
 		(providerId: QuotaProviderId, next: QuotaTotals) =>
@@ -55,41 +54,27 @@ export function ProviderUsageView({ theme, onShowAccountAgents }: ProviderUsageV
 
 	return (
 		<DashboardTabPanel viewMode="provider-usage">
-			{sources.length > 1 && <RefreshAllBar sources={sources} theme={theme} />}
-			{sources.map((source) => (
-				<SourceGroup
-					key={source.toolType}
-					source={source}
+			{sources.length > 1 && (
+				<ProviderUsageStrip
+					sources={sources}
+					totals={totals}
 					theme={theme}
-					refreshHotkey={single}
-					onTotalsChange={handleTotalsChange}
-					onShowAccountAgents={onShowAccountAgents}
+					onSelectSource={(source) => navigateToSection(source.sectionId, 'start')}
 				/>
+			)}
+			{sources.map((source, index) => (
+				<Fragment key={source.toolType}>
+					{index > 0 && <hr className="border-t" style={{ borderColor: theme.colors.border }} />}
+					<SourceGroup
+						source={source}
+						theme={theme}
+						refreshHotkey={single}
+						onTotalsChange={handleTotalsChange}
+						onShowAccountAgents={onShowAccountAgents}
+					/>
+				</Fragment>
 			))}
 		</DashboardTabPanel>
-	);
-}
-
-function RefreshAllBar({ sources, theme }: { sources: readonly QuotaSource[]; theme: Theme }) {
-	const { isBusy, handleRefresh } = useQuotaRefreshAction({
-		refreshing: useAllQuotaSourcesBusy(sources),
-		doRefresh: async () => {
-			await Promise.all(sources.map((source) => source.sample()));
-		},
-		refreshHotkey: true,
-	});
-	return (
-		<div className="flex justify-end">
-			<QuotaRefreshButton
-				theme={theme}
-				label="Refresh all"
-				onRefresh={handleRefresh}
-				isBusy={isBusy}
-				testId="provider-usage-refresh-all"
-				ariaLabel="Refresh usage for every provider"
-				showHotkeyHint
-			/>
-		</div>
 	);
 }
 

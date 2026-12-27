@@ -68,16 +68,17 @@ describe('mergeQuotaTotals', () => {
 	it('adds the counts and keeps the tightest window and the newest reading', () => {
 		expect(
 			mergeQuotaTotals([
-				{ accounts: 3, needsLogin: 1, peakPercent: 40, sampledAtMs: 100 },
-				{ accounts: 1, needsLogin: 0, peakPercent: null, sampledAtMs: null },
-				{ accounts: 2, needsLogin: 1, peakPercent: 96, sampledAtMs: 50 },
+				{ accounts: 3, agents: 31, needsLogin: 1, peakPercent: 40, sampledAtMs: 100 },
+				{ accounts: 1, agents: 0, needsLogin: 0, peakPercent: null, sampledAtMs: null },
+				{ accounts: 2, agents: 9, needsLogin: 1, peakPercent: 96, sampledAtMs: 50 },
 			])
-		).toEqual({ accounts: 6, needsLogin: 2, peakPercent: 96, sampledAtMs: 100 });
+		).toEqual({ accounts: 6, agents: 40, needsLogin: 2, peakPercent: 96, sampledAtMs: 100 });
 	});
 
 	it('says nothing was sampled when nothing was', () => {
 		expect(mergeQuotaTotals([])).toEqual({
 			accounts: 0,
+			agents: 0,
 			needsLogin: 0,
 			peakPercent: null,
 			sampledAtMs: null,
