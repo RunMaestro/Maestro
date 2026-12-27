@@ -14,18 +14,20 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 
 ### Supported Trigger Types
 
-| Event Type                           | Description                                                                   | Source Module                                                            |
-| ------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `app.startup`                        | Fires once per process lifecycle on Electron launch                           | `cue-session-runtime-service` (runtime loop)                             |
-| `time.heartbeat`                     | Periodic interval timer ("run every N minutes")                               | `triggers/cue-heartbeat-trigger-source.ts`                               |
-| `time.scheduled`                     | Cron-like triggers (specific times/days)                                      | `triggers/cue-scheduled-trigger-source.ts`                               |
-| `file.changed`                       | File system change via chokidar watcher                                       | `triggers/cue-file-watcher-trigger-source.ts`                            |
-| `agent.completed`                    | Fires when another agent finishes                                             | `cue-engine` (reactive)                                                  |
-| `github.pull_request`                | New PRs detected via `gh` CLI polling                                         | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `github.issue`                       | New issues detected via `gh` CLI polling                                      | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `github.label`                       | A label added to a PR or issue (repo issue-event feed)                        | `triggers/cue-github-poller-trigger-source.ts`                           |
-| `task.pending`                       | Unchecked markdown tasks (`- [ ]`) found in watched files                     | `triggers/cue-task-scanner-trigger-source.ts`                            |
-| `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts` |
+| Event Type                           | Description                                                                   | Source Module                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `app.startup`                        | Fires once per process lifecycle on Electron launch                           | `cue-session-runtime-service` (runtime loop)                                             |
+| `time.heartbeat`                     | Periodic interval timer ("run every N minutes")                               | `triggers/cue-heartbeat-trigger-source.ts`                                               |
+| `time.scheduled`                     | Cron-like triggers (specific times/days)                                      | `triggers/cue-scheduled-trigger-source.ts`                                               |
+| `file.changed`                       | File system change via chokidar watcher                                       | `triggers/cue-file-watcher-trigger-source.ts`                                            |
+| `agent.completed`                    | Fires when another agent finishes                                             | `cue-engine` (reactive)                                                                  |
+| `github.pull_request`                | New PRs detected via `gh` CLI polling                                         | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `github.issue`                       | New issues detected via `gh` CLI polling                                      | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `github.label`                       | A label added to a PR or issue (repo issue-event feed)                        | `triggers/cue-github-poller-trigger-source.ts`                                           |
+| `task.pending`                       | Unchecked markdown tasks (`- [ ]`) found in watched files                     | `triggers/cue-task-scanner-trigger-source.ts`                                            |
+| `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts`                 |
+| `system.wake`                        | This computer wakes from a sleep of at least `min_sleep_minutes`              | `triggers/cue-wake-trigger-source.ts` over `utils/sleep-tracker.ts`                      |
+| `agent.idle`                         | The owning agent has had no work for `idle_minutes`                           | `triggers/cue-idle-trigger-source.ts` over `cue-idle-monitor.ts` and `cue-agent-work.ts` |
 
 ### Execution Patterns
 
@@ -112,6 +114,8 @@ Template variables populated for events:
 - `agent.completed`: `cue.sourceSession`, `cue.sourceOutput`, `cue.sourceStatus`, `cue.sourceExitCode`
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `presence.*`: `cue.presenceReason`, `cue.awaySince`, `cue.awayMinutes`
+- `system.wake`: `cue.sleptAt`, `cue.sleepMinutes`
+- `agent.idle`: `cue.idleSince`, `cue.idleMinutes`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
 
 ### cue-yaml-loader.ts (~119 lines)
@@ -138,6 +142,8 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-github-poller-trigger-source.ts` | `github.pull_request` / `github.issue` / `github.label` poller                     |
 | `cue-task-scanner-trigger-source.ts`  | `task.pending` markdown scanner                                                    |
 | `cue-presence-trigger-source.ts`      | `presence.return` / `presence.leave` thresholds (`away_minutes`, `settle_minutes`) |
+| `cue-wake-trigger-source.ts`          | `system.wake` threshold (`min_sleep_minutes`) and settle delay                     |
+| `cue-idle-trigger-source.ts`          | `agent.idle` threshold (`idle_minutes`), one fire per idle period                  |
 
 ### cue-run-manager.ts (~452 lines)
 

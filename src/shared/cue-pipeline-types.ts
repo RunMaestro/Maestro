@@ -108,6 +108,10 @@ export interface TriggerNodeData {
 		/** `presence.return` only: minutes the user must stay back before it
 		 *  fires (0 = immediately). See `CueSubscription.settle_minutes`. */
 		settle_minutes?: number;
+		/** `system.wake` only. See `CueSubscription.min_sleep_minutes`. */
+		min_sleep_minutes?: number;
+		/** `agent.idle` only. See `CueSubscription.idle_minutes`. */
+		idle_minutes?: number;
 	};
 	/** Name of the underlying Cue subscription this trigger represents on disk.
 	 *  Populated on load by `yamlToPipeline`. Every trigger node in a multi-

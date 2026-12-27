@@ -115,6 +115,8 @@ import {
 	createPowerMonitorPresenceProvider,
 	installCuePresenceProvider,
 } from './cue/cue-presence-monitor';
+import { installCueIdleMonitor } from './cue/cue-idle-monitor';
+import { collectAgentWork } from './cue/cue-agent-work';
 import { failureStreakToast } from './cue/cue-failure-streak';
 import { getAgentDisplayName } from '../shared/agentMetadata';
 import { logger } from './utils/logger';
@@ -1398,6 +1400,18 @@ app
 		// so its first session init can subscribe. The monitor stays inert -
 		// no listeners, no idle polling - until a presence subscription exists.
 		installCuePresenceProvider(createPowerMonitorPresenceProvider(powerMonitor));
+
+		// What an agent is doing or has waiting, for the agent.idle trigger. The
+		// monitor samples it only while an agent.idle subscription exists.
+		installCueIdleMonitor((agentId) =>
+			collectAgentWork(agentId, {
+				processes: processManager?.getAll() ?? [],
+				queuedMessages:
+					sessionsStore.get('sessions', []).find((s) => s.id === agentId)?.executionQueue ?? [],
+				isAutoRunning: getAutoRunStateTracker().isRunning(agentId),
+				cueWork: cueEngine?.getSessionWork(agentId) ?? [],
+			})
+		);
 
 		// Initialize Cue Engine for event-driven automation
 		const cueHealthToastAt = new Map<string, number>();

@@ -33,6 +33,8 @@ export const CUE_EVENT_LABELS: Record<CueEventType, string> = {
 	'cli.trigger': 'CLI Trigger',
 	'presence.return': 'User Returned',
 	'presence.leave': 'User Left',
+	'system.wake': 'Computer Woke',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 };
 
@@ -122,6 +124,14 @@ export function getCueEventDetail(event: CueEvent): string | undefined {
 			if (!Number.isFinite(awayMs) || awayMs <= 0) return undefined;
 			const span = formatDurationCompact(awayMs);
 			return event.type === 'presence.return' ? `back after ${span}` : `away ${span}`;
+		}
+
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = event.type === 'system.wake';
+			const ms = Number(isWake ? payload.sleep_duration_ms : payload.idle_duration_ms);
+			if (!Number.isFinite(ms) || ms <= 0) return undefined;
+			return `${isWake ? 'slept' : 'idle'} ${formatDurationCompact(ms)}`;
 		}
 
 		case 'time.heartbeat':

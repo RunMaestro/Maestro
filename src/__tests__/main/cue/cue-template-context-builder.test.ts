@@ -310,6 +310,34 @@ describe('cue-template-context-builder', () => {
 			expect(ctx.sourceStatus).toBe('false');
 		});
 	});
+	describe('wake and idle enrichers', () => {
+		it('surfaces how long the computer slept', () => {
+			const ctx = buildCueTemplateContext(
+				createEvent({
+					type: 'system.wake',
+					payload: { slept_at: '2026-12-27T05:00:00.000Z', sleep_minutes: 480 },
+				}),
+				createSubscription({ event: 'system.wake' }),
+				'run-1'
+			);
+			expect(ctx.sleptAt).toBe('2026-12-27T05:00:00.000Z');
+			expect(ctx.sleepMinutes).toBe('480');
+		});
+
+		it('surfaces how long the agent has been idle', () => {
+			const ctx = buildCueTemplateContext(
+				createEvent({
+					type: 'agent.idle',
+					payload: { idle_since: '2026-12-27T15:00:00.000Z', idle_minutes: 5 },
+				}),
+				createSubscription({ event: 'agent.idle' }),
+				'run-1'
+			);
+			expect(ctx.idleSince).toBe('2026-12-27T15:00:00.000Z');
+			expect(ctx.idleMinutes).toBe('5');
+		});
+	});
+
 	describe('presence enricher', () => {
 		it('surfaces the reason and the absence for presence.return and presence.leave', () => {
 			for (const type of ['presence.return', 'presence.leave'] as const) {

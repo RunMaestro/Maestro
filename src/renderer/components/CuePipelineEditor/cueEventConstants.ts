@@ -7,10 +7,12 @@
 
 import {
 	Clock,
+	Coffee,
 	FileText,
 	Zap,
 	GitPullRequest,
 	CircleDot,
+	Sunrise,
 	Tag,
 	CheckSquare,
 	Power,
@@ -37,6 +39,8 @@ export const EVENT_ICONS: Record<CueEventType, typeof Clock> = {
 	'cli.trigger': Terminal,
 	'presence.return': UserCheck,
 	'presence.leave': UserX,
+	'system.wake': Sunrise,
+	'agent.idle': Coffee,
 	'webhook.received': Webhook,
 };
 
@@ -94,6 +98,9 @@ All labels: {{CUE_GH_LABELS}}
 	'presence.return':
 		'The user is back after {{CUE_AWAY_MINUTES}} minutes away (since {{CUE_AWAY_SINCE}}).\n\n',
 	'presence.leave': 'The user stepped away at {{CUE_AWAY_SINCE}} ({{CUE_PRESENCE_REASON}}).\n\n',
+	'system.wake':
+		'The computer just woke after {{CUE_SLEEP_MINUTES}} minutes asleep (since {{CUE_SLEPT_AT}}).\n\n',
+	'agent.idle': 'This agent has had no work since {{CUE_IDLE_SINCE}}.\n\n',
 };
 
 /**
@@ -120,5 +127,7 @@ export const EVENT_COLORS: Record<CueEventType, string> = {
 	'cli.trigger': '#64748b',
 	'presence.return': '#84cc16',
 	'presence.leave': '#f43f5e',
+	'system.wake': '#eab308',
+	'agent.idle': '#14b8a6',
 	'webhook.received': '#ec4899',
 };

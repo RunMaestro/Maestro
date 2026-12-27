@@ -328,6 +328,14 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			if (sub.settle_minutes != null) config.settle_minutes = sub.settle_minutes;
 			if (sub.filter != null) config.filter = sub.filter;
 			break;
+		case 'system.wake':
+			if (sub.min_sleep_minutes != null) config.min_sleep_minutes = sub.min_sleep_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
+		case 'agent.idle':
+			if (sub.idle_minutes != null) config.idle_minutes = sub.idle_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
 		case 'webhook.received':
 			// A literal `secret` is hydrated (and re-emitted on save) purely so
 			// the editor doesn't strip a hand-written one off disk. The panel
@@ -373,6 +381,10 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'User Returns';
 		case 'presence.leave':
 			return 'User Leaves';
+		case 'system.wake':
+			return 'Computer Wakes';
+		case 'agent.idle':
+			return 'Agent Idle';
 		case 'webhook.received':
 			return 'Webhook';
 		default:

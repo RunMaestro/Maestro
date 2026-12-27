@@ -235,6 +235,18 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 				sub.filter = triggerData.config.filter;
 			}
 			break;
+		case 'system.wake':
+			if (typeof triggerData.config.min_sleep_minutes === 'number') {
+				sub.min_sleep_minutes = triggerData.config.min_sleep_minutes;
+			}
+			if (triggerData.config.filter) sub.filter = triggerData.config.filter;
+			break;
+		case 'agent.idle':
+			if (typeof triggerData.config.idle_minutes === 'number') {
+				sub.idle_minutes = triggerData.config.idle_minutes;
+			}
+			if (triggerData.config.filter) sub.filter = triggerData.config.filter;
+			break;
 		case 'webhook.received': {
 			// `secret` and `secret_env` are mutually exclusive in the schema, so
 			// emit the literal only when the trigger has no env var - that's the
@@ -1000,6 +1012,8 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.gh_labels != null) record.gh_labels = sub.gh_labels;
 			if (sub.away_minutes != null) record.away_minutes = sub.away_minutes;
 			if (sub.settle_minutes != null) record.settle_minutes = sub.settle_minutes;
+			if (sub.min_sleep_minutes != null) record.min_sleep_minutes = sub.min_sleep_minutes;
+			if (sub.idle_minutes != null) record.idle_minutes = sub.idle_minutes;
 			if (sub.source_session != null) record.source_session = sub.source_session;
 			if (sub.source_session_ids != null) record.source_session_ids = sub.source_session_ids;
 			if (sub.source_sub != null) record.source_sub = sub.source_sub;

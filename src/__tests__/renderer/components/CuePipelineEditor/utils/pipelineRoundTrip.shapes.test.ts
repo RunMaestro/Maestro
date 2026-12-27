@@ -396,6 +396,15 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		expect(data.config.filter).toEqual({ extension: 'ts' });
 	});
 
+	it('system.wake preserves min_sleep_minutes and agent.idle preserves idle_minutes', () => {
+		const wake = getReconstructedTriggerConfig('system.wake', { min_sleep_minutes: 60 });
+		expect(wake.eventType).toBe('system.wake');
+		expect(wake.config.min_sleep_minutes).toBe(60);
+		const idle = getReconstructedTriggerConfig('agent.idle', { idle_minutes: 5 });
+		expect(idle.eventType).toBe('agent.idle');
+		expect(idle.config.idle_minutes).toBe(5);
+	});
+
 	it('presence.return preserves away_minutes and settle_minutes', () => {
 		const data = getReconstructedTriggerConfig('presence.return', {
 			away_minutes: 30,

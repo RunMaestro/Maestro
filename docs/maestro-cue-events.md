@@ -1,10 +1,10 @@
 ---
 title: Cue Event Types
-description: Detailed reference for all thirteen Maestro Cue event types with configuration, payloads, and examples.
+description: Detailed reference for all sixteen Maestro Cue event types with configuration, payloads, and examples.
 icon: calendar-check
 ---
 
-Cue supports thirteen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
+Cue supports sixteen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
 
 ## app.startup
 
@@ -667,6 +667,95 @@ subscriptions:
     away_minutes: 15
     prompt: I stepped away. Leave a status note on anything waiting for my review.
 ```
+
+---
+
+## system.wake
+
+Fires when the computer that runs Maestro wakes from sleep. Use it to pull repositories, refresh credentials, or catch up on what arrived while the lid was closed.
+
+**Fields:**
+
+| Field               | Type   | Required | Description                                                                              |
+| ------------------- | ------ | -------- | ---------------------------------------------------------------------------------------- |
+| `min_sleep_minutes` | number | No       | The shortest sleep that fires, in minutes (>= 1, default 1). A shorter one does nothing. |
+
+**Behavior:**
+
+- Fires once per wake, about five seconds after it, so the network has time to come back
+- Is about the machine, not about you. A computer can wake with nobody there. To wait for yourself, use [`presence.return`](#presence-return-and-presence-leave)
+- Is separate from the catch-up Cue already does on wake: missed timers are replayed and GitHub is polled with or without this trigger
+- Measures the machine that runs Maestro, even for agents on an SSH remote
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: sync-after-sleep
+    event: system.wake
+    min_sleep_minutes: 60
+    prompt: |
+      This computer slept for {{CUE_SLEEP_MINUTES}} minutes (since {{CUE_SLEPT_AT}}).
+      Fetch the remote and tell me what changed on main.
+```
+
+**Payload fields:**
+
+| Variable                | Description                                | Example                    |
+| ----------------------- | ------------------------------------------ | -------------------------- |
+| `{{CUE_SLEEP_MINUTES}}` | Whole minutes the computer slept           | `480`                      |
+| `{{CUE_SLEPT_AT}}`      | When the computer went to sleep (ISO-8601) | `2026-12-27T05:00:00.000Z` |
+
+The raw payload also carries `woke_at` and `sleep_duration_ms`.
+
+---
+
+## agent.idle
+
+Fires when the agent that owns the subscription runs out of work. Use it to start the next item of a backlog, tidy up, or tell you the agent is free.
+
+**Fields:**
+
+| Field          | Type   | Required | Description                                                      |
+| -------------- | ------ | -------- | ---------------------------------------------------------------- |
+| `idle_minutes` | number | No       | How long the agent must stay idle, in minutes (>= 1, default 1). |
+
+**What counts as idle:** none of these for the whole of `idle_minutes`:
+
+- a turn in any of the agent's AI tabs
+- an Auto Run, including one paused on an error, or a playbook the CLI runs on the agent
+- a queued message
+- a running or queued Cue run
+
+**Behavior:**
+
+- Fires once each time the agent goes from working to idle, not again while it stays idle
+- **Does not start itself again.** Work that an `agent.idle` trigger starts, and any chain that follows from it, does not count as work. The trigger is ready again after the agent does something else: a message from you, a scheduled run, an Auto Run you start
+- A chat turn or an Auto Run does not record what started it, so one that begins on the agent while an `agent.idle` run is active, or within 15 seconds after, is treated as part of that run. If you send a message in that window, the trigger waits for your next one
+- Does not fire for an agent that was already idle when Maestro started or when the subscription was added
+- Activity is checked every five seconds, so a turn shorter than that can be missed
+- To act on another agent when this one goes idle, add [`fan_out`](./maestro-cue-advanced#fan-out)
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: next-backlog-item
+    event: agent.idle
+    idle_minutes: 5
+    prompt: |
+      You have had no work since {{CUE_IDLE_SINCE}}.
+      Take the next open item from BACKLOG.md and finish it.
+```
+
+**Payload fields:**
+
+| Variable               | Description                                 | Example                    |
+| ---------------------- | ------------------------------------------- | -------------------------- |
+| `{{CUE_IDLE_MINUTES}}` | Whole minutes the agent has been idle       | `5`                        |
+| `{{CUE_IDLE_SINCE}}`   | When the agent's last work ended (ISO-8601) | `2026-12-27T15:00:00.000Z` |
+
+The raw payload also carries `idle_duration_ms`.
 
 ---
 

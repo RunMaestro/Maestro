@@ -58,6 +58,7 @@ import type { CueHeartbeat } from './cue-heartbeat';
 import type { CueEngineLease } from './cue-engine-lease';
 import { createCueFanInTracker } from './cue-fan-in-tracker';
 import type { CueFanInTracker } from './cue-fan-in-tracker';
+import type { AgentWorkItem } from './cue-idle-monitor';
 import { createCueRunManager } from './cue-run-manager';
 import type { CueRunManager } from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
@@ -1264,6 +1265,11 @@ export class CueEngine {
 				}
 			}
 		}
+	}
+
+	/** An agent's active and queued Cue runs, for the idle monitor. */
+	getSessionWork(sessionId: string): AgentWorkItem[] {
+		return this.runManager.getSessionWork(sessionId);
 	}
 
 	/** Returns queue depth per session (for the Cue Modal) */
