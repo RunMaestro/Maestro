@@ -2,10 +2,12 @@
  * Runs one vault root's DQL queries off the main thread (D2, DV-9). The vendored engine is synchronous once
  * it has its source pages, so a query that takes long (a catastrophic `regexmatch` pattern, a `FLATTEN`
  * that multiplies rows, any heavy query over a large vault) would freeze every window, agent, and IPC call
- * while it runs. Here it runs on a worker thread with its own mirror of the index, under a watchdog.
+ * while it runs. Here it runs in a child process with its own mirror of the index, under a watchdog. A
+ * process and not a thread: the mirror grows with the vault, and threads share main's 4 GB of JS heap, so
+ * two large vaults on threads could abort the whole app (`worker-isolation.ts`).
  *
  * - The mirror. The worker starts on the first query and receives the whole index (`VaultIndex.mirrorState`)
- *   in batches that yield to the event loop between them, then every commit (`VaultIndex.onCommit`). It
+ *   in batches, each sent before the next is cloned, then every commit (`VaultIndex.onCommit`). It
  *   finishes pages from the same cached raw parse main keeps, so answers match main exactly.
  * - One job at a time. Updates and queries share one queue and the worker never holds two, so a query
  *   waits behind the commits that came before it (and so reads at least the revision it asked for), and
@@ -20,7 +22,6 @@
  *   code path.
  */
 
-import { Worker } from 'worker_threads';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -33,6 +34,7 @@ import {
 import { yieldToEventLoop } from '../utils/concurrency';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
+import { forkNodeChild } from '../utils/worker-isolation';
 import type {
 	QueryWorkerQuery,
 	QueryWorkerRequest,
@@ -48,27 +50,22 @@ export const DATAVIEW_QUERY_TIMEOUT_MS = 5000;
 /** How long a query that timed out answers its error without running again. */
 export const DATAVIEW_QUERY_RETRY_AFTER_MS = 60 * 1000;
 
-/** Pages per update message. The runner yields to the event loop between messages. */
+/** Pages per update message. The runner waits for each to be sent, and yields to the event loop, between messages. */
 export const DATAVIEW_QUERY_SYNC_BATCH_PAGES = 256;
-
-/**
- * The worker's old-generation heap cap. Past it Node stops the worker alone; without a cap, a query that
- * allocates without end would take the whole app down.
- */
-export const DATAVIEW_QUERY_WORKER_HEAP_MB = 4096;
 
 /** The error a query answers with when it ran past the budget, or when it timed out moments ago. */
 export function dataviewQueryTimeoutMessage(timeoutMs: number, retryAfterMs: number): string {
 	return `Dataview: the query ran longer than ${timeoutMs / 1000} seconds and was stopped. It runs again after ${retryAfterMs / 1000} seconds, or as soon as you edit it.`;
 }
 
-/** What the runner needs from a `worker_threads` Worker. Tests pass an in-process stand-in. */
+/** What the runner needs from its worker process. Tests pass an in-process stand-in. */
 export interface QueryWorkerLike {
-	postMessage(message: QueryWorkerRequest): void;
+	/** Send a message. A returned promise settles once it left this process, or the worker is gone. */
+	postMessage(message: QueryWorkerRequest): void | Promise<void>;
 	on(event: 'message', listener: (message: QueryWorkerResponse) => void): unknown;
 	on(event: 'error', listener: (error: Error) => void): unknown;
-	on(event: 'exit', listener: (code: number) => void): unknown;
-	terminate(): Promise<number>;
+	on(event: 'exit', listener: (code: number | null, signal?: string | null) => void): unknown;
+	terminate(): Promise<unknown>;
 }
 
 export interface DataviewQueryRunnerOptions {
@@ -81,15 +78,37 @@ export interface DataviewQueryRunnerOptions {
 const WORKER_SCRIPT = path.join(__dirname, 'dataview-query-worker.js');
 let workerScriptExists: boolean | null = null;
 
+/** The worker process behind {@link QueryWorkerLike}. It never keeps the app alive at quit. */
+function forkQueryWorker(): QueryWorkerLike {
+	const child = forkNodeChild(WORKER_SCRIPT);
+	child.unref();
+	child.channel?.unref();
+	const gone = new Promise<void>((resolve) => {
+		child.once('exit', () => resolve());
+		// A child that never started emits `error` and no `exit`.
+		child.once('error', () => resolve());
+	});
+	return {
+		postMessage: (message) =>
+			Promise.race([
+				// A failed send means the child is going away; its `exit` tells the runner.
+				new Promise<void>((resolve) => child.send(message, () => resolve())),
+				gone,
+			]),
+		on: (event: string, listener: (...args: never[]) => void) =>
+			child.on(event, listener as (...args: unknown[]) => void),
+		terminate: () => {
+			child.kill('SIGKILL');
+			return gone;
+		},
+	};
+}
+
 function spawnDefaultWorker(): QueryWorkerLike | null {
 	workerScriptExists ??= fs.existsSync(WORKER_SCRIPT);
 	if (!workerScriptExists) return null;
 	try {
-		const worker = new Worker(WORKER_SCRIPT, {
-			resourceLimits: { maxOldGenerationSizeMb: DATAVIEW_QUERY_WORKER_HEAP_MB },
-		});
-		worker.unref();
-		return worker;
+		return forkQueryWorker();
 	} catch (error) {
 		// Construction failing is a property of this build or platform, not of one query.
 		workerScriptExists = false;
@@ -118,8 +137,8 @@ export class DataviewQueryRunner {
 	private readonly retryAfterMs: number;
 	private readonly unsubscribe: () => void;
 	private readonly queue: Job[] = [];
-	/** Query keys that timed out, with when. */
-	private readonly timedOut = new Map<string, number>();
+	/** Queries that stopped their worker, with when and the error they answer until the retry window ends. */
+	private readonly heldOff = new Map<string, { at: number; result: DataviewErrorResult }>();
 	private worker: QueryWorkerLike | null = null;
 	/** Whether queries run on this thread: no worker script, or none could start. Decided once. */
 	private inline = false;
@@ -204,13 +223,15 @@ export class DataviewQueryRunner {
 
 	private async answer(query: QueryWorkerQuery): Promise<QueryAnswer> {
 		const key = queryKey(query);
-		const timedOutAt = this.timedOut.get(key);
-		if (timedOutAt !== undefined) {
-			if (Date.now() - timedOutAt < this.retryAfterMs) return this.timeoutResult(query);
-			this.timedOut.delete(key);
+		const held = this.heldOff.get(key);
+		if (held) {
+			if (Date.now() - held.at < this.retryAfterMs) return held.result;
+			this.heldOff.delete(key);
 		}
 		if (!this.ensureWorker()) return this.runInline(query);
-		if (this.appliedSeq < 0 && !(await this.sync())) return this.lostResult(query);
+		// A vault too large for the worker dies here, and each new try sends the whole index again.
+		if (this.appliedSeq < 0 && !(await this.sync()))
+			return this.holdOff(key, this.lostResult(query));
 
 		const id = this.nextQueryId++;
 		const answer = await new Promise<QueryAnswer | null>((resolve) => {
@@ -220,25 +241,25 @@ export class DataviewQueryRunner {
 		});
 		this.clearWatchdog();
 		if (answer) return answer;
-		this.noteTimedOut(key);
 		if (this.lostReason === 'timeout') {
 			logger.warn(
 				`Dataview stopped a query in ${this.index.root} after ${this.timeoutMs} ms (${query.thisPath})`,
 				LOG_CONTEXT
 			);
-			return this.timeoutResult(query);
+			return this.holdOff(key, this.timeoutResult(query));
 		}
 		// The worker died under this query (out of heap): it waits out the retry window like a timeout.
-		return this.lostResult(query);
+		return this.holdOff(key, this.lostResult(query));
 	}
 
 	/** Remember a query that stopped its worker, and forget the ones whose retry window has passed. */
-	private noteTimedOut(key: string): void {
+	private holdOff(key: string, result: DataviewErrorResult): DataviewErrorResult {
 		const now = Date.now();
-		for (const [other, at] of this.timedOut) {
-			if (now - at >= this.retryAfterMs) this.timedOut.delete(other);
+		for (const [other, held] of this.heldOff) {
+			if (now - held.at >= this.retryAfterMs) this.heldOff.delete(other);
 		}
-		this.timedOut.set(key, now);
+		this.heldOff.set(key, { at: now, result });
+		return result;
 	}
 
 	private runInline(query: QueryWorkerQuery): Promise<QueryAnswer> {
@@ -265,8 +286,11 @@ export class DataviewQueryRunner {
 			void captureException(error, { operation: 'dataview:queryWorker' });
 			this.onWorkerGone(worker, `the query worker failed: ${error.message}`);
 		});
-		worker.on('exit', (code) =>
-			this.onWorkerGone(worker, `the query worker stopped (code ${code})`)
+		worker.on('exit', (code, signal) =>
+			this.onWorkerGone(
+				worker,
+				`the query worker stopped (${signal ? `signal ${signal}` : `code ${code}`})`
+			)
 		);
 		return true;
 	}
@@ -296,7 +320,8 @@ export class DataviewQueryRunner {
 		});
 		for (let start = 0; start < commit.set.length; start += DATAVIEW_QUERY_SYNC_BATCH_PAGES) {
 			if (this.worker !== worker) return false;
-			this.post({
+			// Wait for each batch to leave, so a large vault never sits serialized in memory all at once.
+			await this.post({
 				type: 'pages',
 				pages: commit.set.slice(start, start + DATAVIEW_QUERY_SYNC_BATCH_PAGES),
 			});
@@ -375,8 +400,8 @@ export class DataviewQueryRunner {
 		await worker.terminate().catch(() => undefined);
 	}
 
-	private post(message: QueryWorkerRequest): void {
-		this.worker?.postMessage(message);
+	private post(message: QueryWorkerRequest): void | Promise<void> {
+		return this.worker?.postMessage(message);
 	}
 
 	private armWatchdog(ms: number): void {

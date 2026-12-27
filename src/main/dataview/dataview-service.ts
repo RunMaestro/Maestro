@@ -5,7 +5,8 @@
  *   file's vault root (DV-4) and returns that root's index, ready to query.
  * - An index nobody queried for {@link DATAVIEW_INDEX_IDLE_MS} is disposed: its watcher or poller stops
  *   and its pending cache write lands. At most {@link DATAVIEW_MAX_OPEN_ROOTS} roots stay open; opening
- *   one more disposes the least recently queried.
+ *   one more disposes the least recently queried. When main's heap is past
+ *   {@link DATAVIEW_HEAP_PRESSURE_BYTES}, opening a root disposes every other one first.
  * - Revisions never go back for a root. A reopened index (after idle disposal, eviction, or a rebuild)
  *   counts on from where the last one stopped, so a consumer that keyed a result by `(root, revision)`
  *   never mistakes a new answer for an old one.
@@ -34,11 +35,12 @@
  */
 
 import * as path from 'path';
+import v8 from 'v8';
 import { app } from 'electron';
 import { getSettingsStore, getSshRemoteById } from '../stores/getters';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { sshUnresolvedRemoteMessage } from '../../shared/maestro-lib/launch/ssh-spawn-wrapper';
-import { isAbsolutePath } from '../../shared/formatters';
+import { formatSize, isAbsolutePath } from '../../shared/formatters';
 import type {
 	DataviewChangeEvent,
 	DataviewErrorResult,
@@ -122,6 +124,13 @@ export const DATAVIEW_INDEX_IDLE_MS = 10 * 60 * 1000;
 /** Most roots indexed at once. Opening one more disposes the least recently queried. */
 export const DATAVIEW_MAX_OPEN_ROOTS = 8;
 
+/**
+ * Main's used heap past which only the root being queried stays open. An index of a large vault holds about
+ * a gigabyte, and the app aborts when its JS heaps reach 4 GB together (`worker-isolation.ts`). A closed root
+ * reopens from its disk cache.
+ */
+export const DATAVIEW_HEAP_PRESSURE_BYTES = 2.5 * 1024 * 1024 * 1024;
+
 /** The largest file a DataviewJS script may read (`dv.io.load`, `dv.io.csv`, `dv.view`). */
 export const DATAVIEW_JS_MAX_READ_BYTES = 16 * 1024 * 1024;
 
@@ -175,8 +184,10 @@ export interface DataviewServiceOptions {
 	trustedRoots?: () => readonly unknown[];
 	/** Store a new trust list. Defaults to writing the settings store. */
 	setTrustedRoots?: (roots: string[]) => void;
-	/** How each root's queries run (`query-runner.ts`). Defaults to a worker thread per root. */
+	/** How each root's queries run (`query-runner.ts`). Defaults to a worker process per root. */
 	queryRunner?: DataviewQueryRunnerOptions;
+	/** Main's used heap in bytes. Defaults to V8's own count. */
+	usedHeapBytes?: () => number;
 }
 
 export type DataviewTrustedRootsListener = (roots: string[]) => void;
@@ -256,6 +267,7 @@ export class DataviewService {
 	private readonly trustedRoots: () => readonly unknown[];
 	private readonly setTrustedRoots: (roots: string[]) => void;
 	private readonly queryRunnerOptions: DataviewQueryRunnerOptions;
+	private readonly usedHeapBytes: () => number;
 	private readonly trustListeners = new Set<DataviewTrustedRootsListener>();
 	/** Roots a block's "Run once" opened for this app session, keyed like `entries`. Never persisted. */
 	private readonly runOnceGrants = new Set<string>();
@@ -280,6 +292,7 @@ export class DataviewService {
 		this.trustedRoots = options.trustedRoots ?? defaultTrustedRoots;
 		this.setTrustedRoots = options.setTrustedRoots ?? defaultSetTrustedRoots;
 		this.queryRunnerOptions = options.queryRunner ?? {};
+		this.usedHeapBytes = options.usedHeapBytes ?? (() => v8.getHeapStatistics().used_heap_size);
 	}
 
 	/** How many roots are open right now. */
@@ -814,6 +827,7 @@ export class DataviewService {
 			if (entry) {
 				this.entries.delete(key);
 			} else {
+				this.evictUnderPressure();
 				entry = this.createEntry(key, normalized, sshRemoteId, VaultIndexCtor, QueryRunnerCtor);
 			}
 		}
@@ -870,6 +884,17 @@ export class DataviewService {
 			this.close(entry);
 		}, DATAVIEW_INDEX_IDLE_MS);
 		entry.idleTimer.unref?.();
+	}
+
+	/** Make room before a new root opens: with the heap nearly full, every open root goes. */
+	private evictUnderPressure(): void {
+		const usedBytes = this.usedHeapBytes();
+		if (this.entries.size === 0 || usedBytes < DATAVIEW_HEAP_PRESSURE_BYTES) return;
+		logger.warn(
+			`Dataview closed ${this.entries.size} open index(es) to free memory: main uses ${formatSize(usedBytes)} of heap`,
+			LOG_CONTEXT
+		);
+		for (const entry of [...this.entries.values()]) this.close(entry);
 	}
 
 	private evictOverCap(): void {
