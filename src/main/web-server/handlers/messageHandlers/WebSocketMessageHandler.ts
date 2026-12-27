@@ -7,6 +7,8 @@
 
 import type { ManagedQueueRoutingProgress } from '../../../../shared/crossAgentTypes';
 import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
+import { noteCliPrompt } from '../../../pianola/pianola-cli-prompts';
+import { pianolaDir } from '../../../pianola/pianola-store-main';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getAppDiagnostics } from '../../../utils/app-diagnostics';
@@ -318,6 +320,11 @@ export class WebSocketMessageHandler {
 				this.sendError(client, refusal, { requestId: message.requestId });
 				return;
 			}
+			// An agent can be behind the command line, so what it sends is not the person's word.
+			if (client.cli === true && client.federationPeer !== true)
+				noteCliPrompt(message, () =>
+					isEncoreFeatureEnabled(getSettingsStore(), 'pianola') ? pianolaDir() : null
+				);
 			void HANDLERS[message.type](this.ctx, client, message);
 			return;
 		}

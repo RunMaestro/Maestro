@@ -87,6 +87,10 @@ import {
 
 // The feedback service shells out to `gh` and the debug package reads real
 // stores; the handler tests only care what reaches them and what comes back.
+vi.mock('../../../../main/pianola/pianola-cli-prompts', () => ({
+	noteCliPrompt: () => undefined,
+	cliPrompts: () => () => false,
+}));
 vi.mock('../../../../main/feedback', () => ({
 	checkFeedbackGhAuth: vi.fn().mockResolvedValue({ authenticated: true }),
 	searchFeedbackIssues: vi.fn().mockResolvedValue({ issues: [] }),
