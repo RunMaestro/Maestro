@@ -282,7 +282,7 @@ All listeners receive a `ProcessListenerDependencies` object containing:
 - Group chat moderator exit: loads chat, parses buffered output via `extractTextFromStreamJson()`, routes response (checks for @mentions), sets state to idle. Includes retry logic for transient chat load failures.
 - Group chat participant exit: parses buffered output, handles session recovery (detects `session_not_found`, respawns with recovery context), routes agent response, triggers synthesis when all participants have responded
 - Regular sessions: forwards via `safeSend('process:exit', ...)`
-- Web broadcast: extracts base session ID, broadcasts `session_exit`
+- Web broadcast: extracts base session ID, broadcasts `session_exit` with the exit code. A chat tab's turn adds `tabId`; a settled turn adds `outcome` (`completed`, `completed-with-warning`, `interrupted`, `crashed`) and `answerCaptured`. A batch or synopsis run has no `tabId`, and a terminal has no `outcome`
 
 **wakatime-listener.ts** - WakaTime integration:
 
@@ -412,7 +412,9 @@ Sends messages to connected WebSocket clients:
 - `broadcastToAll(message)` - sends to every connected client
 - `broadcastToSession(sessionId, message)` - sends to clients subscribed to that session (or unsubscribed clients watching everything)
 
-Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`
+Broadcast message types: `session_live`, `session_offline`, `session_state_change`, `session_added`, `session_removed`, `sessions_list`, `active_session_changed`, `tabs_changed`, `theme`, `custom_commands`, `autorun_state`, `user_input`, `session_output`, `tool_event`, `thinking_chunk`
+
+`tool_event` and `thinking_chunk` go only to clients subscribed to that agent. `thinking_chunk` carries `{ sessionId, tabId, data, answer? }`, batched like the `process:thinking-chunk` IPC event; `answer: true` marks partial answer text, which arrives again in full as `session_output`.
 
 ### Live Session Manager (`managers/LiveSessionManager.ts`)
 

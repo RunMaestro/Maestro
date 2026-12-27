@@ -1319,6 +1319,10 @@ export class WebServer {
 		this.broadcastService.broadcastToolEvent(sessionId, tabId, toolLog);
 	}
 
+	broadcastThinkingChunk(sessionId: string, tabId: string, data: string, answer?: boolean): void {
+		this.broadcastService.broadcastThinkingChunk(sessionId, tabId, data, answer);
+	}
+
 	// ============ Server Lifecycle ============
 
 	getWebClientCount(): number {
