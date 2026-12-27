@@ -659,6 +659,35 @@ export const CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL = `
 `;
 
 // ============================================================================
+// Refusal Events (Migration v27)
+// ============================================================================
+
+/**
+ * One row per refused turn, on every surface. Holds no prompt, answer or
+ * explanation. The text columns have no CHECK, for the reason `auto_drive_events`
+ * gives: a new reason or outcome must not need a rebuild of the table.
+ */
+export const CREATE_REFUSAL_EVENTS_SQL = `
+  CREATE TABLE IF NOT EXISTS refusal_events (
+    id TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    model TEXT,
+    category TEXT,
+    run_id TEXT,
+    message_id TEXT,
+    turn_started_at INTEGER NOT NULL
+  )
+`;
+
+export const CREATE_REFUSAL_EVENTS_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_refusal_turn_started_at ON refusal_events(turn_started_at)
+`;
+
+// ============================================================================
 // Compound Indexes (Migration v4)
 // ============================================================================
 

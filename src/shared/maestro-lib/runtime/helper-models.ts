@@ -76,7 +76,10 @@ export function createRuntimeHelperModels(options: RuntimeHelperModelsOptions): 
 				writeRefusal: () => repository.writeRefusal(),
 			},
 			registry: options.registry,
-			statsRecorder: { recordQuery: async () => NO_USAGE_ROW },
+			statsRecorder: {
+				recordQuery: async () => NO_USAGE_ROW,
+				recordRefusal: async () => NO_USAGE_ROW,
+			},
 			host,
 			deps: options.deps,
 			onStream: () => undefined,

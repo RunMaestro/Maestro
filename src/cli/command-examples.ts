@@ -1079,6 +1079,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'stats-plan-usage': ['maestro-cli stats-plan-usage --provider claude --json'],
 	'stats-agents': ['maestro-cli stats-agents --range month --json'],
 	'stats-activity': ['maestro-cli stats-activity --range week --json'],
+	'stats-refusals': ['maestro-cli stats-refusals --range month --json'],
+	'stats-refusals-import': [
+		'maestro-cli stats-refusals-import --days 30',
+		'maestro-cli stats-refusals-import --status --json',
+	],
 	'stats-export': ['maestro-cli stats-export --format csv --output ./usage.zip --range all'],
 	'browser-pick': [
 		'maestro-cli browser-pick browser:1 --selector "main h1" --note "Make this larger"',

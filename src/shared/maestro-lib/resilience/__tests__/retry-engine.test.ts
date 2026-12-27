@@ -82,6 +82,7 @@ function plainHost() {
 			remove: async () => ({ ok: false, error: 'not in this test' }),
 			restore: vi.fn(),
 			noteStands: vi.fn(),
+			recordOutcome: vi.fn(),
 		},
 		batchResumer: () => null,
 		raiseError: vi.fn(),

@@ -233,6 +233,46 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 			expect(result.totals.totalCostUsd).toBeNull();
 		});
 
+		it('counts a refused run as refused: not failed, not completed, whatever its status', async () => {
+			const refused = (id: string, status: string) =>
+				makeEvent({ id, status, refusal: 'model-declined' });
+			mockEvents = [
+				makeEvent({ id: 'ok' }),
+				makeEvent({ id: 'broke', status: 'failed' }),
+				// A refusal ends some turns with an API error and others with an answer.
+				refused('refused-exit-1', 'failed'),
+				refused('refused-exit-0', 'completed'),
+				// It refused, but the clock is what ended it.
+				makeEvent({ id: 'timed-out', status: 'timeout' }),
+			];
+
+			const { totals, timeSeries, byHourOfDay, slowestRuns } = await getCueStatsAggregation('day');
+
+			const expected = { occurrences: 5, successCount: 1, failureCount: 2, refusedCount: 2 };
+			expect(totals).toMatchObject(expected);
+			const sum = (rows: Array<{ refusedCount: number }>) =>
+				rows.reduce((count, row) => count + row.refusedCount, 0);
+			expect(sum(timeSeries)).toBe(2);
+			expect(sum(byHourOfDay)).toBe(2);
+			expect(slowestRuns.filter((run) => run.refusal === 'model-declined').length).toBe(
+				slowestRuns.filter((run) => run.eventId.startsWith('refused')).length
+			);
+		});
+
+		it('counts a policy-paused run as a run only, and an injection-blocked one not at all', async () => {
+			mockEvents = [
+				makeEvent({ id: 'ok' }),
+				makeEvent({ id: 'paused', status: 'paused_policy' }),
+				makeEvent({ id: 'injection', status: 'blocked-injection' }),
+			];
+			expect((await getCueStatsAggregation('day')).totals).toMatchObject({
+				occurrences: 2,
+				successCount: 1,
+				failureCount: 0,
+				refusedCount: 0,
+			});
+		});
+
 		it('leaves gated events out: a gate skipping an event is not a run', async () => {
 			const now = Date.now();
 			mockEvents = [
@@ -938,12 +978,14 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 				occurrences: 3,
 				successCount: 2,
 				failureCount: 1,
+				refusedCount: 0,
 			});
 			expect(result.byHourOfDay[14]).toEqual({
 				hour: 14,
 				occurrences: 1,
 				successCount: 1,
 				failureCount: 0,
+				refusedCount: 0,
 			});
 			// Hours with no events stay at zero.
 			expect(result.byHourOfDay[0].occurrences).toBe(0);
@@ -1127,6 +1169,7 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 								occurrences: 5,
 								successCount: 5,
 								failureCount: 0,
+								refusedCount: 0,
 								inputTokens: 100,
 								outputTokens: 50,
 							},

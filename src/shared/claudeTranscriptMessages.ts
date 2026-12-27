@@ -34,7 +34,8 @@ function isToolResultOnly(content: unknown): boolean {
 	);
 }
 
-function isUserPrompt(entry: TranscriptLine): boolean {
+/** Whether a transcript's user row is a prompt someone sent, and so starts a turn. */
+export function isClaudeUserPrompt(entry: TranscriptLine): boolean {
 	if (entry.isMeta === true || entry.isCompactSummary === true) return false;
 	const content = entry.message?.content;
 	if (isToolResultOnly(content)) return false;
@@ -82,7 +83,7 @@ export function createClaudeMessageCounter(): ClaudeMessageCounter {
 				responseIds.add(id);
 			}
 			count++;
-		} else if (entry.type === 'user' && isUserPrompt(entry)) {
+		} else if (entry.type === 'user' && isClaudeUserPrompt(entry)) {
 			count++;
 		}
 	};

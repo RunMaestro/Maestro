@@ -6,6 +6,7 @@
  */
 
 import type { DurationPercentiles } from './percentiles';
+import type { RefusalReason } from './stats-types';
 
 export type CueStatsTimeRange = 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all';
 
@@ -15,8 +16,12 @@ export const CUE_SLOWEST_RUNS_LIMIT = 50;
 export interface CueStatsTotals {
 	/** Every run in the window, whatever its status. */
 	occurrences: number;
+	/** Runs that completed and were not refused. */
 	successCount: number;
+	/** Runs that failed, timed out or were stopped, refused runs taken out. */
 	failureCount: number;
+	/** Runs a refusal ended, whatever status the run itself reported. */
+	refusedCount: number;
 	/**
 	 * Summed run time of COMPLETED runs only. A failed, timed-out or stopped
 	 * run's `completed_at` can be the moment the next engine started (a crash
@@ -62,6 +67,8 @@ export interface CueChainNode {
 	pipelineId: string | null;
 	agentType: string | null;
 	status: string;
+	/** Why the run counts as refused; null when it does not. */
+	refusal: RefusalReason | null;
 	startedAtMs: number;
 	durationMs: number | null;
 	inputTokens: number;
@@ -90,6 +97,8 @@ export interface CueSlowRun {
 	agentType: string | null;
 	/** 'completed' | 'failed' | 'timeout' | 'stopped' */
 	status: string;
+	/** Why the run counts as refused. Absent on days rolled up before refusals were counted. */
+	refusal?: RefusalReason | null;
 	startedAtMs: number;
 	durationMs: number;
 	/** Input + output tokens, 0 when the run produced none or none were attributed. */
@@ -116,6 +125,7 @@ export interface CueTimeBucket {
 	occurrences: number;
 	successCount: number;
 	failureCount: number;
+	refusedCount: number;
 	inputTokens: number;
 	outputTokens: number;
 }
@@ -131,6 +141,7 @@ export interface CueHourBucket {
 	occurrences: number;
 	successCount: number;
 	failureCount: number;
+	refusedCount: number;
 }
 
 export interface CueStatsAggregation {

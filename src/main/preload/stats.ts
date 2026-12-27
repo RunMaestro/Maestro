@@ -21,6 +21,7 @@ import type {
 	StatsTimeRange,
 	StatsTable,
 	AutoDriveEvent,
+	RefusalOutcome,
 	ResilienceEvent,
 	WizardRun,
 	UsageExportFormat,
@@ -40,6 +41,8 @@ export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsa
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 import type { StatsIndexingState } from '../../shared/statsIndexing';
+import type { RefusalImportState } from '../../shared/refusalImport';
+import type { RefusalStats } from '../../shared/refusalStats';
 export type { StatsIndexingState } from '../../shared/statsIndexing';
 
 /**
@@ -89,6 +92,12 @@ export function createStatsApi() {
 		// task and agent (the Models tab). Names are resolved in the main process.
 		getModelUsage: (range: StatsTimeRange = 'week'): Promise<ModelUsage> =>
 			ipcRenderer.invoke('stats:get-model-usage', range),
+		// Refused turns and their rate (the Refusals tab).
+		getRefusals: invoke<[range: StatsTimeRange], RefusalStats>('get-refusals'),
+		/** Read past refusals out of the transcripts. Returns at once; poll the state. */
+		startRefusalImport: invoke<[days: number], RefusalImportState>('start-refusal-import'),
+		getRefusalImport: invoke<[], RefusalImportState>('get-refusal-import'),
+		cancelRefusalImport: invoke<[], RefusalImportState>('cancel-refusal-import'),
 		// Lifetime token totals per provider, over every recorded turn.
 		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
@@ -125,6 +134,10 @@ export function createStatsApi() {
 		recordResilience: invoke<[event: ResilienceEvent], string | null>('record-resilience'),
 		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
 		recordAutoDrive: invoke<[event: AutoDriveEvent], string | null>('record-auto-drive'),
+		/** Say what became of a refusal main recorded. False when it is not on record. */
+		setRefusalOutcome: invoke<[id: string, outcome: RefusalOutcome], boolean>(
+			'set-refusal-outcome'
+		),
 		getAutoDrive: invoke<[range: StatsTimeRange], AutoDriveEvent[]>('get-auto-drive'),
 		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
 		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),

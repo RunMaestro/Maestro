@@ -2,7 +2,7 @@
  * Tests for shared/modelRefusal - which Claude turns count as refused. The
  * event forms are the recorded ones (local transcripts, Claude Code 2.1.261 to
  * 2.1.352). The rule that matters: a refusal Claude recovers by itself is not one,
- * so nothing is reported before the turn ends.
+ * so nothing is reported before the turn ends, and it is marked as recovered.
  */
 
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -74,12 +74,21 @@ describe('createClaudeRefusalTracker', () => {
 		expect(feed(refused(), refused(), result(), result())).toEqual([
 			null,
 			null,
-			{ model: 'claude-opus-5-5', category: 'cyber', explanation: 'Flagged.' },
+			{
+				refusal: { model: 'claude-opus-5-5', category: 'cyber', explanation: 'Flagged.' },
+				recovered: false,
+				messageId: 'msg_1',
+			},
 			null,
 		]);
 	});
 
-	it('drops a refusal Claude recovered on its own fallback model', () => {
+	it('marks a refusal Claude recovered on its own fallback model', () => {
+		const recovered = {
+			refusal: expect.objectContaining({ model: 'claude-opus-5-5', category: 'cyber' }),
+			recovered: true,
+			messageId: 'msg_1',
+		};
 		expect(
 			feed(
 				refused(),
@@ -87,9 +96,9 @@ describe('createClaudeRefusalTracker', () => {
 				reply('msg_2', 'claude-sonnet-5-5'),
 				result()
 			)
-		).toEqual([null, null, null, null]);
+		).toEqual([null, null, null, recovered]);
 		// A reply alone is proof enough, with no notice from Claude Code.
-		expect(feed(refused(), reply(), result())).toEqual([null, null, null]);
+		expect(feed(refused(), reply(), result())).toEqual([null, null, recovered]);
 	});
 
 	it('keeps the refusal through the other blocks of the same message and a synthetic notice', () => {
@@ -104,7 +113,8 @@ describe('createClaudeRefusalTracker', () => {
 			reply('msg_notice', '<synthetic>'),
 			result({ is_error: true })
 		);
-		expect(answers.at(-1)).toEqual({
+		expect(answers.at(-1)?.recovered).toBe(false);
+		expect(answers.at(-1)?.refusal).toEqual({
 			model: 'claude-opus-5-5',
 			category: 'cyber',
 			explanation: 'Flagged.',
@@ -124,7 +134,8 @@ describe('createClaudeRefusalTracker', () => {
 			},
 			result()
 		);
-		expect(answers.at(-1)).toEqual({
+		expect(answers.at(-1)?.recovered).toBe(false);
+		expect(answers.at(-1)?.refusal).toEqual({
 			model: 'claude-opus-5-5',
 			category: 'cyber',
 			explanation: 'Flagged.',
@@ -133,7 +144,17 @@ describe('createClaudeRefusalTracker', () => {
 	});
 
 	it('reports a result that is itself the only evidence', () => {
-		expect(feed(result({ stop_reason: 'refusal' }))).toEqual([{}]);
+		expect(feed(result({ stop_reason: 'refusal' }))).toMatchObject([
+			{ refusal: {}, recovered: false },
+		]);
+	});
+
+	it('hands over a refusal whose turn never reached a result, once', () => {
+		feed(refused());
+		expect(tracker.end()).toMatchObject({ recovered: false, messageId: 'msg_1' });
+		expect(tracker.end()).toBeNull();
+		feed(refused(), reply());
+		expect(tracker.end()).toMatchObject({ recovered: true });
 	});
 
 	it("ignores a subagent's refusal", () => {
@@ -166,7 +187,7 @@ describe('claudeRefusalNoticeFrame', () => {
 
 		expect(tracker.observe(fallback)).toBeNull();
 		expect(tracker.observe(gaveUp)).toBeNull();
-		expect(tracker.observe(result({ is_error: true, stop_reason: 'refusal' }))).toEqual({
+		expect(tracker.observe(result({ is_error: true, stop_reason: 'refusal' }))?.refusal).toEqual({
 			model: 'claude-opus-4-8',
 			category: 'cyber',
 			explanation: 'Flagged.',

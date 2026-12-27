@@ -66,6 +66,7 @@ import {
 	ModelsView,
 	OverviewView,
 	ProviderUsageView,
+	RefusalsView,
 	ShortcutsView,
 	TokensView,
 } from './views';
@@ -286,6 +287,7 @@ export function UsageDashboardModal({
 							? 'agents'
 							: viewMode === 'cue' ||
 								  viewMode === 'agent-overview' ||
+								  viewMode === 'refusals' ||
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
 								  viewMode === 'models' ||
@@ -323,6 +325,10 @@ export function UsageDashboardModal({
 
 		if (viewMode === 'shortcuts') {
 			return <ShortcutsView key={viewMode} timeRange={timeRange} theme={theme} />;
+		}
+
+		if (viewMode === 'refusals') {
+			return <RefusalsView key={viewMode} timeRange={timeRange} theme={theme} />;
 		}
 
 		// Token usage is read from each agent's on-disk transcripts, not the stats

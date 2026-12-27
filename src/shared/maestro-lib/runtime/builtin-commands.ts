@@ -70,7 +70,7 @@ export interface RuntimeBuiltinCommandsOptions {
 	repository: AgentRepository;
 	registry: ProcessRegistry;
 	historyWriter: HistoryWriter;
-	statsRecorder: Pick<StatsRecorder, 'recordQuery'>;
+	statsRecorder: Pick<StatsRecorder, 'recordQuery' | 'recordRefusal'>;
 	host: RuntimeTurnOptions;
 	deps: Pick<RuntimeTurnDeps, 'runAgentTurn' | 'probeBinary' | 'readGitBranch' | 'now'>;
 	rules: Pick<RuleContext, 'newId'>;

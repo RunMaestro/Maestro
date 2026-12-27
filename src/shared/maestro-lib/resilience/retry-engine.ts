@@ -35,6 +35,7 @@ import {
 	type RetryStrategy,
 } from '../../retryClassification';
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
+import type { RefusalOutcome } from '../../stats-types';
 import type { AgentError, ToolType } from '../../types';
 import { runningTurnMessageIndex, userTurnSpan } from '../agents/rules';
 import type {
@@ -194,6 +195,8 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		): void;
 		/** Say in the tab why the refusal stands. */
 		noteStands(sessionId: string, tabId: string, reason: string, explanation?: string): void;
+		/** Count what came of a recorded refusal. Best-effort. */
+		recordOutcome(eventId: string, outcome: RefusalOutcome): void;
 	};
 	/** Resumes an Auto Run parked on an error, when one can be. */
 	batchResumer(): ((sessionId: string) => void) | null;
@@ -262,6 +265,12 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	/** The last message sent on each tab, exactly as it was sent. */
 	const snapshots = new Map<string, { item: Item; deps: Deps }>();
 	const providerWatchers = new Map<string, () => void>();
+	/**
+	 * Recorded refusals being asked again, by retry key, until it is known what came
+	 * of that. Apart from the entry: an outage during the re-ask replaces the entry,
+	 * and the refusal is still the same one.
+	 */
+	const refusalsAskedAgain = new Map<string, string>();
 
 	function getRetry(key: string): Entry | undefined {
 		return host.records.read().retries[key];
@@ -310,7 +319,14 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		);
 	}
 
+	function settleAskedAgain(key: string, outcome: RefusalOutcome): void {
+		const eventId = refusalsAskedAgain.get(key);
+		if (eventId) host.refusal.recordOutcome(eventId, outcome);
+		refusalsAskedAgain.delete(key);
+	}
+
 	function removeEntry(key: string): void {
+		refusalsAskedAgain.delete(key);
 		clearTimer(key);
 		stopProviderWatch(key);
 		setRetry(key, null);
@@ -322,6 +338,9 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		failureMessage?: string
 	): void {
 		resolveOutage(entry.outageId, status, failureMessage);
+		// A stop settles nothing: the refusal stands as it was recorded.
+		if (status === 'recovered') settleAskedAgain(entry.key, 'side-stepped');
+		if (status === 'failed') settleAskedAgain(entry.key, 'side-step-failed');
 		removeEntry(entry.key);
 	}
 
@@ -871,8 +890,11 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		if (prior?.status === 'scheduled') return leaveStanding('A retry is already scheduled');
 
 		const decision = host.refusal.decide(sessionId, tabId, snapshots.get(key)?.item, refusal);
+		// The re-ask was refused too. Its own refusal is on record; this settles the first.
+		settleAskedAgain(key, 'side-step-failed');
 		if (decision.kind === 'ignore') return leaveStanding(decision.reason);
 		if (decision.kind === 'blocked') {
+			if (refusal.eventId) host.refusal.recordOutcome(refusal.eventId, 'side-step-failed');
 			reportRefusalNotSideStepped(sessionId, tabId, decision.message, refusal.explanation);
 			return false;
 		}
@@ -906,6 +928,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			heldItemId: item.id,
 			refusal: { step: decision.step, removed: false },
 		});
+		if (refusal.eventId) refusalsAskedAgain.set(key, refusal.eventId);
 		holdFailedItemInQueue(sessionId, tabId, item);
 
 		host.log.info('Side-stepping a refusal once the turn ends', REFUSAL_LOG_CONTEXT, {
@@ -1006,6 +1029,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		const { sessionId, tabId } = entry;
 		settleTab(sessionId, tabId);
 		if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+		settleAskedAgain(entry.key, 'side-step-failed');
 		// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.
 		removeEntry(entry.key);
 		if (entry.refusal?.error) host.raiseError(sessionId, tabId, entry.refusal.error);
@@ -1241,6 +1265,12 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	 * an error state, pausing any held queue items so Stop's queue drain does not resend them.
 	 */
 	function stopRetriesForAgent(sessionId: string, tabId?: string): number {
+		// A stopped re-ask answered nothing: its refusal stands as it was recorded.
+		for (const key of refusalsAskedAgain.keys()) {
+			if (tabId ? key === keyFor(sessionId, tabId) : key.startsWith(keyFor(sessionId, ''))) {
+				refusalsAskedAgain.delete(key);
+			}
+		}
 		const entries = Object.values(host.records.read().retries).filter(
 			(entry) => entry.sessionId === sessionId && (!tabId || entry.tabId === tabId)
 		);
@@ -1283,11 +1313,20 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	/** Clear an `'in-flight'` retry when the resent turn's process exits cleanly. */
 	function clearRetryIfSettled(sessionId: string, tabId: string): void {
 		recoverInFlightRetry(sessionId, tabId, 'Resend settled; clearing retry');
+		// The re-ask that showed output earlier has now finished. With an entry still here,
+		// this is the exit of the refused turn itself, and nothing has been asked again yet.
+		const key = keyFor(sessionId, tabId);
+		if (!getRetry(key)) settleAskedAgain(key, 'side-stepped');
 	}
 
 	/** Mark an `'in-flight'` retry recovered immediately when model output or tool calls arrive. */
 	function noteRetryProgress(sessionId: string, tabId: string): void {
+		const key = keyFor(sessionId, tabId);
+		// Output ends the outage, but is no answer yet: a re-asked refusal waits for the turn's end.
+		const askedAgain = refusalsAskedAgain.get(key);
+		refusalsAskedAgain.delete(key);
 		recoverInFlightRetry(sessionId, tabId, 'Resend is producing output; outage recovered');
+		if (askedAgain) refusalsAskedAgain.set(key, askedAgain);
 	}
 
 	/**
@@ -1325,7 +1364,9 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 
 	/** End an `'in-flight'` retry as `'failed'` when the resend fails with a non-retryable error. */
 	function failInFlightRetry(sessionId: string, tabId: string, message: string): void {
-		const entry = getRetry(keyFor(sessionId, tabId));
+		const key = keyFor(sessionId, tabId);
+		const entry = getRetry(key);
+		if (!entry) settleAskedAgain(key, 'side-step-failed');
 		if (entry?.status !== 'in-flight') return;
 		host.log.info('[retry] Resend failed with a non-retryable error; ending outage', undefined, {
 			key: entry.key,

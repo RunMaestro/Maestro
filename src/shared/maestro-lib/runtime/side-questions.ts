@@ -123,7 +123,10 @@ export function createRuntimeSideQuestions(
 				repository,
 				registry: options.registry,
 				// The desktop writes no usage row for a side question; the runner skips it in this mode.
-				statsRecorder: { recordQuery: async () => NO_USAGE_ROW },
+				statsRecorder: {
+					recordQuery: async () => NO_USAGE_ROW,
+					recordRefusal: async () => NO_USAGE_ROW,
+				},
 				host: options.host,
 				deps: options.deps,
 				onStream: () => undefined,

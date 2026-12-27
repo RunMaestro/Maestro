@@ -169,9 +169,10 @@ describe('stats usage verbs', () => {
 	describe('stats-cue', () => {
 		it('forwards trigger exclusions and prints totals and breakdowns', async () => {
 			const totals = {
-				occurrences: 5,
+				occurrences: 7,
 				successCount: 4,
 				failureCount: 1,
+				refusedCount: 2,
 				totalDurationMs: 300_000,
 				totalInputTokens: 1000,
 				totalOutputTokens: 2000,
@@ -209,9 +210,9 @@ describe('stats usage verbs', () => {
 				120_000
 			);
 			const text = output();
-			expect(text).toContain('Runs:            5 (4 ok / 1 failed)');
+			expect(text).toContain('Runs:            7 (4 ok / 1 failed / 2 refused)');
 			expect(text).toContain('Cost:            $1.50');
-			expect(text).toContain('Nightly: 5 runs');
+			expect(text).toContain('Nightly: 7 runs');
 			expect(text).toContain('Excluded:        time.heartbeat');
 			expect(text).toContain('Note: Codex sessions report partial token coverage');
 			expect(text).toContain('Note: Cue stats start Dec 10, 2026');

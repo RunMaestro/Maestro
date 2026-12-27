@@ -2,6 +2,7 @@
 
 import type { AgentError, UsageStats } from '../../types';
 import type { AgentOutputParser, ParsedEvent } from '../parsers/agent-output-parser';
+import type { TurnRefusal } from '../../modelRefusal';
 import { UsageAccumulator, type UsageAccumulatorOptions } from '../streaming/usage-accumulator';
 import { addUsageStats, parsedUsageToStats, replaceUsageStats } from '../streaming/usage-totals';
 
@@ -65,6 +66,7 @@ export class TurnCapture {
 	 */
 	inBandError: AgentError | undefined;
 
+	private observedRefusal: TurnRefusal | null = null;
 	private result: string | undefined;
 	private streamedText = '';
 	private readonly usageReporting: UsageReporting;
@@ -105,6 +107,7 @@ export class TurnCapture {
 			if (extracted) this.sessionId = extracted;
 		}
 		if (event.servedModel) this.servedModel = event.servedModel;
+		this.observedRefusal ??= this.parser.extractRefusal?.(event.raw ?? event) ?? null;
 
 		// An in-turn API error notice is skipped: the provider may retry past
 		// it, and when it does not, the failed result that ends the turn is
@@ -146,6 +149,12 @@ export class TurnCapture {
 		) {
 			this.usage.accounting.completeness = 'partial';
 		}
+	}
+
+	/** The turn is over: how its model refused it, if it did. */
+	endRefusal(): TurnRefusal | undefined {
+		this.observedRefusal ??= this.parser.endRefusal?.() ?? null;
+		return this.observedRefusal ?? undefined;
 	}
 
 	/** The answer: the result event's text, else what was streamed. */

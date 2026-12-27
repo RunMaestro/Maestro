@@ -7,6 +7,7 @@ import { appendManagedStdout, appendManagedStdoutJson } from '../utils/bufferUti
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import { emitTurnRefusal } from '../utils/turnRefusal';
 import {
 	emitToolResultBlocks,
 	getEmittedToolCallIds,
@@ -37,7 +38,6 @@ import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import { parseSteeringResult } from '../../../shared/chatSteering';
-import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import type { OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
 
 export interface UniversalWorkbenchObserver {
@@ -776,18 +776,10 @@ export class StdoutHandler {
 
 		// The model refused the turn. Ahead of the error detection below: Claude can
 		// also end a refused turn as a failed result, and the renderer has to know it
-		// is a refusal before it hears the error. Not after a Stop, like the errors.
+		// is a refusal before it hears the error.
 		if (parsed !== null) {
-			const refusal = outputParser?.extractRefusal?.(parsed);
-			if (refusal && !managedProcess.interrupted) {
-				// Every refusal, side-stepped or not: what to search the System Logs for.
-				logger.info('Model refused the turn', REFUSAL_LOG_CONTEXT, {
-					sessionId,
-					toolType,
-					...refusal,
-				});
-				this.emitter.emit('model-refusal', sessionId, refusal);
-			}
+			const turn = outputParser?.extractRefusal?.(parsed);
+			if (turn) emitTurnRefusal(this.emitter, sessionId, managedProcess, turn, { turnEnded: true });
 		}
 
 		// ── Held in-turn error notice ──

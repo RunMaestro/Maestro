@@ -122,6 +122,7 @@ export type UsageDashboardViewMode =
 	| 'autorun'
 	| 'provider-usage'
 	| 'cue'
+	| 'refusals'
 	| 'shortcuts';
 /**
  * Every tab the Settings modal can open on.

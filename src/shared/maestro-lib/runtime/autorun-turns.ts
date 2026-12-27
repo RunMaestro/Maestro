@@ -32,6 +32,7 @@
  * as in the CLI's `spawnAgent` and the context groomer.
  */
 
+import { modelDeclinedEvent } from '../stats/refusal-event-insert';
 import { getClaudeTokenSourceFields, type ClaudeTokenSourceFields } from '../../claudeTokenMode';
 import { usageStatsToTurnFields } from '../../turnUsageLedger';
 import type { UsageStats } from '../../types';
@@ -112,7 +113,7 @@ export interface AutoRunTurnRunnerOptions {
 	paths: MaestroPaths;
 	repository: Pick<AgentRepository, 'getAgent'> & Partial<Pick<AgentRepository, 'writeRefusal'>>;
 	registry: ProcessRegistry;
-	statsRecorder: Pick<StatsRecorder, 'recordQuery'>;
+	statsRecorder: Pick<StatsRecorder, 'recordQuery' | 'recordRefusal'>;
 	/** What the host told the runtime about prompts, the CLI script, and maestro-p. */
 	host: RuntimeTurnOptions;
 	deps: Pick<RuntimeTurnDeps, 'runAgentTurn' | 'probeBinary' | 'readGitBranch' | 'now'>;
@@ -347,6 +348,17 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 				isWorktree: typeof record.parentSessionId === 'string' && record.parentSessionId !== '',
 				...usageStatsToTurnFields(completed.usage),
 			});
+			if (completed.refusal) {
+				await statsRecorder.recordRefusal(
+					modelDeclinedEvent(completed.refusal, {
+						sessionId: agentId,
+						agentType: provider,
+						// A summary too: its turn is in the row above, so its refusal belongs to the same rate.
+						surface: 'auto-run',
+						turnStartedAt: startedAt,
+					})
+				);
+			}
 		}
 
 		const finishedWell =

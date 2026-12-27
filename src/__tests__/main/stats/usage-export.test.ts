@@ -93,6 +93,7 @@ function fakeDb(): UsageExportStatsSource {
 		getSessionLifecycleEvents: vi.fn(() => []),
 		getResilienceEvents: vi.fn(() => []),
 		getAutoDriveEvents: vi.fn(() => []),
+		getRefusalEvents: vi.fn(() => []),
 		getWizardRuns: vi.fn(() => [
 			{
 				id: 'w-1',
@@ -140,6 +141,7 @@ const cueTotals = {
 	occurrences: 2,
 	successCount: 1,
 	failureCount: 1,
+	refusedCount: 0,
 	totalDurationMs: 3000,
 	totalInputTokens: 10,
 	totalOutputTokens: 20,
@@ -160,7 +162,7 @@ const cueStats = {
 	byTriggerType: [],
 	triggerTypeOptions: [],
 	excludedTriggerTypes: [],
-	byHourOfDay: [{ hour: 0, occurrences: 2, successCount: 1, failureCount: 1 }],
+	byHourOfDay: [{ hour: 0, occurrences: 2, successCount: 1, failureCount: 1, refusedCount: 0 }],
 	chains: [
 		{
 			rootId: 'cue-1',
@@ -354,6 +356,7 @@ describe('usageExportToCsvFiles', () => {
 			'session-lifecycle.csv',
 			'resilience-events.csv',
 			'auto-drive-events.csv',
+			'refusal-events.csv',
 			'wizard-runs.csv',
 			'shortcut-usage-by-day.csv',
 			'multi-window-usage.csv',
@@ -428,6 +431,30 @@ describe('usageExportToCsvFiles', () => {
 			.content.split('\n');
 		expect(header.startsWith('chainRootId,eventId,')).toBe(true);
 		expect(row).toContain(`"${T_ISO}"`);
+	});
+
+	it('writes a refused turn with its reason, outcome and ISO time', () => {
+		const refusal = {
+			id: 'r-1',
+			reason: 'model-declined' as const,
+			outcome: 'recovered' as const,
+			sessionId: 's-1',
+			agentType: 'claude-code',
+			surface: 'chat' as const,
+			turnStartedAt: T,
+		};
+		const input = inputFor();
+		vi.mocked(input.db.getRefusalEvents).mockReturnValue([refusal]);
+		const file = usageExportToCsvFiles(buildUsageExport(input)).find(
+			(f) => f.name === 'refusal-events.csv'
+		);
+		const [header, row] = (file?.content ?? '').split('\n');
+		expect(header).toBe(
+			'id,reason,outcome,sessionId,agentType,surface,model,category,runId,messageId,turnStartedAt,agentName,groupName'
+		);
+		expect(row).toBe(
+			`"r-1","model-declined","recovered","s-1","claude-code","chat","","","","","${T_ISO}","Backend","Work"`
+		);
 	});
 
 	it('writes token speed rows with the peak hour as ISO time', () => {

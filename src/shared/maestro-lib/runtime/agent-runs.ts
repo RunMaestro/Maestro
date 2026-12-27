@@ -23,7 +23,7 @@ export function agentRunSlot(runKey: string): string {
 	return `agent-run:${runKey}`;
 }
 
-/** The runner writes no usage row in this mode, so this is never called. */
+/** The runner writes no stats in this mode, so this is never handed out. */
 const NO_USAGE_ROW: StatsRecordResult = {
 	ok: false,
 	reason: 'disabled',
@@ -57,7 +57,10 @@ export function createRuntimeAgentRuns(options: RuntimeAgentRunsOptions): AgentR
 				paths: options.paths,
 				repository,
 				registry: options.registry,
-				statsRecorder: { recordQuery: async () => NO_USAGE_ROW },
+				statsRecorder: {
+					recordQuery: async () => NO_USAGE_ROW,
+					recordRefusal: async () => NO_USAGE_ROW,
+				},
 				host: options.host,
 				deps: options.deps,
 				onStream: () => undefined,

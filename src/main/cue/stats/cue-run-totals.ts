@@ -31,6 +31,9 @@ export interface CueRunTotals {
 	occurrences: number;
 	successCount: number;
 	failureCount: number;
+	refusedCount: number;
+	/** Runs whose provider opened a session, so a model was asked something. */
+	agentRunCount: number;
 	totalDurationMs: number;
 	timedRunCount: number;
 	totalInputTokens: number;
@@ -49,6 +52,8 @@ export function emptyRunTotals(): CueRunTotals {
 		occurrences: 0,
 		successCount: 0,
 		failureCount: 0,
+		refusedCount: 0,
+		agentRunCount: 0,
 		totalDurationMs: 0,
 		timedRunCount: 0,
 		totalInputTokens: 0,
@@ -66,6 +71,8 @@ export function addRunTotals(target: CueRunTotals, source: CueRunTotals): void {
 	target.occurrences += source.occurrences;
 	target.successCount += source.successCount;
 	target.failureCount += source.failureCount;
+	target.refusedCount += source.refusedCount;
+	target.agentRunCount += source.agentRunCount;
 	target.totalDurationMs += source.totalDurationMs;
 	target.timedRunCount += source.timedRunCount;
 	target.totalInputTokens += source.totalInputTokens;
@@ -82,6 +89,7 @@ export function freezeRunTotals(t: CueRunTotals): CueStatsTotals {
 		occurrences: t.occurrences,
 		successCount: t.successCount,
 		failureCount: t.failureCount,
+		refusedCount: t.refusedCount,
 		totalDurationMs: t.totalDurationMs,
 		timedRunCount: t.timedRunCount,
 		totalInputTokens: t.totalInputTokens,
@@ -92,10 +100,23 @@ export function freezeRunTotals(t: CueRunTotals): CueStatsTotals {
 	};
 }
 
-export function classifyStatus(status: string): { isSuccess: boolean; isFailure: boolean } {
+/**
+ * Which count a run belongs to. A run a refusal ended is refused, whatever its
+ * status: a provider can refuse and still exit cleanly, and that run is neither
+ * a success nor a failure of the job. A run in none of the three (still
+ * running, or `paused_policy` / `blocked_policy`) counts as a run and nothing
+ * more, so the success rate does not see it.
+ */
+export function classifyRun(run: Pick<CueStatsEventRecord, 'status' | 'refusal'>): {
+	isSuccess: boolean;
+	isFailure: boolean;
+	isRefused: boolean;
+} {
+	const isRefused = !!run.refusal;
 	return {
-		isSuccess: SUCCESS_STATUSES.has(status),
-		isFailure: FAILURE_STATUSES.has(status),
+		isSuccess: !isRefused && SUCCESS_STATUSES.has(run.status),
+		isFailure: !isRefused && FAILURE_STATUSES.has(run.status),
+		isRefused,
 	};
 }
 
@@ -126,13 +147,15 @@ export function eventRunTotals(
 	event: CueStatsEventRecord,
 	tokens: SessionTokenSummary | null
 ): CueRunTotals {
-	const { isSuccess, isFailure } = classifyStatus(event.status);
+	const { isSuccess, isFailure, isRefused } = classifyRun(event);
 	const durationMs = computeDuration(event);
 	const costUsd = tokens?.costUsd ?? null;
 	return {
 		occurrences: 1,
 		successCount: isSuccess ? 1 : 0,
 		failureCount: isFailure ? 1 : 0,
+		refusedCount: isRefused ? 1 : 0,
+		agentRunCount: event.providerSessionId ? 1 : 0,
 		totalDurationMs: durationMs ?? 0,
 		timedRunCount: durationMs == null ? 0 : 1,
 		totalInputTokens: tokens?.inputTokens ?? 0,

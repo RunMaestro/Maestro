@@ -323,6 +323,7 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'activity', label: 'Activity' },
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
+			{ id: 'refusals', label: 'Refusals' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{
 				id: 'provider-usage',

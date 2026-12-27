@@ -43,6 +43,16 @@ export function addLocalDays(ymd: string, days: number): string {
 	return toLocalYmd(date);
 }
 
+/**
+ * The first local day that lies wholly at or after `ms`: its own day when `ms` is
+ * local midnight, else the next. For a count that exists per whole day only, or a
+ * record that began partway through a day.
+ */
+export function firstWholeLocalDay(ms: number): string {
+	const day = toLocalYmd(ms);
+	return startOfLocalDay(ms) === ms ? day : addLocalDays(day, 1);
+}
+
 /** Days since the local Monday of the week a Date falls in (Monday 0 ... Sunday 6). */
 function daysSinceMonday(d: Date): number {
 	return (d.getDay() + 6) % 7;

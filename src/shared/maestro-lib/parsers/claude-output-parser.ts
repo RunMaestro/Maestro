@@ -12,7 +12,7 @@
  */
 
 import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
-import { createClaudeRefusalTracker, type ModelRefusal } from '../../modelRefusal';
+import { createClaudeRefusalTracker, type TurnRefusal } from '../../modelRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
@@ -373,8 +373,12 @@ export class ClaudeOutputParser extends BaseOutputParser {
 		return describeClaudeCyberRefusal(refusal);
 	}
 
-	extractRefusal(raw: unknown): ModelRefusal | null {
+	extractRefusal(raw: unknown): TurnRefusal | null {
 		return this.refusalTracker.observe(raw);
+	}
+
+	endRefusal(): TurnRefusal | null {
+		return this.refusalTracker.end();
 	}
 
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {

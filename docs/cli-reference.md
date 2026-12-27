@@ -11150,6 +11150,35 @@ Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and sho
 maestro-cli stats-activity --range week --json
 ```
 
+## `maestro-cli stats-refusals`
+
+Show refused turns, what came of them, and the refusal rate, by model, category, agent and surface
+
+| Option                | Description                                                      | Default |
+| --------------------- | ---------------------------------------------------------------- | ------- |
+| `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
+| `--json`              | Output the summary and the daily counts as JSON                  | -       |
+
+```bash
+maestro-cli stats-refusals --range month --json
+```
+
+## `maestro-cli stats-refusals-import`
+
+Import past refusals from the Claude Code transcripts on this machine, as counts with no rate (the Import button of the Refusals tab)
+
+| Option       | Description                                   | Default |
+| ------------ | --------------------------------------------- | ------- |
+| `--days <n>` | How many days back to read (default: 30)      | -       |
+| `--status`   | Show how the last import went, and start none | -       |
+| `--cancel`   | Stop the running import; nothing is added     | -       |
+| `--json`     | Output the final import state as JSON         | -       |
+
+```bash
+maestro-cli stats-refusals-import --days 30
+maestro-cli stats-refusals-import --status --json
+```
+
 ## `maestro-cli stats-export`
 
 Export everything the Usage Dashboard reads for a range (the Export button)

@@ -60,6 +60,7 @@ import {
 	removeRefusedExchange,
 	restoreRefusedMessage,
 } from '../services/refusalSideStep';
+import { REFUSAL_LOG_CONTEXT } from '../../shared/modelRefusal';
 import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
@@ -376,6 +377,10 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 		restore: (sessionId, tabId, message, reask) =>
 			restoreRefusedMessage(sessionId, tabId, message as LogEntry, reask),
 		noteStands: (...args) => noteRefusalStands(...args),
+		recordOutcome: (eventId, outcome) =>
+			void window.maestro.stats
+				.setRefusalOutcome(eventId, outcome)
+				.catch((error) => logger.warn('Outcome not counted', REFUSAL_LOG_CONTEXT, error)),
 	},
 	batchResumer: () => getBatchResumer(),
 	raiseError: (sessionId, tabId, error) => agentErrorSurfacer?.(`${sessionId}-ai-${tabId}`, error),

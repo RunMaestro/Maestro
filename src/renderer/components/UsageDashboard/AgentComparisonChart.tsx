@@ -14,12 +14,7 @@ import { formatDurationHuman as formatDuration, formatNumber } from '../../../sh
 import { buildProviderComparisonRows, type ComparisonMode } from './agentComparisonUtils';
 import { MetricModeToggle, OVERVIEW_METRIC_LABELS, metricModeNoun } from './MetricModeToggle';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
-import {
-	ChartCard,
-	HorizontalBarList,
-	WORKTREE_BAR_STRIPES,
-	type HorizontalBarItem,
-} from './primitives';
+import { ChartCard, HorizontalBarList, BAR_STRIPES, type HorizontalBarItem } from './primitives';
 
 const MODES: readonly ComparisonMode[] = ['count', 'duration', 'average'];
 const MODE_STORAGE_KEY = 'usageDashboard.providerComparison.metric';
@@ -100,7 +95,7 @@ export const AgentComparisonChart = memo(function AgentComparisonChart({
 							style={{
 								backgroundColor: theme.colors.textDim,
 								opacity: 0.55,
-								backgroundImage: WORKTREE_BAR_STRIPES,
+								backgroundImage: BAR_STRIPES,
 							}}
 						/>
 						Striped rows are queries from worktree agents

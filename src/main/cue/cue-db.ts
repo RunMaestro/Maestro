@@ -21,6 +21,8 @@ import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
 import type { CueRunStatus } from '../../shared/cue/contracts';
 import type { CueObservedTrigger } from '../../shared/cue/battery-list';
+import type { AgentTurnDay } from '../../shared/refusalStats';
+import type { RefusalReason } from '../../shared/stats-types';
 import type {
 	CuePendingEscalationStatus,
 	CuePolicyChokePoint,
@@ -30,7 +32,13 @@ import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 import { yieldToEventLoop } from '../utils/concurrency';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
-import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
+import {
+	addLocalDays,
+	firstWholeLocalDay,
+	parseLocalYmd,
+	startOfLocalDay,
+	toLocalYmd,
+} from '../../shared/localDay';
 import {
 	buildCueDailyRollup,
 	mergeCueDailyProfiles,
@@ -166,6 +174,7 @@ const CUE_EVENTS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 	{ name: 'stream_usage_json', definition: 'TEXT' },
 	{ name: 'policy_receipt_id', definition: 'TEXT' },
 	{ name: 'policy_id', definition: 'TEXT' },
+	{ name: 'refusal', definition: 'TEXT' },
 ];
 
 // `idx_cue_events_run_totals` covers every column getCueRunTotals() and
@@ -184,6 +193,7 @@ const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_session_created ON cue_events(session_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_cue_events_visible_session_created ON cue_events(session_id, created_at DESC) WHERE output_excerpt IS NOT NULL OR status != 'completed';
   CREATE INDEX IF NOT EXISTS idx_cue_events_running ON cue_events(status) WHERE status = 'running';
+  CREATE INDEX IF NOT EXISTS idx_cue_events_agent_runs ON cue_events(created_at, session_id) WHERE provider_session_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)
 `;
 
@@ -216,6 +226,12 @@ const CREATE_CUE_DAILY_STATS_SQL = `
     PRIMARY KEY (day, type, session_id, subscription_name, pipeline_id, agent_type)
   ) WITHOUT ROWID
 `;
+
+/** Both read 0 on a day rolled up before refusals were counted. */
+const CUE_DAILY_STATS_ADDITIVE_COLUMNS = [
+	{ name: 'refused_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+	{ name: 'agent_runs', definition: 'INTEGER NOT NULL DEFAULT 0' },
+];
 
 const CREATE_CUE_DAILY_PROFILES_SQL = `
   CREATE TABLE IF NOT EXISTS cue_daily_profiles (
@@ -646,6 +662,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 		captureException(err, { operation: 'cue:backfillOutputExcerpts' });
 	}
 	database.prepare(CREATE_CUE_DAILY_STATS_SQL).run();
+	ensureSqliteColumns(database, 'cue_daily_stats', CUE_DAILY_STATS_ADDITIVE_COLUMNS);
 	database.prepare(CREATE_CUE_DAILY_PROFILES_SQL).run();
 	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
 	database.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
@@ -1309,6 +1326,8 @@ export interface CueEventCompletionInfo {
 	policyReceiptId?: string | null;
 	/** Optional canonical policyId associated with this event. */
 	policyId?: string | null;
+	/** Why the run counts as refused; omitted when it does not. */
+	refusal?: RefusalReason;
 }
 
 /**
@@ -1361,6 +1380,10 @@ export function updateCueEventStatus(
 		if (completion.policyId !== undefined) {
 			columns.push('policy_id = ?');
 			values.push(completion.policyId);
+		}
+		if (completion.refusal) {
+			columns.push('refusal = ?');
+			values.push(completion.refusal);
 		}
 	}
 
@@ -1772,16 +1795,10 @@ export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: numbe
 }
 
 /**
- * The first local day a read since `sinceMs` may take from the daily rollup. A
- * rolled-up day cannot be split, so a cutoff inside a day starts at the next
- * one. Dashboard ranges start at local midnight and lose nothing to this.
+ * Completed runs per rolled-up day. A timed run is exactly a completed run with an end time.
+ * A rolled-up day cannot be split, so a cutoff inside a day starts at the next one; dashboard
+ * ranges start at local midnight and lose nothing to this.
  */
-function firstWholeDay(sinceMs: number): string {
-	const day = toLocalYmd(sinceMs);
-	return startOfLocalDay(sinceMs) === sinceMs ? day : addLocalDays(day, 1);
-}
-
-/** Completed runs per rolled-up day. A timed run is exactly a completed run with an end time. */
 function rolledUpRunTotalsByDay(
 	database: Database.Database,
 	sinceMs: number
@@ -1795,8 +1812,57 @@ function rolledUpRunTotalsByDay(
 			 HAVING SUM(timed_runs) > 0
 			 ORDER BY day ASC`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<{ day: string; count: number; duration_ms: number }>;
+		.all(firstWholeLocalDay(sinceMs)) as Array<{ day: string; count: number; duration_ms: number }>;
 	return rows.map((row) => ({ date: row.day, count: row.count, durationMs: row.duration_ms }));
+}
+
+/**
+ * Finished agent runs per agent and local day, the Cue side of a refusal rate. A
+ * run counts when its provider opened a session: a shell command has no model to
+ * refuse it, and a run that never launched asked nothing.
+ */
+export function getCueAgentTurnDays(sinceMs: number): AgentTurnDay[] {
+	if (!db) return [];
+	const live = prepareCached(
+		db,
+		`SELECT date(created_at / 1000, 'unixepoch', 'localtime') AS date,
+			        session_id AS sessionId, COUNT(*) AS count
+			 FROM cue_events
+			 WHERE provider_session_id IS NOT NULL AND created_at >= ?
+			 GROUP BY 1, 2`
+	).all(sinceMs) as AgentTurnDay[];
+	const rolledUp = db
+		.prepare(
+			`SELECT day AS date, session_id AS sessionId, SUM(agent_runs) AS count
+			 FROM cue_daily_stats
+			 WHERE day >= ?
+			 GROUP BY day, session_id
+			 HAVING SUM(agent_runs) > 0`
+		)
+		.all(firstWholeLocalDay(sinceMs)) as AgentTurnDay[];
+	return [...rolledUp, ...live];
+}
+
+/** How long before its first turn a run can have been recorded (it may wait for a slot). */
+const RUN_BEFORE_TURN_MS = 60 * 60 * 1000;
+
+/** The recorded run that was in this provider session when a turn of it started, or null. */
+export function findCueRunOfTurn(
+	providerSessionId: string,
+	turnStartedAt: number
+): { runId: string; agentId: string } | null {
+	if (!db) return null;
+	const row = prepareCached(
+		db,
+		`SELECT id AS runId, session_id AS agentId
+			 FROM cue_events
+			 WHERE provider_session_id = ? AND created_at BETWEEN ? AND ?
+			 ORDER BY created_at DESC
+			 LIMIT 1`
+	).get(providerSessionId, turnStartedAt - RUN_BEFORE_TURN_MS, turnStartedAt) as
+		| { runId: string; agentId: string }
+		| undefined;
+	return row ?? null;
 }
 
 /** Start-time span one step of {@link getCueRunIntervals} reads. */
@@ -2271,6 +2337,8 @@ export type CueStatsEventRecord = Pick<
 	| 'providerSessionId'
 	| 'streamUsageJson'
 > & {
+	/** Why the run counts as refused; null or absent when it does not. */
+	refusal?: RefusalReason | null;
 	/**
 	 * True when the engine-start sweep settled this run (`failOrphanedRunningEvents`):
 	 * its `completed_at` is when the NEXT engine started, so its "duration" is
@@ -2306,7 +2374,7 @@ function readCueStatsEvents(
 		database,
 		`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
 			        pipeline_id, chain_root_id, parent_event_id, provider_session_id,
-			        stream_usage_json,
+			        stream_usage_json, refusal,
 			        CASE WHEN error_message = ? THEN 1 ELSE 0 END AS orphaned
 			 FROM cue_events
 			 WHERE created_at >= ? AND created_at < ?
@@ -2326,7 +2394,7 @@ function readCueStatsEvents(
 			| 'parent_event_id'
 			| 'provider_session_id'
 			| 'stream_usage_json'
-		> & { orphaned: number }
+		> & { orphaned: number; refusal: RefusalReason | null }
 	>;
 	return rows.map((row) => ({
 		id: row.id,
@@ -2341,6 +2409,7 @@ function readCueStatsEvents(
 		parentEventId: row.parent_event_id,
 		providerSessionId: row.provider_session_id,
 		streamUsageJson: row.stream_usage_json,
+		refusal: row.refusal,
 		orphaned: row.orphaned === 1,
 	}));
 }
@@ -2358,6 +2427,8 @@ export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
 			        SUM(occurrences) AS occurrences,
 			        SUM(success_count) AS success_count,
 			        SUM(failure_count) AS failure_count,
+			        SUM(refused_count) AS refused_count,
+			        SUM(agent_runs) AS agent_runs,
 			        SUM(duration_ms) AS duration_ms,
 			        SUM(timed_runs) AS timed_runs,
 			        SUM(input_tokens) AS input_tokens,
@@ -2371,7 +2442,7 @@ export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
 			 WHERE day >= ?
 			 GROUP BY type, session_id, subscription_name, pipeline_id, agent_type`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<{
+		.all(firstWholeLocalDay(sinceMs)) as Array<{
 		type: string;
 		session_id: string;
 		subscription_name: string;
@@ -2380,6 +2451,8 @@ export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
 		occurrences: number;
 		success_count: number;
 		failure_count: number;
+		refused_count: number;
+		agent_runs: number;
 		duration_ms: number;
 		timed_runs: number;
 		input_tokens: number;
@@ -2400,6 +2473,8 @@ export function getCueDailyStats(sinceMs: number): CueDailyStats[] {
 			occurrences: row.occurrences,
 			successCount: row.success_count,
 			failureCount: row.failure_count,
+			refusedCount: row.refused_count,
+			agentRunCount: row.agent_runs,
 			totalDurationMs: row.duration_ms,
 			timedRunCount: row.timed_runs,
 			totalInputTokens: row.input_tokens,
@@ -2423,7 +2498,7 @@ export function getCueDailyProfiles(sinceMs: number): Array<CueDailyProfile & { 
 			 WHERE day >= ?
 			 ORDER BY day ASC`
 		)
-		.all(firstWholeDay(sinceMs)) as Array<
+		.all(firstWholeLocalDay(sinceMs)) as Array<
 		SerializedCueDailyProfile & { day: string; type: string }
 	>;
 	return rows.map((row) => ({ day: row.day, ...parseCueDailyProfile(row.type, row) }));
@@ -2700,14 +2775,16 @@ function upsertCueDailyStats(database: Database.Database, day: string, row: CueD
 		.prepare(
 			`INSERT INTO cue_daily_stats (
 			   day, type, session_id, subscription_name, pipeline_id, agent_type,
-			   occurrences, success_count, failure_count, duration_ms, timed_runs,
+			   occurrences, success_count, failure_count, refused_count, agent_runs, duration_ms, timed_runs,
 			   input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
 			   cost_usd, known_cost_runs, unknown_cost_runs
-			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (day, type, session_id, subscription_name, pipeline_id, agent_type) DO UPDATE SET
 			   occurrences = occurrences + excluded.occurrences,
 			   success_count = success_count + excluded.success_count,
 			   failure_count = failure_count + excluded.failure_count,
+			   refused_count = refused_count + excluded.refused_count,
+			   agent_runs = agent_runs + excluded.agent_runs,
 			   duration_ms = duration_ms + excluded.duration_ms,
 			   timed_runs = timed_runs + excluded.timed_runs,
 			   input_tokens = input_tokens + excluded.input_tokens,
@@ -2728,6 +2805,8 @@ function upsertCueDailyStats(database: Database.Database, day: string, row: CueD
 			t.occurrences,
 			t.successCount,
 			t.failureCount,
+			t.refusedCount,
+			t.agentRunCount,
 			t.totalDurationMs,
 			t.timedRunCount,
 			t.totalInputTokens,

@@ -175,7 +175,8 @@ export type StatsTable =
 	| 'image_annotations'
 	| 'wizard_runs'
 	| 'resilience'
-	| 'auto_drive';
+	| 'auto_drive'
+	| 'refusals';
 
 /**
  * Aggregated stats for dashboard display
@@ -405,6 +406,60 @@ export interface AutoDriveEvent {
 	outcome: AutoDriveOutcome;
 	/** Epoch ms of the outcome. */
 	decidedAt: number;
+}
+
+/**
+ * Why a turn counts as refused. Two different things, never added together:
+ * - `model-declined`: the provider refused the request.
+ * - `permission-refused`: the turn failed because nobody could approve its tool calls.
+ */
+export type RefusalReason = 'model-declined' | 'permission-refused';
+
+/**
+ * What became of a refused turn:
+ * - `recovered`: the provider's own fallback answered. The turn did not fail.
+ * - `side-stepped`: Maestro asked again on the Refusal model, and it answered.
+ * - `side-step-failed`: Maestro could not ask again, or the Refusal model refused too.
+ * - `standing`: nothing was tried.
+ */
+export type RefusalOutcome = 'recovered' | 'side-stepped' | 'side-step-failed' | 'standing';
+
+/** Where the refused turn ran. `background` is work Maestro does for itself, such as naming a tab. */
+export type RefusalSurface =
+	| 'chat'
+	| 'auto-run'
+	| 'cue'
+	| 'group-chat'
+	| 'consult'
+	| 'background'
+	| 'unknown';
+
+/**
+ * One refused turn. The prompt, the answer and the provider's explanation are
+ * never part of it.
+ */
+export interface RefusalEvent {
+	id: string;
+	reason: RefusalReason;
+	outcome: RefusalOutcome;
+	/** Maestro agent (Session.id) whose turn it was, or '' when no agent owns it. */
+	sessionId: string;
+	/** Provider id ('claude-code', 'codex', ...). */
+	agentType: string;
+	surface: RefusalSurface;
+	/** The model that refused, as the provider names it. */
+	model?: string;
+	/** The provider's category, e.g. `cyber`. */
+	category?: string;
+	/** The Cue run, for a turn on the `cue` surface. */
+	runId?: string;
+	/** The provider's id of the refused message. */
+	messageId?: string;
+	/**
+	 * Epoch ms the refused turn started, not when it was refused: its turn is counted
+	 * by its start, and a rate needs both on the same day.
+	 */
+	turnStartedAt: number;
 }
 
 /**
@@ -1063,4 +1118,4 @@ export interface UsageExportResult {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 26;
+export const STATS_DB_VERSION = 27;

@@ -26,6 +26,7 @@ import type { CueEngineDeps } from './cue-engine';
 import type {
 	executeCuePrompt as ExecuteCuePrompt,
 	stopCueRun as StopCueRun,
+	CueExecutionConfig,
 	CueRunTranscript,
 } from './cue-executor';
 import type { executeCueShell as ExecuteCueShell } from './cue-shell-executor';
@@ -152,6 +153,8 @@ export interface CueRunActionDeps {
 	}) => Promise<CueRunResult>;
 	getAppendSystemPrompt?: (sessionId: string) => Promise<string | undefined>;
 	getOnRunTranscript?: (sessionId: string) => ((run: CueRunTranscript) => void) | undefined;
+	/** Record that the model refused in a run (see `CueExecutionConfig`). */
+	onTurnRefusal?: CueExecutionConfig['onTurnRefusal'];
 	/**
 	 * Hand prompt and shell runs only the server-mode env allowlist. Omit to
 	 * leave it to `MAESTRO_SERVER_MODE` (see `isServerModeActive`).
@@ -552,6 +555,7 @@ export async function executeCueRunAction(
 		sshStore: deps.sshStore,
 		agentConfigValues,
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
+		onTurnRefusal: deps.onTurnRefusal,
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
 		permissionMode,

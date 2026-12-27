@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
 
 import {
 	closeCueDb,
+	getCueAgentTurnDays,
 	getCueDailyProfiles,
 	getCueDailyStats,
 	getCueEventsForStats,
@@ -184,7 +185,14 @@ describe('buildCueDailyRollup', () => {
 });
 
 describe.skipIf(!canLoadNodeSqlite())('pruneCueEvents (real SQLite)', () => {
-	function seedRun(id: string, createdAt: number, ms: number, status = 'completed'): void {
+	function seedRun(
+		id: string,
+		createdAt: number,
+		ms: number,
+		status = 'completed',
+		providerSessionId?: string,
+		completion?: Parameters<typeof updateCueEventStatus>[3]
+	): void {
 		vi.setSystemTime(createdAt);
 		recordCueEvent({
 			id,
@@ -195,7 +203,7 @@ describe.skipIf(!canLoadNodeSqlite())('pruneCueEvents (real SQLite)', () => {
 			status: 'running',
 		});
 		vi.setSystemTime(createdAt + ms);
-		updateCueEventStatus(id, status as 'completed');
+		updateCueEventStatus(id, status, providerSessionId, completion);
 		vi.setSystemTime(NOW);
 	}
 
@@ -229,6 +237,30 @@ describe.skipIf(!canLoadNodeSqlite())('pruneCueEvents (real SQLite)', () => {
 		expect(getCueRunTotalsByDay(0)).toEqual(byDay);
 		expect(getCueStatsSince()).toBe(since);
 		expect(since).toBe('2026-06-10');
+	});
+
+	it('keeps refused runs and agent turns apart through the prune', async () => {
+		seedRun('refused', NOW - 9 * DAY_MS, 5_000, 'failed', 'p-1', {
+			refusal: 'model-declined',
+		});
+		seedRun('failed', NOW - 9 * DAY_MS, 5_000, 'failed', 'p-2');
+		// A shell command: no model was asked.
+		seedRun('command', NOW - 9 * DAY_MS, 5_000);
+		const before = getCueAgentTurnDays(0);
+
+		await pruneCueEvents(7 * DAY_MS, { orphanedMessage: ORPHANED });
+
+		const sum = (key: 'occurrences' | 'successCount' | 'failureCount' | 'refusedCount') =>
+			getCueDailyStats(0).reduce((total, row) => total + row.totals[key], 0);
+		expect(sum('occurrences')).toBe(3);
+		expect(sum('successCount')).toBe(1);
+		expect(sum('failureCount')).toBe(1);
+		expect(sum('refusedCount')).toBe(1);
+		expect(
+			getCueDailyProfiles(0)[0].slowest.find((run) => run.eventId === 'refused')
+		).toMatchObject({ refusal: 'model-declined' });
+		expect(before).toEqual([{ date: '2026-06-11', sessionId: 'agent-1', count: 2 }]);
+		expect(getCueAgentTurnDays(0)).toEqual(before);
 	});
 
 	it('adds nothing when it runs again', async () => {
