@@ -1,9 +1,9 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { NodeProps } from 'reactflow';
 import { Zap, Play } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { CUE_COLOR, type CueEventType } from '../../../../shared/cue-pipeline-types';
-import { EVENT_COLORS, EVENT_ICONS } from '../cueEventConstants';
+import { EVENT_COLORS, EVENT_ICONS, triggerNodeColors } from '../cueEventConstants';
 import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
 import { PipelineNodeShell } from './PipelineNodeShell';
@@ -44,6 +44,7 @@ export const TriggerNode = memo(function TriggerNode({
 }: NodeProps<TriggerNodeDataProps>) {
 	const theme = data.theme;
 	const color = EVENT_COLORS[data.eventType] ?? CUE_COLOR;
+	const pill = useMemo(() => triggerNodeColors(color, theme?.colors), [color, theme?.colors]);
 	const Icon = EVENT_ICONS[data.eventType] ?? Zap;
 
 	// The fire target is computed ONCE with truthy semantics so an empty-string
@@ -79,9 +80,7 @@ export const TriggerNode = memo(function TriggerNode({
 					boxSizing: 'border-box',
 					flexShrink: 0,
 					cursor: data.isRunning ? 'default' : 'pointer',
-					color: data.isRunning
-						? (theme?.colors.success ?? '#22c55e')
-						: `${theme?.colors.success ?? '#22c55e'}90`,
+					color: data.isRunning ? pill.running : pill.play,
 					padding: 4,
 					borderRadius: 4,
 					border: 'none',
@@ -89,11 +88,10 @@ export const TriggerNode = memo(function TriggerNode({
 					transition: 'color 0.15s',
 				}}
 				onMouseEnter={(e) => {
-					if (!data.isRunning) e.currentTarget.style.color = theme?.colors.success ?? '#22c55e';
+					if (!data.isRunning) e.currentTarget.style.color = pill.running;
 				}}
 				onMouseLeave={(e) => {
-					if (!data.isRunning)
-						e.currentTarget.style.color = `${theme?.colors.success ?? '#22c55e'}90`;
+					if (!data.isRunning) e.currentTarget.style.color = pill.play;
 				}}
 				title={data.isRunning ? 'Running…' : 'Run now'}
 			>
@@ -111,7 +109,7 @@ export const TriggerNode = memo(function TriggerNode({
 				height: 18,
 				borderRadius: 9,
 				backgroundColor: color,
-				color: '#fff',
+				color: pill.onAccent,
 				fontSize: 10,
 				fontWeight: 700,
 				display: 'flex',
@@ -132,7 +130,7 @@ export const TriggerNode = memo(function TriggerNode({
 			accentColor={color}
 			theme={theme}
 			selected={selected}
-			variant="pill"
+			pill={pill}
 			compositeId={data.compositeId}
 			onConfigure={data.onConfigure}
 			policyViolations={data.policyViolations}
@@ -140,10 +138,10 @@ export const TriggerNode = memo(function TriggerNode({
 			badges={fanOutBadge}
 		>
 			<div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-				<Icon size={14} style={{ color, flexShrink: 0 }} />
+				<Icon size={14} style={{ color: pill.label, flexShrink: 0 }} />
 				<span
 					style={{
-						color,
+						color: pill.label,
 						fontSize: 12,
 						fontWeight: 600,
 						whiteSpace: 'nowrap',
@@ -156,7 +154,7 @@ export const TriggerNode = memo(function TriggerNode({
 			{data.configSummary && (
 				<span
 					style={{
-						color: theme?.colors.textDim ?? '#9ca3af',
+						color: pill.summary,
 						fontSize: 10,
 						marginTop: 2,
 						whiteSpace: 'nowrap',

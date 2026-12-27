@@ -335,39 +335,39 @@ export function NotificationsPanel({
 									{testError}
 								</p>
 							)}
-							<p className="text-xs opacity-50 mt-2" style={{ color: theme.colors.textDim }}>
+							<p className="text-xs opacity-70 mt-2">
 								Command that accepts text via stdin. Chain multiple commands using pipes (e.g.,{' '}
 								<code
 									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
+									style={{ backgroundColor: theme.colors.bgMain }}
 								>
 									cmd1 | cmd2
 								</code>
 								) to mix and match tools. Default TTS examples:{' '}
 								<code
 									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
+									style={{ backgroundColor: theme.colors.bgMain }}
 								>
 									say
 								</code>{' '}
 								(macOS),{' '}
 								<code
 									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
+									style={{ backgroundColor: theme.colors.bgMain }}
 								>
 									espeak
 								</code>{' '}
 								(Linux),{' '}
 								<code
 									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
+									style={{ backgroundColor: theme.colors.bgMain }}
 								>
 									festival --tts
 								</code>
 								. You can also use non-TTS commands or combine them, e.g.,{' '}
 								<code
 									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
+									style={{ backgroundColor: theme.colors.bgMain }}
 								>
 									tee ~/log.txt | say
 								</code>{' '}
@@ -499,7 +499,7 @@ export function NotificationsPanel({
 									{idleTestError}
 								</p>
 							)}
-							<p className="text-xs opacity-50 mt-2" style={{ color: theme.colors.textDim }}>
+							<p className="text-xs opacity-70 mt-2">
 								Runs when all agents finish and no Auto Run is active.
 								{maestroCueEnabled && " Cue tasks don't count as activity."} The command receives
 								&quot;Maestro is idle&quot; via stdin.
@@ -531,7 +531,7 @@ export function NotificationsPanel({
 					onChange={setToastDuration}
 					theme={theme}
 				/>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-70 mt-2">
 					How long toast notifications remain on screen. "Off" hides in-app floating toasts. "Never"
 					means they stay until manually dismissed. Either way, every notification is kept in the
 					notification center (the bell in the header). OS and custom notifications are controlled
@@ -553,7 +553,7 @@ export function NotificationsPanel({
 					onChange={setToastPosition}
 					theme={theme}
 				/>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-70 mt-2">
 					Which corner toast notifications appear in. Bottom corners stack upward; top corners stack
 					downward. In a bottom corner, toasts rise above the message input instead of covering it.
 				</p>
@@ -573,7 +573,7 @@ export function NotificationsPanel({
 					onChange={setToastWidth}
 					theme={theme}
 				/>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-70 mt-2">
 					How wide toast notifications render in the corner. Small is the default compact size;
 					Large is roughly 1.8&times; wider. Dynamic matches the width of the side bar on the
 					toast&apos;s side (Right Bar or Left Bar) and tracks it as you resize the panel.
@@ -581,30 +581,24 @@ export function NotificationsPanel({
 			</div>
 
 			{/* Info about when notifications are triggered */}
-			<div
-				className="p-3 rounded-lg"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					border: `1px solid ${theme.colors.border}`,
-				}}
-			>
-				<div className="text-xs font-medium mb-2" style={{ color: theme.colors.textMain }}>
+			<SectionCard theme={theme} className="text-xs">
+				<div className="font-medium mb-2" style={{ color: theme.colors.textMain }}>
 					When are notifications triggered?
 				</div>
-				<ul className="text-xs opacity-70 space-y-1" style={{ color: theme.colors.textDim }}>
+				<ul className="opacity-70 space-y-1">
 					<li>• When an AI task completes (Custom Notification)</li>
 					<li>• When an agent finishes a turn (Speak When an Agent Finishes)</li>
 					<li>• When all agents and Auto Runs finish (Idle Notification)</li>
 				</ul>
 				<div
-					className="text-xs opacity-60 mt-3 pt-3"
-					style={{ color: theme.colors.textDim, borderTop: `1px solid ${theme.colors.border}` }}
+					className="opacity-70 mt-3 pt-3"
+					style={{ borderTop: `1px solid ${theme.colors.border}` }}
 				>
 					<strong>Tip:</strong> The default Command Chain uses TTS (text-to-speech), but you can
 					leverage any notification stack you prefer. Chain commands together with pipes to mix and
 					match - for example, log to a file while also speaking aloud.
 				</div>
-			</div>
+			</SectionCard>
 
 			{/* Notification center - last: an opt-in inbox layered on the toasts above */}
 			<div data-setting-id="notifications-center">

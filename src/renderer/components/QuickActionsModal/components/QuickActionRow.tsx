@@ -1,6 +1,7 @@
 import type React from 'react';
 import { memo, useState } from 'react';
 import { Bot } from 'lucide-react';
+import { readableTextOn, transparentize } from '../../../../shared/colorContrast';
 import type { Theme } from '../../../types';
 import { ShortcutKeys } from '../../ui/ShortcutHint';
 import { getStatusColor } from '../../../utils/theme';
@@ -40,9 +41,11 @@ export const QuickActionRow = memo(function QuickActionRow({
 				backgroundColor: isSelected
 					? theme.colors.accent
 					: isHovered
-						? `${theme.colors.accent}1a`
+						? transparentize(theme.colors.accent, theme.colors.bgActivity, 0.1)
 						: 'transparent',
-				color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
+				color: isSelected
+					? readableTextOn(theme.colors.accentForeground, [theme.colors.accent])
+					: theme.colors.textMain,
 			}}
 		>
 			{showNumber ? (
@@ -85,7 +88,10 @@ export const QuickActionRow = memo(function QuickActionRow({
 					/>
 				) : (
 					action.subtext && (
-						<span className={`text-2xs ${isSelected ? 'opacity-85' : 'opacity-60'}`}>
+						<span
+							className="text-2xs"
+							style={{ color: isSelected || isHovered ? 'inherit' : theme.colors.textDim }}
+						>
 							{action.subtext}
 						</span>
 					)

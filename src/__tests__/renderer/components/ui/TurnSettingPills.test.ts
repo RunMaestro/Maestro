@@ -7,11 +7,15 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { composerToggleStyle } from '../../../../renderer/components/ChatComposer/composerToggle';
 import {
+	turnPillStyles,
 	TurnSettingPills,
 	type TurnSettingPillsProps,
 } from '../../../../renderer/components/ui/TurnSettingPills';
 import { queuedAutoTurnStamp } from '../../../../shared/autoTurn';
+import { AA_CONTRAST, contrastRatio, hexToRgb } from '../../../../shared/colorContrast';
+import { THEMES } from '../../../../shared/themes';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 function pillOrder(props: Omit<TurnSettingPillsProps, 'theme'>): string[] {
@@ -20,6 +24,35 @@ function pillOrder(props: Omit<TurnSettingPillsProps, 'theme'>): string[] {
 	);
 	return [...html.matchAll(/data-testid="turn-([a-z-]+)-pill"/g)].map((match) => match[1]);
 }
+
+it('keeps turn labels readable on their own fill across transcript and queue backgrounds', () => {
+	for (const { id, colors } of Object.values(THEMES)) {
+		for (const [role, { color, backgroundColor }] of Object.entries(turnPillStyles(colors))) {
+			// Unparseable or translucent colors would silently score 21 in contrastRatio.
+			expect(hexToRgb(color), `${id} ${role} text`).not.toBeNull();
+			expect(hexToRgb(backgroundColor), `${id} ${role} fill`).not.toBeNull();
+			expect(contrastRatio(color, backgroundColor), `${id} ${role}`).toBeGreaterThanOrEqual(
+				AA_CONTRAST
+			);
+		}
+	}
+});
+
+it('keeps composer controls readable in every mode on both composer surfaces', () => {
+	for (const { id, colors } of Object.values(THEMES)) {
+		for (const mode of ['standard', 'full', 'readonly', 'off', 'on', 'sticky'] as const) {
+			const style = composerToggleStyle(colors, mode);
+			for (const surface of [colors.bgMain, colors.bgSidebar]) {
+				const fill = style.backgroundColor ?? surface;
+				expect(hexToRgb(fill), `${id} ${mode} fill`).not.toBeNull();
+				expect(hexToRgb(style.color), `${id} ${mode} text`).not.toBeNull();
+				expect(contrastRatio(style.color, fill), `${id} ${mode}`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
+		}
+	}
+});
 
 describe('TurnSettingPills order', () => {
 	it('leads with the provider in the transcript', () => {

@@ -47,7 +47,7 @@ import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
-import { TurnSettingPills } from '../../ui/TurnSettingPills';
+import { turnPillStyles, TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
 import { isWebKitEngine } from '../../../utils/platformUtils';
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
@@ -1405,11 +1405,7 @@ const LogItemInner = memo(
 										return (
 											<span
 												className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-												style={{
-													backgroundColor: `${theme.colors.accent}20`,
-													color: theme.colors.accent,
-													opacity: 0.7,
-												}}
+												style={turnPillStyles(theme.colors).accent}
 												title={title}
 											>
 												{label}

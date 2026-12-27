@@ -39,8 +39,33 @@ import { memo } from 'react';
 import { Gauge, Sparkles } from 'lucide-react';
 import type { Theme } from '../../types';
 import { autoTurnDetail, autoTurnLabel, type AutoTurnStamp } from '../../../shared/autoTurn';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type { ToolType } from '../../../shared/types';
+
+function pillStyle(tint: string, base: string) {
+	// An opaque tint keeps the contrast independent of the card behind it.
+	const backgroundColor = transparentize(tint, base, 0.12);
+	return { backgroundColor, color: readableTextOn(tint, [backgroundColor]) };
+}
+
+// Share the contrast calculation across every message using the same palette.
+const stylesByPalette = new WeakMap<
+	Theme['colors'],
+	Record<'accent' | 'warning', ReturnType<typeof pillStyle>>
+>();
+
+export function turnPillStyles(colors: Theme['colors']) {
+	let styles = stylesByPalette.get(colors);
+	if (!styles) {
+		styles = {
+			accent: pillStyle(colors.accent, colors.bgMain),
+			warning: pillStyle(colors.warning, colors.bgMain),
+		};
+		stylesByPalette.set(colors, styles);
+	}
+	return styles;
+}
 
 export interface TurnSettingPillsProps {
 	theme: Theme;
@@ -69,14 +94,11 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 }: TurnSettingPillsProps) {
 	if (!provider && !model && !effort && !runOn && !auto) return null;
 
+	const styles = turnPillStyles(theme.colors);
 	const providerPill = provider && (
 		<span
 			className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-			style={{
-				backgroundColor: `${theme.colors.accent}20`,
-				color: theme.colors.accent,
-				opacity: 0.7,
-			}}
+			style={styles.accent}
 			title={`Provider: ${getAgentDisplayName(provider)}`}
 			data-testid="turn-provider-pill"
 			data-turn-setting-pill
@@ -91,11 +113,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 			{auto && (
 				<span
 					className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded max-w-[20rem]"
-					style={{
-						backgroundColor: `${theme.colors.accent}20`,
-						color: theme.colors.accent,
-						opacity: 0.7,
-					}}
+					style={styles.accent}
 					title={autoTurnDetail(auto)}
 					data-testid="turn-auto-pill"
 					data-turn-setting-pill
@@ -107,11 +125,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 			{!auto && runOn && (
 				<span
 					className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded max-w-[16rem]"
-					style={{
-						backgroundColor: `${theme.colors.accent}20`,
-						color: theme.colors.accent,
-						opacity: 0.7,
-					}}
+					style={styles.accent}
 					title={`Ran on: ${runOn}`}
 					data-testid="turn-run-on-pill"
 					data-turn-setting-pill
@@ -123,11 +137,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 			{!auto && !runOn && model && (
 				<span
 					className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded max-w-[12rem]"
-					style={{
-						backgroundColor: `${theme.colors.accent}20`,
-						color: theme.colors.accent,
-						opacity: 0.7,
-					}}
+					style={styles.accent}
 					title={`Model: ${model}`}
 					data-testid="turn-model-pill"
 					data-turn-setting-pill
@@ -139,11 +149,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 			{effort && (
 				<span
 					className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded max-w-[12rem]"
-					style={{
-						backgroundColor: `${theme.colors.warning}20`,
-						color: theme.colors.warning,
-						opacity: 0.7,
-					}}
+					style={styles.warning}
 					title={`Effort: ${effort}`}
 					data-testid="turn-effort-pill"
 					data-turn-setting-pill

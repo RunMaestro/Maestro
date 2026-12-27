@@ -113,13 +113,18 @@ export function adjustBrightness(hex: string, percent: number): string {
 	return `#${toHex(adjust(rgb.r))}${toHex(adjust(rgb.g))}${toHex(adjust(rgb.b))}`;
 }
 
+/** RGB of any color {@link cssColorToHex} can read, so an imported `rgb()` theme is measured too. */
+function opaqueRgb(color: string): ReturnType<typeof hexToRgb> {
+	return hexToRgb(cssColorToHex(color) ?? color);
+}
+
 /**
  * Mix two colors. `ratio` is how much of `color2` ends up in the result
  * (0 = all `color1`, 1 = all `color2`).
  */
 export function blendColors(color1: string, color2: string, ratio: number): string {
-	const rgb1 = hexToRgb(color1);
-	const rgb2 = hexToRgb(color2);
+	const rgb1 = opaqueRgb(color1);
+	const rgb2 = opaqueRgb(color2);
 	if (!rgb1 || !rgb2) return color1;
 
 	const mix = (a: number, b: number) => Math.round(a * (1 - ratio) + b * ratio);
@@ -139,8 +144,8 @@ export function transparentize(color: string, bgColor: string, alpha: number): s
  * WCAG relative luminance of an sRGB color (0 = black, 1 = white).
  * Returns null when the color can't be parsed.
  */
-export function relativeLuminance(hex: string): number | null {
-	const rgb = hexToRgb(hex);
+export function relativeLuminance(color: string): number | null {
+	const rgb = opaqueRgb(color);
 	if (!rgb) return null;
 
 	return (
@@ -203,6 +208,16 @@ export function readableTextOn(
 	}
 	return towardWhite ? '#ffffff' : '#000000';
 }
+
+/** Keep the pill tint opaque and readable when its underlying surface is known. */
+export const tintedPillColors = (color: string, surface?: string) => {
+	const bg = surface ? transparentize(color, surface, 0x20 / 255) : color + '20';
+	return {
+		bg,
+		text: surface ? readableTextOn(color, [bg]) : color,
+		border: color + '40',
+	};
+};
 
 export type StatusColorRole = 'success' | 'warning' | 'error';
 

@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, type KeyboardEvent } from 'react';
 import { revealActiveProps, useRevealActiveItem } from '../../../../hooks/ui';
 import type { UsageDashboardViewMode as ViewMode } from '../../../../types';
+import { MODAL_TAB_CLASS, modalTabStyle } from '../../../ui/ModalTabStrip';
 import type { UsageDashboardTab, UsageDashboardModalProps } from '../types';
 
 interface UsageDashboardTabsProps {
@@ -31,7 +32,7 @@ export const UsageDashboardTabs = forwardRef<HTMLDivElement, UsageDashboardTabsP
 				ref={setStrip}
 				// The strip scrolls sideways rather than wrapping: seven tabs do not fit
 				// a phone, and a wrapped tab row put "Agent Overview" on two lines.
-				className="px-6 py-2 border-b flex items-center gap-1 flex-shrink-0 outline-none overflow-x-auto no-scrollbar"
+				className="px-6 py-2 border-b flex items-center gap-1 flex-shrink-0 focus-ring-inset overflow-x-auto no-scrollbar"
 				style={{ borderColor: theme.colors.border }}
 				role="tablist"
 				aria-label="Dashboard view modes"
@@ -44,21 +45,8 @@ export const UsageDashboardTabs = forwardRef<HTMLDivElement, UsageDashboardTabsP
 						key={tab.value}
 						{...revealActiveProps(viewMode === tab.value)}
 						onClick={() => switchViewMode(tab.value)}
-						className="px-4 py-2 rounded-lg text-sm font-medium transition-colors outline-none whitespace-nowrap shrink-0"
-						style={{
-							backgroundColor: viewMode === tab.value ? `${theme.colors.accent}20` : 'transparent',
-							color: viewMode === tab.value ? theme.colors.accent : theme.colors.textDim,
-						}}
-						onMouseEnter={(event) => {
-							if (viewMode !== tab.value) {
-								event.currentTarget.style.backgroundColor = `${theme.colors.accent}10`;
-							}
-						}}
-						onMouseLeave={(event) => {
-							if (viewMode !== tab.value) {
-								event.currentTarget.style.backgroundColor = 'transparent';
-							}
-						}}
+						className={`${MODAL_TAB_CLASS} px-4 py-2 text-sm`}
+						style={modalTabStyle(theme.colors, viewMode === tab.value, theme.colors.bgActivity)}
 						role="tab"
 						aria-selected={viewMode === tab.value}
 						aria-controls={`tabpanel-${tab.value}`}

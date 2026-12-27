@@ -17,7 +17,7 @@
 import { memo, type ReactNode } from 'react';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../../shared/serializeError';
-import { transparentize } from '../../../shared/colorContrast';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 
 export interface DashboardPanelStateProps {
 	theme: Theme;
@@ -42,13 +42,22 @@ export interface DashboardPanelStateProps {
 	children?: ReactNode;
 }
 
-function RetryButton({ theme, onRetry }: { theme: Theme; onRetry: () => void }) {
+export function RetryButton({
+	theme,
+	onRetry,
+	className = 'px-3 py-1 text-xs',
+}: {
+	theme: Theme;
+	onRetry: () => void;
+	className?: string;
+}) {
+	const { accent, accentForeground } = theme.colors;
 	return (
 		<button
 			type="button"
 			onClick={onRetry}
-			className="px-3 py-1 rounded text-xs"
-			style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+			className={`shrink-0 whitespace-nowrap rounded ${className}`}
+			style={{ backgroundColor: accent, color: readableTextOn(accentForeground, [accent]) }}
 		>
 			Retry
 		</button>

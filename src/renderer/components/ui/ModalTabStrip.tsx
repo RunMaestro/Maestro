@@ -27,6 +27,7 @@
  */
 
 import { useCallback, useEffect, useState, type ComponentType, type KeyboardEvent } from 'react';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 import { CountBadge } from './CountBadge';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
@@ -91,6 +92,25 @@ export function tabPanelProps(
 		id: panelElementId(idPrefix, id),
 		role: 'tabpanel',
 		'aria-labelledby': tabElementId(idPrefix, id),
+	};
+}
+
+// Usage has its own keyboard model. Share the appearance without changing which
+// element takes focus. An inset hover edge leaves the text contrast intact.
+export const MODAL_TAB_CLASS =
+	'rounded-lg font-medium whitespace-nowrap shrink-0 focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]';
+
+export function modalTabStyle(
+	colors: Theme['colors'],
+	selected: boolean,
+	surface = colors.bgSidebar
+) {
+	if (!selected) return { color: colors.textDim };
+	const backgroundColor = transparentize(colors.accent, surface, 0.125);
+	return {
+		backgroundColor,
+		color: readableTextOn(colors.accent, [backgroundColor]),
+		boxShadow: 'inset 0 -2px currentColor',
 	};
 }
 
@@ -177,21 +197,12 @@ export function ModalTabStrip<Id extends string>({
 						aria-controls={panelElementId(idPrefix, tab.id)}
 						tabIndex={selected ? 0 : -1}
 						onClick={() => onChange(tab.id)}
-						className={`relative flex items-center rounded-lg font-medium transition-colors outline-none whitespace-nowrap shrink-0 focus-visible:ring-2 ${
+						className={`${MODAL_TAB_CLASS} relative flex items-center ${
 							compact
 								? 'flex-1 justify-center gap-1.5 px-2 py-1.5 mb-1.5 text-xs'
 								: 'gap-2 px-4 py-2 mb-2 text-sm'
 						}`}
-						style={{
-							backgroundColor: selected ? `${theme.colors.accent}20` : 'transparent',
-							color: selected ? theme.colors.accent : theme.colors.textDim,
-						}}
-						onMouseEnter={(event) => {
-							if (!selected) event.currentTarget.style.backgroundColor = `${theme.colors.accent}10`;
-						}}
-						onMouseLeave={(event) => {
-							if (!selected) event.currentTarget.style.backgroundColor = 'transparent';
-						}}
+						style={modalTabStyle(theme.colors, selected)}
 						data-testid={`${idPrefix}-tab-${tab.id}`}
 					>
 						{Icon && <Icon className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} flex-shrink-0`} />}
@@ -208,7 +219,6 @@ export function ModalTabStrip<Id extends string>({
 							tab.count !== undefined && (
 								<span
 									className={`${compact ? 'text-[10px]' : 'text-xs'} tabular-nums`}
-									style={{ color: theme.colors.textDim }}
 									data-testid={`${idPrefix}-tab-${tab.id}-count`}
 								>
 									{tab.count}

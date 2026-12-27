@@ -19,6 +19,8 @@ import {
 	type ModalTab,
 } from '../../../../renderer/components/ui/ModalTabStrip';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 
 type Id = 'general' | 'provider' | 'ssh';
 
@@ -52,6 +54,33 @@ const pressCycle = (key: '[' | ']', extra: Partial<KeyboardEventInit> = {}) =>
 	});
 
 describe('ModalTabStrip', () => {
+	it('keeps selected labels and counts readable when selection moves under the pointer', () => {
+		const props = {
+			tabs: [...TABS, { id: 'more', label: 'More', count: 12 }],
+			onChange: vi.fn(),
+			label: 'Settings',
+			idPrefix: 'settings',
+		};
+		const { rerender } = render(
+			<ModalTabStrip {...props} theme={THEMES.dracula} activeTab="general" />
+		);
+		const tab = screen.getByTestId('settings-tab-more');
+		const count = screen.getByTestId('settings-tab-more-count');
+		for (const theme of Object.values(THEMES)) {
+			rerender(<ModalTabStrip {...props} theme={theme} activeTab="general" />);
+			fireEvent.mouseEnter(tab);
+			rerender(<ModalTabStrip {...props} theme={theme} activeTab="more" />);
+			fireEvent.mouseLeave(tab);
+			const fill = cssColorToHex(getComputedStyle(tab).backgroundColor);
+			if (!fill) throw new Error(`Expected a stable opaque selection in ${theme.id}`);
+			for (const element of [tab, count]) {
+				const ink = cssColorToHex(getComputedStyle(element).color);
+				if (!ink) throw new Error(`Expected opaque text in ${theme.id}`);
+				expect(contrastRatio(ink, fill), theme.id).toBeGreaterThanOrEqual(AA_CONTRAST);
+			}
+		}
+	});
+
 	it('renders a labelled tablist with one tab per entry', () => {
 		renderStrip('general');
 		expect(screen.getByRole('tablist', { name: 'Agent settings' })).toBeInTheDocument();

@@ -16,6 +16,7 @@ import {
 	Minimize2,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { composerToggleClass, composerToggleStyle } from './ChatComposer/composerToggle';
 import type { Theme, ThinkingMode, Session, Group } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
@@ -583,7 +584,7 @@ export function PromptComposerModal({
 					<span className="font-medium" style={{ color: theme.colors.textMain }}>
 						Prompt Composer
 					</span>
-					<span className="text-sm opacity-60" style={{ color: theme.colors.textDim }}>
+					<span className="text-sm" style={{ color: theme.colors.textDim }}>
 						- {sessionName}
 					</span>
 				</div>
@@ -768,7 +769,7 @@ export function PromptComposerModal({
 
 			{/* Footer */}
 			<div
-				className="flex items-center justify-between px-4 py-3 border-t"
+				className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 py-3 border-t"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				{/* Left side: stats and image button */}
@@ -776,13 +777,15 @@ export function PromptComposerModal({
 					{/* Image attachment button */}
 					{setStagedImages && (
 						<>
-							<button
+							<GhostIconButton
 								onClick={() => fileInputRef.current?.click()}
-								className="p-1.5 rounded hover:bg-white/10 transition-colors opacity-60 hover:opacity-100"
+								padding="p-1.5"
+								color={theme.colors.textDim}
+								ariaLabel="Attach Image"
 								title="Attach Image"
 							>
-								<ImageIcon className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-							</button>
+								<ImageIcon className="w-4 h-4" />
+							</GhostIconButton>
 							<input
 								ref={fileInputRef}
 								type="file"
@@ -793,28 +796,24 @@ export function PromptComposerModal({
 							/>
 						</>
 					)}
-					<div className="text-xs flex items-center gap-3" style={{ color: theme.colors.textDim }}>
+					<div
+						className="text-xs flex items-center gap-3 whitespace-nowrap"
+						style={{ color: theme.colors.textDim }}
+					>
 						<span>{value.length} characters</span>
 						<span>~{tokenCount.toLocaleString('en-US')} tokens</span>
 					</div>
 				</div>
 
-				{/* Right side: toggles and send button */}
-				<div className="flex items-center gap-2">
+				{/* Wrap between controls at the minimum width, keeping each label intact. */}
+				<div className="ml-auto flex flex-wrap items-center justify-end gap-2">
 					{/* Save to History toggle */}
 					{onToggleTabSaveToHistory && (
 						<button
 							onClick={onToggleTabSaveToHistory}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-								tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
-							}`}
-							style={{
-								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
-								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
-								border: tabSaveToHistory
-									? `1px solid ${theme.colors.accent}50`
-									: '1px solid transparent',
-							}}
+							aria-pressed={tabSaveToHistory}
+							className={`${composerToggleClass} px-2 py-1`}
+							style={composerToggleStyle(theme.colors, tabSaveToHistory ? 'on' : 'off')}
 							title={`Save to History (${formatShortcutKeys(['Meta', 's'])}) - Synopsis added after each completion`}
 						>
 							<History className="w-3 h-3" />
@@ -826,16 +825,9 @@ export function PromptComposerModal({
 					{onToggleTabReadOnlyMode && (
 						<button
 							onClick={onToggleTabReadOnlyMode}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-								tabReadOnlyMode ? '' : 'opacity-40 hover:opacity-70'
-							}`}
-							style={{
-								backgroundColor: tabReadOnlyMode ? `${theme.colors.warning}25` : 'transparent',
-								color: tabReadOnlyMode ? theme.colors.warning : theme.colors.textDim,
-								border: tabReadOnlyMode
-									? `1px solid ${theme.colors.warning}50`
-									: '1px solid transparent',
-							}}
+							aria-pressed={tabReadOnlyMode}
+							className={`${composerToggleClass} px-2 py-1`}
+							style={composerToggleStyle(theme.colors, tabReadOnlyMode ? 'readonly' : 'standard')}
 							title={
 								agentId
 									? getReadOnlyModeTooltip(agentId)
@@ -851,29 +843,9 @@ export function PromptComposerModal({
 					{supportsThinking && onToggleTabShowThinking && (
 						<button
 							onClick={onToggleTabShowThinking}
-							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
-							}`}
-							style={{
-								backgroundColor:
-									tabShowThinking === 'sticky'
-										? `${theme.colors.warning}30`
-										: tabShowThinking === 'on'
-											? `${theme.colors.accentText}25`
-											: 'transparent',
-								color:
-									tabShowThinking === 'sticky'
-										? theme.colors.warning
-										: tabShowThinking === 'on'
-											? theme.colors.accentText
-											: theme.colors.textDim,
-								border:
-									tabShowThinking === 'sticky'
-										? `1px solid ${theme.colors.warning}50`
-										: tabShowThinking === 'on'
-											? `1px solid ${theme.colors.accentText}50`
-											: '1px solid transparent',
-							}}
+							aria-pressed={tabShowThinking !== 'off'}
+							className={`${composerToggleClass} px-2 py-1`}
+							style={composerToggleStyle(theme.colors, tabShowThinking)}
 							title={
 								tabShowThinking === 'off'
 									? 'Show Thinking - Click to stream AI reasoning'
@@ -905,11 +877,12 @@ export function PromptComposerModal({
 					{onToggleEnterToSend && (
 						<button
 							onClick={onToggleEnterToSend}
-							className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
+							className="flex items-center gap-1 text-2xs whitespace-nowrap px-2 py-1 rounded focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]"
+							style={{ color: theme.colors.textDim }}
 							title={formatEnterToSendTooltip(enterToSend)}
 						>
-							<Keyboard className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-							<span style={{ color: theme.colors.textDim }}>{formatEnterToSend(enterToSend)}</span>
+							<Keyboard className="w-3 h-3" />
+							<span>{formatEnterToSend(enterToSend)}</span>
 						</button>
 					)}
 
@@ -917,7 +890,7 @@ export function PromptComposerModal({
 					<button
 						onClick={handleSend}
 						disabled={!value.trim()}
-						className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ml-2"
+						className="flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2 rounded-lg font-medium transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ml-2"
 						style={{
 							backgroundColor: theme.colors.accent,
 							color: theme.colors.accentForeground,

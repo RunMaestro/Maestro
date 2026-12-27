@@ -36,7 +36,12 @@ import {
 	Undo2,
 } from 'lucide-react';
 import type { Group, Session, Theme } from '../../types';
-import { ContextMenu, ContextMenuFlyout, useFlyoutSubmenu } from '../ui/ContextMenu';
+import {
+	ContextMenu,
+	ContextMenuFlyout,
+	ContextMenuItem,
+	useFlyoutSubmenu,
+} from '../ui/ContextMenu';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
@@ -1039,18 +1044,16 @@ export function SessionContextMenu({
 				<>
 					<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
 					{onDeleteWorktree && (
-						<button
-							type="button"
+						<ContextMenuItem
+							theme={theme}
+							tone="danger"
+							icon={<Trash2 className="w-3.5 h-3.5" />}
+							label="Remove Worktree"
 							onClick={() => {
 								onDeleteWorktree();
 								onDismiss();
 							}}
-							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-							style={{ color: theme.colors.error }}
-						>
-							<Trash2 className="w-3.5 h-3.5" />
-							Remove Worktree
-						</button>
+						/>
 					)}
 				</>
 			)}
@@ -1090,18 +1093,16 @@ export function SessionContextMenu({
 											Restore Thread
 										</button>
 									)}
-									<button
-										type="button"
+									<ContextMenuItem
+										theme={theme}
+										tone="danger"
+										icon={<Trash2 className="w-3.5 h-3.5" />}
+										label="Delete Thread Permanently"
 										onClick={() => {
 											onDelete();
 											onDismiss();
 										}}
-										className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-										style={{ color: theme.colors.error }}
-									>
-										<Trash2 className="w-3.5 h-3.5" />
-										Delete Thread Permanently
-									</button>
+									/>
 								</>
 							) : (
 								<button
@@ -1127,18 +1128,16 @@ export function SessionContextMenu({
 							)}
 						</>
 					) : (
-						<button
-							type="button"
+						<ContextMenuItem
+							theme={theme}
+							tone="danger"
+							icon={<Trash2 className="w-3.5 h-3.5" />}
+							label="Remove Agent"
 							onClick={() => {
 								onDelete();
 								onDismiss();
 							}}
-							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-							style={{ color: theme.colors.error }}
-						>
-							<Trash2 className="w-3.5 h-3.5" />
-							Remove Agent
-						</button>
+						/>
 					)}
 				</>
 			)}

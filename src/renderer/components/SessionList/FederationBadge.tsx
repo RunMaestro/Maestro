@@ -212,7 +212,16 @@ export const FederationBadge = memo(function FederationBadge({
 				label={copy.label}
 				theme={theme}
 				color={color}
-				style={copy.unreachable ? { textDecoration: 'line-through' } : undefined}
+				style={
+					mode.kind === 'local'
+						? {
+								backgroundColor: theme.colors.bgMain,
+								boxShadow: `inset 0 0 0 1px ${theme.colors.border}`,
+							}
+						: copy.unreachable
+							? { textDecoration: 'line-through' }
+							: undefined
+				}
 				testId={`federation-badge-${mode.kind}`}
 			/>
 		</HoverTooltip>

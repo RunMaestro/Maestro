@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AgentModePill } from '../../../../renderer/components/SessionList/AgentModePill';
 import { useSshOutageStore } from '../../../../renderer/stores/sshOutageStore';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 
 const session = {
 	id: 'agent-1',
@@ -29,6 +31,20 @@ afterEach(() => {
 });
 
 describe('AgentModePill', () => {
+	it('keeps Local readable independently of the selection color behind it', () => {
+		const local = { id: 'local' };
+		const { rerender } = render(<AgentModePill theme={THEMES.dracula} session={local} />);
+		for (const theme of Object.values(THEMES)) {
+			rerender(<AgentModePill theme={theme} session={local} />);
+			const badge = screen.getByTestId('federation-badge-local');
+			const { color, backgroundColor } = getComputedStyle(badge);
+			const text = cssColorToHex(color);
+			const fill = cssColorToHex(backgroundColor);
+			if (!text || !fill) throw new Error(`Expected opaque Local colors in ${theme.id}`);
+			expect(contrastRatio(text, fill), theme.id).toBeGreaterThanOrEqual(AA_CONTRAST);
+		}
+	});
+
 	it('shows the amber, unstruck chip while the remote is reachable', () => {
 		render(<AgentModePill theme={mockTheme} session={session} />);
 		const badge = screen.getByTestId('federation-badge-ssh');

@@ -77,6 +77,15 @@ describe('colorContrast', () => {
 			expect(blendColors('#000000', '#ffffff', 0.5)).toBe('#808080');
 		});
 
+		it('measures and mixes an rgb() color as its hex twin', () => {
+			// An imported theme may carry rgb(). Unread, its tint came back as the bare
+			// background and any text on it passed as readable.
+			const rgb = 'rgb(40, 42, 54)';
+			expect(relativeLuminance(rgb)).toBe(relativeLuminance('#282a36'));
+			expect(transparentize('#bd93f9', rgb, 0.12)).toBe(transparentize('#bd93f9', '#282a36', 0.12));
+			expect(contrastRatio('#282a36', rgb)).toBeCloseTo(1, 5);
+		});
+
 		it('flattens a tint over a background', () => {
 			// 20% white over black is the same as blending black -> white at 0.2.
 			expect(transparentize('#ffffff', '#000000', 0.2)).toBe(

@@ -38,6 +38,8 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
+import { AA_LARGE_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
+import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -73,6 +75,9 @@ interface HamburgerMenuContentProps {
 /** One clickable row of the menu: icon, label, description, and a trailing hint. */
 interface MenuRowProps {
 	theme: Theme;
+	labelColor: string;
+	descriptionColor: string;
+	iconColor: string;
 	icon: LucideIcon;
 	label: string;
 	description: ReactNode;
@@ -90,6 +95,9 @@ interface MenuRowProps {
 
 function MenuRow({
 	theme,
+	labelColor,
+	descriptionColor,
+	iconColor,
 	icon: Icon,
 	label,
 	description,
@@ -101,7 +109,7 @@ function MenuRow({
 	testId,
 }: MenuRowProps) {
 	const labelText = (
-		<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+		<div className="text-sm font-medium truncate" title={label} style={{ color: labelColor }}>
 			{label}
 		</div>
 	);
@@ -109,13 +117,13 @@ function MenuRow({
 		<button
 			data-testid={testId}
 			onClick={onSelect}
-			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors text-left focus-ring-inset"
 		>
-			<span className="relative">
-				<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
+			<span className="relative shrink-0">
+				<Icon className="w-5 h-5" style={{ color: iconColor }} />
 				{iconBadge}
 			</span>
-			<div className="flex-1">
+			<div className="flex-1 min-w-0">
 				{badge ? (
 					<div className="flex items-center gap-1.5">
 						{labelText}
@@ -124,7 +132,7 @@ function MenuRow({
 				) : (
 					labelText
 				)}
-				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+				<div className="text-xs" style={{ color: descriptionColor }}>
 					{description}
 				</div>
 			</div>
@@ -136,7 +144,7 @@ function MenuRow({
 	);
 }
 
-type FeatureEntry = Omit<MenuRowProps, 'theme'>;
+type FeatureEntry = Omit<MenuRowProps, 'theme' | 'labelColor' | 'descriptionColor' | 'iconColor'>;
 
 /**
  * The feature section fills in from whichever Encore Features (plugins) are
@@ -211,7 +219,18 @@ export function HamburgerMenuContent({
 		action();
 		setMenuOpen(false);
 	};
-	const externalLink = <ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />;
+	// Resolve once per menu. The dropdown floats above the sidebar and each
+	// hovered row uses the sidebar fill, which also backs the phone sheet.
+	const surfaces = [getElevatedSurfaceColors(theme.colors).background, theme.colors.bgSidebar];
+	const rowProps = {
+		theme,
+		labelColor: readableTextOn(theme.colors.textMain, surfaces),
+		descriptionColor: readableTextOn(theme.colors.textDim, surfaces),
+		iconColor: readableTextOn(theme.colors.accent, surfaces, AA_LARGE_CONTRAST),
+	};
+	const externalLink = (
+		<ExternalLink className="w-4 h-4 shrink-0" style={{ color: rowProps.descriptionColor }} />
+	);
 
 	const features: FeatureEntry[] = [];
 	if (canOpenComputerHistory(encoreFeatures)) {
@@ -393,7 +412,7 @@ export function HamburgerMenuContent({
 		<div className="p-1">
 			{onNewAgentSession && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Plus}
 					label="New Agent"
 					description="Create a new agent session"
@@ -403,7 +422,7 @@ export function HamburgerMenuContent({
 			)}
 			{openWizard && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Wand2}
 					label="New Agent Wizard"
 					description="Get started with AI"
@@ -412,7 +431,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
@@ -421,7 +440,7 @@ export function HamburgerMenuContent({
 			/>
 			{notificationCenterEnabled && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Bell}
 					label="Notification Center"
 					description="Unread notifications and history"
@@ -431,7 +450,7 @@ export function HamburgerMenuContent({
 			)}
 			{waitingAgentModalCount > 0 && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Bot}
 					label="Agent Modals"
 					description="Reports and forms from your agents"
@@ -449,7 +468,7 @@ export function HamburgerMenuContent({
 			)}
 			{draftCount > 0 && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={PencilLine}
 					label="Draft Messages"
 					description="Review and send unsent drafts"
@@ -467,7 +486,7 @@ export function HamburgerMenuContent({
 			)}
 			{!phone && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Keyboard}
 					label="Keyboard Shortcuts"
 					description="View all available shortcuts"
@@ -476,7 +495,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Cpu}
 				label="Process Monitor"
 				description="View running processes"
@@ -484,7 +503,7 @@ export function HamburgerMenuContent({
 				shortcut={shortcuts.processMonitor?.keys}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={ScanSearch}
 				label="Search"
 				description="Search every agent's conversations"
@@ -492,7 +511,7 @@ export function HamburgerMenuContent({
 				shortcut={shortcuts.recall?.keys}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Settings}
 				label="Settings"
 				description="Configure preferences"
@@ -501,7 +520,7 @@ export function HamburgerMenuContent({
 			/>
 			{!isWebDesktop() && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={KeyRound}
 					label="Sign in Everywhere"
 					description="Provider logins on your SSH hosts"
@@ -510,7 +529,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={ScrollText}
 				label="System Logs"
 				description="View application logs"
@@ -519,11 +538,11 @@ export function HamburgerMenuContent({
 			/>
 			{features.length > 0 && divider}
 			{sortFeatureEntries(features).map((entry) => (
-				<MenuRow key={entry.label} theme={theme} {...entry} />
+				<MenuRow key={entry.label} {...rowProps} {...entry} />
 			))}
 			{divider}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Globe}
 				label="Maestro Website"
 				description="Visit runmaestro.ai"
@@ -531,7 +550,7 @@ export function HamburgerMenuContent({
 				trailing={externalLink}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={BookOpen}
 				label="Documentation"
 				description="See usage docs on docs.runmaestro.ai"
@@ -543,7 +562,7 @@ export function HamburgerMenuContent({
 			    served through the web-desktop bridge. Hide it in that context. */}
 			{!isWebDesktop() && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Download}
 					label="Check for Updates or Rollback"
 					description="Get the latest version, or go back to an earlier one"
@@ -551,7 +570,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Lightbulb}
 				label="Did You Know?"
 				description="Discover a Maestro feature"
@@ -560,7 +579,7 @@ export function HamburgerMenuContent({
 			/>
 			{startTour && !phone && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Compass}
 					label="Introductory Tour"
 					description="Learn how to use Maestro"
@@ -568,7 +587,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Info}
 				label="About Maestro"
 				description="Version, Credits, Stats"
@@ -576,7 +595,7 @@ export function HamburgerMenuContent({
 			/>
 			{webLoginUser && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={LogOut}
 					label={`Sign out (${webLoginUser.displayName})`}
 					description="End this browser's Web Login session"

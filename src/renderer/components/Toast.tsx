@@ -10,6 +10,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
+import { readableTextOn, tintedPillColors } from '../../shared/colorContrast';
 import { getToastWidthDimensions, TOAST_VIEWPORT_GUTTER } from '../../shared/toastWidth';
 import { useMediaPlaybackStore } from '../stores/mediaPlaybackStore';
 import { mediaFloatLaneLift } from '../utils/mediaFloatGeometry';
@@ -194,7 +195,10 @@ const ToastItem = memo(function ToastItem({
 
 	const offscreen = fromLeft ? 'translateX(-100%)' : 'translateX(100%)';
 
-	const getTypeColor = () => toastAccentColor(toast.color, theme);
+	const typeColor = toastAccentColor(toast.color, theme);
+	const { accent, bgSidebar } = theme.colors;
+	const pill = tintedPillColors(accent, bgSidebar);
+	const status = typeColor === accent ? pill : tintedPillColors(typeColor, bgSidebar);
 
 	return (
 		<div
@@ -205,9 +209,10 @@ const ToastItem = memo(function ToastItem({
 			}}
 		>
 			<div
-				className={`flex items-start gap-3 p-4 rounded-lg shadow-lg backdrop-blur-sm ${isClickable ? 'cursor-pointer hover:brightness-110' : ''}`}
+				className={`flex items-start gap-3 p-4 rounded-lg shadow-lg backdrop-blur-sm ${isClickable ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-current' : ''}`}
 				style={{
-					backgroundColor: theme.colors.bgSidebar,
+					backgroundColor: bgSidebar,
+					color: theme.colors.textDim,
 					border: `1px solid ${theme.colors.border}`,
 					...(widthDimensions
 						? {
@@ -222,8 +227,8 @@ const ToastItem = memo(function ToastItem({
 				<div
 					className="flex-shrink-0 p-1 rounded"
 					style={{
-						color: getTypeColor(),
-						backgroundColor: `${getTypeColor()}20`,
+						color: status.text,
+						backgroundColor: status.bg,
 					}}
 				>
 					<ToastIcon color={toast.color} />
@@ -241,10 +246,11 @@ const ToastItem = memo(function ToastItem({
 						>
 							{toast.group && (
 								<span
-									className="px-1.5 py-0.5 rounded"
+									className="px-1.5 py-0.5 rounded truncate"
+									title={toast.group}
 									style={{
-										backgroundColor: theme.colors.accentDim,
-										color: theme.colors.accentText,
+										backgroundColor: pill.bg,
+										color: readableTextOn(theme.colors.accentText, [pill.bg]),
 									}}
 								>
 									{toast.group}
@@ -259,12 +265,12 @@ const ToastItem = memo(function ToastItem({
 								<span
 									className="font-mono px-1.5 py-0.5 rounded-full truncate"
 									style={{
-										backgroundColor: theme.colors.accent + '30',
-										color: theme.colors.accent,
-										border: `1px solid ${theme.colors.accent}50`,
+										backgroundColor: pill.bg,
+										color: pill.text,
+										border: `1px solid ${pill.border}`,
 									}}
 									title={
-										toast.agentSessionId ? `Claude Session: ${toast.agentSessionId}` : undefined
+										toast.agentSessionId ? `Claude Session: ${toast.agentSessionId}` : toast.tabName
 									}
 								>
 									{toast.tabName}
@@ -277,7 +283,7 @@ const ToastItem = memo(function ToastItem({
 					    toast is stamped, not just the ones that carry agent context. */}
 					<div className="flex items-baseline gap-2">
 						<div
-							className="font-medium text-sm min-w-0 flex-1"
+							className="font-medium text-sm min-w-0 flex-1 break-words"
 							style={{ color: theme.colors.textMain }}
 						>
 							{toast.title}
@@ -306,14 +312,20 @@ const ToastItem = memo(function ToastItem({
 					{hasNotificationLink(toast) && (
 						<button
 							type="button"
-							className="flex items-center gap-1 text-xs mt-2 hover:underline"
-							style={{ color: theme.colors.accent }}
+							className="flex max-w-full items-center gap-1 text-xs mt-2 hover:underline focus-ring"
+							title={toast.actionLabel || toast.actionUrl}
+							style={{ color: readableTextOn(accent, [bgSidebar]) }}
 							onClick={(e) => {
 								e.stopPropagation();
 								openNotificationLink(toast);
 							}}
 						>
-							<svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+							<svg
+								className="w-3 h-3 shrink-0"
+								fill="none"
+								viewBox="0 0 24 24"
+								stroke="currentColor"
+							>
 								<path
 									strokeLinecap="round"
 									strokeLinejoin="round"
@@ -333,11 +345,12 @@ const ToastItem = memo(function ToastItem({
 								<button
 									key={button.label}
 									type="button"
-									className="px-2 py-0.5 rounded text-xs border transition-colors hover:brightness-110"
+									className="max-w-full truncate px-2 py-0.5 rounded text-xs border hover:ring-1 hover:ring-inset hover:ring-current focus-ring"
+									title={button.label}
 									style={{
-										color: theme.colors.accent,
-										borderColor: `${theme.colors.accent}50`,
-										backgroundColor: `${theme.colors.accent}14`,
+										color: pill.text,
+										borderColor: pill.border,
+										backgroundColor: pill.bg,
 									}}
 									onClick={(e) => {
 										e.stopPropagation();
@@ -380,9 +393,9 @@ const ToastItem = memo(function ToastItem({
 						style={
 							toast.dismissible
 								? {
-										color: getTypeColor(),
-										backgroundColor: `${getTypeColor()}1F`,
-										boxShadow: `0 0 0 1px ${getTypeColor()}40 inset`,
+										color: status.text,
+										backgroundColor: status.bg,
+										boxShadow: `0 0 0 1px ${status.border} inset`,
 									}
 								: { color: theme.colors.textDim }
 						}
@@ -415,7 +428,7 @@ const ToastItem = memo(function ToastItem({
 				<div
 					className="absolute bottom-0 left-0 h-1 rounded-b-lg transition-all ease-linear"
 					style={{
-						backgroundColor: getTypeColor(),
+						backgroundColor: typeColor,
 						width: '100%',
 						animation: `shrink ${toast.duration}ms linear forwards`,
 					}}

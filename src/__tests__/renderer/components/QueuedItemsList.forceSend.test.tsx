@@ -10,6 +10,7 @@ import { screen, fireEvent, act, within } from '@testing-library/react';
 import { QueuedItemsList } from '../../../renderer/components/QueuedItemsList';
 import type { ForceSendEligibility } from '../../../renderer/utils/executionQueue';
 import type { QueuedItem } from '../../../renderer/types';
+import { AA_CONTRAST, contrastRatio, transparentize } from '../../../shared/colorContrast';
 import { mockTheme } from '../../helpers/mockTheme';
 import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 
@@ -55,6 +56,40 @@ const confirmButton = () =>
 	within(screen.getByRole('dialog')).getByRole('button', { name: 'Force Send' });
 
 describe('QueuedItemsList Force Send on a forced message still waiting', () => {
+	it('keeps held text readable and Resume independent of Force Send', async () => {
+		const onResume = vi.fn();
+		const onForceSend = vi.fn();
+		renderWithLayerStack(
+			<QueuedItemsList
+				executionQueue={[{ ...forced, paused: true }]}
+				theme={mockTheme}
+				forcedParallelEnabled
+				getForceSendContext={() => eligible}
+				onForceSendQueuedItem={onForceSend}
+				onTogglePauseQueuedItem={onResume}
+			/>
+		);
+
+		// Even against the plain transcript, fading a parent can make the
+		// message illegible while its own text color still passes contrast.
+		let alpha = 1;
+		const message = await screen.findByText(/forced while the other tab worked/);
+		for (let el: HTMLElement | null = message; el; el = el.parentElement) {
+			alpha *= Number(getComputedStyle(el).opacity || 1);
+		}
+		const { textMain, bgMain } = mockTheme.colors;
+		expect(contrastRatio(transparentize(textMain, bgMain, alpha), bgMain)).toBeGreaterThanOrEqual(
+			AA_CONTRAST
+		);
+		expect(screen.getByRole('button', { name: 'Force Send' })).toHaveAttribute(
+			'aria-disabled',
+			'false'
+		);
+		fireEvent.click(screen.getByTitle(/^Resume this message/));
+		expect(onResume).toHaveBeenCalledWith(forced.id);
+		expect(onForceSend).not.toHaveBeenCalled();
+	});
+
 	it('offers Force Send on both cards, and the forced one sends', () => {
 		const onForceSend = renderQueue();
 		const buttons = screen.getAllByRole('button', { name: 'Force Send' });
