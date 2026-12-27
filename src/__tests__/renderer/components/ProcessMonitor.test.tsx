@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { ProcessMonitor } from '../../../renderer/components/ProcessMonitor';
 import type { Session, Group, Theme } from '../../../renderer/types';
 
@@ -431,12 +431,12 @@ describe('ProcessMonitor', () => {
 			expect(stats).toHaveTextContent('2 AI');
 		});
 
-		it('should list the longest-running process first and sort by a clicked column', async () => {
+		it('should list the busiest process first and sort by a clicked column', async () => {
 			await renderMonitor();
-			expect(firstCells()).toEqual(['Test Session', 'Other Agent']);
-
-			fireEvent.click(screen.getByRole('button', { name: 'CPU' }));
 			expect(firstCells()).toEqual(['Other Agent', 'Test Session']);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Uptime' }));
+			expect(firstCells()).toEqual(['Test Session', 'Other Agent']);
 		});
 
 		it('should filter rows but keep the totals', async () => {
@@ -494,7 +494,8 @@ describe('ProcessMonitor', () => {
 		it('should jump to the tab a process runs in', async () => {
 			await renderMonitor();
 
-			fireEvent.click(screen.getAllByTitle('Jump to tab')[0]);
+			const row = screen.getByText('Test Session').closest('tr') as HTMLElement;
+			fireEvent.click(within(row).getByTitle('Jump to tab'));
 
 			expect(onNavigateToSession).toHaveBeenCalledWith('session-1', 'tab-1', 'ai');
 			expect(onClose).toHaveBeenCalled();

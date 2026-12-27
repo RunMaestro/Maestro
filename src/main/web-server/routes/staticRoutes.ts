@@ -2,18 +2,18 @@
  * Static Routes for Web Server
  *
  * This module contains core route handlers extracted from web-server.ts.
- * Routes handle static files, dashboard views, PWA files, and security redirects.
+ * Routes handle static files, dashboard views and PWA files.
  *
  * Routes:
- * - / - Redirect to GitHub (no access without token)
- * - /health - Health check endpoint
- * - /og.png - Social preview card (no token; static brand mark)
+ * - TUNNEL_PROBE_PATH - Answers the tunnel monitor (random path per launch)
  * - /$TOKEN/manifest.json - PWA manifest
  * - /$TOKEN/sw.js - PWA service worker
  * - /$TOKEN - Web-desktop interface (the default UI)
  * - /$TOKEN/desktop - Legacy alias for the web-desktop interface
  * - /$TOKEN/session/:sessionId - Deprecated deep link, serves the desktop interface
- * - /:token - Invalid token catch-all, redirect to GitHub
+ *
+ * Anything else, `/` and a wrong token included, never reaches a route: see
+ * ../tokenless.ts.
  */
 
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -21,15 +21,13 @@ import path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { OG_IMAGE_ROUTE, buildSocialPreviewTags, resolveRequestOrigin } from '../social-preview';
+import { TUNNEL_PROBE_PATH } from '../../tunnel-health';
+import { SOCIAL_PREVIEW_TAGS } from '../social-preview';
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
 import { WEB_LOGIN_PATHS } from '../../../shared/webLogin';
 
 // Logger context for all static route logs
 const LOG_CONTEXT = 'WebServer:Static';
-
-// Redirect URL for invalid/missing token requests
-const REDIRECT_URL = 'https://runmaestro.ai';
 
 /**
  * File cache for static assets that don't change at runtime.
@@ -84,7 +82,7 @@ function jsonForScript(value: unknown): string {
  * Static Routes Class
  *
  * Encapsulates all static/core route setup logic.
- * Handles dashboard, PWA files, and security redirects.
+ * Handles the dashboard and PWA files.
  */
 export class StaticRoutes {
 	private securityToken: string;
@@ -113,23 +111,12 @@ export class StaticRoutes {
 	}
 
 	/**
-	 * Validate the security token from a request
-	 */
-	private validateToken(token: string): boolean {
-		return token === this.securityToken;
-	}
-
-	/**
 	 * Serve the web-desktop bundle's index.html for SPA routes.
 	 *
 	 * The bundle's asset references are rewritten to the absolute
 	 * `/<token>/desktop/assets/` prefix (matching the asset mount in
 	 * WebServer), so the same HTML renders correctly whether it is served from
 	 * the token root or from `/<token>/desktop`.
-	 *
-	 * Takes the request, not just the reply, because the social preview tags
-	 * injected below have to name an ABSOLUTE origin and only the request knows
-	 * which host the page is being reached on.
 	 */
 	private serveDesktopIndex(request: FastifyRequest, reply: FastifyReply): void {
 		// The Web Login gate for the HTML surface. This is a document request, so
@@ -205,17 +192,12 @@ export class StaticRoutes {
 				`<link rel="icon" href="/${token}/icons/icon-192x192.png" />` +
 				`<link rel="apple-touch-icon" href="/${token}/icons/icon-192x192.png" />`;
 
-			// Open Graph / Twitter card. Built here rather than in the bundle's
-			// index.html because a crawler drops a relative og:image outright, and
-			// only the request knows the host the link was shared as. Absent a
-			// usable Host header the block is simply omitted - a card pointing at
-			// a guessed origin is worse than no card.
-			const origin = resolveRequestOrigin(request.headers as Record<string, unknown> | undefined);
-			const socialTags = origin ? buildSocialPreviewTags(origin) : '';
-
-			// Function replacer prevents `$'`, `` $` ``, and `$&` in displayName or Host
+			// Function replacer prevents `$'`, `` $` ``, and `$&` in displayName
 			// from expanding as String.prototype.replace substitution patterns.
-			html = html.replace('</head>', () => `${socialTags}${configScript}${pwaLinks}</head>`);
+			html = html.replace(
+				'</head>',
+				() => `${SOCIAL_PREVIEW_TAGS}${configScript}${pwaLinks}</head>`
+			);
 
 			reply.type('text/html').send(html);
 		} catch (err) {
@@ -234,38 +216,9 @@ export class StaticRoutes {
 	registerRoutes(server: FastifyInstance): void {
 		const token = this.securityToken;
 
-		// Root path - redirect to GitHub (no access without token)
-		server.get('/', async (_request, reply) => {
-			return reply.redirect(REDIRECT_URL, 302);
-		});
-
-		// Health check (no auth required)
-		server.get('/health', async () => {
-			return { status: 'ok', timestamp: Date.now() };
-		});
-
-		// Social preview card. Deliberately outside the token prefix: see
-		// OG_IMAGE_ROUTE in ../social-preview.ts for why that is safe and why it
-		// matters. Fastify matches a static path ahead of the `/:token` parametric
-		// route below, so this cannot be swallowed by the invalid-token catch-all.
-		server.get(OG_IMAGE_ROUTE, async (_request, reply) => {
-			if (!this.webAssetsPath) {
-				return reply.code(404).send({ error: 'Not Found' });
-			}
-			const imagePath = path.join(this.webAssetsPath, 'og-image.png');
-			if (!existsSync(imagePath)) {
-				return reply.code(404).send({ error: 'Not Found' });
-			}
-			// Not run through getCachedFile: that cache holds utf-8 strings, which
-			// would corrupt a PNG. A crawler fetches this once per share, so the
-			// read is not worth a second cache - but it IS worth a long max-age,
-			// since a brand mark that changes only on rebuild is what immutable
-			// caching is for, and chat clients re-fetch previews aggressively.
-			return reply
-				.type('image/png')
-				.header('Cache-Control', 'public, max-age=86400')
-				.send(readFileSync(imagePath));
-		});
+		// How the tunnel monitor confirms its public URL reaches THIS server. The
+		// path is random per launch, so nobody else can ask (see tunnel-health.ts).
+		server.get(TUNNEL_PROBE_PATH, async (_request, reply) => reply.code(204).send());
 
 		// PWA manifest.json (cached)
 		server.get(`/${token}/manifest.json`, async (_request, reply) => {
@@ -315,16 +268,6 @@ export class StaticRoutes {
 		// Deprecated single-session deep link. The desktop app manages its own
 		// session selection, so this just serves the full interface.
 		server.get(`/${token}/session/:sessionId`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
-		});
-
-		// Catch-all for invalid tokens - redirect to GitHub
-		server.get('/:token', async (request, reply) => {
-			const { token: reqToken } = request.params as { token: string };
-			if (!this.validateToken(reqToken)) {
-				return reply.redirect(REDIRECT_URL, 302);
-			}
-			// Valid token but no specific route - serve the desktop interface
 			this.serveDesktopIndex(request, reply);
 		});
 

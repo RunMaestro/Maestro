@@ -727,4 +727,51 @@ describe('useFilePreviewTabHandlers', () => {
 			expect(getSession().filePreviewTabs[1].navigationIndex).toBe(2);
 		});
 	});
+
+	describe('pending heading jump', () => {
+		const note = { path: '/p/a.md', name: 'a.md', content: '# A', pendingScrollToHeading: 'setup' };
+
+		it('is set on a new tab', () => {
+			setupSession({ aiTabs: [createMockAITab({ id: 'ai-1' })] });
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+			act(() => result.current.handleOpenFileTab(note));
+			expect(getSession().filePreviewTabs[0].pendingScrollToHeading).toBe('setup');
+		});
+
+		it('is set on the tab that already shows the file', () => {
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [createMockFileTab({ id: 'file-1', path: '/p/a.md', name: 'a' })],
+				activeFileTabId: 'file-1',
+			});
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+			act(() => result.current.handleOpenFileTab(note, { openInNewTab: false }));
+			expect(getSession().filePreviewTabs).toHaveLength(1);
+			expect(getSession().filePreviewTabs[0].pendingScrollToHeading).toBe('setup');
+		});
+
+		it('does not leak onto the next file opened in the same tab', () => {
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [
+					createMockFileTab({
+						id: 'file-1',
+						path: '/p/b.md',
+						name: 'b',
+						pendingScrollToHeading: 'stale',
+					}),
+				],
+				activeFileTabId: 'file-1',
+			});
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+			act(() =>
+				result.current.handleOpenFileTab(
+					{ path: '/p/a.md', name: 'a.md', content: '# A' },
+					{ openInNewTab: false }
+				)
+			);
+			expect(getSession().filePreviewTabs[0].path).toBe('/p/a.md');
+			expect(getSession().filePreviewTabs[0].pendingScrollToHeading).toBeUndefined();
+		});
+	});
 });

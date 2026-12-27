@@ -414,6 +414,10 @@ function TiledFilePane({
 					// Transient deep-link scroll target, cleared once consumed.
 					pendingScrollToLine={fileTab.pendingScrollToLine}
 					onPendingScrollToLineConsumed={() => store.clearFileTabPendingScrollToLine(fileTabId)}
+					pendingScrollToHeading={fileTab.pendingScrollToHeading}
+					onPendingScrollToHeadingConsumed={() =>
+						store.clearFileTabPendingScrollToHeading(fileTabId)
+					}
 				/>
 			</React.Suspense>
 		</div>

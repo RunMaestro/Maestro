@@ -7,6 +7,14 @@ which opens a group chat whose moderator follows this document, and schedules a
 Cue task (`release-finish-<chat id prefix>`, every 20 minutes) on the calling
 agent that runs `finish` until the release has shipped.
 
+**A release waits for the branch cascade.** When a cascade is running, or rc
+lacks main commits, `kickoff` opens no chat. It queues the release and triggers
+`maestro-cascade` if none is running. The cascade starts the queued release once
+every branch is in step, and drops it with a toast if it stops and nobody
+retries. `release.mjs queued` shows the waiting release, `queued --cancel`
+drops it. On 2026-12-26 v1.0.7 was kicked off while a cascade was still
+running, with 6 main commits missing from rc.
+
 The process was worked out live during the v0.17.5 / v0.18.6-RC release on
 2026-09-24. Every rule below exists because something went wrong that night or
 in an earlier release.
@@ -55,7 +63,8 @@ All from the Maestro repo root (`node scripts/release.mjs <cmd>`):
 | `preflight --scope main\|rc\|all`                     | Read-only: version, tag, draft, previous two releases per channel, checks, whether rc lacks main commits                                                                                                                                                                |
 | `draft --tag vX --show`                               | Print the draft (or published release) for a tag, with its id and URL                                                                                                                                                                                                   |
 | `draft --tag vX --title "vX \| Title" --notes-file f` | Write the notes into the draft. `--create` makes the draft if none exists. Never hand-edit an `untagged-...` URL                                                                                                                                                        |
-| `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, and every check passed. Then pushes the tag, which publishes                                                                                                             |
+| `queued [--cancel]`                                   | Show, or cancel, the release that waits for the branch cascade                                                                                                                                                                                                          |
+| `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, every check passed, and no cascade is running (exit `3`). Then pushes the tag, which publishes                                                                           |
 | `watch --tag vX [--max-min 20]`                       | Follows the release run, cancels duplicate runs, then runs `verify`                                                                                                                                                                                                     |
 | `verify --tag vX [--repair]`                          | One published release, prerelease flag, "latest", all 16 files by name, sizes, `latest-mac.yml` version, one Full Changelog line, tag commit                                                                                                                            |
 | `bump --branch main\|rc`                              | After a release ships: next patch version (rc starts the line above main once main catches up), committed and pushed without touching any working tree                                                                                                                  |
@@ -263,8 +272,12 @@ Start only after every release in scope verifies.
 3. Discord: `--preview` first, then post one message to #announcements with
    `--everyone`. Report the message ID. CI no longer posts releases to Discord,
    so this is the only announcement.
-4. Email: build the template, send the draft to `pedram@runmaestro.ai`, confirm
-   every link returns 200, then broadcast. Report the broadcast ID and the
+4. Email: run `node scripts/email-templates/must-include.cjs` (in RunMaestro.ai) <!-- doc-refs-ignore -->
+   first. It lists the subjects queued for the next email, and each one goes into
+   the copy with the emphasis its ask calls for: `--send` refuses an email that
+   misses one, and an RC-only email leaves the queue for the next full-list one.
+   `/maestro-email-topic` adds to that queue. Then build the template, send the
+   draft to `pedram@runmaestro.ai`, confirm every link returns 200, and broadcast. Report the broadcast ID and the
    recipient count.
    **Every email carries one blog spotlight**, placed after the release
    content: a short line telling readers the blog has techniques for getting
@@ -337,6 +350,7 @@ One message to the conductor, ending with a BLUF. The tweet URL in it is what
 | Each bump                     | New tip SHA, CI status           |
 | Discord                       | Message ID                       |
 | Email                         | Broadcast ID, recipients         |
+| Queued email subjects         | Ids covered, or "queue empty"    |
 | Blog spotlight                | Post slug, or "none left"        |
 | Resend contacts               | Count (warn at 4,500)            |
 | Release art                   | Share JPEG path, Artlist session |

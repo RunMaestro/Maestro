@@ -277,6 +277,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Side question about a tab (`/btw <question>`)                                                                             | `ask <agent> "<question>" --btw [--tab <tab-id>]`                                                                           |
 | Open a file / URL / terminal tab                                                                                          | `open-file`, `open-browser`, `open-terminal`                                                                                |
 | Click a folder link (reveal it in the Files panel)                                                                        | `open-file <folder>` (both ride `revealPathInFileTree`)                                                                     |
+| Click a link to a heading in a note (`[[Note#Heading]]`, `Note.md#heading`)                                               | `open-file <file> --heading <text>` (both set `pendingScrollToHeading`)                                                     |
 | Files panel `⋯` switcher: browse an Additional Directory, or Main                                                         | `files-root <dir>`, `files-root --main`; read: `files-root [--json]`                                                        |
 | Open a modal or dashboard                                                                                                 | `open <surface> [--tab]` (registry in `src/shared/uiSurfaces.ts`)                                                           |
 | Auto Run: start, stop, resume, skip, abort                                                                                | `auto-run`, `stop-auto-run`, `resume-auto-run`, ...                                                                         |
@@ -319,7 +320,7 @@ Notification center history uses the live desktop `notificationStore` over a req
 | File Preview review comments: Comment on Line(s), edit, remove, discard, send, compose                                    | `file-review add <file> <lines> <text>`, `edit`, `list`, `remove`, `clear`, `send --compose`                                |
 | Playbook Exchange: browse, README, install                                                                                | `marketplace list`, `marketplace show <id>`, `marketplace import`                                                           |
 | Prompt Links window and tile: create, list, revoke a `maestro://run` link (open the window: `open prompt-links`)          | `prompt-link create <agent> [prompt]`, `prompt-link list [--all]`, `prompt-link revoke <id>`                                |
-| Usage Dashboard: Tokens tab and Overview token speed (avg / peak tok/s)                                                   | `stats-tokens [-r <range>] [--refresh] [--json]`                                                                            |
+| Usage Dashboard: Tokens tab, Overview token speed (avg / peak), Throughput Level                                          | `stats-tokens [-r <range>] [--refresh] [--json]`                                                                            |
 | Usage Dashboard: Activity tab Prompts section (prompt cadence)                                                            | `stats [-r <range>] [--json]` (JSON under `prompts`)                                                                        |
 | Usage-data scan progress (modal / corner card)                                                                            | `stats-indexing [--wait] [--timeout <s>] [--json]` (Hide / background are view-only)                                        |
 | Usage Dashboard: Overview summary (queries, active agents, streak)                                                        | `stats [-r <range>] [--json]`                                                                                               |
@@ -390,7 +391,7 @@ a design constraint; they are simply not built yet.
    legacy `${sessionId}-ai` process id, which misses per-tab processes
    (`${sessionId}-ai-${tabId}`). Fix the renderer handler to take a tab id,
    then add `interrupt <agent> [--tab]`.
-9. **Expand a diagram or image to the pan/zoom viewer.** The viewer opens on
+9. **Expand a diagram or image to the pan/zoom viewer, or zoom inside an image lightbox.** The viewer opens on
    an element already rendered in a transcript or document
    (`openZoomViewer(element)`), and a transcript element has no address the
    CLI can name. The capability is still reachable: `open-file <image>` opens

@@ -2120,7 +2120,6 @@ describe('useInputProcessing', () => {
 						key: `${sessionId}:${tabId}`,
 						outageId: 'outage-1',
 						strategy: 'token-exhaustion',
-						mode: 'resend',
 						status: 'scheduled',
 						attempt: 0,
 						startedAt: Date.now(),

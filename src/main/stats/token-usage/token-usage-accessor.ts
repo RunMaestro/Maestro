@@ -48,6 +48,7 @@ import {
 	tokenSliceStarts,
 	type TokenSpeedSource,
 } from '../../../shared/tokenSpeed';
+import type { ThroughputRecord } from '../../../shared/throughputLevels';
 import {
 	getTokenUsageCache,
 	sessionFingerprint,
@@ -579,9 +580,9 @@ function buildSeries(all: SessionTokenBreakdown[], sinceMs: number, untilMs: num
 }
 
 /**
- * Token speed for the window. Filtered per BUCKET (the hour a call finished),
- * not per session: a session is skipped only when its last activity predates
- * the window, since then none of its calls can fall inside it.
+ * Token speed for the window. `summarizeTokenSpeed` filters per BUCKET (the hour
+ * a call finished), not per session. Sessions older than the window are passed
+ * too, because the all-time throughput record is measured over all of them.
  */
 function buildSpeed(
 	all: SessionTokenBreakdown[],
@@ -589,11 +590,9 @@ function buildSpeed(
 	window: { startMs: number; endMs: number; granularity: TokenTimelineGranularity },
 	streamSpeed: readonly TokenSpeedSource[] = []
 ) {
-	const sinceMs = query.sinceMs ?? -Infinity;
 	const sources: TokenSpeedSource[] = [];
 	for (const s of all) {
 		if (!s.speed || s.speed.length === 0) continue;
-		if (s.timestampMs > 0 && s.timestampMs < sinceMs) continue;
 		sources.push({ agentType: s.agentType, buckets: s.speed });
 	}
 	// Calls timed off the live stream (providers with no timed transcript, and
@@ -623,17 +622,32 @@ function measurableTokenSpeedAgents(): string[] {
 }
 
 /**
- * The stream-timed speed buckets for a window, or none when the stats database
- * is unavailable (the transcript figures still stand on their own).
+ * Every stream-timed speed bucket, or none when the stats database is
+ * unavailable (the transcript figures still stand on their own).
  */
-function loadStreamSpeed(query: TokenUsageQuery): TokenSpeedSource[] {
+function loadStreamSpeed(): TokenSpeedSource[] {
 	const db = getStatsDB();
 	if (!db.isReady()) return [];
 	try {
-		return db.getTokenSpeedSources(query.sinceMs);
+		return db.getTokenSpeedSources();
 	} catch (error) {
 		void captureException(error, { operation: 'loadStreamSpeed' });
 		return [];
+	}
+}
+
+/**
+ * The all-time record, raised by this measurement when it is better. Falls back
+ * to the measurement alone when the stats database is unavailable.
+ */
+function rememberThroughput(measured: ThroughputRecord): ThroughputRecord {
+	const db = getStatsDB();
+	if (!db.isReady()) return measured;
+	try {
+		return db.rememberThroughputRecord(measured);
+	} catch (error) {
+		void captureException(error, { operation: 'rememberThroughput' });
+		return measured;
 	}
 }
 
@@ -693,7 +707,8 @@ export async function getTokenUsageAggregate(
 ): Promise<TokenUsageAggregate> {
 	const { breakdowns, excluded } = await loadBreakdowns(force);
 	// Read fresh on every call, outside the memo: stream samples land live.
-	const result = aggregate(breakdowns, query, excluded, Date.now(), loadStreamSpeed(query));
+	const result = aggregate(breakdowns, query, excluded, Date.now(), loadStreamSpeed());
+	result.speed.allTimeThroughput = rememberThroughput(result.speed.allTimeThroughput);
 	logger.debug(
 		`Computed token usage: ${result.totals.sessionCount} sessions, $${result.totals.costUsd.toFixed(2)}`,
 		LOG_CONTEXT

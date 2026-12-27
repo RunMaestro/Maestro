@@ -40,6 +40,7 @@ import { InlineCode } from '../components/Markdown/components/InlineCode';
 import { CopyablePre } from '../components/CodeFence/CodeCopyButton';
 import { isWebUrl } from '../../shared/urlRoutingHint';
 import { HEADING_DEFAULT_SCALE, headingFontCss } from '../../shared/typography';
+import type { FileLinkClickOptions } from './fileLinks/clickOptions';
 
 // ============================================================================
 // Types
@@ -66,7 +67,7 @@ export interface MarkdownComponentsOptions {
 	/** Custom code block renderer for specific languages (e.g., mermaid) */
 	customLanguageRenderers?: Record<string, React.ComponentType<{ code: string; theme: Theme }>>;
 	/** Callback when internal file link is clicked (maestro-file:// protocol) */
-	onFileClick?: (filePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, options?: FileLinkClickOptions) => void;
 	/** Callback when external link is clicked - if not provided, uses default browser behavior */
 	onExternalLinkClick?: (href: string, options?: { ctrlKey?: boolean }) => void;
 	/** Callback when anchor link is clicked (same-page #section links) */

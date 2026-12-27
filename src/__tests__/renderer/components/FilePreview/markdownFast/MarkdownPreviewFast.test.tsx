@@ -221,7 +221,29 @@ describe('MarkdownPreviewFast', () => {
 			expect(onExternalLinkClick).not.toHaveBeenCalled();
 		});
 
-		it('does nothing for # anchor clicks (Phase 1 limitation)', () => {
+		it('passes the heading a file link names', () => {
+			const onFileClick = vi.fn();
+			const { container } = renderPreview({ content: 'click me', onFileClick });
+			const a = document.createElement('a');
+			a.setAttribute('data-maestro-file', 'docs/readme.md');
+			a.setAttribute('data-maestro-heading', 'setup');
+			container.querySelector('.markdown-fast-block')!.appendChild(a);
+
+			fireEvent.click(a);
+
+			expect(onFileClick).toHaveBeenCalledWith('docs/readme.md', {
+				openInNewTab: false,
+				heading: 'setup',
+			});
+		});
+
+		it('scrolls to the block a # anchor names', () => {
+			renderPreview({ content: '[jump](#section)\n\ntext\n\n# Section' });
+			fireEvent.click(screen.getByText('jump'));
+			expect(scrollToIndexSpy).toHaveBeenCalledWith({ index: 2, align: 'start', behavior: 'auto' });
+		});
+
+		it('does nothing for a # anchor that names no heading', () => {
 			const onFileClick = vi.fn();
 			const onExternalLinkClick = vi.fn();
 			renderPreview({
@@ -233,6 +255,7 @@ describe('MarkdownPreviewFast', () => {
 			fireEvent.click(anchor);
 			expect(onFileClick).not.toHaveBeenCalled();
 			expect(onExternalLinkClick).not.toHaveBeenCalled();
+			expect(scrollToIndexSpy).not.toHaveBeenCalled();
 		});
 	});
 

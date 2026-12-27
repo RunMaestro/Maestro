@@ -605,6 +605,8 @@ function nonTabularSummary(bundle: UsageExportBundle) {
 						overall: tokens.speed.overall,
 						granularity: tokens.speed.granularity,
 						busiestHour: tokens.speed.busiestHour,
+						throughput: tokens.speed.throughput,
+						allTimeThroughput: tokens.speed.allTimeThroughput,
 						measuredAgents: tokens.speed.measuredAgents,
 						timelineByAgent: tokens.speed.timelineByAgent,
 						timelineByModel: tokens.speed.timelineByModel,

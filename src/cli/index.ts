@@ -975,6 +975,10 @@ program
 		'--queue',
 		'Audio/video only: add to the media player queue and show the player without starting playback'
 	)
+	.option(
+		'--heading <text>',
+		'Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openFile);
 
@@ -3241,7 +3245,7 @@ program
 program
 	.command('stats-tokens')
 	.description(
-		'Show token usage, cost, and tokens per second (average and peak) per provider and model'
+		'Show token usage, cost, tokens per second (average and peak) per provider and model, and the throughput level'
 	)
 	.option('-r, --range <range>', 'Time range: day, week, month, quarter, year, all (default: week)')
 	.option('--refresh', "Re-read changed transcripts instead of the app's cached result")

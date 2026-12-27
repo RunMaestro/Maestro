@@ -30,6 +30,8 @@ export const DEFAULT_TRIGGER_LABELS: Record<CueEventType, string> = {
 	'cli.trigger': 'CLI Trigger',
 	'presence.return': 'User Returns',
 	'presence.leave': 'User Leaves',
+	'system.wake': 'Computer Wakes',
+	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
 };
 
@@ -94,6 +96,20 @@ function validateTriggerConfig(
 				errors.push(`"${pipelineName}": ${label} trigger has a negative settle time`);
 			}
 			break;
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = data.eventType === 'system.wake';
+			const minutes = isWake ? cfg.min_sleep_minutes : cfg.idle_minutes;
+			if (
+				minutes !== undefined &&
+				(typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 1)
+			) {
+				errors.push(
+					`"${pipelineName}": ${label} trigger needs ${isWake ? 'a sleep' : 'an idle'} time of at least 1 minute`
+				);
+			}
+			break;
+		}
 		case 'github.pull_request':
 		case 'github.issue':
 		case 'github.label':

@@ -103,9 +103,14 @@ It is off by default because credits are finite, expire, and cannot be refunded,
 
 An Auto Run batch is where this matters most, because a stalled overnight run wastes the whole night.
 
-When a batch turn fails with a retryable error, Maestro parks the loop rather than aborting it, then resumes it automatically once the backoff elapses. The run continues from where it stopped, re-reading the document so any task you checked off in the meantime is respected. You get a toast reading **Auto Run: retrying**, and the History entry records the outage rather than logging it as a plain failure.
+An Auto Run task has no chat turn to resend, so the run recovers its own way. When a task fails, Maestro parks the loop rather than aborting it, then resumes it. The run continues from where it stopped, re-reading the document so any task you checked off in the meantime is respected. Which timer resumes it depends on the failure:
 
-You can still take over: cancel the auto-retry from the status card and the batch's usual resume, skip, and abort controls come back.
+- **Rate limits, overload, and spent quotas** - [Auto-Resume on Limit](/autorun-playbooks#auto-resume-on-limit) checks the provider on its own interval.
+- **Everything else** - [Auto-Resume After an Error](/autorun-playbooks#auto-resume-after-an-error) resumes after the wait you set for the run.
+
+You can still take over at any time with the run's resume, skip, and abort controls.
+
+A chat tab that fails while an Auto Run is active on the same agent is a separate turn. It gets its own status card and resend, and the run carries on.
 
 <Note>
 Auto Run batches launched from `maestro-cli` do not auto-retry. Resilience is a desktop feature, and the CLI's batch runner reports the failure instead. A prompt sent INTO the running desktop app with `maestro-cli dispatch` is different: it is a normal desktop turn and retries like any other.
@@ -118,5 +123,5 @@ The [Usage Dashboard](/usage-dashboard) (`Cmd+Alt+U` / `Ctrl+Alt+U`) keeps score
 ## See also
 
 - [Provider Notes](/provider-notes) - Claude Code token sources, and what each one draws from when a plan window runs dry
-- [Auto Run & Playbooks](/autorun-playbooks) - the batch runner resilience keeps alive
+- [Auto Run & Playbooks](/autorun-playbooks) - the batch runner, and how it resumes after a failure
 - [Troubleshooting](/troubleshooting) - agent errors that resilience deliberately does not handle

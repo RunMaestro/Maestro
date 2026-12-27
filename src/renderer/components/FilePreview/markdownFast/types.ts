@@ -1,6 +1,7 @@
 import type { Theme } from '../../../constants/themes';
 import type { FileTreeIndices } from '../../../utils/remarkFileLinks';
 import type { SearchHit, SearchScrollSource } from '../search/types';
+import type { FileLinkClickOptions } from '../../../utils/fileLinks/clickOptions';
 
 /**
  * One rendered top-level block from a markdown document. The Fast tier emits an
@@ -81,7 +82,7 @@ export interface MarkdownPreviewFastProps {
 	homeDir?: string;
 	projectRoot?: string;
 	filePath?: string;
-	onFileClick?: (filePath: string, opts?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, opts?: FileLinkClickOptions) => void;
 	onExternalLinkClick?: (href: string, opts?: { ctrlKey?: boolean }) => void;
 }
 
@@ -102,6 +103,8 @@ export interface ClickModifiers {
 export interface LinkDescriptor {
 	href: string;
 	dataMaestroFile: string | null;
+	/** Slug of the heading the link names inside the file, when it names one. */
+	dataMaestroHeading?: string | null;
 }
 
 /**
@@ -109,7 +112,7 @@ export interface LinkDescriptor {
  * should happen; the caller wires the corresponding side effect.
  */
 export type LinkAction =
-	| { kind: 'maestro-file'; path: string; openInNewTab: boolean }
+	| { kind: 'maestro-file'; path: string; openInNewTab: boolean; heading?: string }
 	| { kind: 'maestro-deep-link'; href: string }
 	| { kind: 'external'; href: string; openInNewTab: boolean }
 	| { kind: 'anchor'; hash: string }

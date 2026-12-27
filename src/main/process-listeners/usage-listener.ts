@@ -70,7 +70,10 @@ export function setupUsageListener(
 	// Handle usage statistics from AI responses
 	processManager.on('usage', (sessionId: string, usageStats: UsageStats) => {
 		// Fast path: skip regex for non-group-chat sessions (performance optimization)
-		const isGroupChatSession = sessionId.startsWith(GROUP_CHAT_PREFIX);
+		// A window correction carries zeroed tokens and cost for a turn already
+		// counted, so a group chat card reading it would drop to 0% and $0.
+		const isGroupChatSession =
+			sessionId.startsWith(GROUP_CHAT_PREFIX) && !usageStats.contextWindowCorrectionOnly;
 
 		// Fold the event into this turn's ledger. The participant/moderator stats
 		// below are a CONTEXT snapshot (how full the window is right now), which

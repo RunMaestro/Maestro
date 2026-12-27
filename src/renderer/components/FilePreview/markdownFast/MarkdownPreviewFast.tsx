@@ -12,6 +12,7 @@ import { buildBlocks } from './pipeline';
 import { sanitizeBlock } from './sanitize';
 import { resolveLinkAction } from './linkRouter';
 import { openMaestroLink } from '../../../utils/openMaestroLink';
+import { safeDecodeURIComponent } from '../../../../shared/stringUtils';
 import { createCodeHighlighter } from './codeHighlighter';
 import { createMermaidRenderer } from './mermaidRenderer';
 import { findHits } from './searchHits';
@@ -38,6 +39,9 @@ const VIRTUOSO_COMPONENTS = { Footer: FloatingControlsClearance };
  * the parse completes synchronously and the document appears instantly.
  */
 const SYNC_PARSE_BYTES = 64 * 1024;
+
+/** Frames a heading jump keeps correcting its landing (~160 ms). */
+const HEADING_NUDGE_FRAMES = 10;
 
 /** Pixels above/below the viewport to keep mounted as a render buffer. */
 const VIRTUOSO_OVERSCAN_PX = 600;
@@ -78,15 +82,34 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 		// thanks to the refs (blocksRef, contentRef) it closes over.
 		const contentRef = useRef(content);
 		contentRef.current = content;
+		const headingNudgeRef = useRef(0);
+		const scrollToHeading = useCallback((slug: string): boolean => {
+			const index = blocksRef.current.findIndex((b) => b.headingSlug === slug);
+			// No virtualizer yet: the parse landed but its blocks have not mounted.
+			if (index === -1 || !virtuosoRef.current) return false;
+			virtuosoRef.current.scrollToIndex({ index, align: 'start', behavior: 'auto' });
+			// Virtuoso measures blocks without their margins, so it lands short by
+			// the margins of every mounted block above. Close the gap on the real
+			// element once it mounts, for as many frames as the list needs to settle.
+			cancelAnimationFrame(headingNudgeRef.current);
+			let framesLeft = HEADING_NUDGE_FRAMES;
+			const nudge = () => {
+				const scroller = scrollerRef.current;
+				const block = scroller?.querySelector(`[data-block-index="${index}"]`);
+				if (scroller && block) {
+					scroller.scrollTop +=
+						block.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+				}
+				if (--framesLeft > 0) headingNudgeRef.current = requestAnimationFrame(nudge);
+			};
+			headingNudgeRef.current = requestAnimationFrame(nudge);
+			return true;
+		}, []);
+		useEffect(() => () => cancelAnimationFrame(headingNudgeRef.current), []);
 		useImperativeHandle(
 			ref,
 			() => ({
-				scrollToHeading: (slug: string) => {
-					const idx = blocksRef.current.findIndex((b) => b.headingSlug === slug);
-					if (idx === -1) return false;
-					virtuosoRef.current?.scrollToIndex({ index: idx, align: 'start', behavior: 'auto' });
-					return true;
-				},
+				scrollToHeading,
 				getActiveHeadingSlug: () => {
 					const root = containerRef.current;
 					if (!root) return null;
@@ -163,7 +186,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						hits.map((hit) => hit.sourceOffset)
 					),
 			}),
-			[]
+			[scrollToHeading]
 		);
 
 		// File-link config bundled once so the parse effect's dependency list
@@ -228,6 +251,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 					{
 						href: anchor.getAttribute('href') ?? '',
 						dataMaestroFile: anchor.getAttribute('data-maestro-file'),
+						dataMaestroHeading: anchor.getAttribute('data-maestro-heading'),
 					},
 					{
 						metaKey: event.metaKey,
@@ -239,7 +263,10 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				switch (action.kind) {
 					case 'maestro-file':
 						event.preventDefault();
-						onFileClick?.(action.path, { openInNewTab: action.openInNewTab });
+						onFileClick?.(action.path, {
+							openInNewTab: action.openInNewTab,
+							...(action.heading ? { heading: action.heading } : {}),
+						});
 						return;
 					case 'maestro-deep-link':
 						event.preventDefault();
@@ -250,15 +277,16 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						onExternalLinkClick?.(action.href, { ctrlKey: action.openInNewTab });
 						return;
 					case 'anchor':
-						// Anchor navigation requires heading slug ids which markdown-it does
-						// not emit by default. Phase 2 will wire virtuoso.scrollToIndex
-						// against the headings extracted by extractHeadings().
+						// The target block is usually not mounted, so the browser's own
+						// hash navigation cannot find it.
+						event.preventDefault();
+						scrollToHeading(safeDecodeURIComponent(action.hash.slice(1)));
 						return;
 					case 'none':
 						return;
 				}
 			},
-			[onFileClick, onExternalLinkClick]
+			[onFileClick, onExternalLinkClick, scrollToHeading]
 		);
 
 		// Bridge our scroll container to the parent's markdownContainerRef so the

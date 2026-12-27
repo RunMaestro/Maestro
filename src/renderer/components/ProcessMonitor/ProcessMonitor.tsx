@@ -260,6 +260,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 						<ProcessTable
 							theme={theme}
 							entries={table.entries}
+							peakMemoryBytes={table.peakMemoryBytes}
 							isLoading={data.isLoading}
 							emptyMessage={
 								rows.length > 0 ? 'No processes match the filter' : 'No running processes'

@@ -181,6 +181,28 @@ describe('useFileExplorerEffects', () => {
 	// ====================================================================
 
 	describe('handleMainPanelFileClick', () => {
+		it('asks the tab to land on the heading a link names', async () => {
+			const useFileExplorerEffects = await loadHook();
+			const session = createMockSession();
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const handleOpenFileTab = vi.fn();
+			const deps = createDeps({
+				sessionsRef: { current: [session] },
+				activeSessionIdRef: { current: 'session-1' },
+				handleOpenFileTab,
+			});
+			const { result } = renderHook(() => useFileExplorerEffects(deps));
+
+			await act(async () => {
+				await result.current.handleMainPanelFileClick('Notes.md', { heading: 'today' });
+			});
+
+			expect(handleOpenFileTab).toHaveBeenCalledWith(
+				expect.objectContaining({ pendingScrollToHeading: 'today' }),
+				{ openInNewTab: false }
+			);
+		});
+
 		it('opens file by reading content and calling handleOpenFileTab', async () => {
 			const useFileExplorerEffects = await loadHook();
 			const session = createMockSession();

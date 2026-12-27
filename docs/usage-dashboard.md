@@ -248,6 +248,7 @@ The Overview's **Query Source** and **Provider Trends Over Time** charts also ha
 How fast tokens moved, in tokens per second. The **Output / Input / Total** toggle selects which rate every chart in this section shows:
 
 - **Average and peak cards** for input, output, and total.
+- **Throughput Level**, a named scale for how much output all your agents produce together. See [Throughput Level](#throughput-level).
 - **Tokens per second over time**, with the average and the peak for each period (each hour on **Today**, and each day, week, or month on longer ranges).
 - **Speed by provider** and **speed by model** over time, one line each. The model chart shows the six busiest models.
 - **Speed by hour of day**, with the fastest and the slowest hour.
@@ -263,6 +264,29 @@ How the numbers are calculated:
 - **Busiest hour** (under Peak Total) is the clock hour in which the most tokens finished across all agents together, divided by 3,600 seconds. Unlike a peak, it increases with the number of agents that run at the same time.
 
 Speed is measured from Claude Code and Codex transcripts. Other providers do not record when each call started, so their calls are left out instead of counted as zero.
+
+#### Throughput Level
+
+How much output your whole fleet produces, as a level with a name. It takes the output tokens from every agent in one clock hour and divides them by 3,600 seconds. Your best hour on record sets the level. One agent that streams nonstop produces about 80 tokens per second, so each level is a number of players:
+
+| Level                  | Output tokens per second | About the same as         |
+| ---------------------- | ------------------------ | ------------------------- |
+| Humming                | 5                        | Human reading speed       |
+| Rehearsal              | 25                       | One agent, on and off     |
+| Solo                   | 80                       | 1 agent streaming nonstop |
+| Duet                   | 160                      | 2 agents                  |
+| Quartet                | 320                      | 4 agents                  |
+| Octet                  | 640                      | 8 agents                  |
+| Chamber Orchestra      | 2,000                    | 25 agents                 |
+| Symphony               | 6,400                    | 80 agents                 |
+| Symphony of a Thousand | 80,000                   | 1,000 agents              |
+
+- **The level is all time.** It does not change with the range you select, and Maestro keeps the record after a provider deletes its old transcripts.
+- **Best day** is the sustained figure: a full day of output, averaged over 24 hours.
+- **Only output counts.** Input is mostly cache reads, which are high even when little new work is done.
+- **Only measured providers count**, the same ones as in Token speed.
+
+The card is on the **Tokens** tab and under **Tokens per Second** on the Overview. From the command line, use `maestro-cli stats-tokens`.
 
 #### Resilience
 

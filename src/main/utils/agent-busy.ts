@@ -52,6 +52,19 @@ export function isAiTabProcessActive(
 }
 
 /**
+ * The AI turns running on an agent, one entry per live process. Reads the
+ * process list rather than the agent's tabs, so it also sees a forced-parallel
+ * turn (`{agentId}-ai-{tabId}-fp-{ts}`) and a turn whose tab was just closed.
+ */
+export function listAgentAiProcesses<T extends { sessionId: string }>(
+	processes: readonly T[],
+	agentId: string
+): T[] {
+	const base = `${agentId}-ai`;
+	return processes.filter((p) => p.sessionId === base || p.sessionId.startsWith(`${base}-`));
+}
+
+/**
  * True when any AI tab of this agent is running a turn, or the CLI is running a
  * playbook against it.
  *

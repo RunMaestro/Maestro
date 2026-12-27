@@ -121,6 +121,19 @@ describe('SearchPopover tab count', () => {
 		expect(screen.getByLabelText('7 open tabs')).toHaveClass('group-hover/search:scale-150');
 	});
 
+	it('keeps the badge enlarged while the menu is open', () => {
+		setup();
+		const button = screen.getByTitle('Search… (7 open tabs)');
+		const badge = screen.getByLabelText('7 open tabs');
+		expect(badge).not.toHaveClass('scale-150');
+
+		fireEvent.click(button);
+		expect(badge).toHaveClass('scale-150');
+
+		fireEvent.click(button);
+		expect(badge).not.toHaveClass('scale-150');
+	});
+
 	// The count lives in exactly one place. Two copies of the same number on
 	// screen at once read as two different counts.
 	it('drops the popover pill while the badge is on', () => {

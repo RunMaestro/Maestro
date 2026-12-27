@@ -1,4 +1,5 @@
 import type { FileNode } from '../../types/fileTree';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface FileStats {
 	size: number;
@@ -23,7 +24,7 @@ export interface FilePreviewProps {
 	 * @param options - Options for how to open the file
 	 * @param options.openInNewTab - If true, open in a new tab adjacent to current; if false, replace current tab content
 	 */
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	/** Whether back navigation is available */
 	canGoBack?: boolean;
 	/** Whether forward navigation is available */
@@ -115,6 +116,12 @@ export interface FilePreviewProps {
 	/** Called after FilePreview has scrolled to pendingScrollToLine so the
 	 *  caller can clear it (otherwise we'd re-jump every render). */
 	onPendingScrollToLineConsumed?: () => void;
+	/** Slug of the heading to land on once the document renders. Set by links
+	 *  that name one (`[[Note#Heading]]`) and consumed exactly once. */
+	pendingScrollToHeading?: string;
+	/** Called once the heading jump is spent, landed or not, so the caller can
+	 *  clear it. */
+	onPendingScrollToHeadingConsumed?: () => void;
 }
 
 export interface FilePreviewHandle {

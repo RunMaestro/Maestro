@@ -6,6 +6,7 @@
  */
 
 import { logger } from '../../../utils/logger';
+import { captureException } from '../../../utils/sentry';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
@@ -219,14 +220,18 @@ export function handleSendCommand(
 			})
 			.catch((error) => {
 				cancelArmedCallback();
-				ctx.reportHandlerError(
-					client,
-					error,
-					'send_command',
-					{ sessionId, mode, requestId: message.requestId },
-					'Failed to execute command'
-				);
-				// reportHandlerError's frame carries no requestId; answer the caller too.
+				// Report only. reportHandlerError would also send an error frame carrying this
+				// requestId; the CLI client rejects on it, and the typed command_result below
+				// would then complete the next pending request by type.
+				captureException(error instanceof Error ? error : new Error(String(error)), {
+					extra: {
+						area: 'web-server',
+						handler: 'send_command',
+						sessionId,
+						mode,
+						requestId: message.requestId,
+					},
+				});
 				reject(
 					`Failed to execute command: ${error instanceof Error ? error.message : String(error)}`,
 					'COMMAND_FAILED'

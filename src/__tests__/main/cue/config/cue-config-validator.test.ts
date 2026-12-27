@@ -304,6 +304,20 @@ describe('validateSubscription - github.label', () => {
 // presence.* event validation
 // ────────────────────────────────────────────────────────────────────────────
 
+describe('validateSubscription - system.wake / agent.idle', () => {
+	it.each([
+		['system.wake', 'min_sleep_minutes'],
+		['agent.idle', 'idle_minutes'],
+	])('%s takes an optional %s of at least 1', (event, field) => {
+		const base = { name: 'sub', event, prompt: 'Go' };
+		expect(errs(base)).toEqual([]);
+		expect(errs({ ...base, [field]: 5 })).toEqual([]);
+		for (const bad of [0, -1, '5', Number.NaN]) {
+			expect(errs({ ...base, [field]: bad }).join()).toContain(`"${field}" must be a number >= 1`);
+		}
+	});
+});
+
 describe('validateSubscription - presence.return / presence.leave', () => {
 	const base = { name: 'welcome-back', event: 'presence.return', prompt: 'Catch me up' };
 

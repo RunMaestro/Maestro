@@ -14,7 +14,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ReactFlowProvider, useReactFlow, useStore, type Node, type Edge } from 'reactflow';
+import {
+	ReactFlowProvider,
+	useReactFlow,
+	useStore,
+	type Node,
+	type Edge,
+	type ReactFlowState,
+} from 'reactflow';
 import type { Theme } from '../../types';
 import type { CueGraphSession } from '../../../shared/cue-pipeline-types';
 import {
@@ -22,6 +29,7 @@ import {
 	convertToReactFlowEdges,
 	computePipelineYOffsets,
 } from './utils/pipelineGraph';
+import { useStableElements, withMeasuredSize } from './utils/stableFlowElements';
 import {
 	pipelineAgentScopes,
 	resolvePipelineHomes,
@@ -34,6 +42,7 @@ import { usePipelineViewport } from '../../hooks/cue/usePipelineViewport';
 import { usePipelineCanvasCallbacks } from '../../hooks/cue/usePipelineCanvasCallbacks';
 import { usePipelineKeyboard } from '../../hooks/cue/usePipelineKeyboard';
 import { usePipelineContextMenu } from '../../hooks/cue/usePipelineContextMenu';
+import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { PipelineToolbar } from './PipelineToolbar';
 import { PipelineCanvas, type CanvasInteractionMode } from './PipelineCanvas';
 import { PipelineContextMenu } from './PipelineContextMenu';
@@ -88,6 +97,27 @@ export interface CuePipelineEditorProps {
 	 *  hook's own pipeline-restore state to render a loading spinner instead of
 	 *  flashing the "Create your first pipeline" CTA before pipelines arrive. */
 	graphLoading?: boolean;
+}
+
+/**
+ * Store selector for every node's measured width, as one comparable string.
+ *
+ * React Flow runs selectors on every store write, which during a pan or zoom is
+ * every frame, while widths change only when it replaces `nodeInternals`. The
+ * string is rebuilt on that and reused otherwise.
+ */
+function createMeasuredWidthSelector() {
+	let measured: ReactFlowState['nodeInternals'] | null = null;
+	let signature = '';
+	return (s: ReactFlowState) => {
+		if (s.nodeInternals === measured) return signature;
+		measured = s.nodeInternals;
+		signature = '';
+		measured.forEach((n) => {
+			signature += `${n.id}:${Math.round(n.width ?? 0)};`;
+		});
+		return signature;
+	};
 }
 
 function CuePipelineEditorInner({
@@ -428,8 +458,10 @@ function CuePipelineEditorInner({
 
 	// ─── ReactFlow nodes/edges ──────────────────────────────────────────────
 
-	// Compute canonical nodes from pipeline state.
-	const computedNodes = useMemo(
+	// Compute canonical nodes from pipeline state. The memo re-runs on every Cue
+	// activity event and poll; `useStableElements` keeps the identity of each node
+	// that came out the same, so only the cards that changed re-render.
+	const rebuiltNodes = useMemo(
 		() =>
 			convertToReactFlowNodes(
 				visiblePipelines,
@@ -467,6 +499,7 @@ function CuePipelineEditorInner({
 			interactionMode,
 		]
 	);
+	const computedNodes = useStableElements(rebuiltNodes);
 
 	// Local display nodes that ReactFlow controls directly. During drag,
 	// applyNodeChanges updates this state (cheap setState, no useMemo recompute).
@@ -523,17 +556,20 @@ function CuePipelineEditorInner({
 		const forceAdopt = forceAdoptComputedRef.current;
 		forceAdoptComputedRef.current = false;
 		setDisplayNodes((prev) => {
+			const prevById = new Map(prev.map((n) => [n.id, n]));
+			const adoptComputed = () =>
+				computedNodes.map((cn) => withMeasuredSize(cn, prevById.get(cn.id)));
 			// Explicit user-initiated re-layout (Tidy/Arrange): adopt the fresh
 			// layout in full, even while dirty - this is the user asking for it.
-			if (forceAdopt) return computedNodes;
+			if (forceAdopt) return adoptComputed();
 			// User navigation (selecting a different pipeline, or single vs All):
 			// adopt fresh geometry. Not a background refresh; the user asked for it.
-			if (selectionChanged) return computedNodes;
+			if (selectionChanged) return adoptComputed();
 			// A CLEAN committed mutation (drag-stop on an otherwise-unchanged
 			// pipeline, save, discard): adopt the fresh layout in full. When DIRTY
 			// we deliberately fall through to the per-node freeze below so that
 			// committing one move never disturbs anything else on the canvas.
-			if (pipelinesChanged && !isDirty) return computedNodes;
+			if (pipelinesChanged && !isDirty) return adoptComputed();
 			// A drag/rearrange is IN FLIGHT (ReactFlow stamps `dragging: true` on
 			// the nodes under the cursor). This is the FIRST move of a clean
 			// pipeline, before the drag-stop commit has flipped `isDirty`. A
@@ -542,12 +578,14 @@ function CuePipelineEditorInner({
 			// position. Skip until the gesture ends.
 			if (prev.some((n) => n.dragging)) return prev;
 
-			const prevById = new Map(prev.map((n) => [n.id, n]));
 			return computedNodes.map((cn) => {
 				const existing = prevById.get(cn.id);
 				// New node, or a band / content node that appears when switching into
 				// All-Pipelines view: surface it. Adding a node is never a "revert".
 				if (!existing) return cn;
+				// Same data object: `useStableElements` found nothing new for this
+				// node, so what is on screen is already current.
+				if (existing.data === cn.data) return existing;
 				// UNSAVED EDITS: freeze every existing node's on-screen position.
 				// Once the user has moved something the pipeline is dirty, and NO
 				// recompute - background (activeRuns poll, theme change,
@@ -559,14 +597,15 @@ function CuePipelineEditorInner({
 				// user asked for: as soon as you move something, the view holds
 				// still until you commit or revert. Explicit Tidy/Arrange
 				// (`forceAdopt`) and Save/Discard are the only ways out.
-				if (isDirty) return { ...cn, position: existing.position };
+				const sized = withMeasuredSize(cn, existing);
+				if (isDirty) return { ...sized, position: existing.position };
 				// CLEAN state: adopt a genuine canonical position change (band/offset
 				// lag on a view switch); otherwise preserve to avoid needless churn.
 				const prevPos = prevComputedPos.get(cn.id);
 				if (!prevPos || prevPos.x !== cn.position.x || prevPos.y !== cn.position.y) {
-					return cn;
+					return sized;
 				}
-				return { ...cn, position: existing.position };
+				return { ...sized, position: existing.position };
 			});
 		});
 		lastComputedPosRef.current = new Map(computedNodes.map((n) => [n.id, n.position]));
@@ -574,7 +613,7 @@ function CuePipelineEditorInner({
 
 	const nodes = displayNodes;
 
-	const edges = useMemo(
+	const rebuiltEdges = useMemo(
 		() =>
 			convertToReactFlowEdges(
 				visiblePipelines,
@@ -593,6 +632,7 @@ function CuePipelineEditorInner({
 			theme,
 		]
 	);
+	const edges = useStableElements(rebuiltEdges);
 
 	// ─── Auto-arrange ──────────────────────────────────────────────────────
 	// In All-Pipelines view, pack the group cards into a grid (viewOffset per
@@ -789,13 +829,7 @@ function CuePipelineEditorInner({
 	// changes and pushes any colliding nodes apart. It is a no-op unless nodes
 	// genuinely overlap, which is what lets it watch every measurement without
 	// fighting the user's own arrangement.
-	const measuredWidthSignature = useStore((s) => {
-		let signature = '';
-		s.nodeInternals.forEach((n) => {
-			signature += `${n.id}:${Math.round(n.width ?? 0)};`;
-		});
-		return signature;
-	});
+	const measuredWidthSignature = useStore(useMemo(createMeasuredWidthSelector, []));
 	useEffect(() => {
 		if (!pipelinesLoaded) return;
 		// The guard's authority IS the measurement: with nothing measured yet
@@ -929,6 +963,11 @@ function CuePipelineEditorInner({
 		[isAllPipelinesView, onEdgeClick]
 	);
 
+	// Stable identities, so `PipelineCanvas`'s memo holds across a poll.
+	const handleCloseNodeConfig = useStableCallback(() => setSelectedNodeId(null));
+	const handleTidyRequest = useStableCallback(() => setArrangeConfirmMode('tidy'));
+	const handleArrangeRequest = useStableCallback(() => setArrangeConfirmMode('untangle'));
+
 	// ─── Render ──────────────────────────────────────────────────────────────
 
 	return (
@@ -1008,7 +1047,7 @@ function CuePipelineEditorInner({
 				onUpdateNode={onUpdateNode}
 				onUpdateEdgePrompt={onUpdateEdgePrompt}
 				onDeleteNode={onDeleteNode}
-				onCloseNodeConfig={() => setSelectedNodeId(null)}
+				onCloseNodeConfig={handleCloseNodeConfig}
 				onSwitchToSession={onSwitchToSession}
 				triggerDrawerOpenForConfig={triggerDrawerOpen}
 				agentDrawerOpenForConfig={agentDrawerOpen}
@@ -1025,10 +1064,10 @@ function CuePipelineEditorInner({
 				setInteractionMode={setInteractionMode}
 				isLocked={isLocked}
 				setIsLocked={setIsLocked}
-				onTidy={() => setArrangeConfirmMode('tidy')}
+				onTidy={handleTidyRequest}
 				// A scoped view is packed on the fly and never saved, so there is
 				// nothing for Arrange to do there.
-				onArrange={activeScope ? undefined : () => setArrangeConfirmMode('untangle')}
+				onArrange={activeScope ? undefined : handleArrangeRequest}
 			/>
 
 			{arrangeConfirmMode !== null && (

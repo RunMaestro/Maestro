@@ -63,6 +63,7 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../hooks/batch/useAutoRunStateMirror';
+import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
 
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
@@ -148,7 +149,7 @@ interface RightPanelProps {
 
 	// Modal handlers
 	onOpenAboutModal?: () => void;
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	onOpenMarketplace?: () => void;
 	onLaunchWizard?: () => void;
 

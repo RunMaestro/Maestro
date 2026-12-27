@@ -591,6 +591,7 @@ interface MaestroAPI {
 					background: boolean;
 					switchToAgent: boolean;
 					mediaMode: import('../shared/mediaTypes').MediaOpenMode;
+					heading?: string;
 				}
 			) => void
 		) => () => void;

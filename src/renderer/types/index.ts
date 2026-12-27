@@ -1059,6 +1059,10 @@ export interface FilePreviewTab {
 	// FilePreview consumes it (flips to edit mode if needed, scrolls + places
 	// the caret) and then clears it.
 	pendingScrollToLine?: number;
+	// Transient request to land on a heading, by slug. Set when a link that names
+	// one (`[[Note#Heading]]`, `Note.md#heading`) or `open-file --heading` opens
+	// this tab; FilePreview scrolls to it in whatever mode it is in, then clears it.
+	pendingScrollToHeading?: string;
 }
 
 /**

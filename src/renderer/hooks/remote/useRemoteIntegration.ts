@@ -1390,7 +1390,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			(
 				sessionId: string,
 				filePath: string,
-				options: { background: boolean; switchToAgent: boolean; mediaMode: MediaOpenMode }
+				options: {
+					background: boolean;
+					switchToAgent: boolean;
+					mediaMode: MediaOpenMode;
+					heading?: string;
+				}
 			) => {
 				window.dispatchEvent(
 					new CustomEvent('maestro:openFileTab', {
@@ -1400,6 +1405,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							background: options.background,
 							switchToAgent: options.switchToAgent,
 							mediaMode: options.mediaMode,
+							heading: options.heading,
 						},
 					})
 				);

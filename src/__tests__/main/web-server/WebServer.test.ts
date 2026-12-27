@@ -288,12 +288,15 @@ describe('WebServer listening socket errors', () => {
 
 describe('WebServer origin policy', () => {
 	let server: WebServer;
+	let probe: string;
 
 	beforeEach(async () => {
 		server = new WebServer(0);
+		// Under the token: anything outside it is redirected before the policy runs.
+		probe = `/${server.getSecurityToken()}/probe`;
 		await (server as any).setupMiddleware();
-		server.getServer().get('/probe', async () => 'ok');
-		server.getServer().post('/probe', async () => 'ok');
+		server.getServer().get(probe, async () => 'ok');
+		server.getServer().post(probe, async () => 'ok');
 	});
 
 	afterEach(async () => {
@@ -303,7 +306,7 @@ describe('WebServer origin policy', () => {
 	function request(method: 'GET' | 'POST', headers: Record<string, string>) {
 		return server.getServer().inject({
 			method,
-			url: '/probe',
+			url: probe,
 			headers,
 			...(method === 'POST' ? { payload: '{"command":"echo pwned"}' } : {}),
 		});

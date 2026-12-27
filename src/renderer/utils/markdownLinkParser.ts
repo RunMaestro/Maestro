@@ -1,5 +1,5 @@
 import { logger } from './logger';
-import { parseWikiReference, stripLinkFragment } from './fileLinks/wikiReference';
+import { parseWikiReference, splitLinkFragment } from './fileLinks/wikiReference';
 /**
  * markdownLinkParser - Utility for extracting links and metadata from markdown files.
  *
@@ -325,7 +325,7 @@ function resolveRelativePath(linkPath: string, currentFilePath: string): string 
 
 	// `other.md#section` points into other.md; the fragment is not part of
 	// the file name. Strip it before decoding, so an encoded `%23` survives.
-	linkPath = stripLinkFragment(linkPath) ?? linkPath;
+	linkPath = splitLinkFragment(linkPath)?.path ?? linkPath;
 
 	// Get the directory of the current file
 	const currentDir = dirname(currentFilePath || '');

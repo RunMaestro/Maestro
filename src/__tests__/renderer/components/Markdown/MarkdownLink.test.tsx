@@ -363,4 +363,36 @@ describe('createMarkdownLink - document behavior (anchors, relativeAsFile, callb
 		expect(target.scrollIntoView).toHaveBeenCalled();
 		document.body.removeChild(target);
 	});
+
+	it('passes the heading a file link names', () => {
+		const onFileClick = vi.fn();
+		const el = renderLink(doc({ onFileClick }), {
+			href: 'maestro-file://Notes.md',
+			'data-maestro-file': 'Notes.md',
+			'data-maestro-heading': 'today',
+			children: 'x',
+		});
+		el.props.onClick(makeEvent());
+		expect(onFileClick).toHaveBeenCalledWith('Notes.md', { openInNewTab: false, heading: 'today' });
+	});
+
+	it('passes only the heading in chat, which has no new-tab option', () => {
+		const onFileClick = vi.fn();
+		const el = renderLink(
+			{ theme, onFileClick },
+			{ 'data-maestro-file': 'Notes.md', 'data-maestro-heading': 'today', children: 'x' }
+		);
+		el.props.onClick(makeEvent());
+		expect(onFileClick).toHaveBeenCalledWith('Notes.md', { heading: 'today' });
+	});
+
+	it('splits the fragment off a relative link the file tree did not resolve', () => {
+		const onFileClick = vi.fn();
+		const el = renderLink(doc({ onFileClick }), { href: './Notes.md#today', children: 'x' });
+		el.props.onClick(makeEvent());
+		expect(onFileClick).toHaveBeenCalledWith('./Notes.md', {
+			openInNewTab: false,
+			heading: 'today',
+		});
+	});
 });

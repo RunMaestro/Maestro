@@ -60,6 +60,7 @@ const bandEntry: ProcessTableEntry = {
 const makeProps = () => ({
 	theme,
 	entries: [rowEntry],
+	peakMemoryBytes: 4 * 1024 * 1024,
 	isLoading: false,
 	emptyMessage: 'No running processes',
 	sort: {
@@ -108,6 +109,26 @@ describe('ProcessTable', () => {
 		expect(screen.getByText('SSH')).toBeInTheDocument();
 		// CPU and memory of the SSH row, and the uptime of the row with no start time.
 		expect(screen.getAllByText('-')).toHaveLength(3);
+	});
+
+	it('names the remote on the SSH badge, and draws none for a local process', () => {
+		const remote: ProcessRow = {
+			...row,
+			isRemote: true,
+			sshRemote: { name: 'Lab', host: 'lab.local' },
+		};
+		const { rerender } = render(<ProcessTable {...makeProps()} />);
+		expect(screen.queryByText('SSH')).not.toBeInTheDocument();
+		rerender(
+			<ProcessTable {...makeProps()} entries={[{ kind: 'row', id: remote.id, row: remote }]} />
+		);
+		expect(screen.getByText('SSH')).toHaveAttribute('title', 'SSH: Lab (lab.local)');
+	});
+
+	it('fills the memory meter relative to the largest process', () => {
+		render(<ProcessTable {...makeProps()} />);
+		expect(screen.getByTestId('cpu-meter').firstElementChild).toHaveStyle({ width: '12.34%' });
+		expect(screen.getByTestId('memory-meter').firstElementChild).toHaveStyle({ width: '50%' });
 	});
 
 	it('sorts from a column header', () => {

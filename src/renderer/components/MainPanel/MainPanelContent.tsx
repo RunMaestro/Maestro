@@ -64,6 +64,7 @@ import type {
 	MergeResult,
 } from '../../types/contextMerge';
 import type { ForceSendEligibility } from '../../utils/executionQueue';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
 // react-syntax-highlighter, and the full react-markdown/remark/rehype stack into
@@ -262,7 +263,7 @@ export interface MainPanelContentProps {
 	isRecoveringSession?: boolean;
 	sessionRecoveryError?: string | null;
 	fileTree?: FileNode[];
-	onFileClick?: (relativePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (relativePath: string, options?: FileLinkClickOptions) => void;
 	refreshFileTree?: (
 		sessionId: string
 	) => Promise<import('../../utils/fileExplorer').FileTreeChanges | undefined>;
@@ -946,6 +947,10 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							pendingScrollToLine={activeFileTab.pendingScrollToLine}
 							onPendingScrollToLineConsumed={() =>
 								useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId)
+							}
+							pendingScrollToHeading={activeFileTab.pendingScrollToHeading}
+							onPendingScrollToHeadingConsumed={() =>
+								useTabStore.getState().clearFileTabPendingScrollToHeading(activeFileTabId)
 							}
 						/>
 					</React.Suspense>

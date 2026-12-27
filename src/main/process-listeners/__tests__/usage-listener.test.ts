@@ -417,6 +417,31 @@ describe('Usage Listener', () => {
 		});
 	});
 
+	describe('Context window corrections', () => {
+		it('leaves the group chat cards alone but still forwards the event', () => {
+			mockDeps.outputParser.parseParticipantSessionId = vi
+				.fn()
+				.mockReturnValue({ groupChatId: 'test-chat-123', participantName: 'TestAgent' });
+			setupListener();
+			const handler = eventHandlers.get('usage');
+
+			handler?.(
+				'group-chat-test-chat-123-participant-TestAgent-abc123',
+				createMockUsageStats({
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0,
+					contextWindowCorrectionOnly: true,
+				})
+			);
+
+			expect(mockDeps.groupChatStorage.updateParticipant).not.toHaveBeenCalled();
+			expect(mockDeps.safeSend).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('Performance Optimization', () => {
 		it('should skip participant parsing for non-group-chat sessions (prefix check)', () => {
 			setupListener();

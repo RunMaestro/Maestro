@@ -288,6 +288,7 @@ export function filterProcessRows(rows: ProcessRow[], query: string): ProcessRow
 			row.section.label,
 			row.providerLabel,
 			PROCESS_TYPE_LABELS[row.type],
+			row.isRemote ? 'SSH' : undefined,
 			row.sshRemote?.name,
 			row.agentSessionId,
 			row.process.pid,
@@ -318,7 +319,6 @@ export type ProcessSortKey =
 	| 'task'
 	| 'type'
 	| 'provider'
-	| 'host'
 	| 'cpu'
 	| 'memory'
 	| 'pid'
@@ -334,8 +334,6 @@ function sortValue(row: ProcessRow, key: ProcessSortKey): string | number | unde
 			return PROCESS_TYPE_LABELS[row.type];
 		case 'provider':
 			return row.providerLabel;
-		case 'host':
-			return row.isRemote ? (row.sshRemote?.name ?? 'SSH') : '';
 		case 'cpu':
 			return row.process.cpuPercent;
 		case 'memory':
@@ -346,6 +344,16 @@ function sortValue(row: ProcessRow, key: ProcessSortKey): string | number | unde
 			// An earlier start is a longer uptime.
 			return row.process.startTime === undefined ? undefined : -row.process.startTime;
 	}
+}
+
+/**
+ * Oldest first, then by id, so equal rows do not trade places on every poll.
+ * This is the whole order until the first CPU figures arrive.
+ */
+function breakTie(a: ProcessRow, b: ProcessRow): number {
+	const age = (a.process.startTime ?? Infinity) - (b.process.startTime ?? Infinity);
+	// Two missing start times subtract to NaN, which also falls through to the id.
+	return age || a.id.localeCompare(b.id);
 }
 
 /** Sort rows by a column. A row with no value goes last in both directions. */
@@ -359,14 +367,13 @@ export function sortProcessRows(
 		const left = sortValue(a, key);
 		const right = sortValue(b, key);
 		if (left === undefined || right === undefined) {
-			return Number(left === undefined) - Number(right === undefined);
+			return Number(left === undefined) - Number(right === undefined) || breakTie(a, b);
 		}
 		const order =
 			typeof left === 'string' || typeof right === 'string'
 				? String(left).localeCompare(String(right), undefined, { sensitivity: 'base' })
 				: left - right;
-		// The id breaks ties, so equal rows do not trade places on every poll.
-		return order * sign || a.id.localeCompare(b.id);
+		return order * sign || breakTie(a, b);
 	});
 }
 

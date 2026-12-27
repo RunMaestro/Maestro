@@ -80,7 +80,13 @@ import {
 	getShortcutUsageByShortcut,
 	clearShortcutUsageCache,
 } from './shortcut-usage';
-import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
+import {
+	recordTokenSpeedSample,
+	getTokenSpeedSources,
+	rememberThroughputRecord,
+	clearTokenSpeedCache,
+} from './token-speed';
+import type { ThroughputRecord } from '../../shared/throughputLevels';
 import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
@@ -1021,6 +1027,10 @@ export class StatsDB {
 
 	getTokenSpeedSources(sinceMs?: number): TokenSpeedSource[] {
 		return getTokenSpeedSources(this.database, sinceMs);
+	}
+
+	rememberThroughputRecord(measured: ThroughputRecord): ThroughputRecord {
+		return rememberThroughputRecord(this.database, measured);
 	}
 
 	// ============================================================================

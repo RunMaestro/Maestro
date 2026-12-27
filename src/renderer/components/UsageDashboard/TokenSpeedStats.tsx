@@ -33,6 +33,7 @@ import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
 import { ChartTooltip } from '../widgets';
+import { ThroughputLevelCard } from './ThroughputLevelCard';
 import { TokenSpeedCards } from './TokenSpeedCards';
 import { getSeriesColor } from './chartUtils';
 
@@ -182,11 +183,12 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 
 	if (speed.overall.calls === 0) {
 		return (
-			<section data-testid="token-speed-stats">
-				<h3 className="text-sm font-semibold mb-2" style={{ color: theme.colors.textMain }}>
+			<section className="flex flex-col gap-3" data-testid="token-speed-stats">
+				<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
 					Token Speed
 				</h3>
 				<TokenSpeedCards speed={speed} theme={theme} />
+				<ThroughputLevelCard speed={speed} theme={theme} />
 			</section>
 		);
 	}
@@ -222,6 +224,7 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 			</div>
 
 			<TokenSpeedCards speed={speed} theme={theme} />
+			<ThroughputLevelCard speed={speed} theme={theme} />
 
 			<ChartErrorBoundary theme={theme} chartName="Token Speed Over Time">
 				<div data-testid="token-speed-timeline">

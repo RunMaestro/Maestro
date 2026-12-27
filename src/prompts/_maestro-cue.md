@@ -31,6 +31,8 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `cli.trigger`         | Manually fired via `maestro-cli cue trigger`                                                  | -                                                                                                   |
 | `presence.return`     | The user comes back to the machine (unlock, or first input after going idle) after an absence | `away_minutes` (minimum absence, default 10), `settle_minutes` (0 = fire immediately)               |
 | `presence.leave`      | The user has been away from the machine for `away_minutes` (locked, idle, or switched out)    | `away_minutes` (default 10)                                                                         |
+| `system.wake`         | The computer running Maestro wakes from sleep                                                 | `min_sleep_minutes` (shortest sleep that fires, default 1)                                          |
+| `agent.idle`          | The owning agent has no turn, Auto Run, queued message or Cue run for `idle_minutes`          | `idle_minutes` (default 1)                                                                          |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -364,6 +366,10 @@ A subscription never overlaps itself in either lane.
 **`presence.return` / `presence.leave`:** `{{CUE_PRESENCE_REASON}}` (`unlock`, `input`, `session-active` on a return; `lock`, `idle`, `suspend`, `session-inactive` on a leave), `{{CUE_AWAY_SINCE}}` (ISO timestamp of the user's last input before the absence; on a return that a settle window carried forward, the start of the original absence), `{{CUE_AWAY_MINUTES}}` (whole minutes away)
 
 Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark; a short sleep before the mark does not cancel it. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
+
+**`system.wake`:** `{{CUE_SLEEP_MINUTES}}`, `{{CUE_SLEPT_AT}}` (ISO timestamp). It is about the machine; use `presence.return` when the user means "when I get back". Missed timers are already replayed on wake without it.
+
+**`agent.idle`:** `{{CUE_IDLE_MINUTES}}`, `{{CUE_IDLE_SINCE}}` (ISO timestamp). Fires once each time the agent goes from working to idle. Work it starts, and the chain after it, does not re-arm it, so it gives one step per piece of outside work and is not a way to loop. For a loop, use `time.heartbeat` or an Auto Run.
 
 ### CLI
 

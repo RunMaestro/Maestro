@@ -21,8 +21,11 @@ import {
 	statsDelegation,
 	statsExport,
 	statsPlanUsage,
+	statsTokens,
 } from '../../../cli/commands/stats';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { emptyTokenSpeedSummary } from '../../../shared/tokenSpeed';
+import { measureThroughput } from '../../../shared/throughputLevels';
 
 /** Answer every bridge message with `reply`. */
 function replyWith(reply: Record<string, unknown>) {
@@ -56,6 +59,36 @@ describe('stats usage verbs', () => {
 	});
 
 	const output = () => log.mock.calls.map((call) => String(call[0])).join('\n');
+
+	describe('stats-tokens', () => {
+		it('prints the all-time throughput level beside the best hour in the range', async () => {
+			const hour = new Date(2026, 11, 15, 18).getTime();
+			replyWith({
+				data: {
+					totals: {
+						costUsd: 0,
+						costEstimated: false,
+						inputTokens: 0,
+						outputTokens: 0,
+						cacheReadTokens: 0,
+						sessionCount: 0,
+					},
+					speed: {
+						...emptyTokenSpeedSummary(),
+						allTimeThroughput: measureThroughput(new Map([[hour, 660 * 3600]])),
+						throughput: measureThroughput(new Map([[hour + 86_400_000, 100 * 3600]])),
+					},
+				},
+			});
+
+			await statsTokens({ range: 'week' });
+
+			expect(output()).toMatch(/Level: +Octet/);
+			expect(output()).toMatch(/All time: +best hour 660 tok\/s Octet/);
+			expect(output()).toMatch(/This week: +best hour 100 tok\/s Solo/);
+			expect(output()).toMatch(/Next: +Chamber Orchestra at 2,000 tok\/s/);
+		});
+	});
 
 	describe('stats', () => {
 		it('labels distinct agents as active agents and prints the window and streak', async () => {

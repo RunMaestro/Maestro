@@ -33,7 +33,7 @@ describe('isUnauthenticatedWebPath', () => {
 	it('leaves everything outside the token prefix alone', () => {
 		// `/`, `/health` and `/og.png` are deliberately public, and the Concerto
 		// routes carry a different, read-only token of their own.
-		for (const url of ['/', '/health', '/og.png', '/concerto-token/doc/abc', '/tok-123x/api']) {
+		for (const url of ['/', '/tunnel-probe-uuid', '/concerto-token/doc/abc', '/tok-123x/api']) {
 			expect(isUnauthenticatedWebPath(TOKEN, url)).toBe(true);
 		}
 	});

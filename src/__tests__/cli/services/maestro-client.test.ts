@@ -260,6 +260,26 @@ describe('MaestroClient', () => {
 			await expect(commandPromise).rejects.toThrow("does not support the 'brand_new_cmd' command");
 		});
 
+		it('rejects with the reason when the app answers with an error frame', async () => {
+			const client = await createConnectedClient();
+			const commandPromise = client.sendCommand({ type: 'select_tab' }, 'select_tab_result');
+			const sent = JSON.parse((mockWsInstance.send as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+
+			mockWsInstance.emit(
+				'message',
+				JSON.stringify({
+					type: 'error',
+					message: 'Missing sessionId or tabId',
+					requestId: sent.requestId,
+				})
+			);
+
+			await expect(commandPromise).rejects.toMatchObject({
+				name: 'CommandRefusedError',
+				message: 'Missing sessionId or tabId',
+			});
+		});
+
 		it('should ignore non-matching response types', async () => {
 			const client = await createConnectedClient();
 

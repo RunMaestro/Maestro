@@ -131,6 +131,46 @@ describe('createCueRunManager', () => {
 		vi.useRealTimers();
 	});
 
+	describe('getSessionWork', () => {
+		it('marks runs that began at an agent.idle event, through the whole chain', () => {
+			const deps = createDeps({
+				onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 3 })),
+			});
+			const manager = createCueRunManager(deps);
+			const idle = createEvent({ id: 'evt-idle', type: 'agent.idle' });
+			const chained = createEvent({ id: 'evt-chained', type: 'agent.completed' });
+
+			manager.execute('session-1', 'p', createEvent(), 'heartbeat-sub');
+			manager.execute('session-1', 'p', idle, 'idle-sub');
+			const idleRun = manager.getActiveRuns().find((r) => r.event.type === 'agent.idle')!;
+			manager.execute(
+				'session-1',
+				'p',
+				chained,
+				'chained-sub',
+				undefined,
+				1,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				idleRun.runId
+			);
+			// Over max_concurrent, so this one waits in the queue.
+			manager.execute('session-1', 'p', { ...idle, id: 'evt-idle-2' }, 'idle-sub-2');
+
+			expect(manager.getSessionWork('session-1').map((w) => w.fromIdleTrigger)).toEqual([
+				false,
+				true,
+				true,
+				true,
+			]);
+			expect(manager.getSessionWork('session-2')).toEqual([]);
+		});
+	});
+
 	describe('phase state machine', () => {
 		it('creates run with phase "running"', () => {
 			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });

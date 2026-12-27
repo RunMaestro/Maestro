@@ -110,6 +110,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 										file.pendingScrollToLine !== undefined
 											? file.pendingScrollToLine
 											: tab.pendingScrollToLine,
+									pendingScrollToHeading: file.pendingScrollToHeading ?? tab.pendingScrollToHeading,
 									// Re-opening the file already in this tab: leave playback
 									// alone rather than restarting something mid-listen.
 								}
@@ -183,6 +184,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							navigationHistory: finalHistory,
 							navigationIndex: finalHistory.length - 1,
 							pendingScrollToLine: file.pendingScrollToLine,
+							pendingScrollToHeading: file.pendingScrollToHeading,
 						};
 					});
 					return {
@@ -214,6 +216,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					navigationHistory: [{ path: file.path, name: nameWithoutExtension, scrollTop: 0 }],
 					navigationIndex: 0,
 					pendingScrollToLine: file.pendingScrollToLine,
+					pendingScrollToHeading: file.pendingScrollToHeading,
 				};
 
 				const newTabRef: UnifiedTabRef = { type: 'file', id: newTabId };

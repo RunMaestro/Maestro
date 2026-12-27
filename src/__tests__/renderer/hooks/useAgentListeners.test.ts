@@ -1183,7 +1183,7 @@ describe('useAgentListeners', () => {
 			expect(errorLog).toBeDefined();
 		});
 
-		it('pauses batch on error when batch is running', () => {
+		it('pauses batch when its own task process errors', () => {
 			const pauseBatchOnError = vi.fn();
 			const deps = createMockDeps({
 				getBatchStateRef: {
@@ -1211,7 +1211,7 @@ describe('useAgentListeners', () => {
 
 			renderHook(() => useAgentListeners(deps));
 
-			onAgentErrorHandler?.('sess-1-ai-tab-1', baseError);
+			onAgentErrorHandler?.('sess-1-batch-1700000000000', baseError);
 
 			expect(pauseBatchOnError).toHaveBeenCalledWith('sess-1', baseError, 2, 'Processing doc3.md');
 		});

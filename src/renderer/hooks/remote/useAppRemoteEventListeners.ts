@@ -16,6 +16,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
+import { headingSlug } from '../../../shared/markdownHeadings';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -162,6 +163,8 @@ export interface UseAppRemoteEventListenersDeps {
 			lastModified?: number;
 			/** Optional 1-based line to jump to once the editor mounts (deep links). */
 			pendingScrollToLine?: number;
+			/** Optional slug of the heading to land on (`open-file --heading`). */
+			pendingScrollToHeading?: string;
 		},
 		options?: { targetSessionId?: string; activate?: boolean; mediaMode?: MediaOpenMode }
 	) => void;
@@ -223,8 +226,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 	// Handle remote open file tab events from CLI/web interface
 	useEventListener('maestro:openFileTab', async (e: Event) => {
-		const { sessionId, filePath, background, switchToAgent, mediaMode, line } = (e as CustomEvent)
-			.detail as {
+		const { sessionId, filePath, background, switchToAgent, mediaMode, line, heading } = (
+			e as CustomEvent
+		).detail as {
 			sessionId: string;
 			filePath: string;
 			/**
@@ -247,6 +251,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			/** Optional 1-based line to jump to once the file is open. Set by
 			 *  maestro://file/...#L<n> deep links. */
 			line?: number;
+			/** Optional heading to land on, as text or slug. Set by
+			 *  `maestro-cli open-file --heading`. */
+			heading?: string;
 		};
 		const session = sessionsRef.current.find((s) => s.id === sessionId);
 		if (!session) {
@@ -312,6 +319,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						lastModified,
 						sshRemoteId,
 						pendingScrollToLine: line,
+						pendingScrollToHeading: heading ? headingSlug(heading) : undefined,
 					},
 					{ targetSessionId: sessionId, activate: !background, mediaMode }
 				);

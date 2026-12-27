@@ -24,6 +24,7 @@
 import React from 'react';
 import type { Theme } from '../../../types';
 import { openUrl } from '../../../utils/openUrl';
+import { splitLinkFragment } from '../../../utils/fileLinks/wikiReference';
 import { fileUrlToPath, openFileUrl } from '../../../utils/openFileUrl';
 import { openMaestroLink } from '../../../utils/openMaestroLink';
 import { RenderedMentionChip } from './RenderedMentionChip';
@@ -31,6 +32,7 @@ import { parseConcertoHref, flashConcertoTarget } from '../../../utils/concertoL
 import { notifyToast } from '../../../stores/notificationStore';
 import { isWebUrl } from '../../../../shared/urlRoutingHint';
 import { getBasename, isAbsolutePath } from '../../../../shared/formatters';
+import type { FileLinkClickOptions } from '../../../utils/fileLinks/clickOptions';
 
 export interface MarkdownLinkBehavior {
 	/** Chat: handle http/file/git destinations inline via openUrl/openPath. */
@@ -41,7 +43,8 @@ export interface MarkdownLinkBehavior {
 	relativeAsFile?: boolean;
 	/**
 	 * Pass `{ openInNewTab }` to onFileClick for `maestro-file://` links (doc).
-	 * Chat omits options to preserve its historical single-argument call shape.
+	 * Chat omits it to preserve its historical single-argument call shape. A
+	 * link that names a heading passes `{ heading }` on every surface.
 	 */
 	fileClickOptions?: boolean;
 }
@@ -52,7 +55,7 @@ export interface MarkdownLinkConfig {
 	linkColor?: 'accent' | 'accentText';
 	/** Project root for resolving relative file paths to absolute (context menu). */
 	projectRoot?: string;
-	onFileClick?: (filePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (filePath: string, options?: FileLinkClickOptions) => void;
 	onExternalLinkClick?: (href: string, options?: { ctrlKey?: boolean }) => void;
 	onAnchorClick?: (anchorId: string) => void;
 	/** Container for in-component anchor scrolling (falls back to document). */
@@ -157,6 +160,7 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 		const filePath =
 			dataFilePath ??
 			(href?.startsWith('maestro-file://') ? href.replace('maestro-file://', '') : null);
+		const heading = props['data-maestro-heading'] as string | undefined;
 		const isAnchorLink = Boolean(href && href.startsWith('#'));
 
 		const handleClick = (e: React.MouseEvent) => {
@@ -164,7 +168,11 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 			const openInNewTab = e.metaKey || e.ctrlKey;
 
 			if (isMaestroFile && filePath && onFileClick) {
-				if (behavior.fileClickOptions) onFileClick(filePath, { openInNewTab });
+				const options: FileLinkClickOptions = {
+					...(behavior.fileClickOptions ? { openInNewTab } : {}),
+					...(heading ? { heading } : {}),
+				};
+				if (Object.keys(options).length > 0) onFileClick(filePath, options);
 				else onFileClick(filePath);
 				return;
 			}
@@ -223,7 +231,11 @@ export function createMarkdownLink(config: MarkdownLinkConfig) {
 				!href.startsWith('mailto:') &&
 				!isWebUrl(href)
 			) {
-				onFileClick(href, { openInNewTab });
+				const split = splitLinkFragment(href);
+				onFileClick(split?.path ?? href, {
+					openInNewTab,
+					...(split?.heading ? { heading: split.heading } : {}),
+				});
 			}
 		};
 

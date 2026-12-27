@@ -403,6 +403,8 @@ export function handleOpenFileTab(
 	// Opt-in like `background`: only a literal 'queue' counts, so an absent
 	// field keeps today's open-and-play behaviour for every existing caller.
 	const mediaMode: MediaOpenMode = message.mediaMode === 'queue' ? 'queue' : 'play';
+	const heading = typeof message.heading === 'string' ? message.heading.trim() : '';
+	const headingField = heading ? { heading } : {};
 	logger.info(
 		`[Web] Received open_file_tab message: session=${sessionId}, filePath=${filePath}, background=${background}, switchToAgent=${switchToAgent}, mediaMode=${mediaMode}`,
 		LOG_CONTEXT
@@ -448,7 +450,7 @@ export function handleOpenFileTab(
 	}
 
 	ctx.callbacks
-		.openFileTab(sessionId, resolved, { background, switchToAgent, mediaMode })
+		.openFileTab(sessionId, resolved, { background, switchToAgent, mediaMode, ...headingField })
 		.then((success) => {
 			ctx.send(client, {
 				type: 'open_file_tab_result',
@@ -458,6 +460,7 @@ export function handleOpenFileTab(
 				background,
 				switchToAgent,
 				mediaMode,
+				...headingField,
 				requestId: message.requestId,
 			});
 		})

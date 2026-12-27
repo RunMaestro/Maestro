@@ -104,6 +104,8 @@ import { FilePreviewToc } from './FilePreviewToc';
 import { computeTocWidth } from '../Toc';
 import { HeadingPalette } from './HeadingPalette';
 import { findActiveHeadingSlug, scrollToHeadingSlug } from './shared/headings';
+import { usePendingHeadingScroll } from './usePendingHeadingScroll';
+import { findHeadingLine } from '../../../shared/markdownHeadings';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
@@ -213,6 +215,8 @@ export const FilePreview = React.memo(
 			onHtmlRenderModeChange,
 			pendingScrollToLine,
 			onPendingScrollToLineConsumed,
+			pendingScrollToHeading,
+			onPendingScrollToHeadingConsumed,
 			onSendSelectionToAgent,
 			onQuoteSelection,
 			reviewSessionId,
@@ -879,6 +883,38 @@ export const FilePreview = React.memo(
 			},
 			[headingScrollOverride]
 		);
+
+		// Land on the heading a link named (`[[Note#Heading]]`). The editor and the
+		// Giant tier show source, not rendered headings, so they go by line.
+		const showsSource = markdownEditMode || previewTier === 'giant';
+		const pendingHeadingLine = useMemo(() => {
+			if (!pendingScrollToHeading || !showsSource) return null;
+			const source = markdownEditMode ? editContent : (file?.content ?? '');
+			return findHeadingLine(source, pendingScrollToHeading);
+		}, [pendingScrollToHeading, showsSource, markdownEditMode, editContent, file?.content]);
+		const scrollToPendingHeading = (slug: string): boolean => {
+			if (!showsSource) {
+				return scrollToHeadingSlug(
+					slug,
+					markdownContainerRef.current,
+					'auto',
+					headingScrollOverride
+				);
+			}
+			const view = markdownEditMode ? editorRef.current : giantRef.current;
+			if (!view || pendingHeadingLine === null) return false;
+			view.scrollToLine(pendingHeadingLine);
+			return true;
+		};
+		usePendingHeadingScroll({
+			heading: pendingScrollToHeading,
+			path: file?.path,
+			isMarkdown,
+			scrollToHeading: scrollToPendingHeading,
+			paneRef: containerRef,
+			documentRef: markdownContainerRef,
+			onConsumed: onPendingScrollToHeadingConsumed,
+		});
 
 		// The Cmd+K command palette is a modal, so it cannot reach into this
 		// component's state directly - it asks over an app-level event instead.
@@ -1617,7 +1653,9 @@ export const FilePreview = React.memo(
 				return Math.abs(el.scrollTop - initialScrollTop) <= 1 || target >= maxScroll;
 			};
 
-			if (applyScroll()) {
+			// A pending heading jump owns the final position, so restore once and
+			// do not keep re-applying the old offset over it.
+			if (applyScroll() || pendingScrollToHeading) {
 				hasRestoredScrollRef.current = file.path;
 				return;
 			}

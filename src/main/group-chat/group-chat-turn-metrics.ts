@@ -43,13 +43,17 @@ import { recordActivityCounter } from '../stats/record-activity';
  */
 export const GROUP_CHAT_MODERATOR_NAME = 'Moderator';
 
-/** What one finished turn contributes to its history entry. */
-export interface GroupChatTurnMetrics {
-	elapsedTimeMs?: number;
+/** Tokens and dollars. A field is omitted when nothing measured it. */
+interface GroupChatTurnSpend {
 	tokenCount?: number;
 	cost?: number;
-	/** True when `cost` is a rate-table estimate because the provider reported none. */
+	/** True when `cost` includes a rate-table estimate because a provider reported none. */
 	costEstimated?: boolean;
+}
+
+/** What one finished turn contributes to its history entry. */
+export interface GroupChatTurnMetrics extends GroupChatTurnSpend {
+	elapsedTimeMs?: number;
 }
 
 interface InFlightTurn {
@@ -62,6 +66,12 @@ interface InFlightTurn {
 	 * working time is exactly the number that must not include it.
 	 */
 	span: SleepAwareSpan;
+	/**
+	 * Spend of earlier turns this one replaced before any history entry claimed
+	 * it: a reply with no text, a routing retry, a recovery. Already priced, since
+	 * the replaced turn may have run on another provider or model.
+	 */
+	carried?: GroupChatTurnSpend;
 }
 
 /**
@@ -109,13 +119,13 @@ export function beginGroupChatTurn(sessionId: string, agent?: AgentModelRef): vo
 	const key = resolveGroupChatTurnKey(sessionId);
 	if (!key) return;
 
-	// A respawn (recovery) replaces the turn in flight for that participant -
-	// the abandoned one can no longer produce a history entry to claim it.
+	// A respawn (recovery) replaces the turn in flight for that participant. The
+	// abandoned one can no longer produce a history entry to claim its spend, so
+	// the new turn takes it over: the money is gone whether or not a reply came.
 	const mapKey = turnKey(key.groupChatId, key.participantName);
 	const previous = inFlight.get(mapKey);
-	if (previous) {
-		drainTurnUsage(previous.sessionId);
-	} else if (key.participantName === GROUP_CHAT_MODERATOR_NAME) {
+	const carried = previous ? drainTurnSpend(previous) : undefined;
+	if (!previous && key.participantName === GROUP_CHAT_MODERATOR_NAME) {
 		// A moderator turn is one round of the chat (leaderboard delegation
 		// stats). A respawn retries the same round, so it is not counted again.
 		recordActivityCounter('groupChatRounds');
@@ -130,7 +140,7 @@ export function beginGroupChatTurn(sessionId: string, agent?: AgentModelRef): vo
 		}
 	}
 
-	inFlight.set(mapKey, { sessionId, agent, span: beginSleepAwareSpan() });
+	inFlight.set(mapKey, { sessionId, agent, span: beginSleepAwareSpan(), carried });
 }
 
 /** The turn `sessionId` is running, or null when it is not the one in flight. */
@@ -172,6 +182,19 @@ function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
 	);
 }
 
+/** Take a turn's spend off the ledger, with whatever it carried from turns it replaced. */
+function drainTurnSpend(turn: InFlightTurn): GroupChatTurnSpend {
+	const spend: GroupChatTurnSpend = { ...turn.carried };
+	const usage = drainTurnUsage(turn.sessionId);
+	if (!usage) return spend;
+
+	const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
+	if (totalTokens > 0) spend.tokenCount = (spend.tokenCount ?? 0) + totalTokens;
+	if (costUsd > 0) spend.cost = (spend.cost ?? 0) + costUsd;
+	if (estimated) spend.costEstimated = true;
+	return spend;
+}
+
 /**
  * Close out a participant's turn and report what it cost.
  *
@@ -189,17 +212,7 @@ export function finishGroupChatTurn(
 	if (!turn) return {};
 	inFlight.delete(mapKey);
 
-	const metrics: GroupChatTurnMetrics = { elapsedTimeMs: sleepAwareElapsedMs(turn.span) };
-
-	const usage = drainTurnUsage(turn.sessionId);
-	if (usage) {
-		const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
-		if (totalTokens > 0) metrics.tokenCount = totalTokens;
-		if (costUsd > 0) metrics.cost = costUsd;
-		if (estimated) metrics.costEstimated = true;
-	}
-
-	return metrics;
+	return { elapsedTimeMs: sleepAwareElapsedMs(turn.span), ...drainTurnSpend(turn) };
 }
 
 /** Number of turns being measured. Test/diagnostic helper. */

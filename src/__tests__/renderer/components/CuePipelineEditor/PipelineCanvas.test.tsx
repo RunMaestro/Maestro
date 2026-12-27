@@ -8,7 +8,11 @@ import {
 } from '../../../../renderer/components/CuePipelineEditor/PipelineCanvas';
 
 vi.mock('reactflow', () => {
-	const MockReactFlow = (props: any) => <div data-testid="react-flow">{props.children}</div>;
+	const MockReactFlow = (props: any) => (
+		<div data-testid="react-flow" data-only-visible={String(!!props.onlyRenderVisibleElements)}>
+			{props.children}
+		</div>
+	);
 	return {
 		default: MockReactFlow,
 		Background: () => <div data-testid="rf-background" />,
@@ -96,6 +100,11 @@ describe('PipelineCanvas', () => {
 	it('renders ReactFlow canvas', () => {
 		render(<PipelineCanvas {...buildProps()} />);
 		expect(screen.getByTestId('react-flow')).toBeInTheDocument();
+	});
+
+	it('mounts only the elements inside the viewport', () => {
+		render(<PipelineCanvas {...buildProps()} />);
+		expect(screen.getByTestId('react-flow')).toHaveAttribute('data-only-visible', 'true');
 	});
 
 	it('renders TriggerDrawer when triggerDrawerOpen is true', () => {

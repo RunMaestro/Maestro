@@ -19,6 +19,7 @@ import type {
 import type { FileTreeChanges } from '../../utils/fileExplorer';
 import type { FileNode } from '../../types/fileTree';
 import type { FileClickOptions } from '../ui/useAppHandlers';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 /**
  * Dependencies for computing RightPanel props.
@@ -103,7 +104,7 @@ export interface UseRightPanelPropsDeps {
 	handleLaunchWizardTab: () => void;
 
 	// File linking
-	handleMainPanelFileClick: (path: string, options?: { openInNewTab?: boolean }) => void;
+	handleMainPanelFileClick: (path: string, options?: FileLinkClickOptions) => void;
 
 	// Document Graph handlers
 	handleFocusFileInGraph: (relativePath: string) => void;

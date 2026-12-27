@@ -5,8 +5,8 @@
  * the only thing that can say how long a turn ran or what it burned. These
  * cases pin the properties that keep the answer attributable: parallel
  * participants stay separate, a turn nobody started reports nothing rather
- * than a fabricated zero, and a respawn does not inherit the abandoned turn's
- * tokens.
+ * than a fabricated zero, and a respawn takes over what the abandoned turn
+ * spent, since no history entry will ever claim it.
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
@@ -148,16 +148,20 @@ describe('group-chat-turn-metrics', () => {
 		expect(metrics.cost).toBeUndefined();
 	});
 
-	it('does not carry an abandoned turn usage into its respawn', () => {
+	it('charges an abandoned turn to the turn that replaces it', () => {
 		const first = `group-chat-${CHAT}-participant-rc-1`;
 		beginGroupChatTurn(first);
-		recordGroupChatTurnUsage(first, usage({ inputTokens: 900 }));
+		recordGroupChatTurnUsage(first, usage({ inputTokens: 900, totalCostUsd: 0.5 }));
 
-		const recovery = `group-chat-${CHAT}-participant-rc-recovery-2`;
-		beginGroupChatTurn(recovery);
-		recordGroupChatTurnUsage(recovery, usage({ inputTokens: 5 }));
+		// Two replacements in a row: the spend must survive both.
+		beginGroupChatTurn(`group-chat-${CHAT}-participant-rc-recovery-2`);
+		const last = `group-chat-${CHAT}-participant-rc-3`;
+		beginGroupChatTurn(last);
+		recordGroupChatTurnUsage(last, usage({ inputTokens: 5, totalCostUsd: 0.25 }));
 
-		expect(finishGroupChatTurn(CHAT, 'rc').tokenCount).toBe(5);
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.tokenCount).toBe(905);
+		expect(metrics.cost).toBeCloseTo(0.75);
 	});
 
 	it('ignores a late event from an abandoned session', () => {

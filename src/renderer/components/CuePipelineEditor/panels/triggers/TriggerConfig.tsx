@@ -9,7 +9,11 @@ import { useState, useEffect, useCallback } from 'react';
 import type { Theme } from '../../../../types';
 import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
-import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
+import {
+	DEFAULT_IDLE_MINUTES,
+	DEFAULT_PRESENCE_AWAY_MINUTES,
+	DEFAULT_WAKE_SLEEP_MINUTES,
+} from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
 import { useDebouncedCallback } from '../../../../hooks/utils';
 import { registerPendingEdit } from '../../../../hooks/cue/pendingEditsRegistry';
@@ -468,6 +472,32 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						{isReturn
 							? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
 							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.'}
+					</div>
+				</div>
+			);
+		}
+		case 'system.wake':
+		case 'agent.idle': {
+			const isWake = data.eventType === 'system.wake';
+			const field = isWake ? 'min_sleep_minutes' : 'idle_minutes';
+			return (
+				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+					{nameField}
+					<label style={themedLabelStyle}>
+						{isWake ? 'Asleep at least N minutes' : 'Idle for N minutes'}
+						<input
+							type="number"
+							min={1}
+							value={localConfig[field] ?? ''}
+							onChange={(e) => updateNumericConfig(field, e.target.value)}
+							placeholder={String(isWake ? DEFAULT_WAKE_SLEEP_MINUTES : DEFAULT_IDLE_MINUTES)}
+							style={themedInputStyle}
+						/>
+					</label>
+					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
+						{isWake
+							? 'Fires a few seconds after this computer wakes from a sleep at least this long. It does not wait for you: use User Returns for that.'
+							: 'Fires once when the agent has had no turn, Auto Run, queued message or Cue run for this long. Work this trigger starts does not fire it again; the next other work does.'}
 					</div>
 				</div>
 			);

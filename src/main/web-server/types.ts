@@ -495,12 +495,14 @@ export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
  * the current agent but still activates the new tab inside the target.
  * `background: true` changes nothing currently rendered anywhere, and wins when
  * both are given. `mediaMode: 'queue'` (`--queue`) adds audio/video to the
- * player's queue without starting playback.
+ * player's queue without starting playback. `heading` (`--heading`) lands the
+ * preview on that heading of a markdown file.
  */
 export interface OpenFileTabOptions {
 	background: boolean;
 	switchToAgent: boolean;
 	mediaMode: MediaOpenMode;
+	heading?: string;
 }
 export type OpenFileTabCallback = (
 	sessionId: string,

@@ -38,6 +38,11 @@ import {
 import type { PromptCadence } from '../../shared/promptCadence';
 import type { TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
+import {
+	nextThroughputLevel,
+	type ThroughputMark,
+	type ThroughputRecord,
+} from '../../shared/throughputLevels';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
 import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
 import { cueAggregationStartNote } from '../../shared/cue/stats-since';
@@ -165,6 +170,30 @@ function speedLine(stats: TokenSpeedStats): string {
 	);
 }
 
+/** The throughput level: best hour and best day of output, all agents together. */
+function throughputLines(range: string, all: ThroughputRecord, inRange: ThroughputRecord) {
+	const describe = (m: ThroughputMark, when: string) =>
+		`${formatTokensPerSecond(m.outputTps)} tok/s${m.level ? ` ${m.level}` : ''} (${when})`;
+	const line = (label: string, record: ThroughputRecord) => {
+		const { bestHour, bestDay } = record;
+		const parts = [
+			bestHour && `best hour ${describe(bestHour, new Date(bestHour.startMs).toLocaleString())}`,
+			bestDay && `best day ${describe(bestDay, new Date(bestDay.startMs).toLocaleDateString())}`,
+		].filter(Boolean);
+		return `  ${label.padEnd(17)}${parts.join(', ') || 'no output measured'}`;
+	};
+	const next = nextThroughputLevel(all.bestHour?.outputTps ?? 0);
+	return [
+		'Throughput level (output tokens per second, all agents together)',
+		`  ${'Level:'.padEnd(17)}${all.bestHour?.level ?? 'none yet'}`,
+		line('All time:', all),
+		...(range === 'all' ? [] : [line(`This ${range}:`, inRange)]),
+		...(next
+			? [`  ${'Next:'.padEnd(17)}${next.name} at ${formatCount(next.minTps)} tok/s in one hour`]
+			: []),
+	];
+}
+
 function printTokenUsageSummary(range: string, data: TokenUsageAggregate): void {
 	const { totals, speed } = data;
 	const lines: string[] = [];
@@ -197,6 +226,8 @@ function printTokenUsageSummary(range: string, data: TokenUsageAggregate): void 
 		lines.push('  By model:');
 		for (const group of speed.byModel) lines.push(`    ${group.label}: ${speedLine(group)}`);
 	}
+	lines.push('');
+	lines.push(...throughputLines(range, speed.allTimeThroughput, speed.throughput));
 	lines.push('');
 	lines.push('Run with --json for every breakdown, the hour-of-day split, and the timelines.');
 	console.log(lines.join('\n'));

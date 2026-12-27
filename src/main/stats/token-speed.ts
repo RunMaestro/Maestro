@@ -15,6 +15,12 @@ import {
 	type TokenSpeedSample,
 	type TokenSpeedSource,
 } from '../../shared/tokenSpeed';
+import {
+	mergeThroughputRecords,
+	parseThroughputRecord,
+	serializeThroughputRecord,
+	type ThroughputRecord,
+} from '../../shared/throughputLevels';
 import { StatementCache } from './utils';
 
 const stmtCache = new StatementCache();
@@ -88,6 +94,31 @@ export function getTokenSpeedSources(db: Database.Database, sinceMs = 0): TokenS
 		});
 	}
 	return [...byAgent].map(([agentType, buckets]) => ({ agentType, buckets }));
+}
+
+/** `_meta` key of the best hour and day. Bump the suffix if the measure changes. */
+const THROUGHPUT_RECORD_KEY = 'throughput_record_v1';
+
+/**
+ * Fold a freshly measured record into the stored one and return the better of
+ * the two. Stored because the measurement only sees transcripts still on disk,
+ * and providers delete old ones: a level must not be lost with its transcript.
+ */
+export function rememberThroughputRecord(
+	db: Database.Database,
+	measured: ThroughputRecord
+): ThroughputRecord {
+	const row = stmtCache
+		.get(db, 'SELECT value FROM _meta WHERE key = ?')
+		.get(THROUGHPUT_RECORD_KEY) as { value: string } | undefined;
+	const merged = mergeThroughputRecords(parseThroughputRecord(row?.value), measured);
+	const serialized = serializeThroughputRecord(merged);
+	if ((merged.bestHour || merged.bestDay) && serialized !== row?.value) {
+		stmtCache
+			.get(db, 'INSERT OR REPLACE INTO _meta (key, value) VALUES (?, ?)')
+			.run(THROUGHPUT_RECORD_KEY, serialized);
+	}
+	return merged;
 }
 
 /** Clear the statement cache (call when the database is closed). */

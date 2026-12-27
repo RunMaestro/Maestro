@@ -37,6 +37,7 @@ import {
 	AutoRunOverallProgress,
 } from './AutoRunRunProgress';
 import { ShortcutKeys } from '../ui/ShortcutKeys';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 interface AutoRunExpandedModalProps {
 	theme: Theme;
@@ -56,7 +57,7 @@ interface AutoRunExpandedModalProps {
 	// Project context for markdown file links (see AutoRunProps).
 	projectFileTree?: FileNode[];
 	projectRoot?: string;
-	onOpenProjectFile?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onOpenProjectFile?: (path: string, options?: FileLinkClickOptions) => void;
 	content: string;
 	onContentChange: (content: string) => void;
 	contentVersion?: number;

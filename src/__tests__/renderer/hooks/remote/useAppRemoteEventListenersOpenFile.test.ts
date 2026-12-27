@@ -129,4 +129,11 @@ describe('maestro:openFileTab', () => {
 		await vi.waitFor(() => expect(mockRevealPathInFileTree).toHaveBeenCalled());
 		expect(mockRevealPathInFileTree.mock.calls[0][2]).toEqual({ focus: false });
 	});
+
+	it('slugs the heading so `--heading "My Heading"` finds the rendered id', async () => {
+		const { handleOpenFileTab } = setup();
+		dispatchOpen({ filePath: '/projects/pod/notes.md', heading: '## My Heading' });
+		await vi.waitFor(() => expect(handleOpenFileTab).toHaveBeenCalled());
+		expect(handleOpenFileTab.mock.calls[0][0].pendingScrollToHeading).toBe('my-heading');
+	});
 });

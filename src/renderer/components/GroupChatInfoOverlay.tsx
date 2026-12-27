@@ -203,7 +203,7 @@ export function GroupChatInfoOverlay({
 		if (!activity.totalTurns) return `No turns recorded yet. ${span}`;
 		return activity.measuredTurns === activity.totalTurns
 			? `Time agents spent working, idle gaps excluded. ${span}`
-			: `Time agents spent working, idle gaps excluded. ${activity.totalTurns - activity.measuredTurns} of ${activity.totalTurns} turns predate per-turn timing, so their work is estimated from how close together they ran. ${span}`;
+			: `Time agents spent working, idle gaps excluded. ${activity.totalTurns - activity.measuredTurns} of ${activity.totalTurns} turns have no measured time, so their work is estimated from how close together they ran. ${span}`;
 	}, [activity, stats.spanMs]);
 
 	if (!isOpen) return null;
@@ -268,8 +268,8 @@ export function GroupChatInfoOverlay({
 						value={activity.turnsWithCost > 0 ? formatCost(activity.costUsd) : '-'}
 						title={
 							activity.turnsWithCost > 0
-								? `Reported by ${activity.turnsWithCost} of ${activity.totalTurns} turns. Subscription-billed agents report nothing.`
-								: 'No turn in this chat reported a cost.'
+								? `Covers ${activity.turnsWithCost} of ${activity.totalTurns} turns${activity.turnsWithEstimatedCost > 0 ? `, ${activity.turnsWithEstimatedCost} of them estimated from list prices` : ''}.`
+								: 'No turn in this chat has a cost.'
 						}
 					/>
 				</div>

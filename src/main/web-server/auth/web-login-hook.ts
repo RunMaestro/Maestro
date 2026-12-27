@@ -24,11 +24,13 @@
  *   itself (see `wsRoute.ts`), which is what tells the browser to go to the
  *   login page rather than reconnect forever.
  *
- * Routes outside the token prefix (`/`, `/health`, `/og.png`) and the Concerto
- * routes (a different, read-only token) are never touched.
+ * Paths outside the token prefix are never touched here: the Concerto routes (a
+ * different, read-only token), the tunnel probe, and everything `tokenless.ts`
+ * has already redirected to the website.
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { isUnderPathPrefix, pathOfUrl } from '../tokenless';
 import {
 	isWebLoginEnabled,
 	isWebRequestAuthorized,
@@ -50,23 +52,15 @@ const ALLOWED_EXACT = new Set([
 /** Path prefixes under `/<token>` that are reachable without a session. */
 const ALLOWED_PREFIXES = ['/auth/', '/icons/', '/desktop/assets/', '/session/'];
 
-/** Strip the query string and any trailing fragment - only the path is matched. */
-function pathOf(url: string): string {
-	const q = url.indexOf('?');
-	const path = q === -1 ? url : url.slice(0, q);
-	const h = path.indexOf('#');
-	return h === -1 ? path : path.slice(0, h);
-}
-
 /**
  * Whether `url` is one of the paths a browser may reach under `/<token>` with
  * no session cookie. Anything outside the token prefix answers `true` as well:
  * this hook only speaks for the token-scoped surface.
  */
 export function isUnauthenticatedWebPath(token: string, url: string): boolean {
-	const path = pathOf(url);
+	const path = pathOfUrl(url);
 	const prefix = `/${token}`;
-	if (path !== prefix && !path.startsWith(`${prefix}/`)) return true;
+	if (!isUnderPathPrefix(path, prefix)) return true;
 	const rest = path.slice(prefix.length);
 	if (ALLOWED_EXACT.has(rest)) return true;
 	return ALLOWED_PREFIXES.some((p) => rest.startsWith(p));

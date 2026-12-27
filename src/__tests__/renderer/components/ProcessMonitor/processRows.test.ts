@@ -298,6 +298,19 @@ describe('viewing rows', () => {
 		expect(filterProcessRows(rows, '  ')).toBe(rows);
 	});
 
+	it('filters to the processes on a remote with "ssh"', () => {
+		const mixed = [rows[0], { ...rows[1], isRemote: true }];
+		expect(filterProcessRows(mixed, 'ssh')).toEqual([mixed[1]]);
+	});
+
+	it('lists the oldest first until there are CPU figures to sort by', () => {
+		const unsampled = [rows[2], rows[1], rows[0]].map((r) => ({
+			...r,
+			process: { ...r.process, cpuPercent: undefined },
+		}));
+		expect(ids(sortProcessRows(unsampled, 'cpu', 'desc'))).toBe('acb');
+	});
+
 	it('sorts figures and keeps rows without one last in both directions', () => {
 		expect(ids(sortProcessRows(rows, 'cpu', 'desc'))).toBe('cab');
 		expect(ids(sortProcessRows(rows, 'cpu', 'asc'))).toBe('acb');

@@ -15,6 +15,7 @@ import type {
 	PublishTextAsGistOptions,
 } from '../../hooks/tabs/useTabExportHandlers';
 import type { ForceSendEligibility } from '../../utils/executionQueue';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface SlashCommand {
 	command: string;
@@ -272,7 +273,7 @@ export interface MainPanelProps {
 	fileTree?: import('../../types/fileTree').FileNode[];
 	// Callback when a file link is clicked in AI response
 	// options.openInNewTab: true = open in new tab adjacent to current, false = replace current tab content
-	onFileClick?: (relativePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (relativePath: string, options?: FileLinkClickOptions) => void;
 	// File tree refresh callback (used when saving chat content to disk)
 	refreshFileTree?: (
 		sessionId: string
