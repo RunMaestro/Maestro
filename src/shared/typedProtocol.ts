@@ -19,6 +19,13 @@ export const TYPED_PROTOCOL_VERSION = 1;
 /**
  * Every frame a host sends without a request for it. The broadcast methods
  * take only these types, so a new push frame does not compile until it is named here.
+ *
+ * A name in a client's `frames` means the host can push it on that connection, not
+ * that one is on its way. The client's `subscribe` message still decides which
+ * sessions it hears about: `tool_event` arrives only while it is subscribed to
+ * that session, and `session_output`, `session_exit`, `terminal_data` and
+ * `user_input` arrive for every session until it subscribes to one, then for that
+ * one only.
  */
 export const PUSH_FRAME_TYPES = [
 	'active_session_changed',

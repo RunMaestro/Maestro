@@ -268,21 +268,31 @@ function shouldDeliverFrameToClient(
 	return evaluateFrameDelivery(target, frame) === 'deliver';
 }
 
-/** Push frames sent with the `cli` scope only. */
-const CLI_SCOPED_TYPES: ReadonlySet<PushFrameType> = new Set<PushFrameType>(['queue_changed']);
+/** Stands in for whichever session a client subscribes to (see {@link pushFramesFor}). */
+const DECLARED_SESSION_ID = 'declared-session';
+
+/** Push frames that do not reach every client. Any other type is judged with the `all` scope. */
+const NARROW_SCOPES: Partial<Record<PushFrameType, BridgeScope>> = {
+	queue_changed: { kind: 'cli' },
+	tool_event: { kind: 'subscribers', sessionId: DECLARED_SESSION_ID },
+};
 
 /**
- * The push frames this client is sent, for its `host_capabilities` reply. Asked
- * of the live delivery policy, so a rule that stops sending a client a frame
- * drops it from that client's list too.
+ * The push frames this client can be sent on this connection, for its
+ * `host_capabilities` reply. Asked of the live delivery policy, so a rule that
+ * stops sending a client a frame drops it from that client's list too. It is
+ * asked as if the client were subscribed to the frame's session: a client reads
+ * the list once, before it subscribes, so the list must not change with the
+ * subscription (`PUSH_FRAME_TYPES` says which frame needs one).
  */
 export function pushFramesFor(client: FrameDeliveryTarget): PushFrameType[] {
+	const subscribed = { ...client, subscribedSessionId: DECLARED_SESSION_ID };
 	return PUSH_FRAME_TYPES.filter(
 		(type) =>
 			// Sent straight to every socket when it opens, not broadcast.
 			type === 'connected' ||
-			shouldDeliverFrameToClient(client, {
-				scope: { kind: CLI_SCOPED_TYPES.has(type) ? 'cli' : 'all' },
+			shouldDeliverFrameToClient(subscribed, {
+				scope: NARROW_SCOPES[type] ?? { kind: 'all' },
 				bridgeConsumed: BRIDGE_CONSUMED_TYPES.has(type),
 				isBridgeEvent: type === 'bridge.event',
 				bytes: 0,
