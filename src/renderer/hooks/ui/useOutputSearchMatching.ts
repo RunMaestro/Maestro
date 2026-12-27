@@ -12,6 +12,7 @@ import {
 	supportsNamedHighlights,
 } from '../../utils/textHighlight';
 import { rectScrollFractions } from '../../utils/searchScrollMarkers';
+import { contrastForegroundOn } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 
 /** `::highlight()` names for every hit and the current hit. */
@@ -35,7 +36,7 @@ export function outputSearchHighlightCss(
 	names: OutputSearchHighlightNames = OUTPUT_SEARCH_HIGHLIGHTS
 ): string {
 	return (
-		`::highlight(${names.all}) { background-color: ${theme.colors.warning}; color: ${theme.mode === 'light' ? '#fff' : '#000'}; }\n` +
+		`::highlight(${names.all}) { background-color: ${theme.colors.warning}; color: ${contrastForegroundOn(theme.colors.warning, theme.colors)}; }\n` +
 		`::highlight(${names.current}) { background-color: ${theme.colors.accent}; color: #fff; }`
 	);
 }

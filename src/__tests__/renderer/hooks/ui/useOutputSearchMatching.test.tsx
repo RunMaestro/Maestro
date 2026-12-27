@@ -9,9 +9,12 @@ import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	OUTPUT_SEARCH_HIGHLIGHTS,
+	outputSearchHighlightCss,
 	useOutputSearchMatching,
 	type UseOutputSearchMatchingOptions,
 } from '../../../../renderer/hooks/ui/useOutputSearchMatching';
+import { AA_CONTRAST, contrastRatio } from '../../../../shared/colorContrast';
+import { THEMES } from '../../../../shared/themes';
 
 type Result = ReturnType<typeof useOutputSearchMatching>;
 
@@ -142,4 +145,17 @@ describe('useOutputSearchMatching', () => {
 			{ interval: 5 }
 		);
 	});
+});
+
+describe('outputSearchHighlightCss', () => {
+	it.each(['#ffe066', '#7a4b00'])(
+		'keeps a hit readable on a light theme whose warning is %s',
+		(warning) => {
+			const theme = THEMES['github-light'];
+			const css = outputSearchHighlightCss({ ...theme, colors: { ...theme.colors, warning } });
+			const [, background, color] = /background-color: (#\w+); color: (#\w+);/.exec(css)!;
+			expect(background).toBe(warning);
+			expect(contrastRatio(color, background)).toBeGreaterThanOrEqual(AA_CONTRAST);
+		}
+	);
 });
