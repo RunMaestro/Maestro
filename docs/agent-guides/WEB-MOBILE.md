@@ -391,7 +391,7 @@ http://host:port/$SECURITY_TOKEN/desktop             # Same bundle, explicit pat
 http://host:port/$SECURITY_TOKEN/session/$SESSION_ID # Deep link into a session
 ```
 
-The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop` and `/session/:id` all serve the web-desktop bundle's `index.html`. A request without the token gets a bare 404 that names nothing (`undisclosed.ts`), and the link-preview image is hosted on `runmaestro.ai` (`social-preview.ts`) so no brand asset has to be served without a token.
+The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop` and `/session/:id` all serve the web-desktop bundle's `index.html`. A request without the token is redirected to `https://runmaestro.ai`, the same for every path (`tokenless.ts`). The link-preview image is hosted there too (`social-preview.ts`), because this server serves nothing without a token.
 
 ### Web Login (Encore Feature `webLogin`)
 
@@ -785,7 +785,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
-- **Answering a web request that holds no token (one bare 404 for every path):** `undisclosedPathHook()`, `sendBareNotFound()`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/undisclosed.ts`.
+- **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)

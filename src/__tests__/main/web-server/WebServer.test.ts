@@ -398,7 +398,7 @@ describe('WebServer origin policy', () => {
 
 	beforeEach(async () => {
 		server = new WebServer(0);
-		// Under the token: anything outside it is a 404 before the policy runs.
+		// Under the token: anything outside it is redirected before the policy runs.
 		probe = `/${server.getSecurityToken()}/probe`;
 		await (server as any).setupMiddleware();
 		server.getServer().get(probe, async () => 'ok');

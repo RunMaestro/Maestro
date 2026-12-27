@@ -28,14 +28,14 @@ describe('SOCIAL_PREVIEW_TAGS', () => {
 
 	it('points the image at the website, so this server hosts no brand asset', () => {
 		// Absolute because a crawler drops a relative og:image, and off this
-		// server because a tokenless image route tells a scanner it is Maestro.
+		// server because it serves nothing without the token.
 		expect(new URL(OG_IMAGE_URL).origin).toBe('https://runmaestro.ai');
 		expect(tags).toContain(`<meta property="og:image" content="${OG_IMAGE_URL}" />`);
 		expect(tags).toContain(`<meta name="twitter:image" content="${OG_IMAGE_URL}" />`);
 	});
 
 	it('declares no og:url, which a client would fetch instead of the shared link', () => {
-		// Without the token that URL is a 404, and with it the token would land
+		// Without the token that URL redirects to the website, and with it the token would land
 		// in a chat transcript twice.
 		expect(tags).not.toContain('og:url');
 	});

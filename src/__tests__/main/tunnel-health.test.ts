@@ -155,11 +155,11 @@ describe('probePublicUrl', () => {
 		await expect(probePublicUrl(QUICK_URL, failed)).resolves.toMatchObject({ verdict: 'unknown' });
 	});
 
-	it("is inconclusive on the server's bare 404: the hostname reaches some other server", async () => {
-		const deps = makeDeps({ fetch: vi.fn(async () => new Response(null, { status: 404 })) });
+	it('is inconclusive on the redirect: the hostname reaches some other Maestro', async () => {
+		const deps = makeDeps({ fetch: vi.fn(async () => new Response(null, { status: 302 })) });
 		await expect(probePublicUrl(NAMED_URL, deps, { named: true })).resolves.toEqual({
 			verdict: 'unknown',
-			detail: 'public URL answered HTTP 404',
+			detail: 'public URL answered HTTP 302',
 		});
 	});
 

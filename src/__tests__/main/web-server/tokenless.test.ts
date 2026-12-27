@@ -1,9 +1,9 @@
 /**
- * A visitor without a token must not be able to tell that the server is Maestro.
+ * Every request without a token gets the same redirect to the website.
  *
  * Runs against a listening WebServer, not `inject()`: headers such as Date and
  * Connection, malformed HTTP, and WebSocket upgrades only exist on a real socket,
- * and any difference between two answers is a fingerprint.
+ * and the whole answer is compared, so nothing from the request can slip into it.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,7 @@ import net from 'net';
 import { tmpdir } from 'os';
 import { WebServer } from '../../../main/web-server/WebServer';
 import { TUNNEL_PROBE_PATH } from '../../../main/tunnel-health';
-import { isUnderPathPrefix, pathOfUrl } from '../../../main/web-server/undisclosed';
+import { isUnderPathPrefix, pathOfUrl } from '../../../main/web-server/tokenless';
 
 vi.mock('electron', () => ({
 	app: { getPath: () => tmpdir(), getVersion: () => '0.0.0-test' },
@@ -54,8 +54,11 @@ describe('requests without a token', () => {
 		return exchange([...lines, ...headers, '', body].join('\r\n'));
 	}
 
-	const BARE_404 = [
-		'HTTP/1.1 404 Not Found',
+	const REDIRECT = [
+		'HTTP/1.1 302 Found',
+		'referrer-policy: no-referrer',
+		'cache-control: no-store',
+		'location: https://runmaestro.ai',
 		'content-length: 0',
 		'Date: -',
 		'Connection: close',
@@ -72,34 +75,34 @@ describe('requests without a token', () => {
 		'/some/deeper/path?with=query',
 		'/%zz',
 		`/${'a'.repeat(9000)}`,
-	])('answers GET %s with the bare 404', async (path) => {
-		expect(await send('GET', path)).toBe(BARE_404);
+	])('answers GET %s with the redirect', async (path) => {
+		expect(await send('GET', path)).toBe(REDIRECT);
 	});
 
 	it('answers HEAD the same way for every path', async () => {
 		// Node leaves Content-Length off a HEAD answer; nothing else may differ.
-		const bare = BARE_404.replace('content-length: 0\r\n', '');
-		expect(await send('HEAD', '/')).toBe(bare);
-		expect(await send('HEAD', '/health')).toBe(bare);
-		expect(await send('HEAD', '/og.png')).toBe(bare);
+		const head = REDIRECT.replace('content-length: 0\r\n', '');
+		expect(await send('HEAD', '/')).toBe(head);
+		expect(await send('HEAD', '/health')).toBe(head);
+		expect(await send('HEAD', '/og.png')).toBe(head);
 	});
 
 	it.each(['POST', 'PUT', 'DELETE', 'OPTIONS', 'PROPFIND'])(
-		'answers %s with the bare 404',
+		'answers %s with the redirect',
 		async (method) => {
-			expect(await send(method, '/health')).toBe(BARE_404);
+			expect(await send(method, '/health')).toBe(REDIRECT);
 		}
 	);
 
-	it('answers a foreign Origin with the bare 404 and not the origin refusal', async () => {
-		expect(await send('GET', '/', ['Origin: https://evil.example'])).toBe(BARE_404);
+	it('answers a foreign Origin with the redirect and not the origin refusal', async () => {
+		expect(await send('GET', '/', ['Origin: https://evil.example'])).toBe(REDIRECT);
 	});
 
-	it('answers a body it would not parse with the bare 404', async () => {
+	it('answers a body it would not parse with the redirect', async () => {
 		const json = await send('POST', '/x', ['Content-Type: application/json'], '{broken');
 		const unknown = await send('POST', '/x', ['Content-Type: application/x-odd'], 'odd');
-		expect(json).toBe(BARE_404);
-		expect(unknown).toBe(BARE_404);
+		expect(json).toBe(REDIRECT);
+		expect(unknown).toBe(REDIRECT);
 	});
 
 	it('never limits the rate, so no 429 can appear', async () => {
@@ -110,7 +113,27 @@ describe('requests without a token', () => {
 			answers.push(...(await Promise.all(Array.from({ length: 50 }, () => send('GET', '/')))));
 		}
 		expect(answers).toHaveLength(150);
-		expect(new Set(answers)).toEqual(new Set([BARE_404]));
+		expect(new Set(answers)).toEqual(new Set([REDIRECT]));
+	});
+
+	it('refuses a WebSocket upgrade with the redirect', async () => {
+		const headers = [
+			'Upgrade: websocket',
+			'Sec-WebSocket-Version: 13',
+			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+		];
+		const answer = await new Promise<string>((resolve, reject) => {
+			const request = ['GET /ws HTTP/1.1', 'Host: h', 'Connection: Upgrade', ...headers, '', ''];
+			const socket = net.connect(port, '127.0.0.1', () => socket.write(request.join('\r\n')));
+			// The server leaves this socket open, so the first chunk is the answer.
+			socket.once('data', (chunk) => {
+				resolve(chunk.toString());
+				socket.destroy();
+			});
+			socket.on('error', reject);
+		});
+		expect(answer).toMatch(/^HTTP\/1\.1 302 /);
+		expect(answer).toContain('location: https://runmaestro.ai\r\n');
 	});
 
 	it('answers malformed HTTP like a plain Node server', async () => {
@@ -128,7 +151,7 @@ describe('requests without a token', () => {
 
 	it('answers the tunnel monitor on its own path only', async () => {
 		expect(await send('GET', TUNNEL_PROBE_PATH)).toMatch(/^HTTP\/1\.1 204 /);
-		expect(await send('GET', `${TUNNEL_PROBE_PATH}x`)).toBe(BARE_404);
+		expect(await send('GET', `${TUNNEL_PROBE_PATH}x`)).toBe(REDIRECT);
 	});
 });
 
