@@ -34,6 +34,8 @@ describe('HamburgerMenuContent', () => {
 	const initialSessions = useSessionStore.getState();
 
 	beforeEach(() => {
+		// The footer prints the version, a build-time constant.
+		vi.stubGlobal('__APP_VERSION__', '1.0.0');
 		useSettingsStore.setState((prev) => ({
 			encoreFeatures: {
 				...prev.encoreFeatures,
