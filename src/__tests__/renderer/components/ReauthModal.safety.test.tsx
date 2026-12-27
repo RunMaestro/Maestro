@@ -231,6 +231,7 @@ describe('ReauthModal for an agent only a Federation host knows', () => {
 				outage={createOutage({ blocked: [{ sessionId: 'h1', tabIds: [], hostAgent: session }] })}
 				session={session}
 				onClose={vi.fn()}
+				startLogin
 			/>
 		);
 
