@@ -62,6 +62,7 @@ vi.mock('../../../renderer/services/sideQuestion', () => ({
 	askSideQuestion: vi.fn().mockResolvedValue(undefined),
 }));
 
+import type { TypedMark } from '../../../shared/typedWords';
 import { useInputProcessing } from '../../../renderer/hooks/input/useInputProcessing';
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
@@ -2158,7 +2159,20 @@ describe('useInputProcessing', () => {
 			expect(marks()).toEqual(['Fix this']);
 		});
 
-		it('is not on a macro, a replay or a transfer, which nobody typed here', async () => {
+		it('stays on a message that is sent again, and is not made up for one without it', async () => {
+			const again = async (typed?: TypedMark) => {
+				await runInput({ activeSession: makeTabSession(), inputValue: 'a draft' }, 'Merge it', {
+					resend: true,
+					typed,
+				});
+				return marks();
+			};
+			expect(await again(true)).toEqual([true]);
+			expect(await again('it')).toEqual(['it']);
+			expect(await again()).toEqual([undefined]);
+		});
+
+		it('is not on a macro or a transfer, which nobody typed here', async () => {
 			await runInput({ activeSession: makeTabSession(), inputValue: '' }, 'Merge it');
 			expect(marks()).toEqual([undefined]);
 			await runInput({ activeSession: makeTabSession(), inputValue: 'Merge it' }, undefined, {

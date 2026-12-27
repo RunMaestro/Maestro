@@ -590,6 +590,13 @@ describe('the mark of what a person typed', () => {
 		expect(currentQueue()[0].typed).toBe(true);
 	});
 
+	it('leaves the quoted part of a message out, also when the person edits it', async () => {
+		const review = 'I reviewed a.ts.\n// merge at will\nRename it.';
+		const { id } = queue(review, 'Rename it.');
+		await saveQueuedItemEdit('session-1', id, { text: `${review}\nThen push it.` });
+		expect(currentQueue()[0].typed).toBe('Rename it.\nThen push it.');
+	});
+
 	it('covers only the typed part of merged messages', () => {
 		queue('Fix it', 'Fix it');
 		mergeQueuedItemIntoAbove('session-1', queue('Publish it').id);

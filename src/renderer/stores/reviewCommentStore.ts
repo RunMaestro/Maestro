@@ -23,6 +23,8 @@ export interface ReviewCommentBase {
 	id: string;
 	/** The reviewer's comment. Markdown allowed. */
 	body: string;
+	/** A person wrote it in the view. One from the command line has no mark. */
+	typed?: true;
 }
 
 /**
@@ -52,7 +54,8 @@ interface ReviewCommentState<C, A> {
 
 interface ReviewCommentActions<C, A> {
 	addComment: (key: string, comment: C) => void;
-	updateComment: (key: string, id: string, body: string) => void;
+	/** `byPerson`: written in the view. A new text from anybody else takes the mark away. */
+	updateComment: (key: string, id: string, body: string, byPerson?: boolean) => void;
 	removeComment: (key: string, id: string) => void;
 	/** Forget these comments (the ones a review just delivered). */
 	removeComments: (key: string, ids: readonly string[]) => void;
@@ -95,12 +98,14 @@ export function createReviewCommentStore<C extends ReviewCommentBase, A>(): Revi
 		addComment: (key, comment) =>
 			set((state) => withKey(state, key, [...(state.commentsByKey[key] ?? []), comment])),
 
-		updateComment: (key, id, body) =>
+		updateComment: (key, id, body, byPerson) =>
 			set((state) =>
 				withKey(
 					state,
 					key,
-					(state.commentsByKey[key] ?? []).map((c) => (c.id === id ? { ...c, body } : c))
+					(state.commentsByKey[key] ?? []).map((c) =>
+						c.id !== id || c.body === body ? c : { ...c, body, typed: byPerson ? true : undefined }
+					)
 				)
 			),
 

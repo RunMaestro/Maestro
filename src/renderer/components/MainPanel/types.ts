@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { TypedMark } from '../../../shared/typedWords';
 import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import type {
 	Theme,
@@ -263,7 +264,7 @@ export interface MainPanelProps {
 	// Prompt composer modal
 	onOpenPromptComposer?: () => void;
 	// Replay a user message (AI mode)
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	onForkConversation?: (logId: string) => void;
 	// In-place recovery from session_not_found errors. Triggered by the
 	// SessionRecoveryCard inside system log entries that carry a

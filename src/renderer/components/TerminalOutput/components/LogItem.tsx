@@ -1373,7 +1373,7 @@ const LogItemInner = memo(
 						{/* Replay button for user messages in AI mode */}
 						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
 							<LogHoverActionButton
-								onClick={() => onReplayMessage(log.text, log.images)}
+								onClick={() => onReplayMessage(log.text, log.images, log.typed)}
 								color={theme.colors.textDim}
 								title="Replay message"
 							>

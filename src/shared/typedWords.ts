@@ -20,6 +20,27 @@ export const typedFields = (
 export const typedWordsOf = ({ text, typed }: { text?: string; typed?: unknown }): string | null =>
 	typed === true ? (text ?? null) : typeof typed === 'string' && typed.trim() ? typed : null;
 
+/** The mark of the message that a failure kept only the text of: the last one that says it. */
+export const typedMarkOf = (
+	rows: readonly { source?: string; text?: string; typed?: TypedMark }[],
+	text: string
+): { typed?: TypedMark } => {
+	const typed = rows.filter((row) => row.source === 'user' && row.text === text).at(-1)?.typed;
+	return typed ? { typed } : {};
+};
+
+/**
+ * What a person typed of a message that holds more than their words, after they edited it: what
+ * they had typed as far as it is still there, and every line that is new.
+ */
+export const typedAfterEdit = (typed: string, before: string, after: string): string => {
+	const lines = new Set(before.split('\n'));
+	return [
+		...typed.split('\n').filter((line) => after.includes(line)),
+		...after.split('\n').filter((line) => !lines.has(line)),
+	].join('\n');
+};
+
 /** The rows of a chat that came from another machine. What was typed there was not typed here. */
 export const withoutTyped = <T>(rows: readonly T[]): T[] =>
 	rows.map((row) => {

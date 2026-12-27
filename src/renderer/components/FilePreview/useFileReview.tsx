@@ -140,8 +140,8 @@ export function useFileReview({
 			const text = body.trim();
 			if (!current || !text || !key) return;
 			const store = useFileReviewStore.getState();
-			if (current.id) store.updateComment(key, current.id, text);
-			else store.addComment(key, { ...current.anchor, id: generateId(), body: text });
+			if (current.id) store.updateComment(key, current.id, text, true);
+			else store.addComment(key, { ...current.anchor, id: generateId(), body: text, typed: true });
 			closeEditor();
 		},
 		[key, closeEditor]
@@ -247,6 +247,7 @@ export function useFileReview({
 					content,
 					mode,
 					targetTab,
+					byPerson: true,
 				});
 				if (!result.ok) notifyCenterFlash({ message: result.error, color: 'orange' });
 				return result.ok;
@@ -283,8 +284,9 @@ export function useFileReview({
 				);
 			} else if (draft.body.trim()) {
 				const exists = (store.commentsByKey[key] ?? []).some((c) => c.id === draft.id);
-				if (draft.id && exists) store.updateComment(key, draft.id, draft.body.trim());
-				else store.addComment(key, { ...draft.anchor, id: generateId(), body: draft.body.trim() });
+				const body = draft.body.trim();
+				if (draft.id && exists) store.updateComment(key, draft.id, body, true);
+				else store.addComment(key, { ...draft.anchor, id: generateId(), body, typed: true });
 			}
 		}
 		return () => {

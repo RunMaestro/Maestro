@@ -13,7 +13,7 @@
  * likewise blocks its tab, independently of the user's pause flag.
  */
 
-import { typedFields, typedWordsOf } from '../../shared/typedWords';
+import { typedAfterEdit, typedFields, typedWordsOf } from '../../shared/typedWords';
 import type {
 	AITab,
 	LogEntry,
@@ -98,7 +98,9 @@ export function applyQueuedItemEdit(
 				patch.text === item.text || (patch.byPerson && item.designPickPageText)
 					? item.typed
 					: patch.byPerson
-						? true
+						? typeof item.typed === 'string' && item.type === 'message'
+							? typedAfterEdit(item.typed, item.text ?? '', patch.text)
+							: true
 						: undefined,
 			...(crossAgent ?? {}),
 		};

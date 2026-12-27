@@ -7,6 +7,7 @@
  * agent receives can be pinned by tests. The prompt's shape comes from
  * `reviewPrompt.ts`, shared with the File Preview's line comments.
  */
+import type { ReviewCommentBase } from '../stores/reviewCommentStore';
 import { getChangeKey } from 'react-diff-view';
 import type { ChangeData, HunkData } from 'react-diff-view';
 import { formatFileLineReference } from './quoteSelection';
@@ -55,11 +56,7 @@ export interface DiffCommentAnchor {
 	context: string;
 }
 
-export interface DiffComment extends DiffCommentAnchor {
-	id: string;
-	/** The reviewer's comment. Markdown allowed. */
-	body: string;
-}
+export interface DiffComment extends DiffCommentAnchor, ReviewCommentBase {}
 
 /** A hunk longer than this is trimmed to the selection plus padding. */
 export const HUNK_CONTEXT_FULL_LIMIT = 40;
