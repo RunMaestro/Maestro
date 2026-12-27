@@ -964,6 +964,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					newSessionMessage: session.newSessionMessage,
 					agentSessionId: tabAgentSessionId,
 					readOnly: isReadOnly,
+					keepMergedContext: !!pianolaDispatchId,
 				});
 				const agentPrompt = turnPrompt.prompt;
 				claimedProviderHandoff = turnPrompt.claimed;
