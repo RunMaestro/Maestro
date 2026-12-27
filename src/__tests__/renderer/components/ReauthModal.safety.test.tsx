@@ -193,3 +193,50 @@ describe('ReauthModal for an agent on a paired station', () => {
 		expect(screen.getByTestId('reauth-host-command')).toBeTruthy();
 	});
 });
+
+// The host's own dialog opens on a screen nobody may be looking at, so the login runs from here.
+describe('ReauthModal for an agent only a Federation host knows', () => {
+	const hostAgent = {
+		...createMockSession({
+			id: 'h1',
+			name: 'Mail Watch',
+			toolType: 'claude-code',
+			customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+		}),
+		onHost: 'Box',
+	};
+	const show = (session: typeof hostAgent & { customEnvVarsWithheld?: string[] } = hostAgent) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ blocked: [{ sessionId: 'h1', tabIds: [], hostAgent: session }] })}
+				session={session}
+				onClose={vi.fn()}
+			/>
+		);
+
+	it("runs the login on the host without this computer's provider settings", async () => {
+		mockGetCustomEnvVars.mockResolvedValue({ CLAUDE_CONFIG_DIR: '/Users/me/.claude-work' });
+		show();
+		await flushSpawn();
+		const spawn = mockSpawnTerminalTab.mock.calls[0][0];
+		expect(spawn.sessionSshRemoteConfig).toMatchObject({ enabled: true, remoteId: 'r1' });
+		expect(spawn.toolType).toBeUndefined();
+		expect(mockGetCustomEnvVars).not.toHaveBeenCalled();
+	});
+
+	it('offers no resume, since the lost turn is on the host', async () => {
+		show();
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-resume').textContent).toBe('Done');
+		expect(screen.getByTestId('reauth-modal').textContent).toContain('signed out on Box');
+	});
+
+	it('starts no login when the host says the agent uses an API key', async () => {
+		show({ ...hostAgent, customEnvVarsWithheld: ['ANTHROPIC_API_KEY'] });
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-login-blocked')).toBeTruthy();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+	});
+});

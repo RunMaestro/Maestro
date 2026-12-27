@@ -90,6 +90,32 @@ describe('providerKeyForSession', () => {
 	});
 });
 
+describe('an agent only a Federation host knows', () => {
+	it('is on the roster, but resume replays nothing for it here', () => {
+		seed([
+			agent({ id: 'row', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
+		]);
+		const hostAgent = {
+			...agent({ id: 'h1', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
+			onHost: 'Box',
+		};
+		const { opened, providerKey } = reportAuthFailure({
+			sessionId: 'h1',
+			message: 'expired',
+			tabId: 't1',
+			hostAgent,
+		});
+		expect(opened).toBe(true);
+		expect(reportAuthFailure({ sessionId: 'row', message: 'expired', tabId: 't2' }).opened).toBe(
+			false
+		);
+
+		resolveAuthOutage(providerKey!, true);
+		vi.runAllTimers();
+		expect(replayAfterAuth.mock.calls).toEqual([['row', ['t2']]]);
+	});
+});
+
 describe('reportAuthFailure', () => {
 	it('opens an outage for the first blocked agent', () => {
 		seed([agent({ id: 'a' })]);
