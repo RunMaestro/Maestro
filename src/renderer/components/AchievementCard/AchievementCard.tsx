@@ -114,6 +114,7 @@ export function AchievementCard({
 			<BadgeHistoryTimeline
 				theme={theme}
 				badgeHistory={autoRunStats.badgeHistory}
+				currentBadgeLevel={autoRunStats.currentBadgeLevel}
 				variant={variant}
 				open={timelineOpen}
 				onToggle={onToggleTimeline}

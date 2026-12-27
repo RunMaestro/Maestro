@@ -20,6 +20,7 @@
  * appears or vanishes. See docs/agent-guides/DATAVIEW.md (section 2, "The `FullIndex` contract" and M2).
  */
 
+import * as crypto from 'crypto';
 import {
 	PageIndex,
 	VaultPaths,
@@ -173,6 +174,8 @@ export class VaultIndex extends PageIndex {
 		snapshot: SandboxIndexSnapshot;
 		payload: Promise<SandboxSnapshotPayload>;
 	} | null = null;
+	/** {@link fingerprint} of the state after commit `seq`. */
+	private fingerprintMemo: { seq: number; value: string } | null = null;
 	private readonly listeners = new Set<VaultIndexListener>();
 	private readonly commitListeners = new Set<VaultIndexCommitListener>();
 	/** Commits so far ({@link VaultIndexCommit.seq}). */
@@ -341,6 +344,32 @@ export class VaultIndex extends PageIndex {
 		await this.flushCache();
 		this.listeners.clear();
 		this.commitListeners.clear();
+	}
+
+	/**
+	 * Resolves once every update asked for so far has landed. Right after `open()` served the disk cache, that
+	 * includes the reconcile with the file system, so what changed while the root was closed is in.
+	 */
+	settled(): Promise<void> {
+		return this.updates;
+	}
+
+	/**
+	 * What the index was built from, as one hash: every file's path, every page's `mtime` and `size`, and the
+	 * stars. Unlike `revision`, it means the same after a restart, so an output kept on disk with it is current
+	 * exactly while the vault still has it (the render cache). Memoized until the next commit.
+	 */
+	fingerprint(): string {
+		if (this.fingerprintMemo?.seq !== this.commitSeq) {
+			const hash = crypto.createHash('sha1');
+			for (const path of this.prefix.allFiles().sort()) {
+				const entry = this.entries.get(path);
+				hash.update(entry ? `${path}\0${entry.mtime}\0${entry.size}\n` : `${path}\n`);
+			}
+			for (const path of [...this.stars].sort()) hash.update(`*${path}\n`);
+			this.fingerprintMemo = { seq: this.commitSeq, value: hash.digest('hex') };
+		}
+		return this.fingerprintMemo.value;
 	}
 
 	/**

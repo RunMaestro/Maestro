@@ -19,10 +19,8 @@ import {
 	type DataviewResult,
 	type Literal,
 } from '../../../../shared/dataview';
-import {
-	DATAVIEW_REFRESH_DEBOUNCE_MS,
-	clearAnsweredDataviewVersions,
-} from '../../../../renderer/hooks/file/useLiveDataviewResult';
+import { DATAVIEW_REFRESH_DEBOUNCE_MS } from '../../../../renderer/hooks/file/useLiveDataviewResult';
+import { clearDataviewBlockRenders } from '../../../../renderer/services/dataviewBlockRenders';
 import { clearCachedResources } from '../../../../renderer/hooks/utils/useCachedResource';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -92,7 +90,7 @@ describe('DataviewBlock', () => {
 		vi.clearAllMocks();
 		// Results live in a module-level cache; a test must not see another's answer.
 		clearCachedResources();
-		clearAnsweredDataviewVersions();
+		clearDataviewBlockRenders();
 		setDataviewEnabled(true);
 	});
 
@@ -489,15 +487,19 @@ describe('DataviewBlock', () => {
 		beforeEach(() => {
 			// A hit set by one test must not answer the next.
 			vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+			vi.mocked(window.maestro.dataview.renderCacheCheck).mockResolvedValue(1);
 		});
 
 		const hashed = (contentHash = 'hash-1') => scope({ contentHash });
 		const cached = (names: string[]) => ({
-			root: ROOT,
-			sshRemoteId: null,
-			revision: 4,
-			path: 'People/Ada.md',
-			result: listOf(names),
+			renderedAt: 1000,
+			value: {
+				root: ROOT,
+				sshRemoteId: null,
+				revision: 4,
+				path: 'People/Ada.md',
+				result: listOf(names),
+			},
 		});
 
 		it('shows the output kept for this content of the note without running the query', async () => {
@@ -515,6 +517,51 @@ describe('DataviewBlock', () => {
 			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
 		});
 
+		it('shows a kept output at once, and runs the query when the vault changed since', async () => {
+			let check: (revision: number | null) => void = () => {};
+			vi.mocked(window.maestro.dataview.renderCacheCheck).mockImplementation(
+				() => new Promise((resolve) => (check = resolve))
+			);
+			vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(cached(['kept']));
+			respond(listOf(['fresh']));
+			renderBlock('LIST', hashed());
+
+			await screen.findByText('kept');
+			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
+			await waitFor(() => expect(window.maestro.dataview.renderCacheCheck).toHaveBeenCalled());
+			check(null);
+			await screen.findByText('fresh');
+		});
+
+		it('finishes and keeps a query whose block left the screen, and a remount joins it', async () => {
+			let answer: (value: unknown) => void = () => {};
+			vi.mocked(window.maestro.dataview.query).mockImplementation(
+				() => new Promise((resolve) => (answer = resolve as (value: unknown) => void))
+			);
+			renderBlock('LIST', hashed());
+			await waitFor(() => expect(window.maestro.dataview.query).toHaveBeenCalledTimes(1));
+			cleanup();
+
+			renderBlock('LIST', hashed());
+			cleanup();
+			answer({
+				root: ROOT,
+				sshRemoteId: null,
+				revision: 1,
+				path: 'People/Ada.md',
+				result: listOf(['finished']),
+			});
+			await waitFor(() =>
+				expect(window.maestro.dataview.renderCachePut).toHaveBeenCalledWith(
+					expect.objectContaining({ root: ROOT, revision: 1, source: 'LIST' })
+				)
+			);
+
+			renderBlock('LIST', hashed());
+			expect(screen.getByText('finished')).toBeTruthy();
+			expect(window.maestro.dataview.query).toHaveBeenCalledTimes(1);
+		});
+
 		it('runs on a miss and keeps the answer, but never keeps an error', async () => {
 			respond(listOf(['fresh']));
 			renderBlock('LIST', hashed());
@@ -527,7 +574,7 @@ describe('DataviewBlock', () => {
 			);
 			cleanup();
 			clearCachedResources();
-			clearAnsweredDataviewVersions();
+			clearDataviewBlockRenders();
 			vi.mocked(window.maestro.dataview.renderCachePut).mockClear();
 
 			respond({ kind: 'error', message: 'Dataview: Error parsing query' });
@@ -570,8 +617,9 @@ describe('DataviewBlock', () => {
 			renderBlock('LIST', hashed());
 			await screen.findByText('kept');
 
-			// A revision the cached answer cannot have seen: the index revision restarts each session.
-			emit({ root: ROOT, sshRemoteId: null, revision: 1, changedPaths: ['People/Ada.md'] });
+			// The check answered revision 1, whatever revision an earlier session kept it at.
+			await waitFor(() => expect(window.maestro.dataview.renderCacheCheck).toHaveBeenCalled());
+			emit({ root: ROOT, sshRemoteId: null, revision: 2, changedPaths: ['People/Ada.md'] });
 			await screen.findByText('live', undefined, { timeout: DATAVIEW_REFRESH_DEBOUNCE_MS * 4 });
 		});
 	});

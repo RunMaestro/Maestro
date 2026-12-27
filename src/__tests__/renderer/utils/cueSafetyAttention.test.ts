@@ -89,7 +89,7 @@ describe('cueSafetyAttention', () => {
 		expect(
 			countCueSafetyAttention({
 				escalations,
-				quarantinedDeliveries: 2,
+				quarantinedItems: 2,
 				susFactorFailOpen: true,
 				failOpenAcknowledged: false,
 			})
@@ -98,7 +98,7 @@ describe('cueSafetyAttention', () => {
 		expect(
 			countCueSafetyAttention({
 				escalations: [escalation('a')],
-				quarantinedDeliveries: 0,
+				quarantinedItems: 0,
 				susFactorFailOpen: true,
 				failOpenAcknowledged: true,
 			})

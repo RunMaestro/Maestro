@@ -400,6 +400,59 @@ describe('summarizeTokenSpeed', () => {
 		});
 	});
 
+	it('picks the best throughput hour by output, not by total tokens', () => {
+		const summary = summarizeTokenSpeed(
+			[
+				{
+					agentType: 'claude-code',
+					buckets: [
+						bucket({ inputTokens: 9_000_000, outputTokens: 3_600 }),
+						bucket({ startMs: BASE + 3_600_000, inputTokens: 0, outputTokens: 180_000 }),
+					],
+				},
+				{
+					agentType: 'codex',
+					buckets: [
+						bucket({ startMs: BASE + 3_600_000, inputTokens: 0, outputTokens: 180_000 }),
+						// Outside the window, so only the all-time record may see it.
+						bucket({ startMs: BASE - 72 * 3_600_000, outputTokens: 7_200_000 }),
+					],
+				},
+			],
+			{ ...OPTIONS, sinceMs: BASE - 3_600_000 }
+		);
+
+		expect(summary.busiestHour?.startMs).toBe(BASE);
+		expect(summary.throughput.bestHour).toEqual({
+			startMs: BASE + 3_600_000,
+			outputTokens: 360_000,
+			outputTps: 100,
+			level: 'Solo',
+		});
+		expect(summary.allTimeThroughput.bestHour).toMatchObject({
+			startMs: BASE - 72 * 3_600_000,
+			outputTps: 2_000,
+			level: 'Chamber Orchestra',
+		});
+	});
+
+	it("leaves hours before Maestro's first use out of the all-time record", () => {
+		const buckets = [
+			bucket({ startMs: BASE - 3_600_000, outputTokens: 7_200_000 }),
+			bucket({ outputTokens: 3_600 }),
+		];
+		const summary = summarizeTokenSpeed([{ agentType: 'claude-code', buckets }], {
+			...OPTIONS,
+			// Mid-hour: the hour that holds the first use counts.
+			recordSinceMs: BASE + 60_000,
+		});
+
+		expect(summary.allTimeThroughput.bestHour).toMatchObject({
+			startMs: BASE,
+			outputTokens: 3_600,
+		});
+	});
+
 	it('keeps only buckets inside the window and aligns timelines by slice', () => {
 		const day = 24 * 3_600_000;
 		const summary = summarizeTokenSpeed(

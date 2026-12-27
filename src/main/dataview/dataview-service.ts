@@ -78,10 +78,18 @@ import {
 	translateTasksQuery,
 	type TasksPluginSettings,
 } from '../../shared/dataview/tasksQuery';
-import type {
-	DataviewRenderCacheKey,
-	DataviewRenderCachePutRequest,
-	DataviewRenderKind,
+import {
+	dataviewContentHash,
+	noteRenderedAt,
+	type DataviewNoteRefreshRequest,
+	type DataviewNoteRenderBlock,
+	type DataviewNoteRenderRequest,
+	type DataviewNoteRenderStatus,
+	type DataviewRenderCacheCheckRequest,
+	type DataviewRenderCacheHit,
+	type DataviewRenderCacheKey,
+	type DataviewRenderCachePutRequest,
+	type DataviewRenderKind,
 } from '../../shared/dataview/renderCache';
 import {
 	DATAVIEW_RENDER_CACHE_DIR_NAME,
@@ -518,15 +526,96 @@ export class DataviewService {
 	 * A block's last output for exactly this content of the note (`dataview:renderCacheGet`), or null. Never
 	 * opens an index: a hit costs one small file read.
 	 */
-	async renderCacheGet(request: DataviewRenderCacheKey): Promise<unknown> {
+	async renderCacheGet(request: DataviewRenderCacheKey): Promise<DataviewRenderCacheHit | null> {
 		this.requireEnabled();
-		return this.renderCache.get(this.renderCacheKey(request));
+		const entry = await this.renderCache.get(this.renderCacheKey(request));
+		return entry && { value: entry.value, renderedAt: entry.renderedAt };
 	}
 
-	/** Keep a block's output for this content of the note (`dataview:renderCachePut`). False when too large. */
+	/**
+	 * Keep a block's output for this content of the note (`dataview:renderCachePut`). False when too large. The
+	 * output takes the vault's fingerprint only while the index is still at the revision it was computed at;
+	 * one the vault moved past is kept to show at once, and reads as stale.
+	 */
 	async renderCachePut(request: DataviewRenderCachePutRequest): Promise<boolean> {
 		this.requireEnabled();
-		return this.renderCache.put(this.renderCacheKey(request), request.value);
+		const key = this.renderCacheKey(request);
+		const root = requireAbsolutePath(request.root, 'root');
+		const index = this.entries.get(
+			rootKey(normalizeVaultRoot(root, key.sshRemoteId), key.sshRemoteId)
+		)?.index;
+		const fingerprint = index?.revision === request.revision ? index.fingerprint() : null;
+		return this.renderCache.put(key, request.value, fingerprint);
+	}
+
+	/**
+	 * Whether a block's output is still what a run would answer (`dataview:renderCacheCheck`): opens the note's
+	 * index, waits until it has caught up with the file system, and compares the kept output's fingerprint, or the
+	 * revision of the output the caller holds. Answers the index's revision when the output is current, so the
+	 * caller can tell later changes from this state, and null when something in the vault changed since.
+	 */
+	async renderCacheCheck(request: DataviewRenderCacheCheckRequest): Promise<number | null> {
+		this.requireEnabled();
+		const [entry, { index }] = await Promise.all([
+			this.renderCache.get(this.renderCacheKey(request)),
+			this.openNote(request),
+		]);
+		await index.settled();
+		const current =
+			request.revision === index.revision || entry?.fingerprint === index.fingerprint();
+		return current ? index.revision : null;
+	}
+
+	/** The note a refresh names, with the host its agent puts it on (`refreshDataviewNote()`). */
+	locateNoteFile(request: DataviewNoteRenderRequest): DataviewNoteRefreshRequest {
+		this.requireEnabled();
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
+		const agentId = requireString(request.agentId, 'agentId');
+		return { filePath, agentId, sshRemoteId: this.remoteIdFor(agentId) };
+	}
+
+	/**
+	 * When each Dataview block of a note was last rendered, and whether that output is still current
+	 * (`maestro-cli dataview rendered`). Reads the render cache; runs nothing.
+	 */
+	async noteRenderStatus(request: DataviewNoteRenderRequest): Promise<DataviewNoteRenderStatus> {
+		this.requireEnabled();
+		const { index, filePath, thisPath } = await this.openNote({
+			filePath: requireAbsolutePath(request?.filePath, 'filePath'),
+			agentId: request.agentId,
+		});
+		if (thisPath === null) throw new Error(outsideRootMessage(filePath, index.root));
+		const [{ extractDataviewBlocks }, text] = await Promise.all([
+			import('../../shared/dataview'),
+			index.fs.readText(thisPath),
+			index.settled(),
+		]);
+		const contentHash = dataviewContentHash(text);
+		const blocks = await Promise.all(
+			extractDataviewBlocks(text).map(
+				async ({ language, source, line }): Promise<DataviewNoteRenderBlock> => {
+					const entry = await this.renderCache.get({
+						filePath,
+						sshRemoteId: index.fs.sshRemoteId,
+						contentHash,
+						kind: language,
+						source,
+					});
+					return {
+						language,
+						line,
+						renderedAt: entry?.renderedAt ?? null,
+						current: entry !== null && entry.fingerprint === index.fingerprint(),
+					};
+				}
+			)
+		);
+		return {
+			root: index.root,
+			path: thisPath,
+			renderedAt: noteRenderedAt(blocks.map((block) => block.renderedAt)),
+			blocks,
+		};
 	}
 
 	/** Rebuild one root from scratch (`dataview:rebuild`). */

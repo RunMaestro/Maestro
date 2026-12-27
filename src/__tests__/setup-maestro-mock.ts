@@ -897,6 +897,10 @@ export function createMockMaestro() {
 			// The render cache misses by default, so a block runs its query as before.
 			renderCacheGet: vi.fn().mockResolvedValue(null),
 			renderCachePut: vi.fn().mockResolvedValue(true),
+			// A kept output is current unless a test says the vault changed.
+			renderCacheCheck: vi.fn().mockResolvedValue(1),
+			onRefreshNote: vi.fn(() => () => {}),
+			sendRefreshNoteResult: vi.fn(),
 			jsSnapshot: vi.fn(() => new Promise(() => {})),
 			readInRoot: vi.fn(() => new Promise(() => {})),
 			jsRoot: vi.fn(() => new Promise(() => {})),

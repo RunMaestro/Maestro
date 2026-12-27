@@ -33,6 +33,7 @@ import { CurtainsHost } from './Curtains/CurtainsHost';
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
 import { usePathPickerStore } from '../services/pathPicker';
+import { useSettingsStore } from '../stores/settingsStore';
 import { useThoughtStreamStore } from '../stores/thoughtStreamStore';
 import { useContextTimelineStore } from '../stores/contextTimelineStore';
 const FederationSettingsConflictsModal = createRetryableLazy(async () => ({
@@ -43,6 +44,9 @@ const ZoomViewerHost = createRetryableLazy(async () => ({
 }));
 const PathPickerHost = createRetryableLazy(async () => ({
 	default: (await import('./PathPicker/PathPickerModal')).PathPickerHost,
+}));
+const DataviewBackgroundHost = createRetryableLazy(async () => ({
+	default: (await import('./Markdown/components/DataviewBackgroundHost')).DataviewBackgroundHost,
 }));
 const ThoughtStreamPanel = createRetryableLazy(async () => ({
 	default: (await import('./ThoughtStreamPanel')).ThoughtStreamPanel,
@@ -229,6 +233,8 @@ export function AppShell({
 		}
 	}, [thoughtStreamOpen]);
 	const shouldMountThoughtStream = hasOpenedThoughtStream || thoughtStreamOpen;
+	// The browser build never runs a DataviewJS guest, and the CLI's refresh asks the desktop window.
+	const dataviewOn = useSettingsStore((s) => s.encoreFeatures.dataview === true) && !isWebDesktop();
 	const contextTimelineOpen = useContextTimelineStore((s) => s.panelSessionId !== null);
 	const hasActiveCadenzas = useCadenzaStore((s) => s.cadenzas.length > 0 && !s.hidden);
 	const concertoStageOpen = useModalStore(selectModalOpen('concertoStage'));
@@ -519,6 +525,12 @@ export function AppShell({
 				}
 			>
 				{pathPickerOpen && <PathPickerHost theme={theme} />}
+			</LazyBoundary>
+			{/* --- DATAVIEW BACKGROUND HOST (single, app-wide; Encore Feature, desktop) ---
+				    Finishes a note's DataviewJS blocks after the note leaves the screen.
+				    See DataviewBackgroundHost. */}
+			<LazyBoundary errorFallback={null}>
+				{dataviewOn && <DataviewBackgroundHost theme={theme} />}
 			</LazyBoundary>
 			{/* --- MEDIA PLAYBACK (single, app-wide, never unmounted) ---
 			    Owns the one <audio>/<video> element so playback survives switching

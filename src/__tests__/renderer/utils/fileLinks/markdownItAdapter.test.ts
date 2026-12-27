@@ -1,3 +1,4 @@
+import { sanitizeBlock } from '../../../../renderer/components/FilePreview/markdownFast/sanitize';
 import { describe, it, expect } from 'vitest';
 import MarkdownIt from 'markdown-it';
 import { applyFileLinks } from '../../../../renderer/utils/fileLinks/markdownItAdapter';
@@ -267,6 +268,9 @@ describe('applyFileLinks - links into a note (#heading, #^block)', () => {
 		const html = render(`Source: [[${readiness}#${heading}]].`, { indices });
 		expect(html).toContain(`data-maestro-file="Labs/${readiness}.md"`);
 		expect(html).toContain(`>${readiness} &gt; ${heading}</a>`);
+		expect(html).toContain(
+			'data-maestro-heading="fixes-landed-2026-10-27-the-answer-key-is-sealed-at-rest"'
+		);
 		expect(html).not.toContain('[[');
 	});
 
@@ -280,6 +284,7 @@ describe('applyFileLinks - links into a note (#heading, #^block)', () => {
 		const html = render('[[Notes#^abc]]', { indices });
 		expect(html).toContain('data-maestro-file="Notes.md"');
 		expect(html).toContain('>Notes &gt; ^abc</a>');
+		expect(html).not.toContain('data-maestro-heading');
 	});
 
 	it('turns a same-note heading into an in-page anchor with no file attribute', () => {
@@ -302,5 +307,11 @@ describe('applyFileLinks - links into a note (#heading, #^block)', () => {
 		const html = render('[n](Notes.md#today)', { indices });
 		expect(html).toContain('href="maestro-file://Notes.md"');
 		expect(html).toContain('data-maestro-file="Notes.md"');
+		expect(html).toContain('data-maestro-heading="today"');
+	});
+
+	it('keeps the heading attribute through the sanitizer', () => {
+		const html = sanitizeBlock(render('[[Notes#Today]]', { indices }));
+		expect(html).toContain('data-maestro-heading="today"');
 	});
 });

@@ -1228,4 +1228,34 @@ describe('remarkFileLinks - links into a note (#heading, #^block)', () => {
 		const result = await processMarkdown('[x](Missing.md#today)', tree, '');
 		expect(result).toContain('[x](Missing.md#today)');
 	});
+
+	describe('heading carried on the link', () => {
+		/** The hProperties react-markdown turns into attributes; stringify drops them. */
+		async function linkProperties(markdown: string) {
+			const processor = unified()
+				.use(remarkParse)
+				.use(remarkFileLinks, { fileTree: tree, cwd: '' });
+			const ast = (await processor.run(processor.parse(markdown))) as any;
+			return ast.children[0].children.find((n: any) => n.type === 'link').data.hProperties;
+		}
+
+		it.each([
+			['a wiki link', '[[Notes#Install Steps]]'],
+			['a wiki link in inline code', '`[[Notes#Install Steps]]`'],
+			['a markdown link', '[n](Notes.md#install-steps)'],
+			["a markdown link in Obsidian's form", '[n](Notes.md#Install%20Steps)'],
+		])('names the heading slug for %s', async (_label, markdown) => {
+			expect(await linkProperties(markdown)).toEqual({
+				'data-maestro-file': 'Notes.md',
+				'data-maestro-heading': 'install-steps',
+			});
+		});
+
+		it.each(['[[Notes]]', '[[Notes#^abc]]', '[n](Notes.md)'])(
+			'adds no heading for %s',
+			async (markdown) => {
+				expect(await linkProperties(markdown)).toEqual({ 'data-maestro-file': 'Notes.md' });
+			}
+		);
+	});
 });
