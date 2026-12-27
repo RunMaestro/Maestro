@@ -42,6 +42,7 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
+import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import {
 	outputSearchHighlightCss,
@@ -345,7 +346,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [historyTabs, setHistoryTabs] = useState<RecallHistoryTabs | null>(null);
 	const [regexMode, setRegexMode] = useState(false);
 	const [caseSensitive, setCaseSensitive] = useState(false);
-	const [semanticMode, setSemanticMode] = useState(false);
+	const { value: semanticMode, toggle: toggleSemanticMode } =
+		usePersistedToggle('maestro:recall:semantic');
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
@@ -791,7 +793,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								theme={theme}
 								active={semanticActive}
 								onToggle={() => {
-									setSemanticMode((v) => !v);
+									toggleSemanticMode();
 									inputRef.current?.focus();
 								}}
 								testId="recall-semantic-toggle"

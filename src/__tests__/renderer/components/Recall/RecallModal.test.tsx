@@ -83,12 +83,12 @@ function typeQuery(value: string) {
 
 function renderModal() {
 	const onClose = vi.fn();
-	render(
+	const { unmount } = render(
 		<LayerStackProvider>
 			<RecallModal theme={mockTheme} onClose={onClose} />
 		</LayerStackProvider>
 	);
-	return { onClose };
+	return { onClose, unmount };
 }
 
 describe('RecallModal', () => {
@@ -417,6 +417,18 @@ describe('RecallModal', () => {
 		expect(jumpToRecallHit).toHaveBeenCalledWith(
 			expect.objectContaining({ agentId: 'alpha', tabId: 'ta', logId: 'a1', query: '' })
 		);
+	});
+
+	it('remembers that Semantic was on the next time Search opens', () => {
+		semanticSearch.ready = true;
+		const { unmount } = renderModal();
+		const toggle = screen.getByTestId('recall-semantic-toggle');
+		expect(toggle.getAttribute('aria-pressed')).toBe('false');
+		fireEvent.click(toggle);
+		unmount();
+
+		renderModal();
+		expect(screen.getByTestId('recall-semantic-toggle').getAttribute('aria-pressed')).toBe('true');
 	});
 
 	it('says why a search by meaning could not run instead of matching text', () => {
