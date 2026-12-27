@@ -251,7 +251,19 @@ export type ReauthHost = Pick<
 	| 'sshRemoteId'
 	| 'remoteCwd'
 	| 'liftedTo'
->;
+> & {
+	/**
+	 * Set for an agent only a Federation host knows, with no record on this computer: the host's
+	 * name. The login runs there, and this computer's provider settings say nothing about it.
+	 */
+	onHost?: string;
+	/**
+	 * The env the host reported for that agent, a secret it keeps to itself as a placeholder. Read
+	 * only to tell whether a login can help. Never given to a shell: the ssh client runs here, and
+	 * a host must not choose its variables.
+	 */
+	hostEnv?: Record<string, string>;
+};
 
 /**
  * Provider CLI install modal data. Addressed by the agent whose turn failed:

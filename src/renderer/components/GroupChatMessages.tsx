@@ -32,7 +32,8 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
 import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { JumpToMessageTopButton } from './JumpToMessageTopButton';
-import { SteeredMessageHeader } from './SteeredMessageHeader';
+import { SteeredMessageHeader, SteerTurnConnector } from './SteeredMessageHeader';
+import { steerJoinsRunningRound } from '../../shared/groupChatSteering';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
 interface GroupChatMessagesProps {
@@ -422,6 +423,10 @@ export const GroupChatMessages = memo(
 							const { msg, index } = row;
 							const isUser = msg.from === 'user';
 							const isSystem = msg.from === 'system';
+							// A message steered into a running round never started one: it hangs
+							// off the message drawn above it, as in an agent's own chat.
+							const isSteered = steerJoinsRunningRound(msg);
+							const isStitchedSteer = isSteered && virtualIndex > 0;
 							const msgKey = `${msg.timestamp}-${index}`;
 							const isExpanded = expandedMessages.has(msgKey);
 
@@ -458,7 +463,7 @@ export const GroupChatMessages = memo(
 									// it's the classic side-by-side layout with the w-20 timestamp
 									// column. Same treatment as the AI Terminal's own rows in
 									// TerminalOutput/components/LogItem.tsx.
-									className={`flex flex-col gap-1 sm:gap-4 group ${isUser ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2`}
+									className={`flex flex-col gap-1 sm:gap-4 group ${isUser ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:pt-0' : ''}`}
 									style={{
 										position: 'absolute',
 										top: 0,
@@ -475,6 +480,14 @@ export const GroupChatMessages = memo(
 										{formatTimestamp(msg.timestamp)}
 									</div>
 
+									{isStitchedSteer && (
+										<SteerTurnConnector
+											theme={theme}
+											mirrored={isUser}
+											continues={steerJoinsRunningRound(visibleMessages[virtualIndex + 1]?.msg)}
+										/>
+									)}
+
 									{/* Message bubble */}
 									<div
 										className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isUser ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden`}
@@ -482,14 +495,16 @@ export const GroupChatMessages = memo(
 											backgroundColor: isUser
 												? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
 												: theme.colors.bgActivity,
-											borderColor: isUser ? theme.colors.accent + '40' : theme.colors.border,
-											borderLeftWidth: !isUser ? '3px' : undefined,
-											borderLeftColor: !isUser ? senderColor : undefined,
+											borderColor: isUser
+												? theme.colors.accent + (isStitchedSteer ? 'AA' : '40')
+												: theme.colors.border,
+											// Spread, never `undefined`: React clears an undefined longhand, which
+											// drops the left edge out of `borderColor` and paints it in text color.
+											...(!isUser && { borderLeftWidth: '3px', borderLeftColor: senderColor }),
 											color: theme.colors.textMain,
 										}}
 									>
-										{/* A message steered into a running round never started one */}
-										{isUser && msg.steeredTo && msg.steeredTo.length > 0 && (
+										{isSteered && (
 											<SteeredMessageHeader
 												state={undefined}
 												theme={theme}

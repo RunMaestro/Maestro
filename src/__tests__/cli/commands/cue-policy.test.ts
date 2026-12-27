@@ -252,7 +252,7 @@ describe('maestro-cli cue policy commands', () => {
 		spies.processExitSpy.mockClear();
 		await expectExitCode(
 			() =>
-				cuePolicyWaive('cue.critical.unattended-full-access', {
+				cuePolicyWaive('cue.critical.raw-env-passthrough', {
 					scope: 'duration',
 					ttl: '1h',
 					subscription: 'pr-triage',
@@ -270,19 +270,19 @@ describe('maestro-cli cue policy commands', () => {
 			expectedConfirmPhrase: string;
 		}>();
 		expect(tier3Fail.ok).toBe(false);
-		expect(tier3Fail.policyId).toBe('cue.critical.unattended-full-access');
+		expect(tier3Fail.policyId).toBe('cue.critical.raw-env-passthrough');
 		expect(tier3Fail.tier).toBe(3);
-		expect(tier3Fail.expectedConfirmPhrase).toBe('ALLOW FULL ACCESS pr-triage');
+		expect(tier3Fail.expectedConfirmPhrase).toBe('ALLOW RAW ENV pr-triage');
 
 		// Providing exact confirmation phrase + >=8 char reason + explicit key file succeeds
 		spies.consoleSpy.mockClear();
 		spies.processExitSpy.mockClear();
-		await cuePolicyWaive('cue.critical.unattended-full-access', {
+		await cuePolicyWaive('cue.critical.raw-env-passthrough', {
 			scope: 'duration',
 			ttl: '1h',
 			subscription: 'pr-triage',
 			reason: 'Trusted internal repository only',
-			confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+			confirmPhrase: 'ALLOW RAW ENV pr-triage',
 			policyKeyFile: keyFilePath,
 			dataDir,
 			json: true,
@@ -290,6 +290,29 @@ describe('maestro-cli cue policy commands', () => {
 		const tier3Ok = stdoutJson<{ ok: boolean; waiver: { confirmPhraseVerified: boolean } }>();
 		expect(tier3Ok.ok).toBe(true);
 		expect(tier3Ok.waiver.confirmPhraseVerified).toBe(true);
+
+		// Full access for one job is one command: no phrase, no reason, no --ttl.
+		// It must name a job that is in the project's cue.yaml.
+		const project = path.join(dataDir, 'full-access-project');
+		fs.mkdirSync(path.join(project, '.maestro'), { recursive: true });
+		fs.writeFileSync(
+			path.join(project, '.maestro', 'cue.yaml'),
+			'subscriptions:\n  - name: pr-triage\n    event: github.pull_request\n    permission_mode: full\n    prompt: Triage\n'
+		);
+		const waiveFullAccess = (subscription: string) =>
+			cuePolicyWaive('cue.critical.unattended-full-access', {
+				scope: 'subscription',
+				subscription,
+				project,
+				policyKeyFile: keyFilePath,
+				dataDir,
+				json: true,
+			});
+		await expectExitCode(() => waiveFullAccess('not-saved'), ExitCode.PolicyBlocked);
+		spies.consoleSpy.mockClear();
+		spies.processExitSpy.mockClear();
+		await waiveFullAccess('pr-triage');
+		expect(stdoutJson<{ waiver: { expiresAt: number | null } }>().waiver.expiresAt).toBeNull();
 	});
 
 	it('lists and resolves pending escalations via --approve / --abort with --token and --override-value', async () => {
@@ -439,7 +462,7 @@ describe('maestro-cli cue susfactor commands', () => {
 });
 
 describe('Inline policy flags and --force non-bypass contract', () => {
-	it('rejects --force for Tier 3 bundle import risk and passes only with explicit confirm phrase + acknowledgement', async () => {
+	it('rejects --force for Tier 3 bundle import risk and passes only with an explicit acknowledgement', async () => {
 		const riskyBundle = writeCueBundle(path.join(tmpDir, 'tier3.zip'), {
 			cue: (doc) => {
 				doc.subscriptions.push({
@@ -475,7 +498,6 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			policyId: string;
 			tier: number;
 			overridable: boolean;
-			expectedConfirmPhrase: string;
 			allowedScopes: string[];
 			blastRadius: { summary: string };
 			remediation: { summary: string; cliCommand?: string };
@@ -486,12 +508,11 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			policyId: 'cue.critical.unattended-full-access',
 			tier: 3,
 			overridable: true,
-			expectedConfirmPhrase: 'ALLOW FULL ACCESS pr-yolo',
 		});
 		expect(blocked.allowedScopes).toContain('once');
 		expect(blocked.remediation.summary).toBeTruthy();
 
-		// Now pass explicit --acknowledge-risk + --confirm-phrase + --reason + key file -> succeeds!
+		// An explicit --acknowledge-risk with a key file succeeds.
 		spies.consoleSpy.mockClear();
 		spies.processExitSpy.mockClear();
 		await bundleImport('0.18.6-RC', riskyBundle, {
@@ -499,8 +520,6 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			dataDir: importDataDir,
 			acknowledgeRisk: ['cue.critical.unattended-full-access'],
 			scope: 'once',
-			reason: 'Reviewed internal PR automation bundle',
-			confirmPhrase: 'ALLOW FULL ACCESS pr-yolo',
 			policyKeyFile: keyFilePath,
 			json: true,
 		});
@@ -627,14 +646,12 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 				code: string;
 				policyId: string;
 				tier: number;
-				expectedConfirmPhrase: string;
 			}>()
 		).toMatchObject({
 			ok: false,
 			code: 'CUE_POLICY_BLOCKED',
 			policyId: 'cue.critical.unattended-full-access',
 			tier: 3,
-			expectedConfirmPhrase: 'ALLOW FULL ACCESS pr-full',
 		});
 	});
 

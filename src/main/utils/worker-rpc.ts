@@ -2,7 +2,8 @@
  * Shared Node worker-thread JSON-RPC transport (client + worker server).
  * Strictly Electron-free so worker entries remain safe in packaged Node workers.
  */
-import { Worker, parentPort } from 'node:worker_threads';
+import { parentPort, type Worker } from 'node:worker_threads';
+import { startWorkerThread } from './worker-isolation';
 
 export interface WorkerRpcRequest {
 	id: number;
@@ -107,7 +108,7 @@ export class WorkerRpcClient {
 			typeof this.options.workerData === 'function'
 				? this.options.workerData()
 				: this.options.workerData;
-		const worker = new Worker(this.options.scriptPath, { workerData });
+		const worker = startWorkerThread(this.options.scriptPath, { workerData });
 		this.worker = worker;
 
 		const failAll = (reason?: unknown, exitCode?: number) => {

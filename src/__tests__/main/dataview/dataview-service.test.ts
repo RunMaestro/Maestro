@@ -4,11 +4,13 @@
  * change relay, failure handling, and the Encore gate (D3).
  */
 
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/remote-fs', () => ({
 	findAncestorWithDirRemote: vi.fn(),
@@ -36,6 +38,7 @@ import {
 	DATAVIEW_INDEX_IDLE_MS,
 	DATAVIEW_JS_DISABLED_MESSAGE,
 	DATAVIEW_JS_MAX_READ_BYTES,
+	DATAVIEW_HEAP_PRESSURE_BYTES,
 	DATAVIEW_MAX_OPEN_ROOTS,
 	DataviewService,
 	dataviewJsUntrustedMessage,
@@ -45,6 +48,7 @@ import {
 	setDataviewServiceForTests,
 	shutdownDataviewService,
 	type DataviewChangeEvent,
+	type DataviewServiceOptions,
 } from '../../../main/dataview/dataview-service';
 import type { VaultFs, VaultListing } from '../../../main/dataview/vault-fs';
 import { encoreDisabledMessage } from '../../../shared/encoreFeatureDefaults';
@@ -92,8 +96,9 @@ describe('DataviewService', () => {
 		return root;
 	}
 
-	function createService(): DataviewService {
+	function createService(overrides: DataviewServiceOptions = {}): DataviewService {
 		return new DataviewService({
+			...overrides,
 			cacheDir: () => cacheDir,
 			resolveRoot,
 			watch: false,
@@ -219,6 +224,24 @@ describe('DataviewService', () => {
 		expect(service.status(roots[1])).toBeNull();
 		expect(dispose).not.toHaveBeenCalled();
 		expect(service.statuses().at(-1)?.root).toBe(roots[DATAVIEW_MAX_OPEN_ROOTS]);
+	});
+
+	it('closes the other roots before opening one while the heap is nearly full', async () => {
+		let usedHeap = 0;
+		const pressed = createService({ usedHeapBytes: () => usedHeap });
+		const [a, b, c] = [vault('heap-a'), vault('heap-b'), vault('heap-c')];
+		await pressed.getIndex(fileIn(a), agent);
+		await pressed.getIndex(fileIn(b), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		usedHeap = DATAVIEW_HEAP_PRESSURE_BYTES;
+		// A root that is already open costs nothing new, so nothing closes.
+		await pressed.getIndex(fileIn(a), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		await pressed.getIndex(fileIn(c), agent);
+		expect(pressed.statuses().map((status) => status.root)).toEqual([c]);
+		await pressed.disposeAll();
 	});
 
 	it('never lets a root revision go back when its index is reopened', async () => {

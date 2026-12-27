@@ -9,12 +9,16 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+import { nodeSqliteBetterSqlite3Mock, openNodeSqliteDb } from '../../helpers/nodeSqlite';
+
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
+
 vi.mock('../../../main/utils/remote-fs', () => ({
 	listFilesWithStatsRemote: vi.fn(),
 	readFileRemote: vi.fn(),
 }));
 
-import { EXPRESSION, PageIndex } from '../../../shared/dataview';
+import { EXPRESSION, PageIndex, decodeSandboxSnapshot } from '../../../shared/dataview';
 import type { Source } from '../../../shared/dataview';
 import {
 	createLocalVaultFs,
@@ -28,11 +32,6 @@ import {
 	VaultIndex,
 	type VaultIndexChange,
 } from '../../../main/dataview/vault-index';
-import {
-	DATAVIEW_CACHE_MANIFEST_FILE,
-	DATAVIEW_INDEX_CACHE_VERSION,
-	dataviewCacheShardOf,
-} from '../../../main/dataview/vault-cache';
 
 const FIXTURE_VAULT = path.resolve(__dirname, '..', '..', 'fixtures', 'dataview-vault');
 
@@ -204,8 +203,8 @@ describe('VaultIndex over the fixture vault', () => {
 		expect(index.getPage('People/Rami Example.md')!.serialize(index).file.starred).toBe(true);
 	});
 
-	it('takes the DataviewJS snapshot the guest rebuilds the same index from (D4)', () => {
-		const snapshot = index.jsSnapshot();
+	it('takes the DataviewJS snapshot the guest rebuilds the same index from (D4)', async () => {
+		const snapshot = decodeSandboxSnapshot(await index.jsSnapshotPayload());
 		expect(snapshot.revision).toBe(index.revision);
 		expect(sorted(snapshot.files)).toEqual(sorted(index.prefix.allFiles()));
 		expect(sorted(snapshot.folders)).toEqual(sorted(index.prefix.allFolders()));
@@ -389,7 +388,7 @@ describe('VaultIndex disk cache (DV-5)', () => {
 		await first.open();
 		expect(first.cacheHit).toBe(false);
 		await first.dispose();
-		expect(fs.existsSync(path.join(first.cachePath!, DATAVIEW_CACHE_MANIFEST_FILE))).toBe(true);
+		expect(fs.existsSync(first.cachePath!)).toBe(true);
 
 		const vaultFs = memoryFs(files);
 		const readText = vi.spyOn(vaultFs, 'readText');
@@ -456,52 +455,35 @@ describe('VaultIndex disk cache (DV-5)', () => {
 		expect(await openIndex()).not.toBe(edited);
 	});
 
-	it('discards a cache written by an older version and scans instead', async () => {
-		const files = { 'A.md': 'a' };
+	it('scans instead of serving a cache whose pages do not decode', async () => {
+		const files = { 'A.md': '- [ ] a' };
 		const first = new VaultIndex(memoryFs(files), { cacheDir, watch: false });
 		await first.open();
 		await first.dispose();
-		const manifestFile = path.join(first.cachePath!, DATAVIEW_CACHE_MANIFEST_FILE);
-		const cached = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-		fs.writeFileSync(
-			manifestFile,
-			JSON.stringify({ ...cached, version: DATAVIEW_INDEX_CACHE_VERSION - 1 })
-		);
+		const db = openNodeSqliteDb<{ exec(sql: string): void; close(): void }>(first.cachePath!);
+		db.exec("UPDATE pages SET head = x'0011'");
+		db.close();
 
 		const second = new VaultIndex(memoryFs(files), { cacheDir, watch: false });
 		await second.open();
-
 		expect(second.cacheHit).toBe(false);
 		expect(second.lastScan!.parsedCount).toBe(1);
-		expect(sorted(second.pages.keys())).toEqual(['A.md']);
 		await second.dispose();
+
+		const third = new VaultIndex(memoryFs(files), { cacheDir, watch: false });
+		await third.open();
+		expect(third.cacheHit).toBe(true);
+		await third.dispose();
 	});
 
-	it('rewrites only the shard of a changed page, and serves the change on the next open', async () => {
-		const files: Record<string, string> = {};
-		for (let i = 0; i < 40; i++) files[`Note ${i}.md`] = `note ${i}`;
+	it('serves an edit after a restart, lists included, and reads lists back after closing', async () => {
+		const files: Record<string, string> = { 'A.md': '- [ ] first', 'B.md': 'b' };
 		const first = new VaultIndex(memoryFs(files), { cacheDir, watch: false });
 		await first.open();
-		await first.flushCache();
-		const shardFiles = () =>
-			new Map(
-				fs
-					.readdirSync(first.cachePath!)
-					.filter((name) => name.startsWith('pages-'))
-					.map((name) => [name, fs.readFileSync(path.join(first.cachePath!, name), 'utf8')])
-			);
-		const before = shardFiles();
-		expect(before.size).toBeGreaterThan(1);
-
-		files['Note 7.md'] = 'note 7 grew a #tag';
+		files['A.md'] = '- [ ] first\n- [ ] second #tag';
 		await first.scan();
-		await first.flushCache();
-		const after = shardFiles();
-		const rewritten = [...after].filter(([name, text]) => before.get(name) !== text);
-		expect(rewritten.map(([name]) => name)).toEqual([
-			`pages-${String(dataviewCacheShardOf('Note 7.md')).padStart(3, '0')}.json`,
-		]);
 		await first.dispose();
+		expect(first.getPage('A.md')!.lists.map((item) => item.text)).toEqual(['first', 'second #tag']);
 
 		const vaultFs = memoryFs(files);
 		const readText = vi.spyOn(vaultFs, 'readText');
@@ -510,7 +492,11 @@ describe('VaultIndex disk cache (DV-5)', () => {
 		await second.scan();
 		expect(second.cacheHit).toBe(true);
 		expect(markdownReads(readText)).toEqual([]);
-		expect(second.getPage('Note 7.md')!.tags).toEqual(new Set(['#tag']));
+		expect(second.getPage('A.md')!.taskCount).toBe(2);
+		expect(second.getPage('A.md')!.lists.map((item) => item.text)).toEqual([
+			'first',
+			'second #tag',
+		]);
 		await second.dispose();
 	});
 
