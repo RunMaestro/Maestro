@@ -6,6 +6,8 @@
  * the stored agents changes it, as it does for `session_added` and `session_state_change`.
  */
 
+import { canonicalJson } from '../../shared/canonicalJson';
+
 /** The fields of a stored agent the comparison reads. */
 export interface StoredTabAgent {
 	id: string;
@@ -30,7 +32,7 @@ export interface StoredTabBroadcaster {
 
 /** What a tab list draws. Drafts, usage and turn state change far more often and are left out. */
 function tabInventoryKey(agent: StoredTabAgent): string {
-	return JSON.stringify([
+	return canonicalJson([
 		agent.activeTabId ?? '',
 		(agent.aiTabs ?? []).map((tab) => [
 			tab.id,

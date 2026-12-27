@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 
 const { withQueueItemImages } = vi.hoisted(() => ({
 	withQueueItemImages: vi.fn(async (items: Array<{ images?: string[] }>) =>
@@ -20,6 +21,11 @@ import {
 	queueChangesSeq,
 	resetQueueChangeFrames,
 } from '../../../main/web-server/queue-change-frames';
+import {
+	BroadcastService,
+	RESUME_GRACE_WINDOW_MS,
+	type WebClientInfo,
+} from '../../../main/web-server/services/broadcastService';
 
 // `handOver: false` is what every desktop item says on the wire (`toQueuedItemSnapshot()`, U6), so
 // an item reads the same going in and coming out.
@@ -42,7 +48,6 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 	const server = (clients: number, changes = 0) => ({
 		broadcastToCliClients,
 		broadcastToTypedSubscribers,
-		getWebClientCount: () => clients,
 		getCliClientCounts: () => ({ 'queue-changes': changes, 'whole-queue': clients - changes }),
 	});
 	const inlined = (count: number) =>
@@ -124,6 +129,56 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 		]);
 		expect(broadcastToCliClients).not.toHaveBeenCalled();
 		expect(withQueueItemImages).not.toHaveBeenCalled();
+	});
+
+	it('sends the agent subscribers their frame though an image a CLI client needs cannot be read (CodeRabbit on #2470)', async () => {
+		withQueueItemImages.mockRejectedValueOnce(new Error('EACCES'));
+		broadcastDesktopQueueChanges(
+			server(1),
+			[{ id: 'a1', executionQueue: [] }],
+			[{ id: 'a1', executionQueue: [message('q1', { images: ['ref'] })] }]
+		);
+		await settled();
+		expect(broadcastToTypedSubscribers).toHaveBeenCalledTimes(1);
+		expect(broadcastToCliClients).not.toHaveBeenCalled();
+	});
+
+	it('keeps a change for a phone that resumes, and refuses the resume once the grace window is over (CodeRabbit on #2470)', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const service = new BroadcastService();
+			const clients = new Map<string, WebClientInfo>();
+			service.setGetWebClientsCallback(() => clients);
+			const phone = {
+				id: 'phone',
+				connectedAt: Date.now(),
+				subscribedSessionId: 'a1',
+				socket: { readyState: WebSocket.OPEN, send: vi.fn(), bufferedAmount: 0 },
+			} as unknown as WebClientInfo;
+			clients.set('phone', phone);
+			service.noteClientConnected(phone);
+			clients.delete('phone');
+			service.noteClientDisconnected(phone);
+			const queue = async (had: string[], has: string[]) => {
+				broadcastDesktopQueueChanges(
+					service,
+					[{ id: 'a1', executionQueue: had.map((id) => message(id)) }],
+					[{ id: 'a1', executionQueue: has.map((id) => message(id)) }]
+				);
+				await settled();
+			};
+
+			await queue([], ['q1']);
+			const missed = service.resumeBridgeClient(service.bridgeEpoch, 0, 'a1');
+			expect(missed?.map((frame) => JSON.parse(frame).items)).toEqual([[message('q1')]]);
+
+			const lastSeq = service.getBridgeSeq();
+			vi.setSystemTime(Date.now() + RESUME_GRACE_WINDOW_MS + 1);
+			await queue(['q1'], []);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, lastSeq, 'a1')).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('sends a frame with no exit when an item only joined the queue', async () => {
@@ -387,7 +442,7 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 		expect(queueChangesSeq('m29g')).toBe(0);
 	});
 
-	it('sends nothing with no client attached, or no queue changed', async () => {
+	it('sends CLI clients nothing with none attached, or no queue changed', async () => {
 		broadcastDesktopQueueChanges(
 			server(0),
 			[{ id: 'a1', executionQueue: [] }],

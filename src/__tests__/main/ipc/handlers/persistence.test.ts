@@ -350,6 +350,10 @@ describe('persistence IPC handlers', () => {
 			isLanAccessible: vi.fn().mockReturnValue(false),
 			hasNonBridgeClients: vi.fn(() => mockWebServer.getWebClientCount() > 0),
 			broadcastStoredTabs: vi.fn(),
+			getCliClientCounts: vi.fn(() => ({
+				'queue-changes': 0,
+				'whole-queue': mockWebServer.getWebClientCount(),
+			})),
 			broadcastToCliClients: vi.fn(),
 			broadcastToTypedSubscribers: vi.fn(),
 			broadcastThemeChange: vi.fn(),
