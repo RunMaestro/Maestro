@@ -7,7 +7,7 @@
  *
  * Crash-safety & non-blocking guarantees:
  * 1. Parking an escalation writes one row to `cue_pending_escalations` (with a
- *    single-use `correlationToken` and 15m TTL) plus `cue_events(paused_policy)`
+ *    single-use `correlationToken` and 7-day TTL) plus `cue_events(paused_policy)`
  *    and immediately returns without holding any HTTP socket, `activeRunCount`
  *    slot, `activeRootKeys` lock, or drain barrier.
  * 2. Standalone headless hosts NEVER park: they fail closed immediately, record
@@ -41,6 +41,7 @@ import type {
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
 import {
+	CUE_HELD_ITEM_TTL_MS,
 	formatCueConfirmPhrase,
 	getCuePolicyRule,
 	getMaxDurationForScope,
@@ -94,6 +95,7 @@ import type {
  */
 function savedSubscriptionDigests(
 	service: CuePolicyService,
+	policyId: string,
 	projectRoot: string,
 	subscriptionName: string
 ): { subscriptionHash?: string; configHash?: string } {
@@ -124,7 +126,7 @@ function savedSubscriptionDigests(
 		};
 		const options = { projectRoot };
 		return {
-			subscriptionHash: service.computeSubscriptionHash(saved, options),
+			subscriptionHash: service.computePolicySubscriptionHash(policyId, saved, options),
 			configHash: service.computeConfigHash(config, options),
 		};
 	} catch {
@@ -132,8 +134,8 @@ function savedSubscriptionDigests(
 	}
 }
 
-/** Default TTL for a parked runtime escalation (15 minutes). */
-export const ESCALATION_DEFAULT_TTL_MS = 15 * 60 * 1000;
+/** Default TTL for a parked runtime escalation. */
+export const ESCALATION_DEFAULT_TTL_MS = CUE_HELD_ITEM_TTL_MS;
 
 /** Runtime boundary categories that park in `CueEscalationGate`. */
 export type CueEscalationGuardKind =
@@ -508,7 +510,8 @@ export function buildRuntimeEscalationViolation(params: {
 export class CueEscalationGate implements CueEscalationGateAdapter {
 	private readonly getPolicyServiceFn: () => Promise<CuePolicyService> | CuePolicyService;
 	private readonly getDb: () => Database.Database | null;
-	private readonly headless: boolean;
+	/** True on a host with nobody to ask, where every boundary hit is refused. */
+	readonly headless: boolean;
 	private readonly isDraining: () => boolean;
 	private readonly now: () => number;
 	private readonly onLog?: (level: MainLogLevel, message: string, data?: CueLogPayload) => void;
@@ -668,22 +671,24 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 	/**
 	 * Handle a runtime Tier 1/2/3 boundary hit:
-	 * - Standalone headless mode: fails closed immediately (`recordHeadlessBlock`).
+	 * - Standalone headless mode: fails closed immediately (`recordBlock`).
 	 * - Desktop interactive mode: parks durably (`parkEscalation`) without holding locks.
 	 */
 	async parkOrBlock(input: CueEscalationParkInput): Promise<CueEscalationParkResult> {
 		if (this.headless) {
-			return this.recordHeadlessBlock(input);
+			return this.recordBlock(input);
 		}
 		return this.parkEscalation(input);
 	}
 
 	/**
-	 * Headless standalone fail-closed path: never parks, never waits, holds zero locks.
-	 * Writes `cue_events(blocked_policy)`, records policy audit, emits `policyBlocked`
-	 * structured log, and forwards structured metadata to `--notify-webhook`.
+	 * Refuse a run without asking anybody: every boundary hit on the headless
+	 * engine, and a runaway chain on the desktop. Never parks, never waits, holds
+	 * zero locks. Writes `cue_events(blocked_policy)`, records policy audit, emits
+	 * the `policyBlocked` structured log, and forwards structured metadata to
+	 * `--notify-webhook`.
 	 */
-	async recordHeadlessBlock(
+	async recordBlock(
 		input: CueEscalationParkInput
 	): Promise<{ outcome: 'blocked'; policyReceiptId?: string }> {
 		const eventRowId = randomUUID();
@@ -693,12 +698,12 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			policyId: input.policyId,
 			tier: input.tier,
 			chokePoint: input.chokePoint,
-			actorSurface: 'standalone-engine',
+			actorSurface: this.headless ? 'standalone-engine' : 'system',
 			runId: eventRowId,
 			sessionId: policySessionId,
 			subscriptionName: input.subscriptionName,
 			details: {
-				headlessFailClosed: true,
+				headlessFailClosed: this.headless,
 				guardKind: input.guardKind ?? input.dispatchContext.guardKind ?? null,
 				code: input.violation.code,
 				...(policySessionId !== input.sessionId ? { targetSessionId: input.sessionId } : {}),
@@ -714,7 +719,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			status: 'blocked_policy',
 			payload: JSON.stringify({
 				policyBlocked: true,
-				headless: true,
+				headless: this.headless,
 				policyId: input.policyId,
 				tier: input.tier,
 				guardKind: input.guardKind ?? input.dispatchContext.guardKind ?? null,
@@ -729,7 +734,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 		this.onLog?.(
 			'warn',
-			`[CUE] "${input.subscriptionName}" blocked by policy ${input.policyId} (headless fail-closed): ${input.violation.message}`,
+			`[CUE] "${input.subscriptionName}" blocked by policy ${input.policyId}${this.headless ? ' (headless fail-closed)' : ''}: ${input.violation.message}`,
 			{
 				type: 'policyBlocked',
 				policyId: input.policyId,
@@ -781,7 +786,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 	/**
 	 * Desktop interactive park path: durably persists the escalation with a
-	 * single-use correlation token and 15m TTL, writes `cue_events(paused_policy)`,
+	 * single-use correlation token and 7-day TTL, writes `cue_events(paused_policy)`,
 	 * emits `policyEscalation` + `onEscalationOpened`, and releases all locks immediately.
 	 */
 	async parkEscalation(
@@ -1186,6 +1191,10 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			}
 		}
 
+		if (waiverActiveAfterCommit && preCommitWaiver.scope === 'subscription') {
+			this.releaseCoveredEscalations(db, row, preCommitWaiver);
+		}
+
 		return {
 			ok: true,
 			escalationId: row.escalationId,
@@ -1194,6 +1203,94 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			waiverId: preCommitWaiver.waiverId,
 			queuedEntryId,
 		};
+	}
+
+	/**
+	 * Queue the other full-access runs of a job once that job is approved, so one
+	 * answer covers all of them. Each run passes the normal policy check again
+	 * when it starts, and the new waiver is what lets it through.
+	 */
+	private releaseCoveredEscalations(
+		db: Database.Database,
+		approved: CuePendingEscalationRecord,
+		waiver: CueWaiverRecord
+	): void {
+		const approvedCtx = parseDispatchContext(approved.dispatchContextJson);
+		if (approvedCtx.guardKind !== 'unattended_full_access') return;
+		const policySessionId = resolvePolicySessionId(approved.sessionId, approvedCtx);
+		const resolvedAt = this.now();
+		const siblings = listPendingEscalationRows(
+			{
+				status: 'pending',
+				unexpiredAt: resolvedAt,
+				subscriptionName: approved.subscriptionName,
+				policyId: approved.policyId,
+			},
+			db
+		);
+		for (const row of siblings) {
+			const dispatchCtx = parseDispatchContext(row.dispatchContextJson);
+			if (
+				row.subscriptionHash !== approved.subscriptionHash ||
+				resolvePolicySessionId(row.sessionId, dispatchCtx) !== policySessionId ||
+				resolvePolicyProjectRoot(dispatchCtx) !== resolvePolicyProjectRoot(approvedCtx)
+			) {
+				continue;
+			}
+			const queueRecord = buildEscalationQueueRecord(
+				row,
+				dispatchCtx,
+				waiver,
+				resolvedAt,
+				undefined,
+				{ allowGuardBypass: false }
+			);
+			try {
+				const released = db.transaction(() => {
+					const { changes } = db
+						.prepare(
+							`UPDATE cue_pending_escalations
+							 SET status = 'approved', policy_receipt_id = ?, resolved_at = ?
+							 WHERE escalation_id = ? AND status = 'pending' AND expires_at > ?`
+						)
+						.run(waiver.receiptId, resolvedAt, row.escalationId, resolvedAt);
+					if (changes !== 1) return false;
+					insertQueuedEventIfAbsent(queueRecord, db);
+					return true;
+				})();
+				if (!released) continue;
+			} catch (err) {
+				// The run stays in the list, so the user can still approve it by itself.
+				void captureException(err, {
+					operation: 'cue.escalation.releaseCovered',
+					extra: { escalationId: row.escalationId, waiverId: waiver.waiverId },
+				});
+				continue;
+			}
+			this.notifyEscalationResolved({
+				escalationId: row.escalationId,
+				status: 'approved',
+				policyReceiptId: waiver.receiptId,
+			});
+			if (this.isDraining()) continue;
+			try {
+				this.onApprovedQueued?.({
+					sessionId: row.sessionId,
+					...(dispatchCtx.dispatchPolicy?.sourceSessionId
+						? { sourceSessionId: dispatchCtx.dispatchPolicy.sourceSessionId }
+						: {}),
+					queueRowId: queueRecord.id,
+					escalationId: row.escalationId,
+					policyId: row.policyId,
+					subscriptionName: row.subscriptionName,
+					chainRootId: dispatchCtx.chainRootId,
+					waiverId: waiver.waiverId,
+					policyReceiptId: waiver.receiptId,
+				});
+			} catch {
+				/* live drain nudge is best-effort; queue row is already durable */
+			}
+		}
 	}
 
 	private readMirrorRevocationState(
@@ -1421,7 +1518,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			return null;
 		}
 		const digests = input.projectRoot
-			? savedSubscriptionDigests(service, input.projectRoot, input.subscriptionName)
+			? savedSubscriptionDigests(service, input.policyId, input.projectRoot, input.subscriptionName)
 			: {};
 		const decision = await service.evaluateAction({
 			policyId: input.policyId,

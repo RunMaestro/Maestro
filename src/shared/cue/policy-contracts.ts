@@ -160,7 +160,7 @@ export interface CuePolicyRule {
 	readonly allowedScopes: readonly CueWaiverScope[];
 	/** Maximum TTL in ms for duration waivers (24h Tier 3, 7d Tier 1/2). */
 	readonly maxDurationMs: number | null;
-	/** Optional per-scope TTL cap override when a scope carries its own TTL ceiling (e.g. 7d subscription scope on Tier 3 unattended-full-access). */
+	/** Optional per-scope TTL cap override when a scope carries its own TTL ceiling. */
 	readonly scopeMaxDurationMs?: Readonly<Partial<Record<CueWaiverScope, number>>>;
 	/** Whether Tier 3 typed confirmation phrase is required. */
 	readonly requireConfirmPhrase: boolean;
@@ -169,6 +169,11 @@ export interface CuePolicyRule {
 	readonly minReasonLength?: number;
 	/** Whether remote web-desktop clients may grant waivers for this rule (Tier 1 only). */
 	readonly allowRemoteGrant: boolean;
+	/**
+	 * Pin approvals to the job's trigger and access fields instead of the whole
+	 * subscription and config, so a prompt edit does not ask again.
+	 */
+	readonly pinsAccessOnly?: boolean;
 	readonly bounds?: CuePolicyNumericBounds;
 	/** Canonical phrase template resolved dynamically by CuePolicyService into violation.expectedConfirmPhrase. */
 	readonly confirmPhraseTemplate?: string;

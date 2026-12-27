@@ -8,7 +8,7 @@
 
 import type { CuePolicyViolation, CueWaiverScope } from '../../../../shared/cue/policy-contracts';
 import {
-	CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS,
+	cuePolicyPinsAccessOnly,
 	getCuePolicyRule,
 	getMaxDurationForScope,
 } from '../../../../shared/cue/policy-registry';
@@ -128,11 +128,18 @@ export function buildScopeChoices(violations: readonly CuePolicyViolation[]): Sc
 			}
 		} else if (scope === 'subscription') {
 			const rule = getCuePolicyRule(primary.policyId);
-			const subMaxMs = rule
-				? getMaxDurationForScope(rule, 'subscription')
-				: isTier3
-					? CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS
-					: null;
+			const subMaxMs = rule ? getMaxDurationForScope(rule, 'subscription') : null;
+			if (violations.every((v) => cuePolicyPinsAccessOnly(v.policyId))) {
+				choices.push({
+					key: 'subscription',
+					scope: 'subscription',
+					label: 'This Subscription',
+					shortLabel: 'Subscription',
+					helperNote:
+						'Stays on until the trigger or access of this subscription changes. A prompt edit does not end it.',
+				});
+				continue;
+			}
 			const tier3Suffix = subMaxMs
 				? ` (YAML+prompt hash-pinned, max ${humanizeDuration(subMaxMs, { style: 'short' })})`
 				: ' (Hash-pinned)';
@@ -180,7 +187,7 @@ export function buildScopeChoices(violations: readonly CuePolicyViolation[]): Sc
  * Format a remaining TTL countdown from `expiresAt` relative to `nowMs`.
  */
 export function formatRemainingTtl(expiresAt: number | null, nowMs: number): string {
-	if (expiresAt === null) return 'Hash-pinned';
+	if (expiresAt === null) return 'No time limit';
 	const remaining = expiresAt - nowMs;
 	if (remaining <= 0) return 'Expired';
 	return humanizeDuration(remaining, {

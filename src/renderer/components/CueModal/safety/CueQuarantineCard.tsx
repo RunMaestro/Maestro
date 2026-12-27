@@ -1,5 +1,5 @@
 /**
- * CueQuarantineCard - one held text in the Safety tab's "Needs a decision" list.
+ * CueQuarantineCard - one held text in the Dashboard's "Waiting for you" list.
  *
  * Shows what the text is (a link to the pull request or issue, its title and
  * author), what it says, and every automation it was held back from. Each

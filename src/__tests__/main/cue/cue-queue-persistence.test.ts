@@ -596,6 +596,18 @@ describe('cue-queue-persistence', () => {
 		});
 	});
 
+	it('does not count the time a limit held a row toward staleness', () => {
+		const p = makePersistence({ timeoutMs: 30 * 60_000 });
+		const queuedAt = NOW - 20 * 60 * 60 * 1000;
+		p.persist('s-1', 'held', makeEntry({ queuedAt, guardHeldUntil: NOW + 60_000 }));
+		p.persist('s-1', 'reopened', makeEntry({ queuedAt, guardHeldUntil: NOW - 31 * 60_000 }));
+
+		const restored = p.restoreAll()!.get('s-1')!;
+		expect(restored.map((entry) => entry.persistId)).toEqual(['held']);
+		expect(restored[0].queuedAt).toBe(NOW);
+		expect(restored[0].event).not.toHaveProperty('maestroGuardHeldUntil');
+	});
+
 	// A shutdown drain re-persists every queued entry with its drain stamp. It
 	// must write the same payload execute() wrote when the entry was queued, or
 	// a queued Auto Run comes back with no documents, a notify loses its config,

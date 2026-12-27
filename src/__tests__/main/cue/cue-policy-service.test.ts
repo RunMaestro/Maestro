@@ -18,6 +18,7 @@ import { CueWaiverStore } from '../../../main/cue/policy/cue-waiver-store';
 import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from '../../../main/cue/policy/cue-runtime-guards';
 import {
 	CuePolicyService,
+	computeSubscriptionAccessHash,
 	computeSubscriptionHash,
 } from '../../../main/cue/policy/cue-policy-service';
 import {
@@ -246,7 +247,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
 		const outPromptFile = path.join(projectRoot, '.maestro', 'prompts', 'out.md');
 		const fanOutFile = path.join(projectRoot, '.maestro', 'prompts', 'reviewer.md');
-		const autoDoc = path.join(projectRoot, 'playbook.md');
+		const autoDoc = path.join(dir, 'playbook.md');
 
 		fs.writeFileSync(promptFile, 'Summarize the PR safely.');
 		fs.writeFileSync(outPromptFile, 'Post summary.');
@@ -256,7 +257,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		const sub = {
 			name: 'pr-triage',
 			event: 'github.pull_request' as const,
-			permission_mode: 'full' as const,
+			action: 'autorun' as const,
 			prompt_file: '.maestro/prompts/triage.md',
 			output_prompt_file: '.maestro/prompts/out.md',
 			fan_out_prompt_files: { reviewer: '.maestro/prompts/reviewer.md' },
@@ -277,19 +278,16 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		);
 		expect(movedHash).toBe(initialHash);
 
-		// Grant a Tier 3 subscription waiver pinned to initialHash.
+		// Grant a Tier 2 subscription waiver pinned to initialHash.
 		const waiver = await service.grantWaiver({
-			policyId: 'cue.critical.unattended-full-access',
+			policyId: 'cue.risk.autorun-external-doc',
 			scope: 'subscription',
-			durationMs: 24 * 60 * 60 * 1000,
 			actorSurface: 'desktop-ui',
 			subscriptionName: 'pr-triage',
 			projectRoot,
 			subscriptionHash: initialHash,
 			reason: 'Reviewed internal PR triage workflow',
-			confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
 		});
-		expect(waiver.confirmPhraseVerified).toBe(true);
 
 		// Before edit: config evaluates as allowed via appliedWaivers.
 		const before = await service.evaluateConfig({ config: { subscriptions: [sub] }, projectRoot });
@@ -303,7 +301,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 			projectRoot,
 		});
 		expect(afterPromptEdit.ok).toBe(false);
-		expect(afterPromptEdit.violations[0].policyId).toBe('cue.critical.unattended-full-access');
+		expect(afterPromptEdit.violations[0].policyId).toBe('cue.risk.autorun-external-doc');
 
 		// Restore prompt_file, then mutate auto_run.documents -> hash drifts too!
 		fs.writeFileSync(promptFile, 'Summarize the PR safely.');
@@ -319,12 +317,104 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 
 		// A hash-pinned waiver MUST fail closed when evaluated without a subscriptionHash.
 		const withoutHash = await service.evaluateAction({
-			policyId: 'cue.critical.unattended-full-access',
+			policyId: 'cue.risk.autorun-external-doc',
 			chokePoint: 'execute',
 			subscriptionName: 'pr-triage',
 			projectRoot,
 		});
 		expect(withoutHash.allowed).toBe(false);
+	});
+});
+
+describe('Full access is approved once per job', () => {
+	const policyId = 'cue.critical.unattended-full-access';
+	const job = {
+		name: 'pr-triage',
+		event: 'github.pull_request' as const,
+		permission_mode: 'full' as const,
+		repo: 'acme/repo',
+		prompt_file: '.maestro/prompts/triage.md',
+	};
+
+	it('keeps an approval with no end date through prompt edits, and ends it when trigger or access changes', async () => {
+		const { service } = await initService();
+		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
+		fs.writeFileSync(promptFile, 'Summarize the PR.');
+
+		// One click: no phrase, no reason, no time limit.
+		const waiver = await service.grantWaiver({
+			policyId,
+			scope: 'subscription',
+			actorSurface: 'desktop-ui',
+			subscriptionName: job.name,
+			projectRoot,
+			subscriptionHash: service.computePolicySubscriptionHash(policyId, job, { projectRoot }),
+		});
+		expect(waiver.expiresAt).toBeNull();
+
+		const evaluate = (sub: Record<string, unknown>) =>
+			service.evaluateConfig({ config: { subscriptions: [{ ...job, ...sub }] }, projectRoot });
+
+		fs.writeFileSync(promptFile, 'Summarize the PR in two lines.');
+		currentNow += 90 * 24 * 60 * 60 * 1000;
+		expect((await evaluate({ pipeline_name: 'Triage' })).ok).toBe(true);
+
+		for (const change of [
+			{ repo: 'acme/other' },
+			{ filter: { author: 'anyone' } },
+			{ fan_out: ['Deploy Agent'] },
+			{ event: 'github.issue' },
+		]) {
+			const changed = await evaluate(change);
+			expect(changed.violations.map((v) => v.policyId)).toContain(policyId);
+		}
+
+		// An approval pinned to a job never applies to a run that names no job digest.
+		const withoutHash = await service.evaluateAction({
+			policyId,
+			chokePoint: 'execute',
+			subscriptionName: job.name,
+			projectRoot,
+		});
+		expect(withoutHash.allowed).toBe(false);
+	});
+
+	it('changes the access digest only for trigger and access fields', () => {
+		const base = computeSubscriptionAccessHash(job);
+		expect(computeSubscriptionAccessHash({ ...job, prompt: 'New words', model: 'opus' })).toBe(
+			base
+		);
+		expect(computeSubscriptionAccessHash({ ...job, permission_mode: 'standard' })).not.toBe(base);
+		expect(computeSubscriptionAccessHash({ ...job, retrigger_on_comments: true })).not.toBe(base);
+	});
+
+	it('ends the approval at the managed limit when an organization sets one', async () => {
+		const { service } = await initService({
+			getEnterpriseCeiling: () =>
+				resolveEffectiveCueCeiling({
+					status: {
+						appliedRevision: 1,
+						connectivity: 'online',
+						management: 'managed',
+						admission: { possible: true },
+					},
+					installedCeiling: {
+						policyRevision: 1,
+						maxPreset: 'power-user',
+						maxExternalPermissionMode: 'full',
+						requireSusFactorFailClosed: false,
+						rules: { [policyId]: { maxWaiverDurationMs: 3_600_000 } },
+					},
+				}),
+		});
+		const waiver = await service.grantWaiver({
+			policyId,
+			scope: 'subscription',
+			actorSurface: 'desktop-ui',
+			subscriptionName: job.name,
+			projectRoot,
+		});
+		expect(waiver.expiresAt).toBe(currentNow + 3_600_000);
 	});
 });
 

@@ -374,8 +374,9 @@ export async function cuePolicyWaive(
 	if (projectRoot && options.subscription) {
 		const sub = readProjectSubscription(projectRoot, options.subscription);
 		if (sub) {
-			const { computeSubscriptionHash } = await import('../../main/cue/policy/cue-policy-service');
-			precomputedSubscriptionHash = computeSubscriptionHash(sub, { projectRoot });
+			const { computePolicySubscriptionHash } =
+				await import('../../main/cue/policy/cue-policy-service');
+			precomputedSubscriptionHash = computePolicySubscriptionHash(policyId, sub, { projectRoot });
 		}
 	}
 
@@ -404,7 +405,9 @@ export async function cuePolicyWaive(
 				if (!subscriptionHash && projectRoot && options.subscription) {
 					const sub = readProjectSubscription(projectRoot, options.subscription);
 					if (sub) {
-						subscriptionHash = service.computeSubscriptionHash(sub, { projectRoot });
+						subscriptionHash = service.computePolicySubscriptionHash(policyId, sub, {
+							projectRoot,
+						});
 					}
 				}
 				return service.grantWaiver({

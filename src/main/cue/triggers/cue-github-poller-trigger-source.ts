@@ -151,7 +151,9 @@ export function createCueGitHubPollerTriggerSource(
 							)
 					)
 				);
-				if (outcomes.includes('not-running')) throw new CueWebhookUnavailableError();
+				if (outcomes.includes('not-running') || outcomes.includes('retry-later')) {
+					throw new CueWebhookUnavailableError();
+				}
 				if (!outcomes.every(isFinalEmitOutcome)) throw new Error('dispatch failed');
 			},
 		});
