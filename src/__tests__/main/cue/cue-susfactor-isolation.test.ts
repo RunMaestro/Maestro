@@ -27,7 +27,6 @@ import {
 } from '../../../main/cue/cue-spawn-builder';
 import type { CueExecutionConfig } from '../../../main/cue/cue-executor';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
-import { formatCueConfirmPhrase, getCuePolicyRule } from '../../../shared/cue/policy-registry';
 import type { ResolvedCueEnterpriseCeiling } from '../../../main/enterprise/cue-policy';
 
 let tmpDir: string;
@@ -306,10 +305,11 @@ describe('external-trigger permission_mode gating in cue-spawn-builder (F-04)', 
 			}
 
 			// Grant Tier 3 cue.critical.unattended-full-access waiver pinned to subscriptionHash.
-			const rule = getCuePolicyRule('cue.critical.unattended-full-access')!;
-			const subHash = runtime.service.computeSubscriptionHash(config.subscription, {
-				projectRoot: config.projectRoot,
-			});
+			const subHash = runtime.service.computePolicySubscriptionHash(
+				'cue.critical.unattended-full-access',
+				config.subscription,
+				{ projectRoot: config.projectRoot }
+			);
 			const waiver = await runtime.service.grantWaiver({
 				policyId: 'cue.critical.unattended-full-access',
 				scope: 'once',
@@ -318,8 +318,6 @@ describe('external-trigger permission_mode gating in cue-spawn-builder (F-04)', 
 				sessionId: config.session.id,
 				subscriptionName: config.subscription.name,
 				subscriptionHash: subHash,
-				reason: 'Trusted internal repository triage',
-				confirmPhrase: formatCueConfirmPhrase(rule, config.subscription.name),
 			});
 
 			const allowed = await buildSpawnSpec(config, 'Triage PR');

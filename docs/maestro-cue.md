@@ -421,7 +421,7 @@ Filter by CUE entries in the History panel or in Director's Notes (when both Enc
 - **Start simple** - Begin with a single `file.changed` or `time.heartbeat` subscription before building complex chains
 - **Use the YAML editor** - The inline editor validates your config in real-time, catching errors before they reach the engine
 - **Check the Activity Log** - If a subscription isn't firing, the activity log shows failures with error details
-- **Check the Safety tab** - A run can wait for your approval, or a GitHub or webhook item can be quarantined. See [Cue Safety and Limits](./maestro-cue-safety)
+- **Check the top of the Dashboard** - A job can wait for full access, or a GitHub or webhook text can be held. See [Cue Safety and Limits](./maestro-cue-safety)
 - **Prompt files vs inline** - For complex prompts, point the `prompt` field at a `.md` file instead of inlining YAML
 - **Hot reload** - The engine watches `.maestro/cue.yaml` for changes and reloads automatically - no need to restart Maestro
 - **Template variables** - Use `{{CUE_TRIGGER_NAME}}` in prompts so the agent knows which automation triggered it

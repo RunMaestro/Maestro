@@ -248,7 +248,11 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		const policySessionId = config.policySessionId ?? session.id;
 		const policyProjectRoot = config.policyProjectRoot ?? projectRoot;
 		const { subscriptionName, pipelineName, subscriptionHash, configHash, savedMismatch } =
-			resolveSavedSubscriptionPolicyIdentity(config, policyService);
+			resolveSavedSubscriptionPolicyIdentity(
+				config,
+				policyService,
+				'cue.risk.shell-untrusted-payload'
+			);
 		if (savedMismatch) {
 			const message =
 				`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +

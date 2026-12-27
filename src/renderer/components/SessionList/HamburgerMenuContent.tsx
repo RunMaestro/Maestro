@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
 	Bell,
 	Lightbulb,
@@ -184,30 +184,6 @@ export function HamburgerMenuContent({
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const openModal = useModalStore.getState().openModal;
 
-	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
-	useEffect(() => {
-		if (!encoreFeatures.maestroCue) {
-			setPendingCueEscalations(0);
-			return;
-		}
-		const cuePolicyApi = typeof window !== 'undefined' ? window.maestro?.cuePolicy : undefined;
-		if (!cuePolicyApi?.listEscalations) return;
-		let cancelled = false;
-		void cuePolicyApi
-			.listEscalations()
-			.then((items) => {
-				if (!cancelled && Array.isArray(items)) {
-					setPendingCueEscalations(items.filter((e) => e.status === 'pending').length);
-				}
-			})
-			.catch(() => {
-				// Best-effort badge only; HamburgerMenu never blocks on policy fetch.
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [encoreFeatures.maestroCue]);
-
 	/** Run a menu action, then close the menu. */
 	const select = (action: () => void) => () => {
 		action();
@@ -263,15 +239,6 @@ export function HamburgerMenuContent({
 			description: 'Event-driven automation',
 			onSelect: select(() => openModal('cueModal')),
 			shortcut: shortcuts.openCue?.keys,
-			badge:
-				pendingCueEscalations > 0 ? (
-					<span
-						className="w-2 h-2 rounded-full shrink-0"
-						style={{ backgroundColor: theme.colors.warning }}
-						aria-label={`${pendingCueEscalations} pending Cue escalations`}
-						data-testid="hamburger-cue-escalation-dot"
-					/>
-				) : undefined,
 		});
 	}
 	if (encoreFeatures.symphony) {

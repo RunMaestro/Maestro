@@ -569,7 +569,7 @@ export class CueEngine {
 			},
 		});
 
-		const parkRuntimeGuardHit = deps.escalationGate
+		const recordRuntimeGuardHit = deps.escalationGate
 			? (hit: CueRuntimeGuardHit) => {
 					const gate = deps.escalationGate;
 					if (!gate) return;
@@ -588,8 +588,8 @@ export class CueEngine {
 						sessionName: session?.name ?? hit.sessionId,
 						triggerSource: hit.event.type,
 					});
-					const parkHit = () =>
-						gate.parkOrBlock({
+					const recordBlock = () =>
+						gate.recordBlock({
 							policyId,
 							tier,
 							chokePoint: 'execute',
@@ -621,7 +621,7 @@ export class CueEngine {
 						});
 					const replayEpoch = this.guardReplayEpoch;
 					// A waiver the user already granted for this policy lifts the guard
-					// for its TTL; re-run the trigger instead of parking an escalation.
+					// for its TTL; re-run the trigger instead of refusing it.
 					const liftThenRun = async (): Promise<boolean> => {
 						if (!(await this.liftGuardByWaiver(hit, policyId, effectiveProjectRoot))) return false;
 						// Stop All or an engine stop/start since the hit: drop the replay.
@@ -653,11 +653,11 @@ export class CueEngine {
 						return true;
 					};
 					void liftThenRun()
-						.then((lifted) => (lifted ? undefined : parkHit()))
+						.then((lifted) => (lifted ? undefined : recordBlock()))
 						.catch((err) => {
 							meteredOnLog(
 								'error',
-								`[CUE] Failed to record policy escalation for "${hit.subscriptionName}": ${errorText(err)}`
+								`[CUE] Failed to record the blocked run for "${hit.subscriptionName}": ${errorText(err)}`
 							);
 						});
 				}
@@ -820,10 +820,10 @@ export class CueEngine {
 			getUsageStatsEnabled: deps.getUsageStatsEnabled,
 			cueCliRouteSupport: deps.cueCliRouteSupport,
 			isServerMode: deps.isServerMode,
-			...(parkRuntimeGuardHit
+			failClosedOnTimedGuards: deps.runnerMode === 'standalone',
+			...(recordRuntimeGuardHit
 				? {
-						onRuntimeGuardHit: parkRuntimeGuardHit,
-						parkQueuedGuardHit: parkRuntimeGuardHit,
+						onRuntimeGuardHit: recordRuntimeGuardHit,
 						onQueuedGuardHold: (hit: CueRuntimeGuardHit) => this.liftQueuedGuardHold(hit),
 					}
 				: {}),
@@ -2271,7 +2271,7 @@ export class CueEngine {
 		} catch (err) {
 			this.meteredOnLog(
 				'warn',
-				`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; parking an escalation instead: ${errorText(err)}`
+				`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; the limit stays in force: ${errorText(err)}`
 			);
 			return false;
 		}

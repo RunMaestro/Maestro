@@ -37,7 +37,7 @@ const CONNECTIONS_QUERY = [
 	'SORT file.cday DESC',
 ].join('\n');
 
-type Listener = (value: never) => void;
+type Listener = (...values: never[]) => void;
 
 /** A worker stand-in running the real host. Messages are cloned and delivered on a later turn. */
 class FakeWorker implements QueryWorkerLike {
@@ -67,7 +67,7 @@ class FakeWorker implements QueryWorkerLike {
 		});
 	}
 
-	on(event: 'message' | 'error' | 'exit', listener: (value: never) => void): this {
+	on(event: 'message' | 'error' | 'exit', listener: Listener): this {
 		this.listeners[event].push(listener);
 		return this;
 	}
@@ -77,8 +77,8 @@ class FakeWorker implements QueryWorkerLike {
 		return 1;
 	}
 
-	emit(event: 'message' | 'error' | 'exit', value: unknown): void {
-		for (const listener of this.listeners[event]) listener(value as never);
+	emit(event: 'message' | 'error' | 'exit', ...values: unknown[]): void {
+		for (const listener of this.listeners[event]) listener(...(values as never[]));
 	}
 
 	sent(type: QueryWorkerRequest['type']): QueryWorkerRequest[] {
@@ -233,6 +233,24 @@ describe('DataviewQueryRunner with a worker', () => {
 		hang = false;
 		expect(await runner.dql(CONNECTIONS_QUERY, THIS_PATH)).toMatchObject({ kind: 'table' });
 		expect(workers).toHaveLength(2);
+		await runner.dispose();
+	});
+
+	it('holds a query off after the worker dies loading the index, instead of sending it again', async () => {
+		const { workers, spawn } = recordingSpawn();
+		const runner = new DataviewQueryRunner(index, { spawn });
+
+		const pending = runner.dql('LIST', THIS_PATH);
+		await waitFor(() => workers[0]?.sent('begin').length === 1);
+		workers[0].emit('exit', null, 'SIGABRT');
+		const lost = {
+			kind: 'error',
+			message: 'Dataview: the query worker stopped (signal SIGABRT).',
+		};
+		expect(await pending).toEqual(lost);
+
+		expect(await runner.dql('LIST', THIS_PATH)).toEqual(lost);
+		expect(workers).toHaveLength(1);
 		await runner.dispose();
 	});
 });

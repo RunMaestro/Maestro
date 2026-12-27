@@ -586,7 +586,7 @@ const MAX_HOSTED_PROCESS_ID_CHARS = 200;
 let hostedThoughts: ThoughtCoalescer | null = null;
 
 /** The record a host's agent is drawn as, while hosted agents are on. */
-function hostedRecordIdOf(peerId: string, agentId: string): string | undefined {
+export function hostedRecordIdOf(peerId: string, agentId: string): string | undefined {
 	if (!hostingEnabled()) return undefined;
 	return findLiftedAgent(
 		useSessionStore.getState().sessions,

@@ -28,6 +28,7 @@ import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
 import { replayAfterAuth } from './retryStore';
+import type { ReauthHost } from './modalStore';
 import type { Session } from '../types';
 
 // ============================================================================
@@ -46,6 +47,11 @@ export interface BlockedAgent {
 	 * replayed. Empty for a Cue pipeline failure, which owns no AI tab.
 	 */
 	tabIds: string[];
+	/**
+	 * Set for an agent that lives only on a Federation host: what the login needs to run there.
+	 * There is no record here to clear or replay, so resume leaves it to the host.
+	 */
+	hostAgent?: ReauthHost;
 }
 
 export interface AuthOutage {
@@ -155,17 +161,23 @@ export interface ReportAuthFailureParams {
 	tabId?: string;
 	/** True when a Cue pipeline run hit this rather than an interactive turn. */
 	fromPipeline?: boolean;
+	/** The failed agent, when it lives only on a Federation host (see `BlockedAgent.hostAgent`). */
+	hostAgent?: ReauthHost;
 }
 
 /** Merge a newly blocked tab into an agent roster, without duplicating either. */
 function withBlockedTab(
 	blocked: BlockedAgent[],
 	sessionId: string,
-	tabId?: string
+	tabId?: string,
+	hostAgent?: ReauthHost
 ): BlockedAgent[] {
 	const existing = blocked.find((b) => b.sessionId === sessionId);
 	if (!existing) {
-		return [...blocked, { sessionId, tabIds: tabId ? [tabId] : [] }];
+		return [
+			...blocked,
+			{ sessionId, tabIds: tabId ? [tabId] : [], ...(hostAgent ? { hostAgent } : {}) },
+		];
 	}
 	if (!tabId || existing.tabIds.includes(tabId)) return blocked;
 	// A second tab of the same agent failed on the same outage: both are
@@ -188,8 +200,9 @@ export function reportAuthFailure({
 	message,
 	tabId,
 	fromPipeline,
+	hostAgent,
 }: ReportAuthFailureParams): { opened: boolean; providerKey: ProviderAuthKey | null } {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const session = hostAgent ?? selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) {
 		logger.warn('[auth-outage] Ignoring auth failure for unknown agent', undefined, { sessionId });
 		return { opened: false, providerKey: null };
@@ -201,7 +214,7 @@ export function reportAuthFailure({
 	if (existing) {
 		// Already prompting for this provider. Joining is not a no-op: this agent
 		// has to be on the roster or its queued work is never resumed.
-		const blocked = withBlockedTab(existing.blocked, sessionId, tabId);
+		const blocked = withBlockedTab(existing.blocked, sessionId, tabId, hostAgent);
 		if (blocked !== existing.blocked || existing.initiatedBy === 'user') {
 			useAuthOutageStore.getState().setOutage(key, {
 				...existing,
@@ -228,7 +241,7 @@ export function reportAuthFailure({
 		sshRemoteId: credentialRemoteId(session),
 		message,
 		startedAt: Date.now(),
-		blocked: withBlockedTab([], sessionId, tabId),
+		blocked: withBlockedTab([], sessionId, tabId, hostAgent),
 		fromPipeline: !!fromPipeline,
 		initiatedBy: 'failure',
 	});
@@ -385,7 +398,8 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 		blockedAgents: outage.blocked.length,
 	});
 
-	outage.blocked.forEach(({ sessionId, tabIds }, index) => {
+	const resumable = outage.blocked.filter((agent) => !agent.hostAgent);
+	resumable.forEach(({ sessionId, tabIds }, index) => {
 		const start = () => {
 			// The agent may have been deleted, or the user may have already dealt
 			// with it by hand while the prompt was open.

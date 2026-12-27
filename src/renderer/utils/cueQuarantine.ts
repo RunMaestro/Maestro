@@ -1,5 +1,5 @@
 /**
- * What the Cue Safety tab shows for deliveries the prompt-injection check held.
+ * What the Cue Dashboard shows for deliveries the prompt-injection check held.
  *
  * A block is stored once per subscription, so one pull request that two
  * automations watch is two blocks with the same text. The user judges the TEXT
@@ -8,6 +8,7 @@
  */
 
 import type { CueSusFactorBlock } from '../../main/cue/cue-db';
+import { CUE_HELD_ITEM_TTL_MS } from '../../shared/cue/policy-registry';
 
 export interface CueQuarantineGroup {
 	/** Stable identity of the held text: the item plus its content hash. */
@@ -54,11 +55,18 @@ function labelNames(value: unknown): string | null {
 	);
 }
 
-/** The blocks that still need a decision, one group per held text. Input order is kept. */
-export function groupOpenQuarantines(blocks: readonly CueSusFactorBlock[]): CueQuarantineGroup[] {
+/**
+ * The blocks that still need a decision, one group per held text. Input order is
+ * kept. A block older than the held-item limit leaves the list and stays blocked.
+ */
+export function groupOpenQuarantines(
+	blocks: readonly CueSusFactorBlock[],
+	nowMs: number
+): CueQuarantineGroup[] {
 	const groups = new Map<string, CueQuarantineGroup>();
 	for (const block of blocks) {
 		if (block.allowed || block.dismissed) continue;
+		if (nowMs - block.blockedAt >= CUE_HELD_ITEM_TTL_MS) continue;
 		const key = `${block.itemRef}:${block.contentHash}`;
 		const group = groups.get(key);
 		if (group) group.blocks.push(block);
