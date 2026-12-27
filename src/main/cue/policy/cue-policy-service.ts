@@ -87,6 +87,7 @@ import {
 } from '../cue-db';
 import { CUE_POLICY_AUDIT_KEY_PREFIX, CuePolicyError } from './cue-policy-receipt-ledger';
 import type { CuePolicyReceiptBackend } from './cue-policy-receipt-store';
+import { buildPastedCommand } from './cue-pasted-arg';
 import { CueWaiverStore, type CueWaiverListFilter } from './cue-waiver-store';
 import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from './cue-runtime-guards';
 
@@ -789,11 +790,6 @@ function formatDurationFlag(ms: number): string {
 	return `${Math.max(1, Math.ceil(ms / minute))}m`;
 }
 
-function quoteCliArg(value: string): string {
-	if (/^[A-Za-z0-9._:/@-]+$/.test(value)) return value;
-	return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
 function pickDefaultScope(
 	composed: ComposedCuePolicyRule,
 	context: { subscriptionName?: string; projectRoot?: string }
@@ -825,33 +821,39 @@ function buildRemediationCliCommand(
 		subscriptionName?: string;
 		projectRoot?: string;
 		expectedConfirmPhrase?: string;
+		platform: NodeJS.Platform;
 	}
 ): string | undefined {
 	if (!composed.overridable || composed.tier === 0) return undefined;
 	const scope = pickDefaultScope(composed, context);
 	if (!scope) return undefined;
 
-	const parts = ['maestro-cli cue policy waive', composed.policyId, '--scope', scope];
+	const parts: Array<string | { value: string }> = [
+		'maestro-cli cue policy waive',
+		composed.policyId,
+		'--scope',
+		scope,
+	];
 	const maxDur = getMaxDurationForScope(composed, scope);
 	if (maxDur !== null) {
 		parts.push('--ttl', formatDurationFlag(maxDur));
 	}
 	if (context.subscriptionName) {
-		parts.push('--subscription', quoteCliArg(context.subscriptionName));
+		parts.push('--subscription', { value: context.subscriptionName });
 	}
 	const needsProject = context.subscriptionName
 		? cuePolicyPinsAccessOnly(composed.policyId)
 		: scope === 'project';
 	if (context.projectRoot && needsProject) {
-		parts.push('--project', quoteCliArg(context.projectRoot));
+		parts.push('--project', { value: context.projectRoot });
 	}
 	if (composed.requireReason) {
 		parts.push('--reason', '"Explain why this override is safe"');
 	}
 	if (composed.requireConfirmPhrase && context.expectedConfirmPhrase) {
-		parts.push('--confirm-phrase', quoteCliArg(context.expectedConfirmPhrase));
+		parts.push('--confirm-phrase', { value: context.expectedConfirmPhrase });
 	}
-	return parts.join(' ');
+	return buildPastedCommand(parts, context.platform);
 }
 
 // ============================================================================
@@ -1258,6 +1260,7 @@ export class CuePolicyService {
 					subscriptionName: params.subscriptionName,
 					projectRoot: params.projectRoot,
 					expectedConfirmPhrase,
+					platform: this.platform,
 				})
 			: undefined;
 

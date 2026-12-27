@@ -1,9 +1,10 @@
 // Vendored from blacksmithgu/obsidian-dataview@0.5.68 (29b1ad87e1f2b964b4fa0c209f11d0622469bdb0).
 // Upstream path: src/data-model/value.ts. License: MIT, see ../LICENSE.
-// Modified for Maestro: E1, E-dom, E-init, E-lib; indentation converted to tabs. Search for "MAESTRO" for the non-mechanical ones.
+// Modified for Maestro: E1, E-dom, E-init, E-lazy, E-lib; indentation converted to tabs. Search for "MAESTRO" for the non-mechanical ones.
 import { DateTime, Duration } from "luxon";
 // MAESTRO: E-dom. main and the CLI compile without the DOM lib; only `outerHTML` is read.
 type HTMLElement = { outerHTML: string };
+import { copyProperties } from "../../lazy"; // MAESTRO: E-lazy
 import { DEFAULT_QUERY_SETTINGS, QuerySettings } from "../settings";
 import { getFileTitle, normalizeHeaderForLink, renderMinimalDuration } from "../util/normalize";
 
@@ -312,9 +313,8 @@ export namespace Values {
 		if (Values.isArray(field)) {
 			return ([] as Literal[]).concat(field.map(v => deepCopy(v))) as T;
 		} else if (Values.isObject(field)) {
-			let result: Record<string, Literal> = {};
-			for (let [key, value] of Object.entries(field)) result[key] = deepCopy(value);
-			return result as T;
+			// MAESTRO: E-lazy. A page's unread `file.lists` and `file.tasks` stay unread in its copy.
+			return copyProperties<Literal>(field as DataObject, deepCopy) as T;
 		} else {
 			return field;
 		}

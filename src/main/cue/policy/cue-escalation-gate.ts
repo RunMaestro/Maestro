@@ -71,6 +71,7 @@ import { DISPATCH_POLICY_KEY, type CueDispatchPolicyContext } from '../cue-queue
 import { captureException } from '../../utils/sentry';
 import * as yaml from 'js-yaml';
 import { readCueConfigFile } from '../config/cue-config-repository';
+import { buildPastedCommand } from './cue-pasted-arg';
 import { CuePolicyError } from './cue-policy-receipt-ledger';
 import type {
 	CueConfigPolicyInput,
@@ -462,16 +463,15 @@ export function buildRuntimeEscalationViolation(params: {
 	const minReasonLength = rule?.minReasonLength;
 	const cliCommand =
 		rule && rule.overridable
-			? [
+			? buildPastedCommand([
 					'maestro-cli cue policy waive',
 					params.policyId,
 					`--scope ${allowedScopes[0] ?? 'once'}`,
-					`--subscription ${JSON.stringify(params.subscriptionName)}`,
+					'--subscription',
+					{ value: params.subscriptionName },
 					...(requireReason ? ['--reason "<explain why>"'] : []),
-					...(expectedConfirmPhrase
-						? [`--confirm-phrase ${JSON.stringify(expectedConfirmPhrase)}`]
-						: []),
-				].join(' ')
+					...(expectedConfirmPhrase ? ['--confirm-phrase', { value: expectedConfirmPhrase }] : []),
+				])
 			: undefined;
 
 	return {

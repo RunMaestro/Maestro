@@ -314,6 +314,7 @@ export class DataviewQueryRunner {
 			reset,
 			seq: commit.seq,
 			revision: commit.revision,
+			store: commit.store,
 			...(commit.paths ? { paths: commit.paths } : {}),
 			removed: commit.removed,
 			stars: commit.stars,

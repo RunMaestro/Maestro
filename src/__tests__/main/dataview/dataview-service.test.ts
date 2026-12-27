@@ -4,11 +4,13 @@
  * change relay, failure handling, and the Encore gate (D3).
  */
 
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/remote-fs', () => ({
 	findAncestorWithDirRemote: vi.fn(),
