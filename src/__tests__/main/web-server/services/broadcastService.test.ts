@@ -668,6 +668,28 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		]);
 	});
 
+	it('sends a typed-subscriber frame to that session alone, never to a CLI, Federation or bridge client, live and on replay (#2462)', () => {
+		const subscribedSessionId = 'session-a';
+		const phone = createMockClient('phone', { subscribedSessionId });
+		const silent = [
+			createMockClient('dashboard'),
+			createMockClient('other', { subscribedSessionId: 'session-b' }),
+			{ ...createMockClient('cli', { subscribedSessionId }), cliAuthenticated: true },
+			{ ...createMockClient('peer', { subscribedSessionId }), federationPeer: true },
+			{ ...createMockClient('bridge', { subscribedSessionId }), bridgeClient: true },
+		];
+		clients.set('phone', phone);
+		silent.forEach((client, index) => clients.set(`silent-${index}`, client));
+		service.broadcastToTypedSubscribers('session-a', { type: 'queue_changed' });
+
+		expect(phone.socket.send).toHaveBeenCalledTimes(1);
+		for (const client of silent) expect(client.socket.send).not.toHaveBeenCalled();
+		const epoch = service.bridgeEpoch;
+		expect(service.resumeBridgeClient(epoch, 0, 'session-a')).toHaveLength(1);
+		expect(service.resumeBridgeClient(epoch, 0, 'session-b')).toEqual([]);
+		expect(service.resumeBridgeClient(epoch, 0, 'session-a', true)).toEqual([]);
+	});
+
 	// Parity M28: a client that reads queue changes gets the change frame, any other CLI client the
 	// whole one, live and on replay; a browser gets neither.
 	it('sends each queue frame to its audience of CLI clients only, live and on replay, and counts them (M28)', () => {

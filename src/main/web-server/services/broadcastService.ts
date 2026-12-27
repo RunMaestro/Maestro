@@ -91,6 +91,11 @@ type BridgeScope =
 	/** Subscribers of the session only: tool events are high-volume. */
 	| { kind: 'subscribers'; sessionId: string }
 	/**
+	 * Subscribers of the session on a typed socket that has no CLI or Federation admission (a phone
+	 * client). Those admitted get their own `cli` frame of the same change, never both.
+	 */
+	| { kind: 'typed-subscribers'; sessionId: string }
+	/**
 	 * Clients admitted by the per-boot CLI secret only (`maestro-cli` and Federation clients): a
 	 * frame no browser reads, such as `queue_changed`, never reaches a phone over the tunnel.
 	 * `audience` narrows it to those that read queue changes, or to the rest (M28).
@@ -193,6 +198,8 @@ function frameReaches(
 			return !subscribedSessionId || subscribedSessionId === scope.sessionId;
 		case 'subscribers':
 			return subscribedSessionId === scope.sessionId;
+		case 'typed-subscribers':
+			return !cli && subscribedSessionId === scope.sessionId;
 	}
 }
 
@@ -247,7 +254,9 @@ function evaluateFrameDelivery(
 		// Never drop frames scoped to the client's explicitly subscribed session.
 		const isSubscribedSessionFrame =
 			target.subscribedSessionId !== undefined &&
-			(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+			(frame.scope.kind === 'session' ||
+				frame.scope.kind === 'subscribers' ||
+				frame.scope.kind === 'typed-subscribers') &&
 			frame.scope.sessionId === target.subscribedSessionId;
 		if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
 			return 'skip-oversized-legacy';
@@ -817,6 +826,12 @@ export class BroadcastService {
 	broadcastToSubscribers(sessionId: string, message: object): boolean {
 		if (!this.getWebClients) return false;
 		return this.deliver(this.stampForBridge(message, { kind: 'subscribers', sessionId }));
+	}
+
+	/** To the session's subscribers with no CLI or Federation admission (`typed-subscribers`). */
+	broadcastToTypedSubscribers(sessionId: string, message: object): void {
+		if (!this.getWebClients) return;
+		this.deliver(this.stampForBridge(message, { kind: 'typed-subscribers', sessionId }));
 	}
 
 	/** A bridge client may read or answer a private session request only while subscribed. */

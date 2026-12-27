@@ -34,6 +34,7 @@ import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
 import { broadcastDesktopQueueChanges } from '../../web-server/queue-change-broadcast';
+import { broadcastStoredTabChanges } from '../../web-server/stored-tab-broadcast';
 import {
 	WEB_SETTINGS_BROADCAST_KEYS,
 	buildWebSettingsSnapshot,
@@ -2081,6 +2082,7 @@ export function registerPersistenceHandlers(
 					writeSessionsToStore(sessionsToPersist);
 					storeChanged = true;
 					broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
+					broadcastStoredTabChanges(getWebServer(), persistedBefore, sessionsToPersist);
 					// Preserve the renderer acknowledgement contract: true means this
 					// revision reached disk, not merely the in-memory cache.
 					await flushSessionWrites();
@@ -2111,8 +2113,9 @@ export function registerPersistenceHandlers(
 								: session
 						);
 						writeSessionsToStore(restored);
-						// The queue frames this save sent are taken back too.
+						// The queue and tab frames this save sent are taken back too.
 						broadcastDesktopQueueChanges(getWebServer(), refused, restored);
+						broadcastStoredTabChanges(getWebServer(), refused, restored);
 					}
 					const code = (err as NodeJS.ErrnoException).code;
 					// Recoverable filesystem errors - the renderer still holds its
@@ -2324,6 +2327,7 @@ export function registerPersistenceHandlers(
 				noteQueueRemovals(persistedBefore, sessionsToPersist);
 				writeSessionsToStore(sessionsToPersist);
 				broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
+				broadcastStoredTabChanges(getWebServer(), persistedBefore, sessionsToPersist);
 				await flushSessionWrites();
 			} catch (err) {
 				// ENOSPC, ENFILE, or JSON serialization failures are recoverable -

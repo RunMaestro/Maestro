@@ -1198,6 +1198,11 @@ export class WebServer {
 		this.broadcastService.broadcastToCliClients(message, audience);
 	}
 
+	/** To the session's subscribers that have no CLI or Federation admission (a phone client). */
+	broadcastToTypedSubscribers(sessionId: string, message: object): void {
+		this.broadcastService.broadcastToTypedSubscribers(sessionId, message);
+	}
+
 	/** How many open clients the CLI secret admitted read queue changes, and how many do not. */
 	getCliClientCounts(): Record<CliAudience, number> {
 		return this.broadcastService.getCliClientCounts();
@@ -1253,6 +1258,14 @@ export class WebServer {
 	): void {
 		this.liveStateRevision++;
 		this.broadcastService.broadcastTabsChange(sessionId, aiTabs, activeTabId, activeTabChanged);
+	}
+
+	/** Broadcast these agents' tabs as `get_sessions` reports them (`broadcastStoredTabChanges()`). */
+	broadcastStoredTabs(sessionIds: ReadonlySet<string>): void {
+		for (const session of this.callbackRegistry.call('getSessions')) {
+			if (!sessionIds.has(session.id)) continue;
+			this.broadcastTabsChange(session.id, session.aiTabs ?? [], session.activeTabId ?? '');
+		}
 	}
 
 	requestNewTab(sessionId: string, background?: boolean): Promise<{ tabId: string } | null> {

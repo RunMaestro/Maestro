@@ -6,8 +6,10 @@
  * at once, the same on a desktop host and a headless one. A client that does not know the type
  * ignores it.
  *
- * Only a client admitted by the CLI secret reads the frame (a Federation client, `maestro-cli`),
- * so it goes to those clients alone: a browser, a phone over the tunnel, never gets it. A client
+ * A typed socket subscribed to the agent (a phone client) gets the whole list without images, the
+ * shape its `list_queue` answers by default, so no image crosses the tunnel unasked. A web-desktop
+ * browser never gets the frame. The rest is for the clients admitted by the CLI secret (a
+ * Federation client, `maestro-cli`), which get it for every agent with its images. Such a client
  * that said at connect it reads queue CHANGES (`QUEUE_CHANGES_QUERY_PARAM`, M28) gets the change
  * only: the waiting ids in order and the items new or changed since the agent's last frame, with
  * their images (`QueueChangesFrame`), so an item's images go once. Any other client (an older
@@ -42,6 +44,8 @@ export type CliAudience = 'queue-changes' | 'whole-queue';
 export interface QueueChangeBroadcaster {
 	/** To the clients admitted by the CLI secret only (no browser reads it), or one audience of them. */
 	broadcastToCliClients(message: object, audience?: CliAudience): void;
+	/** To the agent's subscribers that are not `broadcastToCliClients()` clients. */
+	broadcastToTypedSubscribers(sessionId: string, message: object): void;
 	getWebClientCount(): number;
 	/** How many open clients the CLI secret admitted are in each audience. */
 	getCliClientCounts?(): Record<CliAudience, number>;
@@ -97,7 +101,7 @@ async function changesFrames(
 }
 
 /**
- * Tell the Federation clients how the agents' queues changed between two writes of the stored
+ * Tell the Federation clients and the agents' typed subscribers how the agents' queues changed between two writes of the stored
  * agents. One frame per item that left (each with the whole list after the write), or one frame
  * with no exit when items only waited, moved, or changed. Every frame says the desktop names its
  * exits, except the last frame of a change with an exit it could not prove (`unnamedExit`): there
@@ -140,6 +144,7 @@ export function broadcastDesktopQueueChanges(
 							await loadWithQueueItemImages()
 						)(change.items, true)
 					: undefined;
+				const withoutImages = change.items.map(({ images: _images, ...item }) => item);
 				const changes = toChanges
 					? await changesFrames(change.agentId, change.items, frames.length, inlinedAll)
 					: [];
@@ -150,6 +155,7 @@ export function broadcastDesktopQueueChanges(
 						...(frame.namesExits ? { namesExits: true } : {}),
 						...(frame.exit ? { exit: frame.exit } : {}),
 					};
+					server.broadcastToTypedSubscribers(change.agentId, { ...named, items: withoutImages });
 					if (inlinedAll) {
 						server.broadcastToCliClients({ ...named, items: inlinedAll }, 'whole-queue');
 					}

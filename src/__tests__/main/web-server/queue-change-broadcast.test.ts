@@ -37,9 +37,11 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 	const broadcastToCliClients = vi.fn();
+	const broadcastToTypedSubscribers = vi.fn();
 	/** `clients` open clients, of which `changes` read queue changes and the rest whole frames. */
 	const server = (clients: number, changes = 0) => ({
 		broadcastToCliClients,
+		broadcastToTypedSubscribers,
 		getWebClientCount: () => clients,
 		getCliClientCounts: () => ({ 'queue-changes': changes, 'whole-queue': clients - changes }),
 	});
@@ -48,6 +50,7 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 
 	beforeEach(() => {
 		broadcastToCliClients.mockReset();
+		broadcastToTypedSubscribers.mockReset();
 		withQueueItemImages.mockClear();
 		resetQueueChangeFrames();
 	});
@@ -92,6 +95,35 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 			'whole-queue',
 			'whole-queue',
 		]);
+	});
+
+	it('sends the agent subscribers the whole list without images, and reads none for them (#2462)', async () => {
+		broadcastDesktopQueueChanges(
+			{ ...server(1), getCliClientCounts: () => ({ 'queue-changes': 0, 'whole-queue': 0 }) },
+			[{ id: 'a1', executionQueue: [message('ran')] }],
+			[
+				{
+					id: 'a1',
+					executionQueue: [message('waits', { images: ['ref'] })],
+					aiTabs: [{ logs: [{ source: 'user', queuedItemId: 'ran' }] }],
+				},
+			]
+		);
+		await settled();
+		expect(broadcastToTypedSubscribers.mock.calls).toEqual([
+			[
+				'a1',
+				{
+					type: 'queue_changed',
+					sessionId: 'a1',
+					items: [message('waits')],
+					namesExits: true,
+					exit: { itemId: 'ran', exit: 'started' },
+				},
+			],
+		]);
+		expect(broadcastToCliClients).not.toHaveBeenCalled();
+		expect(withQueueItemImages).not.toHaveBeenCalled();
 	});
 
 	it('sends a frame with no exit when an item only joined the queue', async () => {

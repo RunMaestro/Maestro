@@ -347,6 +347,11 @@ describe('persistence IPC handlers', () => {
 
 		mockWebServer = {
 			getWebClientCount: vi.fn().mockReturnValue(0),
+			isLanAccessible: vi.fn().mockReturnValue(false),
+			hasNonBridgeClients: vi.fn(() => mockWebServer.getWebClientCount() > 0),
+			broadcastStoredTabs: vi.fn(),
+			broadcastToCliClients: vi.fn(),
+			broadcastToTypedSubscribers: vi.fn(),
 			broadcastThemeChange: vi.fn(),
 			broadcastBionifyReadingModeChange: vi.fn(),
 			broadcastCustomCommands: vi.fn(),
@@ -8004,6 +8009,23 @@ describe('persistence IPC handlers', () => {
 			});
 			expect(store.get()[0].executionQueue).toEqual([queued]);
 		});
+
+		it.each(['sessions:setMany', 'sessions:setAll'])(
+			'%s pushes a renamed tab from the stored record while Live Mode is off (#2462)',
+			async (channel) => {
+				const tab = { id: 'tab-1', name: 'Old', logs: [] };
+				const store = backSessionsStore([makeSession({ aiTabs: [tab] })]);
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				let nameAtSend: unknown;
+				mockWebServer.broadcastStoredTabs.mockImplementation(() => {
+					nameAtSend = store.get()[0].aiTabs[0].name;
+				});
+				await invoke(channel, [makeSession({ aiTabs: [{ ...tab, name: 'New' }] })]);
+				const id = store.get()[0].id;
+				expect(mockWebServer.broadcastStoredTabs.mock.calls).toEqual([[new Set([id])]]);
+				expect(nameAtSend).toBe('New');
+			}
+		);
 
 		it('a refused save leaves removed a row whose admission it cancelled, and keeps the rest of the queue (#2203)', async () => {
 			const held = {
