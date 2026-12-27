@@ -88,10 +88,17 @@ export const RESUME_GRACE_WINDOW_MS = 10 * 60 * 1000;
 type BridgeScope =
 	| { kind: 'all' }
 	| { kind: 'browser' }
+	/** Every client but a web-desktop window, which reads the same change from a `bridge.event`. */
+	| { kind: 'non-bridge' }
 	/** Subscribers of the session, plus unsubscribed (dashboard) clients. */
 	| { kind: 'session'; sessionId: string }
 	/** Subscribers of the session only: tool events are high-volume. */
 	| { kind: 'subscribers'; sessionId: string }
+	/**
+	 * Subscribers of the session on a typed socket that has no CLI or Federation admission (a phone
+	 * client). Those admitted get their own `cli` frame of the same change, never both.
+	 */
+	| { kind: 'typed-subscribers'; sessionId: string }
 	/**
 	 * Clients admitted by the per-boot CLI secret only (`maestro-cli` and Federation clients): a
 	 * frame no browser reads, such as `queue_changed`, never reaches a phone over the tunnel.
@@ -187,6 +194,9 @@ function frameReaches(
 	switch (scope.kind) {
 		case 'all':
 			return true;
+		// `evaluateFrameDelivery()` keeps it from a bridge client: the frame is never `bridgeConsumed`.
+		case 'non-bridge':
+			return true;
 		case 'browser':
 			return !cli;
 		case 'cli':
@@ -195,6 +205,8 @@ function frameReaches(
 			return !subscribedSessionId || subscribedSessionId === scope.sessionId;
 		case 'subscribers':
 			return subscribedSessionId === scope.sessionId;
+		case 'typed-subscribers':
+			return !cli && subscribedSessionId === scope.sessionId;
 	}
 }
 
@@ -249,7 +261,9 @@ function evaluateFrameDelivery(
 		// Never drop frames scoped to the client's explicitly subscribed session.
 		const isSubscribedSessionFrame =
 			target.subscribedSessionId !== undefined &&
-			(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+			(frame.scope.kind === 'session' ||
+				frame.scope.kind === 'subscribers' ||
+				frame.scope.kind === 'typed-subscribers') &&
 			frame.scope.sessionId === target.subscribedSessionId;
 		if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
 			return 'skip-oversized-legacy';
@@ -601,7 +615,7 @@ export class BroadcastService {
 		sparseMessage?: object
 	): ReplayFrame | null {
 		const activity = this.refreshClientActivity();
-		const bridgeConsumed = isBridgeConsumedMessage(message);
+		const bridgeConsumed = scope.kind !== 'non-bridge' && isBridgeConsumedMessage(message);
 		if (
 			!activity.activeOrResumable ||
 			(!bridgeConsumed && scope.kind !== 'cli' && !activity.nonBridgeActiveOrResumable)
@@ -821,6 +835,12 @@ export class BroadcastService {
 		return this.deliver(this.stampForBridge(message, { kind: 'subscribers', sessionId }));
 	}
 
+	/** To the session's subscribers with no CLI or Federation admission (`typed-subscribers`). */
+	broadcastToTypedSubscribers(sessionId: string, message: object): void {
+		if (!this.getWebClients) return;
+		this.deliver(this.stampForBridge(message, { kind: 'typed-subscribers', sessionId }));
+	}
+
 	/** A bridge client may read or answer a private session request only while subscribed. */
 	isClientSubscribed(clientId: string, sessionId: string): boolean {
 		const client = this.getWebClients?.().get(clientId);
@@ -950,6 +970,41 @@ export class BroadcastService {
 			activeTabChanged,
 			timestamp: Date.now(),
 		});
+	}
+
+	/**
+	 * Broadcast the tabs of the agents `read` returns to every client but a web-desktop window
+	 * (`broadcastStoredTabChanges()`). With no such client open or resumable it reads nothing and
+	 * records the skip, so a client back too late starts from a fresh snapshot.
+	 */
+	broadcastStoredTabs(
+		read: () => ReadonlyArray<{
+			id: string;
+			aiTabs?: AITabData[];
+			activeTabId?: string;
+		}>
+	): void {
+		if (!this.getWebClients) return;
+		const scope: BridgeScope = { kind: 'non-bridge' };
+		if (!this.hasNonBridgeClients()) {
+			this.recordSkippedBroadcast(scope.kind);
+			return;
+		}
+		for (const session of read()) {
+			this.deliver(
+				this.stampForBridge(
+					{
+						type: 'tabs_changed',
+						sessionId: session.id,
+						aiTabs: session.aiTabs ?? [],
+						activeTabId: session.activeTabId ?? '',
+						activeTabChanged: false,
+						timestamp: Date.now(),
+					},
+					scope
+				)
+			);
+		}
 	}
 
 	/**
