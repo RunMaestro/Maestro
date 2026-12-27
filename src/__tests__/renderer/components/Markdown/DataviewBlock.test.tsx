@@ -130,7 +130,12 @@ describe('DataviewBlock', () => {
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(DATAVIEW_LOADING_PILL_DELAY_MS);
 			});
-			expect(container.querySelector('[data-dataview-pill]')?.textContent).toBe('Calculating');
+			const pill = container.querySelector('[data-dataview-pill]') as HTMLElement;
+			expect(pill.textContent).toBe('Calculating');
+			// Centered on the block both ways, by an overlay that fills the placeholder.
+			expect(pill.parentElement?.parentElement).toBe(placeholder);
+			expect(pill.parentElement?.style.alignItems).toBe('center');
+			expect(pill.parentElement?.style.justifyContent).toBe('center');
 			expect(window.maestro.dataview.query).toHaveBeenCalledWith({
 				filePath: NOTE,
 				source: 'LIST',
