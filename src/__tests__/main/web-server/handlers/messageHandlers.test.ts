@@ -447,6 +447,68 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('requestId on error replies (#2465)', () => {
+		const replies = () =>
+			vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(frame as string));
+
+		it('echoes the requestId when a handler refuses the request', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs', requestId: 'req-1' });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Missing sessionId',
+					requestId: 'req-1',
+				}),
+			]);
+		});
+
+		it('sends no requestId when the message had none', () => {
+			handler.handleMessage(client, { type: 'refresh_auto_run_docs' });
+
+			expect(replies()[0].type).toBe('error');
+			expect(replies()[0]).not.toHaveProperty('requestId');
+		});
+
+		it('keeps overlapping async failures matched to their own requests', async () => {
+			let failRefresh!: (error: Error) => void;
+			vi.mocked(callbacks.refreshAutoRunDocs).mockReturnValue(
+				new Promise((_, reject) => {
+					failRefresh = reject;
+				})
+			);
+			vi.mocked(callbacks.resetAutoRunDocTasks).mockRejectedValue(new Error('disk full'));
+
+			handler.handleMessage(client, {
+				type: 'refresh_auto_run_docs',
+				requestId: 'slow',
+				sessionId: 'session-1',
+			});
+			handler.handleMessage(client, {
+				type: 'reset_auto_run_doc_tasks',
+				requestId: 'fast',
+				sessionId: 'session-1',
+				filename: 'step-1',
+			});
+			await vi.waitFor(() => expect(replies()).toHaveLength(1), { interval: 5 });
+			failRefresh(new Error('gone'));
+			await vi.waitFor(() => expect(replies()).toHaveLength(2), { interval: 5 });
+
+			expect(replies()).toEqual([
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to reset auto-run doc tasks: disk full',
+					requestId: 'fast',
+				}),
+				expect.objectContaining({
+					type: 'error',
+					message: 'Failed to refresh auto-run docs: gone',
+					requestId: 'slow',
+				}),
+			]);
+		});
+	});
+
 	describe('Session Subscription', () => {
 		it('should subscribe client to session updates', () => {
 			handler.handleMessage(client, { type: 'subscribe', sessionId: 'session-1' });
