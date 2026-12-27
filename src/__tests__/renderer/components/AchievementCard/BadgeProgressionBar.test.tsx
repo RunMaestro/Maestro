@@ -6,6 +6,8 @@ import { BadgeProgressionBar } from '../../../../renderer/components/Achievement
 import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
 import { BadgeHistoryTimeline } from '../../../../renderer/components/AchievementCard/components/BadgeHistoryTimeline';
 import {
+	formatBadgeHistoryDate,
+	getBadgeHistoryRows,
 	theatreTimelineHeight,
 	theatreTimelinePanelHeight,
 	THEATRE_TIMELINE_GAP,
@@ -264,7 +266,7 @@ describe('BadgeHistoryTimeline', () => {
 	const history = level5Stats.badgeHistory;
 
 	it('opens and closes on its own when no owner holds its state', () => {
-		render(<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} />);
+		render(<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} currentBadgeLevel={5} />);
 		const toggle = screen.getByTestId('badge-timeline-toggle');
 
 		expect(screen.queryByTestId('badge-timeline')).toBeNull();
@@ -279,7 +281,13 @@ describe('BadgeHistoryTimeline', () => {
 	it('follows its owner, and hands a click back instead of acting on it', () => {
 		const onToggle = vi.fn();
 		const { rerender } = render(
-			<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} open onToggle={onToggle} />
+			<BadgeHistoryTimeline
+				theme={mockTheme}
+				badgeHistory={history}
+				currentBadgeLevel={5}
+				open
+				onToggle={onToggle}
+			/>
 		);
 
 		expect(screen.getByTestId('badge-timeline')).toBeInTheDocument();
@@ -291,6 +299,7 @@ describe('BadgeHistoryTimeline', () => {
 			<BadgeHistoryTimeline
 				theme={mockTheme}
 				badgeHistory={history}
+				currentBadgeLevel={5}
 				open={false}
 				onToggle={onToggle}
 			/>
@@ -300,7 +309,13 @@ describe('BadgeHistoryTimeline', () => {
 
 	it('prints the theatre panel at the height About was told it would take', () => {
 		render(
-			<BadgeHistoryTimeline theme={mockTheme} badgeHistory={history} variant="theatre" open />
+			<BadgeHistoryTimeline
+				theme={mockTheme}
+				badgeHistory={history}
+				currentBadgeLevel={5}
+				variant="theatre"
+				open
+			/>
 		);
 
 		// Five levels: three rows in the first column, two in the second.
@@ -308,11 +323,38 @@ describe('BadgeHistoryTimeline', () => {
 		const height = theatreTimelinePanelHeight(history!.length);
 		expect(panel).toHaveStyle({ height: `${height}px`, marginTop: `${THEATRE_TIMELINE_GAP}px` });
 		expect(panel.style.gridTemplateRows).toBe('repeat(3, 20px)');
-		expect(theatreTimelineHeight(history)).toBe(height + THEATRE_TIMELINE_GAP);
+		expect(theatreTimelineHeight(history, 5)).toBe(height + THEATRE_TIMELINE_GAP);
+	});
+
+	it('gives a level a sync skipped its own row, bounded by the next recorded unlock', () => {
+		const level4At = new Date(2026, 9, 25).getTime();
+		const level8At = new Date(2026, 10, 15).getTime();
+		const rows = getBadgeHistoryRows(
+			[
+				{ level: 8, unlockedAt: level8At },
+				{ level: 4, unlockedAt: level4At },
+			],
+			9
+		);
+
+		expect(rows.map((row) => row.level)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		const by4 = `by ${formatBadgeHistoryDate(level4At)}`;
+		const by8 = `by ${formatBadgeHistoryDate(level8At)}`;
+		expect(rows.map((row) => row.dateLabel)).toEqual([
+			by4,
+			by4,
+			by4,
+			formatBadgeHistoryDate(level4At),
+			by8,
+			by8,
+			by8,
+			formatBadgeHistoryDate(level8At),
+			'Date unknown',
+		]);
 	});
 
 	it('adds no height when there is no timeline to open', () => {
-		expect(theatreTimelineHeight([{ level: 1, unlockedAt: 1 }])).toBe(0);
-		expect(theatreTimelineHeight(undefined)).toBe(0);
+		expect(theatreTimelineHeight([{ level: 1, unlockedAt: 1 }], 1)).toBe(0);
+		expect(theatreTimelineHeight(undefined, 0)).toBe(0);
 	});
 });

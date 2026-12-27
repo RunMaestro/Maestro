@@ -4,9 +4,10 @@ import type { Theme } from '../../types';
 import type { UseTableSortResult } from '../../hooks/ui/useTableSort';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { isCoarsePointer } from '../../utils/touch';
-import { AGENT_MODE_LABELS } from '../../utils/agentModeLabels';
+import { agentModePillLabel } from '../../utils/agentModeLabels';
 import { AgentModePill } from '../SessionList/AgentModePill';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { MiniBadge } from '../ui/MiniBadge';
 import { SortableTh } from '../ui/SortableTh';
 import { Spinner } from '../ui/Spinner';
 import {
@@ -15,6 +16,7 @@ import {
 	summarizeProcessRows,
 	type ProcessSortKey,
 } from './processRows';
+import { cpuMeterColor, memoryMeterColor, UsageMeter } from './UsageMeter';
 import { processTypeColor } from './processTypeColor';
 import { formatRuntime } from './runtime';
 import type { ProcessBand, ProcessMonitorProps, ProcessRow, ProcessTableEntry } from './types';
@@ -26,6 +28,8 @@ interface Column {
 	/** Fixed width in px. Agent and Tab have none and share what is left. */
 	width?: number;
 	align?: 'right';
+	/** The figure is drawn over a bar. */
+	meter?: boolean;
 	/** The column is dropped when the table is narrower than this. */
 	minTableWidth?: number;
 	title?: string;
@@ -36,30 +40,38 @@ const COLUMNS: readonly Column[] = [
 	{ key: 'task', label: 'Tab' },
 	{ key: 'type', label: 'Type', width: 96, minTableWidth: 680 },
 	{ key: 'provider', label: 'Provider', width: 116, minTableWidth: 860 },
-	{ key: 'host', label: 'Host', width: 76, minTableWidth: 860 },
 	{
 		key: 'cpu',
 		label: 'CPU',
-		width: 72,
-		align: 'right',
-		title: 'CPU used by the process and everything it started. 100% is one full core.',
+		width: 112,
+		meter: true,
+		title:
+			'CPU used by the process and everything it started. 100% is one full core, and fills the bar.',
 	},
 	{
 		key: 'memory',
 		label: 'Memory',
-		width: 88,
-		align: 'right',
+		width: 112,
+		meter: true,
 		minTableWidth: 520,
-		title: 'Memory held by the process and everything it started',
+		title:
+			'Memory held by the process and everything it started. The largest process fills the bar.',
 	},
 	{ key: 'pid', label: 'PID', width: 72, align: 'right', minTableWidth: 680 },
 	{ key: 'uptime', label: 'Uptime', width: 88, align: 'right' },
 ];
 const ACTIONS_WIDTH = 72;
 
+function cellTextClass({ align, meter }: Column): string {
+	if (meter) return 'font-mono whitespace-nowrap';
+	return align === 'right' ? 'text-right font-mono whitespace-nowrap' : 'truncate';
+}
+
 export interface ProcessTableProps {
 	theme: Theme;
 	entries: ProcessTableEntry[];
+	/** The memory that fills a meter: the largest process, listed or not. */
+	peakMemoryBytes: number;
 	isLoading: boolean;
 	/** Shown in place of the table when there is nothing to list. */
 	emptyMessage: string;
@@ -177,13 +189,16 @@ export function ProcessTable(props: ProcessTableProps) {
 								{columns.map((column, index) => (
 									<td
 										key={column.key}
-										className={`py-1.5 ${index === 0 ? 'pl-6 pr-2' : 'px-2'} ${
-											column.align === 'right'
-												? 'text-right font-mono whitespace-nowrap'
-												: 'truncate'
-										}`}
+										className={`${column.meter ? 'py-1' : 'py-1.5'} ${
+											index === 0 ? 'pl-6 pr-2' : 'px-2'
+										} ${cellTextClass(column)}`}
 									>
-										<ProcessCell theme={theme} row={entry.row} column={column.key} />
+										<ProcessCell
+											theme={theme}
+											row={entry.row}
+											column={column.key}
+											peakMemoryBytes={props.peakMemoryBytes}
+										/>
 									</td>
 								))}
 								<td className="pr-4 text-right whitespace-nowrap">
@@ -222,7 +237,8 @@ function BandCells({ theme, band, isCollapsed, columns }: BandCellsProps) {
 	const hasMemory = columns.some((column) => column.key === 'memory');
 	const Chevron = isCollapsed ? ChevronRight : ChevronDown;
 	const cellStyle = { backgroundColor: `${theme.colors.textDim}12` };
-	const figureClass = 'px-2 text-right font-mono font-semibold whitespace-nowrap';
+	// The padding lines a subtotal up with the figures inside the meters below it.
+	const figureClass = 'pl-3.5 pr-2 font-mono font-semibold whitespace-nowrap';
 
 	return (
 		<>
@@ -258,13 +274,27 @@ function BandCells({ theme, band, isCollapsed, columns }: BandCellsProps) {
 	);
 }
 
+/**
+ * Where the process runs. An agent's row draws the agent's own pill, as in the Left Bar; a row with
+ * no agent behind it is marked only when it is not local.
+ */
+function ModeBadge({ theme, row }: { theme: Theme; row: ProcessRow }) {
+	if (row.modeAgent) return <AgentModePill theme={theme} session={row.modeAgent} />;
+	if (row.hostMode === 'local') return null;
+	// The default padding makes the row taller than its neighbors.
+	return (
+		<MiniBadge theme={theme} label={agentModePillLabel(row.hostMode)} style={{ paddingBlock: 0 }} />
+	);
+}
+
 interface ProcessCellProps {
 	theme: Theme;
 	row: ProcessRow;
 	column: ProcessSortKey;
+	peakMemoryBytes: number;
 }
 
-function ProcessCell({ theme, row, column }: ProcessCellProps) {
+function ProcessCell({ theme, row, column, peakMemoryBytes }: ProcessCellProps) {
 	const { process } = row;
 	switch (column) {
 		case 'agent':
@@ -275,6 +305,7 @@ function ProcessCell({ theme, row, column }: ProcessCellProps) {
 						style={{ backgroundColor: theme.colors.success }}
 					/>
 					<span className="truncate">{row.agentName}</span>
+					<ModeBadge theme={theme} row={row} />
 				</span>
 			);
 		case 'task':
@@ -290,16 +321,28 @@ function ProcessCell({ theme, row, column }: ProcessCellProps) {
 			);
 		case 'provider':
 			return <span title={row.providerLabel}>{row.providerLabel}</span>;
-		case 'host':
-			return row.modeAgent ? (
-				<AgentModePill theme={theme} session={row.modeAgent} />
-			) : (
-				<span style={{ color: theme.colors.textDim }}>{AGENT_MODE_LABELS[row.hostMode]}</span>
-			);
 		case 'cpu':
-			return <>{formatCpu(process.cpuPercent)}</>;
+			return (
+				<UsageMeter
+					theme={theme}
+					value={process.cpuPercent}
+					max={100}
+					colorFor={cpuMeterColor}
+					label={formatCpu(process.cpuPercent)}
+					testId="cpu-meter"
+				/>
+			);
 		case 'memory':
-			return <>{formatMemory(process.memoryBytes)}</>;
+			return (
+				<UsageMeter
+					theme={theme}
+					value={process.memoryBytes}
+					max={peakMemoryBytes}
+					colorFor={memoryMeterColor}
+					label={formatMemory(process.memoryBytes)}
+					testId="memory-meter"
+				/>
+			);
 		case 'pid':
 			return <span style={{ color: theme.colors.textDim }}>{process.pid}</span>;
 		case 'uptime':

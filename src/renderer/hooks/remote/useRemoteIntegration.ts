@@ -499,6 +499,7 @@ const IPC_EVENT_BRIDGES: Array<(proc: ProcessApi) => () => void> = [
 		background: options.background,
 		switchToAgent: options.switchToAgent,
 		mediaMode: options.mediaMode,
+		heading: options.heading,
 	})),
 	ipcEventBridge(
 		'onRemoteOpenBrowserTab',

@@ -27,6 +27,7 @@ import { countMarkdownTasks } from './batchUtils';
 import { logger } from '../../utils/logger';
 import { useStableCallback } from '../utils/useStableCallback';
 import { useDataviewEnabled } from '../../components/Markdown/components/DataviewDocumentContext';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 import type { LanguageRenderers } from '../../components/Markdown/components/dataviewSurface';
 
 type DataviewSurfaceModule = typeof import('../../components/Markdown/components/dataviewSurface');
@@ -75,7 +76,7 @@ export interface UseAutoRunMarkdownParams {
 	/** Absolute path the project file tree is rooted at. */
 	projectRoot?: string;
 	/** Opens a project file (path relative to `projectRoot`, or absolute). */
-	onOpenProjectFile?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onOpenProjectFile?: (path: string, options?: FileLinkClickOptions) => void;
 	// Search state
 	searchOpen: boolean;
 	searchQuery: string;
@@ -207,7 +208,7 @@ export function useAutoRunMarkdown({
 	// from: anything the Auto Run folder owns switches the selected document,
 	// everything else is a project file and opens where the user reads files.
 	const handleFileClick = useCallback(
-		(filePath: string, options?: { openInNewTab?: boolean }) => {
+		(filePath: string, options?: FileLinkClickOptions) => {
 			if (!autoRunIndices || autoRunIndices.allPaths.has(filePath)) {
 				// filePath from remarkFileLinks will be like "Note.md" or "Subfolder/Note.md"
 				// onSelectDocument expects the path without extension for simple files,

@@ -81,9 +81,11 @@ import {
 	getTokenSpeedSources,
 	getTokenHourPeaks,
 	raiseTokenHourPeaks,
+	rememberThroughputRecord,
 	clearTokenSpeedCache,
 	type StoredTokenHourPeaks,
 } from './token-speed';
+import type { ThroughputRecord } from '../../shared/throughputLevels';
 import type { TokenHourPeaks, TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
@@ -1216,6 +1218,10 @@ export class StatsDB {
 
 	getTokenSpeedSources(sinceMs?: number): TokenSpeedSource[] {
 		return getTokenSpeedSources(this.database, sinceMs);
+	}
+
+	rememberThroughputRecord(measured: ThroughputRecord): ThroughputRecord {
+		return rememberThroughputRecord(this.database, measured);
 	}
 
 	// ============================================================================

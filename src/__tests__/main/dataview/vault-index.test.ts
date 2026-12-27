@@ -434,6 +434,28 @@ describe('VaultIndex disk cache (DV-5)', () => {
 		await second.dispose();
 	});
 
+	it('keeps its fingerprint across restarts while no file changed, and only then', async () => {
+		const files: Record<string, string> = { 'A.md': '[[B]]', 'B.md': 'b' };
+		const openIndex = async () => {
+			const index = new VaultIndex(memoryFs(files), { cacheDir, watch: false });
+			await index.open();
+			await index.settled();
+			const fingerprint = index.fingerprint();
+			await index.dispose();
+			return fingerprint;
+		};
+		const first = await openIndex();
+		expect(await openIndex()).toBe(first);
+
+		// A page changed while no index was open: the reopened one serves its cache first, then catches up.
+		files['B.md'] = 'b grew longer';
+		const edited = await openIndex();
+		expect(edited).not.toBe(first);
+
+		files['C.md'] = 'new';
+		expect(await openIndex()).not.toBe(edited);
+	});
+
 	it('discards a cache written by an older version and scans instead', async () => {
 		const files = { 'A.md': 'a' };
 		const first = new VaultIndex(memoryFs(files), { cacheDir, watch: false });

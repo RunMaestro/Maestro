@@ -184,6 +184,8 @@ Each prompt run has a permission mode, set with `permission_mode` on the subscri
 - **Internal triggers** (files, timers, schedules, tasks, agent completions, startup, presence, `cli.trigger`) use `permission_mode` when you set it, and `full` when you do not.
 - **External triggers** (`github.*`, `webhook.received`, plugin events) carry text that someone else wrote. They use the preset's mode when you do not set one: `readonly` on Strict, `standard` on Balanced and Power User. `full` on an external trigger needs a critical override for that subscription. Without one, the run pauses on the desktop and is blocked on a server.
 
+In `standard` mode the provider asks before a tool call its own rules do not allow, and an unattended run has nobody to answer. Claude then refuses the call and carries on. Cue records such a run as **failed** and names the refused tool, so it counts toward [`failure_alert_threshold`](./maestro-cue-configuration#failure_alert_threshold). A call that a deny rule or a hook blocked does not fail the run, and neither does a file write that a `readonly` run refused.
+
 ## SusFactor screening
 
 SusFactor, from 0DIN.ai, scores text from outside (GitHub issue and pull request bodies, comments and reviews, and `webhook.received` bodies) for prompt injection before an agent sees it.
@@ -199,7 +201,7 @@ SusFactor, from 0DIN.ai, scores text from outside (GitHub issue and pull request
 
 When the fail mode is `open`, the Safety tab shows a warning with **Switch to Balanced** and an option to accept the risk. After you accept it, a **Warn me again** link stays under **Limits**.
 
-**Quarantined items.** The Safety tab lists each one with its score and the flagged text. **Allow once** runs it one time for that subscription and that exact text. **Dismiss** keeps it blocked. From the CLI:
+**Quarantined items.** The Safety tab shows one card for each held text: its score, a link to the pull request or issue, the text itself (new comments first, hidden characters marked), and every automation it was held back from. **Allow once** runs it one time for that automation and that exact text. **Dismiss** keeps it blocked, and **Dismiss All** does so for every automation on the card. From the CLI:
 
 ```bash
 maestro-cli cue susfactor list

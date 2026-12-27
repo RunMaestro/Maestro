@@ -81,6 +81,7 @@ import {
 	resolveQueuedItemTarget,
 	markTabRunningQueuedItem,
 	isSoleAiTabReplacement,
+	aiTabRowStatus,
 	groupHasUnreadTabs,
 	computeUnreadGroupIds,
 	computeQueuedTabIds,
@@ -2149,6 +2150,25 @@ describe('tabHelpers', () => {
 			const result = getNavigableTabs(session);
 
 			expect(result).toHaveLength(2);
+		});
+	});
+
+	describe('aiTabRowStatus', () => {
+		it('marks an unread tab, including the active one', () => {
+			const tab = createMockTab({ state: 'idle', hasUnread: true });
+			expect(aiTabRowStatus(tab, false)).toBe('unread');
+			expect(aiTabRowStatus(tab, true)).toBe('unread');
+		});
+
+		it('shows a running tab as busy even when it holds unread messages', () => {
+			const tab = createMockTab({ state: 'busy', hasUnread: true });
+			expect(aiTabRowStatus(tab, false)).toBe('busy');
+		});
+
+		it('falls back to active, then to nothing, for a tab that is read and idle', () => {
+			const tab = createMockTab({ state: 'idle', hasUnread: false });
+			expect(aiTabRowStatus(tab, true)).toBe('active');
+			expect(aiTabRowStatus(tab, false)).toBeNull();
 		});
 	});
 

@@ -47,11 +47,15 @@ Monitor all running processes spawned by Maestro:
 
 The **Process Monitor** lists every running process in one table, one row each. The tiles across the top total all of them: how many are running, how many agents they belong to, CPU, memory, and the longest uptime.
 
-- **Sort** - Click a column header. Click it again to reverse the order.
-- **Filter** - Type an agent, tab, provider, or PID. `Esc` clears the filter first, then closes the window.
+- **Sort** - The busiest process comes first. Click a column header to sort by it, and again to reverse the order.
+- **Filter** - Type an agent, tab, provider, or PID, or `ssh` for processes on a remote. `Esc` clears the filter first, then closes the window.
 - **Group by** - Group rows by Left Bar group, agent, or provider. Each heading shows its own CPU and memory, and folds when you click it. Maestro remembers your choice.
 
-CPU and memory include everything a process started, so a terminal running a build shows the cost of the build. 100% CPU is one full core. CPU shows `-` until the second reading, a few seconds after you open the window. SSH processes always show `-` for both, because the work happens on the remote host.
+CPU and memory include everything a process started, so a terminal running a build shows the cost of the build. 100% CPU is one full core.
+
+The bar behind each figure shows its size. A full CPU bar is one core or more, and turns red. A full memory bar is the largest process in the list, and a bar turns to the warning color at 1 GB.
+
+CPU shows `-` until the second reading, a few seconds after you open the window. The pill beside an agent's name says where it runs, as in the Left Bar. SSH processes (**REMOTE**) always show `-` for both, because the work happens on the remote host.
 
 **Process types shown:**
 
@@ -118,7 +122,7 @@ Two details worth knowing:
 
 ### Provider CLI Not Installed
 
-For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers **Install <provider>**. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
+For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers an **Install** button with the provider's name on it. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
 
 The same command is available to scripts and agents: `maestro-cli install-command codex` prints it for the current platform (`--platform win32` for another one, `--json` for the docs link too).
 

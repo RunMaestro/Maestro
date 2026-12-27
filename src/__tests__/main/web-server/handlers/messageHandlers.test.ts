@@ -1751,6 +1751,12 @@ describe('WebSocketMessageHandler', () => {
 				{ mediaMode: 'shuffle' as never },
 				{ background: false, switchToAgent: true, mediaMode: 'play' },
 			],
+			[
+				'forwards the heading to land on',
+				'/home/user/project/notes.md',
+				{ heading: ' Setup ' },
+				{ background: false, switchToAgent: true, mediaMode: 'play', heading: 'Setup' },
+			],
 		] as const)('%s', async (_label, filePath, extras, expectedOptions) => {
 			const response = await sendAndAwaitReply({
 				type: 'open_file_tab',

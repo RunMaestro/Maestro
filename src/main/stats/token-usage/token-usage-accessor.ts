@@ -58,6 +58,7 @@ import {
 } from '../../../shared/tokenSpeed';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { getTokenUsageCache, type TokenUsageCache } from './token-usage-cache';
+import type { ThroughputRecord } from '../../../shared/throughputLevels';
 import {
 	COVERAGE_BY_AGENT,
 	collectProjectBreakdowns,
@@ -622,7 +623,8 @@ function aggregate(
 	query: TokenUsageQuery,
 	excluded: TokenUsageExclusions = noExclusions(),
 	nowMs: number = Date.now(),
-	streamSpeed: readonly TokenSpeedSource[] = []
+	streamSpeed: readonly TokenSpeedSource[] = [],
+	recordSinceMs?: number
 ): TokenUsageAggregate {
 	const window = resolveWindow(all, query, nowMs);
 	const granularity = window.granularity;
@@ -728,7 +730,7 @@ function aggregate(
 		byAccount: toGroups(byAccount),
 		timeline: timelineArr,
 		series: buildSeries(all, sinceMs, untilMs),
-		speed: buildSpeed(all, query, window, streamSpeed),
+		speed: buildSpeed(all, query, window, streamSpeed, recordSinceMs),
 		coverageByAgent,
 		excluded,
 		granularity,
@@ -823,21 +825,21 @@ function buildSeries(all: SessionTokenBreakdown[], sinceMs: number, untilMs: num
 }
 
 /**
- * Token speed for the window. Filtered per BUCKET (the hour a call finished),
- * not per session: a session is skipped only when its last activity predates
- * the window, since then none of its calls can fall inside it.
+ * Token speed for the window. `summarizeTokenSpeed` filters per BUCKET (the hour
+ * a call finished), not per session. Sessions older than the window are passed
+ * too, because the all-time throughput record is measured over all of them, from
+ * `recordSinceMs` (Maestro's first use) on.
  */
 function buildSpeed(
 	all: SessionTokenBreakdown[],
 	query: TokenUsageQuery,
 	window: { startMs: number; endMs: number; granularity: TokenTimelineGranularity },
-	streamSpeed: readonly TokenSpeedSource[] = []
+	streamSpeed: readonly TokenSpeedSource[] = [],
+	recordSinceMs?: number
 ) {
-	const sinceMs = query.sinceMs ?? -Infinity;
 	const sources: TokenSpeedSource[] = [];
 	for (const s of all) {
 		if (!s.speed || s.speed.length === 0) continue;
-		if (s.timestampMs > 0 && s.timestampMs < sinceMs) continue;
 		sources.push({ agentType: s.agentType, buckets: s.speed });
 	}
 	// Calls timed off the live stream (providers with no timed transcript, and
@@ -848,6 +850,7 @@ function buildSpeed(
 		measurableAgents: measurableTokenSpeedAgents(),
 		sinceMs: query.sinceMs,
 		untilMs: query.untilMs,
+		recordSinceMs,
 		// Same slices as the consumption timeline, so the two charts line up.
 		granularity: window.granularity,
 		windowStartMs: window.startMs,
@@ -867,17 +870,32 @@ function measurableTokenSpeedAgents(): string[] {
 }
 
 /**
- * The stream-timed speed buckets for a window, or none when the stats database
- * is unavailable (the transcript figures still stand on their own).
+ * Every stream-timed speed bucket, or none when the stats database is
+ * unavailable (the transcript figures still stand on their own).
  */
-function loadStreamSpeed(query: TokenUsageQuery): TokenSpeedSource[] {
+function loadStreamSpeed(): TokenSpeedSource[] {
 	const db = getStatsDB();
 	if (!db.isReady()) return [];
 	try {
-		return db.getTokenSpeedSources(query.sinceMs);
+		return db.getTokenSpeedSources();
 	} catch (error) {
 		void captureException(error, { operation: 'loadStreamSpeed' });
 		return [];
+	}
+}
+
+/**
+ * The all-time record, raised by this measurement when it is better. Falls back
+ * to the measurement alone when the stats database is unavailable.
+ */
+function rememberThroughput(measured: ThroughputRecord): ThroughputRecord {
+	const db = getStatsDB();
+	if (!db.isReady()) return measured;
+	try {
+		return db.rememberThroughputRecord(measured);
+	} catch (error) {
+		void captureException(error, { operation: 'rememberThroughput' });
+		return measured;
 	}
 }
 
@@ -960,7 +978,15 @@ export async function getTokenUsageAggregate(
 	]);
 	const windowed = startAtFirstUse(query, firstUsedMs);
 	// Read fresh on every call, outside the memo: stream samples land live.
-	const result = aggregate(breakdowns, windowed, excluded, Date.now(), loadStreamSpeed(windowed));
+	const result = aggregate(
+		breakdowns,
+		windowed,
+		excluded,
+		Date.now(),
+		loadStreamSpeed(),
+		firstUsedMs
+	);
+	result.speed.allTimeThroughput = rememberThroughput(result.speed.allTimeThroughput);
 	logger.debug(
 		`Computed token usage: ${result.totals.sessionCount} sessions, $${result.totals.costUsd.toFixed(2)}`,
 		LOG_CONTEXT
