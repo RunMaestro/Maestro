@@ -18,6 +18,8 @@
  * - autorun_docs_changed: Auto Run document list changes
  * - user_input: User input from desktop (for web client sync)
  * - session_output: Session output data
+ * - tool_event: Tool execution updates (subscribers only)
+ * - thinking_chunk: Live reasoning and partial answer text (subscribers only)
  */
 
 import { randomUUID } from 'crypto';
@@ -1208,6 +1210,25 @@ export class BroadcastService {
 				{ kind: 'subscribers', sessionId }
 			)
 		);
+	}
+
+	/**
+	 * Broadcast a coalesced chunk of live reasoning, for clients that do not read
+	 * the `process:thinking-chunk` bridge event. Subscribers only, for the reasons
+	 * given in {@link broadcastToolEvent}.
+	 *
+	 * `answer: true` marks partial answer text rather than reasoning. That text
+	 * arrives again, complete, as `session_output`.
+	 */
+	broadcastThinkingChunk(sessionId: string, tabId: string, data: string, answer = false): void {
+		this.broadcastToSubscribers(sessionId, {
+			type: 'thinking_chunk',
+			sessionId,
+			tabId,
+			data,
+			...(answer ? { answer: true } : {}),
+			timestamp: Date.now(),
+		});
 	}
 
 	/**

@@ -67,6 +67,7 @@
 					"parquet-preview",
 					"sqlite-viewer",
 					"remote-control",
+					"device-pairing-protocol",
 					"ssh-remote-execution",
 					"agent-resilience",
 					"feedback",
