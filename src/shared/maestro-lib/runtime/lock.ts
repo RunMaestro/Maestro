@@ -23,7 +23,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { isWindowsBusyRefusal, sleepSync } from '../../crossProcessLock';
 import { isPidAlive } from '../client/discovery';
+
+/** How many times `acquire` tries to create the lock. */
+const ACQUIRE_ATTEMPTS = 3;
+/**
+ * Pause after a create Windows refused because the old lock is still being deleted. Without it
+ * the attempts are over in well under a millisecond, before the last open handle can close.
+ */
+const REFUSED_CREATE_PAUSE_MS = 50;
 
 export interface ProcessLockSpec {
 	/** File name inside the directory: `cue-engine.lock`, `maestro-runtime.lock`. */
@@ -84,7 +93,8 @@ export interface ProcessLock<M extends string = string> {
 	 * Take the lock. Refuses, without throwing, while another live process holds
 	 * it. Re-acquiring a lock this process already holds is a no-op success.
 	 * Creation is atomic (`wx`): two starters at the same instant cannot both see
-	 * "no lock" and both write one.
+	 * "no lock" and both write one. Throws when the file cannot be created, which on
+	 * Windows includes a deleted lock that stays open elsewhere through every attempt.
 	 */
 	acquire(mode: M): ProcessLockAcquireResult<M>;
 	/**
@@ -268,7 +278,9 @@ export function createProcessLock<M extends string = string>(
 		acquire(mode) {
 			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-			for (let attempt = 0; attempt < 3; attempt++) {
+			let refusal: unknown;
+			for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt++) {
+				if (refusal) sleepSync(REFUSED_CREATE_PAUSE_MS);
 				const existing = readRaw();
 				if (existing && isLive(existing)) {
 					if (existing.pid !== deps.pid) return { acquired: false, heldBy: existing };
@@ -291,9 +303,19 @@ export function createProcessLock<M extends string = string>(
 					});
 					return { acquired: true };
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-					// Created by someone else between our read and write: loop and re-read.
+					const { code, syscall } = error as NodeJS.ErrnoException;
+					// Created by someone else between our read and write, or refused because the
+					// deleted lock is still open somewhere: loop and re-read.
+					if (code === 'EEXIST') continue;
+					if (syscall !== 'open' || !isWindowsBusyRefusal(error)) throw error;
+					refusal = error;
 				}
+			}
+			if (refusal) {
+				// Nobody is known to hold it, unless a rival got in after the last attempt.
+				const rival = readRaw();
+				if (rival && isLive(rival)) return { acquired: false, heldBy: rival };
+				throw refusal;
 			}
 			return { acquired: false, heldBy: readRaw() ?? buildInfo(mode) };
 		},
