@@ -31,6 +31,7 @@ export function DeleteFileModal({
 			title={isFolder ? 'Delete Folder' : 'Delete File'}
 			priority={MODAL_PRIORITIES.CONFIRM}
 			onClose={isDeleting ? () => {} : onClose}
+			portal
 			headerIcon={<Trash2 className="w-4 h-4" style={{ color: theme.colors.error }} />}
 			initialFocusRef={cancelButtonRef}
 			footer={

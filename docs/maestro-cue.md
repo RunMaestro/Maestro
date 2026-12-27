@@ -165,6 +165,8 @@ The Pipeline Graph tab visualizes your Cue subscriptions as a node graph - trigg
 
 Each pipeline is color-coded and labeled. Trigger nodes show the event type and configuration (glob patterns, schedule times, etc.), while agent nodes show the provider type. Pipelines from all agents are displayed together so you can see cross-agent relationships at a glance.
 
+A connection is marked **Paused** when its subscription is switched off (`enabled: false`), and **Auto Run** when it starts an Auto Run instead of sending a prompt. Hover over the Auto Run mark to see its documents. The graph shows both but does not edit them.
+
 In the **All Pipelines** view, pipelines are grouped by the agent that owns them, with a labeled box around each agent's group. A pipeline can involve several agents but sits in only one place on the map: its home is the agent whose `cue.yaml` declares it (or, for an unsaved pipeline, its first agent).
 
 ### Picking What to Show
@@ -419,7 +421,7 @@ Filter by CUE entries in the History panel or in Director's Notes (when both Enc
 - **Start simple** - Begin with a single `file.changed` or `time.heartbeat` subscription before building complex chains
 - **Use the YAML editor** - The inline editor validates your config in real-time, catching errors before they reach the engine
 - **Check the Activity Log** - If a subscription isn't firing, the activity log shows failures with error details
-- **Check the Safety tab** - A run can wait for your approval, or a GitHub or webhook item can be quarantined. See [Cue Safety and Limits](./maestro-cue-safety)
+- **Check the top of the Dashboard** - A job can wait for full access, or a GitHub or webhook text can be held. See [Cue Safety and Limits](./maestro-cue-safety)
 - **Prompt files vs inline** - For complex prompts, point the `prompt` field at a `.md` file instead of inlining YAML
 - **Hot reload** - The engine watches `.maestro/cue.yaml` for changes and reloads automatically - no need to restart Maestro
 - **Template variables** - Use `{{CUE_TRIGGER_NAME}}` in prompts so the agent knows which automation triggered it

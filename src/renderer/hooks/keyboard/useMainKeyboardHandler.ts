@@ -20,6 +20,7 @@ import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
+import { openWaitingAgentModal } from '../../services/agentModals';
 import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
@@ -858,6 +859,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				void toggleCurtains();
 				trackShortcut('curtains');
+			} else if (ctx.isShortcut(e, 'agentModals')) {
+				e.preventDefault();
+				openWaitingAgentModal();
+				trackShortcut('agentModals');
 			} else if (ctx.isShortcut(e, 'didYouKnow')) {
 				e.preventDefault();
 				openRandomDidYouKnowTip();
@@ -929,6 +934,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					ctx.setGroupChatRightTab('history');
 				} else {
 					ctx.handleSetActiveRightTab('history');
+					// The tab may be the active one already, with the focus elsewhere.
+					ctx.rightPanelRef?.current?.focusView('history');
 				}
 				ctx.setActiveFocus('right');
 				trackShortcut('goToHistory');
@@ -937,6 +944,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (useSettingsStore.getState().autoRunDisabled) return;
 				ctx.setRightPanelOpen(true);
 				ctx.handleSetActiveRightTab('autorun');
+				ctx.rightPanelRef?.current?.focusView('autorun');
 				ctx.setActiveFocus('right');
 				trackShortcut('goToAutoRun');
 			} else if (ctx.isShortcut(e, 'fuzzyFileSearch')) {

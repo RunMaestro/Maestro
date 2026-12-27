@@ -6,6 +6,7 @@ import path from 'path';
 import { once } from 'node:events';
 import WebSocket from 'ws';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { TUNNEL_PROBE_PATH } from '../../../main/tunnel-health';
 import { WebServer } from '../../../main/web-server/WebServer';
 import {
 	clearSharedCompressedCache,
@@ -351,9 +352,8 @@ describe('WebServer network exposure', () => {
 		});
 		try {
 			const started = await server.start();
-			const health = await fetch(new URL('/health', started.url));
-			expect(health.status).toBe(200);
-			expect(await health.json()).toMatchObject({ status: 'ok' });
+			const probe = await fetch(new URL(TUNNEL_PROBE_PATH, started.url));
+			expect(probe.status).toBe(204);
 			expect((await server.start()).port).toBe(started.port);
 		} finally {
 			await server.stop();
@@ -394,12 +394,15 @@ describe('WebServer listening socket errors', () => {
 
 describe('WebServer origin policy', () => {
 	let server: WebServer;
+	let probe: string;
 
 	beforeEach(async () => {
 		server = new WebServer(0);
+		// Under the token: anything outside it is redirected before the policy runs.
+		probe = `/${server.getSecurityToken()}/probe`;
 		await (server as any).setupMiddleware();
-		server.getServer().get('/probe', async () => 'ok');
-		server.getServer().post('/probe', async () => 'ok');
+		server.getServer().get(probe, async () => 'ok');
+		server.getServer().post(probe, async () => 'ok');
 	});
 
 	afterEach(async () => {
@@ -409,7 +412,7 @@ describe('WebServer origin policy', () => {
 	function request(method: 'GET' | 'POST', headers: Record<string, string>) {
 		return server.getServer().inject({
 			method,
-			url: '/probe',
+			url: probe,
 			headers,
 			...(method === 'POST' ? { payload: '{"command":"echo pwned"}' } : {}),
 		});
@@ -610,7 +613,6 @@ describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup 
 		expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
 		expect(getStaticRouteCacheStats()).toMatchObject({
 			fileEntries: 0,
-			ogImageEntries: 0,
 			indexTemplateEntries: 0,
 		});
 	});
@@ -822,7 +824,6 @@ describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup 
 			await neverStartedServer.stop();
 			expect(getStaticRouteCacheStats()).toMatchObject({
 				fileEntries: 0,
-				ogImageEntries: 0,
 				indexTemplateEntries: 0,
 			});
 			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });

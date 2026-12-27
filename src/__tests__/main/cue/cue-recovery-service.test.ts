@@ -40,6 +40,8 @@ import {
 } from '../../../main/cue/cue-recovery-service';
 import type { CueConfig, CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 
+const pruneOptions = expect.objectContaining({ orphanedMessage: ORPHANED_RUN_MESSAGE });
+
 function baseConfig(subscriptions: CueSubscription[]): CueConfig {
 	return {
 		subscriptions,
@@ -70,7 +72,7 @@ describe('cue-recovery-service', () => {
 
 			expect(result.ok).toBe(true);
 			expect(mockInitCueDb).toHaveBeenCalledOnce();
-			expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS);
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS, pruneOptions);
 		});
 
 		it('settles runs a killed engine left running, and says so', () => {
@@ -103,7 +105,7 @@ describe('cue-recovery-service', () => {
 
 			service.init();
 
-			expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000);
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000, pruneOptions);
 		});
 
 		it('falls back to EVENT_PRUNE_AGE_MS when the setting is unusable', () => {
@@ -119,7 +121,7 @@ describe('cue-recovery-service', () => {
 
 				service.init();
 
-				expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS);
+				expect(mockPruneCueEvents).toHaveBeenCalledWith(EVENT_PRUNE_AGE_MS, pruneOptions);
 			}
 		});
 
@@ -136,8 +138,42 @@ describe('cue-recovery-service', () => {
 			days = 21;
 			service.init();
 
-			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(1, 7 * 24 * 60 * 60 * 1000);
-			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(2, 21 * 24 * 60 * 60 * 1000);
+			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(1, 7 * 24 * 60 * 60 * 1000, pruneOptions);
+			expect(mockPruneCueEvents).toHaveBeenNthCalledWith(2, 21 * 24 * 60 * 60 * 1000, pruneOptions);
+		});
+
+		it('hands the prune the resolver that finds tokens and providers', () => {
+			const resolveRunAttribution = vi.fn();
+			createCueRecoveryService({
+				onLog: vi.fn(),
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+				resolveRunAttribution,
+			}).init();
+
+			expect(mockPruneCueEvents).toHaveBeenCalledWith(
+				EVENT_PRUNE_AGE_MS,
+				expect.objectContaining({ resolveAttribution: resolveRunAttribution })
+			);
+		});
+
+		it('starts anyway and reports it when the background prune fails', async () => {
+			const pruneError = new Error('stats database is not ready');
+			mockPruneCueEvents.mockRejectedValueOnce(pruneError);
+			const onLog = vi.fn();
+			const service = createCueRecoveryService({
+				onLog,
+				getSessions: () => new Map(),
+				onDispatch: vi.fn(),
+			});
+
+			expect(service.init().ok).toBe(true);
+			await vi.waitFor(() =>
+				expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining(pruneError.message))
+			);
+			expect(mockCaptureException).toHaveBeenCalledWith(pruneError, {
+				extra: { operation: 'cue.pruneHistory' },
+			});
 		});
 
 		it('returns ok=false and logs/captures when DB init throws', () => {

@@ -75,6 +75,8 @@ npx vitest run --project jsdom          # React/DOM suites only
 
 For parameterized tests that need `TestContext` (for example, runtime `skip()` when a prerequisite is unavailable), use `it.for(cases)(name, (row, context) => ...)`. `it.each` supplies row arguments, not a separate test-context argument.
 
+Guard a test that needs a real file symlink with `it.skipIf(!canCreateFileSymlink)` from `src/__tests__/helpers/symlink.ts` (Windows can refuse them; it never skips when `CI` is set), and create directory links as `'junction'` so they run everywhere.
+
 For real POSIX-shell fixtures under Git for Windows, translate Git drive paths relative to the native fixture root and join them to the shell's `pwd -P` root. Do not assume `/c/...`: temporary directories can appear under `/tmp`.
 
 For spawn-parity checks, freeze only `Date` across compared launches; generated temp-file timestamps are not stable across real-clock calls. Compare observable spawn payloads, not incidental filename formats.

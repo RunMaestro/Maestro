@@ -96,6 +96,49 @@ describe('cue-engine-lock', () => {
 		);
 	}
 
+	describe('beside the desktop lease', () => {
+		it('stays readable to a standalone runner while the desktop holds both', async () => {
+			const lock = await import('../../../main/cue/cue-engine-lock');
+			const { createCueEngineLease, cueEngineLeasePath } =
+				await import('../../../main/cue/cue-engine-lease');
+			const lease = createCueEngineLease({ lockPath: cueEngineLeasePath(tmpDir) });
+			const heldByDesktop = expect.objectContaining({ mode: 'desktop', pid: process.pid });
+
+			// The order `CueEngine.start()` takes them in, then one heartbeat of each.
+			expect(lock.acquireCueEngineLock('desktop', tmpDir)).toEqual({ acquired: true });
+			expect(lease.acquire()).toEqual({ ok: true });
+			expect(lock.readCueEngineLock(tmpDir)).toEqual(heldByDesktop);
+			expect(lock.touchCueEngineLock('desktop', tmpDir)).toBe('held');
+			expect(lease.renew()).toBe(true);
+			expect(lock.readCueEngineLock(tmpDir)).toEqual(heldByDesktop);
+
+			lease.release();
+			expect(lock.readCueEngineLock(tmpDir)).toEqual(heldByDesktop);
+			lock.releaseCueEngineLock(tmpDir);
+			expect(fs.readdirSync(tmpDir)).toEqual([]);
+		});
+
+		it('is held by a running desktop of a version that kept its lease in the lock file', async () => {
+			const lock = await import('../../../main/cue/cue-engine-lock');
+			const child = spawnLiveProcess();
+			try {
+				await new Promise((resolve) => child.once('spawn', resolve));
+				const now = Date.now();
+				const record = { pid: child.pid, instanceId: 'x', acquiredAt: now, heartbeatAt: now };
+				fs.writeFileSync(lockPath, JSON.stringify(record));
+				expect(lock.acquireCueEngineLock('standalone', tmpDir)).toMatchObject({
+					acquired: false,
+					heldBy: { pid: child.pid, mode: 'desktop' },
+				});
+
+				fs.writeFileSync(lockPath, JSON.stringify({ ...record, heartbeatAt: now - 3_600_000 }));
+				expect(lock.acquireCueEngineLock('standalone', tmpDir)).toEqual({ acquired: true });
+			} finally {
+				child.kill();
+			}
+		});
+	});
+
 	it('acquires the lock when none is held', async () => {
 		const { acquireCueEngineLock, readCueEngineLock } = await freshModule();
 		const result = acquireCueEngineLock('desktop');

@@ -107,7 +107,7 @@ export { markdownTable, markdownList, markdownTaskList } from './vendor/ui/expor
 export { dataviewLinkLabel, mayContainMarkdown } from './display';
 export { Transferable } from './vendor/data-model/transferable';
 export { dataviewJsonReplacer, dataviewJsonReviver } from './json';
-export { parsePage, parseRawPage, finishPage } from './page';
+export { parsePage, parseRawPage, finishPage, finishLists } from './page';
 export type { PageInput, PageParseWarning, ParsePageOptions } from './page';
 export { extractMetadata } from './metadata';
 export type { ExtractedMetadata, MetadataWarning } from './metadata';
@@ -140,10 +140,20 @@ export { extractDataviewBlocks } from './blocks';
 export {
 	dataviewContentHash,
 	isDataviewJsCachedOutput,
+	noteRenderedAt,
 	type DataviewRenderKind,
 	type DataviewRenderCacheKey,
+	type DataviewRenderCacheHit,
+	type DataviewRenderCacheCheckRequest,
 	type DataviewRenderCachePutRequest,
 	type DataviewJsCachedOutput,
+	type DataviewNoteRenderRequest,
+	type DataviewNoteRenderBlock,
+	type DataviewNoteRenderStatus,
+	type DataviewNoteRefreshRequest,
+	type DataviewNoteRefreshProblem,
+	type DataviewNoteRefreshOutcome,
+	type DataviewNoteRefreshResponse,
 } from './renderCache';
 export {
 	translateTasksQuery,
@@ -205,9 +215,12 @@ export {
 	DATAVIEW_GUEST_PARTITION_PREFIX,
 	DATAVIEW_GUEST_CSP,
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
+	dataviewJsGuestFailureText,
+	type DataviewJsGuestFailure,
 	DATAVIEW_JS_INDEX_TIMEOUT_MS,
 	DATAVIEW_JS_MAX_FRAME_HEIGHT,
 	DATAVIEW_JS_MAX_GUESTS_PER_WINDOW,
+	DATAVIEW_JS_MAX_BACKGROUND_RUNS,
 	dataviewGuestPartition,
 	isDataviewGuestPartition,
 	isAllowedDataviewGuestAttachment,
@@ -229,6 +242,7 @@ export {
 	sandboxEnvelope,
 	openSandboxEnvelope,
 	encodeSandboxSnapshot,
+	encodeSandboxSnapshotPages,
 	decodeSandboxSnapshot,
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,
@@ -247,6 +261,7 @@ export type {
 	SandboxIoLoadMessage,
 	SandboxOpenLinkMessage,
 	SandboxToggleTaskMessage,
+	SandboxRunLiveMessage,
 	SandboxRenderDoneMessage,
 	SandboxRenderErrorMessage,
 	SandboxIndexReadyMessage,

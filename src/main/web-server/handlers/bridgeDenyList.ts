@@ -13,9 +13,12 @@ const METHODS: Record<string, string> = {
 	agentSessions:
 		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
-		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
+		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
+	antigravity: 'usage:refresh-all',
 	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
+	// A browser client draws an agent's modal and answers it like any window.
+	agentModals: 'list respond',
 	app: 'getDiagnostics getHostName',
 	attachments: 'delete getPath list load save',
 	autorun:
@@ -68,7 +71,7 @@ const METHODS: Record<string, string> = {
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRemovalStatus worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
@@ -99,8 +102,9 @@ const METHODS: Record<string, string> = {
 		'broadcast-transcript-changed broadcast-user-input cancelCommand getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
+	// getEnvVars answers with names, not values; editEnvVars changes them one by one (#2432).
 	sessions:
-		'getActiveSessionId getAll getBootstrap getDeferredContent getFileTabContent setActiveSessionId setAll setMany',
+		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
@@ -126,6 +130,7 @@ const METHODS: Record<string, string> = {
 const EVENTS: Record<string, string> = {
 	agent: 'authExpired error',
 	agentRun: 'eventAppended updated',
+	agentModals: 'changed',
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',

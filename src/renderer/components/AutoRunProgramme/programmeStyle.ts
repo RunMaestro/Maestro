@@ -1,8 +1,10 @@
 /**
- * The printed programme's paper, ink and type. Fixed in every theme: it is a
- * piece of theatre stationery, so it takes the playbill's colours from
- * runmaestro.ai (`.v3-playbill` / `.v3-leaf*` in the site's v3.css) rather
- * than the active theme's. The modal and the saved image both read this file.
+ * The printed programme's paper, ink and type. It is a piece of theatre
+ * stationery, so its colours are the house's rather than the active theme's.
+ * It comes in two card stocks: cream (the playbill on runmaestro.ai,
+ * `.v3-playbill` / `.v3-leaf*` in the site's v3.css) on a light theme, and
+ * midnight velvet on a dark one. `programmeStock()` picks; the modal and the
+ * saved image both print on the stock it returns.
  *
  * Every text colour here clears WCAG AAA (7:1) on every paper tone it is
  * printed on; `programmeStyle.test.ts` holds it there with `isReadableOn()`.
@@ -10,8 +12,10 @@
  */
 import type { AutoRunProgramme, AutoRunProgrammeOutcome } from '../../../shared/autoRunProgramme';
 import { MONO_FALLBACK_STACK } from '../../../shared/fontStack';
+import { relativeLuminance } from '../../../shared/colorContrast';
 import { formatCalendarDay } from '../../../shared/formatters';
 import { toLocalYmd } from '../../../shared/localDay';
+import type { Theme } from '../../types';
 import { THEATRE_COLORS } from '../../utils/theatrePalette';
 import stageArt from '../../assets/programme/stage.webp';
 
@@ -34,22 +38,62 @@ export const PROGRAMME_TEXT_WEIGHT = 500;
 /** Weight of the title and the small print. */
 export const PROGRAMME_STRONG_WEIGHT = 600;
 
-export const PROGRAMME_COLORS = {
+/** One card stock: the paper and everything printed on it. */
+export interface ProgrammeStock {
 	/** Card stock, and the deeper tone it takes toward the edge. */
-	paper: '#fbf5e6',
-	paperDeep: '#f1e6cb',
-	ink: THEATRE_COLORS.ticketInk,
+	paper: string;
+	paperDeep: string;
+	/** The light falling on the top of the sheet, and the same colour faded out. */
+	sheen: string;
+	sheenEnd: string;
+	ink: string;
 	/** Kickers, captions, numerals: a shade under the ink, not a pale tint of it. */
-	inkSoft: '#3a2352',
+	inkSoft: string;
 	/** Hairlines and the dotted leaders (never text). */
-	rule: 'rgba(42, 20, 64, 0.4)',
+	rule: string;
 	/** Rust: the act labels in the notes, a tally with tasks left, the undone line. */
-	rust: '#6e2c10',
+	rust: string;
 	/** The gilt border round the sheet (never text). */
-	gilt: '#b8862e',
-	/** Text on the status banner. */
-	bannerInk: '#fbf3e0',
-} as const;
+	gilt: string;
+}
+
+export const PROGRAMME_STOCKS = {
+	cream: {
+		paper: '#fbf5e6',
+		paperDeep: '#f1e6cb',
+		sheen: 'rgba(255, 255, 255, 0.35)',
+		sheenEnd: 'rgba(255, 255, 255, 0)',
+		ink: THEATRE_COLORS.ticketInk,
+		inkSoft: '#3a2352',
+		rule: 'rgba(42, 20, 64, 0.4)',
+		rust: '#6e2c10',
+		gilt: '#b8862e',
+	},
+	midnight: {
+		paper: '#1c112b',
+		paperDeep: '#130a1f',
+		sheen: 'rgba(122, 79, 184, 0.22)',
+		sheenEnd: 'rgba(122, 79, 184, 0)',
+		ink: THEATRE_COLORS.parchment,
+		inkSoft: '#d8c6a0',
+		rule: 'rgba(243, 228, 194, 0.32)',
+		rust: '#f2ab7c',
+		gilt: THEATRE_COLORS.gold,
+	},
+} as const satisfies Record<string, ProgrammeStock>;
+
+/**
+ * The stock to print on: cream on a light theme, midnight on a dark one. Read
+ * from the background, not `theme.mode`: a custom theme's mode is fixed
+ * whatever colours the user gives it, and a vibe theme can be either.
+ */
+export function programmeStock(theme: Pick<Theme, 'colors'>): ProgrammeStock {
+	const luminance = relativeLuminance(theme.colors.bgMain);
+	return luminance !== null && luminance > 0.4 ? PROGRAMME_STOCKS.cream : PROGRAMME_STOCKS.midnight;
+}
+
+/** Text on the status banner, on either stock: the fills below do not change. */
+export const PROGRAMME_BANNER_INK = '#fbf3e0';
 
 /** The status banner's fill for each way a run ends: green, amber, red. */
 export const PROGRAMME_BANNER_FILLS: Readonly<Record<AutoRunProgrammeOutcome, string>> = {

@@ -23,6 +23,7 @@ import {
 	keepDivergentHostTabs,
 	liftErrorCode,
 	providerEnvVarsOf,
+	LiftUnsettledError,
 	runLift,
 	type LiftHostConnection,
 	type LiftRunDeps,
@@ -215,7 +216,10 @@ describe('runLift', () => {
 		['is too old to say so', { ok: true, value: [] }, false],
 		['cannot say', { ok: false, error: { code: 'timeout', message: 'no answer' } }, false],
 	] as const)('moves a held message only to a host that %s (R57)', async (_how, answer, moves) => {
-		const conn = connectionWith();
+		const conn = connectionWith({
+			ok: true,
+			value: { agentId: 'host-1', queued: moves ? 2 : 1 },
+		});
 		(conn.connection.client as { connection?: unknown }).connection = {
 			...hostThatSays([], 'headless'),
 			capabilities: vi.fn().mockResolvedValue(answer),
@@ -363,12 +367,35 @@ describe('runLift', () => {
 	it('passes the host notices through', async () => {
 		const conn = connectionWith({
 			ok: true,
-			value: { agentId: 'host-1', queued: 0, notices: ['image refs stayed'] },
+			value: { agentId: 'host-1', queued: 1, notices: ['image refs stayed'] },
 		});
 		const { deps } = depsWith(sshAgent(), {}, conn);
 		const result = await runLift('agent-1', {}, deps);
 		expect(result.notices).toEqual(['image refs stayed']);
 	});
+
+	it.each([
+		['names the refused message', { queued: 1, refusedQueue: [1] }, ['q1'], ['q2']],
+		['took none and sends only the count', { queued: 0 }, [], ['q1', 'q2']],
+		['took one and does not say which', { queued: 1 }, [], ['q1', 'q2']],
+	])(
+		'keeps the messages the host did not take when it %s',
+		async (_label, receipt, moved, kept) => {
+			const agent = sshAgent({
+				executionQueue: ['q1', 'q2'].map((id) => ({
+					id,
+					tabId: 'tab-1',
+					type: 'message',
+					text: id,
+				})),
+			});
+			const conn = connectionWith({ ok: true, value: { agentId: 'host-1', ...receipt } });
+			const { deps } = depsWith(agent, {}, conn);
+			const result = await runLift('agent-1', {}, deps);
+			expect(deps.setPointer).toHaveBeenCalledWith('agent-1', result.liftedTo, moved, kept);
+			expect(result.notices?.[0]).toContain(`${kept.length} queued message(s) stay in the queue`);
+		}
+	);
 
 	it('names the peer on a host refusal by default', async () => {
 		const conn = connectionWith({ ok: false, error: { code: 'failed', message: 'no such dir' } });
@@ -421,13 +448,51 @@ describe('runLift', () => {
 
 	it("removes the host's copy when the pointer cannot be set", async () => {
 		const { deps, remove } = depsWith(sshAgent(), {
-			setPointer: vi.fn().mockRejectedValue(new Error('window refused')),
+			setPointer: vi.fn().mockRejectedValue(new Error('window refused.')),
 		});
 		const error = await refusalOf(runLift('agent-1', {}, deps));
 		expect(error.code).toBe('LIFT_POINTER_FAILED');
+		expect(error.message).toContain('as moved: window refused. The host');
 		expect(error.message).toContain('window refused');
 		expect(error.message).toContain("The host's copy was removed again");
 		expect(remove).toHaveBeenCalledWith('host-1');
+	});
+
+	describe('when the window did not say whether it saved the pointer', () => {
+		const saved = (agentId?: string) => ({
+			...sshAgent(),
+			...(agentId ? { liftedTo: { peer: 'build-box', agentId, at: 1 } } : {}),
+		});
+		const unsettled = () => vi.fn().mockRejectedValue(new LiftUnsettledError('no answer in time'));
+
+		it('is done when the saved record is the pointer', async () => {
+			const { deps, remove } = depsWith(sshAgent(), {
+				setPointer: unsettled(),
+				readSavedAgents: async () => [saved('host-1')],
+			});
+			expect((await runLift('agent-1', {}, deps)).target).toBe('build-box:host-1');
+			expect(remove).not.toHaveBeenCalled();
+		});
+
+		it("removes the host's copy when the disk shows the agent never moved", async () => {
+			const { deps, remove } = depsWith(sshAgent(), {
+				setPointer: unsettled(),
+				readSavedAgents: async () => [saved()],
+			});
+			expect((await refusalOf(runLift('agent-1', {}, deps))).code).toBe('LIFT_POINTER_FAILED');
+			expect(remove).toHaveBeenCalledWith('host-1');
+		});
+
+		it.each([
+			['the disk cannot be read', { readSavedAgents: () => Promise.reject(new Error('EIO')) }],
+			['the caller cannot flush pending saves', {}],
+		])("keeps the host's copy when %s", async (_name, overrides) => {
+			const { deps, remove } = depsWith(sshAgent(), { setPointer: unsettled(), ...overrides });
+			const error = await refusalOf(runLift('agent-1', {}, deps));
+			expect(error.code).toBe('LIFT_POINTER_UNSETTLED');
+			expect(error.message).toContain('maestro-cli remove-agent build-box:host-1');
+			expect(remove).not.toHaveBeenCalled();
+		});
 	});
 
 	it('names the manual fix when the roll back fails too', async () => {

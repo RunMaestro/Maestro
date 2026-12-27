@@ -3,18 +3,25 @@ import type { Theme } from '../../types';
 import { formatTokensCompact } from '../../utils/formatters';
 import { Spinner } from '../ui/Spinner';
 
+/** The context-cleaning option of a transfer that can groom what it sends. */
+export interface ContextGroomingOption {
+	/** Screen-reader name of the options group. */
+	legend: string;
+	enabled: boolean;
+	onChange: (enabled: boolean) => void;
+	descriptionId: string;
+	showEstimate: boolean;
+	estimatedTokens: number;
+}
+
 export interface ContextTransferFooterProps {
 	theme: Theme;
 	regionLabel: string;
-	optionsLegend: string;
 	sourceLabel: string;
 	sourceTokens: number;
 	targetPreview?: ReactNode;
-	groomContext: boolean;
-	onGroomContextChange: (checked: boolean) => void;
-	groomDescriptionId: string;
-	showGroomedEstimate: boolean;
-	estimatedGroomedTokens: number;
+	/** Leave out for a transfer that sends the conversation verbatim. */
+	grooming?: ContextGroomingOption;
 	onCancel: () => void;
 	extraActions?: ReactNode;
 	onConfirm: () => void;
@@ -26,21 +33,16 @@ export interface ContextTransferFooterProps {
 }
 
 /**
- * Shared token-estimate readout, context-cleaning checkbox, and Cancel/Primary
+ * Shared token-estimate readout, optional context-cleaning checkbox, and Cancel/Primary
  * footer actions for context transfer modals (SendToAgentModal, MergeSessionModal).
  */
 export function ContextTransferFooter({
 	theme,
 	regionLabel,
-	optionsLegend,
 	sourceLabel,
 	sourceTokens,
 	targetPreview,
-	groomContext,
-	onGroomContextChange,
-	groomDescriptionId,
-	showGroomedEstimate,
-	estimatedGroomedTokens,
+	grooming,
 	onCancel,
 	extraActions,
 	onConfirm,
@@ -75,34 +77,36 @@ export function ContextTransferFooter({
 
 					{targetPreview}
 
-					{showGroomedEstimate && (
+					{grooming?.showEstimate && (
 						<div className="flex justify-between">
 							<span style={{ color: theme.colors.success }}>After cleaning:</span>
 							<span style={{ color: theme.colors.success }}>
-								~{formatTokensCompact(estimatedGroomedTokens)} tokens (estimated)
+								~{formatTokensCompact(grooming.estimatedTokens)} tokens (estimated)
 							</span>
 						</div>
 					)}
 				</div>
 
-				<fieldset className="space-y-2">
-					<legend className="sr-only">{optionsLegend}</legend>
-					<label
-						className="flex items-center gap-2 cursor-pointer"
-						style={{ color: theme.colors.textMain }}
-					>
-						<input
-							type="checkbox"
-							checked={groomContext}
-							onChange={(e) => onGroomContextChange(e.target.checked)}
-							className="rounded"
-							aria-describedby={groomDescriptionId}
-						/>
-						<span className="text-xs" id={groomDescriptionId}>
-							Clean context (remove duplicates, reduce size)
-						</span>
-					</label>
-				</fieldset>
+				{grooming && (
+					<fieldset className="space-y-2">
+						<legend className="sr-only">{grooming.legend}</legend>
+						<label
+							className="flex items-center gap-2 cursor-pointer"
+							style={{ color: theme.colors.textMain }}
+						>
+							<input
+								type="checkbox"
+								checked={grooming.enabled}
+								onChange={(e) => grooming.onChange(e.target.checked)}
+								className="rounded"
+								aria-describedby={grooming.descriptionId}
+							/>
+							<span className="text-xs" id={grooming.descriptionId}>
+								Clean context (remove duplicates, reduce size)
+							</span>
+						</label>
+					</fieldset>
+				)}
 			</div>
 
 			{/* Action Buttons */}

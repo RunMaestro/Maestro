@@ -19,6 +19,8 @@ export interface UiSurfaceTab {
 	id: string;
 	/** Label as it reads in the app. */
 	label: string;
+	/** Other `--tab` values that open it, such as the ids of tabs it replaced. */
+	aliases?: string[];
 	/** Encore Feature that must be on for this tab to exist. */
 	encore?: UiSurfaceEncoreFlag;
 }
@@ -171,11 +173,15 @@ export const UI_SURFACES: UiSurface[] = [
 		tabs: [
 			{ id: 'general', label: 'General' },
 			{ id: 'display', label: 'Display' },
+			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'theme', label: 'Theme' },
 			{ id: 'notifications', label: 'Notifications' },
 			{ id: 'aicommands', label: 'AI Commands' },
 			{ id: 'prompts', label: 'Maestro Prompts' },
+			{ id: 'encore', label: 'Plugins' },
+			{ id: 'ssh', label: 'SSH Hosts' },
+			{ id: 'about', label: 'About' },
 		],
 		shortcutId: 'settings',
 		commandPalette: 'Settings',
@@ -197,8 +203,11 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
-			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
-			{ id: 'codex-usage', label: 'OpenAI Usage' },
+			{
+				id: 'provider-usage',
+				label: 'Provider Usage',
+				aliases: ['anthropic-usage', 'antigravity-usage', 'codex-usage', 'openai-usage'],
+			},
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -486,6 +495,16 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'Did You Know? in the Left Bar hamburger menu',
 	},
 	{
+		id: 'agent-modals',
+		label: 'Agent Modals',
+		aliases: ['agent-modal', 'agent-reports'],
+		modal: 'agentModals',
+		description: 'The oldest report or form an agent opened that is waiting or set aside.',
+		shortcutId: 'agentModals',
+		commandPalette: 'Open Waiting Agent Modal',
+		click: 'its notice, or Agent Modals in the Left Bar hamburger menu while one waits',
+	},
+	{
 		id: 'auto-run-programme',
 		label: 'Auto Run Programme',
 		aliases: ['programme', 'program', 'autorun-programme'],
@@ -557,15 +576,18 @@ export function resolveUiSurface(name: string): UiSurface | null {
 }
 
 /**
- * Resolve a `--tab` value against a surface. Matches the tab id first, then
- * the label case-insensitively so `--tab "Scheduled Tasks"` works too.
+ * Resolve a `--tab` value against a surface. Matches the tab id, an alias, or
+ * the label, case-insensitively, so `--tab "Scheduled Tasks"` works too.
  */
 export function resolveUiSurfaceTab(surface: UiSurface, tab: string): UiSurfaceTab | null {
 	const needle = tab.trim().toLowerCase();
 	if (needle.length === 0) return null;
 	return (
 		(surface.tabs ?? []).find(
-			(entry) => entry.id.toLowerCase() === needle || entry.label.toLowerCase() === needle
+			(entry) =>
+				entry.id.toLowerCase() === needle ||
+				entry.label.toLowerCase() === needle ||
+				(entry.aliases ?? []).includes(needle)
 		) ?? null
 	);
 }

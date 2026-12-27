@@ -118,6 +118,16 @@ describe('resolveUiSurfaceTab', () => {
 		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
 		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
 	});
+
+	it('resolves every Settings tab including Plugins, SSH Hosts, Environment, and About', () => {
+		const settings = resolveUiSurface('settings')!;
+		expect(resolveUiSurfaceTab(settings, 'plugins')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'encore')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'ssh')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'SSH Hosts')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'environment')?.id).toBe('environment');
+		expect(resolveUiSurfaceTab(settings, 'about')?.id).toBe('about');
+	});
 });
 
 describe('uiSurfaceRefusal', () => {
@@ -134,6 +144,13 @@ describe('uiSurfaceRefusal', () => {
 		expect(uiSurfaceRefusal(dashboard, null, flags)).toBeNull();
 		expect(uiSurfaceRefusal(dashboard, cueTab, flags)).toContain('Cue');
 		expect(uiSurfaceRefusal(dashboard, cueTab, { ...flags, maestroCue: true })).toBeNull();
+	});
+
+	it('opens Provider Usage for the per-provider tab ids it replaced', () => {
+		const dashboard = resolveUiSurface('usage-dashboard')!;
+		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
+			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
+		}
 	});
 
 	it('never refuses an ungated surface', () => {

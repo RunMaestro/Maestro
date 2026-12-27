@@ -12,6 +12,7 @@ import {
 	CODEX_STARTUP_TIMEOUT_MS,
 	HEADLESS_PROCESS_CLOSE_TIMEOUT_MS,
 } from '../../../shared/plugins/headless-agent-timeouts';
+import { FAKE_CHILD_PID } from '../../helpers/mockChildProcess';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -42,6 +43,7 @@ describe('headless process supervision', () => {
 		async ({ events, phase }) => {
 			vi.useFakeTimers();
 			const child = Object.assign(new EventEmitter(), {
+				pid: FAKE_CHILD_PID,
 				kill: vi.fn(),
 				exitCode: null,
 				signalCode: null,
@@ -86,6 +88,7 @@ describe('headless process supervision', () => {
 		const onStatus = vi.fn();
 		const supervision = superviseAgentProcess(
 			Object.assign(new EventEmitter(), {
+				pid: FAKE_CHILD_PID,
 				kill: vi.fn(),
 				exitCode: null,
 				signalCode: null,
@@ -139,6 +142,7 @@ describe('headless process supervision', () => {
 		const onStop = vi.fn();
 		const supervision = superviseAgentProcess(
 			Object.assign(new EventEmitter(), {
+				pid: FAKE_CHILD_PID,
 				kill: vi.fn(),
 				exitCode: null,
 				signalCode: null,
@@ -202,7 +206,7 @@ describe('headless process supervision', () => {
 	it('does not confuse a failed kill with process exit, and observes a late exit after forced stop', async () => {
 		vi.useFakeTimers();
 		const child = Object.assign(new EventEmitter(), {
-			pid: undefined as number | undefined,
+			pid: FAKE_CHILD_PID,
 			kill: vi.fn(),
 			exitCode: null,
 			signalCode: null,
@@ -222,6 +226,7 @@ describe('headless process supervision', () => {
 		});
 		controller.abort();
 		await vi.advanceTimersByTimeAsync(10_000);
+		expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
 		expect(onForcedStop).toHaveBeenCalledOnce();
 		expect(child.stdout.destroy).toHaveBeenCalledOnce();
 		expect(child.stderr.destroy).toHaveBeenCalledOnce();
@@ -271,6 +276,7 @@ describe('headless process supervision', () => {
 		async (kind) => {
 			vi.useFakeTimers();
 			const child = Object.assign(new EventEmitter(), {
+				pid: FAKE_CHILD_PID,
 				kill: vi.fn(),
 				exitCode: null,
 				signalCode: null,
@@ -332,6 +338,7 @@ describe('headless process supervision', () => {
 		async (cause) => {
 			vi.useFakeTimers();
 			const child = Object.assign(new EventEmitter(), {
+				pid: FAKE_CHILD_PID,
 				kill: vi.fn(),
 				exitCode: null,
 				signalCode: null,
@@ -368,6 +375,7 @@ describe('headless process supervision', () => {
 		vi.useFakeTimers();
 		const stop = vi.spyOn(termination, 'stopProcess');
 		const child = Object.assign(new EventEmitter(), {
+			pid: FAKE_CHILD_PID,
 			kill: vi.fn(),
 			exitCode: null,
 			signalCode: null,
@@ -393,6 +401,7 @@ describe('headless process supervision', () => {
 	it('disposes teardown idempotently when the launcher closes', async () => {
 		vi.useFakeTimers();
 		const child = Object.assign(new EventEmitter(), {
+			pid: FAKE_CHILD_PID,
 			kill: vi.fn(),
 			exitCode: null,
 			signalCode: null,
@@ -480,6 +489,7 @@ describe('semantic inactivity policy', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		child = Object.assign(new EventEmitter(), {
+			pid: FAKE_CHILD_PID,
 			kill: vi.fn(),
 			exitCode: null,
 			signalCode: null,

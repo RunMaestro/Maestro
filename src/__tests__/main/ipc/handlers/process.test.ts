@@ -97,6 +97,7 @@ import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prob
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
 import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
 import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
+import { sampleProcessUsage } from '../../../../main/process-manager/utils/processUsage';
 import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
@@ -307,6 +308,10 @@ vi.mock('../../../../main/process-manager/utils/childProcessInfo', () => ({
 
 vi.mock('../../../../main/utils/remote-process-info', () => ({
 	getRemoteChildProcesses: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('../../../../main/process-manager/utils/processUsage', () => ({
+	sampleProcessUsage: vi.fn().mockResolvedValue(new Map()),
 }));
 
 // Mock the omp model catalog so the spawn handler's catalog prime can be
@@ -3121,6 +3126,30 @@ describe('process IPC handlers', () => {
 			expect(getChildProcesses).not.toHaveBeenCalled();
 		});
 
+		it('should add usage only when requested, and never for an SSH process', async () => {
+			const base = { toolType: 'claude-code', cwd: '/p', isTerminal: false, args: [] };
+			mockProcessManager.getAll.mockReturnValue([
+				{ ...base, sessionId: 'local', pid: 1 },
+				{ ...base, sessionId: 'remote', pid: 2, sshRemoteId: 'pve' },
+			]);
+			vi.mocked(sampleProcessUsage).mockResolvedValue(
+				new Map([[1, { cpuPercent: 5, memoryBytes: 10 }]])
+			);
+			const handler = handlers.get('process:getActiveProcesses');
+
+			await handler!({} as any);
+			expect(sampleProcessUsage).not.toHaveBeenCalled();
+
+			const result = await handler!({} as any, { includeUsage: true });
+			expect(sampleProcessUsage).toHaveBeenCalledWith([1]);
+			expect(result[0]).toMatchObject({ cpuPercent: 5, memoryBytes: 10 });
+			expect(result[1]).not.toHaveProperty('cpuPercent');
+
+			// The figures stay off the cached list that other callers share.
+			const plain = await handler!({} as any);
+			expect(plain[0]).not.toHaveProperty('cpuPercent');
+		});
+
 		it('should strip non-serializable properties from process objects', async () => {
 			const mockProcesses = [
 				{
@@ -3419,6 +3448,26 @@ describe('process IPC handlers', () => {
 					await expect(start()).rejects.toThrow('unavailable');
 					expect(events.listenerCount('exit')).toBe(0);
 					expect(mockNoteSshExit).not.toHaveBeenCalled();
+				}
+			);
+			it.each([true, undefined])(
+				'keeps the env configured on this computer out of the shell when asked (%s)',
+				async (omitLocalEnv) => {
+					const settings = mockSettingsStore.get.getMockImplementation()!;
+					mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) =>
+						key === 'shellEnvVars' ? { MY_TOKEN: 'local' } : settings(key, fallback)
+					);
+					await handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId,
+						cwd: '',
+						sessionCustomEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						omitLocalEnv,
+					});
+					expect(mockProcessManager.spawn.mock.calls[0][0].shellEnvVars).toEqual({
+						...(omitLocalEnv ? {} : { MY_TOKEN: 'local' }),
+						CLAUDE_CONFIG_DIR: '/srv/.claude',
+					});
 				}
 			);
 			it('detaches after an unsuccessful PTY spawn without an exit event', async () => {

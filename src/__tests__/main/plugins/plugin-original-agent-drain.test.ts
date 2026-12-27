@@ -16,6 +16,7 @@ import { createPluginHeadlessAgentRunner } from '../../../main/plugins/plugin-he
 import { PluginMediaTools, MediaError } from '../../../main/plugins/plugin-media-tools';
 import { hasHeadlessAgentActivity } from '../../../main/utils/headless-agent-activity';
 import type { SessionInfo } from '../../../shared/types';
+import { FAKE_CHILD_PID } from '../../helpers/mockChildProcess';
 
 const native = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock('node:child_process', async (original) => ({
@@ -52,7 +53,7 @@ describe(
 			allowed = true;
 			vi.useFakeTimers();
 			child = Object.assign(new EventEmitter(), {
-				pid: undefined, // Do not let the stop ladder inspect any real process tree.
+				pid: FAKE_CHILD_PID, // Do not let the stop ladder inspect any real process tree.
 				exitCode: null,
 				signalCode: null,
 				stdin: new PassThrough(),

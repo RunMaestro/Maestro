@@ -1,63 +1,69 @@
 /**
- * CueSafetyAttention - the Safety tab's "Needs a decision" list.
+ * CueSafetyAttention - what Cue holds for the user, at the top of the Dashboard.
  *
- * One card per open item, each written as: what happened, why, what your
- * options are. Three kinds of item land here:
- * - a parked run (runtime escalation): Review & Allow in the escalation drawer,
- *   or keep it blocked right from the card;
- * - a delivery SusFactor quarantined: allow it once, or dismiss it;
- * - the SusFactor fail-open posture: switch it off, or accept the risk.
+ * One card per question, each written as: what happened, why, what your options
+ * are. Nothing is drawn when Cue holds nothing. Three kinds of item land here:
+ * - a job that wants full access: one approval covers all of its runs;
+ * - a delivery the injection check could not score, on a source that does not
+ *   send it again: Review & Allow in the escalation drawer;
+ * - a text the injection check held, with every automation it was held back
+ *   from: allow it once, or dismiss it (`CueQuarantineCard`).
+ *
+ * An item nobody answers leaves the list after `CUE_HELD_ITEM_TTL_MS` and stays
+ * blocked.
  */
 
-import { memo, useState } from 'react';
-import {
-	AlertTriangle,
-	ChevronDown,
-	ChevronRight,
-	ShieldAlert,
-	ShieldCheck,
-	Square,
-} from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
+import { Square } from 'lucide-react';
 import type {
 	CuePendingEscalationSummary,
 	CuePolicyViolation,
 } from '../../../../shared/cue/policy-contracts';
 import { getCuePolicyRule } from '../../../../shared/cue/policy-registry';
 import type { CueSusFactorBlock } from '../../../../main/cue/cue-db';
-import type { CueSusFactorActionResult } from '../../../../main/cue/policy/cue-policy-runtime';
-import type { CueSusFactorAllowRequest } from '../../../../main/preload/cuePolicy';
+import type {
+	CueEscalationResolveResult,
+	CueSusFactorActionResult,
+} from '../../../../main/cue/policy/cue-policy-runtime';
+import type {
+	CuePolicyAbortEscalationInput,
+	CuePolicyApproveEscalationInput,
+	CueSusFactorAllowRequest,
+	CueSusFactorDismissRequest,
+} from '../../../../main/preload/cuePolicy';
 import { formatRelativeTime } from '../../../../shared/formatters';
 import type { Theme } from '../../../types';
+import { useCueSafetyAction } from '../../../hooks/cue/useCueSafetyAction';
+import {
+	groupOpenQuarantines,
+	quarantineText,
+	readQuarantineDetails,
+} from '../../../utils/cueQuarantine';
+import {
+	groupPendingCueEscalations,
+	type CueEscalationGroup,
+} from '../../../utils/cueSafetyAttention';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { isCoarsePointer } from '../../../utils/touch';
+import { revealHiddenCharacters } from '../../../../shared/stringUtils';
 import { Spinner } from '../../ui/Spinner';
 import { CuePolicyRiskModal } from '../policy/CuePolicyRiskModal';
-import { formatRemainingTtl, formatSusFactorScore } from '../policy/policyUiHelpers';
-import { CopyCliButton, CuePolicyTierBadge, getPolicyTierMeta, useExpandableSet } from '../shared';
+import { formatSusFactorScore } from '../policy/policyUiHelpers';
+import { CopyCliButton, CueStatusBanner, useExpandableSet } from '../shared';
+import { CueQuarantineCard } from './CueQuarantineCard';
+import { CueSafetyCardLine } from './CueSafetyCardLine';
 
 /** The rule's plain title, falling back to its id for a rule this build does not know. */
 export function cuePolicyTitle(policyId: string): string {
 	return getCuePolicyRule(policyId)?.title ?? policyId;
 }
 
-function extractSusFactorSnippet(block: CueSusFactorBlock): string {
-	try {
-		const parsed = JSON.parse(block.eventJson) as Record<string, unknown>;
-		const payload = (parsed?.payload as Record<string, unknown> | undefined) ?? parsed;
-		const candidates = [
-			payload?.body,
-			payload?.comment,
-			payload?.title,
-			payload?.text,
-			payload?.message,
-		];
-		for (const c of candidates) {
-			if (typeof c === 'string' && c.trim().length > 0) {
-				return c.trim();
-			}
-		}
-		return JSON.stringify(payload, null, 2);
-	} catch {
-		return block.eventJson || block.itemRef;
-	}
+function describeQuarantine(block: CueSusFactorBlock): string {
+	return `It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`;
+}
+
+function quarantineAllowCommand(block: CueSusFactorBlock): string {
+	return `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
 }
 
 function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
@@ -86,7 +92,7 @@ function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
 		remediation: {
 			summary:
 				'Inspect the flagged excerpt before allowing once, or dismiss to keep this delivery quarantined.',
-			cliCommand: `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`,
+			cliCommand: quarantineAllowCommand(block),
 		},
 	};
 }
@@ -94,60 +100,49 @@ function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
 export interface CueSafetyAttentionProps {
 	theme: Theme;
 	nowMs: number;
-	webDesktop: boolean;
-	/** Min-height / padding classes for a button, sized for the pointer in use. */
-	buttonClass: string;
-	/** Pending escalations, most severe first. */
 	escalations: CuePendingEscalationSummary[];
-	/** Quarantined deliveries that are neither allowed nor dismissed. */
 	susFactorBlocks: CueSusFactorBlock[];
-	/** True while the fail-open warning is open (active and not accepted). */
-	showFailOpen: boolean;
-	/** Key of the action in flight, shared with the rest of the tab. */
-	busyKey: string | null;
+	/** Open the escalation drawer on one parked run (its Review & Allow flow). */
 	onReviewEscalation: (escalationId: string) => void;
-	onKeepEscalationBlocked: (escalation: CuePendingEscalationSummary) => void;
+	onApproveEscalation: (
+		input: CuePolicyApproveEscalationInput
+	) => Promise<CueEscalationResolveResult>;
+	onAbortEscalation: (input: CuePolicyAbortEscalationInput) => Promise<CueEscalationResolveResult>;
 	onAllowSusFactorBlock: (input: CueSusFactorAllowRequest) => Promise<CueSusFactorActionResult>;
-	onDismissSusFactorBlock: (block: CueSusFactorBlock) => void;
-	onSwitchToBalanced: () => void;
-	onAcceptFailOpen: () => void;
+	onDismissSusFactorBlock: (input: CueSusFactorDismissRequest) => Promise<CueSusFactorActionResult>;
+	/** Test/caller override for `isWebDesktop()`. */
 	webDesktopOverride?: boolean;
-}
-
-function CardLine({ theme, label, text }: { theme: Theme; label: string; text: string }) {
-	return (
-		<div className="flex gap-2 text-xs">
-			<span className="shrink-0 w-24 font-medium" style={{ color: theme.colors.textDim }}>
-				{label}
-			</span>
-			<span className="min-w-0" style={{ color: theme.colors.textMain }}>
-				{text}
-			</span>
-		</div>
-	);
 }
 
 function CueSafetyAttentionInner({
 	theme,
 	nowMs,
-	webDesktop,
-	buttonClass,
 	escalations,
 	susFactorBlocks,
-	showFailOpen,
-	busyKey,
 	onReviewEscalation,
-	onKeepEscalationBlocked,
+	onApproveEscalation,
+	onAbortEscalation,
 	onAllowSusFactorBlock,
 	onDismissSusFactorBlock,
-	onSwitchToBalanced,
-	onAcceptFailOpen,
 	webDesktopOverride,
 }: CueSafetyAttentionProps) {
-	const { expanded: expandedBlockKeys, toggle: toggleBlockRow } = useExpandableSet();
+	const { expanded: expandedQuarantines, toggle: toggleQuarantine } = useExpandableSet();
 	const [reviewingBlock, setReviewingBlock] = useState<CueSusFactorBlock | null>(null);
+	const { busyKey, actionError, setActionError, runAction } = useCueSafetyAction();
 
-	const total = escalations.length + susFactorBlocks.length + (showFailOpen ? 1 : 0);
+	const webDesktop = webDesktopOverride ?? isWebDesktop();
+	const escalationGroups = useMemo(() => groupPendingCueEscalations(escalations), [escalations]);
+	const quarantineGroups = useMemo(
+		() => groupOpenQuarantines(susFactorBlocks, nowMs),
+		[susFactorBlocks, nowMs]
+	);
+
+	const total = escalationGroups.length + quarantineGroups.length;
+	if (total === 0 && !actionError && !reviewingBlock) return null;
+
+	const buttonClass = isCoarsePointer()
+		? 'min-h-[44px] px-3 py-2 text-xs whitespace-nowrap'
+		: 'px-2.5 py-1 text-xs whitespace-nowrap';
 	const primaryButton = `${buttonClass} inline-flex items-center gap-1 rounded font-semibold transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`;
 	const secondaryButton = `${buttonClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`;
 	const secondaryStyle = {
@@ -155,317 +150,187 @@ function CueSafetyAttentionInner({
 		borderColor: theme.colors.border,
 		color: theme.colors.textMain,
 	};
-	const desktopOnlyTitle = 'Grant on Desktop or via local maestro-cli';
+
+	const handleAllowJob = ({ key, escalations: [newest] }: CueEscalationGroup) =>
+		void runAction(`allow:${key}`, 'Could not allow this job', () =>
+			onApproveEscalation({
+				escalationId: newest.escalationId,
+				correlationToken: newest.correlationToken,
+				scope: 'subscription',
+				reason: 'Allowed full access from the Cue Dashboard',
+			})
+		);
+
+	const handleKeepBlocked = (group: CueEscalationGroup) =>
+		void runAction(`keep-blocked:${group.key}`, 'Could not stop the held run', async () => {
+			for (const escalation of group.escalations) {
+				await onAbortEscalation({
+					escalationId: escalation.escalationId,
+					correlationToken: escalation.correlationToken,
+					reason: 'Kept blocked from the Cue Dashboard',
+				});
+			}
+		});
+
+	const handleDismissQuarantine = (key: string, blocks: CueSusFactorBlock[]) => {
+		if (webDesktop) return;
+		const failureMessage = 'Could not dismiss the held text';
+		void runAction(key, failureMessage, async () => {
+			for (const block of blocks) {
+				const result = await onDismissSusFactorBlock({
+					subscriptionId: block.subscriptionId,
+					contentHash: block.contentHash,
+					reason: 'Dismissed from the Cue Dashboard',
+				});
+				if (!result.ok) throw new Error(result.error ?? failureMessage);
+			}
+		});
+	};
 
 	return (
-		<section className="space-y-2.5" aria-label="Needs a decision">
-			<h3
-				className="text-xs font-bold uppercase tracking-wider"
-				style={{ color: theme.colors.textDim }}
-			>
-				Needs a decision ({total})
-			</h3>
-
-			{total === 0 ? (
-				<div
-					className="rounded-lg border px-4 py-3.5 flex items-center gap-2.5 text-xs"
-					style={{
-						backgroundColor: `${theme.colors.success}10`,
-						borderColor: `${theme.colors.success}40`,
-						color: theme.colors.textMain,
-					}}
-					data-testid="cue-safety-all-clear"
+		<section className="space-y-2.5 select-text" aria-label="Waiting for you">
+			{total > 0 && (
+				<h3
+					className="text-xs font-bold uppercase tracking-wider"
+					style={{ color: theme.colors.textDim }}
 				>
-					<ShieldCheck className="w-4 h-4 shrink-0" style={{ color: theme.colors.success }} />
-					<span>All clear. Nothing is paused, quarantined, or waiting on you.</span>
-				</div>
-			) : (
-				<div className="space-y-2" data-testid="cue-safety-attention-list">
-					{escalations.map((escalation) => {
-						const tierColor = getPolicyTierMeta(escalation.tier, theme, {
-							tier1Color: 'accent',
-						}).color;
-						const { violation } = escalation;
-						const isBlocking = busyKey === `keep-blocked:${escalation.escalationId}`;
-						return (
-							<div
-								key={escalation.escalationId}
-								className="rounded-lg border px-3.5 py-3 space-y-2"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: `${tierColor}60`,
-								}}
-								data-testid={`cue-safety-escalation-${escalation.escalationId}`}
-							>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div className="flex flex-wrap items-center gap-2 min-w-0">
-										<CuePolicyTierBadge tier={escalation.tier} theme={theme} tier1Color="accent" />
-										<span
-											className="text-sm font-semibold"
-											style={{ color: theme.colors.textMain }}
-										>
-											&ldquo;{escalation.subscriptionName}&rdquo; is paused
-										</span>
-										{escalation.pipelineName && (
-											<span className="text-xs" style={{ color: theme.colors.textDim }}>
-												in {escalation.pipelineName}
-											</span>
-										)}
-									</div>
-									<span
-										className="text-2xs tabular-nums shrink-0"
-										style={{ color: theme.colors.textDim }}
-										title="A paused run that gets no decision is stopped when this runs out"
-									>
-										Paused {formatRelativeTime(escalation.createdAt)} · stops on its own in{' '}
-										{formatRemainingTtl(escalation.expiresAt, nowMs)}
-									</span>
-								</div>
+					Waiting for you ({total})
+				</h3>
+			)}
 
-								<div className="space-y-1">
-									<CardLine theme={theme} label="Why" text={violation.message} />
-									{violation.blastRadius.summary && (
-										<CardLine
-											theme={theme}
-											label="If you allow it"
-											text={violation.blastRadius.summary}
-										/>
-									)}
-									{violation.remediation.summary && (
-										<CardLine
-											theme={theme}
-											label="Safer option"
-											text={violation.remediation.summary}
-										/>
-									)}
-								</div>
+			{actionError && (
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
+					role="alert"
+					testId="cue-safety-action-error"
+					action={
+						<button
+							type="button"
+							onClick={() => setActionError(null)}
+							className="underline cursor-pointer"
+						>
+							Dismiss
+						</button>
+					}
+				>
+					{actionError}
+				</CueStatusBanner>
+			)}
 
-								<div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-									<div className="flex flex-wrap items-center gap-1.5 select-none">
-										<button
-											type="button"
-											disabled={busyKey !== null}
-											onClick={() => onReviewEscalation(escalation.escalationId)}
-											className={primaryButton}
-											style={{
-												backgroundColor: theme.colors.accent,
-												color: theme.colors.accentForeground,
-											}}
-											data-testid={`cue-safety-review-${escalation.escalationId}`}
-										>
-											Review &amp; Allow...
-										</button>
-										<button
-											type="button"
-											disabled={busyKey !== null}
-											onClick={() => onKeepEscalationBlocked(escalation)}
-											className={secondaryButton}
-											style={secondaryStyle}
-											title="Stop this paused run. Nothing is dispatched."
-											data-testid={`cue-safety-keep-blocked-${escalation.escalationId}`}
-										>
-											{isBlocking ? (
-												<Spinner size={12} decorative />
-											) : (
-												<Square className="w-3 h-3" aria-hidden="true" />
-											)}
-											{escalation.tier === 1 ? 'Stop' : 'Keep Blocked'}
-										</button>
-									</div>
-									<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-										Rule: {cuePolicyTitle(escalation.policyId)}{' '}
-										<span className="font-mono">({escalation.policyId})</span>
-									</span>
-								</div>
-							</div>
-						);
-					})}
-
-					{susFactorBlocks.map((block) => {
-						const key = `${block.subscriptionId}:${block.contentHash}`;
-						const isExpanded = expandedBlockKeys.has(key);
-						const snippet = extractSusFactorSnippet(block);
-						const cliCmd = `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
-						const isDismissing = busyKey === `sf-dismiss:${key}`;
-						return (
-							<div
-								key={key}
-								className="rounded-lg border px-3.5 py-3 space-y-2 text-xs"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: `${theme.colors.warning}60`,
-								}}
-								data-testid={`susfactor-block-${block.contentHash}`}
-							>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div className="flex flex-wrap items-center gap-2 min-w-0">
-										<span
-											className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold shrink-0"
-											style={{
-												backgroundColor: `${theme.colors.warning}18`,
-												color: theme.colors.warning,
-											}}
-										>
-											<ShieldAlert className="w-3 h-3" aria-hidden="true" />
-											QUARANTINED
-										</span>
-										<span
-											className="text-sm font-semibold"
-											style={{ color: theme.colors.textMain }}
-										>
-											{block.itemRef} was held back from &ldquo;{block.subscriptionName}&rdquo;
-										</span>
-									</div>
-									<span
-										className="text-2xs tabular-nums shrink-0"
-										style={{ color: theme.colors.textDim }}
-									>
-										{formatRelativeTime(block.blockedAt)}
-									</span>
-								</div>
-
-								<CardLine
-									theme={theme}
-									label="Why"
-									text={`It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`}
-								/>
-
-								<div>
-									<button
-										type="button"
-										aria-expanded={isExpanded}
-										onClick={() => toggleBlockRow(key)}
-										className="inline-flex items-center gap-1 text-2xs font-medium cursor-pointer select-none"
-										style={{ color: theme.colors.textDim }}
-									>
-										{isExpanded ? (
-											<ChevronDown className="w-3 h-3" />
-										) : (
-											<ChevronRight className="w-3 h-3" />
-										)}
-										{isExpanded ? 'Hide flagged snippet' : 'Inspect flagged snippet'}
-									</button>
-									{isExpanded ? (
-										<pre
-											className="mt-1.5 rounded p-2 font-mono text-2xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto"
-											style={{
-												backgroundColor: theme.colors.bgMain,
-												color: theme.colors.textMain,
-											}}
-										>
-											{snippet}
-										</pre>
-									) : (
-										<div
-											className="mt-1 truncate font-mono text-2xs"
-											style={{ color: theme.colors.textDim }}
-										>
-											&ldquo;{snippet.slice(0, 140)}&rdquo;
-										</div>
-									)}
-								</div>
-
-								<div className="flex flex-wrap items-center gap-1.5 select-none">
-									<button
-										type="button"
-										disabled={webDesktop || busyKey !== null}
-										onClick={() => setReviewingBlock(block)}
-										className={primaryButton}
-										style={{
-											backgroundColor: theme.colors.accent,
-											color: theme.colors.accentForeground,
-										}}
-										title={
-											webDesktop ? desktopOnlyTitle : 'Inspect full blast radius and allow once'
-										}
-										data-testid={`susfactor-allow-${block.contentHash}`}
-									>
-										Allow Once...
-									</button>
-									<button
-										type="button"
-										disabled={webDesktop || busyKey !== null}
-										onClick={() => onDismissSusFactorBlock(block)}
-										className={secondaryButton}
-										style={secondaryStyle}
-										title={webDesktop ? desktopOnlyTitle : 'Keep it blocked and clear it from here'}
-										data-testid={`susfactor-dismiss-${block.contentHash}`}
-									>
-										{isDismissing && <Spinner size={12} decorative />}
-										Dismiss
-									</button>
-									{webDesktop && <CopyCliButton command={cliCmd} theme={theme} size="2xs" />}
-								</div>
-							</div>
-						);
-					})}
-
-					{showFailOpen && (
+			<div className="space-y-2" data-testid="cue-safety-attention-list">
+				{escalationGroups.map((group) => {
+					const [escalation] = group.escalations;
+					const { violation } = escalation;
+					const runs = group.escalations.length;
+					const isAllowing = busyKey === `allow:${group.key}`;
+					const isBlocking = busyKey === `keep-blocked:${group.key}`;
+					const cliCommand = violation.remediation.cliCommand;
+					// The web client may not grant an elevated approval.
+					const cannotAllow = webDesktop && escalation.tier >= 2;
+					return (
 						<div
-							role="alert"
+							key={group.key}
 							className="rounded-lg border px-3.5 py-3 space-y-2"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
-								borderColor: `${theme.colors.error}60`,
+								borderColor: theme.colors.border,
 							}}
-							data-testid="cue-safety-failopen-card"
+							data-testid={`cue-safety-escalation-${escalation.escalationId}`}
 						>
-							<div className="flex flex-wrap items-center gap-2">
-								<span
-									className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold shrink-0"
-									style={{
-										backgroundColor: `${theme.colors.error}18`,
-										color: theme.colors.error,
-									}}
-								>
-									<AlertTriangle className="w-3 h-3" aria-hidden="true" />
-									FAIL-OPEN
-								</span>
+							<div className="flex flex-wrap items-center justify-between gap-2">
 								<span className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-									Unscreened external events are allowed to run
+									{group.coversJob ? (
+										<>&ldquo;{escalation.subscriptionName}&rdquo; needs full access</>
+									) : (
+										<>&ldquo;{escalation.subscriptionName}&rdquo; holds a delivery</>
+									)}
+								</span>
+								<span className="text-2xs shrink-0" style={{ color: theme.colors.textDim }}>
+									{runs > 1 ? `${runs} runs wait, newest ` : 'Held '}
+									{formatRelativeTime(escalation.createdAt)}
 								</span>
 							</div>
-							<CardLine
-								theme={theme}
-								label="Why"
-								text="Your preset lets an external trigger (a pull request, an issue, a webhook) run when the prompt-injection detector gives no verdict."
-							/>
-							<CardLine
-								theme={theme}
-								label="Safer option"
-								text="Balanced pauses those events and asks you instead."
-							/>
-							{!webDesktop && (
-								<div className="flex flex-wrap items-center gap-1.5 select-none">
+
+							<div className="space-y-1">
+								<CueSafetyCardLine theme={theme} label="Why">
+									{violation.message}
+								</CueSafetyCardLine>
+								{group.coversJob ? (
+									<CueSafetyCardLine theme={theme} label="If you allow it">
+										This job runs without permission prompts from now on. Cue asks again only when
+										its trigger or access changes.
+									</CueSafetyCardLine>
+								) : (
+									violation.blastRadius.summary && (
+										<CueSafetyCardLine theme={theme} label="If you allow it">
+											{violation.blastRadius.summary}
+										</CueSafetyCardLine>
+									)
+								)}
+							</div>
+
+							<div className="flex flex-wrap items-center gap-1.5 pt-0.5 select-none">
+								{cannotAllow ? (
+									cliCommand && <CopyCliButton command={cliCommand} theme={theme} />
+								) : (
 									<button
 										type="button"
-										disabled={busyKey !== null}
-										onClick={onSwitchToBalanced}
+										disabled={busyKey !== null || violation.enterpriseLocked}
+										onClick={() =>
+											group.coversJob
+												? handleAllowJob(group)
+												: onReviewEscalation(escalation.escalationId)
+										}
 										className={primaryButton}
 										style={{
 											backgroundColor: theme.colors.accent,
 											color: theme.colors.accentForeground,
 										}}
-										data-testid="cue-safety-failopen-switch"
+										data-testid={`cue-safety-review-${escalation.escalationId}`}
 									>
-										Switch to Balanced
+										{isAllowing && <Spinner size={12} decorative />}
+										{group.coversJob ? 'Allow This Job' : 'Review & Allow...'}
 									</button>
-									<button
-										type="button"
-										onClick={onAcceptFailOpen}
-										className={secondaryButton}
-										style={secondaryStyle}
-										title="Keep fail-open and stop warning about it"
-										data-testid="cue-safety-failopen-accept"
-									>
-										Accept Risk
-									</button>
-								</div>
-							)}
+								)}
+								<button
+									type="button"
+									disabled={busyKey !== null}
+									onClick={() => handleKeepBlocked(group)}
+									className={secondaryButton}
+									style={secondaryStyle}
+									title="Drop what is held. Nothing runs."
+									data-testid={`cue-safety-keep-blocked-${escalation.escalationId}`}
+								>
+									{isBlocking ? (
+										<Spinner size={12} decorative />
+									) : (
+										<Square className="w-3 h-3" aria-hidden="true" />
+									)}
+									Keep Blocked
+								</button>
+							</div>
 						</div>
-					)}
-				</div>
-			)}
+					);
+				})}
+
+				{quarantineGroups.map((group) => (
+					<CueQuarantineCard
+						key={group.key}
+						theme={theme}
+						group={group}
+						why={describeQuarantine(group.blocks[0])}
+						expanded={expandedQuarantines.has(group.key)}
+						onToggleExpanded={() => toggleQuarantine(group.key)}
+						webDesktop={webDesktop}
+						buttonClass={buttonClass}
+						busyKey={busyKey}
+						allowCommand={quarantineAllowCommand}
+						onAllow={setReviewingBlock}
+						onDismiss={handleDismissQuarantine}
+					/>
+				))}
+			</div>
 
 			{reviewingBlock && (
 				<CuePolicyRiskModal
@@ -476,14 +341,15 @@ function CueSafetyAttentionInner({
 						score: reviewingBlock.score,
 						threshold: reviewingBlock.threshold,
 						detectorSource: reviewingBlock.eventType,
-						snippet: extractSusFactorSnippet(reviewingBlock),
+						snippet: revealHiddenCharacters(quarantineText(readQuarantineDetails(reviewingBlock)))
+							.text,
 					}}
 					webDesktopOverride={webDesktopOverride}
 					onConfirm={async (requests) => {
 						await onAllowSusFactorBlock({
 							subscriptionId: reviewingBlock.subscriptionId,
 							contentHash: reviewingBlock.contentHash,
-							reason: requests[0]?.reason ?? 'Allowed once from Cue Safety Quarantine',
+							reason: requests[0]?.reason ?? 'Allowed once from the Cue Dashboard',
 							dispatch: true,
 						});
 						setReviewingBlock(null);

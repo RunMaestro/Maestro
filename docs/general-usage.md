@@ -504,7 +504,7 @@ The queue belongs to the agent, not to the tab, so concurrency follows these rul
 | A message in read-only mode                         | Its own tab is idle                                         | Its own tab               |
 | A [Force Send](#force-send) or Forced Parallel Send | Its own tab is idle                                         | Its own tab               |
 
-So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too. When a queued write-mode message waits only because a different tab is working, its card carries a **WAITING FOR OTHER TAB** badge; hover it to see which tab. Read-only messages never show that badge.
+So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too.
 
 Each queued item has a row of controls (hover reveals them, and they stay visible while you work):
 
@@ -588,7 +588,7 @@ Every card here also carries a **Send Now** button, which runs that one item imm
 
 ### Draft Messages review
 
-A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu, or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
+A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
 
 The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
 
@@ -924,12 +924,12 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 #### When Each Message Is Sent
 
-The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type and send straight to the agent.
+The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type, sent at once or queued.
 
 | How the turn starts                            | New Session Message            | Nudge Message |
 | ---------------------------------------------- | ------------------------------ | ------------- |
 | Message typed to an idle agent                 | First turn of a new tab        | Every message |
-| Message typed while the agent is busy (queued) | First turn of a new tab        | No            |
+| Message typed while the agent is busy (queued) | First turn of a new tab        | Every message |
 | Slash command                                  | First turn of a new tab        | No            |
 | `maestro-cli dispatch`, a snooze wake prompt   | First turn of a new tab        | No            |
 | `maestro-cli send`                             | Every send without `--session` | No            |

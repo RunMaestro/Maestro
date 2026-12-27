@@ -67,7 +67,9 @@ export function buildShellCommand(command: string, args: string[]): string {
  * - ` (command substitution)
  * - \ (escape character)
  * - " (quote terminator)
- * - ! (history expansion in some shells)
+ *
+ * `!` is left alone: every shell this text reaches is non-interactive, where
+ * history expansion is off and a `\!` in double quotes keeps its backslash.
  *
  * Use this when the outer command needs double quotes (e.g., for $SHELL expansion)
  * but the inner content should be treated literally.
@@ -80,8 +82,7 @@ export function shellEscapeForDoubleQuotes(str: string): string {
 		.replace(/\\/g, '\\\\') // Escape backslashes first
 		.replace(/"/g, '\\"') // Escape double quotes
 		.replace(/\$/g, '\\$') // Escape dollar signs
-		.replace(/`/g, '\\`') // Escape backticks
-		.replace(/!/g, '\\!'); // Escape history expansion
+		.replace(/`/g, '\\`'); // Escape backticks
 }
 
 /**
@@ -121,10 +122,9 @@ export function shellEscapeRemotePath(remotePath: string): string {
 }
 
 /**
- * `"$HOME/rest"`, with `rest` kept byte for byte. Inside double quotes a
- * non-interactive shell (the `bash -s` an SSH run executes) keeps the
- * backslash of `\!`, so a `!` in `rest` would add a stray `\` to the name.
- * Such a remainder is single-quoted after the expandable `"$HOME"` instead.
+ * `"$HOME/rest"`, with `rest` kept byte for byte. A `!` has no escape that every
+ * shell drops inside double quotes, so a remainder with one is single-quoted
+ * after the expandable `"$HOME"` instead.
  */
 function homeRelative(rest: string): string {
 	if (rest.includes('!')) return `"$HOME"${shellEscape(`/${rest}`)}`;

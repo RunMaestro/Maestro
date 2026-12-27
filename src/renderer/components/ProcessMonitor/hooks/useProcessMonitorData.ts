@@ -31,9 +31,10 @@ export function useProcessMonitorData(): UseProcessMonitorDataResult {
 			setIsRefreshing(true);
 		}
 		try {
-			const processes = showRefresh
-				? await window.maestro.process.getActiveProcesses({ bypassCache: true })
-				: await window.maestro.process.getActiveProcesses();
+			const processes = await window.maestro.process.getActiveProcesses({
+				includeUsage: true,
+				...(showRefresh ? { bypassCache: true } : {}),
+			});
 			setActiveProcesses(processes);
 		} catch (error) {
 			logger.error('Failed to fetch active processes:', undefined, error);

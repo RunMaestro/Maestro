@@ -668,7 +668,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 						className="flex items-center gap-2 px-3 py-2 rounded text-sm font-medium transition-colors"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						<Plus className="w-4 h-4" />

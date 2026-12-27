@@ -272,7 +272,11 @@ export function GroupChatPanel({
 				/>
 			)}
 
-			<WorkflowStageStrip theme={theme} groupChatId={groupChat.id} />
+			<WorkflowStageStrip
+				theme={theme}
+				groupChatId={groupChat.id}
+				participants={groupChat.participants.map((participant) => participant.name)}
+			/>
 
 			<GroupChatInput
 				theme={theme}

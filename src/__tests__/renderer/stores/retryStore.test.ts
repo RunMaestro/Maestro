@@ -44,6 +44,7 @@ import {
 	noteOutageCutReply,
 	withSleepContinuation,
 	SLEEP_CONTINUATION_NOTE,
+	retryStartupOutagesNow,
 } from '../../../renderer/stores/retryStore';
 import {
 	registerContextCompactionSpawner,
@@ -57,6 +58,7 @@ import {
 	updateSessionWith,
 } from '../../../renderer/stores/sessionStore';
 import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
+import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import {
@@ -1017,6 +1019,33 @@ describe('cancel and settle transitions', () => {
 });
 
 describe('noteDispatch supersession', () => {
+	it('takes a freshly dispatched tab off the auth outage roster', () => {
+		useAuthOutageStore.setState({
+			outages: {
+				'claude-code': {
+					providerKey: 'claude-code',
+					toolType: 'claude-code',
+					message: 'expired',
+					startedAt: 1,
+					blocked: [{ sessionId: 'sess-auth', tabIds: ['tab-1', 'tab-2'] }],
+					fromPipeline: false,
+					initiatedBy: 'failure',
+				},
+			},
+		});
+
+		noteDispatch(
+			'sess-auth',
+			{ id: 'again', timestamp: 2, tabId: 'tab-1', type: 'message', text: 'hi' },
+			deps
+		);
+
+		expect(useAuthOutageStore.getState().outages['claude-code'].blocked).toEqual([
+			{ sessionId: 'sess-auth', tabIds: ['tab-2'] },
+		]);
+		useAuthOutageStore.setState({ outages: {} });
+	});
+
 	it('a fresh dispatch (new item id) cancels a pending scheduled retry', () => {
 		setupSession('s13', 't1');
 		seedSnapshot('s13', 't1');
@@ -2946,6 +2975,76 @@ describe('scheduleHarnessRulesRetry', () => {
 
 		vi.advanceTimersByTime(0);
 		expect(resumer).toHaveBeenCalledWith('hr5');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+});
+
+// An ended login that maestro-p could not name fails as a startup timeout, so its message sat in a
+// backoff of up to 30 minutes after the sign-in that fixed it.
+describe('startup retries once the account works again', () => {
+	const neverBegan = () =>
+		err({
+			type: 'network_error',
+			message: 'Claude Code started but never began the turn after the prompt was sent.',
+			parsedJson: { type: 'result', is_error: true, error: 'first_byte_timeout' },
+		});
+
+	/** `waiting` has a failed turn in backoff; `working` runs a turn begun at `turnStartedAt`. */
+	function setupPair(turnStartedAt: number, workingOverrides = {}) {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'waiting', aiTabs: [createMockAITab({ id: 't1' })] }),
+				createMockSession({
+					id: 'working',
+					aiTabs: [createMockAITab({ id: 't2', thinkingStartTime: turnStartedAt })],
+					...workingOverrides,
+				}),
+			],
+		} as any);
+		seedSnapshot('waiting', 't1');
+		expect(scheduleRetryForError('waiting', 't1', neverBegan())).toBe(true);
+	}
+
+	it('sends the message at the sign-in, not at the end of its backoff', () => {
+		setupPair(NOW);
+
+		expect(retryStartupOutagesNow(new Set(['working']))).toBe(0);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+
+		expect(retryStartupOutagesNow(new Set(['waiting']))).toBe(1);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves a provider overload on its backoff', () => {
+		setupSession('busy', 't1');
+		seedSnapshot('busy', 't1');
+		scheduleRetryForError('busy', 't1', overload());
+
+		expect(retryStartupOutagesNow(new Set(['busy']))).toBe(0);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('sends it when a later turn on the same account produces output, once per outage', () => {
+		setupPair(NOW + 1000);
+
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+
+		// It failed again, so the account was not the cause: the backoff stands.
+		scheduleRetryForError('waiting', 't1', neverBegan());
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('takes no proof from a turn that was already running when the outage began', () => {
+		setupPair(NOW - 1000);
+		noteRetryProgress('working', 't2');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
+	it('takes no proof from another account', () => {
+		setupPair(NOW + 1000, { customEnvVars: { CLAUDE_CONFIG_DIR: '/home/u/.claude-work' } });
+		noteRetryProgress('working', 't2');
 		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 });

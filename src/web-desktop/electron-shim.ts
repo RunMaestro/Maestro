@@ -71,6 +71,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:statusSummaryBatch',
 	'git:tags',
 	'git:worktreeInfo',
+	'git:worktreeRemovalStatus',
 	'groupChat:load',
 	'history:reload',
 	'images:resolve',

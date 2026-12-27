@@ -273,3 +273,96 @@ describe('ompWorkbench:refreshExternalSession account & binding resolution', () 
 		expect(mockBroadcastBridgeEvent).not.toHaveBeenCalled();
 	});
 });
+
+describe('evaluateHostDeletePathSafety core enforcement', () => {
+	it('blocks protected roots, home dirs, and shared agent folders even when ompWorkbench is off', async () => {
+		const { evaluateHostDeletePathSafety } =
+			await import('../../../../main/ipc/handlers/ompWorkbench');
+		const os = await import('os');
+		const path = await import('path');
+
+		const settingsStore = createMemoryStore({
+			encoreFeatures: { ompWorkbench: false },
+		} as unknown as Record<string, unknown>) as unknown as Store<MaestroSettings>;
+		const sharedDir = path.join(os.tmpdir(), 'maestro-shared-project');
+		const sessionsStore = createMemoryStore({
+			sessions: [
+				{ id: 'agent-a', cwd: sharedDir, projectRoot: sharedDir },
+				{ id: 'agent-b', cwd: sharedDir, projectRoot: sharedDir },
+			],
+		} as unknown as Record<string, unknown>) as unknown as Store<SessionsData>;
+
+		expect(
+			evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+				targetPath: '/',
+				sessionId: 'agent-a',
+			}).allowed
+		).toBe(false);
+		expect(
+			evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+				targetPath: os.homedir(),
+				sessionId: 'agent-a',
+			}).allowed
+		).toBe(false);
+		expect(
+			evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+				targetPath: sharedDir,
+				sessionId: 'agent-a',
+			}).allowed
+		).toBe(false);
+
+		// Standalone non-worktree directory is allowed when ompWorkbench is off
+		const isolatedDir = path.join(os.tmpdir(), 'maestro-isolated-scratch');
+		expect(
+			evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+				targetPath: isolatedDir,
+				sessionId: 'agent-c',
+				isWorktreeChild: false,
+			}).allowed
+		).toBe(true);
+
+		// Strict worktree-only restriction applies when ompWorkbench + deletePathGuards are enabled
+		const strictSettings = createMemoryStore({
+			encoreFeatures: { ompWorkbench: true },
+			ompWorkbenchSettings: { deletePathGuards: true },
+		} as unknown as Record<string, unknown>) as unknown as Store<MaestroSettings>;
+		expect(
+			evaluateHostDeletePathSafety(strictSettings, sessionsStore, {
+				targetPath: isolatedDir,
+				sessionId: 'agent-c',
+				isWorktreeChild: false,
+			}).allowed
+		).toBe(false);
+	});
+
+	it.each([
+		['linux', true],
+		['darwin', false],
+	] as const)(
+		'compares agent directories the way a %s file system does',
+		async (platform, allowed) => {
+			const { evaluateHostDeletePathSafety } =
+				await import('../../../../main/ipc/handlers/ompWorkbench');
+			const os = await import('os');
+			const path = await import('path');
+			const settingsStore = createMemoryStore({
+				encoreFeatures: { ompWorkbench: false },
+			} as unknown as Record<string, unknown>) as unknown as Store<MaestroSettings>;
+			const cwd = path.join(os.tmpdir(), 'maestro-case', 'Repo');
+			const sessionsStore = createMemoryStore({
+				sessions: [{ id: 'agent-a', cwd }],
+			} as unknown as Record<string, unknown>) as unknown as Store<SessionsData>;
+			const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+			try {
+				expect(
+					evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+						targetPath: path.join(os.tmpdir(), 'maestro-case', 'repo'),
+						sessionId: 'agent-b',
+					}).allowed
+				).toBe(allowed);
+			} finally {
+				platformSpy.mockRestore();
+			}
+		}
+	);
+});

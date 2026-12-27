@@ -29,6 +29,7 @@ import {
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { GrokCommandDiscoveryResult } from '../agents/grok-skills';
 import type { CodexUsageSnapshot } from '../stores/codexUsageStore';
+import type { AntigravityUsageSnapshot } from '../../shared/antigravityUsage';
 import type {
 	CodexResetCreditConsumeResult,
 	CodexResetCreditsDetail,
@@ -472,6 +473,17 @@ export function createAgentsApi() {
 		 */
 		refreshCodexUsageSnapshots: (): Promise<{ refreshed: number }> =>
 			ipcRenderer.invoke('codex:usage:refresh-all'),
+
+		/**
+		 * READ: the plan quota this computer's Antigravity login last reported,
+		 * keyed by agy's state directory.
+		 */
+		getAntigravityUsageSnapshots: (): Promise<Record<string, AntigravityUsageSnapshot>> =>
+			ipcRenderer.invoke('agents:getAntigravityUsageSnapshots'),
+
+		/** Run `agy usage` again on main; pull the snapshots afterwards. */
+		refreshAntigravityUsageSnapshots: (): Promise<{ refreshed: number }> =>
+			ipcRenderer.invoke('antigravity:usage:refresh-all'),
 
 		/**
 		 * Every account dir for a provider with who is signed into it, for the

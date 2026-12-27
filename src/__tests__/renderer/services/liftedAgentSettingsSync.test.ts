@@ -222,6 +222,43 @@ describe('services/liftedAgentSettingsSync', () => {
 			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]).toBeUndefined();
 		});
 
+		it('clears tab-name take-host resolutions and converged resolutions so future edits push cleanly', async () => {
+			showPeer(hostAgent({ aiTabs: [{ id: 'tab-1', name: 'Host Tab' }] }));
+			showPointer({ aiTabs: [createMockAITab({ id: 'tab-1', name: 'Local Tab' })] });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]?.conflicts).toEqual(
+				expect.arrayContaining([expect.objectContaining({ id: 'tab:tab-1:name' })])
+			);
+
+			useHostedAgentSettingsStore.getState().resolve(KEY, 'tab:tab-1:name', { take: 'host' });
+			await pass();
+			expect(pointer().aiTabs[0].name).toBe('Host Tab');
+			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toBeUndefined();
+
+			// A resolution left for a field that has already converged is also cleared.
+			useHostedAgentSettingsStore.getState().resolve(KEY, 'nudgeMessage', { take: 'host' });
+			showPeer(hostAgent({ aiTabs: [{ id: 'tab-1', name: 'Host Tab' }] }));
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toBeUndefined();
+		});
+
+		it('keeps a pick for a secret env key the host does not hold, which was not compared', async () => {
+			const id = 'env:API_TOKEN';
+			showPeer(hostAgent());
+			showPointer({ customEnvVars: { API_TOKEN: 'mine' } });
+			useHostedAgentSettingsStore.getState().resolve(KEY, id, { take: 'local' });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			const kept = useHostedAgentSettingsStore.getState().resolutions;
+			expect(kept[KEY]).toEqual({ [id]: { take: 'local' } });
+
+			// The kept pick is not written again, so it does not wake the sync over and over.
+			await pass();
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().resolutions).toBe(kept);
+		});
+
 		it('brings the host value back, with a toast, when the host refuses', async () => {
 			act$.mockResolvedValue({ ok: false, error: 'Peer "box": bad value', code: 'invalid' });
 			showPeer(hostAgent());

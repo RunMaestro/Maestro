@@ -5,7 +5,7 @@
  * second Escape then reaches the modal.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { FilterableSelect } from '../../../../renderer/components/ui/FilterableSelect';
@@ -19,18 +19,21 @@ const options = [
 ];
 
 function Host({ onModalEscape }: { onModalEscape: () => void }) {
-	useModalLayer(100, 'Host modal', onModalEscape);
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(100, 'Host modal', onModalEscape, { containerRef });
 	const [value, setValue] = useState<string | null>('a1');
 	return (
-		<FilterableSelect
-			theme={mockTheme}
-			options={options}
-			value={value}
-			onChange={setValue}
-			ariaLabel="Agent"
-			testId="picker"
-			layerPriority={101}
-		/>
+		<div ref={containerRef}>
+			<FilterableSelect
+				theme={mockTheme}
+				options={options}
+				value={value}
+				onChange={setValue}
+				ariaLabel="Agent"
+				testId="picker"
+				layerPriority={101}
+			/>
+		</div>
 	);
 }
 

@@ -20,6 +20,7 @@ import {
 
 import * as crypto from 'crypto';
 import type { MainLogLevel } from '../../shared/logger-types';
+import { humanizeDuration } from '../../shared/duration';
 import { errorText } from '../../shared/serializeError';
 import type { CueLogPayload, CueQueueDropReason } from '../../shared/cue-log-types';
 import type {
@@ -211,6 +212,9 @@ export interface QueuedEvent {
 	parentEventId?: string;
 	/** True when `execute()` reserved a `max_chain_runs` slot for this queued entry. */
 	chainSlotReserved?: boolean;
+	/** Epoch ms a timed runtime guard last said this entry may run again. Set while
+	 *  a limit holds the entry; the wait it covers does not count toward staleness. */
+	guardHeldUntil?: number;
 	/** Dispatching subscription's source identity and explicit policy fields (fan-out + restore). */
 	dispatchPolicy?: CueDispatchPolicyContext;
 }
@@ -410,19 +414,20 @@ export interface CueRunManagerDeps {
 		cooldownUntil: number | null;
 	}) => void;
 	/**
-	 * Optional CP5 escalation hook fired when a runtime runaway/rate/budget/circuit-breaker
-	 * guard pauses a run. Runs non-blocking with zero held concurrency slots or locks.
+	 * Fired when a runtime guard refuses a run for good: an untimed limit (the
+	 * chain run cap), or any limit while `failClosedOnTimedGuards` is set. The
+	 * owner records the block. Runs non-blocking with no concurrency slot held.
 	 */
 	onRuntimeGuardHit?: (hit: CueRuntimeGuardHit) => void;
 	/**
-	 * Optional CP5 escalation hook fired when a queued entry hits an untimed runtime
-	 * guard (no finite positive `retryAfterMs`) during `drainQueue`, so the entry is
-	 * spliced out of the queue and tracked by the escalation gate instead of stranding.
+	 * Refuse a run that hits a limit which reopens by itself, instead of holding
+	 * it in the queue. Set by the headless engine, whose contract is to block at
+	 * once and report it to `--notify-webhook`.
 	 */
-	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
+	failClosedOnTimedGuards?: boolean;
 	/**
-	 * Fired when `drainQueue` holds a queued entry on a timed `cost_cap` or
-	 * `rate_limit` guard, and when a heartbeat tick is skipped on `rate_limit`.
+	 * Fired when a timed `cost_cap` or `rate_limit` guard holds an entry in the
+	 * queue or skips a heartbeat tick.
 	 * The engine looks for a timed waiver that lifts the guard and drains the
 	 * queues again when it finds one. Non-blocking.
 	 */
@@ -633,21 +638,28 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 	/**
 	 * Whether a refused event is a scheduled heartbeat tick stopped by a guard
-	 * that reopens by itself (the hourly window slides, the breaker cools down).
-	 * The next tick replaces it, so there is nothing for a person to approve:
-	 * one parked approval per tick per subscription is what buried the Safety
-	 * tab in issue #2381. A manual run is a person asking and keeps the approval
-	 * path, and so does the daily cap, which only its owner can raise.
+	 * that reopens by itself (the hourly window slides, the breaker cools down,
+	 * the daily spend ages out). The next tick replaces it, so queueing it would
+	 * only run stale ticks later. A manual run is a person asking: it is held.
 	 */
 	function isSkippableHeartbeatTick(
 		event: CueEvent,
 		guardKind: CueRuntimeGuardHit['guardKind']
 	): boolean {
-		return (
-			event.type === 'time.heartbeat' &&
-			event.payload?.manual !== true &&
-			(guardKind === 'rate_limit' || guardKind === 'circuit_breaker')
-		);
+		if (event.type !== 'time.heartbeat' || event.payload?.manual === true) return false;
+		// The headless engine reports a spent budget instead of skipping it.
+		return guardKind !== 'cost_cap' || deps.failClosedOnTimedGuards !== true;
+	}
+
+	/** Look for a waiver that lifts the guard holding this work, when one can. */
+	function reportGuardHold(
+		sessionId: string,
+		entry: DispatchPayload,
+		guardKind: CueRuntimeGuardHit['guardKind'],
+		reason: string
+	): void {
+		if (guardKind !== 'cost_cap' && guardKind !== 'rate_limit') return;
+		deps.onQueuedGuardHold?.(toGuardHit(sessionId, entry, guardKind, reason));
 	}
 
 	function laneCounter(lane: RunLane): Map<string, number> {
@@ -851,6 +863,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		return rawApprovedGuard;
 	}
 
+	/** How long until a guard reopens by itself; undefined when it never does. */
+	function timedRetryMs(hit: { retryAfterMs?: number }): number | undefined {
+		return asPositiveFinite(hit.retryAfterMs);
+	}
+
 	/**
 	 * Evaluate hard pause/refusal guards before admitting a run (circuit breaker,
 	 * rolling 24h USD/token budget, per-subscription hourly rate limit).
@@ -864,7 +881,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		dispatchPolicy?: CueDispatchPolicyContext,
 		action?: CueSubscription['action'],
 		command?: CueCommand,
-		pipelineName?: string
+		pipelineName?: string,
+		/** The caller already logged this hold; a drain re-checks held entries often. */
+		quiet = false
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
@@ -881,7 +900,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			verb: 'paused' | 'rate limited' = 'paused'
 		) => {
 			const reason = decision.reason ?? defaultReason;
-			deps.onLog('warn', `[CUE] "${subscriptionName}" ${verb}: ${reason}`);
+			if (!quiet) deps.onLog('warn', `[CUE] "${subscriptionName}" ${verb}: ${reason}`);
 			return {
 				guardKind,
 				reason,
@@ -1017,6 +1036,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			notify: entry.notify,
 			turnSettings: entry.turnSettings,
 			...(entry.dispatchPolicy !== undefined ? { dispatchPolicy: entry.dispatchPolicy } : {}),
+			...(entry.guardHeldUntil !== undefined ? { guardHeldUntil: entry.guardHeldUntil } : {}),
 			...(drainedAt !== undefined ? { drainedAt } : {}),
 		};
 	}
@@ -1066,7 +1086,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				i++;
 				continue;
 			}
-			const ageMs = Date.now() - entry.queuedAt;
+			const ageMs = Date.now() - Math.max(entry.queuedAt, entry.guardHeldUntil ?? 0);
 
 			// Check for stale events
 			if (!isDurableCueEvent(entry.event) && ageMs > timeoutMs) {
@@ -1127,31 +1147,30 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.dispatchPolicy,
 				entry.action,
 				entry.command,
-				entry.pipelineName
+				entry.pipelineName,
+				entry.guardHeldUntil !== undefined
 			);
 			if (guardHit) {
-				if (
-					typeof guardHit.retryAfterMs === 'number' &&
-					Number.isFinite(guardHit.retryAfterMs) &&
-					guardHit.retryAfterMs > 0
-				) {
-					if (earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs) {
-						earliestRetryAfterMs = guardHit.retryAfterMs;
+				const retryAfterMs = timedRetryMs(guardHit);
+				if (retryAfterMs !== undefined) {
+					if (earliestRetryAfterMs === undefined || retryAfterMs < earliestRetryAfterMs) {
+						earliestRetryAfterMs = retryAfterMs;
+					}
+					const firstHold = entry.guardHeldUntil === undefined;
+					entry.guardHeldUntil = Date.now() + retryAfterMs;
+					// Keep the hold across a restart, so restore does not drop it as stale.
+					if (firstHold && entry.persistId) {
+						deps.queuePersistence?.persist(sessionId, entry.persistId, toPersistableEntry(entry));
 					}
 					// A waiver granted after this entry queued can lift the guard; let
 					// the engine look for one instead of holding until the window ends.
-					if (guardHit.guardKind === 'cost_cap' || guardHit.guardKind === 'rate_limit') {
-						deps.onQueuedGuardHold?.(
-							toGuardHit(sessionId, entry, guardHit.guardKind, guardHit.reason)
-						);
-					}
+					reportGuardHold(sessionId, entry, guardHit.guardKind, guardHit.reason);
 					i++;
 					continue;
 				}
 				// Untimed guard hit (no finite positive retryAfterMs): never leave the
 				// entry stranded silently in the queue. Remove it from the queue and
-				// persistence, then hand it to the escalation gate (or drop cleanly if
-				// no gate is installed).
+				// persistence, then record the block.
 				queue.splice(i, 1);
 				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
@@ -1352,9 +1371,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	}
 
 	/**
-	 * Handle an untimed runtime guard denial for accepted/queued work: hand off to
-	 * the escalation gate when installed, or record the drop cleanly so the entry
-	 * neither starts unguarded nor strands silently in the queue.
+	 * Handle an untimed runtime guard denial for accepted/queued work: the owner
+	 * records the block, or this records the drop when no owner is wired, so the
+	 * entry neither starts unguarded nor strands silently in the queue.
 	 */
 	function handleUntimedGuardBlock(
 		sessionId: string,
@@ -1363,9 +1382,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		guardKind: CueRuntimeGuardHit['guardKind'],
 		reason: string
 	): void {
-		const parkCallback = deps.parkQueuedGuardHit ?? deps.onRuntimeGuardHit;
-		if (parkCallback) {
-			parkCallback(toGuardHit(sessionId, entry, guardKind, reason));
+		if (deps.onRuntimeGuardHit) {
+			deps.onRuntimeGuardHit(toGuardHit(sessionId, entry, guardKind, reason));
 		} else {
 			recordDroppedEntry(sessionId, entry, {
 				reason: 'runtime-guard',
@@ -2170,11 +2188,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			const globalAtCap = maxGlobalConcurrent !== undefined && globalCount >= maxGlobalConcurrent;
 
 			// Enforce runtime guards before starting (only skipped while actively
-			// draining to defer incoming work for restart). Restored drained entries
-			// (`exemptFromQueueCap === true`) are still checked: timed guards defer
-			// them into the uncapped queue with a wakeup timer instead of starting
-			// unguarded or losing accepted work, while untimed guards hand off to the
-			// escalation gate (or record a clean drop when no gate is installed).
+			// draining to defer incoming work for restart). A limit never asks: one
+			// that reopens by itself holds the work in the queue with a wakeup timer,
+			// and one that does not (the chain run cap) refuses it and records why.
 			const dispatchEntry: DispatchPayload = {
 				event,
 				subscriptionName,
@@ -2230,24 +2246,22 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					pipelineName
 				);
 				if (guardHit) {
-					const hasTimedRetry =
-						typeof guardHit.retryAfterMs === 'number' &&
-						Number.isFinite(guardHit.retryAfterMs) &&
-						guardHit.retryAfterMs > 0;
-					if (exemptFromQueueCap === true && hasTimedRetry) {
-						deferredGuardRetryAfterMs = guardHit.retryAfterMs;
-					} else if (hasTimedRetry && isSkippableHeartbeatTick(event, guardHit.guardKind)) {
-						// Skipped, already logged by the guard check. A waiver granted for
-						// the rate cap still lifts it for the ticks that follow.
-						if (guardHit.guardKind === 'rate_limit') {
-							deps.onQueuedGuardHold?.(
-								toGuardHit(sessionId, dispatchEntry, guardHit.guardKind, guardHit.reason)
-							);
-						}
-						return false;
-					} else {
+					const retryAfterMs = timedRetryMs(guardHit);
+					// A drained entry was already accepted, so it is held even where a
+					// new one is refused.
+					const accepted = exemptFromQueueCap === true;
+					const skipped = !accepted && isSkippableHeartbeatTick(event, guardHit.guardKind);
+					if (
+						retryAfterMs === undefined ||
+						(deps.failClosedOnTimedGuards === true && !accepted && !skipped)
+					) {
 						return reportGuardDenial(guardHit.guardKind, guardHit.reason);
 					}
+					// A waiver that covers the limit lifts it for the work that follows,
+					// and for this entry once it is queued.
+					reportGuardHold(sessionId, dispatchEntry, guardHit.guardKind, guardHit.reason);
+					if (skipped) return false;
+					deferredGuardRetryAfterMs = retryAfterMs;
 				}
 				if (deferredGuardRetryAfterMs === undefined && chainRootId) {
 					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
@@ -2285,8 +2299,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				sameRootActive
 			) {
 				// At concurrency limit (or blocked by an in-flight same-root run, or
-				// a restored drained entry waiting on a timed runtime guard) - queue
-				// the event.
+				// an event held by a timed runtime guard) - queue the event.
 				const sessionName = getSessionName(sessionId);
 
 				// Note in the log when the queueing is purely due to the
@@ -2316,6 +2329,20 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					logBurst(burstKey, logMessage);
 					return false;
 				};
+
+				// Held work must not push out work that could run, and a limit that
+				// stays shut would raise a drop alert per event: skip it with a log.
+				if (
+					deferredGuardRetryAfterMs !== undefined &&
+					!uncapped &&
+					(eventQueue.get(sessionId)?.length ?? 0) >= queueSize
+				) {
+					logBurst(
+						`${sessionId}:guard-skipped:${subscriptionName}`,
+						`[CUE] Skipped "${subscriptionName}" for "${sessionName}": a limit is reached and the queue is full (queue_size=${queueSize})`
+					);
+					return false;
+				}
 
 				if (queueSize <= 0 && !uncapped) {
 					return rejectIncoming(
@@ -2379,6 +2406,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					chainRootId,
 					parentEventId,
 					chainSlotReserved: reservedChainRootId !== undefined,
+					...(deferredGuardRetryAfterMs !== undefined
+						? { guardHeldUntil: Date.now() + deferredGuardRetryAfterMs }
+						: {}),
 					...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
 				};
 				queue.push(queuedEntry);
@@ -2410,7 +2440,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					draining
 						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
 						: deferredGuardRetryAfterMs !== undefined
-							? `[CUE] Restored event deferred for "${sessionName}" (waiting on runtime guard, ${queue.length} in queue)`
+							? `[CUE] "${subscriptionName}" is held for "${sessionName}" and runs by itself in about ${humanizeDuration(deferredGuardRetryAfterMs, { style: 'short', maxUnits: 2, round: 'ceil' })} (${queue.length} in queue)`
 							: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
 				);
 				if (deferredGuardRetryAfterMs !== undefined) {

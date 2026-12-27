@@ -56,7 +56,7 @@ export interface AppWorktreeModalsProps {
 	deleteWorktreeSession: Session | null;
 	onCloseDeleteWorktreeModal: () => void;
 	onConfirmDeleteWorktree: () => void;
-	onConfirmAndDeleteWorktreeOnDisk: () => Promise<void>;
+	onConfirmAndDeleteWorktreeOnDisk: (options: { force: boolean }) => Promise<void>;
 }
 
 /**

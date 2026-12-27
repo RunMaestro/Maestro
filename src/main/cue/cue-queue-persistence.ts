@@ -79,6 +79,11 @@ export interface PersistableQueueEntry {
 	 * crash leftover), which keeps the wall-clock rule.
 	 */
 	drainedAt?: number;
+	/**
+	 * Epoch ms a runtime limit (daily spend, hourly rate, failure cooldown) said
+	 * the entry may run again. Staleness counts from there: Cue chose that wait.
+	 */
+	guardHeldUntil?: number;
 	/** Captured Auto Run payload for `action: autorun`. The run launches from
 	 *  THIS, not from the subscription, so it has to survive a restart with the
 	 *  row or the restored run has no documents. */
@@ -106,6 +111,8 @@ export interface RestoredQueueEntry extends PersistableQueueEntry {
  * and strips the key before the event reaches anything else.
  */
 const DRAINED_AT_KEY = 'maestroDrainedAt';
+/** The guard hold is stored the same way as the drain stamp. */
+const GUARD_HELD_UNTIL_KEY = 'maestroGuardHeldUntil';
 export const DISPATCH_POLICY_KEY = 'maestroDispatchPolicy';
 
 export interface CueQueuePersistence {
@@ -167,6 +174,9 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 		currentStartWrites?.add(persistId);
 		const persistedEvent: Record<string, unknown> = { ...entry.event };
 		if (entry.drainedAt !== undefined) persistedEvent[DRAINED_AT_KEY] = entry.drainedAt;
+		if (entry.guardHeldUntil !== undefined) {
+			persistedEvent[GUARD_HELD_UNTIL_KEY] = entry.guardHeldUntil;
+		}
 		if (entry.dispatchPolicy !== undefined) {
 			persistedEvent[DISPATCH_POLICY_KEY] = entry.dispatchPolicy;
 		}
@@ -346,6 +356,7 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 			let cliOutput: { target: string } | undefined;
 			let command: CueCommand | undefined;
 			let drainedAt: number | undefined;
+			let guardHeldUntil: number | undefined;
 			let dispatchPolicy: CueDispatchPolicyContext | undefined;
 			let autoRun: CueAutoRunConfig | undefined;
 			let notify: CueNotifyConfig | undefined;
@@ -353,10 +364,15 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 			try {
 				const parsed = JSON.parse(row.eventJson) as CueEvent & {
 					[DRAINED_AT_KEY]?: unknown;
+					[GUARD_HELD_UNTIL_KEY]?: unknown;
 					[DISPATCH_POLICY_KEY]?: unknown;
 				};
 				if (typeof parsed[DRAINED_AT_KEY] === 'number') drainedAt = parsed[DRAINED_AT_KEY];
 				delete parsed[DRAINED_AT_KEY];
+				if (typeof parsed[GUARD_HELD_UNTIL_KEY] === 'number') {
+					guardHeldUntil = parsed[GUARD_HELD_UNTIL_KEY];
+				}
+				delete parsed[GUARD_HELD_UNTIL_KEY];
 				if (
 					parsed[DISPATCH_POLICY_KEY] &&
 					typeof parsed[DISPATCH_POLICY_KEY] === 'object' &&
@@ -409,11 +425,10 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 
 			// Staleness check (mirrors cue-run-manager's runtime drainQueue check).
 			// A drained row's age is the time it waited while an engine was up:
-			// downtime does not count against work a drain deferred.
-			const ageMs =
-				drainedAt !== undefined
-					? Math.max(0, drainedAt - row.queuedAt)
-					: currentTime - row.queuedAt;
+			// downtime does not count against work a drain deferred. Neither does the
+			// time a runtime limit held the entry.
+			const waitingSince = Math.max(row.queuedAt, guardHeldUntil ?? 0);
+			const ageMs = Math.max(0, (drainedAt ?? currentTime) - waitingSince);
 			const timeoutMs = deps.getSessionTimeoutMs(row.sessionId);
 			if (!isDurableCueEvent(event) && timeoutMs > 0 && ageMs > timeoutMs) {
 				recordRestoredDrop(row, 'stale', { queuedForMs: ageMs });
@@ -433,9 +448,12 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 				action: (row.action as CueSubscription['action']) ?? undefined,
 				command,
 				chainDepth: row.chainDepth,
-				// Rebased for a drained row, so the run manager's runtime stale
-				// check sees the same age restore just judged, not the downtime.
-				queuedAt: drainedAt !== undefined ? currentTime - ageMs : row.queuedAt,
+				// Rebased for a drained or held row, so the run manager's runtime
+				// stale check sees the same age restore just judged.
+				queuedAt:
+					drainedAt !== undefined || guardHeldUntil !== undefined
+						? currentTime - ageMs
+						: row.queuedAt,
 				chainRootId: row.chainRootId ?? undefined,
 				parentEventId: row.parentEventId ?? undefined,
 				autoRun,

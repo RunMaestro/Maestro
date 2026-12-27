@@ -41,7 +41,7 @@ vi.mock('../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml'
 			promptFiles: new Map(),
 		})),
 		pipelinesToYamlByOwnerCwd: createPipelinesToYamlByOwnerCwdMock('yaml-content'),
-		readOwnerAgentIdFromYaml: vi.fn(() => undefined),
+		readRootFieldsFromYaml: vi.fn(() => undefined),
 	};
 });
 

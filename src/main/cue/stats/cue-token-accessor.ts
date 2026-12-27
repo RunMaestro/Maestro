@@ -44,6 +44,7 @@ import { getStatsDB } from '../../stats';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { sessionTokenLookupKey } from './cue-run-totals';
 
 const LOG_CONTEXT = '[CueTokenAccessor]';
 const CACHE_TTL_MS = 30 * 1000;
@@ -105,11 +106,6 @@ const COVERAGE_BY_AGENT: Record<string, 'full' | 'partial'> = {
 export interface SessionTokenLookup {
 	maestroSessionId: string;
 	providerSessionId: string;
-}
-
-/** Join key shared with Cue's event consumer; native IDs are not globally unique. */
-export function sessionTokenLookupKey(maestroSessionId: string, providerSessionId: string): string {
-	return canonicalJson([maestroSessionId, providerSessionId]);
 }
 
 interface CacheEntry {

@@ -16,6 +16,7 @@ import { selectSessionById, updateSessionWith, useSessionStore } from '../stores
 import { useSettingsStore } from '../stores/settingsStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { aiTabFocusFields, createTab } from '../utils/tabHelpers';
+import { logger } from '../utils/logger';
 import { hostedTargetOf, openHostedTabOrHere } from './hostedTurns';
 
 export interface OpenNewAiTabOptions {
@@ -70,4 +71,18 @@ export async function openNewAiTab(
 		return created.session;
 	});
 	return tabId;
+}
+
+/**
+ * A new tab for something about to be delivered into it. The view stays put (the
+ * delivery shows the tab), and a tab that could not be opened is null, so the
+ * caller keeps what it was sending and says why.
+ */
+export async function openAiTabForDelivery(sessionId: string): Promise<string | null> {
+	try {
+		return await openNewAiTab(sessionId, { activate: false });
+	} catch (error) {
+		logger.error('[newAiTab] Could not open a new tab to deliver to:', undefined, error);
+		return null;
+	}
 }

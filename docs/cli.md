@@ -1634,6 +1634,8 @@ maestro-cli dataview query "People/Pedram Amini.md"            # every dataview 
 maestro-cli dataview query notes/today.md --block 2 --json     # only the 2nd dataview block
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'  # an ad-hoc query
 maestro-cli dataview eval notes/today.md '= this.file.name'    # an inline expression
+maestro-cli dataview rendered notes/today.md --json            # when its blocks were last rendered, and if that is current
+maestro-cli dataview refresh notes/today.md                    # render every block of the note again in the app
 maestro-cli dataview tasks --due overdue --sort priority      # the vault's tasks, as in the Tasks window
 maestro-cli dataview index status                              # every open vault index
 maestro-cli dataview index status ~/Vault --json
@@ -1645,9 +1647,11 @@ maestro-cli dataview trusted --json                            # the trusted vau
 
 `--block <n>` counts `dataview` fences only, from 1. A note's agent is the agent whose folder holds it; pass `--agent <id>` to choose one, and to name the SSH remote for `index status` and `index rebuild`. Tables fit the terminal width; `--json` prints the full result, with links as objects and dates as ISO strings. A `dataviewjs` block prints `DataviewJS renders in the desktop app only` and exits `2`; a bad `--block` or a note no agent owns also exits `2`, and a query error exits `1`.
 
+`rendered` and `refresh` are the **Dataview** time in File Preview and the button beside it. `refresh` has the app render the note's `dataview`, `tasks`, and `dataviewjs` blocks again, whatever is cached; the note need not be open. A script runs only where the note may already run it. It exits `1` and names each block that did not render.
+
 `tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 
-`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
+`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script itself. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
 
 ### Quick Chat
 
@@ -1682,6 +1686,22 @@ maestro-cli curtains close           # bring the curtains across every window
 maestro-cli curtains open            # raise them
 maestro-cli curtains status --json   # { "closed": true, "changedAt": 1765650000000 }
 ```
+
+### Agent Modals
+
+Show a report or a form in a frame that says an agent made it, and get the answer back. See [Agent Modals](./agent-modals) for what the user sees, and `maestro-cli prompts get _agent-modals` for the content vocabulary and the style guide.
+
+```bash
+maestro-cli modal open pick-db --title "Pick a database" --body-file ./form.json --wait --timeout 300
+maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '{"base": 2}'
+maestro-cli modal update tuner --data '{"base": 5}'
+maestro-cli modal result tuner --json
+maestro-cli modal inspect tuner --output ./tuner.png
+maestro-cli modal list
+maestro-cli modal close tuner
+```
+
+Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
 
 ### Custom Theme Palette
 
@@ -2469,8 +2489,9 @@ maestro-cli diff-review remove <comment-id> -a <agent-id>
 maestro-cli diff-review clear -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli diff-review send -a <agent-id>
-maestro-cli diff-review send -a <agent-id> --compose   # put it in the agent's message box instead
+maestro-cli diff-review send -a <agent-id>                  # in a new tab
+maestro-cli diff-review send -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
+maestro-cli diff-review send -a <agent-id> --compose        # put it in that tab's message box instead
 ```
 
 The lines must be ones the diff shows, inside one hunk, as in the viewer. A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it rather than point the agent at the wrong code. `send` is quiet by default (no agent or tab switch, no flash), since an agent calling it is not the person looking at the screen; `--focus` takes the user to the agent the way the button does.
@@ -3199,12 +3220,12 @@ A safety rule can refuse the trigger. The command then exits with code `6` and n
 ```bash
 maestro-cli cue policy preset get              # strict, balanced, power-user, or custom
 maestro-cli cue policy list --tier 3           # the rules of one tier
-maestro-cli cue policy escalations             # paused runs that wait for a decision
+maestro-cli cue policy escalations             # held runs that wait for a decision
 maestro-cli cue susfactor list                 # events that SusFactor screening blocked
 maestro-cli cue settings get                   # merged global Cue settings, safety limits included
 ```
 
-`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+`cue policy` manages presets, rules, overrides (waivers), held runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
 
 ## Director's Notes
 

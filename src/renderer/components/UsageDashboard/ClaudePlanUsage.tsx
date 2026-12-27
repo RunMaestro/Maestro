@@ -1,5 +1,5 @@
 /**
- * ClaudePlanUsage - the Anthropic Usage tab: Claude plan quota per account.
+ * ClaudePlanUsage - the Anthropic group of the Provider Usage tab: Claude plan quota per account.
  *
  * One row per canonical `CLAUDE_CONFIG_DIR` account, with a bar for the
  * session window (when the /usage panel paints one), the all-models week, and
@@ -52,10 +52,8 @@ function claudeWindows(snapshot: ClaudeUsageSnapshot): QuotaWindowRow[] {
 
 const CLAUDE_PLAN_CONFIG: PlanUsageConfig<ClaudeUsageSnapshot, SharedSiblings> = {
 	providerId: 'claude-code',
-	footerTab: 'anthropic-usage',
 	testIdPrefix: 'claude-plan',
 	providerLabel: 'Claude',
-	heading: 'Claude Plan Usage',
 	accountDirPrefix: '.claude',
 	useSnapshots: () => useClaudeUsageStore((s) => s.snapshots),
 	useBusy: () => useClaudeUsageStore((s) => s.refreshing || s.sampling),

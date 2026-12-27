@@ -133,15 +133,27 @@ function isAntigravityStreamMessage(data: unknown): data is AntigravityStreamMes
 /**
  * agy's status line, which opens every run_command result (all 5,203 in one
  * real store set, after a leading newline). Anchored, because a file that
- * merely contains this sentence must not read as a failed command.
+ * merely contains this sentence must not read as a failed command. Two wordings:
+ * "The command exited with code N." up to agy 1.5, and "Command exited with code
+ * N." from 1.6, where a slow command has a "Duration: 20s" line above it.
  */
-const COMMAND_STATUS = /^\s*The command exited with code (-?\d+)\./;
+const COMMAND_STATUS =
+	/^\s*(?:Duration: [^\n]*\n\s*)?((?:The command|Command) exited with code (-?\d+)\.)/;
+
+/**
+ * The status line at the top of a STREAMED result. Only agy 1.6 puts one there; before, the
+ * stream held just what the command printed, so the older wording is the command's own text.
+ */
+const STREAMED_COMMAND_STATUS = /^\s*(?:Duration: [^\n]*\n\s*)?Command exited with code -?\d+\./;
+
+/** The label between the status line and what the command printed. */
+const COMMAND_OUTPUT_LABEL = /^\s*\n(Output|Stdout|Command output):\n/;
 
 /** Exit code from a run_command result agy fed back to the model; other tools have none. */
 export function commandExitCode(toolName: string | undefined, result: string): number | undefined {
 	if (toolName !== 'run_command') return undefined;
 	const match = COMMAND_STATUS.exec(result);
-	return match ? Number(match[1]) : undefined;
+	return match ? Number(match[2]) : undefined;
 }
 
 /**
@@ -153,18 +165,27 @@ export function commandExitCode(toolName: string | undefined, result: string): n
 export function storedResultSummary(result: string): string {
 	// CRLF separators would miss the LF-only patterns below and fall through to the status line.
 	result = result.replace(/\r\n/g, '\n');
+	// run_command: the status line, then "Output:\n<out>", "Stdout:\n<out>\nStderr:\n<err>", or
+	// (agy 1.6) "Command output:\n<both streams>". Anchored to the status line so a file that
+	// contains "Output:" is not mistaken for it.
+	const status = COMMAND_STATUS.exec(result);
+	if (status) {
+		const rest = result.slice(status[0].length);
+		const label = COMMAND_OUTPUT_LABEL.exec(rest);
+		const printed = label ? rest.slice(label[0].length) : '';
+		// Only the older wording has a Stderr section; in 1.6 that line is the command's own text.
+		const streams =
+			label?.[1] === 'Command output'
+				? [printed]
+				: (/^([\s\S]*?)(?:\nStderr:\n([\s\S]*))?$/.exec(printed)?.slice(1) ?? []);
+		const body = streams.map((part) => part?.trim()).filter(Boolean);
+		return cleanToolOutputText(body.length > 0 ? body.join('\n') : status[1]);
+	}
+	// An edit. Looked for only after the status line, because a command can print these markers.
 	const diffs = [...result.matchAll(/\[diff_block_start\]\n?([\s\S]*?)\n?\[diff_block_end\]/g)].map(
 		(match) => match[1].trimEnd()
 	);
 	if (diffs.length > 0) return cleanToolOutputText(diffs.join('\n'));
-	// run_command: "...exited with code N.\nOutput:\n<out>" or "...\nStdout:\n<out>\nStderr:\n<err>".
-	// Anchored to the status line so a file that contains "Output:" is not mistaken for it.
-	const printed =
-		/^\s*The command exited with code -?\d+\.\n(?:Output|Stdout):\n([\s\S]*?)(?:\nStderr:\n([\s\S]*))?$/.exec(
-			result
-		);
-	const body = printed ? [printed[1], printed[2]].map((part) => part?.trim()).filter(Boolean) : [];
-	if (body.length > 0) return cleanToolOutputText(body.join('\n'));
 	return cleanToolOutputText(result.split('\n').find((line) => line.trim()) ?? '');
 }
 
@@ -298,15 +319,27 @@ export class AntigravityOutputParser extends BaseOutputParser {
 			const errorMessage = toolInfo?.error?.message || toolInfo?.error?.type;
 			let status = normalizeToolLifecycleStatus(step.state, errorMessage);
 			// agy settles a failed command as plain DONE; its exit code only exists
-			// in the result text it stored for the model. Read once, at the settle.
+			// in the result text it stored for the model (read once, at the settle)
+			// and, from agy 1.6, in the streamed output, which is all an SSH remote
+			// has: its store is on the other machine.
 			const stored =
 				status !== 'running' && sessionId && typeof step.step_index === 'number'
 					? this.stepStore.readToolResult(sessionId, step.step_index)
 					: '';
-			const exitCode = commandExitCode(toolInfo?.name || step.tool_name, stored);
+			const calledTool = toolInfo?.name || step.tool_name;
+			const streamed = typeof toolInfo?.output === 'string' ? toolInfo.output : '';
+			const streamedExitCode = STREAMED_COMMAND_STATUS.test(streamed)
+				? commandExitCode(calledTool, streamed)
+				: undefined;
+			const exitCode =
+				status === 'running'
+					? undefined
+					: (commandExitCode(calledTool, stored) ?? streamedExitCode);
 			if (exitCode !== undefined && exitCode !== 0) status = 'failed';
 			const streamOutput =
-				typeof toolInfo?.output === 'string' ? cleanToolOutputText(toolInfo.output) : '';
+				streamedExitCode === undefined
+					? cleanToolOutputText(streamed)
+					: storedResultSummary(streamed);
 			// The stream's own output wins (run_command's text, view_file's "4 lines,
 			// 20 bytes"); edits and silent failures fall back to what was stored.
 			// A failing step's message goes in `output` rather than a field of its
@@ -316,7 +349,7 @@ export class AntigravityOutputParser extends BaseOutputParser {
 				status === 'running'
 					? ''
 					: streamOutput || errorMessage || (stored ? storedResultSummary(stored) : '');
-			const toolName = toolInfo?.name || step.tool_name || 'tool';
+			const toolName = calledTool || 'tool';
 			// `step_index` is stable for the life of a step, but it is scoped to the
 			// CONVERSATION and restarts at 0 in the next one. The renderer keys tool
 			// entries `tool-${toolCallId}` across the whole tab and sticky tool logs

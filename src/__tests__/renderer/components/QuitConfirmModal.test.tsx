@@ -14,6 +14,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuitConfirmModal } from '../../../renderer/components/QuitConfirmModal';
+import { AgentErrorModal } from '../../../renderer/components/AgentErrorModal';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
@@ -33,6 +34,37 @@ describe('QuitConfirmModal', () => {
 	});
 
 	describe('rendering', () => {
+		it('is drawn above an agent error, as it is above it in the layer stack', () => {
+			renderWithLayerStack(
+				<>
+					<QuitConfirmModal
+						theme={testTheme}
+						busyAgentCount={1}
+						busyAgentNames={['Agent A']}
+						onConfirmQuit={vi.fn()}
+						onCancel={vi.fn()}
+					/>
+					<AgentErrorModal
+						theme={testTheme}
+						error={{
+							type: 'agent_crashed',
+							message: 'Agent exited',
+							recoverable: true,
+							agentId: 'claude-code',
+							timestamp: 0,
+						}}
+						recoveryActions={[]}
+						onDismiss={vi.fn()}
+					/>
+				</>
+			);
+
+			const [quit, agentError] = screen
+				.getAllByRole('dialog')
+				.map((dialog) => Number(dialog.style.zIndex));
+			expect(quit).toBeGreaterThan(agentError);
+		});
+
 		it('renders with busy agent count and names', () => {
 			renderWithLayerStack(
 				<QuitConfirmModal

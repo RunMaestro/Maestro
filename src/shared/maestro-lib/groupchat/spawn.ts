@@ -20,6 +20,7 @@ import { isWindows } from '../../platformDetection';
 import type { ClaudeTokenMode } from '../../claudeTokenMode';
 import { getAgentDisplayName } from '../../agentMetadata';
 import type { SshRemoteConfig } from '../../types';
+import type { AgentModelRef } from '../../usageStats';
 import { logger } from '../host';
 import {
 	applyAgentConfigOverrides,
@@ -78,8 +79,11 @@ export interface GroupChatSpawnDeps {
 	probeRemoteMaestroP?(remote: NonNullable<SshRemoteResolveResult['config']>): Promise<unknown>;
 	/** The Windows shell and stdin choices, with the host's custom shell path applied. */
 	windowsSpawnConfig(agentId: string, ssh: GroupChatSpawn['sshRemoteConfig']): WindowsSpawnConfig;
-	/** Starts the turn clock for a process id, at the one choke point every turn shape goes through. */
-	beginTurn(processId: string): void;
+	/**
+	 * Starts the turn clock for a process id, at the one choke point every turn shape goes through.
+	 * `agent` is what prices the turn when its provider reports no cost.
+	 */
+	beginTurn(processId: string, agent: AgentModelRef): void;
 	/**
 	 * Where a local maestro-p turn opens its steering socket, keyed by process id, so the host can
 	 * type a user message into the running turn (group chat steering). A host that cannot steer
@@ -127,6 +131,13 @@ export function groupChatNativeTurn(
 				}
 			: {}),
 	};
+}
+
+/** The provider and model a turn runs, as pricing reads them. The model is the one its CLI args select. */
+export function groupChatTurnAgent(
+	spawn: Pick<GroupChatSpawn, 'providerId' | 'nativeTurn'>
+): AgentModelRef {
+	return { toolType: spawn.providerId, customModel: spawn.nativeTurn?.modelId };
 }
 
 /**
@@ -513,7 +524,7 @@ export async function prepareGroupChatSpawn(
 	// Start the clock at the single choke point every turn shape goes through
 	// (moderator, participant, synthesis, recovery), so a new spawn site is
 	// measured without having to remember to opt in.
-	deps.beginTurn(processId);
+	deps.beginTurn(processId, groupChatTurnAgent(spawn));
 
 	return {
 		processId,

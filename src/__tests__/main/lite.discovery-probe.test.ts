@@ -72,6 +72,25 @@ describe('service compatibility before PIN selection', () => {
 		expect(result.availability).toBe('unreachable');
 		expect(result.detail).toMatch(/private route/i);
 	});
+	it.each([
+		['https://runmaestro.ai', 'pairing-disabled'],
+		['https://access.example.test/login', 'auth-required'],
+	])('classifies a redirect to %s as %s', async (location, availability) => {
+		const send = ((_url: string, _options: unknown, callback: (res: EventEmitter) => void) =>
+			Object.assign(new EventEmitter(), {
+				end: () =>
+					callback(
+						Object.assign(new EventEmitter(), {
+							statusCode: 302,
+							headers: { location },
+							destroy: () => {},
+						})
+					),
+				destroy: () => {},
+			})) as unknown as typeof request;
+		const result = await probeService(row, new AbortController().signal, send);
+		expect(result.availability).toBe(availability);
+	});
 	it('destroys response and request sockets on oversized or stalled JSON 403 bodies', async () => {
 		const resDestroy = vi.fn();
 		const reqDestroy = vi.fn();

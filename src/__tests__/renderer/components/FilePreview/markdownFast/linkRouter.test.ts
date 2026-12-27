@@ -185,4 +185,17 @@ describe('resolveLinkAction', () => {
 			expect(action.kind).toBe('external');
 		});
 	});
+
+	it('carries the heading a file link names', () => {
+		const action = resolveLinkAction(
+			{ href: '', dataMaestroFile: 'docs/file.md', dataMaestroHeading: 'setup' },
+			NO_MODIFIERS
+		);
+		expect(action).toEqual({
+			kind: 'maestro-file',
+			path: 'docs/file.md',
+			openInNewTab: false,
+			heading: 'setup',
+		});
+	});
 });

@@ -27,6 +27,10 @@ import {
 	desktopLauncherFor,
 	setSshStore,
 } from '../../../main/group-chat/desktop-engine';
+import {
+	finishGroupChatTurn,
+	resetGroupChatTurnMetricsForTests,
+} from '../../../main/group-chat/group-chat-turn-metrics';
 import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 import type { IProcessManager } from '../../../main/group-chat/group-chat-moderator';
 import type { GroupChatSpawn } from '../../../shared/maestro-lib/groupchat/types';
@@ -125,6 +129,7 @@ describe('desktop group chat launcher', () => {
 		});
 		afterEach(() => {
 			installHostedLaunchGuard(null);
+			resetGroupChatTurnMetricsForTests();
 			vi.restoreAllMocks();
 		});
 
@@ -145,6 +150,36 @@ describe('desktop group chat launcher', () => {
 				launcher
 			);
 			expect(mockSpawnGroupChatAgent).not.toHaveBeenCalled();
+		});
+
+		it('measures and prices the turn, which no local spawn would start the clock for', async () => {
+			const { ended } = reports();
+			// Only a real chat id parses to its owner, so this turn carries a UUID.
+			const chatId = '550e8400-e29b-41d4-a716-446655440000';
+			runTurn.mockResolvedValue({
+				status: 'completed',
+				answer: 'Done',
+				usage: {
+					inputTokens: 1_000_000,
+					outputTokens: 10_000,
+					cacheReadInputTokens: 900_000,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0,
+					contextWindow: 0,
+				},
+			});
+			await createDesktopGroupChatLauncher(processManager, detector).runner.start({
+				...participant,
+				processId: `group-chat-${chatId}-participant-Docs-1702934567890`,
+				providerId: 'codex',
+			});
+			await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
+			await desktopGroupChatEngine.drainUsageUpdates();
+
+			const measured = finishGroupChatTurn(chatId, 'Docs');
+			expect(measured.tokenCount).toBe(1_010_000);
+			expect(measured.cost).toBeGreaterThan(0);
+			expect(measured.costEstimated).toBe(true);
 		});
 
 		it('ends the turn with the reason when the host cannot run it, and starts nothing here', async () => {

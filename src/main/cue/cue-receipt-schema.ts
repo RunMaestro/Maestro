@@ -31,7 +31,9 @@ export function installCueReceiptReaderFloor(
 	tables: readonly CueGuardedTable[] = CUE_RECEIPT_GUARDED_TABLES
 ): void {
 	registerCueReceiptReader(db);
-	db.transaction(() => {
+	// Acquire the write lock up front (`BEGIN IMMEDIATE`) so a read-then-ALTER
+	// upgrade does not abort in 0ms with SQLITE_BUSY under WAL concurrency.
+	const run = db.transaction(() => {
 		for (const name of tables) {
 			const physical = name + '_receipt_v1';
 			const viewSql = `CREATE VIEW "${name}" AS SELECT * FROM "${physical}" WHERE ${READER_FUNCTION}() = ${CUE_RECEIPT_READER_VERSION}`;
@@ -55,5 +57,7 @@ export function installCueReceiptReaderFloor(
 			db.exec(`ALTER TABLE "${name}" RENAME TO "${physical}"`);
 			db.exec(viewSql);
 		}
-	})();
+	});
+	if (typeof run.immediate === 'function') run.immediate();
+	else run();
 }

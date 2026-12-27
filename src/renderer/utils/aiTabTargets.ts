@@ -1,11 +1,12 @@
 /**
  * The AI tabs of an agent a "To" dropdown offers (Design Mode's pick card, the
- * File Preview's Review tray), so both list the same tabs in the same order
- * under the same names.
+ * Git Diff and File Preview Review trays), so they all list the same tabs in the
+ * same order under the same names, after New Tab.
  */
 
 import type { FilterableSelectOption } from '../components/ui/FilterableSelect';
 import type { Session } from '../types';
+import { NEW_AI_TAB } from '../../shared/aiTabTarget';
 import { getTabDisplayName } from './tabHelpers';
 import { visibleAiTabs } from './unifiedTabOrderUtils';
 
@@ -32,15 +33,16 @@ export function listAiTabTargets(session: Session): AiTabTarget[] {
 		.map((tab) => ({ id: tab.id, name: getTabDisplayName(tab), busy: tab.state === 'busy' }));
 }
 
-/** Those tabs as dropdown rows, with the active and the busy ones marked. */
+/** New Tab, then those tabs as dropdown rows with the active and the busy ones marked. */
 export function aiTabTargetOptions(
 	targets: readonly AiTabTarget[],
 	activeTabId: string | null | undefined
 ): FilterableSelectOption[] {
-	return targets.map((tab) => {
+	const rows = targets.map((tab) => {
 		const hint = [tab.id === activeTabId ? 'active' : '', tab.busy ? 'busy' : '']
 			.filter(Boolean)
 			.join(', ');
 		return { value: tab.id, label: tab.name, ...(hint ? { hint } : {}) };
 	});
+	return [{ value: NEW_AI_TAB, label: 'New Tab' }, ...rows];
 }

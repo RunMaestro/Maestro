@@ -59,7 +59,8 @@ export function CommandConfigPanel({
 		onUpdateNode(node.id, { shell })
 	);
 	const cliTargetField = useDebouncedNodeField(data.cliTarget ?? '', (cliTarget) =>
-		onUpdateNode(node.id, { cliTarget })
+		// The tab id belongs to the agent it was written for.
+		onUpdateNode(node.id, { cliTarget, cliTab: undefined })
 	);
 	const cliMessageField = useDebouncedNodeField(data.cliMessage ?? '', (cliMessage) =>
 		onUpdateNode(node.id, { cliMessage })

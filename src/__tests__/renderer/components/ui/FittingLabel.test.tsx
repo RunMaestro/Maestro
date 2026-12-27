@@ -11,6 +11,7 @@ import { render, screen, act } from '@testing-library/react';
 import { FittingLabel } from '../../../../renderer/components/ui/FittingLabel';
 
 let available = 0;
+let pxPerChar = 10;
 let observers: Array<() => void> = [];
 
 class FakeResizeObserver {
@@ -34,11 +35,12 @@ function isMeasuredRow(el: HTMLElement) {
 
 beforeEach(() => {
 	observers = [];
+	pxPerChar = 10;
 	globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
 	vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (
 		this: HTMLElement
 	) {
-		return isMeasuredRow(this) ? (this.textContent ?? '').length * 10 : 0;
+		return isMeasuredRow(this) ? (this.textContent ?? '').length * pxPerChar : 0;
 	});
 	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (
 		this: HTMLElement
@@ -49,6 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	globalThis.ResizeObserver = originalResizeObserver;
+	document.documentElement.style.fontSize = '';
 	vi.restoreAllMocks();
 });
 
@@ -86,6 +89,18 @@ describe('FittingLabel', () => {
 		expect(screen.getByText('Leaderboard')).toBeInTheDocument();
 
 		resizeTo(230);
+		expect(screen.getByText('Join Global Leaderboard')).toBeInTheDocument();
+	});
+
+	it('measures the full label again when the font size changes', () => {
+		available = 200;
+		render(<FittingLabel label="Join Global Leaderboard" shortLabel="Leaderboard" />);
+		expect(screen.getByText('Leaderboard')).toBeInTheDocument();
+
+		// The full label now wants 184, so the remembered 230 no longer applies.
+		pxPerChar = 8;
+		document.documentElement.style.fontSize = '12px';
+		resizeTo(200);
 		expect(screen.getByText('Join Global Leaderboard')).toBeInTheDocument();
 	});
 

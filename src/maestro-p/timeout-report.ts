@@ -30,10 +30,15 @@ export function idleTimeoutMessage(idleMs: number, maxWaitSeconds: number): stri
 }
 
 /**
- * The message for a startup dialog maestro-p does not know whose highlighted
- * option (`option`) would quit or refuse, so it was left unanswered.
+ * The message for a dialog maestro-p does not know, left unanswered because an
+ * Enter would confirm whatever it has highlighted. `option` is that option when a
+ * startup dialog has one that quits or refuses; null for a dialog that took the
+ * keyboard from the input editor before the turn started.
  */
-export function startupDialogBlockedMessage(option: string): string {
+export function startupDialogBlockedMessage(option: string | null): string {
+	if (option === null) {
+		return `claude opened a dialog maestro-p does not know before the turn started, and pressing Enter would confirm its highlighted option, so it was left unanswered. The prompt was not submitted. Answer the dialog once by running claude in this folder with the same flags. Failing with startup_dialog_blocked.`;
+	}
 	return `claude is showing a startup prompt maestro-p does not know, and its highlighted option is "${option}", so pressing Enter would end the run. Nothing was sent to the model. Answer the prompt once by running claude in this folder with the same flags. Failing with startup_dialog_blocked.`;
 }
 

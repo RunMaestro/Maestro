@@ -26,6 +26,7 @@ import type { Session, Group, BatchRunConfig } from '../../renderer/types';
 import { useBatchProcessor } from '../../renderer/hooks/batch/useBatchProcessor';
 import { useSettingsStore } from '../../renderer/stores/settingsStore';
 import { useBatchStore } from '../../renderer/stores/batchStore';
+import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { createMockSession as baseCreateMockSession } from '../helpers/mockSession';
 import type { GoalExitReason } from '../../shared/goalDriven/types';
 
@@ -134,6 +135,8 @@ describe('Goal-Driven Auto Run (integration via useBatchProcessor)', () => {
 	beforeEach(() => {
 		useSettingsStore.setState({ autoRunDisabled: false });
 		useBatchStore.setState({ batchRunStates: {} });
+		// The runner looks the agent up in the store, not in the hook's props.
+		useSessionStore.setState({ sessions: [createMockSession()] });
 
 		mockOnUpdateSession = vi.fn();
 		mockOnAddHistoryEntry = vi.fn();
@@ -166,6 +169,7 @@ describe('Goal-Driven Auto Run (integration via useBatchProcessor)', () => {
 	});
 
 	afterEach(() => {
+		useSessionStore.setState({ sessions: [] });
 		vi.clearAllMocks();
 	});
 

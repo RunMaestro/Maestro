@@ -151,7 +151,9 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 	});
 
 	// Escape closes the popover before any modal underneath it.
-	useModalLayer(MODAL_PRIORITIES.NOTIFICATION_CENTER, 'Notification Center', onClose);
+	useModalLayer(MODAL_PRIORITIES.NOTIFICATION_CENTER, 'Notification Center', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside<HTMLElement>([menuRef, anchorRef], onClose, true, {
 		delay: true,
 		eventType: 'click',

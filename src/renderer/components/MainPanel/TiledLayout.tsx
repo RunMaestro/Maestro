@@ -439,6 +439,10 @@ function TiledFilePane({
 					// Only the focused tile draws the floating font-zoom and ToC buttons, so
 					// background tiles read as plain documents.
 					showFloatingControls={isFocused}
+					pendingScrollToHeading={fileTab.pendingScrollToHeading}
+					onPendingScrollToHeadingConsumed={() =>
+						store.clearFileTabPendingScrollToHeading(fileTabId)
+					}
 				/>
 			</React.Suspense>
 		</div>

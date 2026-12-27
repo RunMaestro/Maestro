@@ -13,15 +13,15 @@
  * message has an agent but no note, and `this` is empty there. Outside a provider, with the Encore Feature off, or in an untitled buffer, the fence
  * renders as ordinary highlighted code.
  *
- * Results live in the module-level resource cache (`useLiveDataviewResult`), keyed
- * by agent, note, and query source: a component map rebuild (theme, search, the
- * Auto Run lock) or a virtualized Fast-tier item remounts the block, and the cached
- * result repaints on the first frame instead of flashing the placeholder. A
+ * Results belong to `src/renderer/services/dataviewBlockRenders.ts`, not to the block: a
+ * component map rebuild (theme, search, the Auto Run lock) or a virtualized Fast-tier
+ * item remounts the block, and the result repaints on the first frame instead of
+ * flashing the placeholder. A query goes on when the note leaves the screen. A
  * `dataview:changed` event for the result's root re-runs the query (debounced) and
  * keeps the old result on screen until the new one arrives (DV-7). In a note
  * with a content hash, the result is also kept on disk (the render cache): a note
- * that opens unchanged shows it without running the query, and only a change to
- * the note, a change event, or a task toggled from the result runs it again. The loading
+ * that opens shows it at once, and the query runs again only when the note or the
+ * vault changed since, on a refresh, or for a task toggled from the result. The loading
  * look (ghost rows on a first run, a dimmed result on a refresh, each with a
  * pill in the top-right corner) is `DataviewLoading`'s.
  *
@@ -44,19 +44,12 @@ import {
 	countTaskGroupRows,
 	dataviewTruncationNote,
 	isTaskGroup,
-	reviveDataviewResult,
 	type DataviewQueryLanguage,
-	type DataviewQueryResponse,
-	type DataviewRenderCacheKey,
-	type DataviewResult,
 	type Literal,
-	type RevivedDataviewResult,
 } from '../../../../shared/dataview';
-import { useLiveDataviewResult } from '../../../hooks/file/useLiveDataviewResult';
+import { useDataviewBlockRender } from '../../../hooks/file/useDataviewBlockRender';
+import { dataviewBlockOf, type DataviewQueryAnswer } from '../../../services/dataviewBlockRenders';
 import { toggleDataviewResultTask } from '../../../services/dataviewTaskToggle';
-import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
-import { isWebDesktop } from '../../../utils/runtimeContext';
-import { logger } from '../../../utils/logger';
 import { AlertCallout } from './AlertCallout';
 import { TaskCheckbox } from './TaskCheckbox';
 import { PrismHighlightedCode } from './PrismCodeBlock';
@@ -68,8 +61,6 @@ export interface DataviewBlockProps {
 	code: string;
 	theme: Theme;
 }
-
-type DataviewBlockData = DataviewQueryResponse<RevivedDataviewResult>;
 
 /** A task as the wire carries it: the task's own serialized fields. */
 type TaskItem = Record<string, Literal>;
@@ -91,38 +82,6 @@ export function TasksBlock({ code, theme }: DataviewBlockProps) {
 	return <DataviewQueryView code={code} theme={theme} doc={doc} language="tasks" />;
 }
 
-/** The cache key of one block's result. */
-export function dataviewBlockCacheKey(
-	agentId: string,
-	filePath: string | null,
-	source: string,
-	language: DataviewQueryLanguage = 'dataview'
-): string {
-	return JSON.stringify(
-		language === 'dataview'
-			? ['dataview:block', agentId, filePath, source]
-			: ['dataview:block', agentId, filePath, source, language]
-	);
-}
-
-/** Whether a render-cache hit is a query response this version can show. */
-function isCachedQueryResponse(value: unknown): value is DataviewQueryResponse<DataviewResult> {
-	if (!value || typeof value !== 'object') return false;
-	const record = value as Record<string, unknown>;
-	const result = record.result as Record<string, unknown> | null | undefined;
-	return (
-		typeof record.root === 'string' &&
-		typeof record.path === 'string' &&
-		!!result &&
-		typeof result === 'object' &&
-		typeof result.kind === 'string'
-	);
-}
-
-function reviveResponse(response: DataviewQueryResponse<DataviewResult>): DataviewBlockData {
-	return { ...response, result: reviveDataviewResult(response.result) };
-}
-
 /** Called after a task in the result was written, so a saved result does not keep the old box. */
 const TaskWrittenContext = createContext<(() => void) | null>(null);
 
@@ -138,51 +97,12 @@ function DataviewQueryView({
 	language: DataviewQueryLanguage;
 }) {
 	const { agentId, filePath, contentHash } = doc;
-	const key = dataviewBlockCacheKey(agentId, filePath, code, language);
-	// The browser build has no render cache (desktop only), and a message (no note) is never cached.
-	const cacheKey = useMemo<DataviewRenderCacheKey | null>(
-		() =>
-			filePath && contentHash && !isWebDesktop()
-				? { filePath, agentId, contentHash, kind: language, source: code }
-				: null,
-		[filePath, agentId, contentHash, language, code]
+	const block = useMemo(
+		() => dataviewBlockOf({ agentId, filePath, contentHash }, language, code),
+		[agentId, filePath, contentHash, language, code]
 	);
-	const fetchResult = useCallback(async (): Promise<DataviewBlockData> => {
-		let response: DataviewQueryResponse<DataviewResult>;
-		try {
-			response = await window.maestro.dataview.query({ filePath, source: code, agentId, language });
-		} catch (error) {
-			throw new Error(ipcErrorMessage(error));
-		}
-		// An error is not worth keeping: the next open should try again.
-		if (cacheKey && response.result.kind !== 'error') {
-			window.maestro.dataview
-				.renderCachePut({ ...cacheKey, value: response })
-				.catch((error) =>
-					logger.warn(`Dataview render cache write failed: ${ipcErrorMessage(error)}`, 'Dataview')
-				);
-		}
-		return reviveResponse(response);
-	}, [agentId, filePath, code, language, cacheKey]);
-	const saved = useMemo(
-		() =>
-			cacheKey
-				? {
-						version: cacheKey.contentHash,
-						read: async (): Promise<DataviewBlockData | null> => {
-							const hit = await window.maestro.dataview.renderCacheGet(cacheKey);
-							// Revision -1: a change event from an index opened since then still re-runs the query.
-							return isCachedQueryResponse(hit) ? reviveResponse({ ...hit, revision: -1 }) : null;
-						},
-					}
-				: undefined,
-		[cacheKey]
-	);
-	const { data, error, loading, refreshing, refresh } = useLiveDataviewResult(
-		key,
-		fetchResult,
-		saved
-	);
+	const { data, error, loading, refreshing, refresh } =
+		useDataviewBlockRender<DataviewQueryAnswer>(block);
 	const onTaskWritten = useCallback(() => void refresh(), [refresh]);
 
 	// The Fast tier routes clicks on anchors from its container; result links are
@@ -253,7 +173,7 @@ function DataviewResultView({
 	doc,
 	showTaskSource,
 }: {
-	data: DataviewBlockData;
+	data: DataviewQueryAnswer;
 	theme: Theme;
 	doc: DataviewDocumentScope;
 	/** Follow each task with a link to its note, as Obsidian Tasks lists them. */
@@ -399,7 +319,7 @@ function TaskGroups({
 }: {
 	groups: unknown[];
 	theme: Theme;
-	data: DataviewBlockData;
+	data: DataviewQueryAnswer;
 	doc: DataviewDocumentScope;
 }) {
 	if (groups.length > 0 && isTaskGroup<Literal>(groups[0])) {
@@ -448,7 +368,7 @@ function TaskList({
 }: {
 	items: TaskItem[];
 	theme: Theme;
-	data: DataviewBlockData;
+	data: DataviewQueryAnswer;
 	doc: DataviewDocumentScope;
 }) {
 	const roots = useMemo(() => {
@@ -477,7 +397,7 @@ function TaskListItem({
 }: {
 	item: TaskItem;
 	theme: Theme;
-	data: DataviewBlockData;
+	data: DataviewQueryAnswer;
 	doc: DataviewDocumentScope;
 }) {
 	const isTask = item.task === true;

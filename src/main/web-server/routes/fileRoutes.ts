@@ -4,6 +4,7 @@ import path from 'path';
 import { Readable } from 'stream';
 import { getSshRemoteById } from '../../stores';
 import { readBinaryFileBlockRemoteAsBase64, statRemote } from '../../utils/remote-fs';
+import { bridgeGuardViolationAsync } from '../handlers/bridgePathGuard';
 
 /** Owner-authorized, explicit download. Never resolves a client path or an HTTP target. */
 export class FileRoutes {
@@ -35,6 +36,12 @@ export class FileRoutes {
 				'x-content-type-options': 'nosniff',
 			};
 			try {
+				// The same rule the bridge applies to `fs:` calls, for every caller of this route.
+				const refusal = await bridgeGuardViolationAsync('files:download', [
+					query.path,
+					query.sshRemoteId,
+				]);
+				if (refusal) return reply.code(403).send({ error: refusal });
 				if (query.sshRemoteId) {
 					const config = getSshRemoteById(query.sshRemoteId);
 					if (!config) return reply.code(404).send({ error: 'SSH remote not found' });
@@ -68,9 +75,14 @@ export class FileRoutes {
 				}
 				// Open first and stream the same descriptor: no whole-file allocation or stat/open race.
 				const file = await fs.open(query.path, 'r');
-				const stat = await file.stat();
+				let stat: Awaited<ReturnType<typeof file.stat>> | undefined;
+				try {
+					stat = await file.stat();
+				} finally {
+					// Only a regular file goes on to the stream, which closes the descriptor itself.
+					if (!stat?.isFile()) await file.close();
+				}
 				if (!stat.isFile()) {
-					await file.close();
 					return reply.code(400).send({ error: 'Choose a regular host file' });
 				}
 				return reply

@@ -454,6 +454,14 @@ export function buildStandaloneCueEngineDeps(
 	const autoRunStops = new Map<string, AbortController>();
 	return {
 		getSessions: () => readLiveSessions(),
+		// The history prune rolls old runs up into permanent daily statistics. The
+		// stats DB and the provider transcripts the desktop reads are not loadable
+		// here, so name each run's provider from the stored agents and let the
+		// run's own recorded stream usage supply the tokens.
+		resolveRunAttribution: async () => ({
+			tokensByProvider: new Map(),
+			agentTypeBySession: new Map(readSessions().map((s) => [s.id, s.toolType])),
+		}),
 		onCueRun: buildOnCueRun(
 			onLog,
 			options.onExternalNotification,

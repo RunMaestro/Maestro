@@ -28,6 +28,7 @@ import {
 import type { RemoteHostDiscovery } from '../../../../shared/maestro-lib/client/remote-discovery';
 import { buildSshConnectionArgs } from '../../../../shared/sshConnection';
 import type { SshRemoteConfig } from '../../../../shared/types';
+import { FAKE_CHILD_PID } from '../../../helpers/mockChildProcess';
 
 const remote: SshRemoteConfig = {
 	id: 'r1',
@@ -45,6 +46,7 @@ const SECRET = 'cli-secret-9a8b7c6d5e4f';
 
 /** A child process stand-in: `kill()` exits it unless `holdOnKill` is set. */
 class FakeChild extends EventEmitter {
+	readonly pid = FAKE_CHILD_PID;
 	exitCode: number | null = null;
 	signalCode: NodeJS.Signals | null = null;
 	readonly stderr = new EventEmitter();

@@ -386,6 +386,7 @@ describe('Git IPC handlers', () => {
 				'git:scanWorktreeDirectory',
 				'git:watchWorktreeDirectory',
 				'git:unwatchWorktreeDirectory',
+				'git:worktreeRemovalStatus',
 				'git:removeWorktree',
 				'git:createGist',
 				'git:graph',

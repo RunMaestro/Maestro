@@ -81,6 +81,7 @@ export function ImageSaveModal({
 				title="Save to a new file"
 				priority={MODAL_PRIORITIES.IMAGE_SAVE}
 				onClose={onCancel}
+				portal
 				headerIcon={<FilePlus2 className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 				initialFocusRef={inputRef as React.RefObject<HTMLElement>}
 				footer={
@@ -116,6 +117,7 @@ export function ImageSaveModal({
 			title="Save edited image"
 			priority={MODAL_PRIORITIES.IMAGE_SAVE}
 			onClose={onCancel}
+			portal
 			headerIcon={<Save className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 			footer={
 				<button

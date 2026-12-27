@@ -36,6 +36,7 @@ import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/
 import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
+import { headingSlug } from '../../../shared/markdownHeadings';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -107,6 +108,7 @@ import { hostedTargetOf, starHostedTab, updateHostedTab } from '../../services/h
 import {
 	isStationPointer,
 	liftBusyReason,
+	queueAfterLift,
 	readLiftedTo,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
@@ -160,6 +162,19 @@ async function persistSessionBestEffort(
 		}
 	} catch (persistErr) {
 		logger.error(`[Remote] Failed to persist ${label}:`, undefined, persistErr);
+	}
+}
+
+/**
+ * Save an agent whose other copy is given up once this one is on disk (a move to a host, or back).
+ * Answers why it did not reach the disk, or undefined when it did.
+ */
+async function saveAgentOrReason(session: Session): Promise<string | undefined> {
+	try {
+		const saved = await window.maestro.sessions.setMany([session as any], []);
+		return saved === false ? 'the write did not reach the disk' : undefined;
+	} catch (persistErr) {
+		return errorMessage(persistErr);
 	}
 }
 
@@ -349,6 +364,8 @@ export interface UseAppRemoteEventListenersDeps {
 			lastModified?: number;
 			/** Optional 1-based line to jump to once the editor mounts (deep links). */
 			pendingScrollToLine?: number;
+			/** Optional slug of the heading to land on (`open-file --heading`). */
+			pendingScrollToHeading?: string;
 		},
 		options?: { targetSessionId?: string; activate?: boolean; mediaMode?: MediaOpenMode }
 	) => void;
@@ -503,6 +520,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent,
 			mediaMode,
 			line,
+			heading,
 		}: {
 			sessionId: string;
 			filePath: string;
@@ -510,6 +528,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent?: boolean;
 			mediaMode?: MediaOpenMode;
 			line?: number;
+			/** Heading to land on, as text or slug (`open-file --heading`). */
+			heading?: string;
 		}) => {
 			const session = findSession(sessionId);
 			if (!session) {
@@ -562,6 +582,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							lastModified,
 							sshRemoteId,
 							pendingScrollToLine: line,
+							pendingScrollToHeading: heading ? headingSlug(heading) : undefined,
 						},
 						{ targetSessionId: sessionId, activate: !background, mediaMode }
 					);
@@ -1679,35 +1700,49 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// 2. Federation lift
 			if ('liftedTo' in patchObj) {
 				const pointer = readLiftedTo(patchObj.liftedTo);
+				const liftBy = typeof patchObj.liftBy === 'number' ? patchObj.liftBy : undefined;
 				const refusal = !pointer
 					? "Invalid value for field 'liftedTo'"
 					: readLiftedTo(session.liftedTo)
 						? 'Agent was already lifted'
-						: liftBusyReason(session);
+						: liftBy !== undefined && Date.now() > liftBy
+							? 'The move reached this window after Maestro stopped waiting for it'
+							: liftBusyReason(session);
 				if (refusal || !pointer) {
 					reply.fail(refusal ?? "Invalid value for field 'liftedTo'");
 					return;
 				}
-				const moved = new Set(
-					Array.isArray(patchObj.liftedQueueItemIds)
-						? patchObj.liftedQueueItemIds.filter((id): id is string => typeof id === 'string')
-						: []
-				);
+				const idsIn = (value: unknown): string[] =>
+					Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+				const moved = idsIn(patchObj.liftedQueueItemIds);
+				const kept = idsIn(patchObj.keptQueueItemIds);
 				const applyLift = (s: Session): Session => ({
 					...s,
 					...pointer.tokenSource,
 					liftedTo: pointer,
 					hostedOptOut: undefined,
-					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
+					executionQueue: queueAfterLift(s.executionQueue ?? [], moved, kept),
 				});
+				// Saved before anything leaves the queue: a refusal here removes the host's copy, so the
+				// messages must still be on this side.
+				const saveError = await saveAgentOrReason(applyLift(session));
+				if (saveError !== undefined) {
+					reply.fail(`Could not save the agent: ${saveError}`);
+					return;
+				}
 				// A moved message kept for an automatic retry waits in the host's queue now: the retry here
-				// ends, or it would send its own copy as well.
+				// ends, or it would send its own copy as well. One the host did not take waits here, held.
 				for (const tab of session.aiTabs) {
 					const heldItemId = getRetryEntry(sessionId, tab.id)?.heldItemId;
-					if (heldItemId && moved.has(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+					if (!heldItemId) continue;
+					if (moved.includes(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+					else if (kept.includes(heldItemId)) {
+						settleRetryOnHost(sessionId, tab.id, {
+							error: 'The host did not take this message when the agent moved.',
+						});
+					}
 				}
 				updateSessionWith(sessionId, applyLift);
-				await persistSessionBestEffort(applyLift(session), 'lift pointer');
 				reply.ok();
 				return;
 			}
@@ -1730,16 +1765,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						s as unknown as Record<string, unknown>,
 						returned
 					) as unknown as Session;
-				let saveError: string | undefined;
-				try {
-					if (
-						(await window.maestro.sessions.setMany([applyReturn(session) as any], [])) === false
-					) {
-						saveError = 'the write did not reach the disk';
-					}
-				} catch (persistErr) {
-					saveError = errorMessage(persistErr);
-				}
+				const saveError = await saveAgentOrReason(applyReturn(session));
 				if (saveError !== undefined) {
 					reply.fail(`Could not save the agent: ${saveError}`);
 					return;

@@ -2,6 +2,7 @@
  * Shared constants, dispatch types, and handler factories for WebSocket message handlers.
  */
 
+import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import type {
@@ -31,6 +32,20 @@ export function getSessionMetadata(
 		  ) => SessionDetailForHandler | null)
 		| undefined;
 	return fn ? fn(sessionId, undefined, { includeLogs: false }) : null;
+}
+
+/**
+ * Why `client` may not make a request one Maestro makes of another (import an agent, run an
+ * unattended turn), or null when it may. Those come from a paired Maestro, or from maestro-cli run by
+ * a person. Never from a browser, which has its own routes, and never from a maestro-cli that an
+ * agent runs: the consult budget and the peer roster it is held to do not apply on this path.
+ */
+export function hostRequestRefusal(client: WebClient): string | null {
+	if (hostCallerRuns.isRunClient(client)) return 'An agent cannot make this request.';
+	if (client.cli !== true && client.federationPeer !== true) {
+		return 'Only a paired Maestro or maestro-cli can make this request.';
+	}
+	return null;
 }
 
 export type MessageHandlerFn = (

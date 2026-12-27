@@ -59,6 +59,11 @@ export function execFail(stderr = 'error', exitCode = 1, stdout = '') {
 	return { stdout, stderr, exitCode };
 }
 
+/** What `fs` rejects with when a file is not there: the code is what callers test. */
+export function fileMissingError(): NodeJS.ErrnoException {
+	return Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+}
+
 export type ExecResult = { stdout: string; stderr: string; exitCode: number };
 
 export interface GitExecRoutes {

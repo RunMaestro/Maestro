@@ -36,6 +36,7 @@ export function NewFileModal({
 			title={`New ${noun} in ${parentFolderLabel}`}
 			priority={MODAL_PRIORITIES.RENAME_INSTANCE}
 			onClose={isCreating ? () => {} : onClose}
+			portal
 			initialFocusRef={inputRef}
 			footer={
 				<ModalFooter

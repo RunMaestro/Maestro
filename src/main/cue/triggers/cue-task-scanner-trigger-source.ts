@@ -5,8 +5,8 @@
  * to the {@link CueTriggerSource} interface and routes events through the
  * centralized `passesFilter` helper before emitting.
  *
- * Unlike the `file.changed` and `github.*` sources, the task scanner is
- * intentionally NOT gated on the Cue visibility flag (`isCueActive`). A
+ * Like every other trigger source, the task scanner is intentionally NOT gated
+ * on the Cue visibility flag (`isCueActive`). A
  * `task.pending` subscription is the unattended-automation case the feature
  * exists for: the app window is usually backgrounded while a queue drains, so
  * pausing the scan while hidden stalls exactly the workflow the user wants

@@ -1,3 +1,4 @@
+import { HOST_DID_NOT_TAKE_IT } from '../../../shared/federationCommands';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
@@ -13,7 +14,7 @@ import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sess
 import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
+import type { Session, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
@@ -77,6 +78,7 @@ import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
+import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
 import { runRemoteDraftCommand } from '../../services/draftMessages';
@@ -158,6 +160,8 @@ export interface UseRemoteIntegrationDeps {
 	defaultSaveToHistory: boolean;
 	/** Default value for showThinking on new tabs */
 	defaultShowThinking: ThinkingMode;
+	/** Ref to the active theme, for images the CLI asks this window to draw */
+	themeRef: React.MutableRefObject<Theme>;
 	/** Prompt-backed commands available to the ordinary command queue. */
 	customAICommandsRef?: React.RefObject<CustomAICommand[]>;
 	speckitCommandsRef?: React.RefObject<CustomAICommand[]>;
@@ -495,6 +499,7 @@ const IPC_EVENT_BRIDGES: Array<(proc: ProcessApi) => () => void> = [
 		background: options.background,
 		switchToAgent: options.switchToAgent,
 		mediaMode: options.mediaMode,
+		heading: options.heading,
 	})),
 	ipcEventBridge(
 		'onRemoteOpenBrowserTab',
@@ -724,6 +729,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		setActiveSessionId,
 		defaultSaveToHistory,
 		defaultShowThinking,
+		themeRef,
 	} = deps;
 
 	const notifyRemoteWebActivityRef = useRef<(() => void) | null>(null);
@@ -1238,11 +1244,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							noteDesktopAiTabSelection(sessionId, hostTabId);
 						}
 						const live = selectSessionById(sessionId)(useSessionStore.getState()) ?? targetSession;
-						const receipt = await sendHostedTurn(live, hostTabId, prompt, []);
+						let refusal: string | undefined;
+						const receipt = await sendHostedTurn(live, hostTabId, prompt, [], {
+							onRefused: (message) => {
+								refusal = message;
+							},
+						});
 						ack(
 							receipt
 								? { success: true, tabId: hostTabId, queued: receipt.status === 'queued' }
-								: { success: false, tabId: hostTabId, error: 'The host did not take the prompt' }
+								: { success: false, tabId: hostTabId, error: refusal ?? HOST_DID_NOT_TAKE_IT }
 						);
 						return;
 					}
@@ -1908,7 +1919,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
-					...(originHost ? { originHost } : {}),
+					// Only a Federation sender names the person's computer. The rest is `dispatch`.
+					...(originHost ? { originHost } : { automated: true }),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2038,8 +2050,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 					if (hostedTargetOf(session)) {
+						let refusal: string | undefined;
 						const receipt = await sendHostedTurn(session, resolvedTabId, command, images ?? [], {
 							held,
+							onRefused: (message) => {
+								refusal = message;
+							},
 							overrides: turnOverrides,
 							...(entryId ? { entryId } : {}),
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
@@ -2047,7 +2063,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(originHost ? { originHost } : {}),
 						});
 						if (!receipt) {
-							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
+							reply({
+								success: false,
+								tabId: resolvedTabId,
+								error: refusal ?? HOST_DID_NOT_TAKE_IT,
+							});
 						} else if (receipt.status === 'queued') {
 							reply({
 								success: true,
@@ -2435,7 +2455,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc?.onRemoteAutoRunProgrammeCommand,
 				proc?.sendRemoteAutoRunProgrammeCommandResponse,
-				(request) => runRemoteAutoRunProgrammeCommand(request),
+				(request) => runRemoteAutoRunProgrammeCommand(request, programmeStock(themeRef.current)),
 				logRpcFailure('Programme command failed')
 			),
 			bindRemoteRpc(

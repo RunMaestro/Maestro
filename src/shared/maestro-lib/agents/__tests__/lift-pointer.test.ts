@@ -12,6 +12,7 @@ import {
 	liftedSendRefusal,
 	liftedTokenSource,
 	peerAgentRef,
+	queueAfterLift,
 	readLiftedTo,
 	turnsRunOverSsh,
 	withoutLiftedTokenSource,
@@ -169,5 +170,16 @@ describe('turnsRunOverSsh', () => {
 		['a local agent', {}, true, false],
 	])('%s', (_label, agent, hostingOn, expected) => {
 		expect(turnsRunOverSsh(agent, hostingOn)).toBe(expected);
+	});
+});
+
+describe('queueAfterLift', () => {
+	it('drops what the host took, holds what it did not, and leaves the rest alone', () => {
+		const queue = [{ id: 'took' }, { id: 'refused' }, { id: 'command' }, null];
+		expect(queueAfterLift(queue, ['took'], ['refused'])).toEqual([
+			{ id: 'refused', paused: true },
+			{ id: 'command' },
+			null,
+		]);
 	});
 });

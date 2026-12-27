@@ -44,6 +44,8 @@ import {
 	type PeerConnection,
 } from '../services/peer-resolver';
 import {
+	DESKTOP_NO_ANSWER,
+	DESKTOP_WINDOW_DEADLINE_MS,
 	errorFrameMessage,
 	sendSimpleCommand,
 	type SimpleResult,
@@ -95,7 +97,7 @@ const defaultDeps: UnliftDeps = {
 				// restore the desktop answered "no answer" for is never applied later.
 				configPatch: {
 					returnedFromHost: returned,
-					restoreBy: Date.now() + DESKTOP_RESTORE_DEADLINE_MS,
+					restoreBy: Date.now() + DESKTOP_WINDOW_DEADLINE_MS,
 				},
 			},
 			'update_session_config_result'
@@ -123,12 +125,6 @@ const defaultDeps: UnliftDeps = {
 		if (!written.ok) throw new Error(written.message);
 	},
 };
-
-/** How long the desktop window may take to accept a restore (the desktop waits 5 s for it). */
-const DESKTOP_RESTORE_DEADLINE_MS = 4000;
-
-/** The desktop's answer when its window did not reply (`sessionCrudCallbacks.ts`). */
-const DESKTOP_NO_ANSWER = 'Renderer did not respond in time';
 
 /** The one line a successful return prints. */
 function returnedLine(result: ReturnResult): string {

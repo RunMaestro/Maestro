@@ -1,14 +1,14 @@
 /**
- * AlertCallout - renders a GitHub-style alert callout (Note / Tip / Important /
- * Warning / Caution) with a theme-aware accent, tint, and icon.
+ * AlertCallout - renders a GitHub alert or Obsidian callout with a theme-aware
+ * accent, tint, and icon.
  *
  * Presentational only: `remarkAlert` detects the `[!TYPE]` marker and tags the
  * blockquote with a `markdown-alert-<type>` class; the chat + document blockquote
  * renderers extract the type (via `alertTypeFromClassName`) and delegate here,
- * passing the body children. When the author wrote a title, `remarkAlert` puts it
- * first as a `markdown-alert-title` element, and it replaces the default label.
+ * passing the body children. `remarkAlert` puts the header text first, as a
+ * `markdown-alert-title` element; the type's own name is only a fallback.
  *
- * Labels, accents, and icon geometry live in `../alertMeta` because the File
+ * Accents and icon geometry live in `../alertMeta` because the File
  * Preview Fast tier renders the same callouts as HTML strings and must not
  * drift from this component.
  *
@@ -21,8 +21,8 @@
 
 import React from 'react';
 import type { Theme } from '../../../types';
-import { ALERT_TITLE_CLASS, type AlertType } from '../remarkAlert';
-import { ALERT_ICON_NODES, ALERT_LABELS, alertAccent, alertTint } from '../alertMeta';
+import { ALERT_TITLE_CLASS, alertLabel, type AlertType } from '../remarkAlert';
+import { ALERT_ICON_NODES, alertAccent, alertTint } from '../alertMeta';
 
 function AlertIcon({ type, color }: { type: AlertType; color: string }) {
 	return (
@@ -99,7 +99,7 @@ export function AlertCallout({
 				}}
 			>
 				<AlertIcon type={type} color={accent} />
-				{title ? transformText(title) : <span>{ALERT_LABELS[type]}</span>}
+				{title ? transformText(title) : <span>{alertLabel(type)}</span>}
 			</div>
 			<div style={{ color: theme.colors.textMain }}>{transformText(body)}</div>
 		</div>

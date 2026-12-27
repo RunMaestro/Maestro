@@ -27,6 +27,7 @@ import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands'
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import {
 	LiftRunError,
+	LiftUnsettledError,
 	formatLiftPlan,
 	providerEnvVarsOf,
 	runLift,
@@ -80,7 +81,7 @@ export interface DesktopLiftDeps {
 	isAgentRunning(agent: AgentRecord): boolean;
 	/** The running mirror, or null before boot started it. */
 	service(): PeerMirrorService | null;
-	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	setPointer: LiftRunDeps['setPointer'];
 	/** Move Back: make the agent an SSH agent again with the host's tabs merged in. */
 	restore(agentId: string, returned: ReturnedFromHost): Promise<void>;
 	/** The stored agent records as they are on disk (`ReturnRunDeps.readSavedAgents`). */
@@ -198,6 +199,7 @@ export async function liftAgentFromDesktop(
 			}
 		},
 		setPointer: deps.setPointer,
+		...(deps.readSavedAgents ? { readSavedAgents: deps.readSavedAgents } : {}),
 		now: deps.now,
 	};
 	let planText = '';
@@ -236,39 +238,53 @@ function readPointerReply(raw: unknown): PointerReply {
 	};
 }
 
-/** How long the window has to apply and flush the pointer. */
+/** How long the window has to accept a move to a host, or back. */
 export const LIFT_POINTER_TIMEOUT_MS = 5000;
 
 /**
- * Ask the window that owns the agent list to make the agent a pointer. Throws when it refuses or
- * does not answer, so `runLift()` removes the host's copy again.
+ * How long past that deadline main still waits for the window's answer: a window that accepted the
+ * move just before it is saving it, and its answer is on its way.
+ */
+export const RESTORE_ANSWER_GRACE_MS = 3000;
+
+const NO_WINDOW_ANSWER = 'The window did not answer in time';
+
+/**
+ * Ask the window that owns the agent list to make the agent a pointer. Throws when it refuses, so
+ * `runLift()` removes the host's copy again.
+ *
+ * It carries a deadline (`liftBy`) as the restore below does. No answer even after the grace throws
+ * `LiftUnsettledError`: the window may have saved the pointer and dropped the moved messages.
  */
 export async function setLiftPointerInWindow(
 	win: BrowserWindow | null,
 	agentId: string,
 	pointer: LiftedToPointer,
-	movedQueueItemIds: string[]
+	movedQueueItemIds: string[],
+	keptQueueItemIds: string[] = [],
+	now: () => number = Date.now
 ): Promise<void> {
 	if (!win || !isWebContentsAvailable(win)) throw new Error('The Maestro window is not available');
-	const reply = await requestFromRenderer<PointerReply>(win, 'remote:updateSessionConfig', {
-		args: [agentId, { liftedTo: pointer, liftedQueueItemIds: movedQueueItemIds }],
-		fallback: { success: false, error: 'The window did not answer in time' },
+	const reply = await requestFromRenderer<PointerReply | null>(win, 'remote:updateSessionConfig', {
+		args: [
+			agentId,
+			{
+				liftedTo: pointer,
+				liftedQueueItemIds: movedQueueItemIds,
+				...(keptQueueItemIds.length > 0 ? { keptQueueItemIds } : {}),
+				liftBy: now() + LIFT_POINTER_TIMEOUT_MS,
+			},
+		],
+		fallback: null,
 		parse: readPointerReply,
-		timeoutMs: LIFT_POINTER_TIMEOUT_MS,
+		timeoutMs: LIFT_POINTER_TIMEOUT_MS + RESTORE_ANSWER_GRACE_MS,
 	});
+	if (!reply) throw new LiftUnsettledError(NO_WINDOW_ANSWER);
 	if (!reply.success) throw new Error(reply.error || 'The window refused the pointer');
 }
 
-/**
- * How long past a restore's deadline main still waits for the window's answer: a window that
- * took the restore just before its deadline is saving it, and its answer is on its way.
- */
-export const RESTORE_ANSWER_GRACE_MS = 3000;
-
-/** How long a return without the window's answer waits for the disk to show what was saved. */
+/** How long a move without the window's answer waits for the disk to show what was saved. */
 export const RESTORE_SAVED_TIMEOUT_MS = 10_000;
-
-const NO_RESTORE_ANSWER = 'The window did not answer in time';
 
 /**
  * Ask the window that owns the agent list to restore a hosted agent. Throws when it refuses.
@@ -291,7 +307,7 @@ export async function restoreReturnedAgentInWindow(
 		parse: readPointerReply,
 		timeoutMs: LIFT_POINTER_TIMEOUT_MS + RESTORE_ANSWER_GRACE_MS,
 	});
-	if (!reply) throw new RestoreUnsettledError(NO_RESTORE_ANSWER);
+	if (!reply) throw new RestoreUnsettledError(NO_WINDOW_ANSWER);
 	if (!reply.success) throw new Error(reply.error || 'The window refused the move back');
 }
 
@@ -328,8 +344,8 @@ export function buildDesktopLiftDeps(runtime: DesktopLiftRuntime): DesktopLiftDe
 		remoteMaestroPAvailable: ensureRemoteMaestroPProbed,
 		isAgentRunning: (agent) => isAgentBusy(agent, runtime.getProcessManager()),
 		service: runtime.service,
-		setPointer: (agentId, pointer, moved) =>
-			setLiftPointerInWindow(runtime.getMainWindow(), agentId, pointer, moved),
+		setPointer: (agentId, pointer, moved, kept) =>
+			setLiftPointerInWindow(runtime.getMainWindow(), agentId, pointer, moved, kept),
 		restore: (agentId, returned) =>
 			restoreReturnedAgentInWindow(runtime.getMainWindow(), agentId, returned),
 		readSavedAgents: async () =>

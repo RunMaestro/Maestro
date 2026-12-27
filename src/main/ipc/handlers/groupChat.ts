@@ -444,18 +444,22 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		)
 	);
 
-	// A chat's staged workflow run: read it, approve its plan, or cancel it. The bridge's
+	// A chat's staged workflow run: read it, approve its plan, cancel it, or edit a stage. The bridge's
 	// `group_chat_workflow` message (maestro-cli group-chat workflow) calls the same function.
 	ipcMain.handle(
 		'groupChat:workflowAction',
 		withIpcErrorLogging(
 			handlerOpts('workflowAction'),
-			async (id: string, action: unknown): Promise<GroupChatWorkflowActionResult> => {
+			async (
+				id: string,
+				action: unknown,
+				edit?: unknown
+			): Promise<GroupChatWorkflowActionResult> => {
 				if (!isGroupChatWorkflowAction(action)) {
 					throw new Error(`Unknown workflow action: ${String(action)}`);
 				}
 				await waitForPromptsReady();
-				return runDesktopGroupChatWorkflowAction(id, action);
+				return runDesktopGroupChatWorkflowAction(id, action, edit);
 			}
 		)
 	);

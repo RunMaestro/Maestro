@@ -18,6 +18,7 @@ import {
 	WrapText,
 	Trash2,
 	MoreHorizontal,
+	RefreshCw,
 	X,
 } from 'lucide-react';
 import type { FilePreviewToolbarVisibility } from '../../stores/settingsStore';
@@ -30,10 +31,11 @@ import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { getRevealLabel } from '../../utils/platformUtils';
 import { formatDateTime, countLines } from './filePreviewUtils';
 import { formatNumber, formatSize } from '../../../shared/formatters';
+import type { DataviewNoteRender } from '../../hooks/file/useDataviewNoteRender';
 import type { PreviewTier } from './filePreviewUtils';
 import { formatTokenCount } from '../../utils/tokenCounter';
 import { PreviewTierChip } from './PreviewTierChip';
-import { FilePreviewActionsSheet } from './FilePreviewActionsSheet';
+import { FilePreviewActionsSheet, FilePreviewHeaderStatView } from './FilePreviewActionsSheet';
 import type { FilePreviewHeaderAction, FilePreviewHeaderStat } from './FilePreviewActionsSheet';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
@@ -52,6 +54,8 @@ interface FilePreviewHeaderProps {
 	hasChanges: boolean;
 	isSaving: boolean;
 	fileStats: { size: number; modifiedAt: string; createdAt: string } | null;
+	/** The note's Dataview output; null for a file without Dataview blocks. */
+	dataviewRender?: DataviewNoteRender | null;
 	tokenCount: number | null;
 	taskCounts: { open: number; closed: number } | null;
 	showStatsBar: boolean;
@@ -218,6 +222,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	hasChanges,
 	isSaving,
 	fileStats,
+	dataviewRender,
 	tokenCount,
 	taskCounts,
 	showStatsBar,
@@ -297,6 +302,22 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	if (fileStats) {
 		stats.push({ key: 'modified', label: 'Modified', value: formatDateTime(fileStats.modifiedAt) });
 		stats.push({ key: 'created', label: 'Created', value: formatDateTime(fileStats.createdAt) });
+	}
+	if (dataviewRender) {
+		const { renderedAt, running, refresh } = dataviewRender;
+		stats.push({
+			key: 'dataview',
+			label: 'Dataview',
+			value:
+				renderedAt !== null ? formatDateTime(renderedAt) : running ? 'Rendering' : 'Not rendered',
+			action: {
+				icon: RefreshCw,
+				label: running ? 'Rendering Dataview' : 'Refresh Dataview',
+				onClick: refresh,
+				busy: running,
+				testId: 'file-preview-dataview-refresh',
+			},
+		});
 	}
 	if (taskCounts) {
 		stats.push({
@@ -675,16 +696,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 					<div className="flex items-center gap-4 min-w-0 overflow-x-auto no-scrollbar">
 						{showStatsGroup &&
 							stats.map((stat) => (
-								<div
-									key={stat.key}
-									className="text-2xs whitespace-nowrap shrink-0"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span className="opacity-60">{stat.label}:</span>{' '}
-									<span style={{ color: stat.valueColor ?? theme.colors.textMain }}>
-										{stat.value}
-									</span>
-								</div>
+								<FilePreviewHeaderStatView key={stat.key} stat={stat} theme={theme} />
 							))}
 					</div>
 					{/* Navigation buttons - show when either direction is available, disabled in edit mode */}

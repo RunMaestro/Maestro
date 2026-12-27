@@ -36,17 +36,20 @@ export function headingLevelColor(theme: any, level: number): string {
 	}
 }
 
+/** Scroll to a heading by slug. Returns false when it is not in the document (yet). */
 export function scrollToHeadingSlug(
 	slug: string,
 	container: HTMLElement | null | undefined,
 	behavior: ScrollBehavior,
 	onSelectHeading?: HeadingScrollOverride
-): void {
-	if (onSelectHeading?.(slug)) return;
+): boolean {
+	if (onSelectHeading?.(slug)) return true;
 	// CSS.escape: slugs come from heading text, so they can start with a digit
 	// or carry punctuation that would otherwise break the selector.
 	const target = container?.querySelector(`#${CSS.escape(slug)}`);
-	target?.scrollIntoView({ behavior, block: 'start' });
+	if (!target) return false;
+	target.scrollIntoView({ behavior, block: 'start' });
+	return true;
 }
 
 /**

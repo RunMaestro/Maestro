@@ -452,7 +452,7 @@ export function ScheduledTaskForm({
 					onClick={handleSubmit}
 					disabled={saving || validationError !== null}
 					className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-50"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Check className="w-3.5 h-3.5" />
 					{isEdit ? 'Save changes' : 'Schedule task'}

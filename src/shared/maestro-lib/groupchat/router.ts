@@ -41,6 +41,7 @@ import {
 	stripMarkdownFormatting,
 } from '../../group-chat-types';
 import { FALLBACK_CONTEXT_WINDOW, getContextWindowForAgent } from '../../agentConstants';
+import { resolveGaugeTokenStats } from '../../contextOccupancy';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import type { SteeringResultFrame } from '../../chatSteering';
 import {
@@ -61,6 +62,7 @@ import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
 import { appendToLog, readLog, saveImage } from './log';
 import { createGroupChatWorkflows } from './workflow/controller';
+import type { WorkflowEditResult } from './workflow/actions';
 import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
 import { createGroupChatModerators, type GroupChatProcessControl } from './moderator';
 import { createGroupChatParticipants } from './participants';
@@ -553,6 +555,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				content,
 			});
 		},
+		recordHistory: recordGroupChatHistory,
 		runChanged: (groupChatId, run) => events.workflowRun?.(groupChatId, run),
 		newRunId: options.newId ?? randomUUID,
 	});
@@ -2629,6 +2632,29 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// settling, whether or not any other participant was engaged.
 		await reportQueuedForBusyAgents(groupChatId, updatedChat.logPath, busyQueuedParticipants);
 
+		// Add history entry for the moderator turn now that delegation is known.
+		// - synthesis round  -> 'synthesis'
+		// - forwarded work to participant(s) -> 'delegation'
+		// - otherwise (plain/final response) -> 'response'
+		// This closes the turn's measurement, so it must come before the workflow retry
+		// below starts the next moderator turn: written after it, this entry would claim
+		// the new turn and leave that one's own entry with no time, tokens or cost.
+		if (shouldPersistModeratorMessage) {
+			const moderatorEntryType = isSynthesisRound
+				? 'synthesis'
+				: participantsToRespond.size > 0
+					? 'delegation'
+					: 'response';
+			await recordGroupChatHistory(groupChatId, {
+				timestamp: Date.now(),
+				summary: extractFirstSentence(displayMessage),
+				participantName: 'Moderator',
+				participantColor: '#808080', // Gray for moderator
+				type: moderatorEntryType,
+				fullResponse: displayMessage,
+			});
+		}
+
 		// If no actionable participant work was started (all directives invalid/skipped, no mentions),
 		// clean up lifecycle state so power blocks don't leak.
 		// A running stage whose moderator started nothing has stalled: tell it to act
@@ -2664,26 +2690,6 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			}
 
 			settleGroupChatToIdle(groupChatId);
-		}
-
-		// Add history entry for the moderator turn now that delegation is known.
-		// - synthesis round  -> 'synthesis'
-		// - forwarded work to participant(s) -> 'delegation'
-		// - otherwise (plain/final response) -> 'response'
-		if (shouldPersistModeratorMessage) {
-			const moderatorEntryType = isSynthesisRound
-				? 'synthesis'
-				: participantsToRespond.size > 0
-					? 'delegation'
-					: 'response';
-			await recordGroupChatHistory(groupChatId, {
-				timestamp: Date.now(),
-				summary: extractFirstSentence(displayMessage),
-				participantName: 'Moderator',
-				participantColor: '#808080', // Gray for moderator
-				type: moderatorEntryType,
-				fullResponse: displayMessage,
-			});
 		}
 
 		// Log final pending state (registration now happens incrementally per-participant above)
@@ -2808,6 +2814,15 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 	): Promise<GroupChatWorkflowRun | null> {
 		const chat = await loadGroupChat(groupChatId);
 		return chat ? workflows.cancel(chat, reason) : null;
+	}
+
+	/** Change a stage of a chat's active workflow that has not started. */
+	async function editWorkflowStage(
+		groupChatId: string,
+		edit: unknown
+	): Promise<WorkflowEditResult> {
+		const chat = await loadGroupChat(groupChatId);
+		return chat ? workflows.editStage(chat, edit) : { error: `No group chat ${groupChatId}.` };
 	}
 
 	/** A participant left: warn when a workflow stage still lists it. */
@@ -3350,16 +3365,23 @@ Review the agent responses above. Either:
 	 * how many tokens the turn BURNED, which is not the context snapshot below), then updates the
 	 * participant's card or the moderator's.
 	 *
-	 * Context usage is skipped when the total exceeds the window: a multi-tool turn reports values
-	 * accumulated over its internal calls, and a percentage over 100 is not a measurement.
+	 * Context is measured from the last call's snapshot where the provider's parser attaches one, as
+	 * a normal tab measures it: the top-level fields sum every call of the turn. Without a snapshot,
+	 * context usage is skipped when that sum exceeds the window, since a percentage over 100 is not a
+	 * measurement.
 	 * An unknown window clears the previous measurement instead of reusing another model's window.
 	 * Card updates are queued; the ledger is recorded immediately so turn completion cannot miss it.
+	 *
+	 * A context window correction is ignored: its token and cost fields are zeroed because the turn
+	 * was already counted, so reading it as a measurement would drop the card to 0% and $0.
 	 */
 	function usageReported(processId: string, usage: UsageStats): void {
 		if (!processId.startsWith(GROUP_CHAT_PREFIX)) return;
+		if (usage.contextWindowCorrectionOnly) return;
 		metrics.recordUsage(processId, usage);
 
-		const totalContextTokens = calculateContextTokens(usage);
+		// Read now: the turn can finish while its card update is still queued.
+		const turnProviderId = metrics.agentTypeOf(processId);
 		const participant = parseParticipantSessionId(processId);
 		const moderatorChatId = parseModeratorSessionId(processId);
 		const groupChatId = participant?.groupChatId ?? moderatorChatId;
@@ -3368,16 +3390,28 @@ Review the agent responses above. Either:
 		void usageUpdates
 			.enqueue(groupChatId, async () => {
 				let effectiveWindow = usage.contextWindow;
-				if (!Number.isFinite(effectiveWindow) || effectiveWindow <= 0) {
+				const windowReported = Number.isFinite(effectiveWindow) && effectiveWindow > 0;
+				let providerId = turnProviderId;
+				// The provider decides the fallback window and whether the snapshot is one call's usage.
+				if (!providerId && (!windowReported || usage.absoluteUsage)) {
 					const chat = await loadGroupChat(groupChatId);
-					const providerId = participant
+					providerId = participant
 						? chat?.participants.find((p) => p.name === participant.participantName)?.agentId
 						: chat?.moderatorAgentId;
 					if (!providerId) return;
+				}
+				if (!windowReported) {
 					// Preserve other providers' existing group-chat fallback, without inventing a Grok window.
 					effectiveWindow =
 						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
 				}
+				const occupancy = resolveGaugeTokenStats(usage, providerId);
+				const totalContextTokens = calculateContextTokens({
+					inputTokens: occupancy.inputTokens ?? 0,
+					outputTokens: occupancy.outputTokens ?? 0,
+					cacheReadInputTokens: occupancy.cacheReadInputTokens ?? 0,
+					cacheCreationInputTokens: occupancy.cacheCreationInputTokens ?? 0,
+				});
 				const windowKnown = effectiveWindow > 0;
 				const fits = windowKnown && totalContextTokens <= effectiveWindow;
 
@@ -3471,6 +3505,7 @@ Review the agent responses above. Either:
 		// Staged workflows
 		getWorkflowRun: (groupChatId: string) => workflows.get(groupChatId),
 		cancelWorkflow,
+		editWorkflowStage,
 		dismissWorkflow: (groupChatId: string) => workflows.dismiss(groupChatId),
 		forgetWorkflow: (groupChatId: string) => workflows.forget(groupChatId),
 		noteWorkflowParticipantRemoved,

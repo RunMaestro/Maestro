@@ -15,7 +15,7 @@
  * Escape denies (fail-safe: the agent gets a clear "no", never a hang).
  */
 
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldQuestion, Check, X, MessagesSquare } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -117,6 +117,8 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 		}
 	};
 
+	const dialogRef = useRef<HTMLDivElement>(null);
+
 	// Escape denies/dismisses (fail-safe). Registered only while a request is shown.
 	useModalLayer(
 		MODAL_PRIORITIES.PERMISSION_PROMPT,
@@ -124,6 +126,7 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 		isQuestion ? onDismissQuestion : onDeny,
 		{
 			enabled: isOpen,
+			containerRef: dialogRef,
 		}
 	);
 
@@ -138,6 +141,7 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 				style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
 			>
 				<div
+					ref={dialogRef}
 					role="dialog"
 					aria-label={`Question from ${agentName}`}
 					className="w-[560px] max-w-[90vw] rounded-xl shadow-2xl border p-5"
@@ -171,6 +175,7 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 			style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
 		>
 			<div
+				ref={dialogRef}
 				role="dialog"
 				aria-label="Permission request"
 				className="w-[520px] max-w-[90vw] rounded-xl shadow-2xl border p-5"

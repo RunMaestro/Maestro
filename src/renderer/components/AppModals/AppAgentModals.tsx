@@ -220,7 +220,9 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// An account login names its own host: the outage's first blocked agent
 	// may be on a different account of the same provider.
 	const reauthSession = reauthOutage
-		? (reauthData?.host ?? sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
+		? (reauthData?.host ??
+			reauthOutage.blocked[0]?.hostAgent ??
+			sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
 		: undefined;
 
 	// Self-sourced for the same reason: opened from the agent error dialog's

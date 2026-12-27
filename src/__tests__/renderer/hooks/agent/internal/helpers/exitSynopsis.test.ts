@@ -182,13 +182,28 @@ describe('shouldRunSynopsisOnExit', () => {
 		).toBe(true);
 	});
 
-	it('returns true when session has pendingAICommandForSynopsis and agentSessionId', () => {
+	it('returns true when session has pendingAICommandForSynopsis and the tab has a conversation', () => {
 		expect(
 			shouldRunSynopsisOnExit(
 				{ executionQueue: [], agentSessionId: 'a', pendingAICommandForSynopsis: '/c' },
-				{ agentSessionId: null, saveToHistory: false }
+				{ agentSessionId: 'a', saveToHistory: false }
 			)
 		).toBe(true);
+	});
+
+	// The agent-level id is the last conversation ANY tab reported. A tab whose first turn failed
+	// has none, and its synopsis used to resume that other tab's conversation.
+	it('never runs on the agent-level conversation when the completed tab has none', () => {
+		const session = {
+			executionQueue: [],
+			agentSessionId: 'other-tab',
+			pendingAICommandForSynopsis: '/c',
+		};
+		expect(
+			shouldRunSynopsisOnExit(session, { id: 'tab-b', agentSessionId: null, saveToHistory: true })
+		).toBe(false);
+		// With no tab known, the agent-level id is all there is.
+		expect(shouldRunSynopsisOnExit(session, undefined)).toBe(true);
 	});
 
 	it('returns false when neither saveToHistory nor pendingAICommandForSynopsis is set', () => {

@@ -208,6 +208,13 @@ When removing a worktree, you have two options:
 
 The confirmation dialog shows the full path to the worktree directory so you know exactly what will be affected.
 
+Before you can delete the directory, Maestro checks it with git, on the SSH remote when the agent runs there:
+
+- **Uncommitted changes**, commits on no branch, or a directory git cannot check: the dialog says so, and **Remove and Delete** stays off until you tick **Delete the folder anyway**.
+- **Unmerged commits on the worktree's branch**: the dialog counts them. Deleting the directory keeps the branch, so no extra confirmation is needed.
+
+A worktree agent that runs on its host (Federation) cannot delete its directory from another computer.
+
 ## Use Cases
 
 | Scenario                 | How Worktrees Help                                                         |

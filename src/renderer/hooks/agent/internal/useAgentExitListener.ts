@@ -54,6 +54,7 @@ import { queueItemHeld } from '../../../utils/queueHolds';
 import { refreshGitRefsAfterTerminalExit } from './helpers/exitGitRefresh';
 import {
 	runExitSynopsis,
+	exitConversationId,
 	shouldRunSynopsisOnExit,
 	turnDidMeaningfulWork,
 	turnSenderHost,
@@ -341,7 +342,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 					const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
 
-					const agentSessionId = completedTab?.agentSessionId || currentSession.agentSessionId;
+					const agentSessionId = exitConversationId(currentSession, completedTab);
 					// Same label the tab strip draws, via the one formatter. A hand-rolled
 					// `substring(0, 8)` agrees with it on a UUID and disagrees on a Codex
 					// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
@@ -355,7 +356,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						groupName,
 						projectName,
 						duration,
-						agentSessionId: agentSessionId || undefined,
+						agentSessionId,
 						tabName,
 						usageStats: currentSession.usageStats,
 						prompt: lastUserLog?.text,
@@ -377,7 +378,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 					};
 
-					if (shouldRunSynopsisOnExit(currentSession, completedTab)) {
+					if (agentSessionId && shouldRunSynopsisOnExit(currentSession, completedTab)) {
 						synopsisDidWork = turnDidMeaningfulWork(
 							logs,
 							!!currentSession.pendingAICommandForSynopsis,
@@ -412,7 +413,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							sessionId: actualSessionId,
 							cwd: currentSession.cwd,
 							projectRoot: currentSession.projectRoot,
-							agentSessionId: completedTab?.agentSessionId || currentSession.agentSessionId!,
+							agentSessionId,
 							command: currentSession.pendingAICommandForSynopsis || 'Save to History',
 							groupName,
 							projectName,

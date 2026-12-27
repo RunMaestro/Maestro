@@ -27,7 +27,13 @@ import type { SshRemoteConfig } from '../../types';
 import { federationOffMessage, peerIdFor } from '../client/peer-connection';
 import { isFederationRemote } from '../../federationRemote';
 import { LIFT_HOST_TOO_OLD } from '../../federationCommands';
-import type { ClientError, ClientResult, HostCapability, MaestroClient } from '../client/types';
+import type {
+	AgentImportReceipt,
+	ClientError,
+	ClientResult,
+	HostCapability,
+	MaestroClient,
+} from '../client/types';
 import type { AgentRecord } from '../store/records';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
@@ -35,6 +41,7 @@ import type { LiftPlan, LiftPlanSummary } from './lift-plan';
 import {
 	liftedTokenSource,
 	peerAgentRef,
+	readLiftedTo,
 	runningTurnWhere,
 	type LiftedToPointer,
 } from './lift-pointer';
@@ -66,6 +73,18 @@ export class LiftRunError extends Error {
 		super(message);
 		this.name = 'LiftRunError';
 		this.code = code;
+	}
+}
+
+/**
+ * Thrown by `LiftRunDeps.setPointer` when it cannot tell whether the pointer was saved (the window
+ * did not answer, and may still save it). The saved pointer takes the moved messages off this
+ * machine's queue, so the host's copy may then be the only place they are.
+ */
+export class LiftUnsettledError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'LiftUnsettledError';
 	}
 }
 
@@ -107,8 +126,22 @@ export interface LiftRunDeps {
 	connect(remote: SshRemoteConfig, peer: string): Promise<LiftHostConnection>;
 	/** A failed host call as the error to throw. Default: `LIFT_HOST_FAILED` naming the peer. */
 	hostCallError?(peer: string, error: Pick<ClientError, 'code' | 'message'>): Error;
-	/** Make the local agent a pointer and take the moved queue items off its queue. Throws on failure. */
-	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	/**
+	 * Make the local agent a pointer and take the moved queue items off its queue. The items the host
+	 * did not take (`keptQueueItemIds`) stay, held (`queueAfterLift()`). Throws on failure, and
+	 * `LiftUnsettledError` when it cannot tell whether that was saved.
+	 */
+	setPointer(
+		agentId: string,
+		pointer: LiftedToPointer,
+		movedQueueItemIds: string[],
+		keptQueueItemIds?: string[]
+	): Promise<void>;
+	/**
+	 * The agent records on disk, with every pending save written first. Only this can show that an
+	 * unsettled pointer was NOT saved. Without it, one that `readAgents()` does not show stays unsettled.
+	 */
+	readSavedAgents?(): Promise<AgentRecord[]>;
 	now?(): number;
 }
 
@@ -224,6 +257,26 @@ async function rollBack(connection: LiftHostConnection, hostAgentId: string): Pr
 	if (removed.ok) return `The host's copy was removed again, so the agent stays here, unchanged.`;
 	const ref = peerAgentRef(connection.peer, hostAgentId);
 	return `The host's copy (${ref}) could not be removed: ${removed.error.message} Once the host answers, run: maestro-cli remove-agent ${ref}`;
+}
+
+/**
+ * Whether the pointer to `hostAgentId` was saved although `setPointer` could not tell. Undefined when
+ * the disk cannot say, and then the host keeps its copy: two owners can be sorted out, lost messages
+ * cannot.
+ */
+async function pointerSaved(
+	deps: LiftRunDeps,
+	agentId: string,
+	hostAgentId: string
+): Promise<boolean | undefined> {
+	try {
+		const records = deps.readSavedAgents ? await deps.readSavedAgents() : deps.readAgents();
+		const record = records.find((candidate) => candidate.id === agentId);
+		if (readLiftedTo(record?.liftedTo)?.agentId === hostAgentId) return true;
+		return record && deps.readSavedAgents ? false : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The host copy an earlier Move Back left behind, read for a lift that replaces it. */
@@ -497,6 +550,20 @@ function movedQueueChange(
 	return `${changed.length} queued message(s) of "${agent.name}" were held, resumed, or removed while the move was planned. Nothing changed; move it again.`;
 }
 
+/**
+ * The planned queue items the host did not take, by its receipt. A host that sends only a count
+ * (`queued`) cannot say which ones are missing, so all of them count as not taken: each stays here,
+ * held, and the person decides.
+ */
+function queueItemsNotTaken(
+	plannedItemIds: readonly string[],
+	receipt: AgentImportReceipt
+): string[] {
+	const refused = receipt.refusedQueue;
+	if (refused) return plannedItemIds.filter((_, place) => refused.includes(place));
+	return receipt.queued < plannedItemIds.length ? [...plannedItemIds] : [];
+}
+
 /** Whether the agent has a message the person held (paused) in its queue. */
 function hasHeldQueuedMessage(agent: AgentRecord): boolean {
 	const queue = Array.isArray(agent.executionQueue) ? (agent.executionQueue as unknown[]) : [];
@@ -660,6 +727,17 @@ export async function runLift(
 		}
 		const { agentId: hostAgentId, queued } = imported.value;
 		const notices = [...(imported.value.notices ?? [])];
+		const kept = queueItemsNotTaken(plan.movedQueueItemIds, imported.value);
+		const moved = plan.movedQueueItemIds.filter((id) => !kept.includes(id));
+		if (kept.length > 0) {
+			notices.push(
+				`${kept.length} queued message(s) stay in the queue on this machine, held. Resume one to send it to the host.${
+					queued > 0 && !imported.value.refusedQueue
+						? ` The host took ${queued} of them and did not say which: check the tab before you resume one.`
+						: ''
+				}`
+			);
+		}
 		// The settings an import cannot carry go right after it, so the hosted copy starts whole
 		// and the first settings sync finds nothing to ask about. A refusal or a timeout here does
 		// not undo the lift: the host has the agent on disk (`import-durable`), its moved messages may
@@ -681,19 +759,32 @@ export async function runLift(
 		};
 
 		try {
-			await deps.setPointer(agent.id, pointer, plan.movedQueueItemIds);
+			await deps.setPointer(agent.id, pointer, moved, ...(kept.length > 0 ? [kept] : []));
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
-			// gone: removing the new one would lose them. It stays, and the error says where.
-			const kept = peerAgentRef(connection.peer, hostAgentId);
-			const undo = stale
-				? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
-				: await rollBack(connection, hostAgentId);
-			throw new LiftRunError(
-				'LIFT_POINTER_FAILED',
-				`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
-			);
+			const saved =
+				error instanceof LiftUnsettledError
+					? await pointerSaved(deps, agent.id, hostAgentId)
+					: false;
+			if (saved !== true) {
+				// The reason may be a whole sentence of its own (a busy agent's); it is joined to more below.
+				const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+				const kept = peerAgentRef(connection.peer, hostAgentId);
+				if (saved === undefined) {
+					throw new LiftRunError(
+						'LIFT_POINTER_UNSETTLED',
+						`Could not tell whether "${agent.name}" was marked as moved: ${message}. The host's copy (${kept}) is kept, with the messages that moved. If the agent still runs from this machine, remove that copy: maestro-cli remove-agent ${kept}`
+					);
+				}
+				// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
+				// gone: removing the new one would lose them. It stays, and the error says where.
+				const undo = stale
+					? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
+					: await rollBack(connection, hostAgentId);
+				throw new LiftRunError(
+					'LIFT_POINTER_FAILED',
+					`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
+				);
+			}
 		}
 
 		return {

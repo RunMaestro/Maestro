@@ -394,6 +394,8 @@ export interface WebClientMessage {
 	switchToAgent?: boolean;
 	/** open_file_tab only: `'queue'` adds audio/video to the player paused. */
 	mediaMode?: MediaOpenMode;
+	/** open_file_tab only: the markdown heading to land on, as text or slug. */
+	heading?: string;
 	[key: string]: unknown;
 }
 
@@ -653,12 +655,14 @@ export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
  * the current agent but still activates the new tab inside the target.
  * `background: true` changes nothing currently rendered anywhere, and wins when
  * both are given. `mediaMode: 'queue'` (`--queue`) adds audio/video to the
- * player's queue without starting playback.
+ * player's queue without starting playback. `heading` (`--heading`) lands the
+ * preview on that heading of a markdown file.
  */
 export interface OpenFileTabOptions {
 	background: boolean;
 	switchToAgent: boolean;
 	mediaMode: MediaOpenMode;
+	heading?: string;
 }
 export type OpenFileTabCallback = (
 	sessionId: string,
@@ -1779,10 +1783,11 @@ export type EditGroupChatQueuedItemCallback = (
 	text: string
 ) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
-/** Read, approve, cancel, or dismiss a chat's staged workflow run (`group_chat_workflow`). */
+/** Read, approve, cancel, dismiss, or edit a stage of a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
 	chatId: string,
-	action: GroupChatWorkflowAction
+	action: GroupChatWorkflowAction,
+	edit?: unknown
 ) => Promise<GroupChatWorkflowActionResult>;
 
 // =============================================================================

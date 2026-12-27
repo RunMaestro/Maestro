@@ -1,5 +1,6 @@
-import { Worker } from 'node:worker_threads';
+import type { Worker } from 'node:worker_threads';
 import path from 'node:path';
+import { startWorkerThread } from '../utils/worker-isolation';
 import type { AuthIdentity } from './authorization-ledger';
 import type { SignatureCheck } from './plugin-signature';
 export interface PluginFileScan {
@@ -22,7 +23,7 @@ export class PluginFileScanner {
 			return Promise.reject(Error('Plugin verification capacity reached'));
 		if (this.idle) clearTimeout(this.idle);
 		if (!this.worker) {
-			const worker = new Worker(this.script);
+			const worker = startWorkerThread(this.script);
 			this.worker = worker;
 			const fail = () => {
 				if (this.worker !== worker) return;

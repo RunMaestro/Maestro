@@ -386,6 +386,70 @@ export function isBridgeSessionOwner(clientId: string, sessionId: string): boole
 	return sessionBridge?.isOwner(clientId, sessionId) === true;
 }
 
+/** Channels that settle a Pianola decision, which maestro-cli may not do for the user. */
+const CLI_DENIED_PIANOLA_CHANNELS: readonly string[] = [
+	'pianola:resolve-decision',
+	'pianola:review-suggestion',
+	'pianola:apply-suggestion',
+];
+
+/** Whether a `crew:settings-set` call would move Crew's folders or, from a browser, its model server. */
+function changesRestrictedCrewSettings(client: Pick<WebClient, 'cli'>, settings: unknown): boolean {
+	if (settings === null || typeof settings !== 'object') return false;
+	const { localInference } = settings as { localInference?: unknown };
+	return (
+		'reposDirOverride' in settings ||
+		'configDirOverride' in settings ||
+		(!client.cli &&
+			typeof localInference === 'object' &&
+			localInference !== null &&
+			'endpoint' in localInference)
+	);
+}
+
+/**
+ * Why a bridge call may not run, as the fields of its refusal, or null when it may.
+ * The one policy for both directions (`bridge.invoke` and `bridge.send`), so neither
+ * can admit a call the other refuses. The path guard runs after it.
+ */
+function bridgeCallRefusal(
+	client: Pick<WebClient, 'cli'> & Partial<Pick<WebClient, 'federationPeer'>>,
+	channel: string,
+	args: readonly unknown[]
+): { error: string; status?: number; code?: string } | null {
+	const denied = { error: remoteDeniedChannelError(channel) };
+
+	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
+	if (client.federationPeer === true && channel.startsWith('federation:')) return denied;
+
+	// EdgeLord Floor #6 & Floor #9 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
+	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, acknowledge watchdog alerts,
+	// cancel user Crew setup, or export playbooks.
+	if (
+		hostCallerRuns.isRunClient(client) &&
+		(CREW_AGENT_BLOCKED_IPC_CHANNELS as readonly string[]).includes(channel)
+	) {
+		return {
+			status: 403,
+			code: 'POLICY_DENIED',
+			error: `POLICY_DENIED: Agent-spawned callers cannot invoke "${channel}"`,
+		};
+	}
+
+	// Default deny, including any subsequently registered host-only channel.
+	if (
+		!isRemoteMethodAllowed(channel) ||
+		(client.cli && CLI_DENIED_PIANOLA_CHANNELS.includes(channel)) ||
+		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
+		(channel === 'crew:settings-set' && changesRestrictedCrewSettings(client, args[0])) ||
+		(channel === 'agents:setConfigValue' &&
+			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+	) {
+		return denied;
+	}
+	return null;
+}
+
 /**
  * Handle a bridge.invoke message - dispatch to the registered ipcMain handler
  * and send a bridge.response back to the originating client.
@@ -441,73 +505,10 @@ export async function handleBridgeInvoke<
 		return;
 	}
 
-	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
-	if (client.federationPeer === true && channel.startsWith('federation:')) {
-		logger.warn(
-			`Refused federation channel "${channel}" from federationPeer ${client.id}`,
-			LOG_CONTEXT
-		);
-		send(client, {
-			type: 'bridge.response',
-			requestId,
-			ok: false,
-			error: remoteDeniedChannelError(channel),
-		});
-		return;
-	}
-
-	// EdgeLord Floor #6 & Floor #9 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
-	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, acknowledge watchdog alerts,
-	// cancel user Crew setup, or export playbooks.
-	if (
-		hostCallerRuns.isRunClient(client) &&
-		(CREW_AGENT_BLOCKED_IPC_CHANNELS as readonly string[]).includes(channel)
-	) {
-		logger.warn(
-			`Refused agent-caller Crew mutation "${channel}" from ${client.id} (POLICY_DENIED)`,
-			LOG_CONTEXT
-		);
-		send(client, {
-			type: 'bridge.response',
-			requestId,
-			ok: false,
-			status: 403,
-			code: 'POLICY_DENIED',
-			error: `POLICY_DENIED: Agent-spawned callers cannot invoke "${channel}"`,
-		});
-		return;
-	}
-
-	// Default deny, including any subsequently registered host-only channel.
-	if (
-		!isRemoteMethodAllowed(channel) ||
-		(client.cli &&
-			[
-				'pianola:resolve-decision',
-				'pianola:review-suggestion',
-				'pianola:apply-suggestion',
-			].includes(channel)) ||
-		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
-		(channel === 'crew:settings-set' &&
-			args[0] !== null &&
-			typeof args[0] === 'object' &&
-			('reposDirOverride' in (args[0] as Record<string, unknown>) ||
-				'configDirOverride' in (args[0] as Record<string, unknown>) ||
-				(!client.cli &&
-					typeof (args[0] as Record<string, unknown>).localInference === 'object' &&
-					(args[0] as Record<string, unknown>).localInference !== null &&
-					'endpoint' in
-						((args[0] as Record<string, unknown>).localInference as Record<string, unknown>)))) ||
-		(channel === 'agents:setConfigValue' &&
-			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
-	) {
+	const refusal = bridgeCallRefusal(client, channel, args);
+	if (refusal) {
 		logger.warn(`Refused bridge channel "${channel}" from ${client.id}`, LOG_CONTEXT);
-		send(client, {
-			type: 'bridge.response',
-			requestId,
-			ok: false,
-			error: remoteDeniedChannelError(channel),
-		});
+		send(client, { type: 'bridge.response', requestId, ok: false, ...refusal });
 		return;
 	}
 
@@ -716,15 +717,6 @@ export async function handleBridgeSend<
 	const channel = message.channel;
 	if (typeof channel !== 'string' || !channel) return;
 
-	// Prevent transitive Federation chaining (Browser -> Hub A -> Peer B -> Peer C).
-	if (client.federationPeer === true && channel.startsWith('federation:')) {
-		logger.warn(
-			`Refused bridge.send federation channel "${channel}" from federationPeer ${client.id}`,
-			LOG_CONTEXT
-		);
-		return;
-	}
-
 	let args = Array.isArray(message.args) ? message.args.slice() : [];
 	if (Array.isArray(message.undefinedArgIndices)) {
 		for (const idx of message.undefinedArgIndices) {
@@ -734,18 +726,7 @@ export async function handleBridgeSend<
 		}
 	}
 
-	if (
-		!isRemoteMethodAllowed(channel) ||
-		(client.cli &&
-			[
-				'pianola:resolve-decision',
-				'pianola:review-suggestion',
-				'pianola:apply-suggestion',
-			].includes(channel)) ||
-		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
-		(channel === 'agents:setConfigValue' &&
-			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
-	) {
+	if (bridgeCallRefusal(client, channel, args)) {
 		logger.warn(`Refused bridge.send channel "${channel}" from ${client.id}`, LOG_CONTEXT);
 		return;
 	}

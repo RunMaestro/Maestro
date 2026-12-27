@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
+import type * as fsp from 'fs/promises';
 import * as path from 'path';
 import { watch } from 'chokidar';
 
@@ -9,6 +10,22 @@ vi.mock('chokidar', () => ({
 	watch: vi.fn(() => Object.assign(new EventEmitter(), { close: vi.fn() })),
 }));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+/** Reads the reconciliation has asked the disk for and not been answered yet. */
+const disk = vi.hoisted(() => ({ pending: 0 }));
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof fsp>();
+	const counted = <A extends unknown[], R>(read: (...args: A) => Promise<R>) =>
+		((...args: A) => {
+			disk.pending += 1;
+			return read(...args).finally(() => (disk.pending -= 1));
+		}) as typeof read;
+	const mocked = {
+		...actual,
+		stat: counted(actual.stat as (...args: unknown[]) => Promise<unknown>),
+		readFile: counted(actual.readFile as (...args: unknown[]) => Promise<unknown>),
+	};
+	return { ...mocked, default: mocked };
+});
 
 import {
 	readCueConfigFile,
@@ -36,12 +53,18 @@ describe('YAML reconciliation when native notifications are lost', () => {
 		vi.restoreAllMocks();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
+	/** Until every read is answered, and none follows from the last answer. */
+	const diskIdle = async () => {
+		for (let quiet = 0; quiet < 2; quiet = disk.pending === 0 ? quiet + 1 : 0) {
+			await new Promise<void>((resolve) => realSetTimeout(resolve, 0));
+		}
+	};
 	// `reconcile()` performs real async fs/promises I/O, so under fake timers we
-	// advance past the reconcile schedule, let libuv I/O settle, then advance past
+	// advance past the reconcile schedule, wait for that I/O, then advance past
 	// the 1s debounce window.
 	const tickReconcileAndDebounce = async (reconcileMs = 33_000) => {
 		await vi.advanceTimersByTimeAsync(reconcileMs);
-		await new Promise<void>((resolve) => realSetTimeout(resolve, 25));
+		await diskIdle();
 		await vi.advanceTimersByTimeAsync(1_000);
 	};
 

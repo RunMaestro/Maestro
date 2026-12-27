@@ -820,3 +820,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Composer, queue, and transcript
 
 - **A tab's transcript as CLI messages, and the id of its last one (`session show`, `dispatch --if-last-message`):** `toSessionHistoryMessages()`, `lastSessionMessageId()` in `src/shared/sessionHistoryMessages.ts`.
+
+#### Notifications, modals, and surfaces
+
+- **A report or form an agent puts on screen (`maestro-cli modal`):** `createAgentModalController()` in `src/main/agent-modals/controller.ts`, `respondToAgentModal()` in `src/renderer/services/agentModals.ts`, wire in `src/shared/agentModal.ts`
+- **Asking for values with JSON blocks (fields, `when`, validation):** `collectFields()`, `validateForm()`, `lintBlockSpec()` in `src/shared/blockSpec.ts`, `BlockFormContext` in `src/renderer/components/BlockView/blockForm.ts`

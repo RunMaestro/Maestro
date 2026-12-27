@@ -1,6 +1,6 @@
 {
 	"name": "maestro",
-	"version": "1.1.5-RC",
+	"version": "1.1.6-RC",
 	"description": "Maestro hones fractured attention into focused intent.",
 	"main": "dist/main/bootstrap.js",
 	"author": {
@@ -40,7 +40,6 @@
 		"build:cli": "node scripts/build-cli.mjs",
 		"build:server": "npm run build:cli && node scripts/build-server.mjs",
 		"gen:cli-reference": "node scripts/gen-cli-reference.mjs",
-		"gen:og-image": "node scripts/generate-og-image.mjs",
 		"build:maestro-p": "node scripts/build-maestro-p.mjs",
 		"build:maestro-lib": "node scripts/build-maestro-lib.mjs",
 		"build:maestro-lib-run": "node scripts/build-maestro-lib-run.mjs",
@@ -77,6 +76,7 @@
 		"test:e2e:headed": "bun run build:main && bun run build:renderer && playwright test --headed",
 		"test:lite-native": "node --test src/__tests__/integration/lite-native-ipc.test.cjs",
 		"test:integration": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.integration.config.ts",
+		"test:integration:pianola": "node scripts/ensure-native-runtime.mjs node && vitest run --config src/__tests__/integration/pianola-native-acceptance.config.ts",
 		"test:integration:watch": "node scripts/ensure-native-runtime.mjs node && vitest --config vitest.integration.config.ts",
 		"test:performance": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.performance.config.mts",
 		"test:maestro-p:live": "node scripts/maestro-p-suite.mjs",
@@ -84,6 +84,7 @@
 		"refresh-openspec": "node scripts/refresh-openspec.mjs",
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
+		"dmg:background": "node scripts/render-dmg-background.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
@@ -238,6 +239,23 @@
 			]
 		},
 		"afterPack": "scripts/after-pack.js",
+		"dmg": {
+			"background": "dmg/background.tiff",
+			"iconSize": 128,
+			"iconTextSize": 13,
+			"contents": [
+				{
+					"x": 165,
+					"y": 168
+				},
+				{
+					"x": 495,
+					"y": 168,
+					"type": "link",
+					"path": "/Applications"
+				}
+			]
+		},
 		"afterSign": "scripts/notarize.js",
 		"win": {
 			"target": [

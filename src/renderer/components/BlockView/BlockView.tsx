@@ -1,6 +1,6 @@
 /**
  * BlockView - the surface-agnostic engine that renders an agent-authored block
- * tree (see ./types) into theme-styled UI. Recursive: layout blocks nest
+ * tree (see shared/blockSpec.ts) into theme-styled UI. Recursive: layout blocks nest
  * children; content blocks render one widget/primitive. Renders into a plain
  * <div>, so it drops into any surface (a cadenza, a panel, a tab).
  *
@@ -24,7 +24,12 @@ import {
 	type DonutSlice,
 } from '../widgets';
 import { Markdown } from '../Markdown';
-import type { Block, BlockSpec } from './types';
+import { toBlocks, type Block, type BlockSpec } from '../../../shared/blockSpec';
+import { useShownBlocks } from './blockForm';
+import { FieldBlockView } from './FieldBlockView';
+import { Steps } from './Steps';
+import { Tabs } from './Tabs';
+import { toText } from './toText';
 import { ORANGE_HEX, resolveAlign, resolveBlockColor, resolveGap, TYPE } from './tokens';
 
 interface BlockViewProps {
@@ -32,34 +37,12 @@ interface BlockViewProps {
 	theme: Theme;
 }
 
-/** Normalize the two accepted spec shapes to a flat block array. */
-function toBlocks(spec: BlockSpec): Block[] {
-	if (Array.isArray(spec)) return spec;
-	return Array.isArray(spec?.blocks) ? spec.blocks : [];
-}
-
-/**
- * Coerce an agent-authored leaf value to a safe React child. Specs are untrusted
- * JSON, so a field typed `string` may arrive as an object/array/number; rendering
- * that raw throws "Objects are not valid as a React child" and (bare-mounted)
- * blanks the whole app. Everything funnels through here at the render leaves.
- */
-function toText(value: unknown): string {
-	if (value == null) return '';
-	if (typeof value === 'string') return value;
-	if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-	try {
-		return JSON.stringify(value);
-	} catch {
-		return String(value);
-	}
-}
-
 // ===========================================================================
 // Layout containers
 // ===========================================================================
 
 function Row({ block, theme }: { block: Extract<Block, { kind: 'row' }>; theme: Theme }) {
+	const shown = useShownBlocks(block.children);
 	return (
 		<div
 			style={{
@@ -71,8 +54,8 @@ function Row({ block, theme }: { block: Extract<Block, { kind: 'row' }>; theme: 
 				width: '100%',
 			}}
 		>
-			{(block.children ?? []).map((child, i) => (
-				<div key={i} style={{ minWidth: 0, flex: '1 1 0' }}>
+			{shown.map(({ block: child, key }) => (
+				<div key={key} style={{ minWidth: 0, flex: '1 1 0' }}>
 					<OneBlock block={child} theme={theme} />
 				</div>
 			))}
@@ -81,6 +64,7 @@ function Row({ block, theme }: { block: Extract<Block, { kind: 'row' }>; theme: 
 }
 
 function Column({ block, theme }: { block: Extract<Block, { kind: 'column' }>; theme: Theme }) {
+	const shown = useShownBlocks(block.children);
 	return (
 		<div
 			style={{
@@ -91,14 +75,15 @@ function Column({ block, theme }: { block: Extract<Block, { kind: 'column' }>; t
 				width: '100%',
 			}}
 		>
-			{(block.children ?? []).map((child, i) => (
-				<OneBlock key={i} block={child} theme={theme} />
+			{shown.map(({ block: child, key }) => (
+				<OneBlock key={key} block={child} theme={theme} />
 			))}
 		</div>
 	);
 }
 
 function Grid({ block, theme }: { block: Extract<Block, { kind: 'grid' }>; theme: Theme }) {
+	const shown = useShownBlocks(block.children);
 	// Explicit column count wins; otherwise auto-fit to a minimum column width.
 	const template =
 		typeof block.columns === 'number' && block.columns > 0
@@ -113,8 +98,8 @@ function Grid({ block, theme }: { block: Extract<Block, { kind: 'grid' }>; theme
 				width: '100%',
 			}}
 		>
-			{(block.children ?? []).map((child, i) => (
-				<div key={i} style={{ minWidth: 0 }}>
+			{shown.map(({ block: child, key }) => (
+				<div key={key} style={{ minWidth: 0 }}>
 					<OneBlock block={child} theme={theme} />
 				</div>
 			))}
@@ -124,6 +109,7 @@ function Grid({ block, theme }: { block: Extract<Block, { kind: 'grid' }>; theme
 
 function Group({ block, theme }: { block: Extract<Block, { kind: 'group' }>; theme: Theme }) {
 	const accent = resolveBlockColor(block.color, theme);
+	const shown = useShownBlocks(block.children);
 	return (
 		<div
 			style={{
@@ -148,8 +134,8 @@ function Group({ block, theme }: { block: Extract<Block, { kind: 'group' }>; the
 				</div>
 			)}
 			<div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: resolveGap('md') }}>
-				{(block.children ?? []).map((child, i) => (
-					<OneBlock key={i} block={child} theme={theme} />
+				{shown.map(({ block: child, key }) => (
+					<OneBlock key={key} block={child} theme={theme} />
 				))}
 			</div>
 		</div>
@@ -252,7 +238,10 @@ function Progress({ block, theme }: { block: Extract<Block, { kind: 'progress' }
 					overflow: 'hidden',
 				}}
 			>
-				<div style={{ height: '100%', width: `${pct}%`, backgroundColor: accent }} />
+				<div
+					className="transition-[width] duration-500 ease-out motion-reduce:transition-none"
+					style={{ height: '100%', width: `${pct}%`, backgroundColor: accent }}
+				/>
 			</div>
 		</div>
 	);
@@ -395,6 +384,18 @@ const OneBlock = memo(function OneBlock({ block, theme }: { block: Block; theme:
 			return <Grid block={block} theme={theme} />;
 		case 'group':
 			return <Group block={block} theme={theme} />;
+		case 'tabs':
+			return (
+				<Tabs
+					block={block}
+					theme={theme}
+					renderBlock={(child, key) => <OneBlock key={key} block={child} theme={theme} />}
+				/>
+			);
+
+		// ---- input ----
+		case 'field':
+			return <FieldBlockView field={block} theme={theme} />;
 
 		// ---- primitives ----
 		case 'heading':
@@ -405,6 +406,8 @@ const OneBlock = memo(function OneBlock({ block, theme }: { block: Block; theme:
 			return <Badge block={block} theme={theme} />;
 		case 'callout':
 			return <Callout block={block} theme={theme} />;
+		case 'steps':
+			return <Steps block={block} theme={theme} />;
 		case 'progress':
 			return <Progress block={block} theme={theme} />;
 		case 'keyValue':
@@ -526,15 +529,15 @@ const OneBlock = memo(function OneBlock({ block, theme }: { block: Block; theme:
  *  block degrades to an inline error card instead of blanking the whole app
  *  (Movement/Cadenza mount this bare, above the app-level ErrorBoundary). */
 export const BlockView = memo(function BlockView({ spec, theme }: BlockViewProps) {
-	const blocks = toBlocks(spec);
-	if (blocks.length === 0) return null;
+	const shown = useShownBlocks(toBlocks(spec));
+	if (shown.length === 0) return null;
 	return (
 		<ChartErrorBoundary theme={theme} chartName="view">
 			<div
 				style={{ display: 'flex', flexDirection: 'column', gap: resolveGap('md'), width: '100%' }}
 			>
-				{blocks.map((block, i) => (
-					<OneBlock key={i} block={block} theme={theme} />
+				{shown.map(({ block, key }) => (
+					<OneBlock key={key} block={block} theme={theme} />
 				))}
 			</div>
 		</ChartErrorBoundary>

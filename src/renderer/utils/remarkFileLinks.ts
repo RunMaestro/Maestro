@@ -34,7 +34,7 @@ import {
 	TILDE_PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './fileLinks/patterns';
-import { resolveWikiLink, stripLinkFragment } from './fileLinks/wikiReference';
+import { resolveWikiLink, splitLinkFragment } from './fileLinks/wikiReference';
 
 // Re-export the shared core so existing callers don't need to learn a new
 // import path. New code should import from `./fileLinks/matcher` directly.
@@ -104,6 +104,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				type: 'link' | 'image';
 				isRelativeToCwd?: boolean; // For images: true if path needs cwd prepended (fallback paths)
 				imageWidth?: number; // For images: optional width in pixels
+				heading?: string; // For links: slug of the heading to land on inside the file
 				absoluteUrl?: string; // For links outside projectRoot: use file:// URL instead of maestro-file://
 			}
 			const matches: Match[] = [];
@@ -185,7 +186,9 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 						resolvedPath: resolved.kind === 'file' ? resolved.path : resolved.href,
 						type: 'link',
 						// A same-note `[[#Heading]]` is an in-page anchor, not a file.
-						...(resolved.kind === 'anchor' ? { absoluteUrl: resolved.href } : {}),
+						...(resolved.kind === 'anchor'
+							? { absoluteUrl: resolved.href }
+							: { heading: resolved.heading }),
 					});
 				}
 			}
@@ -393,6 +396,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 						data: {
 							hProperties: {
 								'data-maestro-file': match.resolvedPath,
+								...(match.heading ? { 'data-maestro-heading': match.heading } : {}),
 							},
 						},
 						children: [{ type: 'text', value: match.display }],
@@ -442,6 +446,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 									data: {
 										hProperties: {
 											'data-maestro-file': resolved.path,
+											...(resolved.heading ? { 'data-maestro-heading': resolved.heading } : {}),
 										},
 									},
 									children,
@@ -564,6 +569,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			const decodedHref = safeDecodeURIComponent(href);
 
 			let resolvedPath: string | null = null;
+			let heading: string | undefined;
 
 			// Handle absolute paths first - agents (e.g. Codex) emit [file.tsx](/Users/name/Project/src/file.tsx)
 			// These should be resolved directly, not searched via filename index
@@ -600,9 +606,10 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			// not part of its name. Retry on the path alone (exact match first, so
 			// a real `#` in a file name still wins).
 			if (!resolvedPath) {
-				const withoutFragment = stripLinkFragment(href);
-				if (withoutFragment) {
-					resolvedPath = findClosestMatch(safeDecodeURIComponent(withoutFragment));
+				const split = splitLinkFragment(href);
+				if (split) {
+					resolvedPath = findClosestMatch(safeDecodeURIComponent(split.path));
+					heading = split.heading;
 				}
 			}
 
@@ -614,6 +621,7 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				(node.data as any).hProperties = {
 					...((node.data as any).hProperties || {}),
 					'data-maestro-file': resolvedPath,
+					...(heading ? { 'data-maestro-heading': heading } : {}),
 				};
 			}
 		});

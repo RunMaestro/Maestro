@@ -15,10 +15,18 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import {
+	getSessionMetadata,
+	hostRequestRefusal,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
-import { HOST_CANNOT_GUARD_REASON } from '../../../../shared/federationCommands';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	hostRefusalMessage,
+} from '../../../../shared/federationCommands';
 import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import {
 	parseWireAgentName,
@@ -179,6 +187,8 @@ function dispatchRefusal(
 			code: 'UNSUPPORTED',
 		};
 	}
+	const hostSaid = hostRefusalMessage(reason);
+	if (hostSaid) return { error: `Nothing was sent: ${hostSaid}`, code: 'DISPATCH_REFUSED' };
 	return {
 		error:
 			'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
@@ -783,6 +793,11 @@ export function handleCrossAgentAsk(
 	}
 	// One unattended turn for another machine, not a consult: no tab, and its own permission.
 	if (message.agentRun !== undefined && message.agentRun !== null) {
+		const refusal = hostRequestRefusal(client);
+		if (refusal) {
+			reply({ success: false, error: refusal });
+			return;
+		}
 		void import('../../../federation/host-agent-runs')
 			.then(({ answerAgentRunAsk }) => answerAgentRunAsk(message))
 			.then(reply)

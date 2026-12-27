@@ -84,7 +84,10 @@ function CurtainsStage({ theme, phase }: { theme: Theme; phase: CurtainsPhase })
 
 	// Registers above every other layer, so the stack routes Escape here and
 	// app shortcuts stay quiet.
-	useModalLayer(MODAL_PRIORITIES.CURTAINS, 'Curtains', raise, { enabled: down });
+	useModalLayer(MODAL_PRIORITIES.CURTAINS, 'Curtains', raise, {
+		enabled: down,
+		containerRef: rootRef,
+	});
 
 	// What had the keyboard before the curtain took it, handed back as the cloth
 	// lifts. Kept here rather than left to the layer stack's generic restore: the

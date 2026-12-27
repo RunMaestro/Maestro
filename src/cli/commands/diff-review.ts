@@ -45,7 +45,7 @@ export interface DiffReviewAddOptions extends DiffReviewOptions {
 
 export interface DiffReviewSendOptions extends DiffReviewOptions {
 	compose?: boolean;
-	/** `file-review send` only: the AI tab that takes the review. */
+	/** The AI tab that takes the review (default: a new one). */
 	tab?: string;
 }
 
@@ -332,8 +332,9 @@ async function clearReview(target: ReviewTarget, options: DiffReviewOptions): Pr
 
 /**
  * `maestro-cli diff-review send -a <agent>` - send every current comment as one
- * prompt, queued behind the agent's running turn. `--compose` puts it in the
- * agent's message box instead. Outdated comments stay pending and are listed.
+ * prompt, queued behind the agent's running turn. It opens a new AI tab for the
+ * review unless `--tab` names one of the agent's, as the tray's "To" dropdown
+ * does. `--compose` puts it in that tab's message box instead. Outdated comments stay pending and are listed.
  *
  * Background by default, as an agent calling this is not the human looking at
  * the screen; `--focus` takes the user to the agent the way the button does.
@@ -345,8 +346,7 @@ export async function diffReviewSend(options: DiffReviewSendOptions): Promise<vo
 /**
  * `maestro-cli file-review send <file> -a <agent>` - send the file's current
  * comments as one prompt. Same delivery and placement rules as `diff-review
- * send`, except that it opens a new AI tab for the review unless `--tab` names
- * one of the agent's, as the tray's "To" dropdown does.
+ * send`.
  */
 export async function fileReviewSend(file: string, options: DiffReviewSendOptions): Promise<void> {
 	return sendReview(fileTarget(file, options.json), options);

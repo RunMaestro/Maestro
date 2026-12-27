@@ -71,8 +71,11 @@ import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
+import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { openWaitingAgentModal } from '../../services/agentModals';
 import { closeCurtains } from '../../services/curtains';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
@@ -430,6 +433,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// the player on something the user already finished.
 	const openMediaPlayer = useCallback(() => useMediaPlaybackStore.getState().openPlayer(), []);
 	const statsIndexingActive = useStatsIndexingStore(selectStatsIndexingActive);
+	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const showStatsIndexingProgress = useStatsIndexingStore((s) => s.bringToFront);
 	const visibleToastCount = useNotificationStore((s) => s.toasts.length);
 	const clearToasts = useNotificationStore((s) => s.clearToasts);
@@ -820,6 +824,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openQuickChat: () => void window.maestro.quickChat.window('show'),
 				setQuickActionOpen,
 			}),
+			...buildAgentModalCommands({
+				waitingCount: waitingAgentModalCount,
+				openWaitingAgentModal,
+				setQuickActionOpen,
+				shortcut: shortcuts.agentModals,
+			}),
 			...buildCurtainsCommands({
 				closeCurtains: () => void closeCurtains(),
 				setQuickActionOpen,
@@ -951,6 +961,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		quickChatAvailable,
 		quickChatHotkey,
 		statsIndexingActive,
+		waitingAgentModalCount,
 		showStatsIndexingProgress,
 		concertoEnabled,
 		concertoStageOpen,

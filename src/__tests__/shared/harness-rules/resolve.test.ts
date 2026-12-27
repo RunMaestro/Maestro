@@ -102,6 +102,7 @@ describe('resolveHarnessRules', () => {
 			'account-switch',
 			'account-switch-copy',
 			'lsp-recommendation',
+			'resume-full-session',
 			'pick-color',
 		]);
 		expect(resolved.rules.find((r) => r.id === 'pick-color')?.origin).toBe('pack');

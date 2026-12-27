@@ -2,6 +2,11 @@
  * "When it runs": runs per local hour over the last day, then the next 8 hours
  * of projected fires as dashed bars. Runs or runtime; heartbeats hidden by
  * default. Clicking a bar lists what ran in that hour (or what is due in it).
+ *
+ * Renders TWO flex items for the Dashboard's wrapping row: the chart card, whose
+ * bars grow to the height of the card beside it, and the hour detail, a
+ * full-width card on the line below. The detail is not inside the chart card,
+ * because there it would take height from the bars under the cursor.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -25,7 +30,10 @@ import {
 	type FleetChartMetric,
 } from './fleetChartModel';
 
-const CHART_HEIGHT = 120;
+/** Least height of the plot area, in px: a short neighbor, or none beside it. */
+const MIN_PLOT_HEIGHT = 120;
+/** Height of the hour label under each bar, in px. */
+const AXIS_HEIGHT = 18;
 
 export interface WhenItRunsPanelProps {
 	theme: Theme;
@@ -173,23 +181,19 @@ export function WhenItRunsPanel({
 		];
 	}, [selected, pastRuns, summary.upcomingFires, hideHeartbeats]);
 
-	const heightOf = (value: number) =>
-		max > 0 && value > 0 ? Math.max(2, Math.round((value / max) * CHART_HEIGHT)) : 0;
+	// Bars are shares of the plot area, so they follow its height without
+	// measuring it. The floor keeps one run visible beside thousands.
+	const shareOf = (value: number, whole: number) =>
+		whole > 0 && value > 0 ? { height: `${(value / whole) * 100}%`, minHeight: 2 } : { height: 0 };
 
 	const renderBar = (bar: FleetChartBar) => {
 		const isSelected = bar.startMs === selectedStart;
-		const solid = heightOf(bar.value);
-		const pending = bar.pending > 0 ? Math.max(2, heightOf(bar.value + bar.pending) - solid) : 0;
-		const failedHeight =
-			metric === 'runs' && bar.failed > 0 && bar.value > 0
-				? Math.max(2, Math.round((bar.failed / bar.value) * solid))
-				: 0;
+		const hasFailed = metric === 'runs' && bar.failed > 0 && bar.value > 0;
 		return (
 			<button
 				key={bar.key}
 				type="button"
-				className="flex-1 min-w-0 flex flex-col items-stretch justify-end focus-ring-inset rounded-sm group"
-				style={{ height: CHART_HEIGHT + 18 }}
+				className="flex-1 min-w-0 flex flex-col items-stretch focus-ring-inset rounded-sm group"
 				onClick={() => setSelectedStart(isSelected ? null : bar.startMs)}
 				onMouseMove={(e) => setHover({ bar, x: e.clientX, y: e.clientY })}
 				onMouseLeave={() => setHover(null)}
@@ -199,48 +203,59 @@ export function WhenItRunsPanel({
 				aria-pressed={isSelected}
 				data-testid={`cue-fleet-bar-${bar.kind}-${bar.hour}`}
 			>
-				<div className="flex-1 flex flex-col justify-end px-[2px]">
-					{pending > 0 && (
-						<div
-							className="rounded-t-sm"
-							style={{
-								height: pending,
-								border: `1px dashed ${theme.colors.accent}`,
-								borderBottom: 'none',
-							}}
-						/>
-					)}
-					{bar.kind === 'future' ? (
-						solid > 0 && (
+				<div className="relative flex-1">
+					{/* Out of flow, so the shares below resolve against the plot height. */}
+					<div className="absolute inset-y-0 inset-x-[2px] flex flex-col justify-end">
+						{bar.pending > 0 && (
 							<div
-								className="rounded-sm group-hover:opacity-80"
+								className="rounded-t-sm"
 								style={{
-									height: solid,
+									...shareOf(bar.pending, max),
 									border: `1px dashed ${theme.colors.accent}`,
-									boxShadow: isSelected ? `0 0 0 2px ${theme.colors.textMain}` : undefined,
+									borderBottom: 'none',
 								}}
 							/>
-						)
-					) : (
-						<div
-							className={`flex flex-col justify-end overflow-hidden group-hover:opacity-80 ${
-								pending > 0 ? 'rounded-b-sm' : 'rounded-sm'
-							}`}
-							style={{
-								height: solid,
-								backgroundColor: theme.colors.accent,
-								boxShadow: isSelected ? `0 0 0 2px ${theme.colors.textMain}` : undefined,
-							}}
-						>
-							{failedHeight > 0 && (
-								<div style={{ height: failedHeight, backgroundColor: theme.colors.error }} />
-							)}
-						</div>
-					)}
+						)}
+						{bar.kind === 'future' ? (
+							bar.value > 0 && (
+								<div
+									className="rounded-sm group-hover:opacity-80"
+									style={{
+										...shareOf(bar.value, max),
+										border: `1px dashed ${theme.colors.accent}`,
+										boxShadow: isSelected ? `0 0 0 2px ${theme.colors.textMain}` : undefined,
+									}}
+								/>
+							)
+						) : (
+							<div
+								className={`flex flex-col justify-end overflow-hidden group-hover:opacity-80 ${
+									bar.pending > 0 ? 'rounded-b-sm' : 'rounded-sm'
+								}`}
+								style={{
+									...shareOf(bar.value, max),
+									backgroundColor: theme.colors.accent,
+									boxShadow: isSelected ? `0 0 0 2px ${theme.colors.textMain}` : undefined,
+								}}
+							>
+								{hasFailed && (
+									<div
+										style={{
+											...shareOf(bar.failed, bar.value),
+											backgroundColor: theme.colors.error,
+										}}
+									/>
+								)}
+							</div>
+						)}
+					</div>
 				</div>
 				<div
-					className="h-[18px] pt-1 text-2xs text-center tabular-nums"
-					style={{ color: bar.current ? theme.colors.textMain : theme.colors.textDim }}
+					className="flex-shrink-0 pt-1 text-2xs text-center tabular-nums"
+					style={{
+						height: AXIS_HEIGHT,
+						color: bar.current ? theme.colors.textMain : theme.colors.textDim,
+					}}
 				>
 					{bar.label ?? ''}
 				</div>
@@ -249,105 +264,134 @@ export function WhenItRunsPanel({
 	};
 
 	return (
-		<section
-			className="rounded-lg px-4 py-3"
-			style={{ backgroundColor: theme.colors.bgActivity }}
-			data-testid="cue-fleet-when"
-		>
-			<div className="flex items-center gap-3 flex-wrap mb-2">
-				<h3
-					className="text-xs font-bold uppercase tracking-wider"
-					style={{ color: theme.colors.textDim }}
-				>
-					When it runs
-				</h3>
-				<span className="text-xs" style={{ color: theme.colors.textDim }}>
-					last 24h, local time
-				</span>
-				<span className="flex-1" />
-				<SegmentedControl
-					value={metric}
-					onChange={setMetric}
-					options={[
-						{ value: 'runs', label: 'Runs' },
-						{
-							value: 'runtime',
-							label: 'Runtime',
-							title: 'Wall-clock time of the runs that started in each hour',
-						},
-					]}
-					theme={theme}
-					ariaLabel="Chart metric"
-					testId="cue-fleet-metric"
-				/>
-				<label
-					className="flex items-center gap-1.5 text-xs cursor-pointer select-none"
-					style={{ color: theme.colors.textDim }}
-					title={
-						historyUnavailable
-							? 'time.heartbeat runs: unknown, run history unavailable'
-							: `time.heartbeat runs: ${formatCount(heartbeatShare)} in the last 24h`
-					}
-				>
-					<input
-						type="checkbox"
-						checked={hideHeartbeats}
-						onChange={(e) => setHideHeartbeats(e.target.checked)}
-						className="cursor-pointer"
-						style={{ accentColor: theme.colors.accent }}
-						data-testid="cue-fleet-hide-heartbeats"
-					/>
-					Hide heartbeats
-				</label>
-			</div>
-
-			{historyUnavailable && (
-				<div
-					className="text-xs mb-2"
-					style={{ color: theme.colors.warning }}
-					data-testid="cue-fleet-history-unavailable"
-				>
-					Run history is unavailable: the Cue database could not be read. Past hours are not
-					counted, so an empty bar does not mean nothing ran.
-				</div>
-			)}
-			<div className="flex items-end gap-0">
-				<div
-					className="flex items-end"
-					style={{ flex: `${pastBars.length} 1 0`, opacity: historyUnavailable ? 0.35 : 1 }}
-				>
-					{pastBars.map(renderBar)}
-				</div>
-				<div
-					className="relative mx-1 self-stretch"
-					style={{ borderLeft: `1px dashed ${theme.colors.accent}`, marginBottom: 18 }}
-				>
-					<span className="absolute top-0 left-1 text-2xs" style={{ color: theme.colors.accent }}>
-						now
+		<>
+			<section
+				className="rounded-lg px-4 py-3 min-w-0 flex flex-col"
+				style={{ backgroundColor: theme.colors.bgActivity, flex: '3 1 520px' }}
+				data-testid="cue-fleet-when"
+			>
+				<div className="flex items-center gap-3 flex-wrap mb-2">
+					<h3
+						className="text-xs font-bold uppercase tracking-wider"
+						style={{ color: theme.colors.textDim }}
+					>
+						When it runs
+					</h3>
+					<span className="text-xs" style={{ color: theme.colors.textDim }}>
+						last 24h, local time
 					</span>
+					<span className="flex-1" />
+					<SegmentedControl
+						value={metric}
+						onChange={setMetric}
+						options={[
+							{ value: 'runs', label: 'Runs' },
+							{
+								value: 'runtime',
+								label: 'Runtime',
+								title: 'Wall-clock time of the runs that started in each hour',
+							},
+						]}
+						theme={theme}
+						ariaLabel="Chart metric"
+						testId="cue-fleet-metric"
+					/>
+					<label
+						className="flex items-center gap-1.5 text-xs cursor-pointer select-none"
+						style={{ color: theme.colors.textDim }}
+						title={
+							historyUnavailable
+								? 'time.heartbeat runs: unknown, run history unavailable'
+								: `time.heartbeat runs: ${formatCount(heartbeatShare)} in the last 24h`
+						}
+					>
+						<input
+							type="checkbox"
+							checked={hideHeartbeats}
+							onChange={(e) => setHideHeartbeats(e.target.checked)}
+							className="cursor-pointer"
+							style={{ accentColor: theme.colors.accent }}
+							data-testid="cue-fleet-hide-heartbeats"
+						/>
+						Hide heartbeats
+					</label>
 				</div>
-				<div className="flex flex-col" style={{ flex: `${futureBars.length} 1 0` }}>
-					<div className="flex items-end">{futureBars.map(renderBar)}</div>
+
+				{historyUnavailable && (
+					<div
+						className="text-xs mb-2"
+						style={{ color: theme.colors.warning }}
+						data-testid="cue-fleet-history-unavailable"
+					>
+						Run history is unavailable: the Cue database could not be read. Past hours are not
+						counted, so an empty bar does not mean nothing ran.
+					</div>
+				)}
+				<div className="flex flex-1" style={{ minHeight: MIN_PLOT_HEIGHT + AXIS_HEIGHT }}>
+					<div
+						className="flex"
+						style={{ flex: `${pastBars.length} 1 0`, opacity: historyUnavailable ? 0.35 : 1 }}
+					>
+						{pastBars.map(renderBar)}
+					</div>
+					<div
+						className="relative mx-1"
+						style={{ borderLeft: `1px dashed ${theme.colors.accent}`, marginBottom: AXIS_HEIGHT }}
+					>
+						<span className="absolute top-0 left-1 text-2xs" style={{ color: theme.colors.accent }}>
+							now
+						</span>
+					</div>
+					<div className="flex" style={{ flex: `${futureBars.length} 1 0` }}>
+						{futureBars.map(renderBar)}
+					</div>
 				</div>
-			</div>
-			<div className="flex text-2xs -mt-[14px]" style={{ color: theme.colors.textDim }}>
-				<div style={{ flex: `${pastBars.length} 1 0` }} />
-				<div
-					className="text-center whitespace-nowrap"
-					style={{ flex: `${futureBars.length} 1 0`, paddingLeft: 8 }}
+				<div className="flex text-2xs -mt-[14px]" style={{ color: theme.colors.textDim }}>
+					<div style={{ flex: `${pastBars.length} 1 0` }} />
+					<div
+						className="text-center whitespace-nowrap"
+						style={{ flex: `${futureBars.length} 1 0`, paddingLeft: 8 }}
+					>
+						{!summary.engineEnabled
+							? 'Cue is off: nothing is scheduled'
+							: summary.upcomingFires.length > 0
+								? 'next 8h, from schedules'
+								: 'next 8h: nothing scheduled'}
+					</div>
+				</div>
+
+				<ChartTooltip
+					anchor={hover ? { x: hover.x, y: hover.y } : null}
+					theme={theme}
+					testId="cue-fleet-tooltip"
 				>
-					{!summary.engineEnabled
-						? 'Cue is off: nothing is scheduled'
-						: summary.upcomingFires.length > 0
-							? 'next 8h, from schedules'
-							: 'next 8h: nothing scheduled'}
-				</div>
-			</div>
+					{hover && (
+						<>
+							<div className="font-semibold">
+								{hover.bar.kind === 'future' ? 'Due ' : ''}
+								{rangeLabel(hover.bar)}
+							</div>
+							{pastUnknown(hover.bar) ? (
+								<div>Run history unavailable</div>
+							) : (
+								<div>
+									{formatValue(hover.bar.value, metric)}{' '}
+									{metric === 'runs' ? (hover.bar.kind === 'future' ? 'fires' : 'runs') : ''}
+									{hover.bar.failed > 0 ? ` · ${hover.bar.failed} failed` : ''}
+								</div>
+							)}
+							{hover.bar.pending > 0 && (
+								<div>+{formatValue(hover.bar.pending, metric)} still due this hour</div>
+							)}
+						</>
+					)}
+				</ChartTooltip>
+			</section>
 
 			{selected && (
-				<div
-					className="mt-3 pt-3 border-t select-text"
-					style={{ borderColor: theme.colors.border }}
+				<section
+					className="order-last basis-full min-w-0 rounded-lg px-4 py-3 select-text"
+					style={{ backgroundColor: theme.colors.bgActivity }}
 					data-testid="cue-fleet-hour-detail"
 				>
 					<div className="flex items-center gap-2 mb-2 text-xs">
@@ -447,35 +491,8 @@ export function WhenItRunsPanel({
 							))}
 						</ul>
 					)}
-				</div>
+				</section>
 			)}
-
-			<ChartTooltip
-				anchor={hover ? { x: hover.x, y: hover.y } : null}
-				theme={theme}
-				testId="cue-fleet-tooltip"
-			>
-				{hover && (
-					<>
-						<div className="font-semibold">
-							{hover.bar.kind === 'future' ? 'Due ' : ''}
-							{rangeLabel(hover.bar)}
-						</div>
-						{pastUnknown(hover.bar) ? (
-							<div>Run history unavailable</div>
-						) : (
-							<div>
-								{formatValue(hover.bar.value, metric)}{' '}
-								{metric === 'runs' ? (hover.bar.kind === 'future' ? 'fires' : 'runs') : ''}
-								{hover.bar.failed > 0 ? ` · ${hover.bar.failed} failed` : ''}
-							</div>
-						)}
-						{hover.bar.pending > 0 && (
-							<div>+{formatValue(hover.bar.pending, metric)} still due this hour</div>
-						)}
-					</>
-				)}
-			</ChartTooltip>
-		</section>
+		</>
 	);
 }

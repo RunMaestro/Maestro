@@ -38,6 +38,19 @@ export function setRemoteSpawnSessionsProvider(
 	savedAgents = provider ?? storedAgents;
 }
 
+/** The SSH remote an agent's files are on, or undefined for an agent on this computer. */
+export function savedAgentRemoteId(agentId: string): string | undefined {
+	let agents: readonly StoredSession[];
+	try {
+		agents = savedAgents();
+	} catch {
+		// The stores are not open yet, so no agent is known to be remote.
+		return undefined;
+	}
+	const ssh = agents.find((agent) => agent.id === agentId)?.sessionSshRemoteConfig;
+	return ssh?.enabled ? (ssh.remoteId ?? undefined) : undefined;
+}
+
 function isEnvRecord(value: unknown): value is EnvRecord {
 	return !!value && typeof value === 'object' && !Array.isArray(value);
 }

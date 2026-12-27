@@ -6,11 +6,29 @@
  */
 
 import type { Session, AITab, ThinkingMode } from '../types';
+import { useSessionStore } from '../stores/sessionStore';
 import { generateId } from './ids';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { buildNewAgentRecord } from '../../shared/newAgentRecord';
 import { recordAgentCreated } from './sessionHelpers';
 import { permissionModeFields } from './tabHelpers/focusFields';
+
+/** Extract SSH remote ID, optionally inheriting a worktree parent's comparison target. */
+export function getWorktreeSshRemoteId(
+	session: Session,
+	inheritParent = false
+): string | undefined {
+	// Runtime SSH fields describe the last spawn and can survive a config change.
+	// An explicit local config must also prevent inheritance from the parent.
+	const config = session.sessionSshRemoteConfig;
+	if (config) return config.enabled ? config.remoteId || undefined : undefined;
+	const remoteId = session.sshRemoteId || undefined;
+	if (remoteId || !inheritParent || !session.parentSessionId) return remoteId;
+	const parent = useSessionStore.getState().sessions.find((s) => s.id === session.parentSessionId);
+	// Generated children copy the parent's config. A child without one remains
+	// local when its parent is later configured for SSH; only legacy state inherits.
+	return parent && !parent.sessionSshRemoteConfig ? getWorktreeSshRemoteId(parent) : undefined;
+}
 
 /**
  * Parameters for building a worktree Session object.

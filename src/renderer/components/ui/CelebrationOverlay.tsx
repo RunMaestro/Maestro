@@ -170,7 +170,7 @@ export function CelebrationOverlay({
 	const handleCloseRef = useRef(handleClose);
 	handleCloseRef.current = handleClose;
 
-	useModalLayer(priority, layerName, () => handleCloseRef.current());
+	useModalLayer(priority, layerName, () => handleCloseRef.current(), { containerRef });
 
 	useEventListener('keydown', (e) => {
 		if (!closeOnEnter) return;

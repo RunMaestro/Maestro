@@ -89,6 +89,10 @@ export interface ActiveProcess {
 	unsentAnswer?: string;
 	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
 	outlivesQuit?: boolean;
+	/** CPU of the process and its descendants; 100 is one core. Needs `includeUsage`. */
+	cpuPercent?: number;
+	/** Resident memory of the process and its descendants. Needs `includeUsage`. */
+	memoryBytes?: number;
 }
 
 /**
@@ -262,6 +266,8 @@ export function createProcessCoreApi() {
 			shellEnvVars?: Record<string, string>;
 			toolType?: string;
 			sessionCustomEnvVars?: Record<string, string>;
+			/** Leave out the env configured on this computer (global and per provider). */
+			omitLocalEnv?: boolean;
 			cols?: number;
 			rows?: number;
 			sessionSshRemoteConfig?: {
@@ -353,6 +359,7 @@ export function createProcessCoreApi() {
 			bypassCache?: boolean;
 			/** For SSH terminals, ask the remote what the shell runs (fresh, one ssh call each). */
 			includeRemoteTerminalWork?: boolean;
+			includeUsage?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

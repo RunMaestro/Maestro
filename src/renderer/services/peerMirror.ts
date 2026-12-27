@@ -309,7 +309,9 @@ export async function sendToMirroredTab(
 	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
 	 * retry. Answers null, as any refusal does.
 	 */
-	onHostUnavailable?: (message: string) => void
+	onHostUnavailable?: (message: string) => void,
+	/** Told why, beside the toast, for a caller that answers someone else (`maestro-cli dispatch`). */
+	onRefused?: (message: string) => void
 ): Promise<TurnSendReceipt | null> {
 	const clean = normalizeTurnOverrides(overrides);
 	const action: PeerAgentAction = {
@@ -329,6 +331,7 @@ export async function sendToMirroredTab(
 		onHostUnavailable(answer.error);
 		return null;
 	}
+	if (!answer?.ok) onRefused?.(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON);
 	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'send' ? result.receipt : null;
 }

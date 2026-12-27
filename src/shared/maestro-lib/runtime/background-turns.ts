@@ -107,7 +107,7 @@ export interface BackgroundTurnsOptions {
 	/** The `maestro-p` script a Claude agent on the TUI token source runs through. */
 	host: Pick<RuntimeTurnOptions, 'maestroPBinPath'>;
 	/** Starts the turn clock for a process id (`GroupChatTurnMetrics.begin`). */
-	beginTurn(processId: string): void;
+	beginTurn: GroupChatSpawnDeps['beginTurn'];
 	deps?: Partial<BackgroundTurnDeps>;
 }
 

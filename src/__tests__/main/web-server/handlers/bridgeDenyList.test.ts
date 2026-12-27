@@ -24,6 +24,15 @@ describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
 	});
+	it('lets a browser client edit env vars by name while their values stay stripped (#2432)', () => {
+		expect(isRemoteMethodAllowed('sessions:getEnvVars')).toBe(true);
+		expect(isRemoteMethodAllowed('sessions:editEnvVars')).toBe(true);
+		const entries = [{ key: 'CODEX_HOME', enabled: true, value: '/home/me/.codex-b' }];
+		expect(sanitizeRemoteResult('sessions:getEnvVars', entries)).toEqual(entries);
+		expect(
+			sanitizeRemoteResult('sessions:getAll', [{ id: 'a', customEnvVars: { A: '1' } }])
+		).toEqual([{ id: 'a' }]);
+	});
 	it('lets a browser client add its hands-on time to the shared counter', () => {
 		expect(isRemoteMethodAllowed('settings:addTotalActiveTimeMs')).toBe(true);
 	});
@@ -50,6 +59,12 @@ describe('remote method inventory', () => {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
 		expect(isRemoteEventAllowed('curtains:changed')).toBe(true);
+	});
+	it('lets a browser client read and answer agent modals', () => {
+		for (const channel of ['agentModals:list', 'agentModals:respond']) {
+			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		}
+		expect(isRemoteEventAllowed('agentModals:changed')).toBe(true);
 	});
 	it.each(['updates:rollback', 'webLogin:createUser', 'promptLinks:create'])(
 		'refuses %s',

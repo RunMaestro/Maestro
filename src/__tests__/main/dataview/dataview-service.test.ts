@@ -4,11 +4,13 @@
  * change relay, failure handling, and the Encore gate (D3).
  */
 
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/remote-fs', () => ({
 	findAncestorWithDirRemote: vi.fn(),
@@ -36,6 +38,7 @@ import {
 	DATAVIEW_INDEX_IDLE_MS,
 	DATAVIEW_JS_DISABLED_MESSAGE,
 	DATAVIEW_JS_MAX_READ_BYTES,
+	DATAVIEW_HEAP_PRESSURE_BYTES,
 	DATAVIEW_MAX_OPEN_ROOTS,
 	DataviewService,
 	dataviewJsUntrustedMessage,
@@ -45,10 +48,11 @@ import {
 	setDataviewServiceForTests,
 	shutdownDataviewService,
 	type DataviewChangeEvent,
+	type DataviewServiceOptions,
 } from '../../../main/dataview/dataview-service';
 import type { VaultFs, VaultListing } from '../../../main/dataview/vault-fs';
 import { encoreDisabledMessage } from '../../../shared/encoreFeatureDefaults';
-import { PageIndex, decodeSandboxSnapshot } from '../../../shared/dataview';
+import { PageIndex, dataviewContentHash, decodeSandboxSnapshot } from '../../../shared/dataview';
 
 /** In-memory vaults by root. Each file is `{ text, mtime }` so a test can edit one in place. */
 type MemoryVault = Record<string, string>;
@@ -92,8 +96,9 @@ describe('DataviewService', () => {
 		return root;
 	}
 
-	function createService(): DataviewService {
+	function createService(overrides: DataviewServiceOptions = {}): DataviewService {
 		return new DataviewService({
+			...overrides,
 			cacheDir: () => cacheDir,
 			resolveRoot,
 			watch: false,
@@ -219,6 +224,24 @@ describe('DataviewService', () => {
 		expect(service.status(roots[1])).toBeNull();
 		expect(dispose).not.toHaveBeenCalled();
 		expect(service.statuses().at(-1)?.root).toBe(roots[DATAVIEW_MAX_OPEN_ROOTS]);
+	});
+
+	it('closes the other roots before opening one while the heap is nearly full', async () => {
+		let usedHeap = 0;
+		const pressed = createService({ usedHeapBytes: () => usedHeap });
+		const [a, b, c] = [vault('heap-a'), vault('heap-b'), vault('heap-c')];
+		await pressed.getIndex(fileIn(a), agent);
+		await pressed.getIndex(fileIn(b), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		usedHeap = DATAVIEW_HEAP_PRESSURE_BYTES;
+		// A root that is already open costs nothing new, so nothing closes.
+		await pressed.getIndex(fileIn(a), agent);
+		expect(pressed.openRootCount).toBe(2);
+
+		await pressed.getIndex(fileIn(c), agent);
+		expect(pressed.statuses().map((status) => status.root)).toEqual([c]);
+		await pressed.disposeAll();
 	});
 
 	it('never lets a root revision go back when its index is reopened', async () => {
@@ -740,14 +763,114 @@ describe('DataviewService requests', () => {
 			};
 
 			expect(await tasksService.renderCacheGet(request)).toBeNull();
-			expect(await tasksService.renderCachePut({ ...request, value: { kept: true } })).toBe(true);
-			expect(await tasksService.renderCacheGet(request)).toEqual({ kept: true });
+			expect(
+				await tasksService.renderCachePut({
+					...request,
+					value: { kept: true },
+					root: localRoot,
+					revision: 1,
+				})
+			).toBe(true);
+			expect(await tasksService.renderCacheGet(request)).toEqual({
+				value: { kept: true },
+				renderedAt: expect.any(Number),
+			});
 			expect(await tasksService.renderCacheGet({ ...request, contentHash: 'h2' })).toBeNull();
 			// The same path on another host is another note.
 			expect(await tasksService.renderCacheGet({ ...request, agentId: 'remote' })).toBeNull();
 
 			await tasksService.rebuildIndex({ root: localRoot });
 			expect(await tasksService.renderCacheGet(request)).toBeNull();
+		});
+
+		describe('whether a kept output is still current', () => {
+			const note = () => path.join(localRoot, 'Notes', 'Mixed.md');
+			const source = 'LIST FROM "People"';
+
+			/** Run the note's `dataview` block and keep its output, as a window does. */
+			async function renderAndKeep(service: DataviewService) {
+				const { root, revision, result } = await service.query({
+					filePath: note(),
+					agentId: 'local',
+					source,
+				});
+				const request = {
+					filePath: note(),
+					agentId: 'local',
+					contentHash: dataviewContentHash(taskFiles['Notes/Mixed.md'] as string),
+					kind: 'dataview' as const,
+					source,
+				};
+				await service.renderCachePut({ ...request, value: { result }, root, revision });
+				return { request, revision };
+			}
+
+			/** The app after a restart: a new service over the same folders. */
+			function restarted(vault: MemoryVault): DataviewService {
+				return new DataviewService({
+					resolveRoot,
+					resolveAgent,
+					watch: false,
+					cacheDir: () => null,
+					renderCacheDir: () => renderDir,
+					createVaultFs: (root, sshRemoteId) => memoryFs(root, vault, sshRemoteId),
+				});
+			}
+
+			it('is current while no file of the vault changed, in this session and the next', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				expect(await tasksService.renderCacheCheck(request)).toBe(revision);
+
+				const next = restarted(taskFiles);
+				try {
+					expect(await next.renderCacheCheck(request)).not.toBeNull();
+				} finally {
+					await next.disposeAll();
+				}
+			});
+
+			it('is stale once ANOTHER note changed while Maestro was not running', async () => {
+				const { request } = await renderAndKeep(tasksService);
+				const next = restarted({ ...taskFiles, 'Tasks/Home.md': '# Home, rewritten\n' });
+				try {
+					expect(await next.renderCacheGet(request)).not.toBeNull();
+					expect(await next.renderCacheCheck(request)).toBeNull();
+				} finally {
+					await next.disposeAll();
+				}
+			});
+
+			it('takes the revision of an output too large to keep, and nothing for one never kept', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				const unkept = { ...request, source: 'LIST' };
+				expect(await tasksService.renderCacheCheck(unkept)).toBeNull();
+				expect(await tasksService.renderCacheCheck({ ...unkept, revision })).toBe(revision);
+			});
+
+			it('keeps an output the vault has moved past, but as stale', async () => {
+				const { request, revision } = await renderAndKeep(tasksService);
+				await tasksService.renderCachePut({
+					...request,
+					value: 'late',
+					root: localRoot,
+					revision: revision - 1,
+				});
+				expect(await tasksService.renderCacheGet(request)).toMatchObject({ value: 'late' });
+				expect(await tasksService.renderCacheCheck(request)).toBeNull();
+			});
+
+			it('reports every block of a note with its render time and whether it is current', async () => {
+				await renderAndKeep(tasksService);
+				const status = await tasksService.noteRenderStatus({ filePath: note(), agentId: 'local' });
+
+				expect(status).toMatchObject({ root: localRoot, path: 'Notes/Mixed.md' });
+				expect(status.blocks).toEqual([
+					{ language: 'tasks', line: 1, renderedAt: null, current: false },
+					{ language: 'dataviewjs', line: 4, renderedAt: null, current: false },
+					{ language: 'dataview', line: 7, renderedAt: expect.any(Number), current: true },
+				]);
+				expect(status.renderedAt).toBe(status.blocks[2].renderedAt);
+			});
 		});
 
 		it('refuses a malformed render-cache request', async () => {

@@ -9,6 +9,7 @@ import {
 	resolveRewardBridgeNodeExecutable,
 	resolveRewardSignalPolicy,
 } from '../../../main/crew/reward-reinforcement-bridge';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('Crew Reward -> Native Reinforcement Bridge', () => {
 	let tempDir: string;
@@ -71,24 +72,36 @@ describe('Crew Reward -> Native Reinforcement Bridge', () => {
 		expect(receipt.grpoDelta).toBeNull();
 	});
 
-	it('refuses symlinked memory.js modules and symlinked parent directories escaping reposDir', async () => {
+	it.skipIf(!canCreateFileSymlink)(
+		'refuses symlinked memory.js modules escaping reposDir',
+		async () => {
+			const reposDir = path.join(tempDir, 'repos');
+			const hooksDir = path.join(reposDir, 'NeckBeard', 'hooks');
+			fs.mkdirSync(hooksDir, { recursive: true });
+			const evilJs = path.join(outsideDir, 'evil.js');
+			fs.writeFileSync(
+				evilJs,
+				'module.exports = { recordGrpoSignal() {}, addMemory() {} };',
+				'utf8'
+			);
+			fs.symlinkSync(evilJs, path.join(hooksDir, 'memory.js'));
+
+			const receiptLeaf = await dispatchAwardToCrewReinforcement({
+				personaId: 'neckbeard',
+				stamp: 'MVP',
+				note: 'Clean boundary proof',
+				reposDir,
+			});
+			expect(receiptLeaf.status).toBe('not_installed');
+		}
+	);
+
+	it('refuses symlinked parent directories escaping reposDir', async () => {
 		const reposDir = path.join(tempDir, 'repos');
 		const hooksDir = path.join(reposDir, 'NeckBeard', 'hooks');
-		fs.mkdirSync(hooksDir, { recursive: true });
-		const evilJs = path.join(outsideDir, 'evil.js');
-		fs.writeFileSync(evilJs, 'module.exports = { recordGrpoSignal() {}, addMemory() {} };', 'utf8');
-		fs.symlinkSync(evilJs, path.join(hooksDir, 'memory.js'));
-
-		const receiptLeaf = await dispatchAwardToCrewReinforcement({
-			personaId: 'neckbeard',
-			stamp: 'MVP',
-			note: 'Clean boundary proof',
-			reposDir,
-		});
-		expect(receiptLeaf.status).toBe('not_installed');
+		fs.mkdirSync(path.dirname(hooksDir), { recursive: true });
 
 		// Symlinked `hooks/` parent directory rejected
-		fs.rmSync(hooksDir, { recursive: true, force: true });
 		const outsideHooks = path.join(outsideDir, 'hooks');
 		fs.mkdirSync(outsideHooks, { recursive: true });
 		fs.writeFileSync(
@@ -96,7 +109,7 @@ describe('Crew Reward -> Native Reinforcement Bridge', () => {
 			'module.exports = { recordGrpoSignal() {}, addMemory() {} };',
 			'utf8'
 		);
-		fs.symlinkSync(outsideHooks, hooksDir);
+		fs.symlinkSync(outsideHooks, hooksDir, 'junction');
 		const receiptParent = await dispatchAwardToCrewReinforcement({
 			personaId: 'neckbeard',
 			stamp: 'MVP',
@@ -114,7 +127,7 @@ describe('Crew Reward -> Native Reinforcement Bridge', () => {
 			'module.exports = { recordGrpoSignal() {}, addMemory() {} };',
 			'utf8'
 		);
-		fs.symlinkSync(realOutsideRepos, symReposRoot);
+		fs.symlinkSync(realOutsideRepos, symReposRoot, 'junction');
 		const receiptRoot = await dispatchAwardToCrewReinforcement({
 			personaId: 'neckbeard',
 			stamp: 'MVP',

@@ -515,6 +515,105 @@ describe('useBatchProcessor hook', () => {
 		return setup;
 	};
 
+	describe('an error between tasks', () => {
+		// One case leaves a run going on purpose, and the store outlives the hook.
+		afterEach(() => useBatchStore.setState({ batchRunStates: {}, customPrompts: {} }));
+
+		let unwatchStatus: ReturnType<typeof vi.fn>;
+		beforeEach(() => {
+			unwatchStatus = vi.fn().mockResolvedValue(undefined);
+			Object.assign(window.maestro.autorun, { unwatchStatus });
+		});
+
+		it.each<[string, () => void]>([
+			[
+				'reading the next document',
+				() => {
+					// The first read counts the tasks before the run starts; the second is the run's own.
+					mockReadDoc.mockReset();
+					mockReadDoc
+						.mockResolvedValueOnce({ success: true, content: '- [ ] Task' })
+						.mockRejectedValue(new Error('disk went away'));
+				},
+			],
+			[
+				'reporting the finished run',
+				() => {
+					mockSingleTaskDoc();
+					mockOnComplete.mockImplementation(() => {
+						throw new Error('disk went away');
+					});
+				},
+			],
+		])('ends the run when %s throws, so the next one can start', async (_step, arrange) => {
+			arrange();
+			const { result, sessions } = setupProcessor();
+			const agentId = sessions[0].id;
+
+			await act(async () => {
+				await expect(
+					result.current.startBatchRun(agentId, defaultBatchConfig(), '/test/folder')
+				).rejects.toThrow('disk went away');
+			});
+
+			expect(result.current.getBatchState(agentId).isRunning).toBe(false);
+			expect(mockBroadcastAutoRunState).toHaveBeenLastCalledWith(agentId, null);
+			expect(window.maestro.power.removeReason).toHaveBeenCalledWith(`autorun:${agentId}`);
+			expect(unwatchStatus).toHaveBeenCalledWith(sessions[0].cwd, agentId);
+			expect(mockOnComplete).toHaveBeenCalledTimes(1);
+		});
+
+		it('reports the run as failed, with the reason, in History and to its launcher', async () => {
+			mockReadDoc.mockReset();
+			mockReadDoc
+				.mockResolvedValueOnce({ success: true, content: '- [ ] Task' })
+				.mockRejectedValue(new Error('disk went away'));
+			const { result, sessions } = setupProcessor();
+
+			await act(async () => {
+				await result.current
+					.startBatchRun(sessions[0].id, defaultBatchConfig(), '/test/folder')
+					.catch(() => undefined);
+			});
+
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({
+					failed: true,
+					wasStopped: true,
+					result: expect.stringContaining('disk went away'),
+				})
+			);
+			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
+				expect.objectContaining({
+					success: false,
+					fullResponse: expect.stringContaining('disk went away'),
+				})
+			);
+		});
+
+		it('leaves the run already going alone when a second start fails', async () => {
+			mockSingleTaskDoc();
+			mockOnSpawnAgent.mockReturnValue(new Promise(() => undefined));
+			const { result, sessions } = setupProcessor();
+			const agentId = sessions[0].id;
+			act(() => {
+				void result.current.startBatchRun(agentId, defaultBatchConfig(), '/test/folder');
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalled());
+
+			vi.mocked(window.maestro.web.claimAutoRunStart).mockResolvedValueOnce(true);
+			mockReadDoc.mockRejectedValue(new Error('disk went away'));
+			await act(async () => {
+				await result.current
+					.startBatchRun(agentId, defaultBatchConfig(), '/test/folder')
+					.catch(() => undefined);
+			});
+
+			expect(result.current.getBatchState(agentId).isRunning).toBe(true);
+			expect(window.maestro.power.removeReason).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('hook initialization', () => {
 		it('should initialize with empty batch states', () => {
 			const { result } = setupProcessor();

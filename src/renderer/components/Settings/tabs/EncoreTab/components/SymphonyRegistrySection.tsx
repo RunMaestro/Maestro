@@ -106,7 +106,7 @@ export function SymphonyRegistrySection({ theme }: SettingsSectionProps) {
 					onClick={registryState.addRegistryUrl}
 					disabled={!registryState.newRegistryUrl.trim()}
 					className="flex items-center gap-1.5 px-3 py-2 rounded text-sm font-medium transition-colors disabled:opacity-50"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Plus className="w-4 h-4" /> Add
 				</button>

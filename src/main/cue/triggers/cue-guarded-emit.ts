@@ -11,10 +11,13 @@
  *    persisted it. Durable either way.
  *  - `filtered`: the subscription's filter rejected it (logged).
  *  - `blocked`: SusFactor dropped it (recorded in `cue_susfactor_blocks`).
+ *  - `escalated`: SusFactor gave no verdict and the item waits for the user.
  *  - `not-running`: Cue was off when it arrived, or was switched off (or
  *    stopping) while it was being scored.
  *  - `dispatch-failed`: the dispatch threw.
- *  The last two are not final: nothing reached the run manager, so nothing
+ *  - `retry-later`: SusFactor gave no verdict on a GitHub item. Nobody has to
+ *    decide anything: the poller finds the item again and scores it then.
+ *  The last three are not final: nothing reached the run manager, so nothing
  *  may be recorded as handled. A webhook answers 503 or 500 and the poller
  *  finds the item again.
  *
@@ -59,11 +62,18 @@ export type CueEmitOutcome =
 	| 'blocked'
 	| 'escalated'
 	| 'not-running'
-	| 'dispatch-failed';
+	| 'dispatch-failed'
+	| 'retry-later';
+
+const NON_FINAL_OUTCOMES: ReadonlySet<CueEmitOutcome> = new Set([
+	'not-running',
+	'dispatch-failed',
+	'retry-later',
+]);
 
 /** True for an outcome after which the event must not be fired again. */
 export function isFinalEmitOutcome(outcome: CueEmitOutcome): boolean {
-	return outcome !== 'not-running' && outcome !== 'dispatch-failed';
+	return !NON_FINAL_OUTCOMES.has(outcome);
 }
 
 export interface CueGuardedEmitOptions {
@@ -212,6 +222,9 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 					}
 					if (escalatedNotice) {
 						const gate = getActiveCueEscalationGate();
+						if (gate && !gate.headless && eventToEmit.type.startsWith('github.')) {
+							return finish('retry-later', options);
+						}
 						if (gate) {
 							const notice = escalatedNotice;
 							const violation = buildRuntimeEscalationViolation({
@@ -222,7 +235,7 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 								triggerSource: eventToEmit.type,
 								contentHash: notice.contentHash,
 								remediationSummary:
-									'Approve this delivery once via the Escalation Drawer, or retry once SusFactor returns scores again.',
+									'Allow this delivery once, or send it again when SusFactor returns scores.',
 							});
 							try {
 								const result = await gate.parkOrBlock({

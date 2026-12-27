@@ -5,6 +5,7 @@
  * by the same handler a `maestro-cli host` answers it with.
  */
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import WebSocket from 'ws';
@@ -206,6 +207,19 @@ describe('runtime server', () => {
 				unchanged: true,
 				version: first.version,
 			});
+
+			// Non-object JSON frames (null, primitives, arrays) must be ignored without crashing the host.
+			const answered: unknown[] = [];
+			ws.on('message', (data) => answered.push(JSON.parse(data.toString())));
+			ws.send('null');
+			ws.send('42');
+			ws.send('[]');
+			const thirdPromise = nextFrame('req-3');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-3' }));
+			const third = await thirdPromise;
+			expect(third.type).toBe('sessions_list');
+			// Frames are answered in order, so a reply to an invalid one would be here by now.
+			expect(answered).toEqual([third]);
 		} finally {
 			ws.close();
 		}
@@ -362,6 +376,24 @@ describe('runtime server', () => {
 			expect(await attempt(url('other'), { [CLI_SECRET_HEADER]: SECRET })).toBe(401);
 			expect(await attempt(url(), { [CLI_SECRET_HEADER]: 'wrong' })).toBe(401);
 			expect(await attempt(url(), {})).toBe(401);
+		});
+
+		it('refuses an address it cannot parse, and keeps serving', async () => {
+			// `ws` and `http` clean up the target they are given, so this one is written by hand.
+			const reply = await new Promise<string>((resolve, reject) => {
+				let received = '';
+				const socket = net.connect(server.port, '127.0.0.1', () =>
+					socket.write(
+						'GET //a:b/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+					)
+				);
+				socket.setTimeout(2_000, () => socket.destroy(new Error('the server never answered')));
+				socket.on('data', (chunk) => (received += chunk.toString()));
+				socket.on('error', reject);
+				socket.on('close', () => resolve(received));
+			});
+			expect(reply).toMatch(/^HTTP\/1\.1 400 /);
+			expect(await attempt(url(), { [CLI_SECRET_HEADER]: SECRET })).toBe('open');
 		});
 
 		it('refuses a browser, which always sends an Origin', async () => {

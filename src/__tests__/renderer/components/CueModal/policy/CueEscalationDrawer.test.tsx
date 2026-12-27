@@ -156,7 +156,7 @@ describe('CueEscalationDrawer', () => {
 		});
 	});
 
-	it('sorts escalations by severity (Tier 3 -> Tier 2 -> Tier 1) and supports Stop All Paused', async () => {
+	it('sorts escalations by severity (Tier 3 -> Tier 2 -> Tier 1) and supports Stop All', async () => {
 		const onAbort = vi.fn().mockResolvedValue({ ok: true, status: 'aborted' });
 		const t1 = makeEscalation({ escalationId: 'esc-t1', tier: 1, correlationToken: 'tok-1' });
 		const t2 = makeEscalation({ escalationId: 'esc-t2', tier: 2, correlationToken: 'tok-2' });
@@ -253,7 +253,7 @@ describe('CueEscalationDrawer', () => {
 		expect(onApprove).not.toHaveBeenCalled();
 	});
 
-	it('disables Allow Once on pending cards while Stop All Paused is running and re-enables on completion', async () => {
+	it('disables Allow Once on pending cards while Stop All is running and re-enables on completion', async () => {
 		let resolveFirstAbort: ((value: { ok: boolean; status: string }) => void) | null = null;
 		const onAbort = vi
 			.fn()

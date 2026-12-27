@@ -50,6 +50,32 @@ describe('THEMES constant', () => {
 	const themeIds = Object.keys(THEMES);
 	const themes = Object.values(THEMES);
 
+	describe('accent label and border contrast', () => {
+		it('clears WCAG AA (4.5:1) for accentForeground on the accent in every built-in theme', () => {
+			const tooFaint = themes
+				.map((theme) => ({
+					id: theme.id,
+					ratio: contrastRatio(theme.colors.accentForeground, theme.colors.accent),
+				}))
+				.filter(({ ratio }) => ratio === null || ratio < AA_CONTRAST);
+			expect(tooFaint).toEqual([]);
+		});
+
+		// A border is decoration, so AA does not apply; it still has to be visible.
+		it('keeps the border visible on each background in every built-in theme', () => {
+			const tooFaint = themes.flatMap((theme) =>
+				(['bgMain', 'bgSidebar', 'bgActivity'] as const)
+					.map((role) => ({
+						id: theme.id,
+						role,
+						ratio: contrastRatio(theme.colors.border, theme.colors[role]),
+					}))
+					.filter(({ ratio }) => ratio === null || ratio < 1.1)
+			);
+			expect(tooFaint).toEqual([]);
+		});
+	});
+
 	describe('structure', () => {
 		it('should contain at least one theme', () => {
 			expect(themeIds.length).toBeGreaterThan(0);

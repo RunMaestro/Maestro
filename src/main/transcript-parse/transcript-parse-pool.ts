@@ -27,11 +27,12 @@
  * pool existed. That keeps every caller on one code path.
  */
 
-import { Worker } from 'worker_threads';
+import type { Worker } from 'worker_threads';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { logger } from '../utils/logger';
+import { startWorkerThread } from '../utils/worker-isolation';
 import {
 	runTranscriptParseTask,
 	type TranscriptParseResult,
@@ -133,7 +134,7 @@ function spawnWorker(): PooledWorker | null {
 
 	let worker: Worker;
 	try {
-		worker = new Worker(workerScript);
+		worker = startWorkerThread(workerScript);
 	} catch (error) {
 		// Construction failing is a property of this build or platform, not of
 		// one file, so stop trying and run everything inline from here on.

@@ -27,6 +27,7 @@ import type {
 } from '../../../../main/preload/cuePolicy';
 import type { Theme } from '../../../types';
 import { getStatusForeground } from '../../../../shared/colorContrast';
+import { formatRelativeTime } from '../../../../shared/formatters';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { EscCloseButton } from '../../ui/EscCloseButton';
@@ -34,7 +35,6 @@ import { isWebDesktop } from '../../../utils/runtimeContext';
 import { isCoarsePointer } from '../../../utils/touch';
 import { CueBlastRadiusCard } from './CueBlastRadiusCard';
 import { CuePolicyReviewModal } from './CuePolicyReviewModal';
-import { formatRemainingTtl } from './policyUiHelpers';
 import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner, getPolicyTierMeta } from '../shared';
 
 export interface CueEscalationDrawerSusFactorNotice {
@@ -111,9 +111,10 @@ export function CueEscalationDrawer({
 		useState<CuePendingEscalationSummary | null>(null);
 
 	const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+	const drawerRef = useRef<HTMLElement>(null);
 
 	useModalLayer(MODAL_PRIORITIES.CUE_ESCALATION_DRAWER, 'Pending Escalations', onClose, {
-		focusTrap: 'strict',
+		containerRef: drawerRef,
 		blocksLowerLayers: true,
 	});
 
@@ -307,6 +308,7 @@ export function CueEscalationDrawer({
 			<div className="absolute inset-0 bg-black/40" aria-hidden="true" />
 
 			<aside
+				ref={drawerRef}
 				role="dialog"
 				aria-modal="true"
 				aria-label="Pending Escalations"
@@ -316,7 +318,10 @@ export function CueEscalationDrawer({
 					borderColor: theme.colors.border,
 				}}
 				onClick={(e) => e.stopPropagation()}
-				onKeyDown={(e) => e.stopPropagation()}
+				onKeyDown={(e) => {
+					// Tab goes on to the layer stack, which keeps it inside the drawer.
+					if (e.key !== 'Tab') e.stopPropagation();
+				}}
 				data-testid="cue-escalation-drawer"
 			>
 				{/* Header */}
@@ -372,7 +377,7 @@ export function CueEscalationDrawer({
 						>
 							<CheckCircle2 className="w-7 h-7 mx-auto" style={{ color: theme.colors.success }} />
 							<p className="text-xs leading-relaxed" style={{ color: theme.colors.textMain }}>
-								No pending escalations. Everything paused has been resolved.
+								Nothing waits for you.
 							</p>
 							{onOpenAuditTrail && (
 								<button
@@ -399,7 +404,6 @@ export function CueEscalationDrawer({
 								const isChainCap = escalation.policyId === 'cue.guard.chain-depth';
 								const cliCmd = escalation.violation.remediation.cliCommand;
 								const isElevated = escalation.tier >= 2;
-								const ttl = formatRemainingTtl(escalation.expiresAt, nowMs);
 
 								return (
 									<div
@@ -437,11 +441,10 @@ export function CueEscalationDrawer({
 												)}
 											</div>
 											<span
-												className="text-xs-plus font-mono tabular-nums shrink-0"
+												className="text-xs-plus tabular-nums shrink-0"
 												style={{ color: theme.colors.textDim }}
-												title="Time remaining before escalation expires"
 											>
-												{ttl}
+												Held {formatRelativeTime(escalation.createdAt)}
 											</span>
 										</div>
 
@@ -683,7 +686,7 @@ export function CueEscalationDrawer({
 							) : (
 								<Square className="w-3 h-3" />
 							)}
-							Stop All Paused
+							Stop All
 						</button>
 					</div>
 				)}

@@ -4,6 +4,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getConfigDirectory } from './storage';
+import { playbooksFilePath } from '../../shared/playbookFile';
 import type { Playbook } from '../../shared/types';
 
 // Playbook file structure
@@ -22,7 +23,7 @@ function getPlaybooksDir(): string {
  * Get the playbooks file path for a session
  */
 function getPlaybooksFilePath(sessionId: string): string {
-	return path.join(getPlaybooksDir(), `${sessionId}.json`);
+	return playbooksFilePath(getConfigDirectory(), sessionId);
 }
 
 /**

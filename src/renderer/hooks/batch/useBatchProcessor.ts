@@ -248,6 +248,7 @@ export function useBatchProcessor({
 
 	// Error resolution promises to pause batch processing until user action (per session)
 	const errorResolutionRefs = useRef<Record<string, ErrorResolutionEntry>>({});
+	const resumedErrorRefs = useRef<Record<string, AgentError>>({});
 
 	// Per-session state for emergency stats/history flush on force-kill.
 	// Whoever deletes the entry first (the loop's normal cleanup, or killBatchRun) is
@@ -273,6 +274,7 @@ export function useBatchProcessor({
 			});
 			// Clear the refs to allow garbage collection
 			errorResolutionRefs.current = {};
+			resumedErrorRefs.current = {};
 
 			// Clear stop requested refs (though they should already be cleaned up per-session)
 			stopRequestedRefs.current = {};
@@ -325,6 +327,7 @@ export function useBatchProcessor({
 		broadcastAutoRunState,
 		dispatch,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		stopRequestedRefs,
 		isMountedRef,
 		timeTracking,
@@ -333,7 +336,7 @@ export function useBatchProcessor({
 	// Force-kill action with kill-vs-natural-completion arbitration.
 	// Must follow `useTimeTracking` because it captures elapsed time from the
 	// live tracker before tearing it down.
-	const { killBatchRun } = useBatchKillAction({
+	const { killBatchRun, endFailedRun } = useBatchKillAction({
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
 		dispatch,
@@ -397,6 +400,7 @@ export function useBatchProcessor({
 		onComplete,
 		onPRResult,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Goal-Driven Auto Run orchestrator. Shares the same lifecycle dependency
@@ -409,6 +413,7 @@ export function useBatchProcessor({
 		stopRequestedRefs,
 		isMountedRef,
 		errorResolutionRefs,
+		resumedErrorRefs,
 		updateBatchStateAndBroadcastRef,
 		broadcastAutoRunState,
 		flushDebouncedUpdate,
@@ -420,6 +425,7 @@ export function useBatchProcessor({
 		onAddHistoryEntry,
 		onComplete,
 		onProcessQueueAfterCompletion,
+		endFailedRun,
 	});
 
 	// Single public entry point. The presence of `config.goalConfig` selects goal

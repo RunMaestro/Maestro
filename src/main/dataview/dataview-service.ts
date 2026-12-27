@@ -5,7 +5,8 @@
  *   file's vault root (DV-4) and returns that root's index, ready to query.
  * - An index nobody queried for {@link DATAVIEW_INDEX_IDLE_MS} is disposed: its watcher or poller stops
  *   and its pending cache write lands. At most {@link DATAVIEW_MAX_OPEN_ROOTS} roots stay open; opening
- *   one more disposes the least recently queried.
+ *   one more disposes the least recently queried. When main's heap is past
+ *   {@link DATAVIEW_HEAP_PRESSURE_BYTES}, opening a root disposes every other one first.
  * - Revisions never go back for a root. A reopened index (after idle disposal, eviction, or a rebuild)
  *   counts on from where the last one stopped, so a consumer that keyed a result by `(root, revision)`
  *   never mistakes a new answer for an old one.
@@ -34,11 +35,12 @@
  */
 
 import * as path from 'path';
+import v8 from 'v8';
 import { app } from 'electron';
 import { getSettingsStore, getSshRemoteById } from '../stores/getters';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { sshUnresolvedRemoteMessage } from '../../shared/maestro-lib/launch/ssh-spawn-wrapper';
-import { isAbsolutePath } from '../../shared/formatters';
+import { formatSize, isAbsolutePath } from '../../shared/formatters';
 import type {
 	DataviewChangeEvent,
 	DataviewErrorResult,
@@ -78,10 +80,18 @@ import {
 	translateTasksQuery,
 	type TasksPluginSettings,
 } from '../../shared/dataview/tasksQuery';
-import type {
-	DataviewRenderCacheKey,
-	DataviewRenderCachePutRequest,
-	DataviewRenderKind,
+import {
+	dataviewContentHash,
+	noteRenderedAt,
+	type DataviewNoteRefreshRequest,
+	type DataviewNoteRenderBlock,
+	type DataviewNoteRenderRequest,
+	type DataviewNoteRenderStatus,
+	type DataviewRenderCacheCheckRequest,
+	type DataviewRenderCacheHit,
+	type DataviewRenderCacheKey,
+	type DataviewRenderCachePutRequest,
+	type DataviewRenderKind,
 } from '../../shared/dataview/renderCache';
 import {
 	DATAVIEW_RENDER_CACHE_DIR_NAME,
@@ -113,6 +123,13 @@ export const DATAVIEW_INDEX_IDLE_MS = 10 * 60 * 1000;
 
 /** Most roots indexed at once. Opening one more disposes the least recently queried. */
 export const DATAVIEW_MAX_OPEN_ROOTS = 8;
+
+/**
+ * Main's used heap past which only the root being queried stays open. An index of a large vault holds about
+ * a gigabyte, and the app aborts when its JS heaps reach 4 GB together (`worker-isolation.ts`). A closed root
+ * reopens from its disk cache.
+ */
+export const DATAVIEW_HEAP_PRESSURE_BYTES = 2.5 * 1024 * 1024 * 1024;
 
 /** The largest file a DataviewJS script may read (`dv.io.load`, `dv.io.csv`, `dv.view`). */
 export const DATAVIEW_JS_MAX_READ_BYTES = 16 * 1024 * 1024;
@@ -167,8 +184,10 @@ export interface DataviewServiceOptions {
 	trustedRoots?: () => readonly unknown[];
 	/** Store a new trust list. Defaults to writing the settings store. */
 	setTrustedRoots?: (roots: string[]) => void;
-	/** How each root's queries run (`query-runner.ts`). Defaults to a worker thread per root. */
+	/** How each root's queries run (`query-runner.ts`). Defaults to a worker process per root. */
 	queryRunner?: DataviewQueryRunnerOptions;
+	/** Main's used heap in bytes. Defaults to V8's own count. */
+	usedHeapBytes?: () => number;
 }
 
 export type DataviewTrustedRootsListener = (roots: string[]) => void;
@@ -248,6 +267,7 @@ export class DataviewService {
 	private readonly trustedRoots: () => readonly unknown[];
 	private readonly setTrustedRoots: (roots: string[]) => void;
 	private readonly queryRunnerOptions: DataviewQueryRunnerOptions;
+	private readonly usedHeapBytes: () => number;
 	private readonly trustListeners = new Set<DataviewTrustedRootsListener>();
 	/** Roots a block's "Run once" opened for this app session, keyed like `entries`. Never persisted. */
 	private readonly runOnceGrants = new Set<string>();
@@ -272,6 +292,7 @@ export class DataviewService {
 		this.trustedRoots = options.trustedRoots ?? defaultTrustedRoots;
 		this.setTrustedRoots = options.setTrustedRoots ?? defaultSetTrustedRoots;
 		this.queryRunnerOptions = options.queryRunner ?? {};
+		this.usedHeapBytes = options.usedHeapBytes ?? (() => v8.getHeapStatistics().used_heap_size);
 	}
 
 	/** How many roots are open right now. */
@@ -518,15 +539,96 @@ export class DataviewService {
 	 * A block's last output for exactly this content of the note (`dataview:renderCacheGet`), or null. Never
 	 * opens an index: a hit costs one small file read.
 	 */
-	async renderCacheGet(request: DataviewRenderCacheKey): Promise<unknown> {
+	async renderCacheGet(request: DataviewRenderCacheKey): Promise<DataviewRenderCacheHit | null> {
 		this.requireEnabled();
-		return this.renderCache.get(this.renderCacheKey(request));
+		const entry = await this.renderCache.get(this.renderCacheKey(request));
+		return entry && { value: entry.value, renderedAt: entry.renderedAt };
 	}
 
-	/** Keep a block's output for this content of the note (`dataview:renderCachePut`). False when too large. */
+	/**
+	 * Keep a block's output for this content of the note (`dataview:renderCachePut`). False when too large. The
+	 * output takes the vault's fingerprint only while the index is still at the revision it was computed at;
+	 * one the vault moved past is kept to show at once, and reads as stale.
+	 */
 	async renderCachePut(request: DataviewRenderCachePutRequest): Promise<boolean> {
 		this.requireEnabled();
-		return this.renderCache.put(this.renderCacheKey(request), request.value);
+		const key = this.renderCacheKey(request);
+		const root = requireAbsolutePath(request.root, 'root');
+		const index = this.entries.get(
+			rootKey(normalizeVaultRoot(root, key.sshRemoteId), key.sshRemoteId)
+		)?.index;
+		const fingerprint = index?.revision === request.revision ? index.fingerprint() : null;
+		return this.renderCache.put(key, request.value, fingerprint);
+	}
+
+	/**
+	 * Whether a block's output is still what a run would answer (`dataview:renderCacheCheck`): opens the note's
+	 * index, waits until it has caught up with the file system, and compares the kept output's fingerprint, or the
+	 * revision of the output the caller holds. Answers the index's revision when the output is current, so the
+	 * caller can tell later changes from this state, and null when something in the vault changed since.
+	 */
+	async renderCacheCheck(request: DataviewRenderCacheCheckRequest): Promise<number | null> {
+		this.requireEnabled();
+		const [entry, { index }] = await Promise.all([
+			this.renderCache.get(this.renderCacheKey(request)),
+			this.openNote(request),
+		]);
+		await index.settled();
+		const current =
+			request.revision === index.revision || entry?.fingerprint === index.fingerprint();
+		return current ? index.revision : null;
+	}
+
+	/** The note a refresh names, with the host its agent puts it on (`refreshDataviewNote()`). */
+	locateNoteFile(request: DataviewNoteRenderRequest): DataviewNoteRefreshRequest {
+		this.requireEnabled();
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
+		const agentId = requireString(request.agentId, 'agentId');
+		return { filePath, agentId, sshRemoteId: this.remoteIdFor(agentId) };
+	}
+
+	/**
+	 * When each Dataview block of a note was last rendered, and whether that output is still current
+	 * (`maestro-cli dataview rendered`). Reads the render cache; runs nothing.
+	 */
+	async noteRenderStatus(request: DataviewNoteRenderRequest): Promise<DataviewNoteRenderStatus> {
+		this.requireEnabled();
+		const { index, filePath, thisPath } = await this.openNote({
+			filePath: requireAbsolutePath(request?.filePath, 'filePath'),
+			agentId: request.agentId,
+		});
+		if (thisPath === null) throw new Error(outsideRootMessage(filePath, index.root));
+		const [{ extractDataviewBlocks }, text] = await Promise.all([
+			import('../../shared/dataview'),
+			index.fs.readText(thisPath),
+			index.settled(),
+		]);
+		const contentHash = dataviewContentHash(text);
+		const blocks = await Promise.all(
+			extractDataviewBlocks(text).map(
+				async ({ language, source, line }): Promise<DataviewNoteRenderBlock> => {
+					const entry = await this.renderCache.get({
+						filePath,
+						sshRemoteId: index.fs.sshRemoteId,
+						contentHash,
+						kind: language,
+						source,
+					});
+					return {
+						language,
+						line,
+						renderedAt: entry?.renderedAt ?? null,
+						current: entry !== null && entry.fingerprint === index.fingerprint(),
+					};
+				}
+			)
+		);
+		return {
+			root: index.root,
+			path: thisPath,
+			renderedAt: noteRenderedAt(blocks.map((block) => block.renderedAt)),
+			blocks,
+		};
 	}
 
 	/** Rebuild one root from scratch (`dataview:rebuild`). */
@@ -725,6 +827,7 @@ export class DataviewService {
 			if (entry) {
 				this.entries.delete(key);
 			} else {
+				this.evictUnderPressure();
 				entry = this.createEntry(key, normalized, sshRemoteId, VaultIndexCtor, QueryRunnerCtor);
 			}
 		}
@@ -781,6 +884,17 @@ export class DataviewService {
 			this.close(entry);
 		}, DATAVIEW_INDEX_IDLE_MS);
 		entry.idleTimer.unref?.();
+	}
+
+	/** Make room before a new root opens: with the heap nearly full, every open root goes. */
+	private evictUnderPressure(): void {
+		const usedBytes = this.usedHeapBytes();
+		if (this.entries.size === 0 || usedBytes < DATAVIEW_HEAP_PRESSURE_BYTES) return;
+		logger.warn(
+			`Dataview closed ${this.entries.size} open index(es) to free memory: main uses ${formatSize(usedBytes)} of heap`,
+			LOG_CONTEXT
+		);
+		for (const entry of [...this.entries.values()]) this.close(entry);
 	}
 
 	private evictOverCap(): void {

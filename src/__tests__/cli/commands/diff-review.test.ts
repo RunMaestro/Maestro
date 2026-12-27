@@ -251,5 +251,12 @@ describe('maestro-cli diff-review', () => {
 			expect(sent[0]).toMatchObject({ action: 'send', targetTab: 'tab-1234' });
 			expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({ tabId: 'tab-1234' });
 		});
+
+		it('diff-review send takes --tab too, and `new` is not looked up as a tab', async () => {
+			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]] }));
+			await diffReviewSend({ agent: 'alpha', tab: 'tab-1' });
+			await diffReviewSend({ agent: 'alpha', tab: 'new' });
+			expect(sent.map((message) => message.targetTab)).toEqual(['tab-1234', 'new']);
+		});
 	});
 });

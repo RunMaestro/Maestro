@@ -131,4 +131,24 @@ describe('runHostedAgentTurn', () => {
 		});
 		expect(act).not.toHaveBeenCalled();
 	});
+
+	it('removes its abort listener after normal completion and cancels retry backoff on abort', async () => {
+		const controller = new AbortController();
+		const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+		act.mockResolvedValueOnce(answered);
+		expect(await runHostedAgentTurn(turn({ signal: controller.signal }))).toMatchObject({
+			status: 'completed',
+		});
+		expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+		act.mockReset();
+		const retryController = new AbortController();
+		act.mockResolvedValueOnce(lost).mockResolvedValueOnce({ ok: true });
+		const pending = runHostedAgentTurn(turn({ signal: retryController.signal }));
+		await vi.advanceTimersByTimeAsync(100);
+		retryController.abort();
+		expect(await pending).toEqual({ status: 'stopped', started: true });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(act.mock.calls.map((call) => call[2].kind)).toEqual(['agent-run', 'consult-cancel']);
+	});
 });

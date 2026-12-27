@@ -447,11 +447,16 @@ describe('createWsMaestroClient', () => {
 			it('passes on the notices for queued messages the host did not accept', async () => {
 				bridge.typed.set(
 					'import_agent',
-					reply('import_agent_result', { sessionId: 'h', queued: 0, notices: ['not queued'] })
+					reply('import_agent_result', {
+						sessionId: 'h',
+						queued: 0,
+						notices: ['not queued'],
+						refusedQueue: [0, 'x'],
+					})
 				);
 				expect(await client.agents.import(input)).toEqual({
 					ok: true,
-					value: { agentId: 'h', queued: 0, notices: ['not queued'] },
+					value: { agentId: 'h', queued: 0, notices: ['not queued'], refusedQueue: [0] },
 				});
 			});
 
@@ -3464,6 +3469,12 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('group_chat_workflow')).toEqual([
 				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
 			]);
+			const edit = { op: 'remove', stageId: 'a' };
+			await client.groupChats.workflow(CHAT, 'edit-stage', edit);
+			expect(bridge.sent('group_chat_workflow').at(-1)).toMatchObject({
+				action: 'edit-stage',
+				edit,
+			});
 			setFail('group_chat_workflow', { error: 'Nothing to cancel.' });
 			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
 				ok: false,

@@ -8,6 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	WINDOWS_SIGNATURE_ASSET,
+	macUpdaterManifestProblem,
+	mergeMacUpdaterManifests,
 	signedWindowsExecutables,
 	truncatedAssetNames,
 	windowsSignatureProblem,
@@ -51,6 +53,65 @@ describe('release verify: truncated assets', () => {
 			`maestro-${VERSION}-amd64.deb`,
 			'latest-mac.yml',
 		]);
+	});
+});
+
+describe('release verify: macOS update manifest', () => {
+	const manifest = (arch: string, version = VERSION) =>
+		[
+			`version: ${version}`,
+			'files:',
+			`  - url: maestro-${version}-${arch}-mac.zip`,
+			'    sha512: zip-sha',
+			'    size: 1000000',
+			`  - url: maestro-${version}-${arch}-mac.dmg`,
+			'    sha512: dmg-sha',
+			'    size: 2000000',
+			`path: maestro-${version}-${arch}-mac.zip`,
+			'sha512: zip-sha',
+			`releaseDate: '2026-12-23T17:00:00.000Z'`,
+		].join('\n');
+
+	it('merges x64 and arm64 manifests without losing either architecture', () => {
+		const merged = mergeMacUpdaterManifests(manifest('x64'), manifest('arm64'));
+		expect(macUpdaterManifestProblem(merged, VERSION)).toBeNull();
+		expect(merged).toContain(`maestro-${VERSION}-x64-mac.zip`);
+		expect(merged).toContain(`maestro-${VERSION}-arm64-mac.dmg`);
+	});
+
+	it('does not duplicate a file both manifests already list', () => {
+		const withDuplicate = manifest('arm64').replace(
+			'files:\n',
+			`files:\n  - url: maestro-${VERSION}-x64-mac.zip\n    sha512: zip-sha\n    size: 1000000\n`
+		);
+		const merged = mergeMacUpdaterManifests(manifest('x64'), withDuplicate);
+		const occurrences = merged.split(`maestro-${VERSION}-x64-mac.zip`).length - 1;
+		expect(occurrences).toBe(1);
+	});
+
+	it('refuses to merge manifests for different versions', () => {
+		expect(() => mergeMacUpdaterManifests(manifest('x64'), manifest('arm64', '1.1.5-RC'))).toThrow(
+			/versions differ/
+		);
+	});
+
+	it('fails a manifest that lists only the arm64 build', () => {
+		expect(macUpdaterManifestProblem(manifest('arm64'), VERSION)).toContain(
+			'does not list an x64 zip build'
+		);
+	});
+
+	it('fails a manifest that lists x64 but not arm64', () => {
+		expect(macUpdaterManifestProblem(manifest('x64'), VERSION)).toContain(
+			'does not list an arm64 zip build'
+		);
+	});
+
+	it('fails a manifest for another version or invalid YAML', () => {
+		expect(macUpdaterManifestProblem(manifest('x64', '1.1.5-RC'), VERSION)).toMatch(
+			/reads 1\.1\.5-RC, expected 1\.1\.3-RC/
+		);
+		expect(macUpdaterManifestProblem('version: [unclosed', VERSION)).toBe('is not valid YAML');
 	});
 });
 

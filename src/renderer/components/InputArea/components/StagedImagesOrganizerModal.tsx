@@ -6,6 +6,7 @@
  * move made in the composer would.
  */
 
+import { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ZoomIn, ZoomOut } from 'lucide-react';
 import type { Theme } from '../../../types';
@@ -48,7 +49,10 @@ export function StagedImagesOrganizerModal({
 	onAnnotate,
 	setLightboxImage,
 }: StagedImagesOrganizerModalProps) {
-	useModalLayer(MODAL_PRIORITIES.STAGED_IMAGES_ORGANIZER, 'Staged Images', onClose);
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.STAGED_IMAGES_ORGANIZER, 'Staged Images', onClose, {
+		containerRef: cardRef,
+	});
 	const dnd = useStagedImageDnd(stagedImages.length, onReorder);
 	const thumbnailScale = useScalePreference(THUMBNAIL_SCALE_KEY, THUMBNAIL_SCALE_RANGE);
 	// Zoom from the keyboard, but not while the lightbox or the annotator is
@@ -63,6 +67,7 @@ export function StagedImagesOrganizerModal({
 			onClick={onClose}
 		>
 			<div
+				ref={cardRef}
 				className="rounded-lg border shadow-2xl flex flex-col"
 				style={{
 					backgroundColor: theme.colors.bgMain,

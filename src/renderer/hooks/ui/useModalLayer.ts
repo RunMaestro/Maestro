@@ -10,9 +10,10 @@
  * Usage:
  * ```tsx
  * function MyModal({ onClose }: { onClose: () => void }) {
- *   useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
+ *   const containerRef = useRef<HTMLDivElement>(null);
+ *   useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
  *
- *   return <div>...</div>;
+ *   return <div ref={containerRef}>...</div>;
  * }
  * ```
  *
@@ -26,15 +27,15 @@
  *   onClose();
  * }, [subOverlayOpen, onClose]);
  *
- * useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', handleEscape);
+ * useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', handleEscape, { containerRef });
  * ```
  */
 
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import type { FocusTrapMode, LayerType } from '../../types/layer';
 
-export interface UseModalLayerOptions {
+interface ModalLayerBaseOptions {
 	/** Layer type. Defaults to 'modal' */
 	type?: LayerType;
 	/** Whether clicking outside closes an overlay layer. Defaults to true */
@@ -43,8 +44,6 @@ export interface UseModalLayerOptions {
 	isDirty?: boolean;
 	/** Callback to confirm closing when dirty - return false to prevent close */
 	onBeforeClose?: () => boolean | Promise<boolean>;
-	/** Focus trap behavior. Defaults to 'strict' */
-	focusTrap?: FocusTrapMode;
 	/** Whether this layer blocks interaction with layers below. Defaults to true */
 	blocksLowerLayers?: boolean;
 	/** Whether this layer captures keyboard focus. Defaults to true */
@@ -67,6 +66,22 @@ export interface UseModalLayerOptions {
 }
 
 /**
+ * `'strict'` is the default and it needs an element to keep Tab inside. The type
+ * asks for it, because a strict layer without one traps nothing and looks as if
+ * it does.
+ */
+type ModalLayerFocusOptions =
+	| {
+			/** Focus trap behavior. Defaults to 'strict' */
+			focusTrap?: FocusTrapMode;
+			/** The dialog's own element, which Tab stays inside */
+			containerRef: RefObject<HTMLElement | null>;
+	  }
+	| { focusTrap: Exclude<FocusTrapMode, 'strict'>; containerRef?: undefined };
+
+export type UseModalLayerOptions = ModalLayerBaseOptions & ModalLayerFocusOptions;
+
+/**
  * Register a modal with the layer stack
  *
  * @param priority - Modal priority from MODAL_PRIORITIES constant
@@ -76,11 +91,12 @@ export interface UseModalLayerOptions {
  *
  * @example
  * // Simple usage
- * useModalLayer(MODAL_PRIORITIES.SETTINGS, 'Settings', onClose);
+ * useModalLayer(MODAL_PRIORITIES.SETTINGS, 'Settings', onClose, { containerRef });
  *
  * @example
  * // With options
  * useModalLayer(MODAL_PRIORITIES.EDITOR, 'Editor', onClose, {
+ *   containerRef,
  *   isDirty: hasUnsavedChanges,
  *   onBeforeClose: async () => {
  *     return await confirmDiscard();
@@ -91,7 +107,7 @@ export function useModalLayer(
 	priority: number,
 	ariaLabel: string | undefined,
 	onEscape: () => void,
-	options: UseModalLayerOptions = {}
+	options: UseModalLayerOptions
 ): void {
 	const {
 		type = 'modal',
@@ -99,6 +115,7 @@ export function useModalLayer(
 		isDirty,
 		onBeforeClose,
 		focusTrap = 'strict',
+		containerRef,
 		blocksLowerLayers = true,
 		capturesFocus = true,
 		blocksAppShortcuts = true,
@@ -143,6 +160,7 @@ export function useModalLayer(
 			capturesFocus,
 			blocksAppShortcuts,
 			focusTrap,
+			containerRef,
 			ariaLabel,
 			onEscape: () => onEscapeRef.current(),
 		};
@@ -171,6 +189,7 @@ export function useModalLayer(
 		capturesFocus,
 		blocksAppShortcuts,
 		focusTrap,
+		containerRef,
 		isDirty,
 		onBeforeClose,
 	]);

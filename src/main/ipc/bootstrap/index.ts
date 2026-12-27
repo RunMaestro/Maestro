@@ -201,11 +201,17 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/curtains') as typeof import('../handlers/curtains');
 	registerCurtainsHandlers();
 
+	// Agent modals - reports and forms from `maestro-cli modal`. See
+	// src/main/agent-modals/controller.ts.
+	const { registerAgentModalHandlers } =
+		require('../handlers/agentModals') as typeof import('../handlers/agentModals');
+	registerAgentModalHandlers({ agentName: getAgentName });
+
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	const { registerDataviewHandlers } =
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
-	registerDataviewHandlers({ safeSend: deps.safeSend });
+	registerDataviewHandlers({ safeSend: deps.safeSend, getMainWindow: deps.getMainWindow });
 
 	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
 	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.

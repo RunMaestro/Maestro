@@ -70,6 +70,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
 import { getModelFamily } from '../utils/modelFamily';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
@@ -83,6 +84,7 @@ import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
+import { EscCloseButton } from './ui/EscCloseButton';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -265,10 +267,10 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		refreshingModels,
 	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession);
 	const manualGrokOptions = agentId === 'grok';
-	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
-		defaultModel,
-		defaultEffort,
-	});
+	const { model: currentModel, effort: currentEffort } = shownModelEffort(
+		agentId,
+		resolveModelEffort(tab, activeSession, { defaultModel, defaultEffort })
+	);
 
 	const daybreak = useCodexDaybreak(
 		codexAccess,
@@ -307,7 +309,9 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 	const containerRef = useRef<HTMLDivElement>(null);
 	useFocusOnMount(containerRef, 0);
-	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose);
+	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose, {
+		containerRef,
+	});
 
 	// Type-to-jump. Letters accumulate into a short-lived prefix so 'son' lands
 	// on sonnet, while the same letter pressed repeatedly cycles through every
@@ -648,7 +652,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 				{/* What's being retuned */}
 				<div
-					className="relative flex items-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0"
+					className="relative w-full flex items-center justify-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0 px-12"
 					style={{ color: theme.colors.textDim }}
 				>
 					<span className="truncate">
@@ -656,10 +660,21 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 					</span>
 					{agentId && (
 						<>
-							<span className="opacity-40">&middot;</span>
-							<span className="shrink-0 opacity-70">{getAgentDisplayName(agentId)}</span>
+							<span className="opacity-60">&middot;</span>
+							<span className="shrink-0">{getAgentDisplayName(agentId)}</span>
 						</>
 					)}
+					<div
+						className="absolute right-0 top-1/2 -translate-y-1/2"
+						onMouseDown={(e) => e.preventDefault()}
+						// Enter and Space on Close press Close. The console's own keys would
+						// apply the selection instead.
+						onKeyDown={(e) => {
+							if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+						}}
+					>
+						<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+					</div>
 				</div>
 
 				{manualGrokOptions ? (

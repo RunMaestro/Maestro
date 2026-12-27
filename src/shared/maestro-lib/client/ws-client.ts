@@ -685,8 +685,8 @@ class WsMaestroClient implements MaestroClient {
 		steer: (chatId: string, request: GroupChatSteerRequest) =>
 			this.groupChatsSteer(chatId, request),
 		stop: (chatId: string) => this.groupChatsStop(chatId),
-		workflow: (chatId: string, action: GroupChatWorkflowAction) =>
-			this.groupChatsWorkflow(chatId, action),
+		workflow: (chatId: string, action: GroupChatWorkflowAction, edit?: unknown) =>
+			this.groupChatsWorkflow(chatId, action, edit),
 		rename: (chatId: string, name: string) => this.groupChatsRename(chatId, name),
 		remove: (chatId: string) => this.groupChatsRemove(chatId),
 	};
@@ -2014,10 +2014,14 @@ class WsMaestroClient implements MaestroClient {
 				const notices = Array.isArray(reply.notices)
 					? reply.notices.filter((notice): notice is string => typeof notice === 'string')
 					: [];
+				const refusedQueue = Array.isArray(reply.refusedQueue)
+					? reply.refusedQueue.filter((place): place is number => Number.isInteger(place))
+					: undefined;
 				return ok({
 					agentId,
 					queued: typeof reply.queued === 'number' ? reply.queued : 0,
 					...(notices.length > 0 ? { notices } : {}),
+					...(refusedQueue ? { refusedQueue } : {}),
 				});
 			},
 			{ timeoutMs: Math.max(this.requestTimeoutMs, IMPORT_TIMEOUT_MS) }
@@ -3297,12 +3301,13 @@ class WsMaestroClient implements MaestroClient {
 
 	private async groupChatsWorkflow(
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	): Promise<ClientResult<GroupChatWorkflowRun | null>> {
 		const method: ClientMethod = 'groupChats.workflow';
 		const sent = await this.send(
 			method,
-			{ type: 'group_chat_workflow', chatId, action },
+			{ type: 'group_chat_workflow', chatId, action, ...(edit === undefined ? {} : { edit }) },
 			'group_chat_workflow_result'
 		);
 		if (!sent.ok) return sent;

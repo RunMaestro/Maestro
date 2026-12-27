@@ -1156,7 +1156,7 @@ function handleUnavailable(
 	if (failMode === 'escalate') {
 		params.onLog(
 			'warn',
-			`[CUE] SusFactor unavailable (${reason}) for ${context} - escalating delivery (susfactor_fail_mode=escalate)${suffix}`
+			`[CUE] SusFactor unavailable (${reason}) for ${context} - holding delivery (susfactor_fail_mode=escalate)${suffix}`
 		);
 		try {
 			params.onEscalate?.({

@@ -16,6 +16,7 @@ import {
 } from '../../../main/crew/path-safety';
 import { openReadOnlySqliteConnection } from '../../../main/crew/sqlite-reader-helpers';
 import { openCrewSqliteDb, type SqliteLikeDb } from '../../helpers/crewFixtures';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
@@ -74,7 +75,7 @@ describe('Crew path-safety', () => {
 		}
 	});
 
-	it('rejects leaf symlinks, intermediate directory symlinks, and root escapes', () => {
+	it.skipIf(!canCreateFileSymlink)('rejects leaf symlinks', () => {
 		const secretOutside = path.join(outsideRoot, 'secret.txt');
 		fs.writeFileSync(secretOutside, 'top-secret', 'utf8');
 
@@ -86,9 +87,13 @@ describe('Crew path-safety', () => {
 		if (!leafRes.ok) {
 			expect(leafRes.reason).toBe('symlink');
 		}
+	});
+
+	it('rejects intermediate directory symlinks and root escapes', () => {
+		fs.writeFileSync(path.join(outsideRoot, 'secret.txt'), 'top-secret', 'utf8');
 
 		const dirLink = path.join(tempRoot, 'linked-dir');
-		fs.symlinkSync(outsideRoot, dirLink);
+		fs.symlinkSync(outsideRoot, dirLink, 'junction');
 		const nestedViaDirLink = path.join(dirLink, 'secret.txt');
 		const dirRes = readBoundedFileSync(nestedViaDirLink, { allowedRoot: tempRoot });
 		expect(dirRes.ok).toBe(false);
@@ -159,7 +164,7 @@ describe('Crew path-safety', () => {
 		expect(sanitizeUntrustedText('abcdef', { maxChars: 4 })).toBe('abcd');
 	});
 
-	it('validates SQLite database files and rejects symlinked DB or -wal/-shm/-journal sidecars', () => {
+	it('validates SQLite database files with their sidecars', () => {
 		const dbPath = path.join(tempRoot, 'ledger.db');
 		fs.writeFileSync(dbPath, 'sqlite-bytes', 'utf8');
 		fs.writeFileSync(`${dbPath}-wal`, 'wal-bytes', 'utf8');
@@ -169,11 +174,15 @@ describe('Crew path-safety', () => {
 		if (okRes.ok) {
 			expect(okRes.sidecarsPresent).toHaveLength(1);
 		}
+	});
 
-		// Replace -wal sidecar with a symlink pointing outside
+	it.skipIf(!canCreateFileSymlink)('rejects symlinked DB or -wal/-shm/-journal sidecars', () => {
+		const dbPath = path.join(tempRoot, 'ledger.db');
+		fs.writeFileSync(dbPath, 'sqlite-bytes', 'utf8');
+
+		// -wal sidecar is a symlink pointing outside
 		const externalFile = path.join(outsideRoot, 'evil.wal');
 		fs.writeFileSync(externalFile, 'evil', 'utf8');
-		fs.unlinkSync(`${dbPath}-wal`);
 		fs.symlinkSync(externalFile, `${dbPath}-wal`);
 
 		const walLinkRes = validateSqliteDatabasePath(dbPath, { allowedRoot: tempRoot });
@@ -223,7 +232,7 @@ describe('Crew path-safety', () => {
 		fs.writeFileSync(realDb, 'sqlite', 'utf8');
 
 		const linkedAncestor = path.join(tempRoot, '.local');
-		fs.symlinkSync(realSub, linkedAncestor);
+		fs.symlinkSync(realSub, linkedAncestor, 'junction');
 		const viaAncestor = path.join(linkedAncestor, 'wave-telemetry.sqlite');
 		const ancRes = validateSqliteDatabasePath(viaAncestor, { allowedRoot: tempRoot });
 		expect(ancRes.ok).toBe(false);
@@ -233,7 +242,7 @@ describe('Crew path-safety', () => {
 
 		// Symlinked allowedRoot itself must also fail closed
 		const linkedRoot = path.join(tempRoot, 'linked-root');
-		fs.symlinkSync(realSub, linkedRoot);
+		fs.symlinkSync(realSub, linkedRoot, 'junction');
 		const rootRes = validateSqliteDatabasePath(path.join(linkedRoot, 'wave-telemetry.sqlite'), {
 			allowedRoot: linkedRoot,
 		});
@@ -243,7 +252,7 @@ describe('Crew path-safety', () => {
 		}
 	});
 
-	it('creates FD-pinned read snapshots without creating source sidecars and rejects symlinked sidecars at open time', () => {
+	it('creates FD-pinned read snapshots without creating source sidecars', () => {
 		const dbDir = path.join(tempRoot, 'snap-dir');
 		fs.mkdirSync(dbDir, { recursive: true });
 		const dbFile = path.join(dbDir, 'data.sqlite');
@@ -259,6 +268,13 @@ describe('Crew path-safety', () => {
 			snap.cleanup();
 			expect(fs.existsSync(snapDir)).toBe(false);
 		}
+	});
+
+	it.skipIf(!canCreateFileSymlink)('rejects symlinked sidecars at snapshot open time', () => {
+		const dbDir = path.join(tempRoot, 'snap-dir');
+		fs.mkdirSync(dbDir, { recursive: true });
+		const dbFile = path.join(dbDir, 'data.sqlite');
+		fs.writeFileSync(dbFile, 'SQLite format 3\0test-payload', 'utf8');
 
 		// Symlinked -wal sidecar pointing outside root MUST fail closed at snapshot open time
 		const outsideFile = path.join(outsideRoot, 'outside-wal');

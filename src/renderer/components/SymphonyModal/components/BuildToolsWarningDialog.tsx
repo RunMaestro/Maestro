@@ -1,9 +1,11 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
 import { STATUS_COLORS } from '../helpers/statusInfo';
+import { useModalLayer } from '../../../hooks/ui/useModalLayer';
+import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 
 export interface GhCliStatus {
 	installed: boolean;
@@ -37,6 +39,13 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 	onConfirm,
 	onClose,
 }: BuildToolsWarningDialogProps) {
+	const dialogRef = useRef<HTMLDivElement>(null);
+
+	useModalLayer(MODAL_PRIORITIES.CONFIRM, 'Build Tools Pre-flight Check', onClose, {
+		enabled: isOpen,
+		containerRef: dialogRef,
+	});
+
 	if (!isOpen) return null;
 	const isGhCliReady = Boolean(ghCliStatus?.installed && ghCliStatus.authenticated);
 	const dialogTitleId = 'symphony-build-tools-dialog-title';
@@ -52,21 +61,38 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 				aria-label="Close pre-flight check dialog"
 			/>
 			<div
+				ref={dialogRef}
+				tabIndex={-1}
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={dialogTitleId}
-				className="relative rounded-lg border shadow-2xl p-6 max-w-md mx-4"
+				className="relative rounded-lg border shadow-2xl p-6 max-w-md mx-4 outline-none"
 				style={{
 					backgroundColor: theme.colors.bgMain,
 					borderColor: theme.colors.border,
 				}}
 			>
 				{isChecking ? (
-					<div className="flex items-center gap-3 py-4">
-						<Spinner size={20} color={theme.colors.textDim} />
-						<span id={dialogTitleId} className="text-sm" style={{ color: theme.colors.textDim }}>
-							Checking prerequisites…
-						</span>
+					<div>
+						<div className="flex items-center gap-3 py-4">
+							<Spinner size={20} color={theme.colors.textDim} />
+							<span id={dialogTitleId} className="text-sm" style={{ color: theme.colors.textDim }}>
+								Checking prerequisites…
+							</span>
+						</div>
+						<div className="flex justify-end mt-2">
+							<button
+								type="button"
+								onClick={onClose}
+								className="px-4 py-2 rounded text-sm transition-colors hover:bg-[var(--bg-hover-wash)]"
+								style={{
+									color: theme.colors.textDim,
+									border: `1px solid ${theme.colors.border}`,
+								}}
+							>
+								Cancel
+							</button>
+						</div>
 					</div>
 				) : ghCliStatus && !ghCliStatus.installed ? (
 					<>
@@ -124,8 +150,9 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 						</div>
 						<div className="flex justify-end mt-4">
 							<button
+								type="button"
 								onClick={onClose}
-								className="px-4 py-2 rounded text-sm transition-colors hover:bg-white/10"
+								className="px-4 py-2 rounded text-sm transition-colors hover:bg-[var(--bg-hover-wash)]"
 								style={{
 									color: theme.colors.textDim,
 									border: `1px solid ${theme.colors.border}`,
@@ -181,8 +208,9 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 						</div>
 						<div className="flex justify-end mt-4">
 							<button
+								type="button"
 								onClick={onClose}
-								className="px-4 py-2 rounded text-sm transition-colors hover:bg-white/10"
+								className="px-4 py-2 rounded text-sm transition-colors hover:bg-[var(--bg-hover-wash)]"
 								style={{
 									color: theme.colors.textDim,
 									border: `1px solid ${theme.colors.border}`,
@@ -230,8 +258,9 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 						</div>
 						<div className="flex justify-end gap-2 mt-4">
 							<button
+								type="button"
 								onClick={onClose}
-								className="px-4 py-2 rounded text-sm transition-colors hover:bg-white/10"
+								className="px-4 py-2 rounded text-sm transition-colors hover:bg-[var(--bg-hover-wash)]"
 								style={{
 									color: theme.colors.textDim,
 									border: `1px solid ${theme.colors.border}`,
@@ -240,6 +269,7 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 								Cancel
 							</button>
 							<button
+								type="button"
 								onClick={onConfirm}
 								className="px-4 py-2 rounded font-semibold text-sm transition-colors"
 								style={{
@@ -274,8 +304,9 @@ export const BuildToolsWarningDialog = memo(function BuildToolsWarningDialog({
 						</div>
 						<div className="flex justify-end mt-4">
 							<button
+								type="button"
 								onClick={onClose}
-								className="px-4 py-2 rounded text-sm transition-colors hover:bg-white/10"
+								className="px-4 py-2 rounded text-sm transition-colors hover:bg-[var(--bg-hover-wash)]"
 								style={{
 									color: theme.colors.textDim,
 									border: `1px solid ${theme.colors.border}`,

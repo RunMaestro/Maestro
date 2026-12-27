@@ -63,7 +63,12 @@ describe('progressive-disclosure budget', () => {
 
 	test('the main system prompt links the split-out includes instead of inlining them', () => {
 		const prompt = read('maestro-system-prompt.md');
-		for (const name of ['_terminals', '_media-playback', '_interface-primitives']) {
+		for (const name of [
+			'_terminals',
+			'_media-playback',
+			'_interface-primitives',
+			'_agent-modals',
+		]) {
 			expect(prompt).toContain(`{{REF:${name}}}`);
 			expect(prompt).not.toContain(`{{INCLUDE:${name}}}`);
 		}
@@ -80,6 +85,15 @@ describe('progressive-disclosure budget', () => {
 describe('stall avoidance', () => {
 	test('the main system prompt does the work before it asks', () => {
 		expect(read('maestro-system-prompt.md')).toMatch(/Finish first, ask last/);
+	});
+
+	test('agent modals are allowed by the question rules, and never wait in unattended work', () => {
+		const prompt = read('maestro-system-prompt.md');
+		expect(prompt).toMatch(/an agent modal may carry the questions/);
+		expect(prompt).toMatch(/Agent modals are the exception.*never with `--wait`/);
+		expect(read('_agent-modals.md')).toMatch(/Not for unattended work.*never with `--wait`/);
+		// Concerto is an Encore Feature; this guide ships to everyone.
+		expect(read('_agent-modals.md')).not.toMatch(/concerto/i);
 	});
 
 	test('the Auto Run executor self-heals and defers before it gates', () => {

@@ -7,13 +7,21 @@
  * Lowest branch first. Changes only ever move down this list. The last branch is
  * the bleeding edge that Pedram's build comes from. To rename a branch, change it
  * here: the checkout and the agent are looked up from the branch name.
+ * `takesPrs` marks the branches whose recent pull requests are reviewed and merged.
  */
 export const STAGES = [
-	{ branch: 'main', source: null, sync: null, build: null },
-	{ branch: 'rc', source: 'main', sync: '/maestro-sync-with-main', build: null },
+	{ branch: 'main', source: null, takesPrs: true, sync: null, build: null },
+	{
+		branch: 'rc',
+		source: 'main',
+		takesPrs: true,
+		sync: '/maestro-sync-with-main',
+		build: null,
+	},
 	{
 		branch: 'acappella',
 		source: 'rc',
+		takesPrs: false,
 		sync: '/maestro-sync-with-rc',
 		build: '/maestro-build',
 	},
@@ -28,6 +36,7 @@ export const COMMAND_TURN = { '/commit': { model: 'haiku', effort: 'low' } };
  * @property {boolean} trackedDirty Uncommitted edits to tracked files
  * @property {string} head          The local commit
  * @property {number} ahead         Local commits origin does not have
+ * @property {number} behind        Commits on origin that the checkout does not have
  * @property {boolean} hasSource    origin/<branch> contains the pinned source commit
  */
 
@@ -74,13 +83,27 @@ export function commitProblem(stage, before, after) {
 	if (before.trackedDirty && after.trackedDirty && before.head === after.head) {
 		return `${stage.branch} still has uncommitted changes`;
 	}
-	if (after.ahead > 0) return `${stage.branch} has ${after.ahead} unpushed commit(s)`;
-	return null;
+	return unpushedProblem(stage, after);
+}
+
+/** Why commits made in the checkout did not reach origin, or null. */
+export function unpushedProblem(stage, state) {
+	return state.ahead > 0 ? `${stage.branch} has ${state.ahead} unpushed commit(s)` : null;
 }
 
 /** What the final report says about work that is not in the cascade, or null. */
 export function leftoverNote(stage, state) {
 	return needsCommit(state) ? `${stage.branch} has newer work that is not included` : null;
+}
+
+/**
+ * What the final report says about a checkout that could not take origin's
+ * commits, or null. The later stages read origin, so this does not stop them.
+ */
+export function behindNote(stage, state) {
+	return state.behind > 0
+		? `The ${stage.branch} checkout is ${state.behind} commit(s) behind origin.`
+		: null;
 }
 
 /** Why the back-merge did not land, or null. */

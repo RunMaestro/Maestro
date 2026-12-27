@@ -471,5 +471,21 @@ describe('DeleteAgentConfirmModal', () => {
 
 			expect(screen.getByRole('heading', { name: 'Confirm Delete' })).toBeInTheDocument();
 		});
+
+		it('blocks erasing filesystem root even when ompWorkbench is disabled', () => {
+			renderWithLayerStack(
+				<DeleteAgentConfirmModal
+					theme={testTheme}
+					agentName="RootAgent"
+					workingDirectory="/"
+					onConfirm={vi.fn()}
+					onConfirmAndErase={vi.fn()}
+					onClose={vi.fn()}
+				/>
+			);
+
+			expect(screen.queryByRole('button', { name: 'Agent + Working Directory' })).toBeNull();
+			expect(screen.getByText(/cannot be deleted|can never be deleted/i)).toBeInTheDocument();
+		});
 	});
 });

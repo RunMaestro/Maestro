@@ -67,7 +67,9 @@ The tray has three actions:
 | **Edit in Composer**       | Puts the review in the agent's message box instead, so you can reword it or add a note before you press Enter.                                                                                           |
 | **Discard**                | Throws the review away. Click twice to confirm.                                                                                                                                                          |
 
-If the review can't be delivered (the agent was removed, or has no AI tab), Maestro says so and keeps your comments. After a send, only outdated comments stay behind.
+The **To** dropdown picks the AI tab that takes the review, for both. It starts on **New Tab**, which opens a fresh conversation for the review. Pick one of the agent's open tabs to continue that conversation instead; type to filter the list. The choice is for one review: the next one starts on **New Tab** again.
+
+If the review can't be delivered (the agent was removed, or the tab you chose is closed), Maestro says so and keeps your comments. After a send, only outdated comments stay behind.
 
 ## What the agent receives
 
@@ -128,7 +130,7 @@ The viewer's other keys still apply: `Enter` switches between unified and side-b
 
 ## For agents and scripts
 
-Every action in the tray has a `maestro-cli` verb, working on the same pending comments the viewer shows: add, edit, remove, discard (`clear`), send, and edit in composer (`send --compose`). A comment added or edited from the CLI appears in an open viewer's tray, and `send` runs the same code as **Send Review**. As in the tray, an outdated comment cannot be edited; remove it and add a new one.
+Every action in the tray has a `maestro-cli` verb, working on the same pending comments the viewer shows: add, edit, remove, discard (`clear`), send (`--tab <tab-id>` picks the tab), and edit in composer (`send --compose`). A comment added or edited from the CLI appears in an open viewer's tray, and `send` runs the same code as **Send Review**. As in the tray, an outdated comment cannot be edited; remove it and add a new one.
 
 ```bash
 maestro-cli diff-review add src/app.ts 12-14 "Parse RETRIES as a number" -a <agent-id>

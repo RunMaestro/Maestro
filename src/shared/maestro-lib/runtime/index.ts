@@ -423,7 +423,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		registry,
 		host: options.turns ?? {},
-		beginTurn: (processId) => groupChatMetrics.begin(processId),
+		beginTurn: groupChatMetrics.begin,
 		deps: { probeBinary: deps.probeBinary, ...deps.background },
 	});
 	const groupChats = createRuntimeGroupChats({

@@ -1,4 +1,5 @@
 import type { WebServer } from '../WebServer';
+import { captureWindowRegion } from '../../utils/capture-region';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
@@ -122,27 +123,12 @@ export function registerCadenzaMovementCallbacks(
 					}
 				);
 				if (!frame) return null;
-				const image = await mainWindow.webContents.capturePage({
-					x: Math.max(0, Math.floor(frame.rect.x)),
-					y: Math.max(0, Math.floor(frame.rect.y)),
-					width: Math.max(1, Math.floor(frame.rect.width)),
-					height: Math.max(1, Math.floor(frame.rect.height)),
-				});
-				const imageSize = image.getSize();
 				const inspection: MovementDesignerInspection = {
 					id,
 					ready: frame.ready,
 					viewport: frame.viewport,
-					image: {
-						width: imageSize.width,
-						height: imageSize.height,
-						scaleFactor:
-							frame.viewport.width > 0
-								? Number((imageSize.width / frame.viewport.width).toFixed(3))
-								: 1,
-					},
+					...(await captureWindowRegion(mainWindow, frame.rect)),
 					logs: frame.logs,
-					imageDataUrl: image.toDataURL(),
 				};
 				return inspection;
 			}),

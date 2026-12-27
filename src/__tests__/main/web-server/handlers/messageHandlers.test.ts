@@ -1093,10 +1093,15 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it.each([
-			['last-message-changed', 'LAST_MESSAGE_CHANGED'],
-			['host-cannot-guard', 'UNSUPPORTED'],
-			['busy', 'DISPATCH_REFUSED'],
-		])('answers a guarded send refused as %s with %s', async (reason, code) => {
+			['last-message-changed', 'LAST_MESSAGE_CHANGED', 'moved on'],
+			['host-cannot-guard', 'UNSUPPORTED', 'is hosted'],
+			[
+				'host-refused:The host has no such agent.',
+				'DISPATCH_REFUSED',
+				'Nothing was sent: The host has no such agent.',
+			],
+			['busy', 'DISPATCH_REFUSED', 'mid-turn'],
+		])('answers a guarded send refused as %s with %s', async (reason, code, says) => {
 			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false, reason });
 
 			const response = await sendAndAwaitReply({
@@ -1126,6 +1131,7 @@ describe('WebSocketMessageHandler', () => {
 				type: 'command_result',
 				success: false,
 				code,
+				error: expect.stringContaining(says),
 				requestId: 'req-guard',
 			});
 		});
@@ -1744,6 +1750,12 @@ describe('WebSocketMessageHandler', () => {
 				'/home/user/project/ep1.mp3',
 				{ mediaMode: 'shuffle' as never },
 				{ background: false, switchToAgent: true, mediaMode: 'play' },
+			],
+			[
+				'forwards the heading to land on',
+				'/home/user/project/notes.md',
+				{ heading: ' Setup ' },
+				{ background: false, switchToAgent: true, mediaMode: 'play', heading: 'Setup' },
 			],
 		] as const)('%s', async (_label, filePath, extras, expectedOptions) => {
 			const response = await sendAndAwaitReply({
@@ -2861,7 +2873,19 @@ describe('WebSocketMessageHandler', () => {
 					run,
 					requestId: 'req-w1',
 				});
-				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve', undefined);
+			});
+
+			it('passes a stage edit through', async () => {
+				const edit = { op: 'remove', stageId: 'a' };
+				await sendAndAwaitReply({
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'edit-stage',
+					edit,
+					requestId: 'req-w4',
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'edit-stage', edit);
 			});
 
 			it('answers a refusal as a result with its reason', async () => {

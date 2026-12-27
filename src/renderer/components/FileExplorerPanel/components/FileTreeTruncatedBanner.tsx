@@ -102,7 +102,7 @@ export function FileTreeTruncatedBanner({
 						className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs-plus font-medium transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						{pendingLoad === 'more' && <Loader2 className="w-3 h-3 animate-spin" />}

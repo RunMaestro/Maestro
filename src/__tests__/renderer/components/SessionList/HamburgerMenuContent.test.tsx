@@ -9,7 +9,16 @@ import {
 	HamburgerMenuContent,
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
+
+let ownsSession: ((id: string) => boolean) | undefined;
+vi.mock('../../../../renderer/contexts/WindowContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/contexts/WindowContext')>()),
+	useWindowContextOptional: () => (ownsSession ? { ownsSession } : null),
+}));
 
 /** Row labels in render order. */
 function rowLabels(): string[] {
@@ -20,6 +29,7 @@ function rowLabels(): string[] {
 
 describe('HamburgerMenuContent', () => {
 	const initialSettings = useSettingsStore.getState();
+	const initialSessions = useSessionStore.getState();
 
 	beforeEach(() => {
 		useSettingsStore.setState((prev) => ({
@@ -38,6 +48,8 @@ describe('HamburgerMenuContent', () => {
 
 	afterEach(() => {
 		useSettingsStore.setState(initialSettings, true);
+		useSessionStore.setState(initialSessions, true);
+		ownsSession = undefined;
 	});
 
 	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, System Logs', () => {
@@ -75,6 +87,35 @@ describe('HamburgerMenuContent', () => {
 		setDataview(true);
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		expect(rowLabels()).toContain('Tasks');
+	});
+
+	it("shows Draft Messages only while this window's agents hold drafts, with their count", () => {
+		const agentWithDraft = (id: string, inputValue: string) =>
+			createMockSession({
+				id,
+				aiTabs: [createMockAITab({ id: `${id}-tab`, inputValue, stagedImages: [] })],
+				activeTabId: `${id}-tab`,
+			});
+		const renderMenu = () =>
+			render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+
+		useSessionStore.setState({ sessions: [agentWithDraft('s1', '')] });
+		const empty = renderMenu();
+		expect(rowLabels()).not.toContain('Draft Messages');
+		empty.unmount();
+
+		useSessionStore.setState({
+			sessions: [agentWithDraft('s1', 'first'), agentWithDraft('s2', 'second')],
+		});
+		const both = renderMenu();
+		expect(rowLabels()).toContain('Draft Messages');
+		expect(screen.getByTestId('hamburger-draft-count').textContent).toBe('2');
+		both.unmount();
+
+		// The review skips agents another window owns, so the count does too.
+		ownsSession = (id) => id === 's1';
+		renderMenu();
+		expect(screen.getByTestId('hamburger-draft-count').textContent).toBe('1');
 	});
 
 	it('sorts the enabled feature rows alphabetically, whichever are on', () => {

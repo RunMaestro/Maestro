@@ -35,7 +35,9 @@
  * oscillate. Instead the required width measured while the label WAS shown is
  * remembered, and the label returns only when the row is at least that wide
  * again. That number is a real measurement rather than an estimate, so the
- * restore cannot flap: at that width the label demonstrably fit.
+ * restore cannot flap: at that width the label demonstrably fit. It holds for
+ * one font size only, so a changed root font size shows the label again and
+ * measures afresh.
  *
  * Returns `true` before the first measurement, so a label renders by default
  * and is removed only once something is known to be too tight. In jsdom, where
@@ -76,27 +78,28 @@ export interface OptionalContentFitsOptions {
 	contentKey?: string | number;
 }
 
-export function useOptionalContentFits(
-	containerRef: RefObject<HTMLElement | null>,
-	{ axis = 'width', contentKey }: OptionalContentFitsOptions = {}
-): boolean {
-	const [fits, setFits] = useState(true);
-	/**
-	 * Size required WITH the optional content, captured on the last frame it
-	 * was shown. Null until measured, which is why content that has never
-	 * rendered is never hidden.
-	 */
-	const required = useRef<number | null>(null);
+export interface FittingStepOptions extends OptionalContentFitsOptions {
+	/** How many times the content can give something up. Step `steps` is its smallest form. */
+	steps: number;
+}
 
-	// New content means the remembered requirement no longer describes it:
-	// show the optional part again and measure afresh.
-	const lastContentKey = useRef(contentKey);
-	useLayoutEffect(() => {
-		if (lastContentKey.current === contentKey) return;
-		lastContentKey.current = contentKey;
-		required.current = null;
-		setFits(true);
-	}, [contentKey]);
+/**
+ * The first step, from 0 (everything shown) to `steps` (the smallest form), at
+ * which the container's content fits. Use it when content gives way in more
+ * than one stage: icon and label, then label, then icon. Do not stack two
+ * `useOptionalLabelFits` on one row for that; each would record a width that
+ * the other had already changed.
+ */
+export function useFittingStep(
+	containerRef: RefObject<HTMLElement | null>,
+	{ steps, axis = 'width', contentKey }: FittingStepOptions
+): number {
+	const [step, setStep] = useState(0);
+	/** Size each step wanted, captured on the last frame that step was shown. */
+	const required = useRef<number[]>([]);
+	/** What `required` was measured for. A change makes every number in it stale. */
+	const measuredKey = useRef(contentKey);
+	const measuredFontSize = useRef<string | null>(null);
 
 	useLayoutEffect(() => {
 		const element = containerRef.current;
@@ -106,19 +109,34 @@ export function useOptionalContentFits(
 		const available = () => (axis === 'width' ? element.clientWidth : element.clientHeight);
 
 		const measure = () => {
-			if (fits) {
+			// The `fontSize` setting writes the root font size.
+			const fontSize = document.documentElement.style.fontSize;
+			if (measuredKey.current !== contentKey || measuredFontSize.current !== fontSize) {
+				measuredKey.current = contentKey;
+				measuredFontSize.current = fontSize;
+				required.current = [];
+				// Show everything again and measure afresh.
+				if (step !== 0) {
+					setStep(0);
+					return;
+				}
+			}
+
+			if (step < steps) {
 				// The scroll size is the container's true appetite because the
 				// optional content refuses to shrink. Record it before hiding,
 				// since it is the only moment the real requirement is observable.
-				required.current = wanted();
-				if (wanted() > available()) setFits(false);
-				return;
+				required.current[step] = wanted();
+				if (wanted() > available()) {
+					setStep(step + 1);
+					return;
+				}
 			}
-			// Hidden: the container fits trivially, so compare against the
-			// remembered requirement instead of the current overflow.
-			if (required.current !== null && available() >= required.current) {
-				setFits(true);
-			}
+
+			// Something is hidden, so the container fits trivially: compare against
+			// the remembered requirements instead of the current overflow.
+			const roomier = required.current.slice(0, step).findIndex((size) => available() >= size);
+			if (roomier !== -1) setStep(roomier);
 		};
 
 		measure();
@@ -130,9 +148,17 @@ export function useOptionalContentFits(
 		const observer = new ResizeObserver(measure);
 		observer.observe(element);
 		return () => observer.disconnect();
-	}, [containerRef, fits, axis, contentKey]);
+	}, [containerRef, step, steps, axis, contentKey]);
 
-	return fits;
+	return step;
+}
+
+/** Whether optional content fits its container: {@link useFittingStep} with one step. */
+export function useOptionalContentFits(
+	containerRef: RefObject<HTMLElement | null>,
+	options: OptionalContentFitsOptions = {}
+): boolean {
+	return useFittingStep(containerRef, { ...options, steps: 1 }) === 0;
 }
 
 /** Whether an optional label fits its row: {@link useOptionalContentFits} across the width. */

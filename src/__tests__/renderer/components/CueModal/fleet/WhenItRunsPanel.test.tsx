@@ -445,6 +445,47 @@ describe('WhenItRunsPanel', () => {
 		});
 	});
 
+	it('keeps the hour detail outside the chart card, so opening it cannot shrink the bars', () => {
+		renderPanel();
+		fireEvent.click(bar('future', 16));
+		expect(screen.getByTestId('cue-fleet-when')).not.toContainElement(
+			screen.getByTestId('cue-fleet-hour-detail')
+		);
+	});
+
+	describe('bar heights', () => {
+		/** Inline heights inside a bar, outermost first. */
+		const heights = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll<HTMLElement>('[style*="height"]'))
+				.map((part) => part.style.height)
+				.filter((height) => height.endsWith('%'));
+
+		it('draws each bar as a share of the busiest hour, and failures as a share of the bar', () => {
+			renderPanel();
+			// 4 runs is the busiest hour, one of them failed.
+			expect(heights(bar('past', 9))).toEqual(['100%', '25%']);
+			expect(heights(bar('past', 13))).toEqual(['50%']);
+			expect(heights(bar('future', 16))).toEqual(['25%']);
+			expect(heights(bar('past', 10))).toEqual([]);
+		});
+
+		it('stacks the fires still due in the current hour on top of what ran', () => {
+			const fleet = makeFleet();
+			fleet.hours[23].work = { runs: 2, runtimeMs: 30_000, failed: 0 };
+			fleet.upcoming[0].work = { fires: 1, estRuntimeMs: 60_000 };
+			renderPanel(fleet);
+			expect(heights(bar('past', 14))).toEqual(['25%', '50%']);
+		});
+
+		it('keeps one run visible beside thousands', () => {
+			const fleet = makeFleet();
+			fleet.hours[0].work = { runs: 10_000, runtimeMs: 0, failed: 0 };
+			renderPanel(fleet);
+			const solid = bar('past', 13).querySelector<HTMLElement>('[style*="min-height"]');
+			expect(solid?.style.minHeight).toBe('2px');
+		});
+	});
+
 	it('closes the hour detail from its close button or a second click on the bar', () => {
 		renderPanel();
 		fireEvent.click(bar('future', 16));

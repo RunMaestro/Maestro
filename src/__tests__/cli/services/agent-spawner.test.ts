@@ -40,7 +40,11 @@ const mockStdin = {
 const mockStdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockStderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockKill = vi.fn();
+// A number on every host, unlike FAKE_CHILD_PID: this suite pretends to be Linux,
+// where a child without a pid never started and is sent no signal.
+const MOCK_CHILD_PID = 999_999_999;
 const mockChild = Object.assign(new EventEmitter(), {
+	pid: MOCK_CHILD_PID,
 	stdin: mockStdin,
 	stdout: mockStdout,
 	stderr: mockStderr,
@@ -269,15 +273,15 @@ describe('agent-spawner', () => {
 	const yieldTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 	/**
-	 * Wait until mockSpawn has been called at least `minCalls` times, or until
-	 * the per-poll attempts run out. First-run dynamic imports (ssh-spawn-wrapper)
-	 * can take several ticks, so we poll rather than assume spawn fires quickly.
+	 * Wait until mockSpawn has been called at least `minCalls` times. A first-run
+	 * dynamic import (ssh-spawn-wrapper) can take a second on a busy machine, and a
+	 * test that went on without the spawn would leave it to the next one.
 	 */
-	async function waitForSpawnCall(minCalls = 1, attempts = 50): Promise<void> {
-		for (let i = 0; i < attempts; i++) {
-			if (mockSpawn.mock.calls.length >= minCalls) return;
-			await yieldTick();
-		}
+	async function waitForSpawnCall(minCalls = 1): Promise<void> {
+		await vi.waitFor(() => expect(mockSpawn.mock.calls.length).toBeGreaterThanOrEqual(minCalls), {
+			timeout: 8000,
+			interval: 1,
+		});
 	}
 
 	/**
@@ -852,7 +856,7 @@ describe('agent-spawner', () => {
 			'reports the actual %s process only after launch',
 			async (type) => {
 				const onProcessStarted = vi.fn();
-				Object.assign(mockChild, { pid: 45123 });
+				mockChild.pid = 45123;
 				try {
 					const pending = spawnAgent(type, '/project', 'prompt', undefined, { onProcessStarted });
 					expect(onProcessStarted).not.toHaveBeenCalled();
@@ -861,7 +865,7 @@ describe('agent-spawner', () => {
 					mockChild.emit('close', 0);
 					await pending;
 				} finally {
-					delete (mockChild as { pid?: number }).pid;
+					mockChild.pid = MOCK_CHILD_PID;
 				}
 			}
 		);

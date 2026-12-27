@@ -174,6 +174,12 @@ export function createMockMaestro() {
 			onWorktreeDiscovered: vi.fn().mockReturnValue(() => {}),
 			onWorktreeRemoved: vi.fn().mockReturnValue(() => {}),
 			removeWorktree: vi.fn().mockResolvedValue({ success: true }),
+			worktreeRemovalStatus: vi.fn().mockResolvedValue({
+				isLinkedWorktree: true,
+				branch: 'main',
+				uncommittedChanges: 0,
+				unmergedCommits: 0,
+			}),
 			info: vi.fn().mockResolvedValue({
 				branch: 'main',
 				remote: '',
@@ -297,6 +303,8 @@ export function createMockMaestro() {
 				.mockResolvedValue({ claudeConfigDirs: [], codexHomes: [], grokHomes: [] }),
 			refreshClaudeUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 			refreshCodexUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
+			getAntigravityUsageSnapshots: vi.fn().mockResolvedValue({}),
+			refreshAntigravityUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 		},
 		fonts: {
 			detect: vi.fn().mockResolvedValue([]),
@@ -763,6 +771,12 @@ export function createMockMaestro() {
 			checkCli: vi.fn().mockResolvedValue({ available: false }),
 			validateApiKey: vi.fn().mockResolvedValue({ valid: false }),
 		},
+		agentModals: {
+			list: vi.fn().mockResolvedValue([]),
+			respond: vi.fn().mockResolvedValue({ success: true }),
+			onChanged: vi.fn().mockReturnValue(() => {}),
+			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),
+		},
 		curtains: {
 			getState: vi.fn().mockResolvedValue({ closed: false, changedAt: null }),
 			setClosed: vi
@@ -883,6 +897,10 @@ export function createMockMaestro() {
 			// The render cache misses by default, so a block runs its query as before.
 			renderCacheGet: vi.fn().mockResolvedValue(null),
 			renderCachePut: vi.fn().mockResolvedValue(true),
+			// A kept output is current unless a test says the vault changed.
+			renderCacheCheck: vi.fn().mockResolvedValue(1),
+			onRefreshNote: vi.fn(() => () => {}),
+			sendRefreshNoteResult: vi.fn(),
 			jsSnapshot: vi.fn(() => new Promise(() => {})),
 			readInRoot: vi.fn(() => new Promise(() => {})),
 			jsRoot: vi.fn(() => new Promise(() => {})),

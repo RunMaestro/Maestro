@@ -345,7 +345,7 @@ Any number of conductors can drive one hosted agent at the same time.
 An SSH remote agent already runs its provider on the remote as the SSH user, so its provider session files are already there. A **lift** moves the agent onto the host on that remote:
 
 - The host gets an agent with the same remote working directory, provider, model, effort, and arguments.
-- Every visible tab moves with its transcript and its provider session ID, so the next turn resumes the same conversation. Queued messages move too.
+- Every visible tab moves with its transcript and its provider session ID, so the next turn resumes the same conversation. Queued messages move too. A message the host does not take stays in the queue on this computer, held.
 - Non-secret custom env vars move. Secret ones stay on your laptop unless you choose to send them. The variable that selects the provider's config or session directory (such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`) always moves.
 - Your local agent keeps its tabs and transcripts but becomes a pointer. Its Left Bar row stays in its group with a `HOSTED` pill, and clicking it opens the agent on its host, with the tabs it kept here listed after the host's. Sends to the local copy are refused. Its settings follow the host from then on (see [Settings of a hosted agent](#settings-of-a-hosted-agent)).
 - Additional Directories, the Agent Resilience retry switches, Codex automatic reset, and the agent's Codex Cyber Access program move. What cannot move is named in the plan: env vars you parked with the eye button (by name, never by value), any of these settings when the host runs an older Maestro, and Codex automatic reset when the host is headless.

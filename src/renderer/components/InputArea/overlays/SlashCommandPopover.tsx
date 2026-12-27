@@ -51,7 +51,7 @@ export const SlashCommandPopover = memo(function SlashCommandPopover({
 					}`}
 					style={{
 						backgroundColor: idx === selectedIndex ? theme.colors.accent : 'transparent',
-						color: idx === selectedIndex ? theme.colors.bgMain : theme.colors.textMain,
+						color: idx === selectedIndex ? theme.colors.accentForeground : theme.colors.textMain,
 					}}
 					onClick={() => {
 						// A single click ACCEPTS, the way every other composer popover

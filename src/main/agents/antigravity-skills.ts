@@ -35,6 +35,7 @@ import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
 import { compareVersions } from '../../shared/pathUtils';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { readAgyResult, readAgyVersion } from './antigravity-cli';
 
 const LOG_CONTEXT = '[AntigravitySkills]';
 
@@ -74,30 +75,13 @@ export function antigravitySkillPrompt(name: string, skillPath: string): string 
 	return `/${name} $ARGUMENTS\n\nUse the skill at ${JSON.stringify(skillPath)}.`;
 }
 
-/** The JSON result object in the probe's output, or null. */
-function readResult(stdout: string): Record<string, unknown> | null {
-	const text = stdout.trim();
-	const candidates = [text, ...text.split('\n').reverse()];
-	for (const candidate of candidates) {
-		const start = candidate.indexOf('{');
-		if (start === -1) continue;
-		try {
-			const parsed = JSON.parse(candidate.slice(start));
-			if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
-		} catch {
-			// A warning line, or a line of a multi-line document; keep looking.
-		}
-	}
-	return null;
-}
-
 /**
  * The skills in `agy -p /skills --output-format json` output, or null when the
  * output is not that answer (an older agy that sends `/skills` to the model, an
  * error result, or no JSON at all).
  */
 export function parseAntigravitySkillList(stdout: string): AntigravitySkillCommand[] | null {
-	const result = readResult(stdout);
+	const result = readAgyResult(stdout);
 	if (!result || result.status !== 'SUCCESS') return null;
 	const command = result.command as { name?: unknown; data?: { skills?: unknown } } | undefined;
 	if (command?.name !== 'skills' || !Array.isArray(command.data?.skills)) return null;
@@ -117,11 +101,6 @@ export function parseAntigravitySkillList(stdout: string): AntigravitySkillComma
 		});
 	}
 	return [...skills.values()];
-}
-
-/** The version in `agy --version` output (`1.5.24`), or null. */
-export function readAgyVersion(stdout: string): string | null {
-	return stdout.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null;
 }
 
 /**

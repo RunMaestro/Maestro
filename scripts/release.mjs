@@ -13,6 +13,7 @@
  *   node scripts/release.mjs kickoff   --scope main|rc|all [--dry-run]
  *                                              [--main-agent <id>] [--rc-agent <id>] [--site-agent <id>]
  *                                              [--supervisor <agent>] [--no-supervise]
+ *   node scripts/release.mjs queued    [--cancel]
  *   node scripts/release.mjs finish    [--chat <id|name>] [--tag <tag>]... [--wait-min <n>] [--no-nudge]
  *   node scripts/release.mjs draft     --tag <tag> [--show] [--create] [--title <t>] [--notes-file <f>]
  *   node scripts/release.mjs tag       --branch main|rc [--sha <sha>] [--wait-min <n>]
@@ -46,6 +47,10 @@
  *   verified, every branch bumped past it, the X post live. Then it archives
  *   the chat and cancels its own schedule. On 2026-10-20 a moderator stalled
  *   an hour waiting for a "go" nobody needed to give, and nothing noticed.
+ * - A release never races the branch cascade. `kickoff` with a cascade running,
+ *   or with main commits missing from rc, parks the release and makes sure a
+ *   cascade runs; that cascade starts it when every branch is in step. `tag`
+ *   waits for a running cascade too. On 2026-12-26 the two ran side by side.
  * - The bump is built with git plumbing (temporary index, commit-tree), so it
  *   never touches a working tree. The shared checkout usually has other agents'
  *   uncommitted work in it and must stay on main.
@@ -56,11 +61,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runningCascadePid } from './lib/cascade-lock.mjs';
+import { agentsIn } from './lib/checkout-agents.mjs';
 import {
 	WINDOWS_SIGNATURE_ASSET,
+	macUpdaterManifestProblem,
 	truncatedAssetNames,
 	windowsSignatureProblem,
 } from './lib/release-assets.mjs';
+import {
+	cascadeReason,
+	queueRelease,
+	readQueuedRelease,
+	takeQueuedRelease,
+} from './lib/release-queue.mjs';
 import {
 	channelMismatch,
 	findLineJumps,
@@ -519,17 +533,16 @@ function resolveAgents(opts, branches) {
 			`${matches.length === 0 ? 'No' : matches.length} agent(s) match the ${label} role; pass ${flag} <agent-id>`
 		);
 	};
-	const byCwd = (dir) => agents.filter((a) => dir && path.resolve(a.cwd) === path.resolve(dir));
 	const roles = {};
 	if (branches.includes('main')) {
 		roles.main = opts.mainAgent
 			? byId(opts.mainAgent)
-			: one('main', byCwd(worktreeFor('main')), '--main-agent');
+			: one('main', agentsIn(worktreeFor('main'), agents).runners, '--main-agent');
 	}
 	if (branches.includes('rc')) {
 		roles.rc = opts.rcAgent
 			? byId(opts.rcAgent)
-			: one('rc', byCwd(worktreeFor('rc')), '--rc-agent');
+			: one('rc', agentsIn(worktreeFor('rc'), agents).runners, '--rc-agent');
 	}
 	roles.site = opts.siteAgent
 		? byId(opts.siteAgent)
@@ -556,7 +569,7 @@ function buildBrief(scope, roles, results) {
 			`- ${mention('main')} owns the stable release from \`main\` (worktree ${roles.main.cwd}).`,
 		roles.rc &&
 			`- ${mention('rc')} owns the release candidate from \`rc\` (worktree ${roles.rc.cwd}).`,
-		`- ${mention('site')} owns the announcement: Discord #announcements, the subscriber email with its blog spotlight (one post no earlier email featured), then the release art and the X post as the last step.`,
+		`- ${mention('site')} owns the announcement: Discord #announcements, the subscriber email with every item in the must-include queue and its blog spotlight (one post no earlier email featured), then the release art and the X post as the last step.`,
 	].filter(Boolean);
 	return [
 		`# Maestro Release (${scope}), ${today}`,
@@ -632,9 +645,10 @@ async function kickoff(opts) {
 		return;
 	}
 
-	fs.writeFileSync(briefFile, brief);
 	const running = activeReleaseChat();
 	if (running) misuse(`A release chat is already running: "${running.topic}" (${running.id})`);
+	if (!opts.afterCascade && waitForCascade(opts, results)) return;
+	fs.writeFileSync(briefFile, brief);
 	if (running === undefined) {
 		console.log(`This Maestro build cannot start group chats from the CLI yet.`);
 		console.log(`Brief written to ${briefFile}.`);
@@ -657,6 +671,45 @@ async function kickoff(opts) {
 	if (opts.supervise !== false) scheduleSupervisor(result.chatId, opts);
 }
 
+/**
+ * Park the release when the branches are not in step, and make sure a cascade is
+ * on its way. `--after-cascade` skips this: a commit pushed to main during the
+ * cascade's last stage must not start another one, and `tag` still checks rc.
+ */
+function waitForCascade(opts, results) {
+	const mainMissing = results.find((r) => r.branch === 'rc')?.mainMissing;
+	const reason = cascadeReason({ cascadePid: runningCascadePid(), mainMissing });
+	if (!reason) return false;
+	queueRelease(ROOT, {
+		...opts,
+		supervisor: opts.supervisor || process.env.MAESTRO_CALLER_AGENT_ID,
+	});
+	// Read the lock again now that the release is parked. A cascade that ended in
+	// between may have looked for it too early.
+	const pid = runningCascadePid();
+	if (!pid) cli(['cue', 'trigger', CASCADE_SUBSCRIPTION]);
+	console.log(`Queued the ${opts.scope} release: ${reason}.`);
+	console.log(
+		`${pid ? 'The running cascade' : `Triggered ${CASCADE_SUBSCRIPTION}; it`} starts the release when every branch is in step.`
+	);
+	console.log('Cancel it with: node scripts/release.mjs queued --cancel');
+	return true;
+}
+
+/** Show the release that waits for a cascade, or cancel it. */
+function queuedCommand(opts) {
+	const queued = opts.cancel ? takeQueuedRelease(ROOT) : readQueuedRelease(ROOT);
+	if (!queued) {
+		console.log('No release is queued.');
+		return;
+	}
+	const { options, queuedAt } = queued;
+	console.log(
+		`${opts.cancel ? 'Cancelled' : 'Queued'}: ${options.scope} release from ${queuedAt}.`
+	);
+}
+
+const CASCADE_SUBSCRIPTION = 'maestro-cascade';
 const RELEASE_CHAT_PREFIX = 'Maestro Release';
 const SUPERVISE_EVERY = '20m';
 const superviseTaskName = (chatId) => `release-finish-${chatId.slice(0, 8)}`;
@@ -929,6 +982,13 @@ async function tagCommand(opts) {
 		);
 	}
 
+	const cascadePid = runningCascadePid();
+	if (cascadePid) {
+		pending(
+			`a cascade is running (pid ${cascadePid}) and may still move commits onto ${branch}; tag when it is done`
+		);
+	}
+
 	const { published, drafts } = releasesForTag(tag, releases);
 	if (published.length) misuse(`${tag} is already published`);
 	if (drafts.length !== 1 || !(drafts[0].body || '').trim()) {
@@ -1112,9 +1172,10 @@ function verifyCommand(opts) {
 				'-O',
 				'-'
 			);
+			const macProblem = macUpdaterManifestProblem(manifest, version);
 			check(
-				new RegExp(`^version: ${version.replace(/\./g, '\\.')}$`, 'm').test(manifest),
-				`latest-mac.yml reads ${version}`
+				macProblem === null,
+				`latest-mac.yml ${macProblem ?? `reads ${version} and lists x64 and arm64 builds`}`
 			);
 		}
 
@@ -1351,6 +1412,7 @@ function jumpCommand(opts) {
 const COMMANDS = {
 	preflight: (opts) => preflight(opts),
 	kickoff,
+	queued: queuedCommand,
 	draft: draftCommand,
 	tag: tagCommand,
 	watch: watchCommand,

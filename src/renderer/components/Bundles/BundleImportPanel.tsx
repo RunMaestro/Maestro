@@ -615,7 +615,7 @@ export function BundleImportPanel({
 									}
 								: {
 										backgroundColor: theme.colors.accent,
-										color: theme.colors.accentForeground ?? theme.colors.bgMain,
+										color: theme.colors.accentForeground,
 									}
 						}
 						data-testid="bundle-import-submit-btn"

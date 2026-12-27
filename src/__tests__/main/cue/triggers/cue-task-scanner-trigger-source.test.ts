@@ -101,8 +101,8 @@ describe('cue-task-scanner-trigger-source', () => {
 
 	it('start() does NOT pass an isActive visibility gate (task.pending must scan while hidden)', () => {
 		// Regression guard for #1164: task.pending is the unattended-automation
-		// case, so it must keep scanning while the window is hidden. Unlike the
-		// file.changed / github.* sources, it must not forward isCueActive.
+		// case, so it must keep scanning while the window is hidden, as the
+		// file.changed and github.* sources do.
 		const source = createCueTaskScannerTriggerSource({
 			session: makeSession(),
 			subscription: makeSub(),

@@ -54,7 +54,7 @@ export function AgentScopeToggle({
 			}`,
 			style: {
 				backgroundColor: active ? theme.colors.accent : 'transparent',
-				color: active ? theme.colors.bgMain : theme.colors.textMain,
+				color: active ? theme.colors.accentForeground : theme.colors.textMain,
 			},
 			'aria-pressed': active,
 		};

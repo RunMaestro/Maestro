@@ -57,6 +57,24 @@ export function hostedAgentsEnabled(settings: Record<string, unknown> | undefine
 /** The error code a refused send reports (`--json` output and bridge replies). */
 export const AGENT_LIFTED_CODE = 'AGENT_LIFTED';
 
+/**
+ * The local queue of an agent that just moved to its host: the messages the host took leave it, and
+ * the ones it did not take stay, held. The host's answer can be lost after it took a message, so a
+ * kept one runs only when the person resumes it: never lost, and never run twice on its own.
+ */
+export function queueAfterLift<T>(
+	queue: readonly T[],
+	movedItemIds: readonly string[],
+	keptItemIds: readonly string[]
+): T[] {
+	const moved = new Set(movedItemIds);
+	const kept = new Set(keptItemIds);
+	const idOf = (item: T): string => (item as { id?: string } | null)?.id ?? '';
+	return queue
+		.filter((item) => !moved.has(idOf(item)))
+		.map((item) => (kept.has(idOf(item)) ? { ...item, paused: true } : item));
+}
+
 /** How a peer's agent is addressed on the command line: `peer:agentId`. */
 export function peerAgentRef(peer: string, agentId: string): string {
 	return `${peer}:${agentId}`;
