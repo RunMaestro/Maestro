@@ -242,7 +242,7 @@ describe('ProcessManager per-spawn Sketch Book env', () => {
 	});
 
 	const spawnAgent = (pm: ProcessManager, sessionId: string) =>
-		pm.spawn({ sessionId, toolType: 'claude-code', cwd: '/tmp', command: 'claude', args: [] });
+		pm.spawn({ sessionId, toolType: 'claude-code', cwd: TEST_CWD, command: 'claude', args: [] });
 
 	it('injects nothing for Sketch Book when the flag is omitted (off)', () => {
 		spawnAgent(new ProcessManager(), 'agent-1-ai-tab-1');
@@ -283,7 +283,7 @@ describe('ProcessManager per-spawn Sketch Book env', () => {
 		pm.spawn({
 			sessionId: 'term-1',
 			toolType: 'terminal',
-			cwd: '/tmp',
+			cwd: TEST_CWD,
 			command: 'zsh',
 			args: [],
 			shell: 'zsh',
