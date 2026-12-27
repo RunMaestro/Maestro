@@ -11,7 +11,7 @@ type ISearchDecorationOptions = NonNullable<ISearchOptions['decorations']>;
 import type { ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { Theme } from '../../shared/theme-types';
-import { cssColorToHex } from '../../shared/colorContrast';
+import { AA_LARGE_CONTRAST, cssColorToHex } from '../../shared/colorContrast';
 import type { ITheme } from '@xterm/xterm';
 import { LinkContextMenu, type LinkContextMenuState } from './LinkContextMenu';
 import {
@@ -249,6 +249,16 @@ export function mapThemeToXterm(theme: Theme): ITheme {
 		// in this color at all times; the scrollbar has no border of its own.
 		overviewRulerBorder: 'transparent',
 	};
+}
+
+/**
+ * The contrast xterm keeps between a cell's text and its own background. A light
+ * theme needs it: its "white" slots are dark so they read on a light terminal,
+ * which makes a program's white-on-black label dark on dark. The built-in palettes
+ * already clear this ratio on the plain background, so only such cells change.
+ */
+export function terminalMinimumContrast(theme: Theme): number {
+	return theme.mode === 'light' ? AA_LARGE_CONTRAST : 1;
 }
 
 /**
@@ -882,6 +892,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			fontFamily: resolveTerminalFontFamily(fontFamily, fontSize, measureAdvanceRef.current),
 			fontSize,
 			theme: mapThemeToXterm(theme),
+			minimumContrastRatio: terminalMinimumContrast(theme),
 			// Route OSC 8 hyperlinks (escape-code terminal links) through openUrl so they
 			// respect the useSystemBrowser setting. Without this, xterm's default activate
 			// shows a confirm() dialog and then calls window.open(), which Electron's
@@ -1311,6 +1322,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	useEffect(() => {
 		if (terminalRef.current) {
 			terminalRef.current.options.theme = mapThemeToXterm(theme);
+			terminalRef.current.options.minimumContrastRatio = terminalMinimumContrast(theme);
 		}
 	}, [theme]);
 
