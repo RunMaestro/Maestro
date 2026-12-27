@@ -123,6 +123,22 @@ describe('context IPC handlers: Local Models routing', () => {
 		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
+	it('asks exactly the named provider when told to, whatever the Housekeeping model is', async () => {
+		settings.set('modelMap', {
+			housekeeping: { type: 'provider', agentId: 'codex', modelId: 'utility-model' },
+		});
+		await groom({ exactProvider: true, customModel: 'sonnet', customPath: '/bin/claude' });
+		expect(groomContext).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentType: 'claude-code',
+				sessionCustomModel: 'sonnet',
+				sessionCustomPath: '/bin/claude',
+			}),
+			expect.anything(),
+			expect.anything()
+		);
+	});
+
 	it('runs a summary on the Agent model when it is a provider, since Summaries follows it by default', async () => {
 		settings.set('modelMap', {
 			agent: { type: 'provider', agentId: 'opencode', modelId: 'agent-model' },

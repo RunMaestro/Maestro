@@ -405,6 +405,28 @@ describe('training', () => {
 	});
 });
 
+describe('switching A Cappella off', () => {
+	it('stops a training run and leaves no model', async () => {
+		let enabled = true;
+		const featurizer = fakeWakeFeaturizer();
+		const { service, deps } = harness({
+			isVoiceEnabled: () => enabled,
+			createFeaturizer: async () => ({
+				...featurizer,
+				featurize: async (audio) => {
+					enabled = false;
+					return featurizer.featurize(audio);
+				},
+			}),
+		});
+		await seed(WAKE_ENROLLMENT_MIN_CLIPS, 14);
+
+		expect(await service.train(PHRASE)).toMatchObject({ ok: false });
+		expect(hasEnrolledWakeModel(PHRASE)).toBe(false);
+		expect(deps.onModelChanged).not.toHaveBeenCalled();
+	});
+});
+
 describe('forgetting a phrase', () => {
 	it('deletes the recordings and the model, and says the model changed', async () => {
 		const { service, deps } = harness();

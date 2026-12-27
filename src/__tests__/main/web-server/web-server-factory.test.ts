@@ -735,7 +735,12 @@ describe('web-server/web-server-factory', () => {
 					observation: { ...observation, sequence: 2 },
 				});
 				const sessions = [
-					{ id: 'parent', cwd: '/project', aiTabs: [] },
+					{
+						id: 'parent',
+						cwd: '/project',
+						aiTabs: [],
+						autoDrive: { enabled: true, instructions: 'If it is cheap, go ahead.' },
+					},
 					{
 						id: 'child',
 						toolType: 'codex',
@@ -762,6 +767,7 @@ describe('web-server/web-server-factory', () => {
 					pianolaScopeSnapshotFromDesktop({ success: true, ...callback() });
 				const snapshot = await readSnapshot();
 				expect(snapshot.owners.map((owner) => owner.id)).toEqual(['parent', 'child']);
+				expect(snapshot.owners.map((owner) => owner.autoDrive)).toEqual([true, false]);
 				expect(snapshot.tabs[0]).toMatchObject({ tabId: 'background', busy: true, paused: false });
 				const scopeId = '11111111-1111-4111-8111-111111111111';
 				let checkpoint: any = null;

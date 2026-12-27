@@ -6,6 +6,7 @@
  * Includes an informational note about the in-tab wizard alternative.
  */
 
+import { useRef, type CSSProperties } from 'react';
 import { Bot, Wand2, Info } from 'lucide-react';
 import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
@@ -27,6 +28,8 @@ export function NewAgentChoiceModal({
 	onWizardSetup,
 	wizardAvailable,
 }: NewAgentChoiceModalProps) {
+	const manualTileRef = useRef<HTMLButtonElement>(null);
+
 	const handleManual = () => {
 		onClose();
 		onManualSetup();
@@ -40,7 +43,9 @@ export function NewAgentChoiceModal({
 	// Two tiles side by side at 390px wrap their copy into columns a few words
 	// wide; on a phone they stack.
 	const phone = usePhoneLayout();
-	const tileClass = `flex flex-col items-center gap-4 ${phone ? 'p-5' : 'p-8'} rounded-xl border-2 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer text-center`;
+	const tileClass = `card-button flex flex-col items-center gap-4 ${phone ? 'p-5' : 'p-8'} rounded-xl border-2 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer text-center focus-visible:outline-none focus-visible:ring-2`;
+	const tileRingStyle = { '--tw-ring-color': theme.colors.accent } as CSSProperties;
+	const wizardUnavailableMessage = 'Install a supported AI provider to use Guided Setup.';
 
 	return (
 		<Modal
@@ -48,6 +53,7 @@ export function NewAgentChoiceModal({
 			title="New Agent"
 			priority={MODAL_PRIORITIES.NEW_AGENT_CHOICE}
 			onClose={onClose}
+			initialFocusRef={manualTileRef}
 			width={680}
 			testId="new-agent-choice-modal"
 		>
@@ -56,12 +62,14 @@ export function NewAgentChoiceModal({
 				<div className={`grid gap-4 ${phone ? 'grid-cols-1' : 'grid-cols-2'}`}>
 					{/* Manual Setup Tile */}
 					<button
+						ref={manualTileRef}
 						type="button"
 						onClick={handleManual}
 						className={tileClass}
 						style={{
 							borderColor: theme.colors.border,
 							backgroundColor: theme.colors.bgMain,
+							...tileRingStyle,
 						}}
 						onMouseEnter={(e) => {
 							e.currentTarget.style.borderColor = theme.colors.accent;
@@ -94,10 +102,12 @@ export function NewAgentChoiceModal({
 						type="button"
 						onClick={handleWizard}
 						disabled={!wizardAvailable}
+						title={!wizardAvailable ? wizardUnavailableMessage : undefined}
 						className={`${tileClass} disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100`}
 						style={{
 							borderColor: theme.colors.border,
 							backgroundColor: theme.colors.bgMain,
+							...tileRingStyle,
 						}}
 						onMouseEnter={(e) => {
 							if (!wizardAvailable) return;
@@ -121,8 +131,9 @@ export function NewAgentChoiceModal({
 								Guided Setup
 							</h3>
 							<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
-								Walk through an interactive wizard that analyzes your project and creates a tailored
-								playbook.
+								{wizardAvailable
+									? 'Walk through an interactive wizard that analyzes your project and creates a tailored playbook.'
+									: wizardUnavailableMessage}
 							</p>
 						</div>
 					</button>

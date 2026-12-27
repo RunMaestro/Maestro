@@ -20,6 +20,8 @@ export interface FileTabOpenParams {
 	isLoading?: boolean;
 	loadRequestId?: string;
 	pendingScrollToLine?: number;
+	/** Slug of the heading to land on once the preview renders. */
+	pendingScrollToHeading?: string;
 }
 
 export interface TabDerivedState {

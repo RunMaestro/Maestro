@@ -917,6 +917,8 @@ function projectTab(
 	const name = host.name ?? null;
 	const agentSessionId = host.agentSessionId ?? local.agentSessionId ?? null;
 	const starred = host.starred === true;
+	// A tab opened from here starts with no date (its host makes it): the host's first report has it.
+	const createdAt = local.createdAt || (host.createdAt ?? local.createdAt);
 	// A host that never held pins for the tab (an older one, or none made yet) leaves the ones here.
 	const hostPins =
 		host.pinnedMessages === undefined ? undefined : normalizeMessagePins(host.pinnedMessages);
@@ -943,6 +945,7 @@ function projectTab(
 		local.name === name &&
 		local.agentSessionId === agentSessionId &&
 		local.starred === starred &&
+		local.createdAt === createdAt &&
 		local.pinnedMessages === pinnedMessages &&
 		local.state === state &&
 		local.thinkingStartTime === thinkingStartTime &&
@@ -959,6 +962,7 @@ function projectTab(
 		name,
 		agentSessionId,
 		starred,
+		createdAt,
 		...(pinnedMessages ? { pinnedMessages } : {}),
 		state,
 		thinkingStartTime,

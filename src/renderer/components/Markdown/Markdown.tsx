@@ -45,6 +45,7 @@ import { createChatMarkdownComponents } from './chatComponents';
 import { writeRenderedChatSelectionToClipboard } from './renderedCopy';
 import type { MarkdownPreset } from './config';
 import { useMarkdownDataview } from './useMarkdownDataview';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 export interface MarkdownProps {
 	/** The markdown content to render. */
@@ -64,7 +65,7 @@ export interface MarkdownProps {
 	/** Project root absolute path - converts absolute paths to relative. */
 	projectRoot?: string;
 	/** Callback when an internal file link is clicked. */
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	/** SSH remote ID for remote file/image operations. */
 	sshRemoteId?: string;
 

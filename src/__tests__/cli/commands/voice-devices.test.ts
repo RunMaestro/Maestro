@@ -258,9 +258,10 @@ describe('voice devices commands', () => {
 		expect(logSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it('manages the TURN credential via stdin and status without printing the secret, even with voice off', async () => {
+	it('manages the TURN credential via stdin and status without printing the secret', async () => {
 		expect(voiceControlActionNeedsVoice('turn-credential-status')).toBe(false);
-		expect(voiceControlActionNeedsVoice('set-turn-credential')).toBe(false);
+		// Storing a secret needs voice on; reading its state and removing it do not.
+		expect(voiceControlActionNeedsVoice('set-turn-credential')).toBe(true);
 		expect(voiceControlActionNeedsVoice('clear-turn-credential')).toBe(false);
 
 		vi.mocked(isStdinTerminal).mockReturnValue(false);

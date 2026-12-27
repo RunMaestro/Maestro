@@ -325,6 +325,8 @@ stateDiagram-v2
 	speaking --> interrupted: barge-in
 	interrupted --> listening: floor retained
 	speaking --> listening: speak-end
+	speaking --> dispatching: speak-end, reply still open
+	dispatching --> listening: Conductor takes the next request
 	listening --> idle: stop-word / stopSession
 	arming --> error: provider unavailable
 	routing --> error: no agent matched

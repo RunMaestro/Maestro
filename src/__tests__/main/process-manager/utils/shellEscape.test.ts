@@ -51,6 +51,10 @@ describe('shellEscape', () => {
 			const longArg = 'a'.repeat(150);
 			expect(escapeCmdArg(longArg)).toBe(`"${longArg}"`);
 		});
+
+		it('should quote tabs for cmd.exe', () => {
+			expect(escapeCmdArg('col1\tcol2')).toBe('"col1\tcol2"');
+		});
 	});
 
 	describe('escapePowerShellArg', () => {
@@ -84,6 +88,11 @@ describe('shellEscape', () => {
 		it('should escape long arguments', () => {
 			const longArg = 'a'.repeat(150);
 			expect(escapePowerShellArg(longArg)).toBe(`'${longArg}'`);
+		});
+
+		it('should preserve empty strings and quote tabs for PowerShell', () => {
+			expect(escapePowerShellArg('')).toBe("''");
+			expect(escapePowerShellArg('col1\tcol2')).toBe("'col1\tcol2'");
 		});
 	});
 

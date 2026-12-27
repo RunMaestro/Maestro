@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CueLogPayload } from '../../../shared/cue-log-types';
 import { cueService } from '../../services/cue';
+import { groupOpenQuarantines } from '../../utils/cueQuarantine';
 import { countCueSafetyAttention } from '../../utils/cueSafetyAttention';
 import { logger } from '../../utils/logger';
 import { useThrottledCallback } from '../utils/useThrottle';
@@ -52,7 +53,7 @@ export function useCueDecisionCount(enabled: boolean): number {
 			setCount(
 				countCueSafetyAttention({
 					escalations,
-					quarantinedDeliveries: blocks.length,
+					quarantinedItems: groupOpenQuarantines(blocks).length,
 					susFactorFailOpen: false,
 					failOpenAcknowledged: true,
 				}).count

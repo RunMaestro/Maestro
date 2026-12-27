@@ -56,7 +56,12 @@ import {
 	sketchRead,
 	sketchRequests,
 	sketchChat,
+	sketchClear,
+	sketchClose,
 	sketchDelete,
+	sketchDeleteElements,
+	sketchLoad,
+	sketchRenameTab,
 	sketchRename,
 	sketchRevokeLink,
 	sketchLink,
@@ -268,6 +273,21 @@ describe('sketch command', () => {
 		});
 	});
 
+	describe('close and rename-tab', () => {
+		it('reports the tab it acted on, and fails a rename with no tab open', async () => {
+			const sent = respond({ record, tabId: 'tab-1' });
+			await sketchClose(SKETCH_ID, {});
+			await sketchRenameTab(SKETCH_ID, 'Login', {});
+			expect(sent[0]).toMatchObject({ action: 'close', sketchId: SKETCH_ID });
+			expect(sent[1]).toMatchObject({ action: 'rename-tab', name: 'Login' });
+
+			respond({ record, tabId: null });
+			await sketchClose(SKETCH_ID, {});
+			expect(logged()).toContain('has no open tab');
+			await expect(sketchRenameTab(SKETCH_ID, 'Login', {})).rejects.toThrow('__exit__');
+		});
+	});
+
 	describe('delete', () => {
 		let savedCaller: string | undefined;
 
@@ -281,6 +301,25 @@ describe('sketch command', () => {
 		afterEach(() => {
 			if (savedCaller === undefined) delete process.env[CALLER_AGENT_ID_ENV_VAR];
 			else process.env[CALLER_AGENT_ID_ENV_VAR] = savedCaller;
+		});
+
+		it('asks a person before clearing or loading over a drawing, and not for one element', async () => {
+			const sent = respond({ record, elements: [{ id: 'e1', type: 'text' }], missing: ['nope'] });
+			await sketchDeleteElements(SKETCH_ID, ['e1', 'nope'], {});
+			expect(confirmOnTerminal).not.toHaveBeenCalled();
+			expect(sent[0]).toMatchObject({ action: 'delete-elements', elementIds: ['e1', 'nope'] });
+			expect(logged()).toContain('Not in the drawing: nope');
+
+			await sketchClear(SKETCH_ID, {});
+			await sketchLoad(SKETCH_ID, '/tmp/board.excalidraw', {});
+			expect(confirmOnTerminal).toHaveBeenCalledTimes(2);
+			expect(sent[1]).toMatchObject({ action: 'clear', sketchId: SKETCH_ID });
+			expect(sent[2]).toMatchObject({ action: 'load' });
+			expect(String(sent[2].filePath)).toContain('board.excalidraw');
+
+			vi.mocked(confirmOnTerminal).mockResolvedValue(false);
+			await expect(sketchClear(SKETCH_ID, {})).rejects.toThrow('__exit__');
+			expect(sent).toHaveLength(3);
 		});
 
 		it('asks a person at the terminal, then deletes', async () => {

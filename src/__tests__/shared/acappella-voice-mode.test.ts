@@ -544,6 +544,24 @@ describe('operatorPlanActs', () => {
 		expect(operatorPlanActs({ kind: 'run', actions: [typed, terminal] }, 'full')).toBe(true);
 	});
 
+	it('leaves a question about Maestro to the agent it is said to', () => {
+		const answer: OperatorPlan = {
+			kind: 'run',
+			actions: [{ kind: 'answer', question: { ask: 'count', subject: 'tab' } }],
+		};
+		expect(operatorPlanActs(answer, 'certain')).toBe(false);
+		expect(operatorPlanActs(answer, 'full')).toBe(true);
+	});
+
+	it('leaves a request for every agent to the agent it is said to', () => {
+		const fleet: OperatorPlan = {
+			kind: 'run',
+			actions: [{ kind: 'ask-agents', audience: { state: 'idle' }, prompt: 'Run the tests.' }],
+		};
+		expect(operatorPlanActs(fleet, 'certain')).toBe(false);
+		expect(operatorPlanActs(fleet, 'full')).toBe(true);
+	});
+
 	it('acts on any certain plan at full reach, a question included', () => {
 		expect([run, confirm, ask].map((plan) => operatorPlanActs(plan, 'full'))).toEqual([
 			true,

@@ -23,6 +23,11 @@ const service = {
 	openSketch: vi.fn(),
 	renameSketch: vi.fn(),
 	deleteSketch: vi.fn(),
+	closeSketchTab: vi.fn(),
+	renameSketchTab: vi.fn(),
+	deleteSketchElements: vi.fn(),
+	clearSketch: vi.fn(),
+	loadSketchFile: vi.fn(),
 	readSketch: vi.fn(),
 	exportSketch: vi.fn(),
 	shareSketch: vi.fn(),
@@ -130,6 +135,21 @@ describe('sketch_command handler', () => {
 		expect(service.openSketch).toHaveBeenCalledWith(SKETCH_ID, { background: false });
 	});
 
+	it('routes the tab and drawing verbs, naming an agent caller on the drawing ones (A1)', async () => {
+		const caller = { requestedBy: 'Builder', agentId: 'agent-1' };
+		await send({ action: 'close', sketchId: SKETCH_ID });
+		expect(service.closeSketchTab).toHaveBeenCalledWith(SKETCH_ID);
+		await send({ action: 'rename-tab', sketchId: SKETCH_ID, name: 'Login' });
+		expect(service.renameSketchTab).toHaveBeenCalledWith(SKETCH_ID, 'Login');
+		const from = { sketchId: SKETCH_ID, fromSessionId: 'agent-1' };
+		await send({ action: 'delete-elements', elementIds: ['e1'], ...from });
+		expect(service.deleteSketchElements).toHaveBeenCalledWith(SKETCH_ID, ['e1'], caller);
+		await send({ action: 'clear', ...from });
+		expect(service.clearSketch).toHaveBeenCalledWith(SKETCH_ID, caller);
+		await send({ action: 'load', filePath: '/tmp/b.excalidraw', ...from });
+		expect(service.loadSketchFile).toHaveBeenCalledWith(SKETCH_ID, '/tmp/b.excalidraw', caller);
+	});
+
 	it('renames with the new name, and deletes naming the agent caller (A1)', async () => {
 		service.renameSketch.mockResolvedValue({ sketchId: SKETCH_ID, name: 'Plan' });
 		service.deleteSketch.mockResolvedValue(undefined);
@@ -138,7 +158,10 @@ describe('sketch_command handler', () => {
 		await send({ action: 'delete', sketchId: SKETCH_ID });
 		expect(service.deleteSketch).toHaveBeenLastCalledWith(SKETCH_ID, {});
 		const reply = await send({ action: 'delete', sketchId: SKETCH_ID, fromSessionId: 'agent-1' });
-		expect(service.deleteSketch).toHaveBeenLastCalledWith(SKETCH_ID, { requestedBy: 'Builder' });
+		expect(service.deleteSketch).toHaveBeenLastCalledWith(SKETCH_ID, {
+			requestedBy: 'Builder',
+			agentId: 'agent-1',
+		});
 		expect(reply).toMatchObject({ type: 'sketch_result', success: true, requestId: 'r1' });
 	});
 
@@ -230,24 +253,36 @@ describe('sketch_command handler', () => {
 		expect(service.shareSketch).toHaveBeenLastCalledWith(
 			SKETCH_ID,
 			{ role: undefined, expiresInDays: undefined, label: undefined },
-			{ requestedBy: 'Builder' }
+			{ requestedBy: 'Builder', agentId: 'agent-1' }
 		);
 	});
 
 	it('passes unshare, revoke-link, link, reset-link and rotate through with the caller', async () => {
 		await send({ action: 'unshare', sketchId: SKETCH_ID, fromSessionId: 'agent-1' });
-		expect(service.unshareSketch).toHaveBeenCalledWith(SKETCH_ID, { requestedBy: 'Builder' });
+		expect(service.unshareSketch).toHaveBeenCalledWith(SKETCH_ID, {
+			requestedBy: 'Builder',
+			agentId: 'agent-1',
+		});
 		await send({ action: 'revoke-link', sketchId: SKETCH_ID, capId: 'cap-1' });
 		expect(service.revokeSketchLink).toHaveBeenCalledWith(SKETCH_ID, 'cap-1', {});
 		await send({ action: 'link', sketchId: SKETCH_ID, capId: 'cap-1', fromSessionId: 'agent-1' });
-		expect(service.sketchLink).toHaveBeenCalledWith(SKETCH_ID, 'cap-1', { requestedBy: 'Builder' });
+		expect(service.sketchLink).toHaveBeenCalledWith(SKETCH_ID, 'cap-1', {
+			requestedBy: 'Builder',
+			agentId: 'agent-1',
+		});
 		await send({ action: 'reset-link', sketchId: SKETCH_ID, capId: 'cap-1' });
 		expect(service.resetSketchLink).toHaveBeenCalledWith(SKETCH_ID, 'cap-1', {});
 		await send({ action: 'chat', sketchId: SKETCH_ID, text: 'hi', fromSessionId: 'agent-1' });
-		expect(service.sketchChat).toHaveBeenCalledWith(SKETCH_ID, 'hi', { requestedBy: 'Builder' });
+		expect(service.sketchChat).toHaveBeenCalledWith(SKETCH_ID, 'hi', {
+			requestedBy: 'Builder',
+			agentId: 'agent-1',
+		});
 		await send({ action: 'rotate', sketchId: SKETCH_ID, fromSessionId: 'gone-agent' });
 		// An agent no longer in the list is named by its id.
-		expect(service.rotateSketch).toHaveBeenCalledWith(SKETCH_ID, { requestedBy: 'gone-agent' });
+		expect(service.rotateSketch).toHaveBeenCalledWith(SKETCH_ID, {
+			requestedBy: 'gone-agent',
+			agentId: 'gone-agent',
+		});
 	});
 
 	it('reads, registers (waiting only when asked) and signs out the owner', async () => {

@@ -25,6 +25,7 @@
  * no entry.
  */
 
+import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger';
@@ -141,6 +142,31 @@ export async function uninstallSketchMcpServer(): Promise<SketchMcpInstallResult
 		}
 	}
 	return results;
+}
+
+/**
+ * Boot with the flag off: remove the entries a run with it on left behind.
+ *
+ * Switching the feature off normally removes them at once, but a settings file
+ * edited while the app was closed (`maestro-cli settings set`, a hand edit)
+ * reaches nobody. The bundled script is the evidence that the feature ever ran
+ * here, so an install that never used it reads and writes no provider config.
+ * The script goes once every entry is gone; a failure keeps it, and the next
+ * launch tries again. Never throws.
+ */
+export async function removeLeftoverSketchMcpServer(): Promise<void> {
+	try {
+		const scriptPath = path.join(app.getPath('userData'), SKETCH_SERVER_SCRIPT_FILENAME);
+		if (!fs.existsSync(scriptPath)) return;
+		const results = await uninstallSketchMcpServer();
+		reportFailures('uninstallMcpServer', results);
+		if (results.some((result) => result.outcome === 'failed')) return;
+		await fs.promises.rm(scriptPath, { force: true });
+	} catch (err) {
+		void captureException(err instanceof Error ? err : new Error(String(err)), {
+			operation: 'sketchBook:removeLeftoverMcpServer',
+		});
+	}
 }
 
 /** Log and report the providers a run could not settle. */

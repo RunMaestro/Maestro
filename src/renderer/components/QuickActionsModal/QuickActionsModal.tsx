@@ -138,7 +138,8 @@ import { useRestartPendingStore } from '../../stores/restartPendingStore';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildSketchBookCommands } from './commands/sketchBookCommands';
-import { createSketchInSession } from '../../services/sketchTabs';
+import { createSketchInSession, toggleSketchCollaborate } from '../../services/sketchTabs';
+import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
@@ -1151,6 +1152,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setQuickActionOpen,
 				newSketchBookShortcut: shortcuts.newSketchBook,
 				showSketchBooksShortcut: shortcuts.showSketchBooks,
+				toggleCollaborate: toggleSketchCollaborate,
+				collaborateShortcut: FIXED_SHORTCUTS.sketchBookCollaborate,
 			}),
 			...buildSessionManagementCommands({
 				activeSession,
@@ -1224,6 +1227,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setMode,
 				resetSelectionToFirst,
 				moveToGroupShortcut: shortcuts.moveToGroup,
+				groupSettingsShortcut: shortcuts.openGroupSettings,
 				ungroupedCollapsed,
 				setUngroupedCollapsed,
 				bookmarksCollapsed,
@@ -1332,6 +1336,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					agentSessions: shortcuts.agentSessions,
 					openMemoryViewer: shortcuts.openMemoryViewer,
 					switchAccount: shortcuts.switchAccount,
+					signInEverywhere: shortcuts.signInEverywhere,
 					executionQueue: shortcuts.executionQueue,
 					sendAllDrafts: shortcuts.sendAllDrafts,
 					editLastQueuedMessage: shortcuts.editLastQueuedMessage,
@@ -1373,6 +1378,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				toggleTranscript: toggleVoiceTranscript,
 				setQuickActionOpen,
 				tabShortcuts,
+				voiceSetupShortcut: shortcuts.openVoiceSetup,
 			}),
 			...buildGitWorktreeCommands({
 				activeSession,

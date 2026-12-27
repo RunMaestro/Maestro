@@ -6,7 +6,7 @@
  * local_models_hf_add, local_models_hf_remove,
  * local_models_endpoints_detect, local_models_endpoint_models,
  * local_models_endpoint_test, local_models_run_task, local_models_score_injection, local_models_task_readiness, local_models_git_draft,
- * local_models_semantic_index_status, local_models_search,
+ * local_models_semantic_index_status, _storage, _browse, _clear, local_models_search,
  * local_models_tab_cleanup, local_models_transcribe, local_models_proxy_status,
  * local_models_proxy_block, local_models_proxy_cache, local_models_runtimes_list,
  * local_models_runtime_install, local_models_server_status,
@@ -60,8 +60,15 @@ import { draftPullRequestRequest } from '../../../local-models/git-drafts';
 import { scoreInjectionRequest } from '../../../local-models/injection-screen';
 import { runLocalTaskRequest } from '../../../local-models/task-router';
 import { resolveTaskReadinessRequest } from '../../../local-models/task-readiness';
-import { semanticIndexProgress } from '../../../local-models/semantic-indexer';
-import { searchPastWorkRequest } from '../../../local-models/work-search';
+import {
+	clearSemanticIndex,
+	semanticIndexProgress,
+	semanticIndexStorage,
+} from '../../../local-models/semantic-indexer';
+import {
+	browseSemanticIndexRequest,
+	searchPastWorkRequest,
+} from '../../../local-models/work-search';
 import { suggestTabCleanup } from '../../../local-models/tab-cleanup';
 import {
 	getTokenProxyCacheUsage,
@@ -415,6 +422,54 @@ export function handleLocalModelsSemanticIndexStatus(
 ): Promise<void> {
 	return respond(ctx, client, message, 'local_models_semantic_index_status_result', async () => ({
 		progress: semanticIndexProgress(),
+	}));
+}
+
+/**
+ * Handle local_models_semantic_index_storage - what the index holds per model
+ * and its size on disk (`maestro-cli models index storage`).
+ */
+export function handleLocalModelsSemanticIndexStorage(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_semantic_index_storage_result', async () => ({
+		storage: await semanticIndexStorage(),
+	}));
+}
+
+/**
+ * Handle local_models_semantic_index_browse - one page of indexed sources for
+ * one model (`maestro-cli models index browse`). The service checks the request.
+ */
+export function handleLocalModelsSemanticIndexBrowse(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_semantic_index_browse_result', async () => ({
+		page: await browseSemanticIndexRequest({
+			modelId: message.modelId,
+			sourceType: message.sourceType,
+			offset: message.offset,
+			limit: message.limit,
+		}),
+	}));
+}
+
+/**
+ * Handle local_models_semantic_index_clear - delete every vector and answer
+ * with what is left (`maestro-cli models index clear`). Asking first is the
+ * CLI's job, as with `local_models_remove`. The sources are not touched.
+ */
+export function handleLocalModelsSemanticIndexClear(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_semantic_index_clear_result', async () => ({
+		storage: await clearSemanticIndex(),
 	}));
 }
 

@@ -50,8 +50,9 @@ const FLUSH_DELAY_MS = 2000;
  *   - `clarified`  - the router asked instead of guessing. Not a miss.
  *   - `corrected`  - it was dispatched and then the user moved it. A miss.
  *   - `failed`     - the dispatch itself could not be performed.
+ *   - `overheard`  - the words were talk in the room, so nothing was sent.
  */
-export type RoutingOutcome = 'dispatched' | 'clarified' | 'corrected' | 'failed';
+export type RoutingOutcome = 'dispatched' | 'clarified' | 'corrected' | 'failed' | 'overheard';
 
 /** One routing turn, flattened so the file reads without cross-referencing. */
 export interface RoutingLogEntry {
@@ -159,6 +160,17 @@ export function noteRoutingOutcome(id: string, outcome: RoutingOutcome, detail?:
 	scheduleFlush();
 }
 
+/**
+ * The last turn was talk in the room. Its words go from the log with the outcome:
+ * a private conversation nobody addressed to Maestro is not kept on disk.
+ */
+export function noteOverheardTurn(): void {
+	const entry = entries[entries.length - 1];
+	if (!entry) return;
+	entry.utterance = '';
+	noteRoutingOutcome(entry.id, 'overheard');
+}
+
 /** The log, newest last. A copy: callers must not be able to rewrite history. */
 export function readRoutingLog(): RoutingLogEntry[] {
 	return entries.map((entry) => ({ ...entry }));
@@ -175,6 +187,8 @@ export interface RoutingQuality {
 	clarified: number;
 	corrected: number;
 	failed: number;
+	/** Talk in the room that was not sent. Neither a hit nor a miss. */
+	overheard: number;
 	/**
 	 * Dispatches the user did not have to correct, over all dispatches.
 	 *
@@ -189,7 +203,7 @@ export interface RoutingQuality {
 
 /** Aggregate the log into the numbers the evaluation doc reports. */
 export function routingQuality(): RoutingQuality {
-	const counts = { dispatched: 0, clarified: 0, corrected: 0, failed: 0 };
+	const counts = { dispatched: 0, clarified: 0, corrected: 0, failed: 0, overheard: 0 };
 	for (const entry of entries) counts[entry.outcome] += 1;
 
 	const decided = counts.dispatched + counts.corrected;

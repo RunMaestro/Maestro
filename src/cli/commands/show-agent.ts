@@ -31,6 +31,7 @@ import {
 	resolveHostedAgentEnvironment,
 } from '../../shared/agentEnvironment';
 import { gatewayEnvVarsFor } from '../../shared/local-models/gateway';
+import { isTokenProxyRetrievalOn } from '../../shared/local-models/token-proxy';
 import { formatAgentDetail, formatError, formatWarning } from '../output/formatter';
 import { parseAutoDriveSettings } from '../../shared/autoDrive';
 import { resolveCodexTransport } from '../../shared/codexTransport';
@@ -341,8 +342,8 @@ function showLocalAgent(
 			// Null means the default, passthrough.
 			tokenProxyMode: agent.tokenProxyMode ?? null,
 			// Retrieval (settable with `update-agent --proxy-retrieval on|off`).
-			// False is the default: the model has no retrieve tool.
-			tokenProxyRetrieval: agent.tokenProxyRetrieval === true,
+			// True is the default. It has effect only while the proxy compresses.
+			tokenProxyRetrieval: isTokenProxyRetrievalOn(agent.tokenProxyRetrieval),
 			// Model source (settable with `update-agent --model-source` / `--model-source-context`).
 			// `runOnSpec` is the spelling `--model-source` takes, so a read can be written
 			// back; `runOnLabel` is the target as the desktop names it.

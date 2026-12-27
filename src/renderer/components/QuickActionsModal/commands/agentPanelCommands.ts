@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { Group, RightPanelTab, Session } from '../../../types';
-import { isWorktreeGroup } from '../../../../shared/types';
+import { groupWithSettings } from '../../../../shared/types';
 import { getModalActions } from '../../../stores/modalStore';
 import { getAllFolderPaths } from '../../../utils/fileExplorer';
 import { countHiddenGroups } from '../../../utils/sidebarMembership';
@@ -25,6 +25,7 @@ interface BuildAgentPanelCommandsArgs {
 	setMode: (mode: QuickActionMode) => void;
 	resetSelectionToFirst: () => void;
 	moveToGroupShortcut?: QuickAction['shortcut'];
+	groupSettingsShortcut?: QuickAction['shortcut'];
 	ungroupedCollapsed: boolean;
 	setUngroupedCollapsed: (collapsed: boolean) => void;
 	bookmarksCollapsed: boolean;
@@ -55,6 +56,7 @@ export function buildAgentPanelCommands({
 	setMode,
 	resetSelectionToFirst,
 	moveToGroupShortcut,
+	groupSettingsShortcut,
 	ungroupedCollapsed,
 	setUngroupedCollapsed,
 	bookmarksCollapsed,
@@ -85,19 +87,15 @@ export function buildAgentPanelCommands({
 		});
 	}
 
-	// The active agent's group, the one Rename Group acts on. A worktree group
-	// gets no Group Settings: its agents are made by create-worktree, which
-	// copies the parent agent and never opens the create form.
-	const activeGroup = activeSession?.groupId
-		? groups.find((g) => g.id === activeSession.groupId)
-		: undefined;
-	if (activeGroup && !isWorktreeGroup(activeGroup)) {
+	const settingsGroup = groupWithSettings(activeSession, groups);
+	if (settingsGroup) {
 		commands.push({
 			id: 'groupSettings',
 			label: 'Group Settings',
-			subtext: `Defaults for new agents in ${activeGroup.emoji} ${activeGroup.name}`,
+			shortcut: groupSettingsShortcut,
+			subtext: `Defaults for new agents in ${settingsGroup.emoji} ${settingsGroup.name}`,
 			action: () => {
-				getModalActions().openGroupSettings(activeGroup.id);
+				getModalActions().openGroupSettings(settingsGroup.id);
 				setQuickActionOpen(false);
 			},
 		});

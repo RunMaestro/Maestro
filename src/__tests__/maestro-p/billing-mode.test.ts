@@ -25,6 +25,9 @@ describe('showsApiUsageBilling', () => {
 		'',
 		// Prose that names the mode without the header's separator.
 		'Earlier this account was on API Usage Billing.',
+		// An option of claude's login dialog, not the mode it is in.
+		'    2. Anthropic Console account · API usage billing',
+		'2.AnthropicConsoleaccount·APIusagebilling',
 	])('ignores: %s', (text) => {
 		expect(showsApiUsageBilling(text)).toBe(false);
 	});

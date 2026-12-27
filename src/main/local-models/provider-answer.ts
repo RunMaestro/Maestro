@@ -1,6 +1,7 @@
 /**
- * One cheap, tool-less answer from a provider, for a Local Models task whose
- * Model Map slot is a provider (`runLocalTask` answered `use-provider`).
+ * One cheap, tool-less answer from a provider: for a Local Models task whose
+ * Model Map slot is a provider (`runLocalTask` answered `use-provider`), or for a
+ * job that always runs on the agent's own provider.
  *
  * The turn writes nothing: no tools, read-only, no tab and no transcript. A
  * provider that is missing, down, out of quota, or too slow is an ordinary
@@ -9,10 +10,15 @@
 
 import type Store from 'electron-store';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
-import { resolveTaskProvider } from '../../shared/local-models/model-map';
-import type { LocalModelAssignment, LocalModelTaskId } from '../../shared/local-models/tasks';
-import type { HostedStatelessHelper } from '../../shared/maestro-lib/agents/hosted-launch';
+import {
+	resolveSlotProvider,
+	resolveTaskProvider,
+	SESSION_PROVIDER_SLOT,
+} from '../../shared/local-models/model-map';
+import type {
+	ProviderAnswer,
+	ProviderAnswerRequest,
+} from '../../shared/maestro-lib/helpers/models';
 import { cheapTurnSettings, helperTurnChatModel } from '../../shared/modelTiers';
 import type { ToolType } from '../../shared/types';
 import type { AgentDetector } from '../agents';
@@ -30,31 +36,21 @@ export interface ProviderAnswerDependencies {
 	settingsStore: Store<MaestroSettings>;
 }
 
-export interface ProviderAnswerRequest {
-	taskId: LocalModelTaskId;
-	prompt: string;
-	/** The agent the answer is about. */
-	agentId: string;
-	launch: HelperTurnLaunch;
-	launchFeature: HostedStatelessHelper;
-	timeoutMs: number;
-	/** An agent's own choice for the task, in place of the stored assignment. */
-	assignment?: LocalModelAssignment;
-}
-
-export type ProviderAnswer = { ok: true; response: string } | { ok: false; reason: string };
+export type { ProviderAnswer, ProviderAnswerRequest };
 
 export async function answerOnProvider(
 	request: ProviderAnswerRequest,
 	deps: ProviderAnswerDependencies
 ): Promise<ProviderAnswer> {
 	const { launch, taskId, agentId } = request;
-	const provider = resolveTaskProvider(
-		settingsReader(deps.settingsStore),
-		taskId,
-		launch.agentType,
-		request.assignment
-	);
+	const provider = taskId
+		? resolveTaskProvider(
+				settingsReader(deps.settingsStore),
+				taskId,
+				launch.agentType,
+				request.assignment
+			)
+		: resolveSlotProvider(SESSION_PROVIDER_SLOT, launch.agentType);
 	const processManager = deps.getProcessManager();
 	const agentDetector = deps.getAgentDetector();
 	const agent = await agentDetector?.getAgent(provider.agentType);

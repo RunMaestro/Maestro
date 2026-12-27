@@ -93,6 +93,10 @@ function openLibrarySection(label: string) {
 describe('ModelsSettingsTab', () => {
 	beforeEach(() => {
 		installLocalStorageMock();
+		// Voice rows are listed only while A Cappella is on.
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, aCappella: true },
+		}));
 	});
 
 	it('names one sidebar row per detail panel, and opens on the Overview', () => {
@@ -240,6 +244,21 @@ describe('ModelsSettingsTab', () => {
 			'id',
 			'settings-models-library-tabpanel-engines'
 		);
+	});
+
+	it('leaves no voice row on Sources or System One while A Cappella is off', () => {
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, aCappella: false },
+		}));
+		const { container } = render(<Harness />);
+
+		openPanel('Sources');
+		expect(container.querySelector('[data-setting-id="local-models-endpoints"]')).not.toBeNull();
+		expect(container.querySelector('[data-setting-id="local-models-voice-studio"]')).toBeNull();
+
+		openPanel('System One');
+		expect(screen.getByTestId('local-models-task-cue-gate')).toBeInTheDocument();
+		expect(screen.queryByTestId('local-models-task-voice-routing')).toBeNull();
 	});
 
 	it('shows each section on its own panel without cloud-only or advanced sections in Sources', () => {

@@ -111,6 +111,7 @@ describe('update_session_config', () => {
 
 	/** A value each allowlisted key accepts. A key added to the allowlist without one fails the test below. */
 	const SAMPLE: Record<string, unknown> = {
+		autoDrive: { enabled: true, instructions: 'Say yes to a push.' },
 		nudgeMessage: 'keep going',
 		newSessionMessage: 'hello',
 		customPath: '/opt/bin/codex',
@@ -444,7 +445,12 @@ describe('import_agent queued messages', () => {
 			agents: {
 				import: async (input: unknown) => {
 					received = input;
-					return ok({ agentId: 'host-1', queued: 1, notices: ['one was not queued'] });
+					return ok({
+						agentId: 'host-1',
+						queued: 1,
+						notices: ['one was not queued'],
+						refusedQueue: [1],
+					});
 				},
 			},
 		} as unknown as MaestroClient;
@@ -463,6 +469,7 @@ describe('import_agent queued messages', () => {
 			sessionId: 'host-1',
 			queued: 1,
 			notices: ['one was not queued'],
+			refusedQueue: [1],
 		});
 		expect(received).toMatchObject({
 			agent: { name: 'A', provider: 'codex', cwd: '/w' },

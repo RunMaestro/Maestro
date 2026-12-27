@@ -78,6 +78,35 @@ describe('planRefusalSideStep', () => {
 		});
 	});
 
+	it("never trusts the turn's own provider to have a different default model", () => {
+		const slot = map({ type: 'provider', agentId: 'claude-code' });
+		for (const model of ['opus', 'haiku']) {
+			expect(planRefusalSideStep(slot, { provider: 'claude-code', model })).toMatchObject({
+				ok: false,
+				reason: 'same-model',
+				message: expect.stringMatching(/Claude Code's default model/),
+			});
+		}
+		// On a model source the turn never ran on the provider's default.
+		const runOn = { type: 'source', endpointId: 'ep', model: 'big:cloud' } as const;
+		expect(planRefusalSideStep(slot, { ...CLAUDE_OPUS, runOn }).ok).toBe(true);
+	});
+
+	it.each([
+		['opus', { reportedModel: 'claude-opus-5-6' }, false],
+		['opus[1m]', { reportedModel: 'claude-opus-5-6' }, false],
+		['claude-opus-5-6', { reportedModel: 'claude-opus-5-6' }, false],
+		['claude-opus-5-6', { model: 'opus', reportedModel: 'claude-opus-5-6' }, false],
+		['opus[1m]', { model: 'opus' }, false],
+		['sonnet', { reportedModel: 'claude-opus-5-6' }, true],
+		['claude-opus-5-5', { reportedModel: 'claude-opus-5-6' }, true],
+		// An older Opus picked by name is not the one the alias points at.
+		['opus', { model: 'claude-opus-5-5', reportedModel: 'claude-opus-5-5' }, true],
+	])('asking %s after a turn on %o: %s', (modelId, turn, ok) => {
+		const slot = map({ type: 'provider', agentId: 'claude-code', modelId });
+		expect(planRefusalSideStep(slot, { provider: 'claude-code', ...turn }).ok).toBe(ok);
+	});
+
 	it('refuses a harness that cannot run on a model source, and an unknown agent', () => {
 		expect(
 			planRefusalSideStep(map({ type: 'local', modelId: QWEN3_1_7B_ID }), { provider: 'grokk' })

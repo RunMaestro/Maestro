@@ -262,6 +262,45 @@ describe('group chat engine: observations of a running turn', () => {
 			);
 		});
 
+		it.each(['participant', 'moderator'] as const)(
+			'ignores a context window correction for a %s turn that was already counted',
+			async (role) => {
+				const processId = role === 'participant' ? participantProcess : moderatorProcess;
+				metrics.begin(processId, { toolType: 'omp' });
+				engine.usageReported(processId, usage());
+				await engine.drainUsageUpdates();
+				events.participantsChanged.mockClear();
+				events.moderatorUsage.mockClear();
+
+				engine.usageReported(
+					processId,
+					usage({
+						inputTokens: 0,
+						outputTokens: 0,
+						cacheReadInputTokens: 0,
+						cacheCreationInputTokens: 0,
+						totalCostUsd: 0,
+						contextWindow: 400000,
+						contextWindowCorrectionOnly: true,
+					})
+				);
+				await engine.drainUsageUpdates();
+
+				expect(events.participantsChanged).not.toHaveBeenCalled();
+				expect(events.moderatorUsage).not.toHaveBeenCalled();
+				if (role === 'participant') {
+					expect(await store.getParticipant(chat.id, 'TestAgent')).toMatchObject({
+						contextUsage: 1,
+						tokenCount: 1300,
+						totalCost: 0.05,
+					});
+				}
+				expect(
+					metrics.finish(chat.id, role === 'participant' ? 'TestAgent' : 'Moderator')
+				).toMatchObject({ tokenCount: 1800, cost: 0.05 });
+			}
+		);
+
 		it('ignores a process that is not a group chat', () => {
 			engine.usageReported('regular-session-123', usage());
 

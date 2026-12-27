@@ -19,6 +19,7 @@
  * dropped again) does.
  */
 
+import { isSshTransportError } from '../../shared/sshConnection';
 import { create } from 'zustand';
 
 import { outageCause, type SshReachabilityEvent } from '../../shared/sshConnection';
@@ -187,16 +188,7 @@ export function agentsStoppedBy(sessions: Session[], event: SshReachabilityEvent
 	return onRemote.filter((session) => outageScopeOf(session).hosted);
 }
 
-/**
- * Whether an agent error is ssh failing to reach its host, which the outage
- * dialog reports for every agent on that remote at once.
- */
-export function isSshTransportError(error: {
-	type: string;
-	sshRemoteId?: string;
-}): error is { type: 'network_error'; sshRemoteId: string } {
-	return error.type === 'network_error' && Boolean(error.sshRemoteId);
-}
+export { isSshTransportError };
 
 /**
  * Settle whether `remoteId` is down before deciding to show a per-agent error.

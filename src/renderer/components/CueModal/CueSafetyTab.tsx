@@ -46,6 +46,7 @@ import type {
 import type { Theme } from '../../types';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isCoarsePointer } from '../../utils/touch';
+import { groupOpenQuarantines } from '../../utils/cueQuarantine';
 import { pendingCueEscalations } from '../../utils/cueSafetyAttention';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
@@ -220,10 +221,7 @@ function CueSafetyTabInner({
 		[waivers, nowMs]
 	);
 
-	const activeSusFactorBlocks = useMemo(
-		() => susFactorBlocks.filter((b) => !b.allowed && !b.dismissed),
-		[susFactorBlocks]
-	);
+	const quarantineGroups = useMemo(() => groupOpenQuarantines(susFactorBlocks), [susFactorBlocks]);
 
 	const presetOptions = useMemo<ReadonlyArray<SegmentedOption<CueBoundaryPreset>>>(() => {
 		const maxRank = PRESET_ORDER[enterpriseMaxPreset];
@@ -307,19 +305,20 @@ function CueSafetyTabInner({
 		});
 	}, [webDesktop, runAction, onRevokeAllWaivers]);
 
-	const handleDismissSusFactor = useCallback(
-		(block: CueSusFactorBlock) => {
+	const handleDismissQuarantine = useCallback(
+		(key: string, blocks: CueSusFactorBlock[]) => {
 			if (webDesktop) return;
-			void runAction(
-				`sf-dismiss:${block.subscriptionId}:${block.contentHash}`,
-				'Failed to dismiss the quarantined event',
-				() =>
-					onDismissSusFactorBlock({
+			const failureMessage = 'Failed to dismiss the quarantined event';
+			void runAction(key, failureMessage, async () => {
+				for (const block of blocks) {
+					const result = await onDismissSusFactorBlock({
 						subscriptionId: block.subscriptionId,
 						contentHash: block.contentHash,
 						reason: 'Dismissed from Cue Safety Quarantine',
-					})
-			);
+					});
+					if (!result.ok) throw new Error(result.error ?? failureMessage);
+				}
+			});
 		},
 		[webDesktop, runAction, onDismissSusFactorBlock]
 	);
@@ -451,13 +450,13 @@ function CueSafetyTabInner({
 				webDesktop={webDesktop}
 				buttonClass={btnClass}
 				escalations={pendingEscalations}
-				susFactorBlocks={activeSusFactorBlocks}
+				quarantineGroups={quarantineGroups}
 				showFailOpen={susFactorFailOpen && !failOpenAcknowledged}
 				busyKey={busyKey}
 				onReviewEscalation={onReviewEscalation}
 				onKeepEscalationBlocked={handleKeepEscalationBlocked}
 				onAllowSusFactorBlock={onAllowSusFactorBlock}
-				onDismissSusFactorBlock={handleDismissSusFactor}
+				onDismissQuarantine={handleDismissQuarantine}
 				onSwitchToBalanced={() => void handleSelectPreset('balanced')}
 				onAcceptFailOpen={() => onAcknowledgeFailOpen?.()}
 				webDesktopOverride={webDesktopOverride}

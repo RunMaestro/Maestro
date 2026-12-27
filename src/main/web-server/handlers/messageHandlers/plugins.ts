@@ -42,7 +42,8 @@ import type { WebClient, WebClientMessage, MessageHandlerContext } from './types
  * Core tools come first, and only for the agent the bridge's run proof names
  * (today the token proxy's retrieve tool, for an agent with retrieval in
  * effect). They do not depend on the plugins flag. When one is offered the
- * reply also carries the MCP server's `instructions`.
+ * reply also carries the MCP server's `instructions`. A core-tools proof (an
+ * Auto Run task, a synopsis) is listed no plugin tool.
  */
 export async function handlePluginsListTools(
 	ctx: MessageHandlerContext,
@@ -50,8 +51,9 @@ export async function handlePluginsListTools(
 	message: WebClientMessage
 ): Promise<void> {
 	const callerAgentId = Object.prototype.hasOwnProperty.call(message, 'runToken')
-		? pluginToolRunIdentity.resolve(message.runToken).callerAgentId
+		? pluginToolRunIdentity.resolveCoreToolsCaller(message.runToken)
 		: null;
+	const coreToolsOnly = pluginToolRunIdentity.isCoreToolsOnly(message.runToken);
 	let core: CoreBridgeOffer = { tools: [] };
 	try {
 		core = await coreBridgeToolsFor(callerAgentId);
@@ -67,7 +69,7 @@ export async function handlePluginsListTools(
 		description: string;
 		inputSchema: Record<string, unknown>;
 	}> = [];
-	if (manager && isPluginsFeatureEnabled()) {
+	if (manager && isPluginsFeatureEnabled() && !coreToolsOnly) {
 		try {
 			tools = manager.getContributions().tools.map((t) => ({
 				name: t.id.replace(/\//g, '__').replace(/[^a-zA-Z0-9_-]/g, '_'),
@@ -288,7 +290,9 @@ export async function handlePluginsCallTool(
 		if (isCoreBridgeToolId(toolId)) {
 			// A core tool runs fixed host code and needs no plugin. It answers only
 			// the agent the run proof names, and only while that agent is offered it.
-			const callerAgentId = verified ? pluginToolRunIdentity.resolve(runProof).callerAgentId : null;
+			const callerAgentId = verified
+				? pluginToolRunIdentity.resolveCoreToolsCaller(runProof)
+				: null;
 			const offer = await coreBridgeToolsFor(callerAgentId);
 			if (!offer.tools.some((tool) => tool.toolId === toolId)) {
 				respond({ ok: false, error: verified ? 'PLUGIN_DENIED' : `Unknown tool: ${toolId}` });
@@ -299,6 +303,10 @@ export async function handlePluginsCallTool(
 			respond(
 				result.ok ? { ok: true, result: result.text } : { ok: false, toolError: result.error }
 			);
+			return;
+		}
+		if (pluginToolRunIdentity.isCoreToolsOnly(runProof)) {
+			respond({ ok: false, error: 'PLUGIN_DENIED' });
 			return;
 		}
 		const manager = getActivePluginManager();

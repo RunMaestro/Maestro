@@ -90,6 +90,17 @@ const DEFAULT_DUCK_GAIN = 0.2;
 /** Ramp for the duck and for its restore. Fast enough to feel instant, slow enough not to click. */
 const DEFAULT_DUCK_RAMP_MS = 60;
 
+/**
+ * How long after the microphone opens a voice cannot cut a reply off.
+ *
+ * A device opened while Maestro is already talking hears Maestro first: the echo
+ * canceller has had no time to learn the speaker, and the detector has just
+ * measured its noise floor against that echo. In the field every such opening was
+ * read as the user interrupting, 0.34 to 0.45 s in. After this the detector
+ * starts again, on the canceller's settled output.
+ */
+const MIC_SETTLE_MS = 1_000;
+
 /** Dropped frames between warnings: 500 frames is 10 s of audio going nowhere. */
 const DROP_LOG_INTERVAL = 500;
 
@@ -305,6 +316,10 @@ export class AudioPipeline {
 	private wordCheck: WordCheck | null = null;
 	/** Utterances the recogniser is still finishing. It cannot read a new one meanwhile. */
 	private settling = 0;
+	/** Frames since the microphone opened, up to {@link MIC_SETTLE_MS} worth. */
+	private framesSinceOpen = 0;
+	/** The host is playing something, whatever the session is doing. */
+	private playbackActive = false;
 	private stats = emptyStats();
 
 	constructor(options: AudioPipelineOptions) {
@@ -325,6 +340,11 @@ export class AudioPipeline {
 	/** Frames of audio the pre-roll can hold. Zero disables it. */
 	get preRollCapacity(): number {
 		return this.preRoll.capacity;
+	}
+
+	/** Speech handed to the host is still being heard. */
+	get isPlaybackActive(): boolean {
+		return this.playbackActive;
 	}
 
 	getStats(): AudioPipelineStats {
@@ -420,6 +440,9 @@ export class AudioPipeline {
 			case 'capture-start':
 				this.resetRun();
 				break;
+			case 'playback-state':
+				this.playbackActive = status.playing;
+				break;
 			case 'capture-stop':
 			case 'mic-error':
 				this.logDropSummary();
@@ -483,10 +506,21 @@ export class AudioPipeline {
 			if (this.ducked) this.setDuck(false);
 			return;
 		}
+		if (this.isMicSettling()) return;
 		// The session accepts this only when Force Send is on and delivery was
 		// acknowledged. The same pre-roll replay preserves the first word.
 		if (this.lastState === 'dispatching' && result.event?.type === 'speech-start') {
 			this.bargeIn();
+			return;
+		}
+		// Speech is handed to the host faster than it is heard, so the session is
+		// often listening again with the end of the reply still playing. Talking
+		// over that end silences it; the floor is already the user's.
+		if (this.lastState === 'listening' && this.playbackActive) {
+			if (result.event?.type === 'speech-start') {
+				this.options.sendCommand({ kind: 'flush' });
+				this.ducked = false;
+			} else if (this.ducked) this.setDuck(false);
 			return;
 		}
 		if (this.lastState !== 'speaking') {
@@ -506,6 +540,16 @@ export class AudioPipeline {
 		}
 
 		if (result.candidate !== this.ducked) this.setDuck(result.candidate);
+	}
+
+	/** True while a reply is playing into a microphone that has only just opened. */
+	private isMicSettling(): boolean {
+		const needed = Math.round(MIC_SETTLE_MS / this.frameMs);
+		if (this.framesSinceOpen >= needed) return false;
+		this.framesSinceOpen += 1;
+		if (this.lastState !== 'speaking') return false;
+		if (this.framesSinceOpen === needed) this.vad.reset();
+		return true;
 	}
 
 	/**
@@ -799,6 +843,7 @@ export class AudioPipeline {
 		this.lastState = this.options.session.getState();
 		this.lookGeneration += 1;
 		this.wordCheck = null;
+		this.framesSinceOpen = 0;
 		this.stats = emptyStats();
 	}
 }

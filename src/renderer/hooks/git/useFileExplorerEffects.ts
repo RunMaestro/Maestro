@@ -33,6 +33,7 @@ import {
 	openFolderInFileManager,
 	resolveOpenSource,
 } from '../../services/fileActions';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 // ============================================================================
 // Dependencies interface
@@ -63,6 +64,7 @@ export interface UseFileExplorerEffectsDeps {
 			content: string;
 			sshRemoteId?: string;
 			lastModified?: number;
+			pendingScrollToHeading?: string;
 		},
 		options?: { openInNewTab?: boolean; targetSessionId?: string }
 	) => void;
@@ -76,10 +78,7 @@ export interface UseFileExplorerEffectsReturn {
 	/** Stable file tree reference (prevents re-renders) */
 	stableFileTree: FileNode[];
 	/** Handle click on [[wiki]] links and file paths in markdown */
-	handleMainPanelFileClick: (
-		relativePath: string,
-		options?: { openInNewTab?: boolean }
-	) => Promise<void>;
+	handleMainPanelFileClick: (relativePath: string, options?: FileLinkClickOptions) => Promise<void>;
 }
 
 // ============================================================================
@@ -154,7 +153,7 @@ export function useFileExplorerEffects(
 	// ====================================================================
 
 	const handleMainPanelFileClick = useCallback(
-		async (relativePath: string, options?: { openInNewTab?: boolean }) => {
+		async (relativePath: string, options?: FileLinkClickOptions) => {
 			const currentSession = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
 			if (!currentSession) return;
 			const fullPath = resolveFileReference(currentSession.fullPath, relativePath);
@@ -197,6 +196,7 @@ export function useFileExplorerEffects(
 						content,
 						sshRemoteId: source.sshRemoteId,
 						lastModified,
+						pendingScrollToHeading: options?.heading,
 					},
 					{ openInNewTab: options?.openInNewTab ?? false }
 				);

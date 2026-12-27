@@ -72,44 +72,7 @@ export async function mapWithConcurrency<T, R>(
 	return results;
 }
 
-/**
- * An async semaphore: at most `max` tasks hold a slot at once, and the rest
- * wait in arrival order. Use it where the work arrives over time (a request per
- * call) rather than as one list, which {@link mapWithConcurrency} covers.
- */
-export class ConcurrencyLimiter {
-	private inFlight = 0;
-	private readonly waiters: Array<() => void> = [];
-
-	constructor(private readonly max: number) {}
-
-	async acquire(): Promise<void> {
-		if (this.inFlight < this.max) {
-			this.inFlight++;
-			return;
-		}
-		await new Promise<void>((resolve) => {
-			this.waiters.push(resolve);
-		});
-		this.inFlight++;
-	}
-
-	release(): void {
-		this.inFlight--;
-		const next = this.waiters.shift();
-		if (next) next();
-	}
-
-	/** Run `task` once a slot is free, and free the slot when it settles. */
-	async run<T>(task: () => Promise<T>): Promise<T> {
-		await this.acquire();
-		try {
-			return await task();
-		} finally {
-			this.release();
-		}
-	}
-}
+export { ConcurrencyLimiter } from '../../shared/concurrencyLimiter';
 
 /**
  * Yield to the event loop once. Long synchronous work in the main process (a

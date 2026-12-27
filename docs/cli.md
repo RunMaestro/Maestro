@@ -276,6 +276,7 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 | `-t, --tab <id>`                 | Target an existing tab by id (from a previous `dispatch`). Mutually exclusive with `--new-tab`                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `-f, --force`                    | Write into a tab that is itself mid-turn (two answers interleave in one conversation). Gated by `allowConcurrentSend`; errors with code `FORCE_NOT_ALLOWED`. An idle tab of a busy agent needs no `--force`. Cannot be combined with `--new-tab`                                                                                                                                                                                                                                                                                           |
 | `--if-last-message <message-id>` | Deliver only if this is still the tab's last message and no turn is running. Requires `-t`. Cannot be combined with `--new-tab`, `--queue`, `--held`, `-f` or `--shell`                                                                                                                                                                                                                                                                                                                                                                    |
+| `--unless-auto-drive`            | Send only if Auto Drive is off for the agent. Otherwise nothing is sent and the code is `AUTO_DRIVE_ON`. For an answer to a finished turn, which Auto Drive would answer too. Cannot be combined with `--queue`, `--held` or `--shell`.                                                                                                                                                                                                                                                                                                    |
 | `--routing <mode>`               | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
 
 #### Answer one specific message
@@ -289,7 +290,7 @@ maestro-cli dispatch <agent-id> "Yes, use the first one" --tab <tab-id> --if-las
 
 If the tab has a newer message, or a turn is running in it, nothing is sent and the command exits 1 with code `LAST_MESSAGE_CHANGED`. The app makes this check in the same step that writes the prompt into the tab, so there is no gap to poll across. Two sends that answer the same message cannot both land. A hosted agent runs on another machine that cannot make this check, so a guarded send to one is refused with `UNSUPPORTED`.
 
-Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `CALLER_RUN_UNAVAILABLE`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `LAST_MESSAGE_CHANGED`, `UNSUPPORTED` (the running app is older than `--if-last-message`, or the agent is hosted), `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
+Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `CALLER_RUN_UNAVAILABLE`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `LAST_MESSAGE_CHANGED`, `AUTO_DRIVE_ON`, `UNSUPPORTED` (the running app is older than `--if-last-message`, or the agent is hosted), `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
 
 ### Run a Shell Command in an AI Chat (`dispatch --shell`)
 
@@ -779,7 +780,7 @@ maestro-cli update-agent <agent-id> --gateway-url none
 
 # Or use Maestro's own proxy: off | passthrough | compress | compress-early (it sets the gateway URL for you)
 maestro-cli update-agent <agent-id> --proxy-mode compress
-maestro-cli update-agent <agent-id> --proxy-retrieval on  # let the model read back a shortened block (compress modes only)
+maestro-cli update-agent <agent-id> --proxy-retrieval off # do not let the model read back a shortened block (on by default)
 maestro-cli models proxy status              # what it carried, saved, and shortened
 maestro-cli models proxy block <hash>        # a diff of one block it shortened
 maestro-cli models proxy cache prune         # prune the compression cache now
@@ -927,7 +928,7 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--json`                                | Machine-readable JSON output                                                                                                                                                                    | -       |
 | `--gateway-url <url\|none>`             | Local Models gateway: a proxy this agent's provider traffic goes through. `none` clears                                                                                                         | -       |
 | `--proxy-mode <mode>`                   | [Maestro's own proxy](/local-models#the-maestro-proxy) for this agent: `off`, `passthrough`, `compress` or `compress-early`. Not with `--gateway-url`                                           | -       |
-| `--proxy-retrieval <on\|off>`           | Whether the model may ask the proxy for the original lines of a block it shortened. Compress modes only; turned off with the proxy                                                              | -       |
+| `--proxy-retrieval <on\|off>`           | Whether the model may ask the proxy for the original lines of a block it shortened (default `on`). Used only in the compress modes                                                              | -       |
 | `--model-source <target>`               | [Model source](/local-models#model-source): `provider` (clears a target), or `<source id>:<model>` on a Local Models source                                                                     | -       |
 | `--model-source-context <tokens>`       | Context size for the model source (at least 40960). Alone, it changes the current target's context                                                                                              | -       |
 | `--tier <tier=target>`                  | Where a `low`, `medium` or `high` task of this agent launches (repeatable): `low=<source id>:<model>`, `high=provider:<model>`, `medium=provider`, or `low=default` to follow the harness again | -       |
@@ -1295,6 +1296,9 @@ It reads only these places: the agent's project root (the instruction files, `.m
 | Set the proxy default for every agent           | `settings set defaultTokenProxyMode off\|passthrough\|compress\|compress-early` (agents that follow it move; overrides keep theirs)                          |
 | See what the other models did (Usage Dashboard) | `stats models [--range day\|week\|month\|quarter\|year\|all] [--json]` (see [What the Other Models Did](#what-the-other-models-did-stats-models))            |
 | Check the semantic index                        | `models index`                                                                                                                                               |
+| See what the semantic index holds               | `models index storage`                                                                                                                                       |
+| List the indexed sources                        | `models index browse --source history`                                                                                                                       |
+| Clear the semantic index                        | `models index clear`                                                                                                                                         |
 | Index Cue runs for Semantic search              | `settings set semanticIndexCue true\|false`                                                                                                                  |
 | Search past work by meaning                     | `search "<query>" --semantic` (see [Searching Past Work](#searching-past-work-search))                                                                       |
 | Change where model files come from              | `models config show`, `models config set download-base <url\|default>`                                                                                       |
@@ -2129,6 +2133,8 @@ maestro-cli dataview query "People/Pedram Amini.md"            # every dataview 
 maestro-cli dataview query notes/today.md --block 2 --json     # only the 2nd dataview block
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'  # an ad-hoc query
 maestro-cli dataview eval notes/today.md '= this.file.name'    # an inline expression
+maestro-cli dataview rendered notes/today.md --json            # when its blocks were last rendered, and if that is current
+maestro-cli dataview refresh notes/today.md                    # render every block of the note again in the app
 maestro-cli dataview tasks --due overdue --sort priority      # the vault's tasks, as in the Tasks window
 maestro-cli dataview index status                              # every open vault index
 maestro-cli dataview index status ~/Vault --json
@@ -2140,9 +2146,11 @@ maestro-cli dataview trusted --json                            # the trusted vau
 
 `--block <n>` counts `dataview` fences only, from 1. A note's agent is the agent whose folder holds it; pass `--agent <id>` to choose one, and to name the SSH remote for `index status` and `index rebuild`. Tables fit the terminal width; `--json` prints the full result, with links as objects and dates as ISO strings. A `dataviewjs` block prints `DataviewJS renders in the desktop app only` and exits `2`; a bad `--block` or a note no agent owns also exits `2`, and a query error exits `1`.
 
+`rendered` and `refresh` are the **Dataview** time in File Preview and the button beside it. `refresh` has the app render the note's `dataview`, `tasks`, and `dataviewjs` blocks again, whatever is cached; the note need not be open. A script runs only where the note may already run it. It exits `1` and names each block that did not render.
+
 `tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 
-`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
+`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script itself. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
 
 ### Quick Chat
 
@@ -2456,6 +2464,9 @@ maestro-cli open delegation-graph --group <group-id>
 
 # Open Group Settings for one group (the dialog behind group-settings)
 maestro-cli open group-settings --group <group-id>
+
+# What a continuation of an agent's open tab would have to keep
+maestro-cli open continuity-preview --agent <agent-id>
 
 # Open it on its Lifecycle tab (the Onboarding and Offboarding prompts)
 maestro-cli open group-settings --group <group-id> --tab lifecycle
@@ -2882,7 +2893,7 @@ Both commands support `--json` for scripting. Toasts respect the user's notifica
 | Open mic, wake word, or push-to-talk           | `voice listen-mode open\|wake-word\|push-to-talk`                                                                                                   |
 | Re-aim, change the pause, volume, mute         | `voice scope conductor\|agent\|tab [--agent <id>] [--tab <id>]`, `voice wait [<ms>\|default]`, `voice volume <0.1-1>`, `voice mute`, `voice unmute` |
 | Choose the microphone                          | `voice input list`, `voice input set <device-id>\|default`                                                                                          |
-| Choose providers and the voice                 | `voice providers list\|set <slot> <id>`, `voice voices list\|set <id>\|preview [<id>]`                                                              |
+| Choose providers and the voice                 | `voice providers list\|set <slot> <id>`, `voice voices list\|studio\|set <id>\|preview [<id>]`                                                      |
 | Store a cloud key                              | `voice credentials list\|set\|test\|clear <service>` (`openai`, `elevenlabs`, `anthropic`)                                                          |
 | Manage paired devices                          | `voice devices list\|rename\|revoke\|forget\|revoke-all\|disconnect\|discovery\|test-connection\|turn-credential`                                   |
 | Set the models local voice needs               | `voice setup [--download]`, or `open voice-setup` for the **Set up voice** dialog                                                                   |
@@ -2908,7 +2919,8 @@ maestro-cli voice start --agent <agent-id> --document docs/plan.md
 A session needs a person at the microphone, so an agent drives voice for the user, not instead of them. Notes:
 
 - **One session, one window.** `voice start` opens the HUD in the window you are looking at. `voice start --quick-chat` opens the Quick Chat window instead and locks the session to its chat, so `voice scope` is refused for it.
-- **With voice switched off**, `status`, `stop`, `self-test`, `input`, every `credentials` verb, and every `devices` verb still work, so a stuck session can always be ended and a key or a phone removed. The others refuse with _A Cappella is switched off. Turn it on with "maestro-cli encore enable aCappella", or in Settings > Plugins._ `voice providers set`, `voice voices set`, and `voice wake-phrase` still write the settings file and say _Saved. The running app was not told (...); it applies at the next start._
+- **With voice switched off**, only the verbs that end or remove something work, so a stuck session can always be ended and a key or a phone removed: `stop`, `credentials list` and `clear`, `devices list`, `revoke`, `revoke-all`, `forget`, `disconnect`, `discovery`, and `turn-credential status` and `clear`, and `wake list`, `stop`, and `remove`. The others refuse with _A Cappella is switched off. Turn it on with "maestro-cli encore enable aCappella", or in Settings > Plugins._
+- **With voice on and the app closed**, `voice providers set`, `voice voices set`, and `voice wake-phrase` write the settings file and say _Saved. The running app was not told (...); it applies at the next start._
 - **A missing capability is refused by name.** If a model is not installed or a provider is not set up, `voice start` says which slot and how to fix it (`voice setup --download`, `voice credentials set`). It never switches to a cloud provider you did not choose.
 - **A document session** (`voice start --document <path>`) needs `--agent` and takes no `--tab`; otherwise it refuses with `--document needs --agent <id> (the agent the document is discussed with) and no --tab.` The spoken turns land in the same conversation as the file preview's [document chat](./general-usage#chatting-with-a-document). The chat panel itself has no verb yet: `open-file <path>` opens the preview, and you type into the panel in the app.
 - **Push-to-talk has no "hold" on the command line.** `listen on` is the press, `listen off` (with `--send` to send what was said) is the release.
@@ -3268,7 +3280,28 @@ Cue drains the way [`cue engine start`](/maestro-cue-server#stop) does. On the f
 
 ### `host status`
 
-Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, and the Cue state. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say).
+Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, the Cue state, and whether the host answers with Auto Drive. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say).
+
+| Flag                | Description                        | Default                       |
+| ------------------- | ---------------------------------- | ----------------------------- |
+| `--data-dir <path>` | Maestro data directory             | resolved like the desktop app |
+| `--dev`             | Use the development data directory | -                             |
+| `--json`            | Output as JSON (for scripting)     | -                             |
+
+### `host auto-drive`
+
+`host auto-drive [on|off]` shows or sets whether this host answers finished turns itself with [Auto Drive](/general-usage#auto-drive), while no desktop is connected. It is off by default: each answer starts another turn, and nobody may be watching. A running host follows the change at once.
+
+The switch only says who answers. Each agent still needs Auto Drive of its own on this host, so run `update-agent` on the host's machine:
+
+```bash
+maestro-cli update-agent <agent-id> --auto-drive "Say yes to a commit. Never push."
+maestro-cli host auto-drive on
+```
+
+- **The model must be a provider.** A headless host has no local models or endpoints. If the Auto Drive task is set to one of those, the turn waits for you and the host's log says why.
+- **One answer per turn.** While the host answers for an agent, a connected Maestro leaves that agent's turns to it. A Maestro older than this feature does not know that and may answer too, so update both.
+- **Problems go to the host's log**, not to a notification. The limit on messages in a row is the same as on the desktop.
 
 | Flag                | Description                        | Default                       |
 | ------------------- | ---------------------------------- | ----------------------------- |

@@ -50,6 +50,11 @@ export const SKETCH_COMMAND_ACTIONS = [
 	'open',
 	'rename',
 	'delete',
+	'close',
+	'rename-tab',
+	'delete-elements',
+	'clear',
+	'load',
 	'read',
 	'export',
 	'screening-consent',
@@ -185,6 +190,21 @@ export interface ExportedSketch {
 }
 
 /** `owner`: the sign-in state, and for `register` what the server did with the email. */
+/** `sketch close` and `sketch rename-tab`: the tab acted on, null when none was open. */
+export interface SketchTabCommandResult {
+	record: SketchRecord;
+	tabId: string | null;
+}
+
+/** What `sketch delete-elements`, `clear` and `load` did. */
+export interface SketchSceneEditResult {
+	record: SketchRecord;
+	/** The elements deleted, or the ones a file brought in. */
+	elements: { id: string; type: string }[];
+	/** Named ids the drawing does not hold. */
+	missing: string[];
+}
+
 export interface SketchOwnerCommandResult {
 	status: SketchOwnerStatus;
 	email?: 'sent' | 'already-confirmed';
@@ -282,7 +302,32 @@ export type SketchRendererRequest =
 			name: string;
 			/** Leave the active agent and tab alone (`--background`). */
 			background: boolean;
+			/** Show the tab's Collaborate panel too (`--collaborate`). */
+			collaborate?: boolean;
 	  }
+	| {
+			/** Close the sketch's tab, as the chip's close button does. The drawing stays. */
+			action: 'closeTab';
+			sessionId: string;
+			sketchId: string;
+	  }
+	| {
+			/** Rename the sketch's tab, as the chip's rename does. The sketch keeps its own name. */
+			action: 'renameTab';
+			sessionId: string;
+			sketchId: string;
+			name: string;
+	  }
+	| {
+			/** Change the drawing from outside the canvas, for `maestro-cli`. */
+			action: 'editScene';
+			sketchId: string;
+			edit: SketchSceneEdit;
+			/** The agent that asked, stamped on the change. Absent: the conductor. */
+			agent?: { id: string; name: string };
+	  }
+	/** List every text in a drawing file, for main to screen. Changes nothing. */
+	| { action: 'readFileTexts'; file: SketchLoadFile }
 	| { action: 'export'; format: SketchImageFormat; scene: SketchScene }
 	| {
 			/**
@@ -402,6 +447,38 @@ export interface SketchElementPatch {
 	props: Record<string, unknown>;
 }
 
+/**
+ * A change `maestro-cli` makes to a drawing: delete a flagged element (the
+ * Collaborate panel), or the canvas menu's Clear canvas and Open file.
+ */
+export type SketchSceneEdit =
+	| { op: 'delete'; elementIds: string[] }
+	| { op: 'clear' }
+	/**
+	 * Replace the drawing with a file's. `texts`, for an agent caller, are the
+	 * file's texts after main's outbound screen, in the order `readFileTexts`
+	 * listed them.
+	 */
+	| ({ op: 'load'; texts?: string[] } & SketchLoadFile);
+
+/** A drawing file as Excalidraw's loader takes it. `data` is base64. */
+export interface SketchLoadFile {
+	fileName: string;
+	mimeType: string;
+	data: string;
+}
+
+/**
+ * The files Excalidraw's own Open reads a drawing from, by extension. A PNG or
+ * SVG works only when it was exported with its scene embedded.
+ */
+export const SKETCH_LOAD_MIME_TYPES: Readonly<Record<string, string>> = {
+	excalidraw: 'application/json',
+	json: 'application/json',
+	svg: 'image/svg+xml',
+	png: 'image/png',
+};
+
 /** An agent's change to a live session (T5-T8, T11, T12). */
 export type SketchAgentWrite =
 	| {
@@ -462,8 +539,10 @@ export type SketchRendererResult =
 			file?: SketchExportFile;
 			/** `readSession`: null when no session is open and `open` was false. */
 			session?: SketchSessionSnapshot | null;
-			/** `agentWrite`. */
+			/** `agentWrite` and `editScene`. */
 			write?: SketchAgentWriteResult;
+			/** `readFileTexts`. */
+			texts?: string[];
 			/** `convertMermaid`. */
 			skeletons?: SketchElementSkeleton[];
 			/** `snapshotScene`. */
@@ -486,6 +565,10 @@ function isExportFile(value: unknown): value is SketchExportFile {
 		(file.encoding === 'utf8' || file.encoding === 'base64') &&
 		typeof file.data === 'string'
 	);
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -584,6 +667,7 @@ export function normalizeSketchRendererResult(raw: unknown): SketchRendererResul
 		...(isExportFile(reply.file) ? { file: reply.file } : {}),
 		...(session !== undefined ? { session } : {}),
 		...(write ? { write } : {}),
+		...(isStringArray(reply.texts) ? { texts: reply.texts } : {}),
 		...(skeletons ? { skeletons } : {}),
 		...(snapshot ? { snapshot } : {}),
 		...(botRequests ? { botRequests } : {}),

@@ -1,3 +1,4 @@
+import { groupWithSettings } from '../../../shared/types';
 import { useEffect, useRef, useState } from 'react';
 import type { Session, AITab } from '../../types';
 import { moveActiveUnifiedTabToEdge, toggleReadOnlyModeFields } from '../../utils/tabHelpers';
@@ -7,7 +8,7 @@ import {
 	resolveModelEffortTabId,
 	resolveTabRefRenameValue,
 } from '../../utils/panelLayout';
-import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
+import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { createSketchInSession } from '../../services/sketchTabs';
@@ -855,6 +856,17 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('delegationGraph');
 				trackShortcut('openDelegationGraph');
+			} else if (ctx.isShortcut(e, 'openGroupSettings')) {
+				e.preventDefault();
+				const group = groupWithSettings(activeSession, useSessionStore.getState().groups);
+				if (group) {
+					getModalActions().openGroupSettings(group.id);
+					trackShortcut('openGroupSettings');
+				}
+			} else if (ctx.isShortcut(e, 'openVoiceSetup') && ctx.encoreFeatures?.aCappella) {
+				e.preventDefault();
+				getModalActions().setVoiceSetupOpen(true);
+				trackShortcut('openVoiceSetup');
 			} else if (ctx.isShortcut(e, 'sendAllDrafts')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('draftMessages');
@@ -962,6 +974,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					ctx.setGroupChatRightTab('history');
 				} else {
 					ctx.handleSetActiveRightTab('history');
+					// The tab may be the active one already, with the focus elsewhere.
+					ctx.rightPanelRef?.current?.focusView('history');
 				}
 				ctx.setActiveFocus('right');
 				trackShortcut('goToHistory');
@@ -970,6 +984,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (useSettingsStore.getState().autoRunDisabled) return;
 				ctx.setRightPanelOpen(true);
 				ctx.handleSetActiveRightTab('autorun');
+				ctx.rightPanelRef?.current?.focusView('autorun');
 				ctx.setActiveFocus('right');
 				trackShortcut('goToAutoRun');
 			} else if (ctx.isShortcut(e, 'fuzzyFileSearch')) {
@@ -1186,6 +1201,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('accountSwitcher');
 				trackShortcut('switchAccount');
+			} else if (ctx.isShortcut(e, 'signInEverywhere') && !isWebDesktop()) {
+				e.preventDefault();
+				useModalStore.getState().openModal('signInEverywhere');
+				trackShortcut('signInEverywhere');
 			} else if (ctx.isShortcut(e, 'processMonitor')) {
 				e.preventDefault();
 				ctx.setProcessMonitorOpen(true);

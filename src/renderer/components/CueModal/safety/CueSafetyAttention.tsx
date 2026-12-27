@@ -5,61 +5,42 @@
  * options are. Three kinds of item land here:
  * - a parked run (runtime escalation): Review & Allow in the escalation drawer,
  *   or keep it blocked right from the card;
- * - an event the prompt-injection screen blocked, or held because nothing
- *   could score it: allow it once, or dismiss it;
+ * - a text the prompt-injection screen blocked, or held because nothing could
+ *   score it, with every automation it was held back from: allow it once, or
+ *   dismiss it (`CueQuarantineCard`);
  * - the SusFactor fail-open posture (only while SusFactor is in force): switch
  *   it off, or accept the risk.
  */
 
 import { memo, useState } from 'react';
-import {
-	AlertTriangle,
-	ChevronDown,
-	ChevronRight,
-	ShieldAlert,
-	ShieldCheck,
-	Square,
-} from 'lucide-react';
+import { AlertTriangle, ShieldCheck, Square } from 'lucide-react';
 import type {
 	CuePendingEscalationSummary,
 	CuePolicyViolation,
 } from '../../../../shared/cue/policy-contracts';
-import {
-	asRecord,
-	extractGitHubScorableText,
-	extractWebhookScorableText,
-	isCueGitHubEventType,
-} from '../../../../shared/cue/outside-text';
 import { getCuePolicyRule } from '../../../../shared/cue/policy-registry';
 import type { CueSusFactorBlock } from '../../../../main/cue/cue-db';
 import type { CueSusFactorActionResult } from '../../../../main/cue/policy/cue-policy-runtime';
 import type { CueSusFactorAllowRequest } from '../../../../main/preload/cuePolicy';
 import { formatRelativeTime } from '../../../../shared/formatters';
 import type { Theme } from '../../../types';
+import {
+	leadQuarantineBlock,
+	quarantineText,
+	readQuarantineDetails,
+	type CueQuarantineGroup,
+} from '../../../utils/cueQuarantine';
+import { revealHiddenCharacters } from '../../../../shared/stringUtils';
 import { Spinner } from '../../ui/Spinner';
 import { CuePolicyRiskModal } from '../policy/CuePolicyRiskModal';
 import { formatRemainingTtl, formatSusFactorScore } from '../policy/policyUiHelpers';
-import { CopyCliButton, CuePolicyTierBadge, getPolicyTierMeta, useExpandableSet } from '../shared';
+import { CuePolicyTierBadge, getPolicyTierMeta, useExpandableSet } from '../shared';
+import { CueQuarantineCard } from './CueQuarantineCard';
+import { CueSafetyCardLine } from './CueSafetyCardLine';
 
 /** The rule's plain title, falling back to its id for a rule this build does not know. */
 export function cuePolicyTitle(policyId: string): string {
 	return getCuePolicyRule(policyId)?.title ?? policyId;
-}
-
-/** The text the screen read: every outside piece of the event, in full. */
-function quarantinedText(block: CueSusFactorBlock): string {
-	try {
-		const parsed = JSON.parse(block.eventJson) as Record<string, unknown>;
-		const payload = asRecord(parsed.payload) ?? parsed;
-		const text = isCueGitHubEventType(block.eventType)
-			? extractGitHubScorableText(payload)
-			: block.eventType === 'webhook.received'
-				? extractWebhookScorableText(payload)
-				: '';
-		return text.trim() || JSON.stringify(payload, null, 2);
-	} catch {
-		return block.eventJson || block.itemRef;
-	}
 }
 
 /** Why the event is here, in one or two sentences. */
@@ -116,8 +97,8 @@ export interface CueSafetyAttentionProps {
 	buttonClass: string;
 	/** Pending escalations, most severe first. */
 	escalations: CuePendingEscalationSummary[];
-	/** Quarantined deliveries that are neither allowed nor dismissed. */
-	susFactorBlocks: CueSusFactorBlock[];
+	/** Quarantined texts with a delivery that is neither allowed nor dismissed. */
+	quarantineGroups: CueQuarantineGroup[];
 	/** True while the fail-open warning is open (active and not accepted). */
 	showFailOpen: boolean;
 	/** Key of the action in flight, shared with the rest of the tab. */
@@ -125,23 +106,11 @@ export interface CueSafetyAttentionProps {
 	onReviewEscalation: (escalationId: string) => void;
 	onKeepEscalationBlocked: (escalation: CuePendingEscalationSummary) => void;
 	onAllowSusFactorBlock: (input: CueSusFactorAllowRequest) => Promise<CueSusFactorActionResult>;
-	onDismissSusFactorBlock: (block: CueSusFactorBlock) => void;
+	/** Dismiss these blocks as one action, reported busy under `busyKey`. */
+	onDismissQuarantine: (busyKey: string, blocks: CueSusFactorBlock[]) => void;
 	onSwitchToBalanced: () => void;
 	onAcceptFailOpen: () => void;
 	webDesktopOverride?: boolean;
-}
-
-function CardLine({ theme, label, text }: { theme: Theme; label: string; text: string }) {
-	return (
-		<div className="flex gap-2 text-xs">
-			<span className="shrink-0 w-24 font-medium" style={{ color: theme.colors.textDim }}>
-				{label}
-			</span>
-			<span className="min-w-0" style={{ color: theme.colors.textMain }}>
-				{text}
-			</span>
-		</div>
-	);
 }
 
 function CueSafetyAttentionInner({
@@ -150,21 +119,21 @@ function CueSafetyAttentionInner({
 	webDesktop,
 	buttonClass,
 	escalations,
-	susFactorBlocks,
+	quarantineGroups,
 	showFailOpen,
 	busyKey,
 	onReviewEscalation,
 	onKeepEscalationBlocked,
 	onAllowSusFactorBlock,
-	onDismissSusFactorBlock,
+	onDismissQuarantine,
 	onSwitchToBalanced,
 	onAcceptFailOpen,
 	webDesktopOverride,
 }: CueSafetyAttentionProps) {
-	const { expanded: expandedBlockKeys, toggle: toggleBlockRow } = useExpandableSet();
+	const { expanded: expandedQuarantines, toggle: toggleQuarantine } = useExpandableSet();
 	const [reviewingBlock, setReviewingBlock] = useState<CueSusFactorBlock | null>(null);
 
-	const total = escalations.length + susFactorBlocks.length + (showFailOpen ? 1 : 0);
+	const total = escalations.length + quarantineGroups.length + (showFailOpen ? 1 : 0);
 	const primaryButton = `${buttonClass} inline-flex items-center gap-1 rounded font-semibold transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`;
 	const secondaryButton = `${buttonClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`;
 	const secondaryStyle = {
@@ -172,7 +141,6 @@ function CueSafetyAttentionInner({
 		borderColor: theme.colors.border,
 		color: theme.colors.textMain,
 	};
-	const desktopOnlyTitle = 'Grant on Desktop or via local maestro-cli';
 
 	return (
 		<section className="space-y-2.5" aria-label="Needs a decision">
@@ -240,20 +208,18 @@ function CueSafetyAttentionInner({
 								</div>
 
 								<div className="space-y-1">
-									<CardLine theme={theme} label="Why" text={violation.message} />
+									<CueSafetyCardLine theme={theme} label="Why">
+										{violation.message}
+									</CueSafetyCardLine>
 									{violation.blastRadius.summary && (
-										<CardLine
-											theme={theme}
-											label="If you allow it"
-											text={violation.blastRadius.summary}
-										/>
+										<CueSafetyCardLine theme={theme} label="If you allow it">
+											{violation.blastRadius.summary}
+										</CueSafetyCardLine>
 									)}
 									{violation.remediation.summary && (
-										<CardLine
-											theme={theme}
-											label="Safer option"
-											text={violation.remediation.summary}
-										/>
+										<CueSafetyCardLine theme={theme} label="Safer option">
+											{violation.remediation.summary}
+										</CueSafetyCardLine>
 									)}
 								</div>
 
@@ -298,121 +264,22 @@ function CueSafetyAttentionInner({
 						);
 					})}
 
-					{susFactorBlocks.map((block) => {
-						const key = `${block.subscriptionId}:${block.contentHash}`;
-						const isExpanded = expandedBlockKeys.has(key);
-						const snippet = quarantinedText(block);
-						const cliCmd = quarantineAllowCommand(block);
-						const isHeld = block.outcome === 'held';
-						const isDismissing = busyKey === `sf-dismiss:${key}`;
-						return (
-							<div
-								key={key}
-								className="rounded-lg border px-3.5 py-3 space-y-2 text-xs"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: `${theme.colors.warning}60`,
-								}}
-								data-testid={`susfactor-block-${block.contentHash}`}
-							>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div className="flex flex-wrap items-center gap-2 min-w-0">
-										<span
-											className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold shrink-0"
-											style={{
-												backgroundColor: `${theme.colors.warning}18`,
-												color: theme.colors.warning,
-											}}
-										>
-											<ShieldAlert className="w-3 h-3" aria-hidden="true" />
-											{isHeld ? 'HELD' : 'QUARANTINED'}
-										</span>
-										<span
-											className="text-sm font-semibold"
-											style={{ color: theme.colors.textMain }}
-										>
-											{block.itemRef} was held back from &ldquo;{block.subscriptionName}&rdquo;
-										</span>
-									</div>
-									<span
-										className="text-2xs tabular-nums shrink-0"
-										style={{ color: theme.colors.textDim }}
-									>
-										{formatRelativeTime(block.blockedAt)}
-									</span>
-								</div>
-
-								<CardLine theme={theme} label="Why" text={describeQuarantine(block)} />
-
-								<div>
-									<button
-										type="button"
-										aria-expanded={isExpanded}
-										onClick={() => toggleBlockRow(key)}
-										className="inline-flex items-center gap-1 text-2xs font-medium cursor-pointer select-none"
-										style={{ color: theme.colors.textDim }}
-									>
-										{isExpanded ? (
-											<ChevronDown className="w-3 h-3" />
-										) : (
-											<ChevronRight className="w-3 h-3" />
-										)}
-										{isExpanded ? 'Hide the text' : 'Read the text'}
-									</button>
-									{isExpanded ? (
-										<pre
-											className="mt-1.5 rounded p-2 font-mono text-2xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto"
-											style={{
-												backgroundColor: theme.colors.bgMain,
-												color: theme.colors.textMain,
-											}}
-										>
-											{snippet}
-										</pre>
-									) : (
-										<div
-											className="mt-1 truncate font-mono text-2xs"
-											style={{ color: theme.colors.textDim }}
-										>
-											&ldquo;{snippet.slice(0, 140)}&rdquo;
-										</div>
-									)}
-								</div>
-
-								<div className="flex flex-wrap items-center gap-1.5 select-none">
-									<button
-										type="button"
-										disabled={webDesktop || busyKey !== null}
-										onClick={() => setReviewingBlock(block)}
-										className={primaryButton}
-										style={{
-											backgroundColor: theme.colors.accent,
-											color: theme.colors.accentForeground,
-										}}
-										title={
-											webDesktop ? desktopOnlyTitle : 'Inspect full blast radius and allow once'
-										}
-										data-testid={`susfactor-allow-${block.contentHash}`}
-									>
-										Allow Once...
-									</button>
-									<button
-										type="button"
-										disabled={webDesktop || busyKey !== null}
-										onClick={() => onDismissSusFactorBlock(block)}
-										className={secondaryButton}
-										style={secondaryStyle}
-										title={webDesktop ? desktopOnlyTitle : 'Keep it blocked and clear it from here'}
-										data-testid={`susfactor-dismiss-${block.contentHash}`}
-									>
-										{isDismissing && <Spinner size={12} decorative />}
-										Dismiss
-									</button>
-									{webDesktop && <CopyCliButton command={cliCmd} theme={theme} size="2xs" />}
-								</div>
-							</div>
-						);
-					})}
+					{quarantineGroups.map((group) => (
+						<CueQuarantineCard
+							key={group.key}
+							theme={theme}
+							group={group}
+							why={describeQuarantine(leadQuarantineBlock(group))}
+							expanded={expandedQuarantines.has(group.key)}
+							onToggleExpanded={() => toggleQuarantine(group.key)}
+							webDesktop={webDesktop}
+							buttonClass={buttonClass}
+							busyKey={busyKey}
+							allowCommand={quarantineAllowCommand}
+							onAllow={setReviewingBlock}
+							onDismiss={onDismissQuarantine}
+						/>
+					))}
 
 					{showFailOpen && (
 						<div
@@ -439,16 +306,13 @@ function CueSafetyAttentionInner({
 									External events run without a SusFactor verdict
 								</span>
 							</div>
-							<CardLine
-								theme={theme}
-								label="Why"
-								text="Your preset lets an external trigger (a pull request, an issue, a webhook) run when SusFactor cannot answer."
-							/>
-							<CardLine
-								theme={theme}
-								label="Safer option"
-								text="Balanced pauses those events and asks you instead."
-							/>
+							<CueSafetyCardLine theme={theme} label="Why">
+								Your preset lets an external trigger (a pull request, an issue, a webhook) run when
+								SusFactor cannot answer.
+							</CueSafetyCardLine>
+							<CueSafetyCardLine theme={theme} label="Safer option">
+								Balanced pauses those events and asks you instead.
+							</CueSafetyCardLine>
 							{!webDesktop && (
 								<div className="flex flex-wrap items-center gap-1.5 select-none">
 									<button
@@ -492,7 +356,8 @@ function CueSafetyAttentionInner({
 						score: reviewingBlock.score,
 						threshold: reviewingBlock.threshold,
 						detectorSource: reviewingBlock.eventType,
-						snippet: quarantinedText(reviewingBlock),
+						snippet: revealHiddenCharacters(quarantineText(readQuarantineDetails(reviewingBlock)))
+							.text,
 					}}
 					webDesktopOverride={webDesktopOverride}
 					onConfirm={async (requests) => {

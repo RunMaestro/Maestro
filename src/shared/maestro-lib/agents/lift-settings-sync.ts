@@ -162,6 +162,8 @@ export interface LiftSyncPlan {
 	baseline: LiftSyncBaseline;
 	/** Each pushed field's local value (what the host should end at) and the host's value now. */
 	pushed: Record<string, { local: SyncValue; host: SyncValue }>;
+	/** The fields compared here and found equal. A field that was not compared is not listed. */
+	same: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -579,6 +581,11 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 		scope: 'machine',
 		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
 	},
+	// Never sent from here. `maestro-cli` beside a host sets the host's own.
+	autoDrive: {
+		scope: 'personal',
+		why: 'Your standing answers: this Maestro reads the reply when a turn ends on the host, on a model it can reach, and answers for you.',
+	},
 	additionalDirectories: {
 		scope: 'shared',
 		why: 'What the provider on the host may reach; the host leaves out a directory it does not have.',
@@ -666,10 +673,6 @@ export type NotYetSyncedSetting = keyof typeof HOSTED_SETTINGS_NOT_YET_SYNCED;
  * a hosted agent with their scope, so a person knows the host does not use them.
  */
 export const CONDUCTOR_ONLY_SETTINGS = {
-	autoDrive: {
-		scope: 'personal',
-		why: 'Your standing answers: this Maestro reads the reply when a turn ends on the host, on a model it can reach, and answers for you.',
-	},
 	gatewayUrl: {
 		scope: 'machine',
 		why: 'A Local Models gateway is a server address as this machine reaches it.',
@@ -990,6 +993,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	const pushed: LiftSyncPlan['pushed'] = {};
 	const pull: LiftSyncPull = { agent: {}, env: {}, tabs: {} };
 	const conflicts: LiftSyncConflict[] = [];
+	const same: string[] = [];
 	/** Fields never compared before whose missing value is known to be "unset", not a difference. */
 	const added = new Set<string>();
 	/**
@@ -1017,6 +1021,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 		const resolution = resolutions[id];
 		if (l === r && !(resolution?.take === 'value' && resolution.value !== l)) {
 			values[id] = toStored(l);
+			same.push(id);
 			return { decision: 'same', value: l };
 		}
 		const known = prior !== undefined && (id in prior.values || added.has(id));
@@ -1198,7 +1203,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 		}
 	}
 
-	return { pushes, pull, pulls, conflicts, baseline: { values, envKeys }, pushed };
+	return { pushes, pull, pulls, conflicts, baseline: { values, envKeys }, pushed, same };
 }
 
 /**

@@ -1061,7 +1061,7 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 - **A question**, a choice, a request for approval, or an agent that says it is waiting for you.
 - **Work your instructions act on without a question**, such as "when you open a pull request, ask for a review".
 
-**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own model reads them once and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
+**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own provider reads them once on its cheap model and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
 
 | Instructions                            | What the model reads                                                          |
 | --------------------------------------- | ----------------------------------------------------------------------------- |
@@ -1070,8 +1070,9 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 | "If you hit a simple error, try again." | Replies that report an error, and questions about trying again.               |
 | "When you finish, run the tests."       | Every reply, because any of them may be finished work. This is the slow case. |
 
+- The provider writes the filter whatever your [Model Map](./local-models#model-map) says, because the local models tested on this job did not write one that passes. It is one short turn each time the text changes, plus up to two more if the first does not pass, and it spends that provider's tokens. The model that reads your replies does not change.
 - The filter belongs to the exact text. Change the instructions and the agent writes another. Agents with the same instructions share one.
-- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the model is down, there is no filter.
+- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the provider is down, there is no filter, and **Reply filter** says why.
 - With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
 - A reply in a language other than English goes to the model if the check cannot read it.
 - **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
@@ -1105,7 +1106,9 @@ A clear limit works better than a mood. The model can check "less than $5" again
 
 Auto Drive does not run on a turn that failed or that you stopped, in Auto Run, in the wizard, in a document or Sketch Book chat, or on a consult's answer to another agent. It also does not run for `maestro-cli send` and Cue runs, which have no tab.
 
-**SSH and hosted agents** work the same way. The Maestro you set it in reads the reply and sends the answer, so it can use a local model on that computer, and it has to be running with the agent connected. The setting is yours alone: another person driving the same hosted agent has their own. If both of you turn it on for one agent, both may answer. When the host is a Maestro desktop with its own Auto Drive on the agent, the host answers and yours stays quiet. A host on an older Maestro has to be updated first.
+**Auto Drive or [Pianola](./pianola)?** Use Auto Drive to keep one agent moving with answers you write in plain sentences. Use Pianola to run a team of agents with rules, task plans, and a decision log. If both cover the same agent, Auto Drive does the replying when a turn ends; Pianola only logs the question and tells you.
+
+**SSH and hosted agents** work the same way. The Maestro you set it in reads the reply and sends the answer, so it can use a local model on that computer, and it has to be running with the agent connected. The setting is yours alone: another person driving the same hosted agent has their own. If both of you turn it on for one agent, both may answer. When the host is a Maestro desktop with its own Auto Drive on the agent, the host answers and yours stays quiet. A headless host (`maestro-cli host`) answers only when you turn that on with [`maestro-cli host auto-drive on`](/cli#host-auto-drive). A host on an older Maestro has to be updated first.
 
 From the CLI:
 

@@ -23,6 +23,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { isWindowsBusyRefusal } from './crossProcessLock';
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_STALE_MS = 30_000;
@@ -60,7 +61,8 @@ function isStale(lockDir: string, staleMs: number): boolean {
 /**
  * Run `fn` while holding the exclusive lock at `lockDir`. Releases the lock
  * even if `fn` throws. Throws if the lock cannot be acquired within the
- * timeout, without running `fn`.
+ * timeout, without running `fn`. On Windows a lock directory that is still being
+ * deleted refuses the create; that counts as held, and is the error thrown if it lasts.
  *
  * The parent of `lockDir` must exist: creating it is the caller's decision,
  * because for some callers a missing data directory is an error to report
@@ -84,10 +86,11 @@ export function withDirectoryLock<T>(
 			fs.mkdirSync(lockDir);
 			break;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+			const refused = isWindowsBusyRefusal(error);
+			if (!refused && (error as NodeJS.ErrnoException).code !== 'EEXIST') {
 				throw error;
 			}
-			if (isStale(lockDir, staleMs)) {
+			if (!refused && isStale(lockDir, staleMs)) {
 				try {
 					fs.rmSync(lockDir, { recursive: true, force: true });
 				} catch {
@@ -96,6 +99,7 @@ export function withDirectoryLock<T>(
 				continue;
 			}
 			if (Date.now() >= deadline) {
+				if (refused) throw error;
 				throw new Error(`${options.label ?? lockDir} lock timeout after ${timeoutMs}ms`);
 			}
 			sleepSync(RETRY_INTERVAL_MS);

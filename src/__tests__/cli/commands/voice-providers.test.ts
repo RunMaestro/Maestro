@@ -48,6 +48,7 @@ import {
 	voiceVoicesList,
 	voiceVoicesPreview,
 	voiceVoicesSet,
+	voiceVoicesStudio,
 	voiceWakePhraseClear,
 	voiceWakePhraseList,
 	voiceWakePhraseSet,
@@ -275,6 +276,20 @@ describe('voice provider, voice, credential and wake phrase commands', () => {
 
 			expect(printed()).toContain('  af_heart  Heart');
 			expect(printed()).toContain('* am_adam  Adam');
+		});
+
+		it('says whether VoiceStudio answers, and the voices it offers', async () => {
+			const baseUrl = 'http://127.0.0.1:3900';
+			mockBridge(() =>
+				ok({ baseUrl, status: { connected: true, profiles: [{ id: 'p1', name: 'Pat' }] } })
+			);
+			await voiceVoicesStudio({});
+			expect(printed()).toContain(`connected at ${baseUrl}`);
+			expect(printed()).toContain('Pat');
+
+			mockBridge(() => ok({ baseUrl, status: { connected: false, message: 'No answer.' } }));
+			await voiceVoicesStudio({});
+			expect(printed()).toContain('not connected');
 		});
 
 		it('picks a voice the provider offers, then tells the app', async () => {

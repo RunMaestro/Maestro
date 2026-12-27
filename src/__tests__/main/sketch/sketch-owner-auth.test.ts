@@ -45,6 +45,7 @@ vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({ get: () => settings.value }),
 }));
 
+import { encoreDisabledMessage } from '../../../shared/encoreFeatureDefaults';
 import {
 	configuredSketchServerUrl,
 	createSketchOwnerAuth,
@@ -106,7 +107,9 @@ describe('sketch owner auth', () => {
 		await fs.rm(dataDir, { recursive: true, force: true });
 	});
 
-	function harness(options: { seal?: ReturnType<typeof fakeSeal> } = {}): Harness {
+	function harness(
+		options: { seal?: ReturnType<typeof fakeSeal>; isEnabled?: () => boolean } = {}
+	): Harness {
 		const clock = { now: 1_000_000 };
 		const server = { url: SKETCH_DEFAULT_SERVER_URL };
 		const requestTimes: Harness['requestTimes'] = [];
@@ -127,6 +130,7 @@ describe('sketch owner auth', () => {
 				clock.now += ms;
 			},
 			newClientToken: () => `client-token-${++tokens}-${'x'.repeat(32)}`,
+			isEnabled: () => options.isEnabled?.() ?? true,
 		};
 		return {
 			auth: createSketchOwnerAuth(deps),
@@ -381,6 +385,20 @@ describe('sketch owner auth', () => {
 			await expect(h.auth.pollStatus({ signal: controller.signal })).rejects.toMatchObject({
 				code: 'aborted',
 			});
+		});
+
+		it('stops asking when Sketch Book is switched off', async () => {
+			let enabled = true;
+			const h = harness({ isEnabled: () => enabled });
+			await h.auth.register(EMAIL);
+			const asked = h.request.mock.calls.length;
+			h.respond.mockImplementation(async () => {
+				enabled = false;
+				return json({ status: 'pending' });
+			});
+
+			await expect(h.auth.pollStatus()).rejects.toThrow(encoreDisabledMessage('sketchBook'));
+			expect(h.request.mock.calls.length).toBe(asked + 1);
 		});
 
 		it('shares one poll between callers without a signal, then starts a fresh one', async () => {

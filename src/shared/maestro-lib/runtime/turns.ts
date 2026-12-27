@@ -145,6 +145,8 @@ import { createRuntimeSteering, type SteeredTurnHandle } from './steering';
 import type { DataDirVerdict } from './data-dir-lock';
 import type { ProcessRegistry } from './processes';
 import { createSshRemoteStore } from './ssh-store';
+import { createRuntimeHelperModels } from './helper-models';
+import type { HelperModels } from '../helpers/models';
 import { createTurnRetries, retryEndedText, retryWaitingText } from './turn-retries';
 import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 
@@ -219,8 +221,12 @@ export interface RuntimeTurns {
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
 	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
 	readonly agentRuns: AgentRunLedger;
+	/** One short answer from a provider's cheap model, for Maestro itself. */
+	readonly helperModels: HelperModels;
 	/** The agent's tabs whose failed turn this host retries (`AITabRecord.retryPending`). */
 	retryingTabs(agentId: string): ReadonlySet<string>;
+	/** A turn runs, or a message waits, on the tab. */
+	isTabBusy(agentId: string, tabId: string): boolean;
 	/** Take up the messages the last host left waiting. Once, when everything a turn needs is up. */
 	restore(): Promise<void>;
 	/** Settles when what waits is on disk. */
@@ -317,7 +323,11 @@ function asPersonsMessage(item: TurnItem): TurnItem {
 }
 
 /** An agent and one of its tabs as one provider runs them: `provider`, else the one the tab is on. */
-function projectTurnRecords(record: AgentRecord, tabRecord: AITabRecord, provider?: ToolType) {
+export function projectTurnRecords(
+	record: AgentRecord,
+	tabRecord: AITabRecord,
+	provider?: ToolType
+) {
 	return projectTabProvider(
 		{
 			...record,
@@ -1782,7 +1792,14 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		sideQuestions: { ask: sideQuestions.ask },
 		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
+		helperModels: createRuntimeHelperModels({ paths, repository, registry, host, deps }),
 		retryingTabs: (agentId) => retries.tabs(agentId),
+		isTabBusy: (agentId, tabId) => {
+			const queue = queues.get(agentId);
+			return (
+				!!queue && (queue.isTabBusy(tabId) || queue.items().some((item) => item.tabId === tabId))
+			);
+		},
 		restore: async () => {
 			const saved = await waiting.load();
 			// In one step from here: a turn that starts meanwhile must not save a half restored queue.

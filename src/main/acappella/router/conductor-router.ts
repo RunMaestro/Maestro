@@ -26,6 +26,7 @@
  * subsystem is built to prevent, wearing a different hat.
  */
 
+import { prioritizeRoster } from '../../../shared/acappella/roster-priority';
 import type { RosterAgent } from '../../../shared/acappella/protocol';
 import type {
 	BrainProvider,
@@ -221,7 +222,14 @@ async function enrichContext(
 			...context,
 			// Only the shortlisted prior tabs, plus everything still open: a model
 			// handed sixty topic lines picks the one it saw most recently.
-			roster: narrowRosterForRecall(restoredRoster, candidates),
+			// The agents this can be about come first: a Brain reads only so many, and
+			// the question asked below the confidence threshold names the first two.
+			roster: prioritizeRoster(narrowRosterForRecall(restoredRoster, candidates), {
+				utterance: `${context.clarification?.utterance ?? ''} ${input}`,
+				activeAgentSessionId,
+				defaultAgentSessionId: context.defaultAgentSessionId,
+				recallAgentSessionIds: candidates.map((candidate) => candidate.agentSessionId),
+			}),
 			activeAgentSessionId,
 		},
 		candidates,
@@ -275,6 +283,8 @@ function applyConfidencePolicy(
 	defaultAgentId: string | null = null
 ): RouteDecision {
 	if (isClarification(decision) || decision.confidence >= threshold) return decision;
+	// Maestro's own to carry out: there is no agent to choose between.
+	if (decision.intent === 'operate') return decision;
 
 	const question = buildDisambiguation(decision, roster, candidates, defaultAgentId);
 	if (!question) return decision;
@@ -308,6 +318,8 @@ function buildDisambiguation(
 	// No evidence for an agent means no meaningful pair of alternatives.
 	const chosen = roster.find((agent) => agent.sessionId === targetId);
 	if (!chosen) return defaultAgentId ? null : 'Which agent or tab should take that?';
+	// The roster is in order of what the request can be about (`prioritizeRoster`),
+	// so the first one left is the likeliest alternative, not an arbitrary agent.
 	const other = roster.find((agent) => agent.sessionId !== chosen.sessionId);
 	if (!other) return null;
 

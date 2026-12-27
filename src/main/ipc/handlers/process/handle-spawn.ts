@@ -28,6 +28,7 @@ import type { PluginToolRunProofFile } from '../../../plugins/plugin-tool-run-pr
 import { PluginAuthorityError } from '../../../plugins/plugin-authority';
 import { generateUUID } from '../../../../shared/uuid';
 import {
+	PLUGIN_TOOL_RUN_LIMITS,
 	pluginToolRunIdentity,
 	createPluginRunProofFile,
 	removePluginRunProofFile,
@@ -83,7 +84,10 @@ import {
 	type GrokNativeCommandRefusal,
 } from '../../../../shared/maestro-lib/grok/acp-turn';
 import { GROK_ACP_PORT_SUPPORT } from '../../../../shared/maestro-lib/grok/route';
-import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import {
+	encoreDisabledMessage,
+	isEncoreFeatureEnabled,
+} from '../../../../shared/encoreFeatureDefaults';
 import {
 	isWorkbenchNativeHarness,
 	OMP_WORKBENCH_SETTINGS_KEY,
@@ -651,6 +655,11 @@ async function handleProcessSpawnImpl(
 	// A Sketch Book restricted turn on a provider with its own recipe (Claude
 	// Code): the recipe replaces the read-only args, and custom args and
 	// Additional Directories stay off (sketch-restricted-launch.ts).
+	// Refused, not run in some other read-only mode: a guest's request approved
+	// before Sketch Book was switched off must not start a turn after it.
+	if (config.sketchRestricted && !isEncoreFeatureEnabled(deps.settingsStore, 'sketchBook')) {
+		throw new Error(encoreDisabledMessage('sketchBook'));
+	}
 	const sketchRestricted = await resolveSketchRestrictedLaunch({
 		sketchRestricted: config.sketchRestricted,
 		readOnly: isReadOnly,
@@ -848,7 +857,7 @@ async function handleProcessSpawnImpl(
 	const mcpBridgeReachable = mcpCap?.verified === true && !config.sessionSshRemoteConfig?.enabled;
 	// The token proxy launch binding that says this launch was given the
 	// `retrieve_compressed_original` tool, so its `compress-early` requests may
-	// be decided with the lossy `full` profile. Registered only for a launch
+	// be decided with the lossy `retrievable` profile. Registered only for a launch
 	// whose bridge carries the tool, and released with the run proofs (exit,
 	// refusal, failed spawn), so a binding never outlives the tool it proves.
 	let tokenProxyLaunch: { gatewayUrl: string; release: () => void } | undefined;
@@ -923,14 +932,14 @@ async function handleProcessSpawnImpl(
 		// An agent with retrieval in effect gets the retrieve tool on the MCP
 		// bridge (below), and this launch is bound to the proxy so it knows the
 		// model can ask for an original. The binding needs a running proxy, and
-		// it must be in the base URL the plan hands the process. The bridge's run
-		// proof names `baseSessionId`, so the gateway agent must be that agent
-		// (an Auto Run task or a synopsis spawns under another id and gets no
-		// bridge). A model source takes the gateway's place: nothing to bind.
+		// it must be in the base URL the plan hands the process. An Auto Run task
+		// and a synopsis are bound like a typed turn: a synopsis resumes the
+		// conversation, and one shortened differently from the turn before it would
+		// miss the provider's cache for all of it. A model source takes the
+		// gateway's place: nothing to bind.
 		if (
 			launchGatewayUrl &&
 			mcpBridgeReachable &&
-			gatewayAgentId === baseSessionId &&
 			preparedRunOn.kind !== 'ready' &&
 			(await agentHasTokenProxyRetrieval(gatewayAgentId)) &&
 			(await ensureTokenProxyForGateway(launchGatewayUrl)).ok
@@ -1091,8 +1100,8 @@ async function handleProcessSpawnImpl(
 	// and tell it its own id (MAESTRO_AGENT_ID) so it never acts on itself.
 	// Injected into effectiveCustomEnvVars so it flows through both the local
 	// and SSH env-merge paths below.
-	const callerAgentExists = () =>
-		getStoredSessions().some((session) => session?.id === baseSessionId);
+	const callerAgentExists = (agentId = baseSessionId) =>
+		getStoredSessions().some((session) => session?.id === agentId);
 	const isPianolaSession = isPianolaEnabled(encoreFeatures) && storedAgent?.isPianola === true;
 	if (isPianolaSession) {
 		effectiveCustomEnvVars = {
@@ -1301,26 +1310,35 @@ async function handleProcessSpawnImpl(
 	// The MCP bridge carries plugin tools (Plugins on, at least one tool) and
 	// the core retrieve tool (a launch bound above). With retrieval alone,
 	// `tools/list` answers that one tool. Neither: no bridge arguments at all.
+	// An Auto Run task or a synopsis (its process id is not the agent's) gets a
+	// proof for the core tool alone, so it gains no plugin tool from this.
 	if (mcpCap && mcpBridgeReachable && !mcpProblem) {
 		const mcpTools = isPluginsFeatureEnabled()
 			? (getActivePluginManager()?.getContributions().tools ?? [])
 			: [];
-		if ((mcpTools.length > 0 || tokenProxyLaunch) && callerAgentExists()) {
-			pluginRunToken = pluginToolRunIdentity.issue(
-				baseSessionId,
-				undefined,
-				undefined,
-				config.querySource !== 'user'
-			);
+		const bridgeAgentId = tokenProxyLaunch ? gatewayAgentId : baseSessionId;
+		if ((mcpTools.length > 0 || tokenProxyLaunch) && callerAgentExists(bridgeAgentId)) {
+			// A launch bound for retrieval reads excerpts until it exits, so its
+			// proof must not run out in the middle of a long turn.
+			const proofTtlMs = tokenProxyLaunch ? PLUGIN_TOOL_RUN_LIMITS.maxTtlMs : undefined;
+			pluginRunToken =
+				bridgeAgentId === baseSessionId
+					? pluginToolRunIdentity.issue(
+							baseSessionId,
+							proofTtlMs,
+							undefined,
+							config.querySource !== 'user'
+						)
+					: pluginToolRunIdentity.issueCoreTools(bridgeAgentId);
 			try {
-				pluginRunProofFile = createPluginRunProofFile(pluginRunToken);
+				pluginRunProofFile = createPluginRunProofFile(pluginRunToken, proofTtlMs);
 			} catch (error) {
 				cleanupRunProofs();
 				throw error;
 			}
 			const mcpSpec = {
 				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', baseSessionId],
+				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', bridgeAgentId],
 				env: {
 					ELECTRON_RUN_AS_NODE: '1',
 					MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,

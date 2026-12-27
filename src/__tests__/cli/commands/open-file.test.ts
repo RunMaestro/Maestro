@@ -9,13 +9,15 @@
  * - Error handling when Maestro app is not running
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as path from 'path';
 
 // Mock fs
 vi.mock('fs', () => ({
 	existsSync: vi.fn(),
+	readFileSync: vi.fn(),
+	statSync: vi.fn(() => ({ isDirectory: () => false })),
 }));
 
 // Mock maestro-client
@@ -40,7 +42,7 @@ vi.mock('../../../cli/services/storage', () => ({
 
 import { openFile } from '../../../cli/commands/open-file';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 
 describe('open-file command', () => {
 	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
@@ -307,5 +309,67 @@ describe('open-file command', () => {
 			expect.stringContaining('Session not found')
 		);
 		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	describe('--heading', () => {
+		const note = '/home/user/project/notes.md';
+		let sent: Array<Record<string, unknown>>;
+
+		beforeEach(() => {
+			sent = [];
+			vi.mocked(existsSync).mockReturnValue(true);
+			vi.mocked(readFileSync).mockReturnValue('# Notes\n\n## Install Steps\n');
+			spies.processExitSpy.mockImplementation((code?: unknown) => {
+				throw new Error(`exit ${code}`);
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({
+					sendCommand: vi.fn().mockImplementation((msg) => {
+						sent.push(msg);
+						return Promise.resolve({ type: 'open_file_tab_result', success: true });
+					}),
+				} as never)
+			);
+		});
+
+		it.each(['Install Steps', '## Install Steps', 'install-steps'])('sends %s', async (heading) => {
+			await openFile(note, { agent: 'session-123', heading });
+			expect(sent[0].heading).toBe(heading);
+		});
+
+		it('omits the field when the flag is absent', async () => {
+			await openFile(note, { agent: 'session-123' });
+			expect(sent[0]).not.toHaveProperty('heading');
+		});
+
+		it('fails instead of opening at the top when the file has no such heading', async () => {
+			await expect(openFile(note, { agent: 'session-123', heading: 'Nope' })).rejects.toThrow(
+				'exit 1'
+			);
+			expect(sent).toHaveLength(0);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('No heading "Nope"')
+			);
+		});
+
+		it('asks for the Document Chat panel with --chat, on a file with text in the foreground', async () => {
+			await openFile(note, { agent: 'agent-1', chat: true });
+			expect(sent[0]).toMatchObject({ documentChat: true });
+
+			await expect(
+				openFile('/home/user/a.png', { agent: 'agent-1', chat: true })
+			).rejects.toThrow();
+			await expect(
+				openFile(note, { agent: 'agent-1', chat: true, background: true })
+			).rejects.toThrow();
+			expect(sent).toHaveLength(1);
+		});
+
+		it('refuses a file that is not markdown', async () => {
+			await expect(
+				openFile('/home/user/project/a.ts', { agent: 'session-123', heading: 'x' })
+			).rejects.toThrow('exit 1');
+			expect(sent).toHaveLength(0);
+		});
 	});
 });

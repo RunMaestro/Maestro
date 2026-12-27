@@ -100,8 +100,9 @@ export function AutoDriveFilterView({ theme, agent, instructions }: AutoDriveFil
 				)}
 			</div>
 			<p>
-				The agent writes this from your instructions. The Auto Drive model reads only the replies it
-				lets through: a question you may have answered here, or work you act on without one.
+				The agent&apos;s provider writes this from your instructions, on its cheap model. The Auto
+				Drive model reads only the replies it lets through: a question you may have answered here,
+				or work you act on without one.
 			</p>
 			{!isSaved && <p>Save to have the agent write a filter for the new text.</p>}
 			{state && <p>{describeAutoDriveFilterState(state)}</p>}

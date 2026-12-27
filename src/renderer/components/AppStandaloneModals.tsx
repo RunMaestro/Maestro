@@ -10,6 +10,7 @@ import {
 	selectModalData,
 } from '../stores/modalStore';
 import { DraftMessagesModalHost } from './DraftMessagesModal';
+import { SignInEverywhereModalHost } from './SignInEverywhereModal';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
@@ -542,6 +543,7 @@ function AppStandaloneModalsInner({
 				<NotificationCenterHost theme={theme} />
 			)}
 			<DraftMessagesModalHost theme={theme} />
+			<SignInEverywhereModalHost theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
 				errorFallback={

@@ -11,11 +11,16 @@ import { VoiceStudioClient } from '../../../acappella/providers/local/voice-stud
 import {
 	readVoiceStudioConfig,
 	voiceStudioConfigProblem,
+	type VoiceStudioConfig,
+	type VoiceStudioStatus,
 } from '../../../../shared/acappella/voice-studio';
 import { withIpcErrorLogging } from '../../../utils/ipcHandler';
 import { getSessionsStore } from '../../../stores/getters';
+import { isAssignedToSystemOne } from '../../../local-models/task-router';
+import { PRIMARY_AGENT_SETTING_KEY } from '../../../../shared/primaryAgent';
 import { correctSpeechVocabulary } from '../../../local-models/speech-vocabulary';
 import {
+	createSystemOneAddressedJudge,
 	createSystemOneThoughtJudge,
 	withSystemOneRouting,
 } from '../../../acappella/providers/system-one-brain';
@@ -48,6 +53,7 @@ import type {
 	NavigateResult,
 	PaletteCommandInfo,
 } from '../../../../shared/interfaceNavigation';
+import type { WorkspaceOverview } from '../../../../shared/workspaceOverview';
 import type { VoiceSayResult } from '../../../../shared/acappella/voice-control';
 import { createAgentOutputTap, type AgentOutputTap } from '../../../acappella/speech';
 import {
@@ -79,9 +85,11 @@ import {
 	ACAPPELLA_EVENT_CHANNEL,
 	handlerOpts,
 	isRecord,
+	requireEnabled,
 	type ACappellaHandlerDependencies,
 } from './shared';
 import { sharedState } from './state';
+import { noteOverheardTurn } from '../../../acappella/router/routing-log';
 import { recordRoutingOutcome } from './routing';
 import { readVoiceListenMode, readVoiceWakePhrase, writeVoiceListenMode } from './listen-mode';
 
@@ -100,10 +108,6 @@ export const VOICE_SESSION_NOTICE_REFUSAL = Object.freeze({
 	code: 'voice-session-active' as const,
 	message: 'A voice session is live, so the notice was not spoken.',
 });
-
-export function clearActiveSubstitutions(): void {
-	activeSubstitutions = [];
-}
 
 export function resetProvidersState(): void {
 	activeSubstitutions = [];
@@ -205,6 +209,8 @@ function buildOperatorWiring(
 	operate: VoiceOperatorExecutor;
 	getPaletteCommands: () => Promise<PaletteCommandInfo[] | null>;
 	getOpenModal: () => Promise<OpenModalNames | null>;
+	/** Every agent and tab with its state, for a Brain asked about Maestro. */
+	readOverview: () => Promise<WorkspaceOverview | null>;
 	/** The bridge's on-screen acknowledgement, for a session action with nothing else to show. */
 	flash: (message: string) => void;
 	/** The bridge's `maestro-cli nav` request, for dictation mode's typing and erasing. */
@@ -227,6 +233,7 @@ function buildOperatorWiring(
 		// Everything Cmd+K lists, so the Operator can run any of it by name.
 		getPaletteCommands: createPaletteCommandReader(deps.getMainWindow),
 		getOpenModal: createModalReader(deps.getMainWindow),
+		readOverview: bridge.readOverview,
 	};
 }
 
@@ -338,6 +345,11 @@ async function buildService(
 		// The judge also re-reads the assignment on every call, so switching away
 		// mid-session asks nothing.
 		judgeThoughtEnd: createSystemOneThoughtJudge(),
+		// Under the same rule: whether an open microphone heard the user or the room.
+		judgeAddressed: createSystemOneAddressedJudge(),
+		onOverheard: (routed) => {
+			if (routed) noteOverheardTurn();
+		},
 		// Read per turn, so switching modes applies to the next thing said rather
 		// than to the next session.
 		getConversationalMode: () =>
@@ -358,6 +370,17 @@ async function buildService(
 		// The same reader for both halves: the router decides not to ask because a
 		// default exists, and the executor must then land on that same agent.
 		getDefaultAgentSessionId: readDefaultAgentSessionId,
+		// Who carries out a request about Maestro that no command covers: the agent
+		// the user chose for voice, else the one they chose for the whole app.
+		getHandoffAgentSessionId: () => {
+			const primary = deps.settingsStore.get(PRIMARY_AGENT_SETTING_KEY);
+			return readDefaultAgentSessionId?.() ?? (typeof primary === 'string' ? primary : null);
+		},
+		// System One routes under whatever Brain is speaking, except in a turn where
+		// the Conductor may talk back, which stays with the Brain (`system-one-brain.ts`).
+		getRoutedOutsideBrain: () =>
+			isAssignedToSystemOne('voice-routing') &&
+			readVoiceProviderSettings(deps.settingsStore).conversationalMode !== true,
 		executeRoute: createVoiceRouteExecutor(routeExecutorOptions),
 		// The executor's busy rule, asked before a pending send is retried, so a
 		// destination that is still working costs no turn and no microphone.
@@ -378,6 +401,7 @@ async function buildService(
 		operate: operator.operate,
 		getPaletteCommands: operator.getPaletteCommands,
 		getOpenModal: operator.getOpenModal,
+		readOverview: operator.readOverview,
 		// "scratch that" flashes "Dropped" where quiet Operator actions flash.
 		flash: operator.flash,
 		// Dictation mode types and erases through the same request as `nav type`.
@@ -393,6 +417,7 @@ async function buildService(
 		// the other door: a client button, and the Phase 10 phone.
 		duckPlayback: (gain, ms) => sharedState.audioBridge?.duckPlayback(gain, ms),
 		flushPlayback: () => sharedState.audioBridge?.flushPlayback(),
+		isPlaybackActive: () => sharedState.audioBridge?.isPlaybackActive() ?? false,
 		// Read per call rather than captured, so switching it in Settings takes
 		// effect on the next completion instead of on the next app start. Through
 		// the one settings reader, which already knows where the key lives.
@@ -520,6 +545,13 @@ interface VoiceListingProvider {
 	listVoices?: () => Promise<TtsVoice[]> | TtsVoice[];
 }
 
+/** Whether the local VoiceStudio answers at `config`, and the voices it offers. */
+export async function readVoiceStudioStatus(config: VoiceStudioConfig): Promise<VoiceStudioStatus> {
+	const problem = voiceStudioConfigProblem(config);
+	if (problem) return { connected: false, message: problem };
+	return new VoiceStudioClient(config).status();
+}
+
 /**
  * The voices the current TTS provider offers.
  *
@@ -596,7 +628,10 @@ export function createProviderHandlers(
 		handlerOpts('setCredential'),
 		async (payload: unknown) => {
 			const { service, key } = parseCredentialPayload(payload);
-			return key ? setCredential(service, key) : clearCredential(service);
+			// No key removes the stored one, which stays possible while voice is off.
+			if (!key) return clearCredential(service);
+			requireEnabled(deps.settingsStore);
+			return setCredential(service, key);
 		}
 	);
 
@@ -619,12 +654,7 @@ export function createProviderHandlers(
 	);
 	const wrappedVoiceStudioStatus = withIpcErrorLogging(
 		handlerOpts('voiceStudioStatus'),
-		async (value: unknown) => {
-			const config = readVoiceStudioConfig(value);
-			const problem = voiceStudioConfigProblem(config);
-			if (problem) return { connected: false, message: problem };
-			return new VoiceStudioClient(config).status();
-		}
+		async (value: unknown) => readVoiceStudioStatus(readVoiceStudioConfig(value))
 	);
 
 	const wrappedPreviewVoice = withIpcErrorLogging(

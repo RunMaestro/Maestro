@@ -269,7 +269,7 @@ export default defineConfig(({ mode }) => ({
 						},
 						{
 							name: 'app-hooks',
-							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy|useDataviewBlockRender|useDataviewNoteRender)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
 							minShareCount: 2,
 							priority: 15,
 						},

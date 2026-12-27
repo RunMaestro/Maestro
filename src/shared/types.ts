@@ -394,6 +394,19 @@ export function isWorktreeGroup(group: Group): boolean {
 }
 
 /**
+ * The group whose Group Settings an agent reaches: its own. A worktree group
+ * has none, because create-worktree makes its agents by copying the parent and
+ * never opens the create form the defaults fill.
+ */
+export function groupWithSettings<G extends Group>(
+	agent: { groupId?: string } | null | undefined,
+	groups: readonly G[]
+): G | undefined {
+	const group = agent?.groupId ? groups.find((g) => g.id === agent.groupId) : undefined;
+	return group && !isWorktreeGroup(group) ? group : undefined;
+}
+
+/**
  * Cli activity attached to a Session when the CLI is running a playbook on
  * that session. Single source of truth for both the renderer's Session type
  * (`renderer/types/index.ts`) and the main-process persistence diff
@@ -482,9 +495,9 @@ export interface SessionInfo {
 	 */
 	tokenProxyMode?: 'passthrough' | 'compress' | 'compress-early';
 	/**
-	 * Retrieval: true gives this agent's model the `retrieve_compressed_original`
+	 * Retrieval: gives this agent's model the `retrieve_compressed_original`
 	 * tool, so it can ask the token proxy for the lines a compressed tool result
-	 * left out. Absent means off. It has effect only while `tokenProxyMode` is
+	 * left out. Absent means on; false turns it off. It has effect only while `tokenProxyMode` is
 	 * `compress` or `compress-early`, and it is cleared with the mode (see
 	 * `OFF_TOKEN_PROXY_FIELDS` in `shared/local-models/token-proxy.ts`).
 	 */

@@ -14,13 +14,18 @@ import type { RosterAgent } from '../../shared/acappella/protocol';
 import type { VoiceRouteContext } from '../../shared/acappella/providers';
 import { holdsTheFloor } from '../../shared/acappella/route-decision';
 import {
+	VOICE_ADDRESSED_QUESTION_ID,
+	VOICE_ROUTE_APP_QUESTION_ID,
 	VOICE_ROUTE_CLEAR_QUESTION_ID,
+	VOICE_ROUTE_FOLLOWS_QUESTION_ID,
 	VOICE_ROUTE_MAX_AGENTS,
 	VOICE_ROUTE_MAX_TABS_PER_AGENT,
 	VOICE_ROUTE_TAB_QUESTION_ID,
 	VOICE_ROUTE_TARGET_QUESTION_ID,
+	addressedProbability,
 	describeRosterTab,
 	routeDecisionFromSystemOne,
+	voiceAddressedSystemOneRequest,
 	voiceRoutingSystemOneRequest,
 } from '../../shared/acappella/voice-routing-system-one';
 import {
@@ -98,6 +103,7 @@ describe('voiceRoutingSystemOneRequest', () => {
 		expect(Object.keys(request.questions)).toEqual([
 			VOICE_ROUTE_TARGET_QUESTION_ID,
 			VOICE_ROUTE_CLEAR_QUESTION_ID,
+			VOICE_ROUTE_APP_QUESTION_ID,
 			VOICE_ROUTE_TAB_QUESTION_ID,
 		]);
 	});
@@ -187,6 +193,8 @@ describe('voiceRoutingSystemOneRequest', () => {
 			document: { name: 'overview.md', path: '/docs/overview.md' },
 			earlier_utterances: ['two', 'three', 'four', 'five', 'six'],
 		});
+		// About the document, so never Maestro's own to carry out.
+		expect(request.questions).not.toHaveProperty(VOICE_ROUTE_APP_QUESTION_ID);
 	});
 
 	it('asks only for the tab when no agent is running: the conductor is the one answer there is', () => {
@@ -216,8 +224,12 @@ describe('voiceRoutingSystemOneRequest', () => {
 		});
 		expect(systemOneQuestionsProblem(questions)).toBeNull();
 		expect(Object.keys(questions[VOICE_ROUTE_TARGET_QUESTION_ID].criteria ?? {})).toHaveLength(
-			VOICE_ROUTE_MAX_AGENTS + 1
+			fleet.length + 1
 		);
+		// Past the agents read in full, one is offered by name and folder.
+		const options = questions[VOICE_ROUTE_TARGET_QUESTION_ID].criteria as Record<string, string>;
+		expect(options[`agent-${VOICE_ROUTE_MAX_AGENTS - 1}`]).toContain('Tabs: ');
+		expect(options[`agent-${VOICE_ROUTE_MAX_AGENTS}`]).toBe('Agent 40 in /repo/40.');
 		const tabs = Object.keys(questions[VOICE_ROUTE_TAB_QUESTION_ID].criteria ?? {});
 		expect(tabs).toHaveLength(SYSTEM_ONE_MAX_CHOICE_OPTIONS);
 		expect(tabs).not.toContain(`tab-0-${VOICE_ROUTE_MAX_TABS_PER_AGENT}`);
@@ -266,6 +278,26 @@ describe('routeDecisionFromSystemOne', () => {
 		expect(
 			routeDecisionFromSystemOne(answers('conductor', 'current', { targetP: 0.8 }), input)
 		).toMatchObject({ target: 'conductor', tabAction: 'current' });
+	});
+
+	it('hands Maestro a request about the app, whichever agent was the nearest choice', () => {
+		const app = (probability: number) =>
+			routeDecisionFromSystemOne(
+				{
+					...answers('agent-backend', 'current', { targetP: 0.9 }),
+					[VOICE_ROUTE_APP_QUESTION_ID]: { type: 'noul', probability },
+				},
+				input
+			);
+		expect(app(0.85)).toEqual({
+			target: 'conductor',
+			tabAction: 'current',
+			prompt: 'ask the backend agent to run the tests',
+			confidence: 0.85,
+			intent: 'operate',
+		});
+		expect(app(0.3)).toMatchObject({ target: { sessionId: 'agent-backend' } });
+		expect(app(0.3)).not.toHaveProperty('intent');
 	});
 
 	it('opens a new tab, with no name an engine could have written', () => {
@@ -389,5 +421,80 @@ describe('routeDecisionFromSystemOne', () => {
 				input
 			)
 		).toBeNull();
+	});
+});
+
+describe('a request that carries on with the last answer', () => {
+	const ANSWERED: VoiceRouteContext = {
+		...CONDUCTOR,
+		frontTab: {
+			agentSessionId: 'agent-web',
+			agentName: 'Web',
+			tabId: 'tab-css',
+			busy: false,
+			opening: null,
+			recent: [],
+			latestReply: 'The header is fixed. Push it?',
+		},
+	};
+	const input = { utterance: 'yes, push it', context: ANSWERED };
+	const followed = (follows: number, app = 0.1, tab = 'current'): SystemOneAnswers => ({
+		...answers('agent-backend', tab, { targetP: 0.9 }),
+		[VOICE_ROUTE_APP_QUESTION_ID]: { type: 'noul', probability: app },
+		[VOICE_ROUTE_FOLLOWS_QUESTION_ID]: { type: 'noul', probability: follows },
+	});
+
+	it('is asked about only when an agent has just answered an unbound session', () => {
+		const asked = (context: VoiceRouteContext) =>
+			voiceRoutingSystemOneRequest({ utterance: 'yes', context });
+		expect(asked(ANSWERED).state).toMatchObject({
+			assistant_just_said: { agent: 'Web', text: 'The header is fixed. Push it?' },
+		});
+		expect(systemOneQuestionsProblem(asked(ANSWERED).questions)).toBeNull();
+		for (const context of [CONDUCTOR, { ...BOUND, frontTab: ANSWERED.frontTab }]) {
+			expect(asked(context).questions).not.toHaveProperty(VOICE_ROUTE_FOLLOWS_QUESTION_ID);
+			expect(asked(context).state).not.toHaveProperty('assistant_just_said');
+		}
+	});
+
+	it('goes back to the tab that answered, over the nearest agent', () => {
+		expect(routeDecisionFromSystemOne(followed(0.95), input)).toEqual({
+			target: { sessionId: 'agent-web' },
+			tabAction: 'recall',
+			tabId: 'tab-css',
+			prompt: 'yes, push it',
+			confidence: 0.95,
+		});
+	});
+
+	it.each([
+		['it starts something else', followed(0.1)],
+		['a new tab was asked for', followed(0.95, 0.1, 'new')],
+	])('goes where it is routed when %s', (_label, given) => {
+		expect(routeDecisionFromSystemOne(given, input)).toMatchObject({
+			target: { sessionId: 'agent-backend' },
+		});
+	});
+
+	it('stays with Maestro when that is the surer reading', () => {
+		expect(routeDecisionFromSystemOne(followed(0.6, 0.9), input)).toMatchObject({
+			intent: 'operate',
+		});
+	});
+});
+
+describe('whether speech was meant for Maestro', () => {
+	it('is asked with what Maestro last said, when there is any', () => {
+		const alone = voiceAddressedSystemOneRequest({ utterance: ' run the tests ' });
+		expect(alone.state).toEqual({ utterance: 'run the tests' });
+		const answering = voiceAddressedSystemOneRequest({ utterance: 'yes', lastReply: 'Push it?' });
+		expect(answering.state).toEqual({ utterance: 'yes', assistant_just_said: 'Push it?' });
+		expect(systemOneQuestionsProblem(answering.questions)).toBeNull();
+	});
+
+	it('has no reading without a usable answer', () => {
+		const answer = { type: 'noul' as const, probability: 0.2 };
+		expect(addressedProbability({ [VOICE_ADDRESSED_QUESTION_ID]: answer })).toBe(0.2);
+		expect(addressedProbability({})).toBeNull();
 	});
 });

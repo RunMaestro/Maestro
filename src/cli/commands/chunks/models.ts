@@ -30,7 +30,12 @@ export {
 export { modelsRun } from '../models-run';
 export { modelsScreen } from '../models-screen';
 export { modelsRuntimesInstall, modelsRuntimesList } from '../models-runtimes';
-export { modelsIndex } from '../models-index';
+export {
+	modelsIndex,
+	modelsIndexBrowse,
+	modelsIndexClear,
+	modelsIndexStorage,
+} from '../models-index';
 export { modelsProxyBlock, modelsProxyCache, modelsProxyStatus } from '../models-proxy';
 export {
 	modelsTiersList,
@@ -103,6 +108,7 @@ export {
 	voiceProvidersList,
 	voiceProvidersSet,
 	voiceVoicesList,
+	voiceVoicesStudio,
 	voiceVoicesPreview,
 	voiceVoicesSet,
 	voiceDefaultAgentClear,

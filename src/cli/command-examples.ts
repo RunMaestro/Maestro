@@ -53,6 +53,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'throughput-gauge status': ['maestro-cli throughput-gauge status --json'],
 	'host start': ['maestro-cli host start --dev'],
 	'host status': ['maestro-cli host status --dev --json'],
+	'host auto-drive': ['maestro-cli host auto-drive', 'maestro-cli host auto-drive on'],
 	'host stop': ['maestro-cli host stop --dev --wait'],
 	'host endpoint': ['maestro-cli host endpoint --json'],
 	'remote-host status': ['maestro-cli remote-host status <ssh-remote> --json'],
@@ -125,6 +126,8 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	// Dataview commands introduced by RC also participate in the CLI help audit.
 	'dataview query': ['maestro-cli dataview query <file> --agent <agent-id> --json'],
 	'dataview eval': ['maestro-cli dataview eval <file> "LIST FROM #meeting" --json'],
+	'dataview rendered': ['maestro-cli dataview rendered <file> --json'],
+	'dataview refresh': ['maestro-cli dataview refresh <file> --json'],
 	'dataview tasks': [
 		'maestro-cli dataview tasks --due overdue --sort priority',
 		"maestro-cli dataview tasks --status all --tag '#work' --json",
@@ -142,6 +145,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli sketch delete <sketch-id>',
 		'maestro-cli sketch delete <sketch-id> --yes --json',
 	],
+	'sketch close': ['maestro-cli sketch close <sketch-id>'],
+	'sketch rename-tab': ['maestro-cli sketch rename-tab <sketch-id> "Login flow"'],
+	'sketch delete-elements': ['maestro-cli sketch delete-elements <sketch-id> <element-id>'],
+	'sketch clear': ['maestro-cli sketch clear <sketch-id> --yes'],
+	'sketch load': ['maestro-cli sketch load <sketch-id> ./board.excalidraw --yes'],
 	'sketch read': [
 		'maestro-cli sketch read <sketch-id>',
 		'maestro-cli sketch read <sketch-id> --format elements --json',
@@ -327,6 +335,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 
 	// Windows, snoozes, sessions
 	'nav where': ['maestro-cli nav where --json'],
+	'nav overview': ['maestro-cli nav overview', 'maestro-cli nav overview --json'],
 	'nav unread': ['maestro-cli nav unread', 'maestro-cli nav unread previous'],
 	'nav agent': [
 		'maestro-cli nav agent next',
@@ -374,6 +383,14 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
 	'account list': ['maestro-cli account list --agent <agent-id>'],
 	'account switch': ['maestro-cli account switch --agent <agent-id> --to <account-key>'],
+	'account hosts': ['maestro-cli account hosts --check'],
+	'account host-add': [
+		'maestro-cli account host-add --provider claude-code --account .claude-work --host devbox',
+	],
+	'account host-remove': [
+		'maestro-cli account host-remove --provider claude-code --account .claude-work --host devbox',
+	],
+	'account sign-in': ['maestro-cli account sign-in'],
 	'snooze tab': [
 		'maestro-cli snooze tab <tab-id> 2h --note "Check the deploy"',
 		'maestro-cli snooze tab <tab-id> "tomorrow 9am" --wake-prompt "Continue where you left off"',
@@ -398,7 +415,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'group-chat add': ['maestro-cli group-chat add <chat> <agent-id>'],
 
 	// Open things in the desktop app
-	'open-file': ['maestro-cli open-file ./README.md --agent <agent-id> --background'],
+	'open-file': [
+		'maestro-cli open-file ./README.md --agent <agent-id> --background',
+		'maestro-cli open-file ./README.md --chat',
+	],
 	'open-graph': ['maestro-cli open-graph ./docs --agent <agent-id>'],
 	'open-visualization': ['maestro-cli open-visualization <path> --agent <agent-id>'],
 	'open-browser': ['maestro-cli open-browser https://example.com --agent <agent-id> --background'],
@@ -409,6 +429,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli open delegation-graph --group <group-id>',
 		'maestro-cli open agent-settings --agent <agent-id> --tab peers',
 		'maestro-cli open sketch-books --agent <agent-id>',
+		'maestro-cli open continuity-preview --agent <agent-id>',
 		'maestro-cli open group-settings --group <group-id> --tab lifecycle',
 	],
 	'image list': ['maestro-cli image list --agent <agent-id> --limit 10'],
@@ -808,6 +829,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'voice providers list': ['maestro-cli voice providers list'],
 	'voice providers set': ['maestro-cli voice providers set stt <provider-id>'],
 	'voice voices list': ['maestro-cli voice voices list'],
+	'voice voices studio': ['maestro-cli voice voices studio --json'],
 	'voice voices set': ['maestro-cli voice voices set <voice-id>'],
 	'voice voices preview': ['maestro-cli voice voices preview <voice-id> --text "Build finished."'],
 	'voice credentials list': ['maestro-cli voice credentials list'],
@@ -887,6 +909,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'models status': ['maestro-cli models status model-routing'],
 	'models index': ['maestro-cli models index --json'],
+	'models index storage': ['maestro-cli models index storage --json'],
+	'models index browse': ['maestro-cli models index browse --source history --limit 10'],
+	'models index clear': ['maestro-cli models index clear --yes'],
 	'models proxy status': ['maestro-cli models proxy status --json'],
 	'models proxy block': [
 		'maestro-cli models proxy block <hash> --original',

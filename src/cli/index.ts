@@ -171,6 +171,10 @@ const queueCmd = lazyNs('peer', 'queueCmd');
 const snoozeCmd = lazyNs('core', 'snoozeCmd');
 const accountList = lazyFn('extra', 'accountList');
 const accountSwitch = lazyFn('extra', 'accountSwitch');
+const accountHosts = lazyFn('extra', 'accountHosts');
+const accountHostAdd = lazyFn('extra', 'accountHostAdd');
+const accountHostRemove = lazyFn('extra', 'accountHostRemove');
+const accountSignIn = lazyFn('extra', 'accountSignIn');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
 const curtainsCmd = lazyNs('core', 'curtainsCmd');
@@ -178,7 +182,11 @@ const sketchAudit = lazyFn('extra', 'sketchAudit');
 const sketchBotDecision = lazyFn('extra', 'sketchBotDecision');
 const sketchBotPolicy = lazyFn('extra', 'sketchBotPolicy');
 const sketchChat = lazyFn('extra', 'sketchChat');
+const sketchClear = lazyFn('extra', 'sketchClear');
+const sketchClose = lazyFn('extra', 'sketchClose');
 const sketchDelete = lazyFn('extra', 'sketchDelete');
+const sketchDeleteElements = lazyFn('extra', 'sketchDeleteElements');
+const sketchLoad = lazyFn('extra', 'sketchLoad');
 const sketchExport = lazyFn('extra', 'sketchExport');
 const sketchKick = lazyFn('extra', 'sketchKick');
 const sketchLink = lazyFn('extra', 'sketchLink');
@@ -188,6 +196,7 @@ const sketchOpen = lazyFn('extra', 'sketchOpen');
 const sketchOwner = lazyFn('extra', 'sketchOwner');
 const sketchRead = lazyFn('extra', 'sketchRead');
 const sketchRename = lazyFn('extra', 'sketchRename');
+const sketchRenameTab = lazyFn('extra', 'sketchRenameTab');
 const sketchRequests = lazyFn('extra', 'sketchRequests');
 const sketchResetLink = lazyFn('extra', 'sketchResetLink');
 const sketchRevokeLink = lazyFn('extra', 'sketchRevokeLink');
@@ -374,6 +383,9 @@ const modelsScreen = lazyFn('models', 'modelsScreen');
 const modelsRuntimesInstall = lazyFn('models', 'modelsRuntimesInstall');
 const modelsRuntimesList = lazyFn('models', 'modelsRuntimesList');
 const modelsIndex = lazyFn('models', 'modelsIndex');
+const modelsIndexStorage = lazyFn('models', 'modelsIndexStorage');
+const modelsIndexBrowse = lazyFn('models', 'modelsIndexBrowse');
+const modelsIndexClear = lazyFn('models', 'modelsIndexClear');
 const modelsProxyBlock = lazyFn('models', 'modelsProxyBlock');
 const modelsProxyCache = lazyFn('models', 'modelsProxyCache');
 const modelsProxyStatus = lazyFn('models', 'modelsProxyStatus');
@@ -440,6 +452,7 @@ const voiceCredentialsTest = lazyFn('models', 'voiceCredentialsTest');
 const voiceProvidersList = lazyFn('models', 'voiceProvidersList');
 const voiceProvidersSet = lazyFn('models', 'voiceProvidersSet');
 const voiceVoicesList = lazyFn('models', 'voiceVoicesList');
+const voiceVoicesStudio = lazyFn('models', 'voiceVoicesStudio');
 const voiceVoicesPreview = lazyFn('models', 'voiceVoicesPreview');
 const voiceVoicesSet = lazyFn('models', 'voiceVoicesSet');
 const voiceDefaultAgentClear = lazyFn('models', 'voiceDefaultAgentClear');
@@ -812,6 +825,8 @@ registerSubcommands(program, {
 			'--wait': 'Alias for --queue',
 			'--if-last-message <message-id>':
 				"Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).",
+			'--unless-auto-drive':
+				'Send only if Auto Drive is off for the agent. Otherwise nothing is sent and the code is AUTO_DRIVE_ON. For an answer to a finished turn, which Auto Drive would answer too. Cannot be combined with --queue, --held or --shell.',
 			'--routing <mode>':
 				"How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`.",
 			'--held':
@@ -943,10 +958,16 @@ registerGroup(
 	{ json: 'Output as JSON' }
 );
 
+/** The pair `account host-add` and `account host-remove` act on. */
+const HOST_SIGN_IN_FLAGS = {
+	'!--provider <id>': 'Provider: claude-code or codex',
+	'!--account <dir>': 'Account directory name, such as .claude-work',
+	'!--host <remote>': 'SSH remote, by name or id (see `list ssh-remotes`)',
+};
 registerGroup(
 	program,
 	'account',
-	"List an agent's provider accounts, or switch the agent to another",
+	"List an agent's provider accounts, switch the agent to another, or sign in on SSH hosts",
 	{
 		list: [
 			'List the provider accounts an agent can run as, with who is signed in',
@@ -960,6 +981,26 @@ registerGroup(
 				'!--to <accountKey>': 'Account directory to switch to (see `account list`)',
 			},
 			accountSwitch,
+		],
+		hosts: [
+			'List the provider accounts turned on for each SSH host (Sign in Everywhere)',
+			{ '--check': 'Connect to those hosts and ask whether each account is signed in' },
+			accountHosts,
+		],
+		'host-add': [
+			'Turn an account of this computer on for an SSH host, so its login there is checked',
+			HOST_SIGN_IN_FLAGS,
+			accountHostAdd,
+		],
+		'host-remove': [
+			'Turn an account off for an SSH host (the login on the host stays as it is)',
+			HOST_SIGN_IN_FLAGS,
+			accountHostRemove,
+		],
+		'sign-in': [
+			'Open Sign in Everywhere and start every login that is due; approve each in the browser',
+			{},
+			accountSignIn,
 		],
 	},
 	{ json: 'Output as JSON' }
@@ -1137,6 +1178,14 @@ registerGroup(
 			navCmd.navWhere,
 			{
 				json: 'Output as JSON (moved, location, filters, panels, modal: surface, label, tab, tabs, under; null when none is open)',
+			},
+		],
+		overview: [
+			'Read every agent and tab with its state: working, errors, unread, starred, snoozed, drafts, queued messages',
+			undefined,
+			navCmd.navOverview,
+			{
+				json: 'Output as JSON (activeAgentId, agents: id, name, state, queued, tabs, snoozed; groups; groupChats)',
 			},
 		],
 		'unread [direction]': [
@@ -1530,6 +1579,10 @@ registerSubcommands(
 				'--no-switch': "Don't switch to the target agent, but still activate the tab there",
 				'--queue':
 					'Audio/video only: add to the media player queue and show the player without starting playback',
+				'--heading <text>':
+					'Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)',
+				'--chat':
+					"Open the preview's Document Chat panel too (a file with text; not with --background)",
 			},
 			openFile,
 		],
@@ -1571,7 +1624,8 @@ registerSubcommands(
 				'--sub-tab <sub-tab>': 'Deep-link to a tab inside that tab (needs --tab)',
 				'-g, --group <id>':
 					'Open the surface on one agent group (Delegation Graph, Group Settings)',
-				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent, Sketch Books)",
+				'-a, --agent <id>':
+					"Open one agent's surface for this agent (Edit Agent, Delegation Graph, Sketch Books, Continuity Preview)",
 				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
@@ -2808,6 +2862,10 @@ registerGroup(
 			'Report the host: pid, uptime, lock holder, Cue state, and work in flight',
 			(options) => hostCmd.hostStatus(options),
 		],
+		'auto-drive [state]': [
+			'Show or set (on | off) whether this host answers the finished turns of agents with Auto Drive on; off by default',
+			(state: string | undefined, options) => hostCmd.hostAutoDrive(state, options),
+		],
 		endpoint: [
 			"Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH",
 			undefined,
@@ -3335,7 +3393,7 @@ registerSubcommands(
 				'--proxy-mode <mode>':
 					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)',
 				'--proxy-retrieval <on|off>':
-					'Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). Only while the proxy mode is compress or compress-early; turned off with the proxy. Read it with show agent (requires the desktop app)',
+					'Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). On by default, and used only while the proxy mode is compress or compress-early: compress-early then cuts long command output to an excerpt. Read it with show agent (requires the desktop app)',
 				'+--tier <tier=target>':
 					"Where a low, medium or high task of this agent launches (repeatable): low=<source id>:<model>, high=provider:<model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent",
 				'--background-requests <target>':
@@ -4845,12 +4903,12 @@ notify
 
 // Voice (A Cappella). The Voice HUD and Settings > Voice, verb for verb: the
 // session and its controls, providers and voices, cloud keys, paired devices,
-// and wake phrase training.
-const voice = program
-	.command('voice')
-	.description(
-		'A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word'
-	);
+// and wake phrase training. The verbs wrapped in `allowWhileEncoreOff` end
+// something or remove it, or list what there is to remove: a stored key, a
+// paired device and a recording of the user's voice all outlive the feature.
+const voice = encoreCommand(program, 'voice', 'aCappella', encoreFlags).description(
+	'A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word'
+);
 
 voice
 	.command('status')
@@ -4893,11 +4951,13 @@ voice
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceStart);
 
-voice
-	.command('stop')
-	.description('End the voice session and close the microphone. Works with voice switched off')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceStop);
+allowWhileEncoreOff(
+	voice
+		.command('stop')
+		.description('End the voice session and close the microphone. Works with voice switched off')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceStop)
+);
 
 voice
 	.command('listen <state>')
@@ -5040,6 +5100,12 @@ voiceVoices
 	.action(voiceVoicesList);
 
 voiceVoices
+	.command('studio')
+	.description('Check the local VoiceStudio source: whether it answers, and the voices it offers')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVoicesStudio);
+
+voiceVoices
 	.command('set <voice-id>')
 	.description('Pick the voice replies are spoken in')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -5060,11 +5126,13 @@ const voiceCredentials = voice
 		'The cloud keys hosted voice providers use (openai, elevenlabs, anthropic), kept in the OS keychain'
 	);
 
-voiceCredentials
-	.command('list')
-	.description('Show which keys are stored. Never prints a key')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceCredentialsList);
+allowWhileEncoreOff(
+	voiceCredentials
+		.command('list')
+		.description('Show which keys are stored. Never prints a key')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceCredentialsList)
+);
 
 voiceCredentials
 	.command('set <service>')
@@ -5081,11 +5149,13 @@ voiceCredentials
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceCredentialsTest);
 
-voiceCredentials
-	.command('clear <service>')
-	.description('Remove a stored key')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceCredentialsClear);
+allowWhileEncoreOff(
+	voiceCredentials
+		.command('clear <service>')
+		.description('Remove a stored key')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceCredentialsClear)
+);
 
 const voiceDevices = voice
 	.command('devices')
@@ -5093,11 +5163,13 @@ const voiceDevices = voice
 		'Devices paired to hold a voice session from elsewhere. Pairing itself is approved in the app'
 	);
 
-voiceDevices
-	.command('list')
-	.description('List every paired device, whether it is connected, and LAN discovery')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesList);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('list')
+		.description('List every paired device, whether it is connected, and LAN discovery')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesList)
+);
 
 voiceDevices
 	.command('rename <device> <name>')
@@ -5105,38 +5177,48 @@ voiceDevices
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceDevicesRename);
 
-voiceDevices
-	.command('revoke <device>')
-	.description('End a pairing now: the device is disconnected and must pair again')
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesRevoke);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('revoke <device>')
+		.description('End a pairing now: the device is disconnected and must pair again')
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesRevoke)
+);
 
-voiceDevices
-	.command('forget <device>')
-	.description("Delete a device's record altogether")
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesForget);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('forget <device>')
+		.description("Delete a device's record altogether")
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesForget)
+);
 
-voiceDevices
-	.command('revoke-all')
-	.description('End every pairing now')
-	.option('-y, --yes', 'Do not ask for confirmation')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesRevokeAll);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('revoke-all')
+		.description('End every pairing now')
+		.option('-y, --yes', 'Do not ask for confirmation')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesRevokeAll)
+);
 
-voiceDevices
-	.command('disconnect')
-	.description('Drop every live device connection and keep the pairings')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesDisconnect);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('disconnect')
+		.description('Drop every live device connection and keep the pairings')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesDisconnect)
+);
 
-voiceDevices
-	.command('discovery <state>')
-	.description('Advertise this machine on the local network (on), or stop (off)')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesDiscovery);
+allowWhileEncoreOff(
+	voiceDevices
+		.command('discovery <state>')
+		.description('Advertise this machine on the local network (on), or stop (off)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesDiscovery)
+);
 
 voiceDevices
 	.command('test-connection')
@@ -5150,11 +5232,13 @@ const voiceDevicesTurnCredential = voiceDevices
 	.command('turn-credential')
 	.description('Manage the TURN relay credential in the OS keychain (never stored in settings)');
 
-voiceDevicesTurnCredential
-	.command('status')
-	.description('Show whether a TURN relay credential is stored (never prints the credential)')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesTurnCredentialStatus);
+allowWhileEncoreOff(
+	voiceDevicesTurnCredential
+		.command('status')
+		.description('Show whether a TURN relay credential is stored (never prints the credential)')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesTurnCredentialStatus)
+);
 
 voiceDevicesTurnCredential
 	.command('set')
@@ -5162,11 +5246,13 @@ voiceDevicesTurnCredential
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceDevicesTurnCredentialSet);
 
-voiceDevicesTurnCredential
-	.command('clear')
-	.description('Remove the stored TURN relay credential')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceDevicesTurnCredentialClear);
+allowWhileEncoreOff(
+	voiceDevicesTurnCredential
+		.command('clear')
+		.description('Remove the stored TURN relay credential')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceDevicesTurnCredentialClear)
+);
 
 const voiceWakePhrase = voice
 	.command('wake-phrase')
@@ -5230,11 +5316,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeTest);
 
-voiceWake
-	.command('list')
-	.description('List every phrase with recordings, and whether each is trained')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeList);
+allowWhileEncoreOff(
+	voiceWake
+		.command('list')
+		.description('List every phrase with recordings, and whether each is trained')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeList)
+);
 
 voiceWake
 	.command('status [phrase]')
@@ -5257,11 +5345,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeRecord);
 
-voiceWake
-	.command('stop')
-	.description('End the recording in progress and close the microphone')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeStop);
+allowWhileEncoreOff(
+	voiceWake
+		.command('stop')
+		.description('End the recording in progress and close the microphone')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeStop)
+);
 
 voiceWake
 	.command('add <phrase> <files...>')
@@ -5295,11 +5385,13 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeTrain);
 
-voiceWake
-	.command('remove <phrase>')
-	.description('Delete the trained model and every recording of a phrase')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(voiceWakeRemove);
+allowWhileEncoreOff(
+	voiceWake
+		.command('remove <phrase>')
+		.description('Delete the trained model and every recording of a phrase')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(voiceWakeRemove)
+);
 
 // Local Models commands - the model catalog, model servers the user runs
 // (Ollama, LM Studio, OpenAI-compatible), task assignments, and the task
@@ -5478,13 +5570,42 @@ models
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsStatus);
 
-models
+const modelIndex = models
 	.command('index')
 	.description(
 		'What the semantic index is doing: its state, and how many sources are indexed (requires the desktop app)'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsIndex);
+
+modelIndex
+	.command('storage')
+	.description(
+		'What the index holds: chunks per embedding model and source type, and its size on disk (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsIndexStorage);
+
+modelIndex
+	.command('browse')
+	.description(
+		'List the indexed sources one page at a time, for the model that holds the most unless --model names another (requires the desktop app)'
+	)
+	.option('--model <id>', 'Embedding model to list, as `models index storage` names it')
+	.option('--source <type>', 'Only one source type: history, directors-notes, or transcript')
+	.option('--offset <n>', 'Skip this many sources')
+	.option('--limit <n>', 'Sources per page (default 20, at most 50)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsIndexBrowse);
+
+modelIndex
+	.command('clear')
+	.description(
+		'Delete every vector in the index. History, notes and transcripts are kept (requires the desktop app)'
+	)
+	.option('--yes', 'Do not ask first')
+	.option('--json', 'Output as JSON (needs --yes)')
+	.action(modelsIndexClear);
 
 const modelProxy = models
 	.command('proxy')
@@ -5991,6 +6112,16 @@ registerSubcommands(
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
 		],
+		'rendered <file>': [
+			"Show when a note's Dataview blocks were last rendered, and whether each output is still current",
+			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
+			(file, options) => dataviewCmdMod.dataviewRendered(file, options),
+		],
+		'refresh <file>': [
+			"Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)",
+			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
+			(file, options) => dataviewCmdMod.dataviewRefresh(file, options),
+		],
 		tasks: [
 			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
 			{
@@ -6243,6 +6374,7 @@ sketchCmd
 	.description('Show a sketch in a tab on the agent that owns it')
 	.option('--background', 'Add the tab without moving the view')
 	.option('--focus', 'Switch to the agent and tab (the default)')
+	.option('--collaborate', 'Show its Collaborate panel (chat, room and share) too')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((sketchId, options) => sketchOpen(sketchId, options));
 
@@ -6260,6 +6392,42 @@ sketchCmd
 	.option('--yes', 'Delete without the terminal prompt')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((sketchId, options) => sketchDelete(sketchId, options));
+
+sketchCmd
+	.command('close <sketchId>')
+	.description("Close a sketch's tab. The drawing stays; `sketch open` brings the tab back")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchClose(sketchId, options));
+
+sketchCmd
+	.command('rename-tab <sketchId> <name>')
+	.description("Relabel a sketch's open tab (the sketch keeps its own name)")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, name, options) => sketchRenameTab(sketchId, name, options));
+
+sketchCmd
+	.command('delete-elements <sketchId> <elementId...>')
+	.description(
+		'Delete elements from the drawing, with the text bound to them (`sketch audit --flagged` names the flagged ones). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, elementIds, options) => sketchDeleteElements(sketchId, elementIds, options));
+
+sketchCmd
+	.command('clear <sketchId>')
+	.description('Remove everything drawn. An agent caller gets a desktop confirmation')
+	.option('--yes', 'Clear without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchClear(sketchId, options));
+
+sketchCmd
+	.command('load <sketchId> <file>')
+	.description(
+		'Replace the drawing with a file: .excalidraw, or a PNG or SVG exported with its scene embedded. An agent caller gets a desktop confirmation'
+	)
+	.option('--yes', 'Replace without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, file, options) => sketchLoad(sketchId, file, options));
 
 sketchCmd
 	.command('read <sketchId>')
@@ -6838,7 +7006,7 @@ withJson(
 withJson(
 	withRangeOption(
 		encoreCommand(program, 'stats-tokens', 'usageStats', encoreFlags).description(
-			'Show token usage, cost, and tokens per second (average and peak) per provider and model'
+			'Show token usage, cost, tokens per second (average and peak) per provider and model, and the throughput level'
 		)
 	).option('--refresh', "Re-read changed transcripts instead of the app's cached result"),
 	'Output the full token usage object as JSON'

@@ -442,6 +442,11 @@ export function handleOpenFileTab(
 	// Opt-in like `background`: only a literal 'queue' counts, so an absent
 	// field keeps today's open-and-play behaviour for every existing caller.
 	const mediaMode: MediaOpenMode = message.mediaMode === 'queue' ? 'queue' : 'play';
+	const heading = typeof message.heading === 'string' ? message.heading.trim() : '';
+	const landingFields = {
+		...(heading ? { heading } : {}),
+		...(message.documentChat === true ? { documentChat: true } : {}),
+	};
 	logger.info(
 		`[Web] Received open_file_tab message: session=${sessionId}, filePath=${filePath}, background=${background}, switchToAgent=${switchToAgent}, mediaMode=${mediaMode}`,
 		LOG_CONTEXT
@@ -498,7 +503,8 @@ export function handleOpenFileTab(
 		callbackKey: 'openFileTab',
 		notConfigured: 'File tab opening not configured',
 		replyType: 'open_file_tab_result',
-		invoke: (cb) => cb(sessionId, resolved, { background, switchToAgent, mediaMode }),
+		invoke: (cb) =>
+			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...landingFields }),
 		formatReply: (success) => ({
 			success,
 			sessionId,
@@ -506,6 +512,7 @@ export function handleOpenFileTab(
 			background,
 			switchToAgent,
 			mediaMode,
+			...landingFields,
 		}),
 		errorMode: 'typed',
 		typedFailureExtra: { sessionId },
@@ -1453,6 +1460,12 @@ export function handleOpenModal(
 			false,
 			`Unknown surface "${surfaceName}". Valid surfaces: ${UI_SURFACES.map((s) => s.id).join(', ')}`
 		);
+		return;
+	}
+
+	// The renderer cannot tell who asked, so the check is made here.
+	if (surface.cliOnly && !client.cli) {
+		sendResult(false, `${surface.label} cannot be opened over the web interface`);
 		return;
 	}
 

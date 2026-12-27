@@ -1,3 +1,4 @@
+import type { RefusalSideStepPill } from '../../shared/maestro-lib/refusal/side-step';
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
@@ -544,20 +545,7 @@ export interface LogEntry {
 	// model instead. The refused exchange is gone, so this pill is the record of
 	// it. Written by services/refusalSideStep.ts, driven by retryStore. See
 	// components/RefusalSideStepCard.tsx.
-	refusalSideStep?: {
-		/** The model that refused, when it is known. */
-		fromModel?: string;
-		/** What the message was asked again on, in words. */
-		toModel: string;
-		/** The provider's refusal category and explanation, when it sent them. */
-		category?: string;
-		explanation?: string;
-		/**
-		 * Set when only part of the conversation went with the message
-		 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
-		 */
-		excerpt?: { included: number; omitted: number; redacted: boolean };
-	};
+	refusalSideStep?: RefusalSideStepPill;
 	// A step the model above declined in prose, inside a turn that ended normally,
 	// with an offer to ask the Refusal model for that step alone. Nothing is sent
 	// until the user has seen what goes. Written by services/declinedStep.ts. See
@@ -1439,6 +1427,10 @@ export interface FilePreviewTab {
 	// FilePreview consumes it (flips to edit mode if needed, scrolls + places
 	// the caret) and then clears it.
 	pendingScrollToLine?: number;
+	// Transient request to land on a heading, by slug. Set when a link that names
+	// one (`[[Note#Heading]]`, `Note.md#heading`) or `open-file --heading` opens
+	// this tab; FilePreview scrolls to it in whatever mode it is in, then clears it.
+	pendingScrollToHeading?: string;
 }
 
 /**
@@ -2107,8 +2099,8 @@ export interface Session {
 	// How the Maestro token proxy carries this agent's requests when gatewayUrl
 	// points at it. Absent means passthrough. See shared/local-models/token-proxy.ts.
 	tokenProxyMode?: 'passthrough' | 'compress' | 'compress-early';
-	// Retrieval: true gives this agent's model the retrieve_compressed_original
-	// tool for the lines a compressed tool result left out. Absent means off. Has
+	// Retrieval: gives this agent's model the retrieve_compressed_original tool for
+	// the lines a compressed tool result left out. Absent means on, false off. Has
 	// effect only in compress or compress-early, and is cleared with the mode. See
 	// OFF_TOKEN_PROXY_FIELDS in shared/local-models/token-proxy.ts.
 	tokenProxyRetrieval?: boolean;

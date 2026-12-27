@@ -87,6 +87,7 @@ import type {
 	MergeResult,
 } from '../../types/contextMerge';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 /**
  * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardConversationView
@@ -314,7 +315,7 @@ export interface MainPanelContentProps {
 	isRecoveringSession?: boolean;
 	sessionRecoveryError?: string | null;
 	fileTree?: FileNode[];
-	onFileClick?: (relativePath: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (relativePath: string, options?: FileLinkClickOptions) => void;
 	refreshFileTree?: (
 		sessionId: string
 	) => Promise<import('../../utils/fileExplorer').FileTreeChanges | undefined>;
@@ -976,6 +977,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId);
 		}
 	}, [activeFileTabId]);
+	const handlePendingScrollToHeadingConsumed = React.useCallback(() => {
+		if (activeFileTabId) {
+			useTabStore.getState().clearFileTabPendingScrollToHeading(activeFileTabId);
+		}
+	}, [activeFileTabId]);
 	const handleSetEnterToSend = React.useCallback(
 		(value: boolean) => {
 			if (onToggleTabEnterToSend) {
@@ -1122,6 +1128,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							reviewSessionId={activeSession.id}
 							pendingScrollToLine={activeFileTab.pendingScrollToLine}
 							onPendingScrollToLineConsumed={handlePendingScrollToLineConsumed}
+							pendingScrollToHeading={activeFileTab.pendingScrollToHeading}
+							onPendingScrollToHeadingConsumed={handlePendingScrollToHeadingConsumed}
 						/>
 					</React.Suspense>
 				</div>

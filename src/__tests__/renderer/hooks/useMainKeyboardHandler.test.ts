@@ -243,6 +243,24 @@ describe('useMainKeyboardHandler', () => {
 		(window as any).maestro = originalMaestro;
 	});
 
+	it.each([
+		['goToHistory', 'history'],
+		['goToAutoRun', 'autorun'],
+	])('%s asks its view for the focus even when its tab is already active', (id, view) => {
+		const focusView = vi.fn();
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = createMockContext({
+			isShortcut: (_e: KeyboardEvent, shortcutId: string) => shortcutId === id,
+			activeRightTab: view,
+			setRightPanelOpen: vi.fn(),
+			handleSetActiveRightTab: vi.fn(),
+			setActiveFocus: vi.fn(),
+			rightPanelRef: { current: { focusView } },
+		}) as never;
+		dispatchKey({ key: 'F8', cancelable: true });
+		expect(focusView).toHaveBeenCalledExactlyOnceWith(view);
+	});
+
 	describe('hook initialization', () => {
 		it('should return keyboardHandlerRef and showSessionJumpNumbers', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
@@ -327,6 +345,32 @@ describe('useMainKeyboardHandler', () => {
 			} finally {
 				useModalStore.getState().closeModal('tabCleanup');
 			}
+		});
+	});
+
+	describe('Voice Setup shortcut', () => {
+		const press = (aCappella: boolean) => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { aCappella },
+				isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'openVoiceSetup',
+			});
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', { key: 'k', altKey: true, metaKey: true, bubbles: true })
+				);
+			});
+		};
+		afterEach(() => useModalStore.getState().closeModal('voiceSetup'));
+
+		it('opens the modal once a chord is bound to it', () => {
+			press(true);
+			expect(useModalStore.getState().isOpen('voiceSetup')).toBe(true);
+		});
+
+		it('does nothing while A Cappella is off', () => {
+			press(false);
+			expect(useModalStore.getState().isOpen('voiceSetup')).toBe(false);
 		});
 	});
 

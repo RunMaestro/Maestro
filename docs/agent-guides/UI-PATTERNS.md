@@ -21,6 +21,12 @@ tablet or a remote desktop. Ship them together, in the same change.
 | **Command palette** | A `build*Commands()` module under `src/renderer/components/QuickActionsModal/commands/`, wired in `QuickActionsModal.tsx`                                                                                                                                                                                                                                                         |
 | **Menu**            | `HamburgerMenuContent.tsx` for a destination the user navigates to. Skip this one for an in-the-moment toggle (show/hide something already on screen), which belongs on a key and in the palette but not in a menu of places to go. The menu has three sections: app entries on top, feature surfaces in alphabetical order in the middle, and links/updates/about at the bottom. |
 
+The menu holds the everyday destinations only. An occasional surface (Tab Cleanup
+Suggestions, the Delegation Graph, Federation Settings Conflicts, Add Hosted
+Agent, Voice Setup) skips it on purpose and is reached from the palette, a
+context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
+name the menu in `click`: that hint is what `maestro-cli open` tells people.
+
 Register the surface in `UI_SURFACES` (`src/shared/uiSurfaces.ts`) at the same
 time. One entry gives you `maestro-cli open <surface>`, the `open_modal` bridge
 validation, and the discovery hint that teaches the user the hotkey - and it is
@@ -2852,6 +2858,10 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Agent settings the dialog and `update-agent` both write (resilience, auto reset, extra directories, parked env):** `applyAgentConfigExtras()`, `parseAdditionalDirFlag()`, `AGENT_SWITCH_KEYS`, `AGENT_CONFIG_EXTRA_KEYS` in `src/shared/agentConfigExtras.ts`
 - **Editing an agent's env vars:** `<AgentEnvVarsSection>` in `src/renderer/components/shared/AgentEnvVarsSection.tsx`; `hideEnvVars` on `<AgentConfigPanel>` when it is mounted elsewhere; `agentEnvVarHandlers()` beside it
 - **Editing an agent's peer grants:** `<PeerAgentsSection>` in `src/renderer/components/shared/PeerAgentsSection.tsx`, fed by `usePeerFleet(groupId)` in `src/renderer/hooks/agent/usePeerFleet.ts`; `PeerGrants`, `PEER_GRANT_FIELDS`, `peerGrantAccessMap()`, `withPeerGrant()` in `src/shared/peerAgents.ts`
+- **Graphing a set of documents rather than one:** `BuildOptions.scopeFiles` / `scopeDirectory` in `src/renderer/components/DocumentGraph/graphDataBuilder.ts`, opened via `openGraphScope()` in `fileExplorerStore.ts`
+- **Sizing a Document Graph node:** `calculateNodeWidth()`, `calculateNodeHeight()` in `src/renderer/components/DocumentGraph/mindMapLayouts.ts` (never the `NODE_WIDTH` constant)
+- **Filtering the Git Log:** `gitLogSearchTerms()`, `matchesGitLogTerms()` in `src/renderer/utils/gitLogSearch.ts`; `contractGitGraphNodes()` in `src/renderer/utils/gitGraphLayout.ts`
+- **Layout and navigation for the Git Log graph:** `buildGitGraphCore()`, `computeGitGraphGeometry()`, `stepGitGraphVertical()`, `stepGitGraphHorizontal()` and siblings in `src/renderer/utils/gitGraphLayout.ts`
 
 #### Markdown, text, and fonts
 
@@ -2890,7 +2900,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Hiding a switched-off Encore Feature's shortcut, menu item, or setting:** `availableShortcuts()`, `isShortcutAvailable()`, `SHORTCUT_ENCORE_FLAGS` in `src/renderer/utils/encoreShortcuts.ts`; `requiresEncore` on `SearchableSetting`; `encoreFlag` on a `MenuCommand` in `src/main/app-menu.ts`
 - **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
-- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; a grid feeds it `useGridColumnCount()` from `src/renderer/hooks/ui/useGridColumnCount.ts`
+- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
 - **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled keydown listener (a source-scan test fails on one).
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
 - **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete

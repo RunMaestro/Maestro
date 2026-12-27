@@ -6,6 +6,7 @@ import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
+import { activeAutoDrive } from '../../../shared/autoDrive';
 import type { Group } from '../../../shared/types';
 import { asThinkingMode } from '../../../shared/types';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
@@ -484,6 +485,7 @@ export function registerSessionCallbacks(
 				groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
 				isPianola: s.isPianola === true,
 				remote: !!s.sshRemoteId || !!s.sshRemote || s.sessionSshRemoteConfig?.enabled === true,
+				autoDrive: !!activeAutoDrive(s.autoDrive),
 			}));
 			const stripTabs: DesktopStripTabEntry[] = [];
 			for (const s of sessions) {

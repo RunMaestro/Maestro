@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildSketchBookCommands } from '../sketchBookCommands';
+import type { Session } from '../../../../types';
 import { createMockSession } from '../../../../../__tests__/helpers/mockSession';
 
 function build(overrides: Partial<Parameters<typeof buildSketchBookCommands>[0]> = {}) {
@@ -8,6 +9,7 @@ function build(overrides: Partial<Parameters<typeof buildSketchBookCommands>[0]>
 		activeSession: createMockSession({ id: 'agent-1', name: 'Planner' }),
 		newSketchBook: vi.fn(),
 		showSketchBooks: vi.fn(),
+		toggleCollaborate: vi.fn(),
 		setQuickActionOpen: vi.fn(),
 		...overrides,
 	});
@@ -44,6 +46,21 @@ describe('buildSketchBookCommands', () => {
 
 		expect(showSketchBooks).toHaveBeenCalled();
 		expect(setQuickActionOpen).toHaveBeenCalledWith(false);
+	});
+
+	it('offers Collaborate only while a sketch tab is on screen, for that sketch', () => {
+		const toggleCollaborate = vi.fn();
+		const sketchTabs = [{ id: 'tab-1', sketchId: 'sketch-1', name: 'Plan', createdAt: 0 }];
+		const session = (overrides: Partial<Session>) =>
+			createMockSession({ id: 'agent-1', inputMode: 'ai', sketchTabs, ...overrides });
+		const find = (activeSession: Session) =>
+			build({ activeSession, toggleCollaborate }).find(
+				(candidate) => candidate.id === 'sketchBookCollaborate'
+			);
+
+		expect(find(session({ activeSketchTabId: null }))).toBeUndefined();
+		find(session({ activeSketchTabId: 'tab-1' }))!.action();
+		expect(toggleCollaborate).toHaveBeenCalledWith('sketch-1');
 	});
 
 	it('offers "New Sketch Book" with its chord and the owning agent', () => {

@@ -826,16 +826,16 @@ describe('show-agent command', () => {
 				mockSession({
 					gatewayUrl: 'http://127.0.0.1:48123/anthropic',
 					tokenProxyMode: 'compress-early',
-					tokenProxyRetrieval: true,
+					tokenProxyRetrieval: false,
 				})
 			);
 			showAgent('agent-123', { json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenProxyRetrieval).toBe(true);
+			expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenProxyRetrieval).toBe(false);
 
-			// An agent that never turned it on reads false: a value, not an unset field.
+			// An agent that never turned it off reads true: a value, not an unset field.
 			vi.mocked(getSessionById).mockReturnValue(mockSession());
 			showAgent('agent-123', { json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[1][0]).tokenProxyRetrieval).toBe(false);
+			expect(JSON.parse(consoleSpy.mock.calls[1][0]).tokenProxyRetrieval).toBe(true);
 		});
 
 		it('reports tokenProxyMode as null when none is stored (the default, passthrough)', () => {

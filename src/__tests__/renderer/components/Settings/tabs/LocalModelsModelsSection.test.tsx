@@ -155,6 +155,10 @@ describe('LocalModelsModelsSection', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		installLocalStorageMock();
+		// Voice rows are listed only while A Cappella is on.
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, aCappella: true },
+		}));
 		api().hardware.mockResolvedValue(mac(128));
 		api().list.mockResolvedValue(
 			LOCAL_MODEL_CATALOG.map((entry) => listing(entry.id, entry.id === BGE_SMALL_EN_ID))

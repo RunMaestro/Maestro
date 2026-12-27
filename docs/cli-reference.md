@@ -727,6 +727,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--queue`                         | If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.                                                                                                                      | -       |
 | `--wait`                          | Alias for --queue                                                                                                                                                                                                                                                                                                                                                                              | -       |
 | `--if-last-message <message-id>`  | Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).                                                       | -       |
+| `--unless-auto-drive`             | Send only if Auto Drive is off for the agent. Otherwise nothing is sent and the code is AUTO_DRIVE_ON. For an answer to a finished turn, which Auto Drive would answer too. Cannot be combined with --queue, --held or --shell.                                                                                                                                                                | -       |
 | `--routing <mode>`                | How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`. | -       |
 | `--held`                          | Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id.                                                                                                                                                                                                                | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                                                                                                    | -       |
@@ -957,6 +958,61 @@ Run an agent as another provider account (no login; open conversations carry ove
 
 ```bash
 maestro-cli account switch --agent <agent-id> --to <account-key>
+```
+
+## `maestro-cli account hosts`
+
+List the provider accounts turned on for each SSH host (Sign in Everywhere)
+
+| Option    | Description                                                      | Default |
+| --------- | ---------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in | -       |
+| `--json`  | Output as JSON                                                   | -       |
+
+```bash
+maestro-cli account hosts --check
+```
+
+## `maestro-cli account host-add`
+
+Turn an account of this computer on for an SSH host, so its login there is checked
+
+| Option            | Description                                        | Default |
+| ----------------- | -------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code or codex                     | -       |
+| `--account <dir>` | Account directory name, such as .claude-work       | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
+| `--json`          | Output as JSON                                     | -       |
+
+```bash
+maestro-cli account host-add --provider claude-code --account .claude-work --host devbox
+```
+
+## `maestro-cli account host-remove`
+
+Turn an account off for an SSH host (the login on the host stays as it is)
+
+| Option            | Description                                        | Default |
+| ----------------- | -------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code or codex                     | -       |
+| `--account <dir>` | Account directory name, such as .claude-work       | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
+| `--json`          | Output as JSON                                     | -       |
+
+```bash
+maestro-cli account host-remove --provider claude-code --account .claude-work --host devbox
+```
+
+## `maestro-cli account sign-in`
+
+Open Sign in Everywhere and start every login that is due; approve each in the browser
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+```bash
+maestro-cli account sign-in
 ```
 
 ## `maestro-cli shell`
@@ -1243,6 +1299,19 @@ Read the agent and tab in front, the unread filters, which side panels are open,
 
 ```bash
 maestro-cli nav where --json
+```
+
+## `maestro-cli nav overview`
+
+Read every agent and tab with its state: working, errors, unread, starred, snoozed, drafts, queued messages
+
+| Option   | Description                                                                                        | Default |
+| -------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `--json` | Output as JSON (activeAgentId, agents: id, name, state, queued, tabs, snoozed; groups; groupChats) | -       |
+
+```bash
+maestro-cli nav overview
+maestro-cli nav overview --json
 ```
 
 ## `maestro-cli nav unread [direction]`
@@ -1898,10 +1967,13 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--focus`          | Switch to the file after opening it (default)                                                             | -       |
 | `--no-switch`      | Don't switch to the target agent, but still activate the tab there                                        | -       |
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
+| `--heading <text>` | Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)          | -       |
+| `--chat`           | Open the preview's Document Chat panel too (a file with text; not with --background)                      | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
 
 ```bash
 maestro-cli open-file ./README.md --agent <agent-id> --background
+maestro-cli open-file ./README.md --chat
 ```
 
 ## `maestro-cli open-visualization <path>`
@@ -1953,15 +2025,15 @@ maestro-cli open-browser https://example.com --agent <agent-id> --background
 
 Open a Maestro modal or dashboard (use --list to see every surface)
 
-| Option                | Description                                                            | Default |
-| --------------------- | ---------------------------------------------------------------------- | ------- |
-| `-t, --tab <tab>`     | Deep-link to a tab within the surface                                  | -       |
-| `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                       | -       |
-| `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings) | -       |
-| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent, Sketch Books)     | -       |
-| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                     | -       |
-| `--list`              | List every openable surface, its tabs, and its shortcut                | -       |
-| `--json`              | Output as JSON (for scripting)                                         | -       |
+| Option                | Description                                                                                              | Default |
+| --------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab>`     | Deep-link to a tab within the surface                                                                    | -       |
+| `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                                                         | -       |
+| `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings)                                   | -       |
+| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent, Delegation Graph, Sketch Books, Continuity Preview) | -       |
+| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                                                       | -       |
+| `--list`              | List every openable surface, its tabs, and its shortcut                                                  | -       |
+| `--json`              | Output as JSON (for scripting)                                                                           | -       |
 
 ```bash
 maestro-cli open --list
@@ -1969,6 +2041,7 @@ maestro-cli open settings --tab models --sub-tab library
 maestro-cli open delegation-graph --group <group-id>
 maestro-cli open agent-settings --agent <agent-id> --tab peers
 maestro-cli open sketch-books --agent <agent-id>
+maestro-cli open continuity-preview --agent <agent-id>
 maestro-cli open group-settings --group <group-id> --tab lifecycle
 ```
 
@@ -3874,6 +3947,23 @@ Report the host: pid, uptime, lock holder, Cue state, and work in flight
 maestro-cli host status --dev --json
 ```
 
+## `maestro-cli host auto-drive`
+
+Show or set (on | off) whether this host answers the finished turns of agents with Auto Drive on; off by default
+
+**Usage:** `maestro-cli host auto-drive [options] [state]`
+
+| Option              | Description                                                     | Default |
+| ------------------- | --------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory (default: resolved like the desktop app) | -       |
+| `--dev`             | Use the development data directory                              | -       |
+| `--json`            | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli host auto-drive
+maestro-cli host auto-drive on
+```
+
 ## `maestro-cli host endpoint`
 
 Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH
@@ -4541,66 +4631,66 @@ maestro-cli remove-agent <agent-id>
 
 Update an existing agent's group, working directory, and per-agent settings
 
-| Option                                  | Description                                                                                                                                                                                                                                                                                                                                                 | Default |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-g, --group <id>`                      | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                                                                                                                                                                                                                                                  | -       |
-| `-d, --cwd <path>`                      | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                                                                                                                                                                                                                                          | -       |
-| `--ssh-remote <id-or-name>`             | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                                                                                                                                                                 | -       |
-| `--ssh-cwd <path>`                      | Working directory override on the SSH remote                                                                                                                                                                                                                                                                                                                | -       |
-| `--sync-history-to-remote <bool>`       | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                                                                                                                                                                   | -       |
-| `--nudge <message>`                     | Nudge message appended to every message (empty string clears)                                                                                                                                                                                                                                                                                               | -       |
-| `--auto-drive <instructions>`           | What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)                                                                                                                                                                                                                                                                    | -       |
-| `--auto-drive-model <source>`           | Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task's own                                                                                                                                                                                                                                             | -       |
-| `--peer-description <text>`             | This agent's specialty advertised to its peers (empty string clears)                                                                                                                                                                                                                                                                                        | -       |
-| `--new-session-message <message>`       | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                                                                                                                                                                                 | -       |
-| `--custom-path <path>`                  | Override the agent binary path (empty string clears)                                                                                                                                                                                                                                                                                                        | -       |
-| `--custom-args <args>`                  | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                                                                                                                                                                    | -       |
-| `--env <KEY=VALUE>`                     | Set an environment variable (repeatable; replaces the env map)                                                                                                                                                                                                                                                                                              | `[]`    |
-| `--clear-env`                           | Clear all per-agent environment variables                                                                                                                                                                                                                                                                                                                   | -       |
-| `--gateway-url <url\|none>`             | Local Models gateway: an HTTP proxy this agent's provider traffic goes through, set as its base-URL variable at launch ("none" clears)                                                                                                                                                                                                                      | -       |
-| `--model-source <target>`               | Where this agent's model runs: provider (its provider's own model; clears a target), or &lt;source id>:&lt;model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). Check it with agent test-run-on                                                                                       | -       |
-| `--model-source-context <tokens>`       | Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source                                                                                                                                                                                                                   | -       |
-| `--proxy-mode <mode>`                   | Maestro token proxy for this agent: off \| passthrough \| compress \| compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app) | -       |
-| `--proxy-retrieval <on\|off>`           | Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). Only while the proxy mode is compress or compress-early; turned off with the proxy. Read it with show agent (requires the desktop app)                                                        | -       |
-| `--tier <tier=target>`                  | Where a low, medium or high task of this agent launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent                                                                                      | `[]`    |
-| `--background-requests <target>`        | Where the Maestro token proxy sends this agent's side requests (titles, summaries): &lt;source id>:&lt;model> for a model on a source that serves the Anthropic Messages route, or none. Claude Code agents on the token proxy only                                                                                                                         | -       |
-| `--system-one <on\|off>`                | Whether this agent may ask System One with maestro-cli s1: off switches it off for this agent only, on follows "Let agents use System One" (default on)                                                                                                                                                                                                     | -       |
-| `--peer <agent:access>`                 | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)                                                                                                                                                                                                  | `[]`    |
-| `--peer-note <agent:text>`              | Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row, empty text clears)                                                                                                                                                                                                                                      | `[]`    |
-| `--remove-peer <agent>`                 | Delete a peer row (repeatable). Not the same as :none: a deleted row lets the group and worktree grants apply again                                                                                                                                                                                                                                         | `[]`    |
-| `--group-peers <r\|w\|rw\|off>`         | Grant access to every other agent in the same group, resolved live (off clears)                                                                                                                                                                                                                                                                             | -       |
-| `--worktree-peers <r\|w\|rw\|off>`      | Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)                                                                                                                                                                                                                                                | -       |
-| `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live (off clears)                                                                                                                                                                                                                                                               | -       |
-| `--model <model>`                       | Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)                                                                                                                                                                                                                                                         | -       |
-| `--effort <level>`                      | Effort/reasoning level override (empty string clears)                                                                                                                                                                                                                                                                                                       | -       |
-| `--cyber-access-program <program>`      | Codex Cyber Access Program every turn requests: default (clears; follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment)                                                                                                                                                     | -       |
-| `--context-window <size>`               | Context window size in tokens (0 or "none" clears)                                                                                                                                                                                                                                                                                                          | -       |
-| `--token-source <mode>`                 | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                                                                                                                                                                        | -       |
-| `--maestro-p-path <path>`               | Override the maestro-p binary path (empty string clears)                                                                                                                                                                                                                                                                                                    | -       |
-| `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                          | -       |
-| `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                      | -       |
-| `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                             | -       |
-| `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                    | -       |
-| `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                              | -       |
-| `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                      | -       |
-| `--additional-dir <path[:access]>`      | A directory outside the working directory the agent may use (repeatable; replaces the list): &lt;path> is read-only, &lt;path>:rw adds write                                                                                                                                                                                                                | `[]`    |
-| `--clear-additional-dirs`               | Remove every additional directory                                                                                                                                                                                                                                                                                                                           | -       |
-| `--env-park <KEY>`                      | Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with                                                                                                                                                                                                                                                  | `[]`    |
-| `--env-unpark <KEY>`                    | Switch a parked environment variable back on (repeatable)                                                                                                                                                                                                                                                                                                   | `[]`    |
-| `--share-history-to-project-dir <bool>` | Mirror History entries into the local project's .maestro/history/ (true/false; for an agent another Maestro controls; agent must be stopped)                                                                                                                                                                                                                | -       |
-| `--kind <kind>`                         | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                                                                                                                                                                               | -       |
-| `--archive`                             | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                                                                                                                                                                      | -       |
-| `--unarchive`                           | Restore an archived Studio thread                                                                                                                                                                                                                                                                                                                           | -       |
-| `--provider <type>`                     | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                                                                                                                                                                                                                                                 | -       |
-| `--convert`                             | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)                                                                                                                                                                                                                         | -       |
-| `--project-resources`                   | Install native project resources and add local git exclude entries                                                                                                                                                                                                                                                                                          | -       |
-| `--force`                               | Alias for --accept-translation-limitations                                                                                                                                                                                                                                                                                                                  | -       |
-| `--dry-run`                             | Plan provider migration without native writes (requires --provider)                                                                                                                                                                                                                                                                                         | -       |
-| `--accept-translation-limitations`      | Accept the reported unverified or partial conversion limitations                                                                                                                                                                                                                                                                                            | -       |
-| `--migration <action>`                  | Migration operation: plan \| apply \| status \| recover \| rollback                                                                                                                                                                                                                                                                                         | -       |
-| `--migration-plan <id>`                 | Use the reviewed plan or inspect/recover a specific operation ID                                                                                                                                                                                                                                                                                            | -       |
-| `--translation-resource <path>`         | Select one user-level resource (repeatable; no account-global import)                                                                                                                                                                                                                                                                                       | `[]`    |
-| `--json`                                | Output as JSON (for scripting)                                                                                                                                                                                                                                                                                                                              | -       |
+| Option                                  | Description                                                                                                                                                                                                                                                                                                                                                   | Default |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-g, --group <id>`                      | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                                                                                                                                                                                                                                                    | -       |
+| `-d, --cwd <path>`                      | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                                                                                                                                                                                                                                            | -       |
+| `--ssh-remote <id-or-name>`             | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                                                                                                                                                                   | -       |
+| `--ssh-cwd <path>`                      | Working directory override on the SSH remote                                                                                                                                                                                                                                                                                                                  | -       |
+| `--sync-history-to-remote <bool>`       | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                                                                                                                                                                     | -       |
+| `--nudge <message>`                     | Nudge message appended to every message (empty string clears)                                                                                                                                                                                                                                                                                                 | -       |
+| `--auto-drive <instructions>`           | What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)                                                                                                                                                                                                                                                                      | -       |
+| `--auto-drive-model <source>`           | Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task's own                                                                                                                                                                                                                                               | -       |
+| `--peer-description <text>`             | This agent's specialty advertised to its peers (empty string clears)                                                                                                                                                                                                                                                                                          | -       |
+| `--new-session-message <message>`       | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                                                                                                                                                                                   | -       |
+| `--custom-path <path>`                  | Override the agent binary path (empty string clears)                                                                                                                                                                                                                                                                                                          | -       |
+| `--custom-args <args>`                  | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                                                                                                                                                                      | -       |
+| `--env <KEY=VALUE>`                     | Set an environment variable (repeatable; replaces the env map)                                                                                                                                                                                                                                                                                                | `[]`    |
+| `--clear-env`                           | Clear all per-agent environment variables                                                                                                                                                                                                                                                                                                                     | -       |
+| `--gateway-url <url\|none>`             | Local Models gateway: an HTTP proxy this agent's provider traffic goes through, set as its base-URL variable at launch ("none" clears)                                                                                                                                                                                                                        | -       |
+| `--model-source <target>`               | Where this agent's model runs: provider (its provider's own model; clears a target), or &lt;source id>:&lt;model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). Check it with agent test-run-on                                                                                         | -       |
+| `--model-source-context <tokens>`       | Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source                                                                                                                                                                                                                     | -       |
+| `--proxy-mode <mode>`                   | Maestro token proxy for this agent: off \| passthrough \| compress \| compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)   | -       |
+| `--proxy-retrieval <on\|off>`           | Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). On by default, and used only while the proxy mode is compress or compress-early: compress-early then cuts long command output to an excerpt. Read it with show agent (requires the desktop app) | -       |
+| `--tier <tier=target>`                  | Where a low, medium or high task of this agent launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent                                                                                        | `[]`    |
+| `--background-requests <target>`        | Where the Maestro token proxy sends this agent's side requests (titles, summaries): &lt;source id>:&lt;model> for a model on a source that serves the Anthropic Messages route, or none. Claude Code agents on the token proxy only                                                                                                                           | -       |
+| `--system-one <on\|off>`                | Whether this agent may ask System One with maestro-cli s1: off switches it off for this agent only, on follows "Let agents use System One" (default on)                                                                                                                                                                                                       | -       |
+| `--peer <agent:access>`                 | Set one explicit peer row (repeatable): &lt;agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)                                                                                                                                                                                                    | `[]`    |
+| `--peer-note <agent:text>`              | Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row, empty text clears)                                                                                                                                                                                                                                        | `[]`    |
+| `--remove-peer <agent>`                 | Delete a peer row (repeatable). Not the same as :none: a deleted row lets the group and worktree grants apply again                                                                                                                                                                                                                                           | `[]`    |
+| `--group-peers <r\|w\|rw\|off>`         | Grant access to every other agent in the same group, resolved live (off clears)                                                                                                                                                                                                                                                                               | -       |
+| `--worktree-peers <r\|w\|rw\|off>`      | Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)                                                                                                                                                                                                                                                  | -       |
+| `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live (off clears)                                                                                                                                                                                                                                                                 | -       |
+| `--model <model>`                       | Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)                                                                                                                                                                                                                                                           | -       |
+| `--effort <level>`                      | Effort/reasoning level override (empty string clears)                                                                                                                                                                                                                                                                                                         | -       |
+| `--cyber-access-program <program>`      | Codex Cyber Access Program every turn requests: default (clears; follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment)                                                                                                                                                       | -       |
+| `--context-window <size>`               | Context window size in tokens (0 or "none" clears)                                                                                                                                                                                                                                                                                                            | -       |
+| `--token-source <mode>`                 | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                                                                                                                                                                          | -       |
+| `--maestro-p-path <path>`               | Override the maestro-p binary path (empty string clears)                                                                                                                                                                                                                                                                                                      | -       |
+| `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                            | -       |
+| `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                        | -       |
+| `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                               | -       |
+| `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                      | -       |
+| `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                | -       |
+| `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                        | -       |
+| `--additional-dir <path[:access]>`      | A directory outside the working directory the agent may use (repeatable; replaces the list): &lt;path> is read-only, &lt;path>:rw adds write                                                                                                                                                                                                                  | `[]`    |
+| `--clear-additional-dirs`               | Remove every additional directory                                                                                                                                                                                                                                                                                                                             | -       |
+| `--env-park <KEY>`                      | Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with                                                                                                                                                                                                                                                    | `[]`    |
+| `--env-unpark <KEY>`                    | Switch a parked environment variable back on (repeatable)                                                                                                                                                                                                                                                                                                     | `[]`    |
+| `--share-history-to-project-dir <bool>` | Mirror History entries into the local project's .maestro/history/ (true/false; for an agent another Maestro controls; agent must be stopped)                                                                                                                                                                                                                  | -       |
+| `--kind <kind>`                         | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                                                                                                                                                                                 | -       |
+| `--archive`                             | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                                                                                                                                                                        | -       |
+| `--unarchive`                           | Restore an archived Studio thread                                                                                                                                                                                                                                                                                                                             | -       |
+| `--provider <type>`                     | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                                                                                                                                                                                                                                                   | -       |
+| `--convert`                             | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)                                                                                                                                                                                                                           | -       |
+| `--project-resources`                   | Install native project resources and add local git exclude entries                                                                                                                                                                                                                                                                                            | -       |
+| `--force`                               | Alias for --accept-translation-limitations                                                                                                                                                                                                                                                                                                                    | -       |
+| `--dry-run`                             | Plan provider migration without native writes (requires --provider)                                                                                                                                                                                                                                                                                           | -       |
+| `--accept-translation-limitations`      | Accept the reported unverified or partial conversion limitations                                                                                                                                                                                                                                                                                              | -       |
+| `--migration <action>`                  | Migration operation: plan \| apply \| status \| recover \| rollback                                                                                                                                                                                                                                                                                           | -       |
+| `--migration-plan <id>`                 | Use the reviewed plan or inspect/recover a specific operation ID                                                                                                                                                                                                                                                                                              | -       |
+| `--translation-resource <path>`         | Select one user-level resource (repeatable; no account-global import)                                                                                                                                                                                                                                                                                         | `[]`    |
+| `--json`                                | Output as JSON (for scripting)                                                                                                                                                                                                                                                                                                                                | -       |
 
 ```bash
 maestro-cli update-agent <agent-id> --model opus --effort high
@@ -7195,6 +7285,18 @@ List the voices the Text-to-Speech provider offers and the one selected
 maestro-cli voice voices list
 ```
 
+## `maestro-cli voice voices studio`
+
+Check the local VoiceStudio source: whether it answers, and the voices it offers
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice voices studio --json
+```
+
 ## `maestro-cli voice voices set <voice-id>`
 
 Pick the voice replies are spoken in
@@ -7868,6 +7970,47 @@ What the semantic index is doing: its state, and how many sources are indexed (r
 
 ```bash
 maestro-cli models index --json
+```
+
+### `maestro-cli models index storage`
+
+What the index holds: chunks per embedding model and source type, and its size on disk (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models index storage --json
+```
+
+### `maestro-cli models index browse`
+
+List the indexed sources one page at a time, for the model that holds the most unless --model names another (requires the desktop app)
+
+| Option            | Description                                                   | Default |
+| ----------------- | ------------------------------------------------------------- | ------- |
+| `--model <id>`    | Embedding model to list, as `models index storage` names it   | -       |
+| `--source <type>` | Only one source type: history, directors-notes, or transcript | -       |
+| `--offset <n>`    | Skip this many sources                                        | -       |
+| `--limit <n>`     | Sources per page (default 20, at most 50)                     | -       |
+| `--json`          | Output as JSON (for scripting)                                | -       |
+
+```bash
+maestro-cli models index browse --source history --limit 10
+```
+
+### `maestro-cli models index clear`
+
+Delete every vector in the index. History, notes and transcripts are kept (requires the desktop app)
+
+| Option   | Description                  | Default |
+| -------- | ---------------------------- | ------- |
+| `--yes`  | Do not ask first             | -       |
+| `--json` | Output as JSON (needs --yes) | -       |
+
+```bash
+maestro-cli models index clear --yes
 ```
 
 ## `maestro-cli models proxy`
@@ -8735,6 +8878,32 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 maestro-cli dataview eval <file> "LIST FROM #meeting" --json
 ```
 
+## `maestro-cli dataview rendered <file>`
+
+Show when a note's Dataview blocks were last rendered, and whether each output is still current
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
+```bash
+maestro-cli dataview rendered <file> --json
+```
+
+## `maestro-cli dataview refresh <file>`
+
+Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
+```bash
+maestro-cli dataview refresh <file> --json
+```
+
 ## `maestro-cli dataview tasks`
 
 List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)
@@ -8860,11 +9029,12 @@ maestro-cli sketch list --agent <agent-id> --json
 
 Show a sketch in a tab on the agent that owns it
 
-| Option         | Description                               | Default |
-| -------------- | ----------------------------------------- | ------- |
-| `--background` | Add the tab without moving the view       | -       |
-| `--focus`      | Switch to the agent and tab (the default) | -       |
-| `--json`       | Output as JSON (for scripting)            | -       |
+| Option          | Description                                           | Default |
+| --------------- | ----------------------------------------------------- | ------- |
+| `--background`  | Add the tab without moving the view                   | -       |
+| `--focus`       | Switch to the agent and tab (the default)             | -       |
+| `--collaborate` | Show its Collaborate panel (chat, room and share) too | -       |
+| `--json`        | Output as JSON (for scripting)                        | -       |
 
 ```bash
 maestro-cli sketch open <sketch-id> --background
@@ -8894,6 +9064,68 @@ Delete a sketch and close its tabs. Refused while it is shared. An agent caller 
 ```bash
 maestro-cli sketch delete <sketch-id>
 maestro-cli sketch delete <sketch-id> --yes --json
+```
+
+## `maestro-cli sketch close <sketchId>`
+
+Close a sketch's tab. The drawing stays; `sketch open` brings the tab back
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch close <sketch-id>
+```
+
+## `maestro-cli sketch rename-tab <sketchId> <name>`
+
+Relabel a sketch's open tab (the sketch keeps its own name)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch rename-tab <sketch-id> "Login flow"
+```
+
+## `maestro-cli sketch delete-elements <sketchId> <elementId...>`
+
+Delete elements from the drawing, with the text bound to them (`sketch audit --flagged` names the flagged ones). An agent caller gets a desktop confirmation
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch delete-elements <sketch-id> <element-id>
+```
+
+## `maestro-cli sketch clear <sketchId>`
+
+Remove everything drawn. An agent caller gets a desktop confirmation
+
+| Option   | Description                       | Default |
+| -------- | --------------------------------- | ------- |
+| `--yes`  | Clear without the terminal prompt | -       |
+| `--json` | Output as JSON (for scripting)    | -       |
+
+```bash
+maestro-cli sketch clear <sketch-id> --yes
+```
+
+## `maestro-cli sketch load <sketchId> <file>`
+
+Replace the drawing with a file: .excalidraw, or a PNG or SVG exported with its scene embedded. An agent caller gets a desktop confirmation
+
+| Option   | Description                         | Default |
+| -------- | ----------------------------------- | ------- |
+| `--yes`  | Replace without the terminal prompt | -       |
+| `--json` | Output as JSON (for scripting)      | -       |
+
+```bash
+maestro-cli sketch load <sketch-id> ./board.excalidraw --yes
 ```
 
 ## `maestro-cli sketch read <sketchId>`
@@ -10756,7 +10988,7 @@ maestro-cli stats models --range week --json
 
 ## `maestro-cli stats-tokens`
 
-Show token usage, cost, and tokens per second (average and peak) per provider and model
+Show token usage, cost, tokens per second (average and peak) per provider and model, and the throughput level
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

@@ -19,6 +19,7 @@ import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { canUseSketchBook } from '../utils/sketchBookAvailability';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
@@ -183,6 +184,8 @@ export function dispatchToastClickAction(
 			return true;
 
 		case 'open-sketch': {
+			// A toast from before Sketch Book was switched off opens nothing.
+			if (!canUseSketchBook(useSettingsStore.getState().encoreFeatures)) return false;
 			if (!useSessionStore.getState().sessions.some((s) => s.id === action.sessionId)) {
 				reportMiss('Agent not found', 'The agent this notification points at is gone.');
 				return false;

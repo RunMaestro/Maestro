@@ -764,6 +764,22 @@ describe('agent config and location', () => {
 		).toEqual({ customContextWindow: 9, contextWindowSource: 'provider' });
 	});
 
+	it('checks an Auto Drive change against what the agent has, and removes it on null', () => {
+		const source = agent({ autoDrive: { enabled: true, instructions: 'Say yes.' } });
+		const off = applyAgentConfigPatch(source, { autoDrive: { enabled: false } });
+		expect(off).toMatchObject({
+			ok: true,
+			value: { autoDrive: { enabled: false, instructions: 'Say yes.' } },
+		});
+		const removed = applyAgentConfigPatch(source, { autoDrive: null });
+		expect(removed.ok && 'autoDrive' in removed.value).toBe(false);
+		expect(applyAgentConfigPatch(source, { autoDrive: { enabled: 'yes' } }).ok).toBe(false);
+		// A patch about something else leaves it alone.
+		expect(applyAgentConfigPatch(source, { nudgeMessage: 'hi' })).toMatchObject({
+			value: { autoDrive: source.autoDrive },
+		});
+	});
+
 	it('writes a known Codex transport, stores exec as unset, and refuses any other value', () => {
 		const source = agent({ toolType: 'codex' });
 		const opted = applyAgentConfigPatch(source, { codexTransport: 'app-server' });

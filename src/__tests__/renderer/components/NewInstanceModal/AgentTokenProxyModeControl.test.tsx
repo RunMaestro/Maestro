@@ -86,8 +86,8 @@ describe('AgentTokenProxyModeControl - Retrieval', () => {
 		render(<Mounted />);
 
 		expect(await screen.findByTestId('edit-agent-proxy-retrieval')).toBeInTheDocument();
-		expect(toggle()).toHaveAttribute('aria-checked', 'false');
-		expect(screen.getByText(TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS.off, { exact: false })).toBeTruthy();
+		expect(toggle()).toHaveAttribute('aria-checked', 'true');
+		expect(screen.getByText(TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS.on, { exact: false })).toBeTruthy();
 	});
 
 	it.each([
@@ -101,23 +101,23 @@ describe('AgentTokenProxyModeControl - Retrieval', () => {
 		expect(screen.queryByTestId('edit-agent-proxy-retrieval')).toBeNull();
 	});
 
-	it('turns it on at once and flushes it to main', async () => {
+	it('turns it off at once and flushes it to main', async () => {
 		seed({ gatewayUrl: ON_PROXY, tokenProxyMode: 'compress-early' });
 		render(<Mounted />);
 
 		fireEvent.click(await screen.findByRole('switch', { name: /retrieve compressed originals/ }));
 
-		await waitFor(() => expect(stored().tokenProxyRetrieval).toBe(true));
+		await waitFor(() => expect(stored().tokenProxyRetrieval).toBe(false));
 		expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
-			[expect.objectContaining({ id: 'agent-1', tokenProxyRetrieval: true })],
+			[expect.objectContaining({ id: 'agent-1', tokenProxyRetrieval: false })],
 			[]
 		);
-		await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'true'));
-		expect(screen.getByText(TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS.on, { exact: false })).toBeTruthy();
+		await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'false'));
+		expect(screen.getByText(TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS.off, { exact: false })).toBeTruthy();
 	});
 
-	it('turns it off, which removes the field', async () => {
-		seed({ gatewayUrl: ON_PROXY, tokenProxyMode: 'compress', tokenProxyRetrieval: true });
+	it('turns it on, which removes the field', async () => {
+		seed({ gatewayUrl: ON_PROXY, tokenProxyMode: 'compress', tokenProxyRetrieval: false });
 		render(<Mounted />);
 
 		fireEvent.click(await screen.findByRole('switch', { name: /retrieve compressed originals/ }));
@@ -126,7 +126,7 @@ describe('AgentTokenProxyModeControl - Retrieval', () => {
 	});
 
 	it('shows a refusal under the switch and stores nothing', async () => {
-		seed({ gatewayUrl: ON_PROXY, tokenProxyMode: 'compress' });
+		seed({ gatewayUrl: ON_PROXY, tokenProxyMode: 'compress', tokenProxyRetrieval: false });
 		render(<Mounted />);
 		const sw = await screen.findByRole('switch', { name: /retrieve compressed originals/ });
 		// The proxy lost its port between the render and the click: the agent is
@@ -143,6 +143,6 @@ describe('AgentTokenProxyModeControl - Retrieval', () => {
 		expect(await screen.findByTestId('edit-agent-proxy-retrieval-error')).toHaveTextContent(
 			'compress or compress-early'
 		);
-		expect(stored().tokenProxyRetrieval).toBeUndefined();
+		expect(stored().tokenProxyRetrieval).toBe(false);
 	});
 });

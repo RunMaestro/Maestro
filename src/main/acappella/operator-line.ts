@@ -33,8 +33,35 @@ export const PALETTE_COMMANDS_FRESH_MS = 5_000;
 /** The longest a plan waits for the FIRST read of the command palette. */
 export const PALETTE_COMMANDS_FIRST_READ_MS = 1_500;
 
-/** The longest a plan waits to hear which modal is on top. It answers in a few milliseconds. */
-export const MODAL_TABS_READ_MS = 250;
+/** The longest a turn waits for a read of the window. It answers in a few milliseconds. */
+export const WINDOW_READ_MS = 250;
+
+/**
+ * A read of the window that a turn can do without: null when it fails or takes
+ * longer than {@link WINDOW_READ_MS}, so a window that is stuck holds up nothing.
+ */
+export async function readBriefly<T>(
+	read: () => Promise<T | null>,
+	what: string
+): Promise<T | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			read(),
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), WINDOW_READ_MS);
+			}),
+		]);
+	} catch (error) {
+		logger.warn(
+			`Could not read ${what} for the Operator: ${(error as Error).message}`,
+			LOG_CONTEXT
+		);
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * The command palette's rows, as the planner sees them.
@@ -82,20 +109,7 @@ export class OperatorPaletteCache {
 	 */
 	private async refreshModal(): Promise<void> {
 		if (!this.readModal) return;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		this.openModal = await Promise.race([
-			this.readModal().catch((error: unknown) => {
-				logger.warn(
-					`Could not read the modal on top for the Operator: ${(error as Error).message}`,
-					LOG_CONTEXT
-				);
-				return null;
-			}),
-			new Promise<null>((resolve) => {
-				timer = setTimeout(() => resolve(null), MODAL_TABS_READ_MS);
-			}),
-		]);
-		clearTimeout(timer);
+		this.openModal = await readBriefly(this.readModal, 'the modal on top');
 	}
 
 	/** The rows to plan with. Empty until the window has answered once. */

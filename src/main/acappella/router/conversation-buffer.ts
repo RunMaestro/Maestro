@@ -81,6 +81,12 @@ export class ConversationBuffer {
 		this.trim();
 	}
 
+	/** Take back the newest turn, when it is this one: it was not said to Maestro. */
+	forgetLast(role: ConversationRole, text: string): void {
+		const last = this.turns[this.turns.length - 1];
+		if (last?.role === role && last.text === text.trim()) this.turns.pop();
+	}
+
 	/**
 	 * Forget the conversation.
 	 *

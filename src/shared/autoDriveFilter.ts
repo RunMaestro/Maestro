@@ -5,7 +5,7 @@
  * The built-in patterns in `autoDrivePrefilter.ts` know that a reply asks
  * something. They cannot know that this user only answers questions about cost,
  * or acts on a pull request nobody asked about. So when instructions are saved,
- * the agent's model reads them once and writes patterns for both, with replies
+ * the agent's provider reads them once and writes patterns for both, with replies
  * each pattern set must and must not let through to the Auto Drive model.
  *
  * The patterns are untrusted text. `readAutoDriveFilter()` is the one way in,
@@ -14,7 +14,7 @@
  * patterns against their own examples. A filter that fails any of it does not
  * exist, and replies are sorted by the built-in patterns alone.
  *
- * Pure. Writing and storing filters is `src/main/auto-drive/filter-store.ts`.
+ * Pure. Writing and storing filters is `src/shared/maestro-lib/auto-drive/filters.ts`.
  */
 
 import { AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH } from './autoDrive';
@@ -98,34 +98,6 @@ export function autoDriveFilterKeyText(instructions: string): string {
 	const text = instructions.trim().slice(0, AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH);
 	return `${AUTO_DRIVE_FILTER_VERSION}\n${text}`;
 }
-
-/**
- * The shape the model is held to, where the model takes one. The limits are
- * `readAutoDriveFilter()`'s to check. Examples first, so the patterns are written
- * for them.
- */
-export const AUTO_DRIVE_FILTER_SCHEMA: Record<string, unknown> = {
-	type: 'object',
-	properties: {
-		match: { type: 'array', items: { type: 'string' } },
-		skip: { type: 'array', items: { type: 'string' } },
-		patterns: {
-			type: 'array',
-			items: {
-				type: 'object',
-				properties: {
-					id: { type: 'string' },
-					when: { type: 'string', enum: ['asked', 'always'] },
-					regex: { type: 'string' },
-				},
-				required: ['id', 'when', 'regex'],
-				additionalProperties: false,
-			},
-		},
-	},
-	required: ['match', 'skip', 'patterns'],
-	additionalProperties: false,
-};
 
 export type AutoDriveFilterReading =
 	| ({ ok: true } & CompiledAutoDriveFilter)
@@ -278,7 +250,7 @@ export function describeAutoDriveFilterState({
 }: AutoDriveFilterState): string {
 	const now = filter
 		? 'The filter in use stays until the new one passes.'
-		: 'Until there is one, every question and every failure goes to the model.';
+		: 'Until there is one, every question and every failure goes to the model, and every reply does if the instructions act on finished work.';
 	if (writing) return `The agent is writing a filter. ${now}`;
 	if (problem) return `The last filter was not written. ${problem} ${now}`;
 	if (!filter) return `These instructions have no filter yet. ${now}`;

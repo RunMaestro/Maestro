@@ -1,0 +1,330 @@
+/**
+ * A message the model refused, asked again on the Refusal model: whether this
+ * turn's refusal can be side-stepped, what is sent, and what the transcript holds
+ * afterwards. The retry engine (`resilience/retry-engine.ts`) runs the steps; the
+ * host reads the tab and deletes the exchange from the provider's session.
+ *
+ * The message is asked again with per-turn settings, so the tab never leaves its
+ * own model and the next message needs nothing switched back.
+ */
+
+import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
+import { messageDeletionSpan } from '../../messageDeletion';
+import { refusalContextMisfit, refusalExcerptBudget } from '../../refusalSideStep';
+import {
+	selectRelevantContext,
+	type ContextMessage,
+	type RelevantContext,
+} from '../../relevantContext';
+import { isUserTurnStart, runningTurnMessageIndex } from '../agents/rules';
+
+/** What the transcript pill says. */
+export interface RefusalSideStepPill {
+	/** The model that refused, when it is known. */
+	fromModel?: string;
+	/** What the message was asked again on, in words. */
+	toModel: string;
+	/** The provider's refusal category and explanation, when it sent them. */
+	category?: string;
+	explanation?: string;
+	/**
+	 * Set when only part of the conversation went with the message
+	 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
+	 */
+	excerpt?: { included: number; omitted: number; redacted: boolean };
+}
+
+/** What this module reads of a transcript entry. A host's own entry carries more. */
+export interface SideStepEntry {
+	id: string;
+	source: string;
+	text: string;
+	steered?: boolean;
+	turnEnded?: boolean;
+	turnEndedAt?: number;
+	queuedItemId?: string;
+	sentFrom?: string;
+	aiCommand?: { command: string };
+	metadata?: { crossAgent?: unknown };
+	refusalSideStep?: RefusalSideStepPill;
+}
+
+/** What this module reads of a queued message. */
+export interface SideStepItem {
+	id: string;
+	text?: string;
+	command?: string;
+	refusalReask?: boolean;
+	originHost?: string;
+	turnSettings?: unknown;
+}
+
+/** One refused message, and how it is asked again. */
+export interface RefusalSideStep<Settings = unknown> {
+	/** The refused message's entry in the tab. */
+	messageId: string;
+	/** Its id in the provider's session, when the provider named it. */
+	providerMessageId?: string;
+	/** What the message runs on this time. */
+	settings: Settings;
+	/** The transcript pill's content. */
+	pill: RefusalSideStepPill;
+	/**
+	 * Only the relevant part of the conversation goes, ahead of the message, in a
+	 * provider session of its own. Absent when the tab's whole session is resumed.
+	 */
+	excerpt?: string;
+}
+
+export type RefusalSideStepDecision<Item extends SideStepItem = SideStepItem> =
+	/**
+	 * Not this feature's turn: it is off, or the turn is not one Maestro can ask
+	 * again. `reason` is for the System Log; the user is told nothing.
+	 */
+	| { kind: 'ignore'; reason: string }
+	/** The user turned it on and it cannot work here. `message` says why. */
+	| { kind: 'blocked'; message: string }
+	/** `item` is the refused message to send again; `rebuilt` when the transcript supplied it. */
+	| {
+			kind: 'go';
+			step: RefusalSideStep<NonNullable<Item['turnSettings']>>;
+			item: Item;
+			rebuilt: boolean;
+	  };
+
+/** The Refusal model, as one tab's next turn would run on it. */
+export type RefusalReaskPlan<Settings = unknown> =
+	| {
+			ok: true;
+			settings: Settings;
+			/** What the pill and the dialog call it. */
+			toModel: string;
+			/** Its context window in tokens; zero when unknown. */
+			window: number;
+	  }
+	| { ok: false; reason: 'not-set' | 'same-model' | 'unsupported'; message: string };
+
+/** The refused message, taken out of the tab. */
+export type RefusedExchangeRemoval<Entry extends SideStepEntry = SideStepEntry> =
+	| { ok: true; message: Entry }
+	| { ok: false; error: string };
+
+/** The refused turn as its host sees it, with what only the host can work out. */
+export interface RefusedTurn<Item extends SideStepItem, Entry extends SideStepEntry> {
+	/** For the log. */
+	where: Record<string, string>;
+	logs: readonly Entry[];
+	/** The host's record of the tab's last send. */
+	sent: Item | undefined;
+	/** The model the turn ran on, when the provider does not name the one that refused. */
+	model?: string;
+	/** The user chose to send only the relevant part every time. */
+	relevantOnly: boolean;
+	/** What the turn is asked again on. `reportedModel` is the model that refused. */
+	plan(reportedModel: string | undefined): RefusalReaskPlan<NonNullable<Item['turnSettings']>>;
+	/** How full the tab's session is. */
+	contextUsage(): Parameters<typeof refusalContextMisfit>[0];
+	/** A queue item for a message this host has no record of sending. */
+	buildItem(message: Entry): Item;
+	/** Whether the entry is part of an agent's answer. */
+	isAnswer(entry: Entry): boolean;
+	/** The model as the user knows it. */
+	modelName(model: string): string;
+	/** The host's log: a window's own logger is not the library's. */
+	log: { info(message: string, context?: string, data?: unknown): void };
+}
+
+const ignore = (reason: string): { kind: 'ignore'; reason: string } => ({ kind: 'ignore', reason });
+
+/**
+ * The part of a conversation the Refusal model needs for `focus`, without
+ * secrets. Messages only: tool output and thinking stay behind.
+ */
+export function excerptForReask<Entry extends SideStepEntry>(
+	logs: readonly Entry[],
+	focus: string,
+	window: number,
+	isAnswer: (entry: Entry) => boolean
+): RelevantContext {
+	const messages = logs.flatMap((entry): ContextMessage[] => {
+		if (entry.source === 'user') return [{ role: 'user', text: entry.text }];
+		return isAnswer(entry) ? [{ role: 'agent', text: entry.text }] : [];
+	});
+	return selectRelevantContext(messages, { focus, budgetTokens: refusalExcerptBudget(window) });
+}
+
+/** Whether `entry` is the transcript's record of the dispatched `item`. */
+function isEntryOfItem(entry: SideStepEntry, item: SideStepItem): boolean {
+	if (entry.queuedItemId) return entry.queuedItemId === item.id;
+	// A direct send's entry names no item. A command's entry holds its expanded prompt.
+	if (entry.aiCommand && entry.aiCommand.command === item.command) return true;
+	return entry.text.trim() === (item.text ?? '').trim();
+}
+
+/**
+ * The refused message as a queue item, read from the tab's transcript. The record of
+ * a send lives in the window that sent it, and only the window that owns the agent
+ * acts on a refusal: a message sent from a browser, or before a reload, has none here.
+ *
+ * Undefined when the message at `index` may not be the refused one. A message that
+ * only consults another agent starts no turn, so one written while an earlier turn
+ * still ran is the newest message without being the refused one.
+ */
+function itemFromTranscript<Item extends SideStepItem, Entry extends SideStepEntry>(
+	{ logs, buildItem }: Pick<RefusedTurn<Item, Entry>, 'logs' | 'buildItem'>,
+	index: number,
+	message: Entry
+): Item | undefined {
+	if (message.steered) return undefined;
+	const earlier = logs.slice(0, index);
+	const previous = earlier.map((entry) => isUserTurnStart(entry)).lastIndexOf(true);
+	if (previous !== -1 && !earlier.slice(previous).some((entry) => entry.turnEnded)) {
+		return undefined;
+	}
+	const item = buildItem(message);
+	const reasked = logs.slice(index + 1).some((entry) => entry.refusalSideStep);
+	return {
+		...item,
+		...(message.queuedItemId ? { id: message.queuedItemId } : {}),
+		originHost: message.sentFrom,
+		...(reasked ? { refusalReask: true } : {}),
+	};
+}
+
+/**
+ * Whether the turn that was just refused on this tab is asked again. `sent` is this
+ * host's record of the tab's last send; without one that matches the tab's newest
+ * message, the message is read from the transcript. Only the tab's newest message
+ * qualifies, and only when nothing but the model answered it: a message steered into
+ * the turn, or a consulted agent's reply, would be deleted with the refusal.
+ *
+ * The re-ask resumes the whole conversation when it fits the Refusal model's
+ * window, and carries only the relevant part when it does not, or when the user
+ * chose that for every side-step.
+ */
+export function decideRefusalSideStep<Item extends SideStepItem, Entry extends SideStepEntry>(
+	turn: RefusedTurn<Item, Entry>,
+	refusal: ModelRefusal
+): RefusalSideStepDecision<Item> {
+	const { logs, sent } = turn;
+	const index = runningTurnMessageIndex(logs);
+	const message = index === -1 ? undefined : logs[index];
+	const recorded = message && sent && isEntryOfItem(message, sent) ? sent : undefined;
+	const item = recorded ?? (message && itemFromTranscript(turn, index, message));
+	if (!message || !item) {
+		return {
+			kind: 'blocked',
+			message: 'Maestro could not tell which message was refused. Send it again to retry.',
+		};
+	}
+	if (item.refusalReask) return ignore('The Refusal model refused the message too');
+	const reply = logs.slice(index + 1);
+	if (
+		messageDeletionSpan(logs, index).to !== logs.length ||
+		reply.some((entry) => entry.metadata?.crossAgent)
+	) {
+		return {
+			kind: 'blocked',
+			message: 'Other messages arrived during the turn, and they would be deleted with it.',
+		};
+	}
+
+	const plan = turn.plan(refusal.model);
+	if (!plan.ok) return { kind: 'blocked', message: plan.message };
+
+	// A resumed session too large for the window compacts on every request and never answers.
+	const misfit = refusalContextMisfit(turn.contextUsage(), plan.window);
+	const excerpt =
+		misfit || turn.relevantOnly
+			? excerptForReask(logs.slice(0, index), message.text, plan.window, turn.isAnswer)
+			: undefined;
+	turn.log.info(
+		excerpt ? 'Asking with the relevant part' : 'Asking with the whole conversation',
+		REFUSAL_LOG_CONTEXT,
+		{
+			...turn.where,
+			window: plan.window,
+			...(excerpt
+				? {
+						why: misfit ?? 'Chosen in Settings',
+						included: excerpt.included,
+						omitted: excerpt.omitted,
+						redacted: excerpt.redacted,
+						tokens: excerpt.tokens,
+					}
+				: {}),
+		}
+	);
+
+	const fromModel = refusal.model ?? turn.model;
+	return {
+		kind: 'go',
+		item,
+		rebuilt: !recorded,
+		step: {
+			messageId: message.id,
+			providerMessageId: refusal.userMessageId,
+			settings: plan.settings,
+			...(excerpt ? { excerpt: excerpt.text } : {}),
+			pill: {
+				...(fromModel ? { fromModel: turn.modelName(fromModel) } : {}),
+				toModel: plan.toModel,
+				...(refusal.category ? { category: refusal.category } : {}),
+				...(refusal.explanation ? { explanation: refusal.explanation } : {}),
+				...(excerpt
+					? {
+							excerpt: {
+								included: excerpt.included,
+								omitted: excerpt.omitted,
+								redacted: excerpt.redacted,
+							},
+						}
+					: {}),
+			},
+		},
+	};
+}
+
+/**
+ * What the transcript says when a refusal stands. The provider's explanation goes
+ * along: for a cyber refusal it names the Cyber Verification Program.
+ */
+export function refusalStandsText(reason: string, explanation?: string): string {
+	return [`Refusal not side-stepped: ${reason}`, explanation].filter(Boolean).join('\n\n');
+}
+
+/**
+ * The entries that put the person's message back, under a new id: the old one is on
+ * the tab's list of deleted entries, which every client of the tab hides.
+ *
+ * With `reask`, the message is the entry of that queue item and the pill follows
+ * it. Both carry the item's id, so a send that never starts takes both back out.
+ */
+export function restoredMessageEntries<Entry extends SideStepEntry>(
+	message: Entry,
+	host: { newId(): string; now(): number },
+	reask?: { itemId: string; pill: RefusalSideStepPill }
+): {
+	message: Omit<Entry, 'turnEnded' | 'turnEndedAt' | 'queuedItemId'> & { queuedItemId?: string };
+	pill: (SideStepEntry & { source: 'system'; timestamp: number }) | null;
+} {
+	const { turnEnded: _ended, turnEndedAt: _endedAt, queuedItemId: _item, ...entry } = message;
+	return {
+		message: {
+			...entry,
+			id: host.newId(),
+			...(reask ? { queuedItemId: reask.itemId } : {}),
+		},
+		pill: reask
+			? {
+					id: host.newId(),
+					timestamp: host.now(),
+					source: 'system',
+					// Plain-text fallback, and what cross-tab search matches on.
+					text: `Refused by ${reask.pill.fromModel ?? 'the model'}. Asked ${reask.pill.toModel} instead.`,
+					queuedItemId: reask.itemId,
+					refusalSideStep: reask.pill,
+				}
+			: null,
+	};
+}

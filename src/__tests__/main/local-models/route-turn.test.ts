@@ -74,6 +74,7 @@ import {
 	startModelRouting,
 } from '../../../main/local-models/route-turn';
 import { captureException } from '../../../main/utils/sentry';
+import { setMaestroLibErrorReporter } from '../../../shared/maestro-lib/host';
 import {
 	BGE_SMALL_EN_ID,
 	EMBEDDINGGEMMA_300M_ID,
@@ -175,6 +176,8 @@ function skippedOf(result: RouteTurnResult): ModelRouteSkipped {
 function never<T>(): Promise<T> {
 	return new Promise<T>(() => undefined);
 }
+
+setMaestroLibErrorReporter({ captureException, captureMessage: vi.fn() });
 
 beforeEach(() => {
 	settings.clear();

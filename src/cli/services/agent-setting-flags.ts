@@ -234,14 +234,14 @@ export function buildConfigPatch(
 	}
 
 	// `--proxy-retrieval <on|off>`: the Models tab's Retrieval switch. On is
-	// `true`; off removes the field (`null` on the wire). Whether the proxy
+	// the default, so the app stores only off. Whether the proxy
 	// compresses for the agent needs the proxy's port, which the app checks.
 	if (options.proxyRetrieval !== undefined) {
 		const word = options.proxyRetrieval.trim().toLowerCase();
 		if (word !== 'on' && word !== 'off') {
 			throw new Error(`--proxy-retrieval expects on or off, got "${options.proxyRetrieval}"`);
 		}
-		patch.tokenProxyRetrieval = word === 'on' ? true : null;
+		patch.tokenProxyRetrieval = word === 'on';
 	}
 
 	// `--tier <tier>=<target>` (repeatable): a patch with one entry per tier

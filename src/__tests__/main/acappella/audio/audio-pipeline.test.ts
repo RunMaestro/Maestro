@@ -184,6 +184,19 @@ function commandsOfKind<K extends AudioHostCommand['kind']>(
 	return commands.filter((c): c is Extract<AudioHostCommand, { kind: K }> => c.kind === kind);
 }
 
+/** A reply cannot be talked over in the first second of a microphone. */
+const MIC_SETTLE_FRAMES = 1_000 / ACAPPELLA_AUDIO_FRAME_MS;
+
+/** A reply is playing into a microphone that has been open for a while. */
+function openMicWhileSpeaking(h: Harness): void {
+	h.session.state = 'listening';
+	h.pipeline.start();
+	h.push(silence(), MIC_SETTLE_FRAMES);
+	h.commands.length = 0;
+	h.stt.fed.length = 0;
+	h.session.state = 'speaking';
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 });
@@ -479,8 +492,7 @@ describe('barge-in', () => {
 
 	it('flushes playback, cancels the speech run, and takes the floor back', () => {
 		const h = harness();
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 6);
 
@@ -493,9 +505,8 @@ describe('barge-in', () => {
 
 	it('neither ducks nor flushes a reply while a Wake word session waits for its phrase', () => {
 		const h = harness();
-		h.session.state = 'speaking';
+		openMicWhileSpeaking(h);
 		h.session.bargeInAccepted = false;
-		h.pipeline.start();
 
 		h.push(tone(), 6);
 
@@ -508,8 +519,7 @@ describe('barge-in', () => {
 
 	it('delivers the audio the user interrupted with', () => {
 		const h = harness();
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 6);
 
@@ -521,8 +531,7 @@ describe('barge-in', () => {
 
 	it('ducks output on suspicion, before the interrupt is confirmed', () => {
 		const h = harness();
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 1);
 
@@ -535,8 +544,7 @@ describe('barge-in', () => {
 
 	it('restores the gain when the suspicion does not become speech', () => {
 		const h = harness();
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 2);
 		h.push(silence(), 2);
@@ -549,8 +557,7 @@ describe('barge-in', () => {
 
 	it('restores the gain when playback ends on its own', () => {
 		const h = harness();
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 1);
 		h.session.state = 'listening';
@@ -574,8 +581,7 @@ describe('barge-in', () => {
 
 	it('needs sustained speech, not one loud frame', () => {
 		const h = harness({ vad: { adaptiveNoiseFloor: false, enterFrames: 4 } });
-		h.session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking(h);
 
 		h.push(tone(), 3);
 		expect(h.session.interrupts).toBe(0);
@@ -590,7 +596,7 @@ describe('barge-in', () => {
 		h.pipeline.start();
 
 		// The user is mid-utterance, so the detector is open when the reply starts.
-		h.push(tone(), 10);
+		h.push(tone(), MIC_SETTLE_FRAMES);
 		h.session.state = 'speaking';
 
 		// A single frame of leftover speech must not read as an interruption; the
@@ -604,8 +610,7 @@ describe('barge-in', () => {
 	it('still flushes when the speech run ended between the frame and the interrupt', () => {
 		const session = new FakeSession();
 		const h = harness({ session });
-		session.state = 'speaking';
-		h.pipeline.start();
+		openMicWhileSpeaking({ ...h, session });
 
 		// The service moved on by itself: `interrupt()` reports nothing to cancel.
 		session.interrupt = () => false;
@@ -614,6 +619,38 @@ describe('barge-in', () => {
 		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(1);
 		expect(h.pipeline.getStats().bargeIns).toBe(0);
 		expect(h.bargeIns).toBe(0);
+	});
+
+	it('hears nothing as an interruption while the microphone is still settling', () => {
+		const h = harness();
+		h.session.state = 'speaking';
+		h.pipeline.start();
+
+		// The reply's own sound, before the echo canceller has learned the speaker.
+		h.push(tone(), MIC_SETTLE_FRAMES);
+		expect(h.commands.filter((c) => c.kind === 'duck' || c.kind === 'flush')).toEqual([]);
+		expect(h.session.interrupts).toBe(0);
+
+		h.push(tone(), 6);
+		expect(h.session.interrupts).toBe(1);
+	});
+
+	it('silences the end of a reply the user talks over after the floor came back', () => {
+		const h = harness();
+		h.session.state = 'listening';
+		h.pipeline.start();
+		h.pipeline.handleStatus({
+			kind: 'playback-state',
+			playing: true,
+			utteranceId: 'u-1',
+			queuedMs: 900,
+		});
+		expect(h.pipeline.isPlaybackActive).toBe(true);
+
+		h.push(tone(), 10);
+		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(1);
+		// The floor is already the user's, so there is nothing to interrupt.
+		expect(h.session.interrupts).toBe(0);
 	});
 });
 

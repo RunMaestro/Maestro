@@ -131,6 +131,11 @@ export interface UiSurface {
 	agentOptional?: boolean;
 	/** Encore Feature that gates the surface. */
 	encore?: UiSurfaceEncoreFlag;
+	/**
+	 * Of the clients of the desktop's socket, only `maestro-cli` may open it: a
+	 * browser client is refused, as it is by the surface's own commands.
+	 */
+	cliOnly?: boolean;
 }
 
 /**
@@ -269,6 +274,7 @@ export const UI_SURFACES: UiSurface[] = [
 		modalIds: ['voiceSetupModal'],
 		description:
 			'Download the speech recognition and speech synthesis models voice runs on, with every size and licence listed before anything is fetched.',
+		shortcutId: 'openVoiceSetup',
 		commandPalette: 'Set Up Voice Models',
 		click: 'Settings -> Plugins -> A Cappella',
 		encore: 'aCappella',
@@ -281,6 +287,7 @@ export const UI_SURFACES: UiSurface[] = [
 		tabs: [
 			{ id: 'general', label: 'General' },
 			{ id: 'display', label: 'Display' },
+			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'theme', label: 'Theme' },
 			{ id: 'notifications', label: 'Notifications' },
@@ -292,6 +299,9 @@ export const UI_SURFACES: UiSurface[] = [
 				aliases: ['local-models'],
 				subTabs: MODELS_SETTINGS_SUB_TABS,
 			},
+			{ id: 'encore', label: 'Plugins' },
+			{ id: 'ssh', label: 'SSH Hosts' },
+			{ id: 'about', label: 'About' },
 		],
 		shortcutId: 'settings',
 		commandPalette: 'Settings',
@@ -354,11 +364,24 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['delegation', 'delegations', 'peer-graph', 'peers-graph'],
 		modal: 'delegationGraph',
 		description:
-			'Which agent can consult or delegate to which, drawn as a graph. Opens in View; Edit draws, changes and removes an edge. --group opens it on one group.',
+			'Which agent can consult or delegate to which, drawn as a graph. Opens in View; Edit draws, changes and removes an edge. --group opens it on one group, --agent on one agent.',
 		shortcutId: 'openDelegationGraph',
 		commandPalette: 'Delegation Graph',
-		click: 'the hamburger menu > Delegation Graph',
+		// No hamburger menu entry on purpose: the menu keeps the everyday surfaces.
 		groupClick: 'right-click the group in the Left Bar > Delegation Graph',
+		agentClick: 'right-click the agent in the Left Bar > View Delegation Graph',
+		agentOptional: true,
+	},
+	{
+		id: 'continuity-preview',
+		label: 'Continuity Preview',
+		aliases: ['continuity', 'preview-continuity'],
+		modal: 'continuityPreview',
+		description:
+			"What a continuation of the agent's open AI tab would have to keep. Read only. --agent opens it for another agent; `tab continuity` prints the same text.",
+		commandPalette: 'Context: Preview Continuity',
+		agentClick: 'hover an AI tab of the agent > Preview Continuity',
+		agentOptional: true,
 	},
 	{
 		id: 'group-settings',
@@ -368,6 +391,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description:
 			"One group's defaults for new agents, its pill label, Publish to existing agents, and its Lifecycle prompts (Onboarding and Offboarding). Needs --group. Read and write the same settings with group-settings and update-group-settings; run a Lifecycle prompt with run-group-lifecycle.",
 		tabs: GROUP_SETTINGS_SURFACE_TABS,
+		shortcutId: 'openGroupSettings',
 		commandPalette: 'Group Settings',
 		groupClick: 'right-click the group in the Left Bar > Group Settings',
 		groupRequired: true,
@@ -568,6 +592,18 @@ export const UI_SURFACES: UiSurface[] = [
 		click: '"Switch account" on a quota outage card',
 	},
 	{
+		id: 'sign-in-everywhere',
+		label: 'Sign in Everywhere',
+		aliases: ['host-sign-in', 'sign-in'],
+		modal: 'signInEverywhere',
+		description:
+			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
+		shortcutId: 'signInEverywhere',
+		cliOnly: true,
+		commandPalette: 'Sign in Everywhere',
+		click: 'Main menu > Sign in Everywhere',
+	},
+	{
 		id: 'logs',
 		label: 'System Log Viewer',
 		aliases: ['log-viewer', 'system-logs'],
@@ -595,7 +631,6 @@ export const UI_SURFACES: UiSurface[] = [
 			'Tabs a local model suggests closing, snoozing, or waking. Nothing changes until you tick a row and press Apply.',
 		shortcutId: 'tabCleanupSuggestions',
 		commandPalette: 'Tab Cleanup Suggestions',
-		click: 'the hamburger menu at the top of the Left Bar',
 	},
 	{
 		id: 'sketch-books',
@@ -726,7 +761,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description:
 			"Settings a hosted agent's host and this machine both changed: take the host, keep yours, or merge.",
 		commandPalette: 'Review Federation Settings Conflicts',
-		click: 'the conflict toast, or Federation Settings Conflicts in the Left Bar hamburger menu',
+		click: 'the conflict toast',
 	},
 	{
 		id: 'add-hosted-agent',
@@ -737,8 +772,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description:
 			'Show an agent a Federation host runs in your Left Bar: New Agent, with "Runs on" set to the host. A host agent stays out of the Left Bar until you add it.',
 		commandPalette: 'Add Hosted Agent...',
-		click:
-			'Add Hosted Agent in the Left Bar hamburger menu, or a host in the "Runs on" menu of New Agent',
+		click: 'a host in the "Runs on" menu of New Agent',
 	},
 	{
 		id: 'link-station',
@@ -748,7 +782,6 @@ export const UI_SURFACES: UiSurface[] = [
 		description: "Show a reachable Federation host's agents together in the Left Bar.",
 		shortcutId: 'linkFederationStation',
 		commandPalette: 'Link Station...',
-		click: 'Link Station in the Left Bar hamburger menu',
 	},
 ];
 

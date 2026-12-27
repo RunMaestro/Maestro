@@ -67,6 +67,7 @@ interface BuildFeatureCommandsArgs {
 		agentSessions?: QuickAction['shortcut'];
 		openMemoryViewer?: QuickAction['shortcut'];
 		switchAccount?: QuickAction['shortcut'];
+		signInEverywhere?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
 		sendAllDrafts?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
@@ -361,6 +362,19 @@ export function buildFeatureCommands({
 			action: () => {
 				setQuickActionOpen(false);
 				useModalStore.getState().openModal('accountSwitcher', { sessionId: activeSession.id });
+			},
+		});
+	}
+
+	if (!isWebDesktop()) {
+		commands.push({
+			id: 'signInEverywhere',
+			label: 'Sign in Everywhere',
+			subtext: 'See which SSH hosts each provider account is signed in on, and sign in the rest',
+			shortcut: shortcuts.signInEverywhere,
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore.getState().openModal('signInEverywhere');
 			},
 		});
 	}

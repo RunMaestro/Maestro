@@ -30,7 +30,12 @@ import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { logger } from '../utils/logger';
 import { attachSketchBotRelay, detachSketchBotRelay } from './sketchBotRelay';
 import { attachSketchBotPolicySync, detachSketchBotPolicySync } from './sketchBotPolicy';
-import { connectSketchRoom, disconnectSketchRoom, getSketchRoomClient } from './sketchRoomClient';
+import {
+	connectedSketchIds,
+	connectSketchRoom,
+	disconnectSketchRoom,
+	getSketchRoomClient,
+} from './sketchRoomClient';
 
 const LOG_CTX = '[SketchBook][Share]';
 
@@ -58,10 +63,22 @@ export async function applySketchRoomConnection(
 		...(connection.bot ? { bot: connection.bot } : {}),
 		...(baseline ? { baseline } : {}),
 	});
+	// Left again while the join was in flight (Sketch Book switched off).
+	if (getSketchRoomClient(sketchId) !== client) return;
 	// The bot relay answers this room's `@bot` requests (spec section 5).
 	attachSketchBotRelay(sketchId, client);
 	// Main mirrors the room's policy and demotes `writers` when B2 is gone.
 	attachSketchBotPolicySync(sketchId, client);
+}
+
+/**
+ * Leave every room this window holds, for Sketch Book being switched off: a
+ * socket left open would keep the bot online to guests and keep sending edits.
+ * Sharing itself is untouched, so an open Sketch tab joins again when the
+ * feature comes back.
+ */
+export function leaveAllSketchRooms(): void {
+	for (const sketchId of connectedSketchIds()) void applySketchRoomConnection(sketchId, null);
 }
 
 /**

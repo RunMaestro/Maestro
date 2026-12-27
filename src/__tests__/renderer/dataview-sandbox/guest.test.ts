@@ -590,6 +590,36 @@ describe('runs', () => {
 		}
 	});
 
+	it('asks for a real run when a control of painted output is clicked, not for a live one', async () => {
+		const { block } = await harness.run("dv.el('button', 'Press'); dv.paragraph('text');");
+		click(block.querySelector('button')!);
+		expect(harness.sent.some((message) => message.type === 'run.live')).toBe(false);
+
+		const fresh = createHarness();
+		try {
+			await fresh.guest.receive({
+				type: 'paint',
+				runId: 'paint-1',
+				blockId: 'block-1',
+				html: block.innerHTML,
+			});
+			click(fresh.root.querySelector('p')!);
+			expect(fresh.sent.some((message) => message.type === 'run.live')).toBe(false);
+			click(fresh.root.querySelector('button')!);
+			expect(fresh.sent).toContainEqual({ type: 'run.live' });
+		} finally {
+			fresh.root.remove();
+		}
+	});
+
+	it('leaves the HTML out when the output draws on a canvas, which its HTML does not hold', async () => {
+		const drawn = await harness.run("dv.el('canvas', '');");
+		expect(drawn.outcome).toMatchObject({ type: 'render.done' });
+		expect(drawn.outcome).not.toHaveProperty('html');
+		const plain = await harness.run("dv.paragraph('text');", { runId: 'plain' });
+		expect(plain.outcome).toHaveProperty('html');
+	});
+
 	it('keeps the checked state of a done task in the cached HTML', async () => {
 		const { block } = await harness.run(
 			'dv.taskList(dv.pages().file.tasks.where((t) => t.completed), false);'

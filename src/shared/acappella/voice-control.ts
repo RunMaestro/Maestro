@@ -25,6 +25,7 @@ import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
 import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provider-catalog';
 import type { VoiceProviderSubstitution } from './providers';
 import type { VoiceReadiness } from './readiness';
+import type { VoiceStudioStatus } from './voice-studio';
 
 /** The message type `maestro-cli voice` sends over the bridge. */
 export const VOICE_CONTROL_MESSAGE = 'voice_control';
@@ -58,6 +59,7 @@ export type VoiceControlRequest =
 	| { action: 'set-input'; deviceId: string }
 	| { action: 'apply-providers' }
 	| { action: 'voices' }
+	| { action: 'voice-studio' }
 	| { action: 'preview'; text?: string; voiceId?: string }
 	| { action: 'credentials' }
 	| { action: 'set-credential'; service: VoiceCredentialService; key: string }
@@ -241,6 +243,7 @@ export interface VoiceControlResults {
 	'set-input': { selectedId: string };
 	'apply-providers': { status: 'swapped' | 'unchanged' | 'refused'; reason?: string };
 	voices: { voices: Array<{ id: string; name: string }> };
+	'voice-studio': { baseUrl: string; status: VoiceStudioStatus };
 	/** `spoke` is false when a session is live or the provider produced no audio. */
 	preview: { spoke: boolean };
 	credentials: { credentials: VoiceCredentialView[] };
@@ -278,29 +281,25 @@ export type VoiceControlReply<A extends VoiceControlAction = VoiceControlAction>
  * Whether an action needs the A Cappella Encore Feature switched on.
  *
  * The same split the IPC channels make. Reading state, ending a session,
- * closing a microphone, managing a stored key and cutting a paired device loose
+ * closing a microphone, removing a stored key and cutting a paired device loose
  * all stay callable with voice off: switching the feature off is exactly when
- * someone wants to remove a key or revoke a phone.
+ * someone wants to remove a key or revoke a phone. Storing, testing or changing
+ * anything needs voice on: a switched-off feature takes no new state.
  */
 export function voiceControlActionNeedsVoice(action: VoiceControlAction): boolean {
 	switch (action) {
 		case 'status':
 		case 'stop':
 		case 'inputs':
-		case 'set-input':
 		case 'credentials':
-		case 'set-credential':
 		case 'clear-credential':
-		case 'test-credential':
 		case 'devices':
-		case 'rename-device':
 		case 'revoke-device':
 		case 'forget-device':
 		case 'revoke-all-devices':
 		case 'disconnect-devices':
 		case 'discovery':
 		case 'turn-credential-status':
-		case 'set-turn-credential':
 		case 'clear-turn-credential':
 		case 'self-test':
 			return false;
@@ -371,6 +370,7 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'inputs':
 		case 'apply-providers':
 		case 'voices':
+		case 'voice-studio':
 		case 'credentials':
 		case 'devices':
 		case 'revoke-all-devices':

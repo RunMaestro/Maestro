@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { CueReceiptLedger } from '../../../main/cue/cue-receipt-ledger';
-import { cuePhysicalTable } from '../../../main/cue/cue-receipt-schema';
+import {
+	cuePhysicalTable,
+	installCueReceiptReaderFloor,
+} from '../../../main/cue/cue-receipt-schema';
 import * as cue from '../../../main/cue/cue-db';
 import { fakeAnchor } from '../../helpers/mockAnchor';
 import { AuthorizationStore } from '../../../main/plugins/authorization-ledger';
@@ -738,5 +741,30 @@ describe('real Cue receipt worker checkpoint transport', () => {
 			await first.dispose();
 			await second.dispose();
 		}
+	});
+
+	it('acquires an IMMEDIATE write transaction when installing the receipt reader floor', () => {
+		const immediate = vi.fn((fn: () => void) => fn());
+		const deferred = vi.fn();
+		const fakeDb = {
+			function: vi.fn(),
+			prepare: vi.fn(() => ({
+				get: vi.fn((name: string) =>
+					name === 'cue_event_queue'
+						? { type: 'table', sql: 'CREATE TABLE cue_event_queue (x INT)' }
+						: undefined
+				),
+			})),
+			exec: vi.fn(),
+			transaction: vi.fn((fn: () => void) => {
+				const runner = Object.assign(() => deferred(fn), {
+					immediate: () => immediate(fn),
+				});
+				return runner;
+			}),
+		};
+		installCueReceiptReaderFloor(fakeDb as unknown as Database.Database, ['cue_event_queue']);
+		expect(immediate).toHaveBeenCalledTimes(1);
+		expect(deferred).not.toHaveBeenCalled();
 	});
 });

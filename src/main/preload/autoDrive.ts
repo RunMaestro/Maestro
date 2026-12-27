@@ -20,7 +20,7 @@ export interface AutoDriveEvaluateRequest {
 }
 
 export interface AutoDriveFilterWriteRequest {
-	/** The agent whose own model writes the filter. */
+	/** The agent whose own provider writes the filter. */
 	agentId: string;
 	instructions: string;
 	launch: HelperTurnLaunch;

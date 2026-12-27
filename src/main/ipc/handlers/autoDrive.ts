@@ -22,13 +22,12 @@ import {
 } from '../../../shared/autoDrive';
 import type { AutoDriveFilterState } from '../../../shared/autoDriveFilter';
 import { ipcErrorMessage } from '../../../shared/serializeError';
-import {
-	getAutoDriveFilters,
-	type AutoDriveFilterWriteRequest,
-} from '../../auto-drive/filter-store';
+import type { AutoDriveFilterWriteRequest } from '../../../shared/maestro-lib/auto-drive/filters';
+import { getAutoDriveFilters } from '../../auto-drive/filter-store';
 import { evaluateAutoDrive, type AutoDriveRequest } from '../../auto-drive/evaluate';
 import { buildProcessSessionId } from '../../dispatch-callbacks/dispatch-callback-registry';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
+import { helperModels } from '../../local-models/helper-answer';
 import type { ProviderAnswerDependencies } from '../../local-models/provider-answer';
 import { getTurnConsultChain } from '../../peer-consults/running-chains';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
@@ -98,7 +97,7 @@ export function registerAutoDriveHandlers(deps: ProviderAnswerDependencies): voi
 		withIpcErrorLogging(
 			handlerOpts('writeFilter'),
 			async (request: AutoDriveFilterWriteRequest): Promise<void> => {
-				void getAutoDriveFilters().write(request, deps);
+				void getAutoDriveFilters().write(request, helperModels(deps));
 			}
 		)
 	);

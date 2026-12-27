@@ -74,7 +74,10 @@ import {
 	handleLocalModelsTierOptions,
 	handleLocalModelsRunTask,
 	handleLocalModelsScoreInjection,
+	handleLocalModelsSemanticIndexBrowse,
+	handleLocalModelsSemanticIndexClear,
 	handleLocalModelsSemanticIndexStatus,
+	handleLocalModelsSemanticIndexStorage,
 	handleLocalModelsProxyStatus,
 	handleLocalModelsProxyBlock,
 	handleLocalModelsProxyCache,
@@ -112,6 +115,7 @@ import { PLUGINS_HANDLERS } from './plugins';
 import { POOL_HANDLERS } from './pool';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
+import { handleHostSignInCommand } from './hostSignIn';
 import { QUEUE_HANDLERS } from './queue';
 import { handleQuickChat } from './quickChat';
 import { SESSIONS_HANDLERS } from './sessions';
@@ -245,6 +249,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	crew_command: handleCrewCommand,
 	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
 	prompt_link_command: handlePromptLinkCommand,
+	host_sign_in_command: handleHostSignInCommand,
 	sketch_command: handleSketchCommand,
 
 	// A Cappella voice, Local Models, System One and the model router.
@@ -269,6 +274,9 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	local_models_transcribe: handleLocalModelsTranscribe,
 	notify_speak: handleNotifySpeak,
 	local_models_semantic_index_status: handleLocalModelsSemanticIndexStatus,
+	local_models_semantic_index_storage: handleLocalModelsSemanticIndexStorage,
+	local_models_semantic_index_browse: handleLocalModelsSemanticIndexBrowse,
+	local_models_semantic_index_clear: handleLocalModelsSemanticIndexClear,
 	local_models_proxy_status: handleLocalModelsProxyStatus,
 	local_models_proxy_block: handleLocalModelsProxyBlock,
 	local_models_proxy_cache: handleLocalModelsProxyCache,

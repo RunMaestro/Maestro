@@ -1118,6 +1118,11 @@ export function getSketchRoomClient(sketchId: string): SketchRoomClient | undefi
 	return clients.get(sketchId);
 }
 
+/** The sketches this window holds a room client for. */
+export function connectedSketchIds(): string[] {
+	return [...clients.keys()];
+}
+
 /** Stop the sketch's room client and forget it. */
 export function disconnectSketchRoom(sketchId: string): void {
 	clients.get(sketchId)?.stop();

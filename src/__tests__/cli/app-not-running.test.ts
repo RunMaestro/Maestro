@@ -159,6 +159,8 @@ import { supportPackage } from '../../cli/commands/support-package';
 import {
 	dataviewIndexStatus,
 	dataviewQuery,
+	dataviewRefresh,
+	dataviewRendered,
 	dataviewTrust,
 	dataviewTrusted,
 	dataviewUntrust,
@@ -382,6 +384,14 @@ const rows: Row[] = [
 	{ name: 'feedback subscribe', run: (json) => feedbackSubscribe('12', j(json)) },
 	{ name: 'support-package', run: (json) => supportPackage({ output: dataDir, json }) },
 	{ name: 'dataview query', run: (json) => dataviewQuery(docPath, { agent: 'agent-1', json }) },
+	{
+		name: 'dataview rendered',
+		run: (json) => dataviewRendered(docPath, { agent: 'agent-1', json }),
+	},
+	{
+		name: 'dataview refresh',
+		run: (json) => dataviewRefresh(docPath, { agent: 'agent-1', json }),
+	},
 	{ name: 'dataview index status', run: (json) => dataviewIndexStatus(undefined, j(json)) },
 	{ name: 'dataview trust', run: (json) => dataviewTrust('/vault', j(json)) },
 	{ name: 'dataview untrust', run: (json) => dataviewUntrust('/vault', j(json)) },

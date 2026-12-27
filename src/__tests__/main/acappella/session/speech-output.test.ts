@@ -6,6 +6,8 @@ import { BargeInController } from '../../../../main/acappella/speech/barge-in';
 import { ConversationalTranslator } from '../../../../main/acappella/speech/conversational-translator';
 import { DetailBuffer } from '../../../../main/acappella/speech/drill-down';
 import {
+	REPLY_GAP_MS,
+	REPLY_HOLD_MS,
 	SpeechOutputCoordinator,
 	type SpeechOutputCoordinatorDeps,
 } from '../../../../main/acappella/session/speech-output';
@@ -221,5 +223,101 @@ describe('SpeechOutputCoordinator', () => {
 
 		expect(handled).toBe(true);
 		expect(onProviderError).toHaveBeenCalledWith(expect.any(VoiceProviderError), 'bad-tts');
+	});
+
+	describe('a reply that takes a while', () => {
+		const RESULT = {
+			agentSessionId: 'agent-1',
+			agentName: 'Agent 1',
+			tabId: 'tab-1',
+			action: 'recall' as const,
+			promptSent: true,
+		};
+		const output = (kind: 'text' | 'final' | 'waiting', text: string) => ({
+			agentSessionId: 'agent-1',
+			tabId: 'tab-1',
+			kind,
+			text,
+			ts: 1,
+		});
+
+		beforeEach(() => vi.useFakeTimers());
+		afterEach(() => vi.useRealTimers());
+
+		it('says it is still working and goes back to waiting for the same answer', async () => {
+			const h = createHarness();
+			const recordSpy = vi.spyOn(h.detail, 'record');
+			h.coordinator.beginStreaming(RESULT, 1);
+
+			h.coordinator.pushAgentOutput(output('waiting', 'It is still working on that one.'));
+			expect(h.coordinator.isSpeakingAside()).toBe(false);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(h.transitions).toEqual(['speaking', 'dispatching']);
+			expect(h.events.find((e) => e.type === 'speak-end')?.body).toMatchObject({ replyOpen: true });
+			expect(h.unwatch).not.toHaveBeenCalled();
+			expect(h.closeTurnMetrics).not.toHaveBeenCalled();
+
+			h.coordinator.pushAgentOutput(output('final', 'Done.'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(h.getState()).toBe('listening');
+			// The notice is no part of the answer "tell me more" reads from.
+			expect(recordSpy).toHaveBeenCalledWith(expect.objectContaining({ detail: 'Done.' }));
+		});
+
+		it('stops holding the floor when the agent goes quiet mid-reply, once it has been heard', async () => {
+			let playing = true;
+			const h = createHarness({ isPlaybackActive: () => playing });
+			h.coordinator.beginStreaming(RESULT, 1);
+			h.coordinator.pushAgentOutput(output('text', 'Tests pass.'));
+
+			await vi.advanceTimersByTimeAsync(REPLY_GAP_MS * 2);
+			expect(h.getState()).toBe('speaking');
+
+			playing = false;
+			await vi.advanceTimersByTimeAsync(REPLY_GAP_MS);
+			expect(h.getState()).toBe('dispatching');
+		});
+
+		it('takes the next request in a Conductor session and hands the answer over when it is done', async () => {
+			const onReplyParked = vi.fn();
+			const onParkedReply = vi.fn();
+			const h = createHarness({ parksReplies: () => true, onReplyParked, onParkedReply });
+			h.coordinator.beginStreaming(RESULT, 1);
+
+			await vi.advanceTimersByTimeAsync(REPLY_HOLD_MS);
+			expect(h.getState()).toBe('listening');
+			expect(onReplyParked).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab-1' }));
+			expect(h.unwatch).not.toHaveBeenCalled();
+
+			h.bumpTurn();
+			h.coordinator.pushAgentOutput(output('text', 'Tests pass.'));
+			h.coordinator.pushAgentOutput(output('final', ''));
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onParkedReply).toHaveBeenCalledWith({
+				agentSessionId: 'agent-1',
+				agentName: 'Agent 1',
+				tabId: 'tab-1',
+				spoken: 'Tests pass.',
+				detail: 'Tests pass.',
+			});
+			expect(h.getState()).toBe('listening');
+			expect(h.unwatch).toHaveBeenCalledTimes(1);
+		});
+
+		it('forgets a parked answer when the session ends', async () => {
+			const onParkedReply = vi.fn();
+			const h = createHarness({ parksReplies: () => true, onParkedReply });
+			h.coordinator.beginStreaming(RESULT, 1);
+			await vi.advanceTimersByTimeAsync(REPLY_HOLD_MS);
+
+			h.coordinator.dropParked();
+			h.coordinator.pushAgentOutput(output('final', 'Done.'));
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(h.unwatch).toHaveBeenCalledTimes(1);
+			expect(onParkedReply).not.toHaveBeenCalled();
+		});
 	});
 });

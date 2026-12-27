@@ -216,7 +216,10 @@ describe('runLift', () => {
 		['is too old to say so', { ok: true, value: [] }, false],
 		['cannot say', { ok: false, error: { code: 'timeout', message: 'no answer' } }, false],
 	] as const)('moves a held message only to a host that %s (R57)', async (_how, answer, moves) => {
-		const conn = connectionWith();
+		const conn = connectionWith({
+			ok: true,
+			value: { agentId: 'host-1', queued: moves ? 2 : 1 },
+		});
 		(conn.connection.client as { connection?: unknown }).connection = {
 			...hostThatSays([], 'headless'),
 			capabilities: vi.fn().mockResolvedValue(answer),
@@ -364,12 +367,35 @@ describe('runLift', () => {
 	it('passes the host notices through', async () => {
 		const conn = connectionWith({
 			ok: true,
-			value: { agentId: 'host-1', queued: 0, notices: ['image refs stayed'] },
+			value: { agentId: 'host-1', queued: 1, notices: ['image refs stayed'] },
 		});
 		const { deps } = depsWith(sshAgent(), {}, conn);
 		const result = await runLift('agent-1', {}, deps);
 		expect(result.notices).toEqual(['image refs stayed']);
 	});
+
+	it.each([
+		['names the refused message', { queued: 1, refusedQueue: [1] }, ['q1'], ['q2']],
+		['took none and sends only the count', { queued: 0 }, [], ['q1', 'q2']],
+		['took one and does not say which', { queued: 1 }, [], ['q1', 'q2']],
+	])(
+		'keeps the messages the host did not take when it %s',
+		async (_label, receipt, moved, kept) => {
+			const agent = sshAgent({
+				executionQueue: ['q1', 'q2'].map((id) => ({
+					id,
+					tabId: 'tab-1',
+					type: 'message',
+					text: id,
+				})),
+			});
+			const conn = connectionWith({ ok: true, value: { agentId: 'host-1', ...receipt } });
+			const { deps } = depsWith(agent, {}, conn);
+			const result = await runLift('agent-1', {}, deps);
+			expect(deps.setPointer).toHaveBeenCalledWith('agent-1', result.liftedTo, moved, kept);
+			expect(result.notices?.[0]).toContain(`${kept.length} queued message(s) stay in the queue`);
+		}
+	);
 
 	it('names the peer on a host refusal by default', async () => {
 		const conn = connectionWith({ ok: false, error: { code: 'failed', message: 'no such dir' } });

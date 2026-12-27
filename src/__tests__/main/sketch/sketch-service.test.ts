@@ -27,7 +27,10 @@
  *     elements, and `export` answers JSON itself and asks a window for PNG/SVG.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
 	settings: { encoreFeatures: { sketchBook: true } } as Record<string, unknown>,
@@ -46,6 +49,8 @@ vi.mock('electron', () => ({
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+const screenOutbound = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/sketch/sketch-outbound', () => ({ screenOutbound }));
 vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({ get: (key: string) => h.settings[key] }),
 	getLiveSessions: () => h.sessions,
@@ -127,9 +132,13 @@ describe('SketchService', () => {
 				['listSketches', (s) => s.listSketches()],
 				['getSketch', (s) => s.getSketch(SKETCH_ID)],
 				['readScene', (s) => s.readScene(SKETCH_ID)],
-				['writeScene', (s) => s.writeScene(SKETCH_ID, scene)],
 				['renameSketch', (s) => s.renameSketch(SKETCH_ID, 'New')],
 				['deleteSketch', (s) => s.deleteSketch(SKETCH_ID)],
+				['closeSketchTab', (s) => s.closeSketchTab(SKETCH_ID)],
+				['renameSketchTab', (s) => s.renameSketchTab(SKETCH_ID, 'New')],
+				['deleteSketchElements', (s) => s.deleteSketchElements(SKETCH_ID, ['e1'])],
+				['clearSketch', (s) => s.clearSketch(SKETCH_ID)],
+				['loadSketchFile', (s) => s.loadSketchFile(SKETCH_ID, 'board.excalidraw')],
 				['saveSketchToProject', (s) => s.saveSketchToProject(SKETCH_ID, '/project')],
 				['newSketch', (s) => s.newSketch({ ownerAgentId: 'agent-1' })],
 				['openSketch', (s) => s.openSketch(SKETCH_ID)],
@@ -274,6 +283,13 @@ describe('SketchService', () => {
 			expect(store.deleteSketch).toHaveBeenCalledWith(SKETCH_ID);
 		});
 
+		it('saves the last strokes of an open canvas after the feature is switched off', async () => {
+			const s = service();
+			enabled = false;
+			await s.writeScene(SKETCH_ID, scene);
+			expect(store.writeScene).toHaveBeenCalledWith(SKETCH_ID, scene);
+		});
+
 		it('refuses a sketch id that is not a non-empty string', async () => {
 			const s = service();
 			await expect(s.getSketch('' as string)).rejects.toThrow('sketchId');
@@ -361,6 +377,131 @@ describe('SketchService', () => {
 			await expect(service().newSketch({ ownerAgentId: 'agent-1' })).rejects.toThrow(
 				`Sketch "Board" (${SKETCH_ID}) was created, but its tab did not open. Sketch Book: No Maestro window is open.`
 			);
+		});
+	});
+
+	describe('changes from the command line', () => {
+		const write = { sceneVersion: 2, elements: [{ id: 'e1', type: 'text' }], missing: ['gone'] };
+		const caller = { requestedBy: 'Builder', agentId: 'agent-1' };
+		const confirm = vi.fn(async () => true);
+		const confirming = () =>
+			createSketchService({
+				store: () => store,
+				isEnabled: () => enabled,
+				findAgent: () => localAgent,
+				renderer,
+				confirm,
+			});
+		let dir: string;
+
+		beforeEach(() => {
+			confirm.mockReset().mockResolvedValue(true);
+			renderer.mockResolvedValue({ success: true, write } as never);
+			dir = mkdtempSync(path.join(tmpdir(), 'sketch-load-'));
+		});
+		afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+		it("closes and relabels the tab in the owner's window, and says when none is open", async () => {
+			renderer.mockResolvedValue({ success: true, tabId: 'tab-1' });
+			await expect(service().closeSketchTab(SKETCH_ID)).resolves.toMatchObject({ tabId: 'tab-1' });
+			renderer.mockResolvedValue({ success: true });
+			await expect(service().renameSketchTab(SKETCH_ID, 'Login')).resolves.toMatchObject({
+				tabId: null,
+			});
+			expect(renderer).toHaveBeenLastCalledWith('agent-1', {
+				action: 'renameTab',
+				sessionId: 'agent-1',
+				sketchId: SKETCH_ID,
+				name: 'Login',
+			});
+		});
+
+		it('deletes elements for a person with no dialog, unstamped by any agent', async () => {
+			const result = await confirming().deleteSketchElements(SKETCH_ID, ['e1', 'gone']);
+			expect(result).toMatchObject({ elements: write.elements, missing: ['gone'] });
+			expect(confirm).not.toHaveBeenCalled();
+			expect(renderer).toHaveBeenCalledWith('agent-1', {
+				action: 'editScene',
+				sketchId: SKETCH_ID,
+				edit: { op: 'delete', elementIds: ['e1', 'gone'] },
+			});
+		});
+
+		it('asks the conductor for an agent caller, stamps the agent, and stops on Deny', async () => {
+			await confirming().clearSketch(SKETCH_ID, caller);
+			expect(renderer).toHaveBeenCalledWith(
+				'agent-1',
+				expect.objectContaining({
+					edit: { op: 'clear' },
+					agent: { id: 'agent-1', name: 'Builder' },
+				})
+			);
+			renderer.mockClear();
+			confirm.mockResolvedValue(false);
+			await expect(confirming().clearSketch(SKETCH_ID, caller)).rejects.toThrow('chose Deny');
+			expect(renderer).not.toHaveBeenCalled();
+		});
+
+		it('sends a drawing file to the window, and refuses anything else', async () => {
+			const board = path.join(dir, 'board.excalidraw');
+			writeFileSync(board, '{}');
+			await confirming().loadSketchFile(SKETCH_ID, board);
+			expect(renderer).toHaveBeenCalledWith(
+				'agent-1',
+				expect.objectContaining({
+					edit: {
+						op: 'load',
+						fileName: 'board.excalidraw',
+						mimeType: 'application/json',
+						data: Buffer.from('{}').toString('base64'),
+					},
+				})
+			);
+			renderer.mockClear();
+			await expect(confirming().loadSketchFile(SKETCH_ID, path.join(dir, 'a.txt'))).rejects.toThrow(
+				'not a drawing'
+			);
+			await expect(
+				confirming().loadSketchFile(SKETCH_ID, path.join(dir, 'none.excalidraw'))
+			).rejects.toThrow('no file at');
+			expect(renderer).not.toHaveBeenCalled();
+		});
+
+		it("screens an agent's file before it asks, and loads the screened text", async () => {
+			const board = path.join(dir, 'board.excalidraw');
+			writeFileSync(board, '{}');
+			renderer
+				.mockResolvedValueOnce({ success: true, texts: ['the key'] } as never)
+				.mockResolvedValue({ success: true, write } as never);
+			screenOutbound.mockResolvedValueOnce({ ok: true, texts: ['[redacted]'], redactedCount: 1 });
+			await confirming().loadSketchFile(SKETCH_ID, board, caller);
+			expect(screenOutbound).toHaveBeenCalledWith({
+				sketchId: SKETCH_ID,
+				agentId: 'agent-1',
+				purpose: 'element',
+				texts: ['the key'],
+			});
+			expect(confirm).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining(board) })
+			);
+			expect(renderer).toHaveBeenLastCalledWith(
+				'agent-1',
+				expect.objectContaining({
+					edit: expect.objectContaining({ op: 'load', texts: ['[redacted]'] }),
+				})
+			);
+		});
+
+		it('refuses the whole file when the screen refuses one text', async () => {
+			const board = path.join(dir, 'board.excalidraw');
+			writeFileSync(board, '{}');
+			renderer.mockResolvedValueOnce({ success: true, texts: ['secret'] } as never);
+			screenOutbound.mockResolvedValueOnce({ ok: false, reason: 'it holds a secret' } as never);
+			await expect(confirming().loadSketchFile(SKETCH_ID, board, caller)).rejects.toThrow(
+				'it holds a secret'
+			);
+			expect(confirm).not.toHaveBeenCalled();
+			expect(renderer).toHaveBeenCalledTimes(1);
 		});
 	});
 

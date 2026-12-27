@@ -45,6 +45,7 @@ import {
 	type NavigateResult,
 	type PaletteCommandInfo,
 } from '../../shared/interfaceNavigation';
+import { describeWorkspaceOverview } from '../../shared/workspaceOverview';
 
 export interface NavOptions {
 	json?: boolean;
@@ -183,6 +184,18 @@ async function runNav(
 		return;
 	}
 
+	if (request.action === 'overview') {
+		if (!result.overview) {
+			return failCommand('This Maestro is too old to answer `nav overview`', options.json);
+		}
+		console.log(
+			options.json
+				? JSON.stringify(result.overview, null, 2)
+				: describeWorkspaceOverview(result.overview).join('\n')
+		);
+		return;
+	}
+
 	if (options.json) {
 		console.log(JSON.stringify(navResultFields(result), null, 2));
 		return;
@@ -247,6 +260,9 @@ async function runNav(
 
 /** `maestro-cli nav where` - the agent and tab in front, the unread filters, the panels, and the modal on top. */
 export const navWhere = (options: NavOptions) => runNav({ action: 'where' }, options);
+
+/** `maestro-cli nav overview` - every agent and tab, and which are unread, working, starred, snoozed or drafts. */
+export const navOverview = (options: NavOptions) => runNav({ action: 'overview' }, options);
 
 /** `maestro-cli nav unread [next|previous]` - the Next / Previous Unread Tab walk. */
 export const navUnread = (direction: string | undefined, options: NavOptions) =>
@@ -396,6 +412,7 @@ export function parseStreamLine(
 		case 'look':
 			return { ok: true, raw: { action: 'look', ...areaField(rest || undefined) } };
 		case 'where':
+		case 'overview':
 		case 'dismiss':
 			return { ok: true, raw: { action: verb.toLowerCase() } };
 		case 'unread':
@@ -414,7 +431,7 @@ export function parseStreamLine(
 		default:
 			return {
 				ok: false,
-				error: `Unknown verb "${verb}". Use scroll, press, open, expand, collapse, focus, look, where, dismiss, unread, agent, tab, panel, or a JSON request`,
+				error: `Unknown verb "${verb}". Use scroll, press, open, expand, collapse, focus, look, where, overview, dismiss, unread, agent, tab, panel, or a JSON request`,
 			};
 	}
 }

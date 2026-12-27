@@ -16,7 +16,10 @@ const { connectMock, sendCommandMock, disconnectMock, runDispatchMock } = vi.hoi
 	runDispatchMock: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/storage', () => ({ readSettingValue: vi.fn() }));
+vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: vi.fn(),
+	readSessions: vi.fn(() => []),
+}));
 vi.mock('../../../cli/services/pianola-store', () => ({
 	readPianolaRules: vi.fn(() => []),
 	readPianolaRulesResult: vi.fn(() => ({ rules: [], malformed: false })),
@@ -44,7 +47,7 @@ import {
 	PIANOLA_WATCH_RETIRED_EXIT_CODE,
 	WATCH_TAB_GONE_GRACE_MS,
 } from '../../../shared/pianola/pianola-watcher';
-import { readSettingValue } from '../../../cli/services/storage';
+import { readSessions, readSettingValue } from '../../../cli/services/storage';
 import {
 	readPianolaRules,
 	readPianolaDecisions,
@@ -161,6 +164,17 @@ describe('pianola watch', () => {
 		}
 	);
 
+	it('does not reply to an agent that Auto Drive answers for', async () => {
+		vi.mocked(readSessions).mockReturnValueOnce([
+			{ id: 'a1', autoDrive: { enabled: true, instructions: 'If it is cheap, go ahead.' } },
+		] as never);
+		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
+		sendCommandMock.mockResolvedValue(questionResponse());
+		await pianolaWatch('tab-1', { once: true });
+		expect(runDispatchMock).not.toHaveBeenCalled();
+		expect(appendPianolaDecision).toHaveBeenCalledTimes(1);
+	});
+
 	it('auto-answers via runDispatch when a rule matches', async () => {
 		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
 		sendCommandMock.mockResolvedValue(questionResponse());
@@ -276,6 +290,8 @@ describe('Pianola handoff prompt', () => {
 		const end = prompt.indexOf('END UNTRUSTED AGENT CONTENT');
 		expect(prompt.indexOf(command)).toBeGreaterThan(start);
 		expect(prompt.lastIndexOf(command)).toBeLessThan(end);
+		// The manager may take minutes: Auto Drive can be switched on before it answers
+		expect(prompt).toContain('--tab tab --unless-auto-drive --background');
 		// A row with no payload stays one plain line
 		expect(prompt).toContain('[user] Clean up\n[tool] Bash\n');
 	});

@@ -200,6 +200,7 @@ export function registerACappellaDeviceHandlers(deps: ACappellaDeviceHandlerDepe
 			handlerOpts('renameDevice'),
 			async (_event, payload: unknown): Promise<boolean> => {
 				const { deviceId, name } = (payload ?? {}) as { deviceId?: string; name?: string };
+				requireEnabled(settingsStore);
 				if (typeof deviceId !== 'string' || typeof name !== 'string') {
 					throw new Error('InvalidDeviceRename');
 				}
@@ -271,6 +272,7 @@ export function registerACappellaDeviceHandlers(deps: ACappellaDeviceHandlerDepe
 		withIpcErrorLogging(
 			handlerOpts('updateIceSettings'),
 			async (_event, patch: unknown): Promise<IceTransportSettingsView> => {
+				requireEnabled(settingsStore);
 				if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
 					throw new Error('InvalidIceSettingsPatch');
 				}
@@ -289,6 +291,9 @@ export function registerACappellaDeviceHandlers(deps: ACappellaDeviceHandlerDepe
 			handlerOpts('setTurnCredential'),
 			async (_event, credential: unknown): Promise<SetCredentialResult> => {
 				if (typeof credential !== 'string') throw new Error('InvalidTurnCredential');
+				// An empty credential removes the stored one, which stays possible
+				// while voice is off. Storing one does not.
+				if (credential.trim()) requireEnabled(settingsStore);
 				const result = setTurnCredential(credential);
 				if (result.ok && !credential.trim()) {
 					clearLegacyTurnCredential(settingsStore);

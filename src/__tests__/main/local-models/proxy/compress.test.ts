@@ -1783,70 +1783,117 @@ describe('compressRequestBody: early mode', () => {
 			Array.from({ length: 60 }, (_, index) => ({ id: index, nested: { note: 'x'.repeat(40) } }))
 		);
 
+		/** A long command output with one failure in the middle, over the excerpt size. */
+		const LONG_OUTPUT = Array.from({ length: 600 }, (_, index) =>
+			index === 299 ? 'ERROR: the seventh widget is missing' : `row ${index + 1} of the listing`
+		).join('\n');
+
+		/** One fresh result of `name` called with `input`. */
+		function freshCall(name: string, input: unknown, content: string): string {
+			return JSON.stringify({
+				messages: [
+					{ role: 'user', content: 'go' },
+					{ role: 'assistant', content: [{ type: 'tool_use', id: 't1', name, input }] },
+					{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content }] },
+				],
+			});
+		}
+
 		it('chooses the profile from the launch capability, never from early alone', () => {
 			expect(requestProfile({})).toBe('full');
 			expect(requestProfile({ early: false, recovery: RETRIEVE_TOOL })).toBe('full');
 			expect(requestProfile({ early: true })).toBe('complete');
 			expect(requestProfile({ early: true, recovery: LOCAL_RECOVERY })).toBe('complete');
-			expect(requestProfile({ early: true, recovery: RETRIEVE_TOOL })).toBe('full');
+			expect(requestProfile({ early: true, recovery: RETRIEVE_TOOL })).toBe('retrievable');
+			// Three profiles, three keys: none can read another's verdict.
+			expect(verdictKey(ARRAY, 'full')).toBe(contentHash(ARRAY));
+			expect(
+				new Set((['full', 'complete', 'retrievable'] as const).map((p) => verdictKey(ARRAY, p)))
+					.size
+			).toBe(3);
 		});
 
-		it('decides a fresh result with the full profile under the plain key, as compress does', async () => {
+		it('cuts a long command output to an excerpt that names what it left out', async () => {
 			const cache = newCache();
-			const delayed = await compressRequestBody(
-				'anthropic-messages',
-				anthropicBody(ARRAY),
-				options({ cache })
-			);
-			expect(delayed.stats.compressed).toBe(1);
-			const delayedText = (
-				(JSON.parse(delayed.body) as { messages: Array<{ content: unknown }> }).messages[2]
-					.content as Array<{ content: string }>
-			)[0].content;
-
+			const body = freshCall('Bash', { command: 'npm run report' }, LONG_OUTPUT);
 			const result = await compressRequestBody(
 				'anthropic-messages',
-				anthropicBody('small', ARRAY),
+				body,
 				early({ cache, recovery: RETRIEVE_TOOL })
 			);
-			// The same verdict `compress` stored: shared key, same bytes, a cache hit.
+			const key = verdictKey(LONG_OUTPUT, 'retrievable');
 			expect(result.blocks).toEqual([
-				expect.objectContaining({ hash: verdictKey(ARRAY, 'full'), cached: true }),
+				expect.objectContaining({ hash: key, compressors: ['excerpt'] }),
 			]);
-			expect(verdictKey(ARRAY, 'full')).toBe(contentHash(ARRAY));
-			expect(result.body).toBe(anthropicBody('small', delayedText));
+			expect(result.body).toContain('ERROR: the seventh widget is missing');
+			expect(result.body).toContain(`sha256=${key}`);
+			// The marker's hash reads back the exact original.
+			expect(await cache.readOriginal(key)).toBe(LONG_OUTPUT);
+			// The next request sends the same bytes.
+			const again = await compressRequestBody(
+				'anthropic-messages',
+				body,
+				early({ cache: newCache(), recovery: RETRIEVE_TOOL })
+			);
+			expect(again.body).toBe(result.body);
 		});
 
-		it('asks the model tier, which the complete profile never does', async () => {
+		it.each([
+			['a file read', 'Read', { file_path: '/a.ts' }],
+			['sed', 'Bash', { command: "cd /repo && sed -n '1,600p' a.ts" }],
+			['git diff', 'Bash', { command: 'rtk git diff HEAD~1' }],
+			['cat in a loop', 'Bash', { command: 'for f in a b; do cat $f; done' }],
+			['an MCP file read', 'mcp__files__read_file', { path: '/a.ts' }],
+			['another built-in tool', 'WebFetch', { url: 'https://example.com' }],
+		])('keeps %s whole: the model asked for that text', async (_label, name, input) => {
+			const body = freshCall(name, input, LONG_OUTPUT);
+			const result = await compressRequestBody(
+				'anthropic-messages',
+				body,
+				early({ recovery: RETRIEVE_TOOL })
+			);
+			expect(result.body).toBe(body);
+			expect(result.blocks).toEqual([]);
+		});
+
+		it.each([
+			['a command that only filters with tail', 'Bash', { command: 'npm test | tail -900' }],
+			['an MCP tool', 'mcp__tracker__list_issues', {}],
+		])('cuts the output of %s', async (_label, name, input) => {
+			const result = await compressRequestBody(
+				'anthropic-messages',
+				freshCall(name, input, LONG_OUTPUT),
+				early({ recovery: RETRIEVE_TOOL })
+			);
+			expect(result.blocks).toEqual([expect.objectContaining({ compressors: ['excerpt'] })]);
+		});
+
+		it('never asks the local model: the agent is waiting for this result', async () => {
 			const summarize = vi.fn(async (): Promise<ModelSummary> => ({ status: 'skipped' }));
 			await compressRequestBody(
 				'anthropic-messages',
 				anthropicBody('small', SOURCE_FILE),
 				early({ summarize, modelMinTokens: 1, recovery: RETRIEVE_TOOL })
 			);
-			expect(summarize).toHaveBeenCalledTimes(1);
+			expect(summarize).not.toHaveBeenCalled();
 		});
 
 		it('never sends a lossy block to a later launch of the same conversation without it', async () => {
 			const cache = newCache();
-			const body = anthropicBody('small', ARRAY);
+			const body = freshCall('Bash', { command: 'npm run report' }, LONG_OUTPUT);
 			const withTool = await compressRequestBody(
 				'anthropic-messages',
 				body,
 				early({ cache, recovery: RETRIEVE_TOOL })
 			);
 			expect(withTool.stats.compressed).toBe(1);
-			expect(withTool.blocks[0].hash).toBe(contentHash(ARRAY));
 
-			// The client resends the original text it holds; the full verdict for it
-			// is in the shared cache, and must not be used for this launch.
-			for (const next of [body, anthropicBody(ARRAY, 'the newest result')]) {
-				const without = await compressRequestBody('anthropic-messages', next, early({ cache }));
-				expect(without.body).toBe(next);
-				// Kept whole under its own `complete` key (a hit, after the first time).
-				expect(without.stats).toMatchObject({ compressed: 0, kept: 1 });
-			}
-			expect((await cache.read(verdictKey(ARRAY, 'complete')))?.outcome).toBe('kept');
+			// The client resends the original text it holds; the excerpt is in the
+			// shared cache, and must not be used for this launch.
+			const without = await compressRequestBody('anthropic-messages', body, early({ cache }));
+			expect(without.body).toBe(body);
+			expect(without.stats).toMatchObject({ compressed: 0, kept: 1 });
+			expect((await cache.read(verdictKey(LONG_OUTPUT, 'complete')))?.outcome).toBe('kept');
 		});
 	});
 

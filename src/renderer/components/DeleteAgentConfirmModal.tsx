@@ -39,29 +39,26 @@ export function DeleteAgentConfirmModal({
 	const [confirmationText, setConfirmationText] = useState('');
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
 	const deletePathGuardsEnabled = useSettingsStore((s) => s.ompWorkbenchSettings.deletePathGuards);
-	const guardActive = ompWorkbenchEnabled && deletePathGuardsEnabled;
+	// Core root/home/shared/nested-repo guards are always enforced; only the
+	// strict worktree-only deletion rule requires Native Workbench.
+	const strictWorktreeGuard = ompWorkbenchEnabled && deletePathGuardsEnabled;
+	const effectiveWorktreeFlag = strictWorktreeGuard ? isWorktreeChild : undefined;
+	const hasHostDeleteCheck = Boolean(window.maestro?.ompWorkbench?.checkDeletePath);
 
 	const [guardStatus, setGuardStatus] = useState<'idle' | 'checking' | 'ready'>(() =>
-		guardActive ? 'checking' : 'ready'
+		strictWorktreeGuard || hasHostDeleteCheck ? 'checking' : 'ready'
 	);
 	const [guardVerdict, setGuardVerdict] = useState<DirectoryDeleteGuardVerdict>(() =>
-		guardActive
-			? checkWorkingDirectoryDeleteSafety({
-					targetPath: workingDirectory,
-					isWorktreeChild,
-				})
-			: { allowed: true, reason: null }
+		checkWorkingDirectoryDeleteSafety({
+			targetPath: workingDirectory,
+			isWorktreeChild: effectiveWorktreeFlag,
+		})
 	);
 
 	useEffect(() => {
-		if (!guardActive) {
-			setGuardStatus('ready');
-			setGuardVerdict({ allowed: true, reason: null });
-			return;
-		}
 		const syncVerdict = checkWorkingDirectoryDeleteSafety({
 			targetPath: workingDirectory,
-			isWorktreeChild,
+			isWorktreeChild: effectiveWorktreeFlag,
 		});
 		setGuardVerdict(syncVerdict);
 		if (!syncVerdict.allowed) {
@@ -71,16 +68,22 @@ export function DeleteAgentConfirmModal({
 		const checkDeletePath = window.maestro?.ompWorkbench?.checkDeletePath;
 		if (!checkDeletePath) {
 			setGuardStatus('ready');
-			setGuardVerdict({
-				allowed: false,
-				reason:
-					'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
-			});
+			if (strictWorktreeGuard) {
+				setGuardVerdict({
+					allowed: false,
+					reason:
+						'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
+				});
+			}
 			return;
 		}
 		let cancelled = false;
 		setGuardStatus('checking');
-		void checkDeletePath({ targetPath: workingDirectory, sessionId, isWorktreeChild })
+		void checkDeletePath({
+			targetPath: workingDirectory,
+			sessionId,
+			isWorktreeChild: effectiveWorktreeFlag,
+		})
 			.then((result) => {
 				if (cancelled) return;
 				if (result) {
@@ -106,11 +109,11 @@ export function DeleteAgentConfirmModal({
 		return () => {
 			cancelled = true;
 		};
-	}, [guardActive, workingDirectory, sessionId, isWorktreeChild]);
+	}, [strictWorktreeGuard, effectiveWorktreeFlag, workingDirectory, sessionId]);
 
-	const isCheckingGuard = guardActive && guardStatus === 'checking';
+	const isCheckingGuard = guardStatus === 'checking';
 	const canOfferDirectoryErase =
-		Boolean(onConfirmAndErase) && (!guardActive || (!isCheckingGuard && guardVerdict.allowed));
+		Boolean(onConfirmAndErase) && !isCheckingGuard && guardVerdict.allowed;
 	const isEraseEnabled = canOfferDirectoryErase && confirmationText === agentName;
 
 	const handleConfirm = useCallback(() => {

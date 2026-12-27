@@ -4,14 +4,42 @@
  * under the agent-run store and the consult budget counter. Uses a real temp
  * directory and real fs so the atomic mkdir, the stale-lock steal, the
  * owner-token release guard and the timeout are exercised for real (mocking fs
- * would defeat the very mechanism under test).
+ * would defeat the very mechanism under test). The one wrapped call is the
+ * lock's mkdir, so a test can refuse it the way Windows does.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { sleepSync, withDirectoryLock } from '../../shared/directoryLock';
+
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const mkdirSync = ((...args: Parameters<typeof actual.mkdirSync>) => {
+		if (String(args[0]).endsWith('.lock')) refuseLockCreate?.();
+		return actual.mkdirSync(...args);
+	}) as typeof actual.mkdirSync;
+	return { ...actual, mkdirSync };
+});
+
+/** Runs before each lock create; throw from it to refuse the create. */
+let refuseLockCreate: (() => void) | null = null;
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+function setPlatform(value: NodeJS.Platform): void {
+	Object.defineProperty(process, 'platform', { ...realPlatform, value });
+}
+/** The error Windows gives for a lock that is deleted but still open elsewhere. */
+function deletePending(syscall: string): Error {
+	return Object.assign(new Error(`EPERM: operation not permitted, ${syscall}`), {
+		code: 'EPERM',
+		syscall,
+	});
+}
+afterEach(() => {
+	refuseLockCreate = null;
+	Object.defineProperty(process, 'platform', realPlatform);
+});
 
 let tmpDir: string;
 let lockDir: string;
@@ -130,6 +158,47 @@ describe('withDirectoryLock', () => {
 		const orphan = path.join(tmpDir, 'missing-parent', 'store.lock');
 
 		expect(() => withDirectoryLock(orphan, () => undefined)).toThrow(/ENOENT/);
+	});
+
+	describe('a lock Windows is still deleting', () => {
+		it('counts as held, and is waited out', () => {
+			setPlatform('win32');
+			let creates = 0;
+			refuseLockCreate = () => {
+				if (++creates <= 3) throw deletePending('mkdir');
+			};
+			expect(withDirectoryLock(lockDir, () => 'ran')).toBe('ran');
+			expect(creates).toBe(4);
+		});
+
+		it('surfaces the refusal itself when it lasts to the deadline, without running fn', () => {
+			setPlatform('win32');
+			const refusal = deletePending('mkdir');
+			const create = vi.fn(() => {
+				throw refusal;
+			});
+			refuseLockCreate = create;
+			const fn = vi.fn();
+			let thrown: unknown;
+			try {
+				withDirectoryLock(lockDir, fn, { timeoutMs: 40 });
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBe(refusal);
+			expect(create.mock.calls.length).toBeGreaterThan(1);
+			expect(fn).not.toHaveBeenCalled();
+		});
+
+		it('is not assumed on other platforms', () => {
+			setPlatform('linux');
+			const create = vi.fn(() => {
+				throw deletePending('mkdir');
+			});
+			refuseLockCreate = create;
+			expect(() => withDirectoryLock(lockDir, () => undefined)).toThrow('EPERM');
+			expect(create).toHaveBeenCalledTimes(1);
+		});
 	});
 });
 

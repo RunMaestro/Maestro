@@ -43,6 +43,7 @@ import {
 	sessionJumpSlotDigit,
 } from '../utils/sessionJumpSlots';
 import { useSettingsStore } from '../stores/settingsStore';
+import { availableShortcuts } from '../utils/encoreShortcuts';
 import { useSessionStore } from '../stores/sessionStore';
 import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
 import type { Session } from '../types';
@@ -1019,10 +1020,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				}
 			}
 
-			const { shortcuts, tabShortcuts } = useSettingsStore.getState();
+			// A switched-off feature's chord does nothing in Maestro, so the shell keeps it.
+			const { shortcuts, tabShortcuts, encoreFeatures } = useSettingsStore.getState();
 			const action = evaluateCustomKeyEvent(e, [
-				...Object.values(shortcuts),
-				...Object.values(tabShortcuts),
+				...Object.values(availableShortcuts(shortcuts, encoreFeatures)),
+				...Object.values(availableShortcuts(tabShortcuts, encoreFeatures)),
 				...SESSION_JUMP_SHORTCUTS,
 			]);
 			if (typeof action === 'object' && action.action === 'write') {

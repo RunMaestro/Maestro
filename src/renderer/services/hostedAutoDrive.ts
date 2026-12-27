@@ -45,7 +45,10 @@ export function followHostedAutoDrive(
 		ended: boolean;
 		/** Tabs drawn idle because they were stopped here, whatever the host reports. */
 		endedHere?: ReadonlySet<string>;
-		/** The host is a desktop with its own Auto Drive on this agent: it answers, not both. */
+		/**
+		 * The host answers this agent's turns itself, a desktop or a headless host with its Auto
+		 * Drive switched on: never both.
+		 */
 		hostAnswers: boolean;
 	},
 	now = Date.now()

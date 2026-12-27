@@ -39,6 +39,7 @@
  * pickers offer, and the engine card and the fail policy column read one report.
  */
 
+import { selectACappellaEnabled, useSettingsStore } from '../../../../stores/settingsStore';
 import { Brain, Layers, Router, Server, Sparkles, type LucideIcon } from 'lucide-react';
 import {
 	MODELS_SETTINGS_DETAIL_PANELS,
@@ -97,6 +98,8 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 	const endpoints = useLocalModelEndpoints();
 	const runtimes = useLocalRuntimes();
 	const systemOne = useSystemOne();
+	// VoiceStudio is a Text-to-Speech choice of A Cappella and of nothing else.
+	const voiceOn = useSettingsStore(selectACappellaEnabled);
 	const { panel } = nav;
 
 	return (
@@ -137,7 +140,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 
 			{panel === 'sources' && <LocalModelsServerSection theme={theme} />}
 			{panel === 'sources' && <LocalModelsPoolSection theme={theme} />}
-			{panel === 'sources' && <VoiceStudioSourceSection theme={theme} />}
+			{panel === 'sources' && voiceOn && <VoiceStudioSourceSection theme={theme} />}
 			{panel === 'sources' && <HostMediaSourceSection theme={theme} />}
 
 			{panel === 'system-one' && <SystemOneEngineSection theme={theme} systemOne={systemOne} />}

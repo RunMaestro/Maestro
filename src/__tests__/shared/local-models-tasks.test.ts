@@ -84,7 +84,6 @@ const MODEL_ONLY_MAP_TASKS: LocalModelTaskId[] = [
 	'refusal-check',
 	'git-drafts',
 	'spoken-notices',
-	'token-proxy',
 	'history-digests',
 	'directors-notes',
 ];
@@ -209,7 +208,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 		}
 	});
 
-	it('defaults every other System Two task to a Model Map slot, with no agent path', () => {
+	it('defaults the other System Two tasks to a Model Map slot, with no agent path', () => {
 		for (const id of MODEL_ONLY_MAP_TASKS) {
 			expect(LOCAL_MODEL_TASKS[id].allowsModelMap).toBe(true);
 			expect(LOCAL_MODEL_TASKS[id].hasAgentPath).toBe(false);
@@ -223,13 +222,14 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			systemTwo.filter((id) => LOCAL_MODEL_TASKS[id].defaultAssignment.type === type);
 		expect(byDefault('agent-model')).toEqual(AGENT_MODEL_DEFAULT_TASKS);
 		expect(byDefault('housekeeping-model')).toEqual(
-			systemTwo.filter((id) => !AGENT_MODEL_DEFAULT_TASKS.includes(id))
+			systemTwo.filter((id) => !AGENT_MODEL_DEFAULT_TASKS.includes(id) && id !== 'token-proxy')
 		);
+		// It holds an agent's request while it runs, so it is on only when chosen.
+		expect(byDefault('off')).toEqual(['token-proxy']);
 		expect(byDefault('housekeeping-model')).toEqual([
 			'tab-naming',
 			'ai-command',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'auto-drive',
 			'refusal-check',
@@ -239,8 +239,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 
 	it('defaults every System One task to off, with no Model Map', () => {
 		for (const id of LOCAL_MODEL_TASK_IDS) {
-			if (AGENT_PATH_TASKS.includes(id) || MODEL_ONLY_MAP_TASKS.includes(id)) continue;
-			expect(LOCAL_MODEL_TASKS[id].system).toBe('one');
+			if (LOCAL_MODEL_TASKS[id].system === 'two') continue;
 			expect(LOCAL_MODEL_TASKS[id].allowsModelMap).toBe(false);
 			expect(LOCAL_MODEL_TASKS[id].hasAgentPath).toBe(false);
 			expect(LOCAL_MODEL_TASKS[id].defaultAssignment).toEqual({ type: 'off' });
@@ -341,7 +340,6 @@ describe('parseLocalModelAssignments (settings migration)', () => {
 			})
 		).toEqual({
 			'tab-summary': { type: 'housekeeping-model' },
-			'token-proxy': { type: 'off' },
 			'ai-command': { type: 'off' },
 			'semantic-search': { type: 'endpoint', endpointId: 'ep', model: 'nomic-embed-text' },
 		});
@@ -681,7 +679,6 @@ describe('Model Map inheritance', () => {
 			'ai-command',
 			'git-drafts',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
@@ -699,7 +696,6 @@ describe('Model Map inheritance', () => {
 			'tab-summary',
 			'git-drafts',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
@@ -714,7 +710,6 @@ describe('Model Map inheritance', () => {
 			'tab-naming',
 			'ai-command',
 			'spoken-notices',
-			'token-proxy',
 			'history-digests',
 			'auto-drive',
 			'refusal-check',

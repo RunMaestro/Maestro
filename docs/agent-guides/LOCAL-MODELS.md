@@ -16,6 +16,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Paths, files, and strings
 
+- **Whether a Local Models task is listed (its Encore Feature is on):** `isLocalModelTaskOffered(task, encoreFeatures)` in `src/shared/local-models/tasks.ts`
 - **Preparing text for speech:** `prepareSpeechText()` in `src/shared/acappella/speech-text.ts`
 - **Speech recognition vocabulary:** `normalizeSpeechVocabulary()`, `buildSpeechVocabulary()` in `src/shared/acappella/speech-vocabulary.ts`; `correctSpeechVocabulary()` in `src/main/local-models/speech-vocabulary.ts`
 - **What the voice Conductor has read of the tab in front:** `buildTabBriefing()`, `serializeTabBriefing()` in `src/shared/acappella/tab-briefing.ts`; `readTabBriefing()` in `src/main/acappella/router/routing-context.ts`
@@ -57,6 +58,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Cutting a microphone stream into bursts of speech:** `SpeechBurstSegmenter` in `src/main/acappella/audio/speech-burst.ts` (lead-in, cap, one hand-over per burst; do not hand-roll another burst buffer beside a `VoiceActivityDetector`)
 - **Tap-vs-hold on a microphone button:** `usePressAndHold()` in `src/renderer/hooks/utils/usePressAndHold.ts`
 - **Moving around the interface from outside the renderer:** `runNavigateCommand()`, `registerCycleAgent()`, `registerDismissTopLayer()` in `src/renderer/services/interfaceNavigation.ts`; `parseNavigateRequest()` in `src/shared/interfaceNavigation.ts`
+- **A question about Maestro itself ("how many unread tabs do I have"), read and answered with no model:** `matchWorkspaceQuestion()`, `answerWorkspaceQuestion()` in `src/shared/acappella/workspace-questions.ts`
+- **One spoken request for many agents ("ask every agent with worktrees to ..."):** `matchFleetRequest()`, `briefFleetRequest()`, `fleetResultLine()` in `src/shared/acappella/fleet-request.ts`
+- **Ordering agents by what a spoken request can be about:** `prioritizeRoster()` in `src/shared/acappella/roster-priority.ts`
+- **Whether an open microphone heard the user or the room:** `voiceAddressedSystemOneRequest()`, `addressedProbability()` in `src/shared/acappella/voice-routing-system-one.ts`; `createSystemOneAddressedJudge()` in `src/main/acappella/providers/system-one-brain.ts`
+- **Every agent and tab with its state (unread, working, drafts, queue) as one report:** `readWorkspaceOverview()` in `src/renderer/services/workspaceOverview.ts`; `WorkspaceOverview`, `describeWorkspaceOverview()` in `src/shared/workspaceOverview.ts`
 - **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
 - **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`
@@ -95,6 +101,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The model one Auto Run picks for itself (provider or source model):** `buildRunModelChoiceGroups()`, `runModelChoiceLaunch()`, `RUN_MODEL_DEFAULT_SPEC` in `src/shared/local-models/run-model-choice.ts`; `namedRunOnContextTokens()` in `src/shared/local-models/run-on.ts`
 - **The Maestro token proxy (address, routing, lifecycle):** `TOKEN_PROXY_ROUTES`, `resolveTokenProxyTarget()`, `tokenProxyGatewayUrl()`, `gatewayPointsAtTokenProxy()` in `src/shared/local-models/token-proxy.ts`; `createTokenProxyServer()` in `src/main/local-models/proxy/server.ts`; `syncTokenProxy()`
 - **Compressing tool results in a model request (token proxy):** `compressRequestBody(kind, body, options)`, `findToolResultSpans()`, `summarizeToolResult()`, `formatCompressionMarker()` / `parseCompressionMarker()` in `src/main/local-models/proxy/compress.ts`; `compressWithHeuristics()`, `compressJson()`
+- **Cutting a long tool output to its ends and diagnostics:** `excerptLines()` in `src/main/local-models/proxy/excerpt.ts`, allowed by `mayExcerpt()` in `src/main/local-models/proxy/compress.ts`
 - **The token proxy's retrieve tool:** `TOKEN_PROXY_RETRIEVE_TOOL_NAME`, `TOKEN_PROXY_RETRIEVE_TOOL_ID` in `src/shared/local-models/token-proxy-retrieve-tool.ts`; `coreBridgeToolsFor()`, `callTokenProxyRetrieveTool()` in `src/main/local-models/proxy/retrieve-tool.ts`
 - **Relating the file reads one request shows (observation only):** `readEventsFromDescriptors()`, `analyzeReadOpportunities()`, `withoutLineNumbers()`, `READ_OPPORTUNITY_LIMITS` in `src/main/local-models/proxy/read-opportunities.ts`
 - **Previewing what a repeated read could shrink to (observation only):** `buildReadPreviews()`, `resultDeliveries()`, `potentialReduction()`, `READ_PREVIEW_LIMITS` in `src/main/local-models/proxy/read-previews.ts`
@@ -117,8 +124,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Writing a Director's Notes synopsis (local model or agent):** `synopsisProviderChoice()`, `LOCAL_SYNOPSIS_PROVIDER` in `src/shared/directorNotesProvider.ts`; `writeSynopsisWithLocalModel()` in `src/main/utils/director-notes-local-synopsis.ts`; `buildDirectorNotesLocalSynopsisPrompt()`
 - **A Local Models task's model picker inside a feature's own settings:** `<TaskModelPicker>`, `CHOOSE_MODEL_LABEL` in `src/renderer/components/Settings/tabs/LocalModelsTab/TaskModelPicker.tsx`
 - **Picking a Local Models source that is stored outside the task's assignment:** `<AssignmentPicker>` in `src/renderer/components/Settings/tabs/LocalModelsTab/AssignmentPicker.tsx`; `resolveAssignmentOverride()` in `src/main/local-models/sources.ts`
-- **Answering a finished turn for the user (Auto Drive):** `parseAutoDriveEdit()` in `src/shared/autoDrive.ts`; `evaluateAutoDrive()` in `src/main/auto-drive/evaluate.ts`; `autoDriveFinishedTurn()` in `src/renderer/services/autoDrive.ts`; hosted turns in `hostedAutoDrive.ts` beside it
-- **The filter an agent writes from its Auto Drive instructions:** `readAutoDriveFilter()` in `src/shared/autoDriveFilter.ts`; `getAutoDriveFilters()` in `src/main/auto-drive/filter-store.ts`; `useAutoDriveFilterSync()` in `src/renderer/hooks/agent/`
+- **Answering a finished turn for the user (Auto Drive):** `parseAutoDriveEdit()` in `src/shared/autoDrive.ts`; `evaluateAutoDrive()` in `src/shared/maestro-lib/auto-drive/evaluate.ts`; `autoDriveFinishedTurn()` in `src/renderer/services/autoDrive.ts`; hosted turns in `hostedAutoDrive.ts` beside it
+- **The filter an agent writes from its Auto Drive instructions:** `readAutoDriveFilter()` in `src/shared/autoDriveFilter.ts`; `createAutoDriveFilters()` in `src/shared/maestro-lib/auto-drive/filters.ts`; `useAutoDriveFilterSync()` in `src/renderer/hooks/agent/`
 - **One JSON answer for a helper task (local model, endpoint, or the provider):** `answerHelperTask()` in `src/main/local-models/helper-answer.ts`
 - **The card that closes a chat's hand-offs (delegation summary):** `collectDelegationCascade()` in `src/renderer/utils/delegationCascade.ts`; `summarizeFinishedDelegations()` in `src/renderer/services/delegationSummary.ts`; `summarizeDelegations()` in `src/main/delegation-summary/summarize.ts`
 - **One cheap answer from a provider, for a task whose slot is one (`use-provider`):** `answerOnProvider()` in `src/main/local-models/provider-answer.ts`; `helperTurnLaunch()` in `src/renderer/utils/helperTurnLaunch.ts`; `HelperTurnLaunch` in `src/shared/helperTurnLaunch.ts`

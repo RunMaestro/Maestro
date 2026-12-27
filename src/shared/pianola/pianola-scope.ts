@@ -47,6 +47,8 @@ export interface PianolaScopeOwner {
 	isPianola: boolean;
 	/** Remote identities are excluded until a host-bound scope is supported. */
 	remote: boolean;
+	/** Auto Drive answers this agent's finished turns. Not part of its identity. */
+	autoDrive?: boolean;
 }
 
 export interface PianolaScopeTab {

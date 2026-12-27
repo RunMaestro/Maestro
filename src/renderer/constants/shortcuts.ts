@@ -170,6 +170,7 @@ export const DEFAULT_SHORTCUTS = {
 	// chord someone already uses. Listing it here is what puts it in Settings ->
 	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
 	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
+	signInEverywhere: { id: 'signInEverywhere', label: 'Sign in Everywhere', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',
@@ -565,6 +566,11 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Delegation Graph',
 		keys: [],
 	},
+
+	// Registered unassigned: both are set-up surfaces a user opens rarely.
+	// Group Settings acts on the active agent's group, as its palette entry does.
+	openGroupSettings: { id: 'openGroupSettings', label: 'Group Settings', keys: [] },
+	openVoiceSetup: { id: 'openVoiceSetup', label: 'Set Up Voice Models', keys: [] },
 
 	// Media player. All four ship unbound: the player is a floating widget most
 	// users reach by opening a file, so claiming four default chords for it would

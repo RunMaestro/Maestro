@@ -40,6 +40,7 @@ import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
 import { useCueSafetyAcknowledgements } from '../../hooks/cue/useCueSafetyAcknowledgements';
+import { groupOpenQuarantines } from '../../utils/cueQuarantine';
 import {
 	CUE_FAIL_OPEN_ATTENTION_KEY,
 	countCueSafetyAttention,
@@ -545,19 +546,19 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	);
 	const failOpenAcknowledged = safetyAcks.acknowledged.has(CUE_FAIL_OPEN_ATTENTION_KEY);
 	const showSafetyBanner = hasUnacknowledgedAttention(bannerAttentionKeys, safetyAcks.acknowledged);
-	const quarantinedDeliveries = useMemo(
-		() => cuePolicy.susFactorBlocks.filter((b) => !b.allowed && !b.dismissed).length,
+	const quarantinedItems = useMemo(
+		() => groupOpenQuarantines(cuePolicy.susFactorBlocks).length,
 		[cuePolicy.susFactorBlocks]
 	);
 	const safetyAttention = useMemo(
 		() =>
 			countCueSafetyAttention({
 				escalations: cuePolicy.escalations,
-				quarantinedDeliveries,
+				quarantinedItems,
 				susFactorFailOpen,
 				failOpenAcknowledged,
 			}),
-		[cuePolicy.escalations, quarantinedDeliveries, susFactorFailOpen, failOpenAcknowledged]
+		[cuePolicy.escalations, quarantinedItems, susFactorFailOpen, failOpenAcknowledged]
 	);
 	const { acknowledge: acknowledgeSafety, restore: restoreSafetyWarning } = safetyAcks;
 	const handleDismissSafetyBanner = useCallback(

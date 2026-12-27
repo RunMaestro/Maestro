@@ -43,6 +43,7 @@ import {
 	type ModelFit,
 } from '../../shared/local-models/model-fit';
 import { tasksUsingLocalModel } from '../../shared/local-models/tasks';
+import { isEncoreEnabled } from '../utils/encore-gate';
 import { modelsSettingsLocation } from '../../shared/local-models/settings-location';
 import {
 	USER_MODEL_UNVERIFIED_DETAIL,
@@ -113,6 +114,11 @@ async function send<T extends { success: boolean; error?: string }>(
 	return reply;
 }
 
+/** What voice calls its use of a model, or undefined while A Cappella is off. */
+function voiceUsageLabel(modelId: string): string | undefined {
+	return isEncoreEnabled('aCappella') ? voiceModelUsageLabel(modelId) : undefined;
+}
+
 /**
  * Who runs a model: the tasks whose effective assignment is it, then the voice
  * capability that uses it. The same list the Settings row's "In use by" line
@@ -124,7 +130,7 @@ function usedBy(modelId: string): string[] {
 		modelId,
 		readStoredModelMap()
 	).map((task) => task.label);
-	const voice = voiceModelUsageLabel(modelId);
+	const voice = voiceUsageLabel(modelId);
 	return voice ? [...tasks, voice] : tasks;
 }
 
@@ -532,7 +538,7 @@ export async function modelsRemove(modelId: string, options: RemoveOptions): Pro
 	if (tasks.length > 0) {
 		console.log(formatWarning(`Now unavailable: ${tasks.join(', ')}`));
 	}
-	const voice = voiceModelUsageLabel(modelId);
+	const voice = voiceUsageLabel(modelId);
 	if (voice) console.log(formatWarning(`${voice} used this model.`));
 }
 

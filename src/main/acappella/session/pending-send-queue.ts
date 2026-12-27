@@ -77,10 +77,17 @@ export class PendingSendQueue {
 		this.publishSendState();
 	}
 
+	/** Whether a request spoken in this scope is waiting for its destination. */
+	isPendingIn(scope: VoiceScope | null): boolean {
+		return this.pendingIn(scope) !== undefined;
+	}
+
+	private pendingIn(scope: VoiceScope | null): PendingSendItem | undefined {
+		return this.pendingSends.find((item) => canonicalJson(item.scope) === canonicalJson(scope));
+	}
+
 	appendIfPending(scope: VoiceScope | null, utterance: string): boolean {
-		const pending = this.pendingSends.find(
-			(item) => canonicalJson(item.scope) === canonicalJson(scope)
-		);
+		const pending = this.pendingIn(scope);
 		if (!pending) return false;
 		pending.decision = {
 			...pending.decision,

@@ -5,7 +5,8 @@
  * in this exact precedence:
  *   1. kind 'none'                  -> ignore
  *   2. risk 'high'                  -> ALWAYS escalate (no rule can suppress it)
- *   3. matched auto_answer rule     -> auto-answer, but ONLY when confidence is
+ *   3. matched auto_answer rule     -> auto-answer, but ONLY when Auto Drive does
+ *                                      not answer for the agent, confidence is
  *                                      not 'low' and the rule narrows its scope
  *                                      and carries answer text; else escalate
  *   4. matched escalate/ignore rule -> as the rule says
@@ -31,6 +32,24 @@ export interface PianolaPolicyContext {
 	tabId?: string;
 	agentId?: string;
 	groupId?: string | null;
+	/** Auto Drive answers this agent's finished turns, so Pianola must not reply to them. */
+	autoDrive?: boolean;
+}
+
+/** Why Pianola watched an ask and sent nothing. */
+export const AUTO_DRIVE_ANSWERS_REASON =
+	'Auto Drive answers for this agent; Pianola does not reply';
+
+/**
+ * Whether Auto Drive, not Pianola, answers an ask of this agent. One agent has one
+ * answerer, or a question gets two replies. A native question is the exception: it
+ * is asked while the turn still runs, and Auto Drive reads only finished turns.
+ */
+export function autoDriveOwnsAsk(
+	owner: { autoDrive?: boolean } | undefined,
+	nativeQuestion?: unknown
+): boolean {
+	return owner?.autoDrive === true && !nativeQuestion;
 }
 
 /**
@@ -167,6 +186,9 @@ export function decide(
 	}
 
 	// rule.action === 'auto_answer'
+	if (ctx.autoDrive) {
+		return { action: 'escalate', matchedRuleId: rule.id, reason: AUTO_DRIVE_ANSWERS_REASON };
+	}
 	// A low-confidence read (e.g. a stray trailing '?') is too weak to act on
 	// automatically: escalate to the user rather than auto-answering on a guess.
 	if (classification.confidence === 'low') {

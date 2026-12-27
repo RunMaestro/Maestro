@@ -48,6 +48,13 @@ describe('compileBoundedRegex', () => {
 		expect(problemOf(source)).toContain(reason);
 	});
 
+	it.each([
+		['archer\\s*:', '"archer\\s*"'],
+		['done{2,}!', '"done{2,}"'],
+	])('quotes the repeat with no limit in %s', (source, spot) => {
+		expect(problemOf(source)).toContain(spot);
+	});
+
 	it('refuses what does not compile, with the reason', () => {
 		expect(problemOf('(?:a')).toMatch(/Invalid regular expression/);
 		expect(problemOf('[z-a]')).toMatch(/Invalid regular expression/);

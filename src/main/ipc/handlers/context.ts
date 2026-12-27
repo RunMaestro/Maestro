@@ -202,6 +202,12 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 					 * a hosted agent too (`HOSTED_STATELESS_HELPERS`).
 					 */
 					quickChatRoute?: boolean;
+					/**
+					 * Ask exactly the provider named, for a turn that is ABOUT that
+					 * provider (can the Refusal model answer?). The Housekeeping slot
+					 * can name another one, whose answer would prove nothing.
+					 */
+					exactProvider?: boolean;
 				}
 			): Promise<string> => {
 				// A cheap turn that may use tools is a context SUMMARY, so the model
@@ -231,11 +237,12 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				// model or an endpoint leaves the requested agent, since the summary
 				// already ran on it above and grooming and transfer need tools.
 				const read = settingsReader(settingsStore);
-				const utility = runsOnHost
-					? resolveSlotProvider(SESSION_PROVIDER_SLOT, agentType)
-					: isSummary
-						? resolveTaskProvider(read, 'tab-summary', agentType)
-						: resolveSlotProvider(readModelMap(read).housekeeping, agentType);
+				const utility =
+					runsOnHost || options?.exactProvider === true
+						? resolveSlotProvider(SESSION_PROVIDER_SLOT, agentType)
+						: isSummary
+							? resolveTaskProvider(read, 'tab-summary', agentType)
+							: resolveSlotProvider(readModelMap(read).housekeeping, agentType);
 				const effectiveAgentType = utility.agentType;
 
 				// Look up agent-level config values for override resolution

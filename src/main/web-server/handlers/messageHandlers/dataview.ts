@@ -5,15 +5,16 @@
  * One message carrying an `action`, answered by the SAME DataviewService request methods the
  * `dataview:*` IPC handlers call, so a CLI result is the result the preview shows. The request fields
  * travel as the message's own fields and the service validates them (a bad request throws, and the
- * reply carries the error). While the `dataview` Encore Feature is off the service refuses every action,
- * and the reply carries that refusal.
+ * reply carries the error). `refresh` goes through `refreshDataviewNote()`, which asks the main window. While
+ * the `dataview` Encore Feature is off the service refuses every action, and the reply carries that refusal.
  *
- * The trust actions (`trust`, `untrust`, `trusted`, D3, D8) edit which vaults run scripts, so they answer
- * the CLI's secret-authenticated connection only, never a browser client (DataviewJS is desktop only).
+ * The trust actions (`trust`, `untrust`, `trusted`, D3, D8) edit which vaults run scripts, and `refresh` runs
+ * them, so they answer the CLI's secret-authenticated connection only, never a browser client (DataviewJS is
+ * desktop only).
  */
 
 import { logger } from '../../../utils/logger';
-import { ensureDataviewService } from '../../../ipc/handlers/dataview';
+import { ensureDataviewService, refreshDataviewNote } from '../../../ipc/handlers/dataview';
 import { LOG_CONTEXT } from './shared';
 import type { DataviewCommandAction } from '../../../../shared/dataview';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
@@ -24,6 +25,8 @@ const ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
 	'queryFile',
 	'status',
 	'rebuild',
+	'rendered',
+	'refresh',
 	'trust',
 	'untrust',
 	'trusted',
@@ -31,6 +34,7 @@ const ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
 
 /** Actions that answer `maestro-cli` connections only. */
 const CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set<DataviewCommandAction>([
+	'refresh',
 	'trust',
 	'untrust',
 	'trusted',
@@ -64,6 +68,10 @@ async function run(action: DataviewCommandAction, message: WebClientMessage): Pr
 			});
 		case 'rebuild':
 			return service.rebuildIndex({ root: field(message, 'root'), agentId });
+		case 'rendered':
+			return service.noteRenderStatus({ filePath, agentId });
+		case 'refresh':
+			return refreshDataviewNote({ filePath, agentId });
 		case 'trust':
 			return service.trustRoot({ root: field(message, 'root') });
 		case 'untrust':

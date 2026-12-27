@@ -124,6 +124,7 @@ describe('agents.import (in-process)', () => {
 				agentId: 'new',
 				queued: 2,
 				notices: ['A queued message for tab t2 was not queued: queue full'],
+				refusedQueue: [1],
 			},
 		});
 	});

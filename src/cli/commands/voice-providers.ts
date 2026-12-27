@@ -256,6 +256,24 @@ export async function voiceVoicesList(options: JsonOption): Promise<void> {
 	if (!selected) console.log('No voice is selected: the provider default speaks.');
 }
 
+/** `voice voices studio` - whether the local VoiceStudio answers, and the voices it offers. */
+export async function voiceVoicesStudio(options: JsonOption): Promise<void> {
+	const { baseUrl, status } = await sendVoiceControl({ action: 'voice-studio' }, options.json);
+	if (options.json) {
+		printJson({ baseUrl, ...status });
+		return;
+	}
+	if (!status.connected) {
+		console.log(`VoiceStudio is not connected at ${baseUrl}: ${status.message}`);
+		return;
+	}
+	console.log(
+		`VoiceStudio${status.version ? ` ${status.version}` : ''} is connected at ${baseUrl}.`
+	);
+	if (status.profiles.length === 0) console.log('It has no voice profiles.');
+	for (const profile of status.profiles) console.log(`  ${profile.name}`);
+}
+
 /** `voice voices set <id>` - pick the voice replies are spoken in. */
 export async function voiceVoicesSet(voiceId: string, options: JsonOption): Promise<void> {
 	const wanted = voiceId.trim();

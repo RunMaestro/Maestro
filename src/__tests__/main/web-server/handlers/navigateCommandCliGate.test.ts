@@ -42,6 +42,7 @@ describe('navigate_command over the web bridge', () => {
 		['type', { action: 'type', text: 'hello', submit: true }],
 		['press', { action: 'press', name: 'Delete', confirm: true }],
 		['look', { action: 'look' }],
+		['overview', { action: 'overview' }],
 	])('refuses %s from a remote web client without reaching the renderer', async (_name, fields) => {
 		handleNavigate(ctx(), webClient, message(fields));
 		await vi.waitFor(() => expect(send).toHaveBeenCalled());

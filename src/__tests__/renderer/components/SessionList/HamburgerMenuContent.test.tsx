@@ -52,15 +52,16 @@ describe('HamburgerMenuContent', () => {
 		ownsSession = undefined;
 	});
 
-	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, System Logs', () => {
+	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, Sign in Everywhere, System Logs', () => {
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		const labels = rowLabels();
 		const settings = labels.indexOf('Settings');
 		expect(settings).toBeGreaterThan(-1);
-		expect(labels.slice(settings - 2, settings + 2)).toEqual([
+		expect(labels.slice(settings - 2, settings + 3)).toEqual([
 			'Process Monitor',
 			'Search',
 			'Settings',
+			'Sign in Everywhere',
 			'System Logs',
 		]);
 	});

@@ -142,7 +142,6 @@ describe('_maestro-cli.md names the verbs of this branch', () => {
 
 	test('has an intent row for every group the Models branch added', () => {
 		for (const verb of [
-			'voice',
 			'models',
 			's1',
 			'stats models',
@@ -154,6 +153,13 @@ describe('_maestro-cli.md names the verbs of this branch', () => {
 			const named = prompt.includes(`**${verb}**`) || prompt.includes(`\`${verb}`);
 			expect(named, `no row or span for ${verb}`).toBe(true);
 		}
+	});
+
+	// This file reaches every agent. Voice is in `voice-system.md`, which only an
+	// agent on a machine with A Cappella on is given.
+	test('says nothing of the `voice` verbs, which hide while A Cappella is off', () => {
+		expect(prompt).not.toContain('**voice**');
+		expect(spans.filter((span) => span.startsWith('voice '))).toEqual([]);
 	});
 
 	test('every verb path in a code span resolves to a registered subcommand', () => {

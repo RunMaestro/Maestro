@@ -122,6 +122,64 @@ describe('readNavigateLocation', () => {
 	});
 });
 
+describe('runNavigateCommand: overview', () => {
+	it('reports each agent with the tabs the strip draws, and moves nothing', async () => {
+		const busy = createMockSession({
+			id: 'a-busy',
+			name: 'Busy',
+			state: 'busy',
+			aiTabs: [
+				createMockAITab({ id: 't-1', name: 'Auth bug', hasUnread: true, starred: true }),
+				createMockAITab({ id: 't-2', name: null, inputValue: 'half a thought' }),
+				// A consult: unread, but no chip exists to clear it.
+				createMockAITab({ id: 't-3', name: 'Consult', hasUnread: true, hidden: true }),
+			],
+			activeTabId: 't-1',
+			unifiedTabOrder: [
+				{ type: 'ai', id: 't-1' },
+				{ type: 'ai', id: 't-2' },
+				{ type: 'ai', id: 't-3' },
+			],
+		});
+		useSessionStore.setState({ sessions: [busy], activeSessionId: 'a-busy' });
+
+		const result = await runNavigateCommand({ action: 'overview' });
+		expect(result.moved).toBe(false);
+		expect(result.overview).toMatchObject({
+			activeAgentId: 'a-busy',
+			agents: [
+				{
+					id: 'a-busy',
+					state: 'working',
+					tabs: [
+						{ id: 't-1', kind: 'ai', name: 'Auth bug', unread: true, starred: true },
+						{ id: 't-2', kind: 'ai', name: null, draft: true },
+					],
+				},
+			],
+		});
+		expect(result.overview?.agents[0].tabs).toHaveLength(2);
+	});
+
+	it('counts worktrees on their parent, and marks an agent whose group is parked', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'a-parent', name: 'Parent' }),
+				createMockSession({ id: 'a-tree', name: 'fix/one', parentSessionId: 'a-parent' }),
+				createMockSession({ id: 'a-old', name: 'Old', groupId: 'g-old' }),
+			],
+			groups: [{ id: 'g-old', name: 'Archive', emoji: '', collapsed: false, hidden: true }],
+			activeSessionId: 'a-parent',
+		});
+
+		const [parent, tree, old] = (await runNavigateCommand({ action: 'overview' })).overview!.agents;
+		expect(parent).toMatchObject({ id: 'a-parent', worktrees: 1 });
+		expect(tree).not.toHaveProperty('worktrees');
+		expect(old).toMatchObject({ group: 'Archive', parked: true });
+		expect(parent).not.toHaveProperty('parked');
+	});
+});
+
 describe('runNavigateCommand: unread filters', () => {
 	it('drives both filters on, then one off, to the state asked', () => {
 		const on = runNavigateCommand({ action: 'unread-filter', scope: 'both', mode: 'on' });

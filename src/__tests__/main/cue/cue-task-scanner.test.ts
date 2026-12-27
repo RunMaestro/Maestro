@@ -133,6 +133,25 @@ describe('cue-task-scanner', () => {
 			expect(tasks).toHaveLength(1);
 			expect(tasks[0].text).toBe('Not done');
 		});
+
+		it('ignores unchecked checkboxes inside fenced code blocks', () => {
+			const content = [
+				'# Tasks',
+				'- [ ] Real task before fence',
+				'```markdown',
+				'- [ ] Example inside backtick fence',
+				'```',
+				'~~~',
+				'- [ ] Example inside tilde fence',
+				'~~~',
+				'- [ ] Real task after fence',
+			].join('\n');
+			const tasks = extractPendingTasks(content);
+			expect(tasks).toEqual([
+				{ line: 2, text: 'Real task before fence' },
+				{ line: 9, text: 'Real task after fence' },
+			]);
+		});
 	});
 
 	describe('buildTaskPendingPayload', () => {

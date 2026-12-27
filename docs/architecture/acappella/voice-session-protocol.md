@@ -226,8 +226,13 @@ transcript should show `text` and speak `spokenText`.
 	type: 'speak-end';
 	utteranceId: string;
 	reason: 'complete' | 'cancelled' | 'error';
+	replyOpen?: boolean;
 }
 ```
+
+`replyOpen: true` means the agent is still working on this reply: the session is back in
+`dispatching`, no `listen-start` follows, and another `speak-start` may. It is sent after "it is still
+working" and when an agent goes quiet partway through an answer.
 
 `utteranceId` scopes a speech run so a late `speak-sentence` from a cancelled run can be dropped
 rather than rendered after the next reply started. Sentence granularity is what makes barge-in

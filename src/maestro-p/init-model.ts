@@ -14,7 +14,7 @@
 // when it is the same model as the assistant reply, which keeps the `[1m]`.
 
 import * as fs from 'fs';
-import { normalizeModelId } from '../shared/modelPricing';
+import { sameModel } from '../shared/modelPricing';
 import { localCommandOutput, promptBlockedByHookMessage } from './local-command-row';
 
 /** A row that lets init go out, and the model it names (null when it names none). */
@@ -72,11 +72,6 @@ export function lastModelAttachment(transcriptPath: string): string | null {
 		}
 	}
 	return null;
-}
-
-/** Whether two ids name the same model, ignoring the `[1m]` marker and a date suffix. */
-export function sameModel(a: string, b: string): boolean {
-	return normalizeModelId(a) === normalizeModelId(b);
 }
 
 /** The model an init should name, from the trigger row and a resumed session's earlier id. */

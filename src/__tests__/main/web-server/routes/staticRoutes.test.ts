@@ -48,6 +48,11 @@ vi.mock('fs/promises', async (importOriginal) => {
 	};
 });
 
+const encore = vi.hoisted(() => ({ aCappella: true }));
+vi.mock('../../../../main/stores/getters', () => ({
+	isSettingsEncoreFeatureEnabled: (flag: string) => flag === 'aCappella' && encore.aCappella,
+}));
+
 vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 	resolveWebRequestAuth: () => ({
 		required: webLogin.required,
@@ -336,6 +341,20 @@ describe('StaticRoutes', () => {
 	});
 
 	describe('GET /$TOKEN/acappella (reference client)', () => {
+		it('answers as an unknown route while A Cappella is off', async () => {
+			encore.aCappella = false;
+			try {
+				const route = mockFastify.getRoute('GET', `/${securityToken}/acappella`);
+				const reply = createMockReply();
+				await route!.handler({}, reply);
+
+				expect(reply.code).toHaveBeenCalledWith(404);
+				expect(reply.send).toHaveBeenCalledWith({ error: 'Not Found' });
+			} finally {
+				encore.aCappella = true;
+			}
+		});
+
 		it('serves the reference client page with its assets repointed', async () => {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-static-routes-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');

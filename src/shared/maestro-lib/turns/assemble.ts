@@ -119,6 +119,11 @@ export interface TurnMessage {
 	 */
 	sideQuestion?: true;
 	/**
+	 * One answer for Maestro itself (`assembleHelperTurn`): like a side question it is read-only, has
+	 * every tool off and carries `text` alone, but it is a session of its own, never a fork.
+	 */
+	helper?: true;
+	/**
 	 * Agent-only text ahead of the message (`TurnInput.agentContext`): a released consult's
 	 * replies. The prompt carries it; the transcript entry shows `text` alone.
 	 */
@@ -273,8 +278,10 @@ export function assembleTurn(
 	const chipTab =
 		message.tabReadOnly === undefined ? tab : { ...tab, readOnlyMode: message.tabReadOnly };
 	const sideQuestion = message.sideQuestion === true;
+	// The caller built the whole prompt: no nudge, no new-session message, no system prompt, no tools.
+	const bare = sideQuestion || message.helper === true;
 	const readOnly =
-		sideQuestion ||
+		bare ||
 		message.readOnly === true ||
 		chipTab.readOnlyMode === true ||
 		chipTab.permissionMode === 'readonly' ||
@@ -300,12 +307,11 @@ export function assembleTurn(
 	let consumedMergedContext = false;
 	// Text a tab carries to a provider its conversation could not be converted for. It rides
 	// typed messages and commands alike, as on the desktop.
-	const handoff = sideQuestion ? undefined : tab.pendingProviderHandoff;
+	const handoff = bare ? undefined : tab.pendingProviderHandoff;
 	const consumedProviderHandoff =
 		!!handoff?.context?.trim() && handoff.toProvider === agent.toolType;
 	let entry: TurnUserEntry;
-	if (sideQuestion) {
-		// The caller built the whole prompt: no nudge, no new-session message, no read-only layer.
+	if (bare) {
 		userPrompt = message.text;
 		entry = { text: message.text };
 	} else if (message.command) {
@@ -376,7 +382,7 @@ export function assembleTurn(
 	// `{{AGENT_SESSION_ID}}` is this tab's provider session, as the desktop's
 	// `prepareMaestroSystemPrompt` reads it: a new tab never inherits another tab's
 	// (or the deprecated agent-level) identity.
-	const systemPrompt = sideQuestion
+	const systemPrompt = bare
 		? undefined
 		: buildAgentSystemPrompt(
 				{ ...agent, agentSessionId: tab.agentSessionId ?? undefined },
@@ -401,7 +407,8 @@ export function assembleTurn(
 		sessionCyberAccessProgram: cyberAccessProgram,
 		sessionCustomArgs: agent.customArgs,
 		sessionCustomEnvVars: agent.customEnvVars,
-		...(sideQuestion ? { ephemeralFork: true, disableTools: true } : {}),
+		...(sideQuestion ? { ephemeralFork: true } : {}),
+		...(bare ? { disableTools: true } : {}),
 	});
 	const placement = applySystemPromptDelivery({
 		systemPrompt,
@@ -583,6 +590,31 @@ export function assembleSideQuestionTurn(
 				cyberAccessProgram: input.cyberAccessProgram,
 			},
 			sideQuestion: true,
+		},
+		{ ...context, autoRunHoldsTree: false }
+	);
+}
+
+export interface HelperTurnInput {
+	/** The whole prompt, sent as it is. */
+	prompt: string;
+	model?: string;
+	effort?: string;
+}
+
+/** A turn that answers one question for Maestro itself, about the agent and never in its tabs. */
+export function assembleHelperTurn(
+	agent: TurnAgent,
+	input: HelperTurnInput,
+	context: TurnContext
+): AssembleTurnResult {
+	return assembleTurn(
+		{ ...agent, nudgeMessage: undefined, newSessionMessage: undefined },
+		{ id: '', agentSessionId: null, permissionMode: 'readonly' },
+		{
+			text: input.prompt,
+			turnSettings: { model: input.model, effort: input.effort },
+			helper: true,
 		},
 		{ ...context, autoRunHoldsTree: false }
 	);

@@ -211,7 +211,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	const { registerDataviewHandlers } =
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
-	registerDataviewHandlers({ safeSend: deps.safeSend });
+	registerDataviewHandlers({ safeSend: deps.safeSend, getMainWindow: deps.getMainWindow });
 
 	// Sketch Book - the sketch store behind the Sketch tab and `maestro-cli sketch`,
 	// gated on the `sketchBook` Encore Feature. Desktop-only: no `sketch:*`
@@ -241,6 +241,11 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	const { registerPromptLinkHandlers } =
 		require('../handlers/promptLinks') as typeof import('../handlers/promptLinks');
 	registerPromptLinkHandlers();
+
+	// Sign in Everywhere: provider logins on SSH hosts. Desktop only as well.
+	const { registerHostSignInHandlers } =
+		require('../handlers/hostSignIn') as typeof import('../handlers/hostSignIn');
+	registerHostSignInHandlers();
 
 	// Git operations - extracted to src/main/ipc/handlers/git.ts
 	const { registerGitHandlers } = require('../handlers/git') as typeof import('../handlers/git');

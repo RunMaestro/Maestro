@@ -16,7 +16,11 @@ import { createClaudeRefusalTracker, type ModelRefusal } from '../../modelRefusa
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
-import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
+import {
+	BaseOutputParser,
+	extractNestedErrorMessage,
+	type ClassifyErrorTextOptions,
+} from './base-output-parser';
 import { aggregateModelUsage, type ModelStats } from './usage-aggregator';
 import {
 	claudeTurnCost,
@@ -946,11 +950,8 @@ export class ClaudeOutputParser extends BaseOutputParser {
 			const failureText = this.failedResultText(obj);
 			const transient =
 				typeof obj.error === 'string' && MAESTRO_P_TRANSIENT_FAILURES.has(obj.error.trim());
-			return this.classifyErrorText(failureText, {
+			return this.classifyServerText(failureText, obj, {
 				fallbackType: transient ? 'network_error' : 'unknown',
-				fallbackMessage: failureText,
-				fallbackRecoverable: true,
-				parsedJson: parsed,
 				...lastScreenOf(obj),
 			});
 		}
@@ -971,19 +972,15 @@ export class ClaudeOutputParser extends BaseOutputParser {
 			return null;
 		}
 
-		const patterns = getErrorPatterns(this.agentId);
 		// An in-turn API error notice puts only a bare category tag in `error`
-		// (`invalid_request`, `server_error`), and a tag matches no pattern. What
+		// (`invalid_request`, `unknown`), and a tag matches no pattern. What
 		// actually failed is the notice's own text, so classify from that when the
-		// tag says nothing.
-		const match =
-			matchErrorPattern(patterns, errorText) ??
-			(this.isProvisionalErrorNotice(parsed)
-				? matchErrorPattern(
-						patterns,
-						this.extractTextFromMessage(obj as unknown as ClaudeRawMessage)
-					)
-				: null);
+		// tag says nothing, and show it when no pattern knows it either.
+		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
+		const noticeText = this.isProvisionalErrorNotice(parsed)
+			? this.extractTextFromMessage(obj as unknown as ClaudeRawMessage).trim()
+			: '';
+		if (!match && noticeText) return this.classifyServerText(noticeText, obj);
 
 		if (match) {
 			return this.buildAgentError(match.type, match.message, match.recoverable, {
@@ -994,6 +991,32 @@ export class ClaudeOutputParser extends BaseOutputParser {
 		// Structured error event that didn't match a known pattern -
 		// still report it rather than silently dropping
 		return this.buildAgentError('unknown', errorText, true, { parsedJson: parsed });
+	}
+
+	/**
+	 * Classify what Claude Code says went wrong, keeping its words when no pattern
+	 * knows them.
+	 *
+	 * An HTTP status means a server answered, so the user's own connection is fine.
+	 * A gateway's reason can still quote a network fault further on ("Connection
+	 * reset by peer"), and "Check your internet connection" would hide it.
+	 */
+	private classifyServerText(
+		text: string,
+		envelope: Record<string, unknown>,
+		options: ClassifyErrorTextOptions = {}
+	): AgentError {
+		const classified = this.classifyErrorText(text, {
+			fallbackType: 'unknown',
+			fallbackMessage: text,
+			fallbackRecoverable: true,
+			parsedJson: envelope,
+			...options,
+		});
+		const status = envelope.api_error_status ?? envelope.apiErrorStatus;
+		return typeof status === 'number' && classified.type === 'network_error'
+			? { ...classified, type: 'unknown', message: text }
+			: classified;
 	}
 
 	/**

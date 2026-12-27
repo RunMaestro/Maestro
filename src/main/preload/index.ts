@@ -27,6 +27,7 @@ import { createDataviewApi } from './dataview';
 import { createSketchApi } from './sketch';
 import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
+import { createHostSignInApi } from './hostSignIn';
 import { createAgentModalsApi } from './agentModals';
 import { createCurtainsApi } from './curtains';
 import {
@@ -176,6 +177,9 @@ export function createMaestroApi() {
 
 		// Prompt Links API (maestro://run/<token> - desktop-only)
 		promptLinks: createPromptLinksApi(),
+
+		// Sign in Everywhere: provider logins on SSH hosts
+		hostSignIn: createHostSignInApi(),
 
 		// Agent modals (reports and forms an agent opens with `maestro-cli modal`)
 		agentModals: createAgentModalsApi(),
@@ -414,6 +418,7 @@ export {
 	createCrewApi,
 	// Prompt Links
 	createPromptLinksApi,
+	createHostSignInApi,
 	// Agent modals
 	createAgentModalsApi,
 	// Curtains

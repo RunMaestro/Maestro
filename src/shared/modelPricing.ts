@@ -218,6 +218,11 @@ export function normalizeModelId(modelId: string): string {
 		.trim();
 }
 
+/** Whether two ids name the same model, ignoring the `[1m]` marker and a date suffix. */
+export function sameModel(a: string, b: string): boolean {
+	return normalizeModelId(a) === normalizeModelId(b);
+}
+
 /**
  * True for a model that runs on the user's own machine: an Ollama `name:tag`
  * (except `:cloud`, which runs on Ollama's servers), a bare `ollama/` model, a

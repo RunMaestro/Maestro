@@ -20,6 +20,8 @@ import { AppModals } from './components/AppModals';
 import { AppStandaloneModals } from './components/AppStandaloneModals';
 import { AppShell } from './components/AppShell';
 import { initializeRendererPrompts } from './services/promptInit';
+import { leaveAllSketchRooms } from './services/sketchSharing';
+import { canUseSketchBook } from './utils/sketchBookAvailability';
 import {
 	useWizard,
 	type SerializableWizardState,
@@ -663,6 +665,13 @@ function MaestroConsoleInner() {
 		encoreFeatures.computerHistory,
 		encoreFeatures.concerto,
 	]);
+
+	// Switched off, Sketch Book holds no room socket and its bot goes offline. The
+	// open tabs stay; `SketchTabView` shows a notice in place of the canvas.
+	const sketchBookAvailable = canUseSketchBook(encoreFeatures);
+	useEffect(() => {
+		if (!sketchBookAvailable) leaveAllSketchRooms();
+	}, [sketchBookAvailable]);
 
 	useEffect(() => {
 		if (!encoreFeatures.crew) useModalStore.getState().closeModal('crewHq');

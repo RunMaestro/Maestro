@@ -458,11 +458,27 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		encoreFlag: 'directorNotes',
 	},
 	{
+		id: 'voice-system',
+		filename: 'voice-system.md',
+		description: 'Voice section appended to agent system prompts while A Cappella is on',
+		category: 'system',
+		encoreFlag: 'aCappella',
+	},
+	{
 		id: 'acappella-router',
 		filename: 'acappella-router.md',
 		description:
 			'A Cappella Conductor routing prompt: which agent a spoken instruction is for, and which tab it belongs in',
 		category: 'system',
+		encoreFlag: 'aCappella',
+	},
+	{
+		id: 'acappella-handoff',
+		filename: 'acappella-handoff.md',
+		description:
+			'A Cappella hand-off: gives a spoken request about Maestro itself to an agent that carries it out with maestro-cli',
+		category: 'system',
+		encoreFlag: 'aCappella',
 	},
 	{
 		id: 'acappella-translator',
@@ -470,6 +486,7 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		description:
 			"A Cappella conversational translator: rewrites an agent's written answer as spoken conversation",
 		category: 'system',
+		encoreFlag: 'aCappella',
 	},
 	{
 		id: 'feedback',
@@ -676,6 +693,8 @@ export const PROMPT_IDS = {
 	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
+	// A Cappella
+	VOICE_SYSTEM: 'voice-system',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	COMPUTER_HISTORY_DIGEST_LOCAL: 'computer-history-digest-local',
@@ -709,6 +728,7 @@ export const PROMPT_IDS = {
 	DIRECTOR_NOTES: 'director-notes',
 	DIRECTOR_NOTES_LOCAL: 'director-notes-local',
 	ACAPPELLA_ROUTER: 'acappella-router',
+	ACAPPELLA_HANDOFF: 'acappella-handoff',
 	ACAPPELLA_TRANSLATOR: 'acappella-translator',
 	FEEDBACK: 'feedback',
 	FEEDBACK_CONVERSATION: 'feedback-conversation',

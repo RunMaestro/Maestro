@@ -140,6 +140,12 @@ export interface WatchDeps {
 	resolveProfile?: (projectPath?: string) => PianolaProfileEntry | null;
 	/** Resolve scoped advisory memory for the uncovered ask. */
 	resolveContext?: (query: string, projectPath?: string) => string | null | Promise<string | null>;
+	/**
+	 * Whether Auto Drive answers this target's finished turns. The watcher then records
+	 * and escalates the ask, and neither replies nor hands it to Pianola. Asked only
+	 * when there is a new ask to decide.
+	 */
+	autoDriveAnswers?: (target: WatchTarget) => boolean;
 	/** Hand an uncovered, non-high-risk ask to Pianola to judge against the profile. */
 	requestJudgment?: (
 		request: PianolaJudgmentRequest
@@ -432,24 +438,28 @@ export async function runWatchIteration(
 	}
 
 	const rules = deps.readRules();
+	const autoDrive = deps.autoDriveAnswers?.(target) ?? false;
 	const decision = decide(classification, rules, {
 		projectPath: target.projectPath,
 		tabId: target.tabId,
 		agentId: target.agentId,
 		groupId: target.groupId,
+		autoDrive,
 	});
 
 	// Thought-based handoff. When the rules did not cover this ask (the policy fell
 	// through to a default escalate, matchedRuleId === null) and it is not high
 	// risk, hand the decision to Pianola (an LLM agent) to judge against the user's
 	// learned profile instead of escalating straight to the user. High risk always
-	// escalates; a dry run never hands off; and we only hand off when both handoff
-	// deps are wired and a profile actually exists for this project.
+	// escalates; a dry run never hands off; an agent Auto Drive answers for is never
+	// handed off; and we only hand off when both handoff deps are wired and a profile
+	// actually exists for this project.
 	const uncoveredEscalation = decision.action === 'escalate' && decision.matchedRuleId === null;
 	const handoffEligible =
 		uncoveredEscalation &&
 		classification.risk !== 'high' &&
 		!options.dryRun &&
+		!autoDrive &&
 		(!!deps.resolveProfile || !!deps.resolveContext) &&
 		!!deps.requestJudgment;
 

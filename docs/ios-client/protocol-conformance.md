@@ -286,28 +286,28 @@ once both channels report open.
 Every `voice-event` carries `sessionId` (the **voice** session, not an agent), `seq` (monotonic from
 1 per session), and `ts` (epoch ms). All twenty types, and what a conforming client does with each:
 
-| Event                | Client duty                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `wake`               | Show arming. Carries `source` and `origin`; a remote origin naming another device is not this phone.                     |
-| `listen-start`       | The floor is genuinely open. Start the meter. `sttProviderId` names the engine; show it on demand.                       |
-| `listen-stop`        | The floor closed. `reason` is `endpoint`, `stopped`, `interrupted`, or `error`. Clears a remote holder.                  |
-| `partial-transcript` | Replace the in-flight user row. Lossy: may skip, never reorder. `text` is the full hypothesis, not a delta.              |
-| `final-transcript`   | Commit the user row.                                                                                                     |
-| `route-decision`     | Caption the user row with the target and the latency.                                                                    |
-| `dispatch`           | Caption with the agent, tab, and whether the prompt was sent. This is the "it actually landed" signal.                   |
-| `route-correction`   | **Rewrite the existing caption in place.** Do not append a row: the user said one sentence.                              |
-| `agent-reply`        | Start the assistant row. Show `text`; `spokenText` is what is being said aloud.                                          |
-| `speak-start`        | Speech begins. `sentenceCount` is a **lower bound while `streaming` is true**, so indices will run past it. Never clamp. |
-| `speak-sentence`     | Append. Drop any sentence whose `utteranceId` is not the current run.                                                    |
-| `speak-end`          | `complete`, `cancelled`, or `error`. Return the button to idle or latched.                                               |
-| `barge-in`           | The authoritative confirmation of an interrupt. Selection haptic. The floor is **kept**.                                 |
-| `stop-word`          | The session ended. Floor released, mic closed, success haptic.                                                           |
-| `session-error`      | Show `message` verbatim. `code` decides the affordance; `recoverable` decides whether to offer a retry.                  |
-| `audio-level`        | Meter, when the desktop's microphone is the open one.                                                                    |
-| `mic-state`          | The **desktop's** microphone, not the phone's. Never drive the local mic pill from this.                                 |
-| `provider-state`     | Powers the "where does my audio go" sheet. Show `egressStatement` verbatim and honour `audioLeavesMachine`.              |
-| `tab-state`          | Update the selected agent's tab accessory.                                                                               |
-| `agent-roster`       | **Replace** the project wheel. A snapshot, never a diff.                                                                 |
+| Event                | Client duty                                                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wake`               | Show arming. Carries `source` and `origin`; a remote origin naming another device is not this phone.                                                       |
+| `listen-start`       | The floor is genuinely open. Start the meter. `sttProviderId` names the engine; show it on demand.                                                         |
+| `listen-stop`        | The floor closed. `reason` is `endpoint`, `stopped`, `interrupted`, or `error`. Clears a remote holder.                                                    |
+| `partial-transcript` | Replace the in-flight user row. Lossy: may skip, never reorder. `text` is the full hypothesis, not a delta.                                                |
+| `final-transcript`   | Commit the user row.                                                                                                                                       |
+| `route-decision`     | Caption the user row with the target and the latency.                                                                                                      |
+| `dispatch`           | Caption with the agent, tab, and whether the prompt was sent. This is the "it actually landed" signal.                                                     |
+| `route-correction`   | **Rewrite the existing caption in place.** Do not append a row: the user said one sentence.                                                                |
+| `agent-reply`        | Start the assistant row. Show `text`; `spokenText` is what is being said aloud.                                                                            |
+| `speak-start`        | Speech begins. `sentenceCount` is a **lower bound while `streaming` is true**, so indices will run past it. Never clamp.                                   |
+| `speak-sentence`     | Append. Drop any sentence whose `utteranceId` is not the current run.                                                                                      |
+| `speak-end`          | `complete`, `cancelled`, or `error`. Return the button to idle or latched. With `replyOpen: true`, show Working instead: the agent is still on this reply. |
+| `barge-in`           | The authoritative confirmation of an interrupt. Selection haptic. The floor is **kept**.                                                                   |
+| `stop-word`          | The session ended. Floor released, mic closed, success haptic.                                                                                             |
+| `session-error`      | Show `message` verbatim. `code` decides the affordance; `recoverable` decides whether to offer a retry.                                                    |
+| `audio-level`        | Meter, when the desktop's microphone is the open one.                                                                                                      |
+| `mic-state`          | The **desktop's** microphone, not the phone's. Never drive the local mic pill from this.                                                                   |
+| `provider-state`     | Powers the "where does my audio go" sheet. Show `egressStatement` verbatim and honour `audioLeavesMachine`.                                                |
+| `tab-state`          | Update the selected agent's tab accessory.                                                                                                                 |
+| `agent-roster`       | **Replace** the project wheel. A snapshot, never a diff.                                                                                                   |
 
 `session-error` codes, all of which must render a sentence rather than a spinner:
 `provider-unavailable`, `provider-auth-failed`, `provider-quota-exceeded`, `provider-network-error`,

@@ -86,6 +86,9 @@ export function createContextApi() {
 				ownerAgentId?: string;
 				// Quick Chat's tab routing, which runs from here for a hosted agent too.
 				quickChatRoute?: boolean;
+				// Ask exactly this provider. Without it the turn follows the
+				// Housekeeping slot, which can name another provider.
+				exactProvider?: boolean;
 			}
 		): Promise<string> =>
 			ipcRenderer.invoke('context:groomContext', projectRoot, agentType, prompt, options),

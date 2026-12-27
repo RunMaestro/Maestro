@@ -15,6 +15,7 @@
  * (DD-5), so a field this build has never heard of survives.
  */
 
+import { parseAutoDriveEdit } from '../../autoDrive';
 import { isEnvKeepList, stripBlankEnvVars, withKeptEnvVars } from '../../agentEnvironment';
 import { isValidAgentId } from '../../agentIds';
 import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory';
@@ -1511,6 +1512,10 @@ export function buildAgentRecord(
 	};
 	if (input.groupId) agent.groupId = input.groupId;
 	if (input.sessionKind === 'conversation') agent.sessionKind = 'conversation';
+	if (input.autoDrive) {
+		const autoDrive = parseAutoDriveEdit(input.autoDrive);
+		if (autoDrive.ok && autoDrive.autoDrive) agent.autoDrive = autoDrive.autoDrive;
+	}
 	if (input.nudgeMessage) agent.nudgeMessage = input.nudgeMessage;
 	if (input.newSessionMessage) agent.newSessionMessage = input.newSessionMessage;
 	if (input.customPath) agent.customPath = input.customPath;
@@ -1654,6 +1659,8 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	...PEER_GRANT_FIELDS,
 	'peerDescription',
 	'sessionKind',
+	// Validated in `applyAgentConfigPatch`, against what the agent has.
+	'autoDrive',
 	// Validated by `runSettingsProblem()`.
 	...AGENT_RUN_SETTINGS,
 ]);
@@ -1709,6 +1716,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 		put('peerDescription', 'peerDescription', patch.peerDescription);
 	}
 	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
+	if (patch.autoDrive !== undefined) put('autoDrive', 'autoDrive', patch.autoDrive);
 	for (const key of runSettingsIn(patch)) put(key, key, patch[key]);
 	return { fields, patch: out };
 }
@@ -1771,6 +1779,8 @@ export function applyAgentConfigPatch(
 	) {
 		return invalid("Invalid value for field 'sessionKind'");
 	}
+	const autoDrive = parseAutoDriveEdit(patch.autoDrive, agent.autoDrive);
+	if (!autoDrive.ok) return invalid(autoDrive.error);
 	const runProblem = runSettingsProblem(patch, agent.toolType);
 	if (runProblem) return invalid(runProblem);
 	const keepEnv = patch.customEnvVarsKeep;
@@ -1787,6 +1797,7 @@ export function applyAgentConfigPatch(
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (key === 'sessionKind' && value === 'agent') value = null;
+		if (key === 'autoDrive') value = autoDrive.autoDrive ?? null;
 		if (key === 'customEnvVars' && keepEnv) {
 			value = withKeptEnvVars(value as Record<string, string> | null, agent.customEnvVars, keepEnv);
 		}

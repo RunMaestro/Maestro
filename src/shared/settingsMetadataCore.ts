@@ -46,6 +46,15 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// The Agent and Housekeeping models System Two tasks point at. Null reads
 	// the old utilitySource / utilityAgentId / utilityModelId into the
 	// Housekeeping slot, so an existing setup keeps working unchanged.
+	// --- Auto Drive on a headless host ---
+	// See src/shared/maestro-lib/runtime/auto-drive.ts. The desktop app does not read it.
+	hostAutoDriveEnabled: {
+		description:
+			'On a headless host (`maestro-cli host`): answer the finished turns of agents that have Auto Drive on, with no desktop connected. Off, those turns wait for a connected desktop or for you. The desktop app ignores it. Set it with `maestro-cli host auto-drive on`.',
+		type: 'boolean',
+		default: false,
+		category: 'advanced',
+	},
 	modelMap: {
 		description:
 			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; the third answers a chat message the model refused, when refusalSideStepEnabled is on. Each slot is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider, or leaves refusal unset; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set one slot with `maestro-cli models map`.",

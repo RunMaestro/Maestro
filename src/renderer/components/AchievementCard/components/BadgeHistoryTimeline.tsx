@@ -16,6 +16,8 @@ import '../AchievementCard.css';
 interface BadgeHistoryTimelineProps {
 	theme: Theme;
 	badgeHistory: AutoRunStats['badgeHistory'];
+	/** The level reached, so levels with no recorded unlock still get a row. */
+	currentBadgeLevel: number;
 	/** `theatre` prints the rows in two columns of a known height. */
 	variant?: AchievementCardVariant;
 	/** The open state, when the owner decides it. Absent, the timeline keeps its own. */
@@ -48,6 +50,7 @@ function TimelineRow({ row, theme }: { row: BadgeHistoryRow; theme: Theme }) {
 export function BadgeHistoryTimeline({
 	theme,
 	badgeHistory,
+	currentBadgeLevel,
 	variant = 'standard',
 	open,
 	onToggle,
@@ -55,11 +58,10 @@ export function BadgeHistoryTimeline({
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const historyExpanded = open ?? ownExpanded;
 
-	if (!shouldShowBadgeHistory(badgeHistory)) {
+	const rows = getBadgeHistoryRows(badgeHistory, currentBadgeLevel);
+	if (!shouldShowBadgeHistory(rows)) {
 		return null;
 	}
-
-	const rows = getBadgeHistoryRows(badgeHistory);
 
 	return (
 		<div className="mt-3">
@@ -90,8 +92,8 @@ export function BadgeHistoryTimeline({
 						}}
 						data-testid="badge-timeline"
 					>
-						{rows.map((row, index) => (
-							<div key={`${row.level}-${index}`} className="achievement-timeline-row">
+						{rows.map((row) => (
+							<div key={row.level} className="achievement-timeline-row">
 								<TimelineRow row={row} theme={theme} />
 							</div>
 						))}
@@ -102,11 +104,8 @@ export function BadgeHistoryTimeline({
 						style={{ backgroundColor: theme.colors.bgMain }}
 						data-testid="badge-timeline"
 					>
-						{rows.map((row, index) => (
-							<div
-								key={`${row.level}-${index}`}
-								className="flex items-center justify-between text-xs"
-							>
+						{rows.map((row) => (
+							<div key={row.level} className="flex items-center justify-between text-xs">
 								<TimelineRow row={row} theme={theme} />
 							</div>
 						))}

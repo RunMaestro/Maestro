@@ -36,6 +36,7 @@ import { findLocalModelEndpoint } from '../../shared/local-models/endpoints';
 import {
 	formatLocalModelAssignmentSpec,
 	isLocalModelTaskId,
+	isLocalModelTaskOffered,
 	LOCAL_MODEL_TASK_IDS,
 	LOCAL_MODEL_TASKS,
 	localEnsembleModelIds,
@@ -48,6 +49,7 @@ import {
 	type LocalModelAssignment,
 	type LocalModelTaskId,
 } from '../../shared/local-models/tasks';
+import { readEncoreFlags, requireEncore } from '../utils/encore-gate';
 import {
 	formatModelMapSlotSpec,
 	MODEL_MAP_ROLE_LABELS,
@@ -134,6 +136,8 @@ export function modelsAssign(taskId: string, spec: string, options: JsonOption):
 			ExitCode.InvalidUsage
 		);
 	}
+	const taskFlag = LOCAL_MODEL_TASKS[taskId].encoreFlag;
+	if (taskFlag) requireEncore(taskFlag, options.json);
 	const resolved = resolveAssignmentSpec(taskId, spec);
 	if (!resolved.ok) failCommand(resolved.message, options.json, ExitCode.InvalidUsage);
 	const { assignment, endpointEnabled } = resolved;
@@ -208,7 +212,10 @@ export async function modelsTasks(options: JsonOption): Promise<void> {
 		readinessError = error instanceof Error ? error.message : String(error);
 	}
 
-	const rows = LOCAL_MODEL_TASK_IDS.map((taskId) => {
+	const encoreFlags = readEncoreFlags();
+	const rows = LOCAL_MODEL_TASK_IDS.filter((taskId) =>
+		isLocalModelTaskOffered(LOCAL_MODEL_TASKS[taskId], encoreFlags)
+	).map((taskId) => {
 		const task = LOCAL_MODEL_TASKS[taskId];
 		return {
 			taskId,

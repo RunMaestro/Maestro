@@ -65,6 +65,7 @@ import { registerDataviewHandlers, DataviewHandlerDependencies } from './datavie
 import { registerSketchHandlers } from './sketch';
 import { registerCrewHandlers, CrewHandlerDependencies } from './crew';
 import { registerPromptLinkHandlers } from './promptLinks';
+import { registerHostSignInHandlers } from './hostSignIn';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
 import { registerNotificationHistoryHandlers } from './notification-history';
 import { registerNotificationsHandlers } from './notifications';
@@ -166,6 +167,7 @@ export { registerSketchHandlers };
 export { registerCrewHandlers };
 export type { CrewHandlerDependencies };
 export { registerPromptLinkHandlers };
+export { registerHostSignInHandlers };
 export { registerLeaderboardHandlers };
 export type { LeaderboardHandlerDependencies };
 export { registerNotificationsHandlers, registerNotificationHistoryHandlers };

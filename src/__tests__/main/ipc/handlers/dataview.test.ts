@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
 	changeListeners: [] as Array<(event: unknown) => void>,
 	trustListeners: [] as Array<(roots: string[]) => void>,
 	service: null as Record<string, ReturnType<typeof vi.fn>> | null,
+	mainWindow: null as object | null,
+	requestFromRenderer: vi.fn(),
 }));
 
 vi.mock('electron', async () =>
@@ -25,7 +27,14 @@ vi.mock('../../../../main/dataview/dataview-service', () => ({
 	getDataviewService: () => h.service,
 }));
 
-import { registerDataviewHandlers } from '../../../../main/ipc/handlers/dataview';
+vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
+	requestFromRenderer: h.requestFromRenderer,
+}));
+
+import {
+	refreshDataviewNote,
+	registerDataviewHandlers,
+} from '../../../../main/ipc/handlers/dataview';
 import {
 	isDataviewJsServing,
 	setDataviewJsServingCheck,
@@ -60,7 +69,17 @@ beforeEach(() => {
 	ipc.clear();
 	h.changeListeners = [];
 	h.trustListeners = [];
+	h.mainWindow = { isDestroyed: () => false };
+	h.requestFromRenderer.mockReset();
 	h.service = {
+		renderCacheCheck: vi.fn(async () => 3),
+		locateNoteFile: vi.fn((request: object) => ({ ...request, sshRemoteId: 'remote-1' })),
+		noteRenderStatus: vi.fn(async () => ({
+			root: '/vault',
+			path: 'People/A.md',
+			renderedAt: 5,
+			blocks: [],
+		})),
 		query: vi.fn(async () => queryResponse),
 		queryInline: vi.fn(async () => ({ ...queryResponse, result: { kind: 'value', value: 'A' } })),
 		indexStatus: vi.fn(() => [status]),
@@ -89,7 +108,7 @@ beforeEach(() => {
 	};
 	safeSend = vi.fn<(channel: string, ...args: unknown[]) => void>();
 	setDataviewJsServingCheck(() => false);
-	registerDataviewHandlers({ safeSend });
+	registerDataviewHandlers({ safeSend, getMainWindow: () => h.mainWindow as never });
 });
 
 describe('dataview IPC', () => {
@@ -102,6 +121,7 @@ describe('dataview IPC', () => {
 			'dataview:queryInline',
 			'dataview:readInRoot',
 			'dataview:rebuild',
+			'dataview:renderCacheCheck',
 			'dataview:renderCacheGet',
 			'dataview:renderCachePut',
 			'dataview:status',
@@ -130,6 +150,39 @@ describe('dataview IPC', () => {
 			trusted: false,
 		});
 		expect(h.service!.untrustRoot).toHaveBeenCalledWith({ root: '/vault' });
+	});
+
+	describe('refreshDataviewNote (maestro-cli dataview refresh)', () => {
+		const note = { filePath: '/vault/People/A.md', agentId: 'agent-1' };
+
+		it('asks the main window to render the note, then answers what is kept with the problems', async () => {
+			const problems = [{ language: 'dataviewjs', line: 4, message: 'boom' }];
+			h.requestFromRenderer.mockResolvedValue({ problems });
+
+			await expect(refreshDataviewNote(note)).resolves.toEqual({
+				root: '/vault',
+				path: 'People/A.md',
+				renderedAt: 5,
+				blocks: [],
+				problems,
+			});
+			const [win, channel, options] = h.requestFromRenderer.mock.calls[0];
+			expect(win).toBe(h.mainWindow);
+			expect(channel).toBe('dataview:refreshNote');
+			expect(options.args).toEqual([{ ...note, sshRemoteId: 'remote-1' }]);
+		});
+
+		it('rejects when there is no window to run it', async () => {
+			h.mainWindow = null;
+			await expect(refreshDataviewNote(note)).rejects.toThrow('needs the Maestro window');
+			expect(h.requestFromRenderer).not.toHaveBeenCalled();
+		});
+
+		it('rejects with the text of a window that could not do it', async () => {
+			h.requestFromRenderer.mockResolvedValue({ error: 'could not be read', problems: [] });
+			await expect(refreshDataviewNote(note)).rejects.toThrow('could not be read');
+			expect(h.service!.noteRenderStatus).not.toHaveBeenCalled();
+		});
 	});
 
 	it('defers DataviewService instantiation until first IPC call', () => {

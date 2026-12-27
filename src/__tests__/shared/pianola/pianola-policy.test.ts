@@ -5,6 +5,8 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import {
+	AUTO_DRIVE_ANSWERS_REASON,
+	autoDriveOwnsAsk,
 	decide,
 	selectRule,
 	ruleAppliesToScope,
@@ -75,6 +77,32 @@ describe('decide - safety defaults', () => {
 		const d = decide(classification({ kind: 'blocked', risk: 'high' }), [r]);
 		expect(d.action).toBe('escalate');
 		expect(d.reason).toContain('high-risk');
+	});
+});
+
+describe('decide - Auto Drive answers for the agent', () => {
+	it('escalates a matched auto-answer rule instead of replying', () => {
+		const r = rule({ match: { maxRisk: 'low' }, action: 'auto_answer', answer: 'Use tabs.' });
+		const ask = classification({ kind: 'question', risk: 'low' });
+		expect(decide(ask, [r], { autoDrive: true })).toEqual({
+			action: 'escalate',
+			matchedRuleId: r.id,
+			reason: AUTO_DRIVE_ANSWERS_REASON,
+		});
+		expect(decide(ask, [r], { autoDrive: false }).action).toBe('auto_answer');
+	});
+
+	it('leaves an ignore rule in force', () => {
+		const r = rule({ match: { maxRisk: 'low' }, action: 'ignore' });
+		const ask = classification({ kind: 'question', risk: 'low' });
+		expect(decide(ask, [r], { autoDrive: true }).action).toBe('ignore');
+	});
+
+	it('owns finished turns only, never a question asked while the turn runs', () => {
+		expect(autoDriveOwnsAsk({ autoDrive: true })).toBe(true);
+		expect(autoDriveOwnsAsk({ autoDrive: true }, { requestId: 'q' })).toBe(false);
+		expect(autoDriveOwnsAsk({})).toBe(false);
+		expect(autoDriveOwnsAsk(undefined)).toBe(false);
 	});
 });
 

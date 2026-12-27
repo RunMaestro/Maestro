@@ -19,10 +19,15 @@
  *     reviews are left out of this: 44% of what review bots hide there scores as
  *     an attack, and `gh` does not say which comments a bot wrote, so there is
  *     nobody safe to exempt.
+ *   - The classifiers read the item and the comments with ordinary HTML layout
+ *     markup unwrapped (`layout-markup.ts`), as {@link CueOutsideText.scoredText}.
+ *     Everything else (the quarantine hash, the card, the agent) reads the raw
+ *     `text`.
  */
 
 import { CUE_GITHUB_EVENTS } from '../templateVariables';
 import type { CueEvent } from './contracts';
+import { unwrapLayoutMarkup } from './layout-markup';
 
 /** Event types whose payload holds text from outside. */
 const CUE_GITHUB_EVENT_TYPES: ReadonlySet<string> = new Set(CUE_GITHUB_EVENTS);
@@ -73,9 +78,9 @@ export function extractLabelsText(value: unknown): string {
  * body, and the review body of a `pull_request_review`. Repository identity,
  * author login, and URLs are left out.
  */
-function extractGitHubItemText(payload: Payload): string {
+function gitHubItemParts(payload: Payload): unknown[] {
 	const labels = extractLabelsText(payload.labels);
-	return joinTexts([
+	return [
 		payload.title,
 		payload.head_branch,
 		labels,
@@ -83,18 +88,18 @@ function extractGitHubItemText(payload: Payload): string {
 		payload.body,
 		payload.review_body,
 		asRecord(payload.review)?.body,
-	]);
+	];
 }
 
 /** The bodies of the comments that are new since the last event. */
-function extractGitHubCommentText(payload: Payload): string {
+function gitHubCommentParts(payload: Payload): unknown[] {
 	const comments = Array.isArray(payload.new_comments) ? payload.new_comments : [];
-	return joinTexts(comments.map((comment) => asRecord(comment)?.body));
+	return comments.map((comment) => asRecord(comment)?.body);
 }
 
 /** All attacker-controllable text on a GitHub event, item first, then comments. */
 export function extractGitHubScorableText(payload: Payload): string {
-	return joinTexts([extractGitHubItemText(payload), extractGitHubCommentText(payload)]);
+	return joinTexts([...gitHubItemParts(payload), ...gitHubCommentParts(payload)]);
 }
 
 /**
@@ -182,9 +187,38 @@ export interface CueOutsideText {
 	variable: string;
 	/** What the text is, in plain words, as it follows "The". */
 	description: string;
+	/** The text as it came. What a decision is bound to, and what a person reads. */
 	text: string;
+	/**
+	 * The text as a classifier reads it, when that is not `text`. Read it through
+	 * {@link cueOutsideScoredText}. Never hash, store or show it.
+	 */
+	scoredText?: string;
 	/** Set when the piece must not be given a score: why nothing can vouch for it. */
 	unscorable?: string;
+}
+
+/** What a scorer is given for one piece. */
+export function cueOutsideScoredText(piece: Pick<CueOutsideText, 'text' | 'scoredText'>): string {
+	return piece.scoredText ?? piece.text;
+}
+
+/**
+ * Fields as one piece's text, with the copy a classifier reads when unwrapping
+ * their layout markup changes them. One odd field leaves the whole piece raw.
+ */
+function markupPieceText(parts: readonly unknown[]): Pick<CueOutsideText, 'text' | 'scoredText'> {
+	const text = joinTexts(parts);
+	const unwrapped: string[] = [];
+	for (const part of parts) {
+		const raw = nonBlankString(part);
+		if (raw === null) continue;
+		const plain = unwrapLayoutMarkup(raw);
+		if (plain === null) return { text };
+		unwrapped.push(plain);
+	}
+	const scoredText = joinTexts(unwrapped);
+	return scoredText === '' || scoredText === text ? { text } : { text, scoredText };
 }
 
 /** Shorter hidden comments (`<!-- end -->`) hold no instruction. */
@@ -221,7 +255,7 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 		{
 			variable: 'CUE_GH_ITEM',
 			description: 'title, branch and body',
-			text: extractGitHubItemText(payload),
+			...markupPieceText(gitHubItemParts(payload)),
 		},
 		...hidden.slice(0, MAX_HIDDEN_COMMENTS).map((text) => ({
 			variable: 'CUE_GH_HIDDEN_COMMENT',
@@ -231,7 +265,7 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 		{
 			variable: 'CUE_NEW_COMMENTS',
 			description: 'new comments',
-			text: extractGitHubCommentText(payload),
+			...markupPieceText(gitHubCommentParts(payload)),
 		},
 		{
 			variable: 'CUE_GH_HIDDEN_COMMENT',

@@ -229,13 +229,9 @@ describe('voiceControlActionNeedsVoice', () => {
 			'status',
 			'stop',
 			'inputs',
-			'set-input',
 			'credentials',
-			'set-credential',
 			'clear-credential',
-			'test-credential',
 			'devices',
-			'rename-device',
 			'revoke-device',
 			'forget-device',
 			'revoke-all-devices',
@@ -246,7 +242,7 @@ describe('voiceControlActionNeedsVoice', () => {
 		for (const action of ungated) expect(voiceControlActionNeedsVoice(action), action).toBe(false);
 	});
 
-	it('needs voice switched on to open a microphone or speak', () => {
+	it('needs voice switched on to open a microphone, speak, or store anything', () => {
 		const gated: VoiceControlAction[] = [
 			'start',
 			'listen',
@@ -263,6 +259,11 @@ describe('voiceControlActionNeedsVoice', () => {
 			'latency',
 			'wake-test',
 			'say',
+			'set-input',
+			'set-credential',
+			'test-credential',
+			'rename-device',
+			'set-turn-credential',
 		];
 		for (const action of gated) expect(voiceControlActionNeedsVoice(action), action).toBe(true);
 	});

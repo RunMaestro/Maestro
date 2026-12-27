@@ -54,6 +54,14 @@ describe('shared/duration', () => {
 			).toBe('2h 0m');
 		});
 
+		it('groups the digits of a rung that reaches the thousands', () => {
+			const span = 1773 * HOUR + 21 * MINUTE;
+			expect(humanizeDuration(span, { units: DURATION_LADDER_HOURS })).toBe(
+				`${(1773).toLocaleString()}h 21m`
+			);
+			expect(humanizeDuration(999 * HOUR, { units: DURATION_LADDER_HOURS })).toBe('999h');
+		});
+
 		it('never pads a leading zero unit', () => {
 			expect(humanizeDuration(45 * SECOND, { keepZeroUnits: true })).toBe('45s');
 		});
@@ -175,8 +183,14 @@ describe('shared/duration', () => {
 			expect(formatDurationHuman(2 * HOUR + 15 * MINUTE)).toBe('2h 15m');
 		});
 
-		it('counts past a day in hours', () => {
-			expect(formatDurationHuman(30 * HOUR)).toBe('30h 0m');
+		it('carries past a day into days, months and years', () => {
+			expect(formatDurationHuman(DAY - SECOND)).toBe('23h 59m');
+			expect(formatDurationHuman(DAY)).toBe('1d 0h');
+			expect(formatDurationHuman(30 * HOUR)).toBe('1d 6h');
+			expect(formatDurationHuman(20 * DAY + 3 * HOUR)).toBe('20d 3h');
+			expect(formatDurationHuman(1773 * HOUR + 21 * MINUTE)).toBe('2mo 13d');
+			expect(formatDurationHuman(YEAR - SECOND)).toBe('11mo 30d');
+			expect(formatDurationHuman(YEAR)).toBe('1y 0mo');
 		});
 	});
 

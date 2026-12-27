@@ -243,6 +243,7 @@ describe('createCompressionCache', () => {
 		'build-output',
 		'lint-output',
 		'json-table',
+		'excerpt',
 	] as const)(
 		'reloads a %s verdict without changing its original or replacement',
 		async (compressor) => {

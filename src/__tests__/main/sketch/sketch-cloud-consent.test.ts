@@ -77,6 +77,7 @@ let confirmAnswer: boolean;
 let prompts: SketchCloudConfirmPrompt[];
 let changes: SketchScreeningChange[];
 let consent: SketchCloudConsent;
+let enabled = true;
 
 function build(): SketchCloudConsent {
 	return createSketchCloudConsent({
@@ -89,7 +90,7 @@ function build(): SketchCloudConsent {
 			prompts.push(prompt);
 			return confirmAnswer;
 		},
-		isEnabled: () => true,
+		isEnabled: () => enabled,
 		publish: (change) => changes.push(change),
 		now: () => 42,
 	});
@@ -102,6 +103,7 @@ async function liveCloudRoom(sketchId = SKETCH): Promise<void> {
 }
 
 beforeEach(() => {
+	enabled = true;
 	settings = {};
 	source = LOCAL;
 	confirmAnswer = true;

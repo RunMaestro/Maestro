@@ -1,0 +1,147 @@
+/**
+ * The main-process half of Sign in Everywhere: which hosts are dialed, with how
+ * many connections, and what an unreachable one reads as.
+ */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+	userData: '',
+	remotes: [] as Array<Record<string, unknown>>,
+	accountDirs: vi.fn(),
+	exec: vi.fn(),
+}));
+
+vi.mock('../../../main/stores/getters', () => ({
+	getSettingsStore: () => ({ get: () => mocks.remotes }),
+}));
+vi.mock('../../../main/utils/app-user-data', () => ({
+	getAppUserDataDir: () => mocks.userData,
+}));
+vi.mock('../../../main/utils/cliDetection', () => ({ resolveSshPath: async () => 'ssh' }));
+vi.mock('../../../main/utils/ssh-command-builder', () => ({ execSshCommand: mocks.exec }));
+vi.mock('../../../main/agents/provider-account-dirs', () => ({
+	getProviderAccountDirs: mocks.accountDirs,
+}));
+vi.mock('../../../main/agents/claude-account-identity', () => ({
+	readClaudeAccountIdentity: async () => ({ email: 'a@example.com' }),
+}));
+vi.mock('../../../main/agents/codex-auth', () => ({ readCodexAuth: async () => ({}) }));
+
+/** Loaded fresh for each test: the store keeps its file in memory. */
+type Service = typeof import('../../../main/host-sign-in');
+let checkHostSignIns: Service['checkHostSignIns'];
+let getSignInOverview: Service['getSignInOverview'];
+let setSignInTarget: Service['setSignInTarget'];
+
+import type { SignInTarget } from '../../../shared/hostSignIn';
+
+const remote = (id: string, enabled = true) => ({
+	id,
+	name: id,
+	host: `${id}.example`,
+	port: 22,
+	username: 'u',
+	privateKeyPath: '',
+	enabled,
+});
+const target = (remoteId: string, account = '.claude'): SignInTarget => ({
+	toolType: 'claude-code',
+	account,
+	remoteId,
+});
+
+beforeEach(async () => {
+	vi.resetModules();
+	({ checkHostSignIns, getSignInOverview, setSignInTarget } =
+		await import('../../../main/host-sign-in'));
+	vi.clearAllMocks();
+	mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-host-sign-in-'));
+	mocks.remotes = [remote('one'), remote('two'), remote('off', false)];
+	const home = path.resolve(os.homedir());
+	mocks.accountDirs.mockImplementation(async (toolType: string) =>
+		toolType === 'claude-code'
+			? [
+					path.join(home, '.claude'),
+					path.join(home, '.claude-work'),
+					path.resolve('/srv/.claude-x'),
+				]
+			: []
+	);
+	mocks.exec.mockResolvedValue({ exitCode: 0, stderr: '', stdout: '@@maestro-sign-in end' });
+});
+
+afterEach(() => {
+	fs.rmSync(mocks.userData, { recursive: true, force: true });
+});
+
+describe('getSignInOverview', () => {
+	it('offers enabled hosts and home-folder accounts, with nothing turned on', async () => {
+		const overview = await getSignInOverview();
+		expect(overview.hosts.map((host) => host.remoteId)).toEqual(['one', 'two']);
+		expect(overview.accounts.map((account) => account.account)).toEqual([
+			'.claude',
+			'.claude-work',
+		]);
+		expect(overview.targets).toEqual([]);
+		expect(mocks.accountDirs).toHaveBeenCalledWith('claude-code', { separateSharedPools: true });
+	});
+});
+
+describe('checkHostSignIns', () => {
+	it('dials nothing until a pair is turned on, even when asked for one', async () => {
+		expect((await checkHostSignIns()).statuses).toEqual([]);
+		expect((await checkHostSignIns([target('one')])).statuses).toEqual([]);
+		expect(mocks.exec).not.toHaveBeenCalled();
+	});
+
+	it('uses one connection for all accounts of a host', async () => {
+		await setSignInTarget(target('one'), true);
+		await setSignInTarget(target('one', '.claude-work'), true);
+		mocks.exec.mockResolvedValue({
+			exitCode: 0,
+			stderr: '',
+			stdout:
+				'@@maestro-sign-in 0 not-set-up /c\n@@maestro-sign-in 1 ran-0 /c\n{"loggedIn":true,"email":"b@example.com"}\n@@maestro-sign-in end',
+		});
+		const { statuses } = await checkHostSignIns();
+		expect(mocks.exec).toHaveBeenCalledTimes(1);
+		expect(statuses.map((status) => status.state)).toEqual(['not-set-up', 'other-account']);
+	});
+
+	it('reports a host that did not answer without failing the others', async () => {
+		await setSignInTarget(target('one'), true);
+		await setSignInTarget(target('two'), true);
+		mocks.exec.mockImplementation(async (host: { id: string }) =>
+			host.id === 'one'
+				? { exitCode: 255, stderr: 'Connection refused', stdout: '' }
+				: {
+						exitCode: 0,
+						stderr: '',
+						stdout: '@@maestro-sign-in 0 not-installed\n@@maestro-sign-in end',
+					}
+		);
+		const { statuses } = await checkHostSignIns();
+		expect(statuses.map((status) => [status.remoteId, status.state])).toEqual([
+			['one', 'unreachable'],
+			['two', 'not-installed'],
+		]);
+	});
+});
+
+describe('setSignInTarget', () => {
+	it('refuses a host that is off and an account this computer does not have', async () => {
+		await expect(setSignInTarget(target('off'), true)).rejects.toThrow(/SSH remote/);
+		await expect(setSignInTarget(target('one', '.claude-gone'), true)).rejects.toThrow(
+			/\.claude-gone/
+		);
+	});
+
+	it('turns a pair off again', async () => {
+		await setSignInTarget(target('one'), true);
+		expect((await setSignInTarget(target('one'), false)).targets).toEqual([]);
+	});
+});

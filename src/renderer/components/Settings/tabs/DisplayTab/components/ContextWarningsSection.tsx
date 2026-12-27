@@ -16,11 +16,7 @@ export function ContextWarningsSection({ theme }: SettingsSectionProps) {
 				<ToggleSettingRow
 					theme={theme}
 					title={<span className="font-medium">Show context consumption warnings</span>}
-					description={
-						<span style={{ color: theme.colors.textDim }}>
-							Display warning banners when context window usage reaches configurable thresholds
-						</span>
-					}
+					description="Display warning banners when context window usage reaches configurable thresholds"
 					checked={enabled}
 					onChange={(next) => updateContextManagementSettings({ contextWarningsEnabled: next })}
 					clickableRow

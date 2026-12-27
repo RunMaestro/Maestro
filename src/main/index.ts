@@ -117,6 +117,7 @@ import {
 	isEncoreFeatureEnabled,
 	requireEncoreFeature,
 	resolveEncoreFeatures,
+	type EncoreFeatureDefaults,
 } from '../shared/encoreFeatureDefaults';
 import { getAutoRunStateTracker } from './autorun/autorun-state-tracker';
 import { initAutoRunLaunchQueue } from './autorun/autorun-launch-queue';
@@ -1523,11 +1524,13 @@ app
 			require('./browser/browser-relay') as typeof import('./browser/browser-relay');
 		registerBrowserRelayHandlers({ getMainWindow: () => mainWindow, getWindowForSession });
 
+		// What the main process itself holds open for a feature, released when its flag
+		// goes off. Called through `settleEncoreFeatures` below.
+		//
 		// Disabling either side of the bridge purges any live views immediately. If both
 		// are enabled after a flag change, re-sync static data without asking a renderer
 		// read path to refresh plugin discovery.
-		store.onDidChange('encoreFeatures', (encoreFeatures) => {
-			const resolvedEncore = resolveEncoreFeatures(encoreFeatures);
+		const releaseSwitchedOffFeatures = (resolvedEncore: EncoreFeatureDefaults): void => {
 			nativeCurrentTurns.setEnabled(resolvedEncore.pianola);
 			if (resolvedEncore.pianola) {
 				ensurePianolaLifecycle?.();
@@ -1579,7 +1582,7 @@ app
 				return;
 			}
 			pluginHostViews.sync();
-		});
+		};
 
 		// Every Encore Feature's background services follow its flag through ONE path.
 		const { createEncoreFeatureLifecycle } =
@@ -1590,7 +1593,22 @@ app
 				logger.error(`Encore feature "${flag}" failed to ${phase}: ${String(error)}`, 'Encore');
 			},
 		});
-		store.onDidChange('encoreFeatures', (value) => encoreLifecycle.apply(value));
+
+		// The store's change event fires only for a write made inside the app. A write
+		// to the settings file from outside (`maestro-cli settings set`, a hand edit)
+		// reaches this through the settings watcher instead, and the next in-app write
+		// then raises the event for a change already settled, so an unchanged set is a
+		// no-op.
+		let settledEncoreFeatures = resolveEncoreFeatures(store.get('encoreFeatures'));
+		const settleEncoreFeatures = (raw: unknown): void => {
+			const resolved = resolveEncoreFeatures(raw);
+			const flags = Object.keys(resolved) as (keyof EncoreFeatureDefaults)[];
+			if (flags.every((flag) => resolved[flag] === settledEncoreFeatures[flag])) return;
+			settledEncoreFeatures = resolved;
+			releaseSwitchedOffFeatures(resolved);
+			encoreLifecycle.apply(resolved);
+		};
+		store.onDidChange('encoreFeatures', settleEncoreFeatures);
 
 		// Initialize WakaTime and Maestro CLI managers lazily (their disk/CLI
 		// startup tasks run after `loadRestoredWindows()`).
@@ -3694,6 +3712,11 @@ app
 			encoreLifecycle.startIfEnabled('crew', currentEncoreFeatures);
 			// The Sketch Book MCP bridge socket, only while its flag is on.
 			encoreLifecycle.startIfEnabled('sketchBook', currentEncoreFeatures);
+			if (!isEncoreFeatureEnabled(readOnlyStore, 'sketchBook')) {
+				const { removeLeftoverSketchMcpServer } =
+					require('./sketch/sketch-mcp-install') as typeof import('./sketch/sketch-mcp-install');
+				void removeLeftoverSketchMcpServer();
+			}
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
@@ -3971,6 +3994,8 @@ app
 			getSettingsPath: () => syncPath,
 			getAgentConfigsPath: () => productionDataPath,
 			onSettingsChangedExternally: () => {
+				settleEncoreFeatures(store.get('encoreFeatures'));
+				setMenuEncoreFeatures(store.get('encoreFeatures'));
 				const enabled = store.get('preventSleepEnabled') === true;
 				if (enabled !== powerManager.isEnabled()) {
 					powerManager.setEnabled(enabled);

@@ -467,6 +467,8 @@ describe('runRemoteSketchCommand: sharing', () => {
 		const baseline = [{ id: 'unsaved', version: 3 }];
 		const client = { subscribe: vi.fn() };
 		roomClient.connectSketchRoom.mockResolvedValueOnce(client);
+		// The real client registers itself before it starts.
+		roomClient.getSketchRoomClient.mockReturnValueOnce(client);
 		await expect(
 			runRemoteSketchCommand({
 				action: 'syncRoom',
@@ -492,6 +494,18 @@ describe('runRemoteSketchCommand: sharing', () => {
 		expect(botRelay.detachSketchBotRelay).toHaveBeenCalledWith('sketch-1');
 		expect(botPolicy.detachSketchBotPolicySync).toHaveBeenCalledWith('sketch-1');
 		expect(roomClient.disconnectSketchRoom).toHaveBeenCalledWith('sketch-1');
+	});
+
+	it('attaches nothing to a room that was left while the join was in flight', async () => {
+		botRelay.attachSketchBotRelay.mockClear();
+		botPolicy.attachSketchBotPolicySync.mockClear();
+		roomClient.connectSketchRoom.mockResolvedValueOnce({ subscribe: vi.fn() });
+		roomClient.getSketchRoomClient.mockReturnValueOnce(undefined);
+
+		await runRemoteSketchCommand({ action: 'syncRoom', sketchId: 'sketch-1', connection: join });
+
+		expect(botRelay.attachSketchBotRelay).not.toHaveBeenCalled();
+		expect(botPolicy.attachSketchBotPolicySync).not.toHaveBeenCalled();
 	});
 
 	it('sends the bot policy through the room, with a demotion notice when main gives one', async () => {

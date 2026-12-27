@@ -288,6 +288,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 		'High-risk prompts ALWAYS escalate. No rule can auto-answer or silence one, because the transcript it is reading is not trusted input.',
 		'No matching rule means escalate. Pianola never invents an answer, and never auto-answers on a low-confidence read.',
 		'Only the agents you add a watch for are touched. Everything else is left alone.',
+		'To keep one agent moving, Auto Drive in Edit Agent is simpler. If an agent has both, Auto Drive does the replying when a turn ends, and Pianola only logs the question and tells you.',
 		'Turning the feature off stops every supervised watcher immediately. Your rules, decisions, and the Pianola agent itself are kept, so switching it back on resumes where you left off.',
 	],
 	agentCommands: [
@@ -1087,6 +1088,7 @@ export const A_CAPPELLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	settingsNamespace: 'aCappella',
 	encoreFlag: 'aCappella',
 	releaseDate: '2026-08-28',
+	systemPromptSection: { promptId: 'voice-system', localOnly: true },
 	// No supervised background service yet: the voice session service is inert
 	// until `startSession()` is called and returns to idle on stop, so disabling
 	// the flag leaves nothing running. Wake-word listening (a later phase) is the

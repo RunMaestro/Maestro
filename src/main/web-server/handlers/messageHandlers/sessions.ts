@@ -278,8 +278,14 @@ export function handleImportAgent(
 				});
 				return;
 			}
-			const { agentId, queued, notices } = result.receipt;
-			reply({ success: true, sessionId: agentId, queued, ...(notices ? { notices } : {}) });
+			const { agentId, queued, notices, refusedQueue } = result.receipt;
+			reply({
+				success: true,
+				sessionId: agentId,
+				queued,
+				...(notices ? { notices } : {}),
+				...(refusedQueue ? { refusedQueue } : {}),
+			});
 		})
 		.catch((error) => {
 			captureException(error instanceof Error ? error : new Error(String(error)), {

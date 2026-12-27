@@ -105,12 +105,13 @@ describe('resolveUiSurface', () => {
 		expect(DEFAULT_SHORTCUTS[graph!.shortcutId!].keys).toEqual([]);
 	});
 
-	it('names all three manual ways into the Delegation Graph once a chord is bound', () => {
+	it('names the manual ways into the Delegation Graph once a chord is bound', () => {
 		const graph = resolveUiSurface('delegation-graph')!;
 		const hint = describeSurfaceAccess(graph, 'Ctrl+Cmd+G');
 		expect(hint).toContain('press Ctrl+Cmd+G');
 		expect(hint).toContain('search "Delegation Graph"');
-		expect(hint).toContain('the hamburger menu > Delegation Graph');
+		// The menu has no such row, so the hint must not send anyone there.
+		expect(hint).not.toContain('hamburger menu');
 		// No group was asked for, so the group's own way in is not part of it.
 		expect(hint).not.toContain('For one group');
 	});
@@ -231,6 +232,16 @@ describe('resolveUiSurfaceTab', () => {
 		expect(surfaceTabIds(crew)).toContain('models');
 		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
 		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
+	});
+
+	it('resolves every Settings tab including Plugins, SSH Hosts, Environment, and About', () => {
+		const settings = resolveUiSurface('settings')!;
+		expect(resolveUiSurfaceTab(settings, 'plugins')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'encore')?.id).toBe('encore');
+		expect(resolveUiSurfaceTab(settings, 'ssh')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'SSH Hosts')?.id).toBe('ssh');
+		expect(resolveUiSurfaceTab(settings, 'environment')?.id).toBe('environment');
+		expect(resolveUiSurfaceTab(settings, 'about')?.id).toBe('about');
 	});
 });
 
@@ -486,6 +497,8 @@ describe("a surface that is one agent's", () => {
 		// The hotkey and the palette entry the hint names are the form's own.
 		expect(DEFAULT_SHORTCUTS[editAgent.shortcutId!].keys.length).toBeGreaterThan(0);
 		expect(UI_SURFACES.filter((entry) => entry.agentClick).map((entry) => entry.id)).toEqual([
+			'delegation-graph',
+			'continuity-preview',
 			'agent-settings',
 			'sketch-books',
 		]);

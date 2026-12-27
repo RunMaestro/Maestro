@@ -2,13 +2,16 @@
  * Wire shape for the `navigate_command` message: moving around the interface
  * the way the keyboard does, from outside the renderer.
  *
- * Thirteen verbs, every one a keyboard action a person already has, and three
+ * The verbs are keyboard actions a person already has and reads, and three
  * gestures (what a hand on the trackpad does, `interfaceGestures.ts`):
  *
  *   - `where`          a read: which agent and tab the window is on, which
  *                      unread filters are on, and which side panels are open.
  *                      Every write below answers with it too, so a script (or a
  *                      voice) can say where it landed.
+ *   - `overview`       a read: every agent and tab with the state it is in
+ *                      (unread, working, starred, snoozed, drafts, the queue),
+ *                      which answers "how many unread tabs do I have"
  *   - `unread`         Next / Previous Unread Tab
  *   - `agent`          Next / Previous Agent (Cmd+] / Cmd+[), or one by its
  *                      place in that same walk ("agent three", "last agent"),
@@ -71,6 +74,7 @@ import {
 } from './navigateFields';
 import { describeModal, normalizeModalReport, type ModalReport } from './modalReport';
 import { stripControlCharacters } from './stringUtils';
+import { normalizeWorkspaceOverview, type WorkspaceOverview } from './workspaceOverview';
 
 export { MAX_NAVIGATE_INDEX, type NavigateIndex } from './navigateFields';
 
@@ -79,6 +83,7 @@ export const NAVIGATE_COMMAND_RESULT = 'navigate_command_result';
 
 export const NAVIGATE_ACTIONS = [
 	'where',
+	'overview',
 	'unread',
 	'agent',
 	'tab',
@@ -134,6 +139,7 @@ export const MAX_TYPE_TEXT_CHARS = 20_000;
 /** One navigation command, already validated. */
 export type NavigateRequest =
 	| { action: 'where' }
+	| { action: 'overview' }
 	| { action: 'unread' | 'agent' | 'tab'; direction: NavigateDirection }
 	/** An agent or a tab by position: "agent three", "last tab", Cmd+3. */
 	| { action: 'agent' | 'tab'; index: NavigateIndex }
@@ -224,6 +230,8 @@ export interface NavigateResult {
 	modal?: ModalReport | null;
 	/** Answered by `commands`: the palette's rows. */
 	commands?: PaletteCommandInfo[];
+	/** Answered by `overview`: every agent and tab, and the state it is in. */
+	overview?: WorkspaceOverview;
 	/** Answered by `command`: the row that ran. */
 	ran?: { id: string; label: string };
 	/** Answered by `file`: the file that opened, relative to the agent's Files root. */
@@ -252,10 +260,11 @@ export interface NavigateResult {
 /**
  * Actions a web-desktop browser may not send. They run a palette row, browse
  * the open web, open a file, type into whatever box has focus on this computer,
- * or press (or read) whatever is on its screen, so only the CLI (the user's own shell) gets
+ * press (or read) whatever is on its screen, or name every agent and tab, so only the CLI (the user's own shell) gets
  * them over the bridge. A remote browser session can still move panels and agents, and scroll.
  */
 export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+	'overview',
 	'commands',
 	'command',
 	'browse',
@@ -280,7 +289,7 @@ export function parseNavigateRequest(
 			error: `Invalid or missing navigate action. Must be one of: ${NAVIGATE_ACTIONS.join(', ')}`,
 		};
 	}
-	if (action === 'where') return { ok: true, request: { action } };
+	if (action === 'where' || action === 'overview') return { ok: true, request: { action } };
 	if (action === 'unread-filter') {
 		const { scope, mode } = message;
 		if (!oneOf(UNREAD_FILTER_SCOPES, scope)) {
@@ -540,6 +549,7 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 	const location = normalizeLocation(r.location);
 	const panels = normalizePanels(r.panels);
 	const commands = normalizeCommands(r.commands);
+	const overview = normalizeWorkspaceOverview(r.overview);
 	const ran = normalizeNamed(r.ran, 'id', 'label');
 	const file = normalizeNamed(r.file, 'path', 'name');
 	const scroll = normalizeScrollReport(r.scroll);
@@ -553,6 +563,7 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		...(panels ? { panels } : {}),
 		...(modal !== undefined ? { modal } : {}),
 		...(commands ? { commands } : {}),
+		...(overview ? { overview } : {}),
 		...(ran ? { ran } : {}),
 		...(file ? { file } : {}),
 		...(candidates.length > 0 ? { candidates } : {}),

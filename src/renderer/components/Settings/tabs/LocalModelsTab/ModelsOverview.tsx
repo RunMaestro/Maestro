@@ -54,6 +54,8 @@ import {
 } from '../../../../../shared/local-models/settings-location';
 import {
 	LOCAL_MODEL_TASK_IDS,
+	LOCAL_MODEL_TASKS,
+	isLocalModelTaskOffered,
 	resolveLocalModelAssignments,
 } from '../../../../../shared/local-models/tasks';
 import {
@@ -132,6 +134,7 @@ export function ModelsOverview({
 	onOpen,
 }: ModelsOverviewProps) {
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const hardware = useLocalModelsHardware();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const width = useElementWidth(rootRef);
@@ -152,8 +155,12 @@ export function ModelsOverview({
 		const enginesReady = runtimes.listings.filter(
 			(listing) => listing.installed && !listing.stale
 		).length;
-		const active = Object.values(resolveLocalModelAssignments(assignments)).filter(
-			(assignment) => assignment.type !== 'off'
+		const resolvedAssignments = resolveLocalModelAssignments(assignments);
+		const offeredTaskIds = LOCAL_MODEL_TASK_IDS.filter((taskId) =>
+			isLocalModelTaskOffered(LOCAL_MODEL_TASKS[taskId], encoreFeatures)
+		);
+		const active = offeredTaskIds.filter(
+			(taskId) => resolvedAssignments[taskId].type !== 'off'
 		).length;
 		const memory = hardware.profile ? hardwareProfileStat(hardware.profile) : null;
 		return [
@@ -181,7 +188,7 @@ export function ModelsOverview({
 				label: 'Active tasks',
 				value: active,
 				icon: ListChecks,
-				caption: `of ${LOCAL_MODEL_TASK_IDS.length} background tasks are on`,
+				caption: `of ${offeredTaskIds.length} background tasks are on`,
 			},
 			{
 				label: 'Endpoints',

@@ -128,7 +128,12 @@ class CostReader {
 			return piece;
 		}
 		if (max === Infinity) {
-			throw new PatternProblem('it has a repeat with no limit; write {0,40} in place of * or +');
+			// Quoted, because a model shown only the rule leaves the same `\s*` in its next try.
+			const end = char === '{' ? this.at : this.at + 1;
+			const spot = this.source.slice(Math.max(0, end - 12), end);
+			throw new PatternProblem(
+				`it has a repeat with no limit at the end of "${spot}"; write {0,40} in place of * or +`
+			);
 		}
 		if (this.source[this.at] === '?') this.at++; // Lazy: the same ways, in another order.
 
@@ -163,7 +168,8 @@ export function compileBoundedRegex(source: string): BoundedRegexResult {
 		if (new CostReader(source).read().steps > BOUNDED_REGEX_MAX_STEPS) {
 			return {
 				ok: false,
-				problem: 'it can take too many steps; use one short gap and fewer alternatives',
+				problem:
+					'it can take too many steps; split it into simple patterns with at most one {0,40} gap each',
 			};
 		}
 	} catch (error) {

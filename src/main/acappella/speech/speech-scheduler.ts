@@ -35,8 +35,10 @@ import {
  *   - `completed`   - every queued sentence was spoken, cap included.
  *   - `interrupted` - the user took the floor back. Distinct on purpose.
  *   - `error`       - the provider failed mid-run.
+ *   - `paused`      - everything said so far was spoken and the reply is still
+ *                     being written. The rest is a run of its own.
  */
-export type SpeechRunEndReason = 'completed' | 'interrupted' | 'error';
+export type SpeechRunEndReason = 'completed' | 'interrupted' | 'error' | 'paused';
 
 export interface SpeechRunResult {
 	utteranceId: string;
@@ -61,6 +63,11 @@ export interface SpeechSchedulerEvents {
 	onEnd: (result: SpeechRunResult) => void;
 	/** One synthesised chunk, for the audio sink. Never broadcast. */
 	onChunk?: (chunk: TtsChunk) => void;
+	/**
+	 * Everything said so far has been delivered and more text may still come. Fires
+	 * each time the run goes dry; {@link SpeechScheduler.pause} ends it there.
+	 */
+	onDry?: () => void;
 	/** A classified provider failure. Anything unexpected is rethrown to Sentry. */
 	onError?: (error: Error) => void;
 }
@@ -93,7 +100,7 @@ export interface SpeechSchedulerOptions extends SpeechSchedulerEvents {
  * that a runaway agent summary cannot hold the floor while the user waits for a
  * gap to talk into.
  */
-const DEFAULT_MAX_SENTENCES_PER_TURN = 6;
+export const DEFAULT_MAX_SENTENCES_PER_TURN = 6;
 
 /** One sentence ahead: no gap, and no more than one wasted synthesis on barge-in. */
 const DEFAULT_LOOKAHEAD = 1;
@@ -240,6 +247,18 @@ export class SpeechScheduler {
 		return this.finish(reason);
 	}
 
+	/**
+	 * End a run that has gone dry while its reply is still being written. Refused
+	 * (`false`) when there is anything left to say or no more text is coming.
+	 */
+	pause(): boolean {
+		if (!this.utteranceId || this.ended || this.closed) return false;
+		if (this.pipeline.length > 0 || this.queue.length > 0 || this.partial.trim()) return false;
+		this.finish('paused');
+		this.wake?.();
+		return true;
+	}
+
 	/** Resolves when the run has ended, however it ended. */
 	async drained(): Promise<SpeechRunResult | null> {
 		if (this.ended || !this.utteranceId) return null;
@@ -307,6 +326,7 @@ export class SpeechScheduler {
 				}
 				// Nothing to synthesize and more text is coming: wait to be woken rather
 				// than spinning, and never end a run on a gap in the translation.
+				this.options.onDry?.();
 				await this.sleep();
 				continue;
 			}

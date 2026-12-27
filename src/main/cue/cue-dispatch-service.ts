@@ -33,6 +33,7 @@ import {
 	type CueInjectionTarget,
 } from '../../shared/cue/injection-screen';
 import { isStartedByCue } from '../../shared/cue/battery-hold';
+import { cueOutsideScoredText } from '../../shared/cue/outside-text';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { captureException } from '../utils/sentry';
 import { hashInjectionTargets, type CueInjectionQuarantine } from './cue-injection-quarantine';
@@ -377,7 +378,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 		try {
 			return await screenCueInjectionTargets(work.targets, work.plan.threshold, (target) =>
 				scorer({
-					text: target.text,
+					text: cueOutsideScoredText(target),
 					variable: target.variable,
 					subscriptionName: sub.name,
 					agentId: ownerSessionId,

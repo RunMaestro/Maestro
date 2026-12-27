@@ -90,6 +90,8 @@ import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { ensureSketchRoomConnected } from '../../services/sketchSharing';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { dismissSketchBotPolicyNotice } from '../../services/sketchBotPolicy';
 import { discardHeldSketchReply, publishHeldSketchReply } from '../../services/sketchBotTurns';
 import {
@@ -163,7 +165,25 @@ function CenteredState({ theme, children }: { theme: Theme; children: React.Reac
 	);
 }
 
-export function SketchTabView({ sketchId, theme }: SketchTabViewProps) {
+/**
+ * The tab, or a notice in its place while Sketch Book is switched off. The tab
+ * itself stays: it is the user's, and it holds the canvas again when the
+ * feature comes back. Taking the canvas away flushes its pending autosave.
+ */
+export function SketchTabView(props: SketchTabViewProps) {
+	const available = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
+	if (available) return <SketchCanvasTab {...props} />;
+	return (
+		<CenteredState theme={props.theme}>
+			<div className="text-sm text-center" style={{ color: props.theme.colors.textDim }}>
+				Sketch Book is turned off. This sketch is saved. Turn it on in Settings &gt; Plugins to open
+				it again.
+			</div>
+		</CenteredState>
+	);
+}
+
+function SketchCanvasTab({ sketchId, theme }: SketchTabViewProps) {
 	const status = useSketchSessionStore((s) => s.sessions[sketchId]?.status);
 	const loadError = useSketchSessionStore((s) => s.sessions[sketchId]?.loadError ?? null);
 	const saveError = useSketchSessionStore((s) => s.sessions[sketchId]?.saveError ?? null);
@@ -215,7 +235,13 @@ export function SketchTabView({ sketchId, theme }: SketchTabViewProps) {
 	const [api, setApi] = React.useState<ExcalidrawImperativeAPI | null>(null);
 	const [canvas, setCanvas] = React.useState<HTMLDivElement | null>(null);
 	useSketchKeyboard(canvas);
-	const [collaborateOpen, setCollaborateOpen] = React.useState(false);
+	const collaborateOpen = useSketchSessionStore(
+		(state) => state.sessions[sketchId]?.collaborateOpen ?? false
+	);
+	const setCollaborateOpen = React.useCallback(
+		(open: boolean) => useSketchSessionStore.getState().setSketchCollaborateOpen(sketchId, open),
+		[sketchId]
+	);
 	const [collaborateTab, setCollaborateTab] = React.useState<CollaborateTab>('chat');
 	const rowRef = React.useRef<HTMLDivElement>(null);
 	// The row mounts once the sketch is ready; measure from then on.
@@ -241,9 +267,12 @@ export function SketchTabView({ sketchId, theme }: SketchTabViewProps) {
 			setCollaborateOpen(true);
 			setCollaborateTab('chat');
 		}
-	}, [chatOffered, waitingOnConductor]);
+	}, [chatOffered, waitingOnConductor, setCollaborateOpen]);
 
-	const toggleCollaborate = React.useCallback(() => setCollaborateOpen((open) => !open), []);
+	const toggleCollaborate = React.useCallback(
+		() => setCollaborateOpen(!collaborateOpen),
+		[collaborateOpen, setCollaborateOpen]
+	);
 	const chrome = React.useMemo<SketchCanvasChrome>(
 		() => ({
 			collaborate: {
@@ -326,6 +355,12 @@ export function SketchTabView({ sketchId, theme }: SketchTabViewProps) {
 			if (cancelled) return;
 			const scene = useSketchSessionStore.getState().sessions[sketchId]?.scene;
 			if (!scene) return;
+			// Images a change from outside brought in (`maestro-cli sketch load`).
+			const viewFiles = api.getFiles();
+			const newFiles = Object.entries(scene.files)
+				.filter(([id]) => !(id in viewFiles))
+				.map(([, file]) => file as BinaryFiles[string]);
+			if (newFiles.length > 0) api.addFiles(newFiles);
 			const viewElements = api.getSceneElementsIncludingDeleted() as unknown as SketchWireElement[];
 			const merged = mergeNewerSketchElements(viewElements, scene.elements);
 			const changed =

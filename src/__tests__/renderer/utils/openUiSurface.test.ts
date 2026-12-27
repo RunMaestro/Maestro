@@ -127,6 +127,14 @@ describe('openUiSurface - delegation graph', () => {
 		});
 	});
 
+	it('opens the Delegation Graph on one agent (`open delegation-graph --agent`)', () => {
+		expect(openUiSurface({ surface: 'delegation-graph', agent: 'agent-1' })).toEqual({ ok: true });
+
+		expect(selectModalData('delegationGraph')(useModalStore.getState())).toEqual({
+			scope: { kind: 'agent', sessionId: 'agent-1' },
+		});
+	});
+
 	it('refuses a group on a surface that does not open on one, and opens nothing', () => {
 		useModalStore.getState().closeModal('about');
 
@@ -256,6 +264,29 @@ describe('openUiSurface - agent settings', () => {
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('--agent does not apply');
 		expect(selectModalOpen('about')(useModalStore.getState())).toBe(false);
+	});
+});
+
+describe('openUiSurface - continuity-preview', () => {
+	const log = { id: 'l1', timestamp: 1, source: 'user' as const, text: 'hi' };
+	const agent = (id: string, logs: (typeof log)[]) => {
+		const session = createMockSession({ id, name: id });
+		const aiTabs = [{ ...session.aiTabs[0], id: `${id}-tab`, logs }];
+		return { ...session, aiTabs: aiTabs as typeof session.aiTabs, activeTabId: `${id}-tab` };
+	};
+
+	it("opens on the named agent's open tab, else the active agent's, and refuses an empty one", () => {
+		useSessionStore.setState({
+			sessions: [agent('a1', [log]), agent('a2', [log]), agent('a3', [])],
+			activeSessionId: 'a1',
+		});
+		const opened = () => useModalStore.getState().modals.get('continuityPreview')?.data;
+
+		expect(openUiSurface({ surface: 'continuity-preview' }).ok).toBe(true);
+		expect(opened()).toEqual({ sessionId: 'a1', tabId: 'a1-tab' });
+		expect(openUiSurface({ surface: 'continuity', agent: 'a2' }).ok).toBe(true);
+		expect(opened()).toEqual({ sessionId: 'a2', tabId: 'a2-tab' });
+		expect(openUiSurface({ surface: 'continuity', agent: 'a3' }).error).toContain('no messages');
 	});
 });
 

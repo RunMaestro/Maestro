@@ -103,8 +103,9 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const handle = createRequestHandler(runtime, {
 		liveTabs: runtime.liveTabs,
 		retryingTabs: runtime.retryingTabs,
+		autoDrives: runtime.autoDrives,
 	});
-	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs);
+	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs, runtime.autoDrives);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;
@@ -168,6 +169,7 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 			clients: sockets.size,
 			work: work(described.cueRuns),
 			cue: described.cue,
+			autoDrive: runtime.autoDrives(),
 			...(described.preventingSleep !== undefined
 				? { preventingSleep: described.preventingSleep }
 				: {}),
@@ -196,12 +198,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	}
 
 	async function onMessage(ws: WebSocket, raw: string): Promise<void> {
-		let message: Record<string, unknown>;
+		let parsed: unknown;
 		try {
-			message = JSON.parse(raw) as Record<string, unknown>;
+			parsed = JSON.parse(raw);
 		} catch {
 			return;
 		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+		const message = parsed as Record<string, unknown>;
 		const requestId = message.requestId;
 		const reply = (frame: Frame, afterSend?: () => void): void => {
 			const numbered = requestId === undefined ? frame : { ...frame, requestId };

@@ -47,6 +47,7 @@ import { createRuntimeConsults } from './consults';
 import { createRuntimeGroupChats } from './group-chats';
 import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
+import { createRuntimeAutoDrive } from './auto-drive';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
 import { createRuntimeMessageDelete } from './message-delete';
@@ -129,6 +130,8 @@ export interface MaestroRuntime extends MaestroClient {
 	liveTabs(agentId: string): ReadonlyMap<string, number>;
 	/** The agent's tabs whose failed turn this host retries itself, laid over its records the same way. */
 	retryingTabs(agentId: string): ReadonlySet<string>;
+	/** Whether this host answers the turns of its agents that have Auto Drive on (`./auto-drive`). */
+	autoDrives(): boolean;
 	/** Group chats whose moderator or a participant is working (GD24). */
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
@@ -455,6 +458,19 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			: {}),
 	});
 
+	// Unattended, so only a detached host does it: a TUI has a person in front of it.
+	const autoDrive =
+		options.mode === 'host'
+			? createRuntimeAutoDrive({
+					paths,
+					repository,
+					bus,
+					models: turns.helperModels,
+					turns: turns.api,
+					isTabBusy: turns.isTabBusy,
+				})
+			: undefined;
+
 	// NF-7: a crash or a plain exit must not leave a held lock or an orphan it could have stopped.
 	const onExit = (): void => {
 		registry.terminateAllNow();
@@ -471,6 +487,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			try {
 				// Nothing new starts; the turns that run are stopped and finish recording themselves
 				// (their records are repository commands), and only then is the write queue drained.
+				autoDrive?.dispose();
 				turns.dispose();
 				// Rounds first: stopping one records how it ended in the chat's log while the lock is
 				// still held. Then the runs (History, stats), then every process that is left, a
@@ -556,6 +573,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			turnsInFlight: () => registry.size() - background.registeredCount(),
 			liveTabs: (agentId) => registry.runningTabs(agentId),
 			retryingTabs: turns.retryingTabs,
+			autoDrives: () => autoDrive?.enabled() ?? false,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
 		},

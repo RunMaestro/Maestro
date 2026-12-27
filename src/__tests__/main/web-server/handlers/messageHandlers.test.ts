@@ -199,6 +199,18 @@ vi.mock('../../../../main/local-models/semantic-indexer', () => ({
 		},
 		modelId: 'local:bge-small-en-v1.5',
 	})),
+	semanticIndexStorage: vi.fn(async () => ({
+		totalChunks: 7,
+		models: [],
+		sizeBytes: 1,
+		diskBytes: 2,
+	})),
+	clearSemanticIndex: vi.fn(async () => ({
+		totalChunks: 0,
+		models: [],
+		sizeBytes: 1,
+		diskBytes: 1,
+	})),
 }));
 import { semanticIndexProgress } from '../../../../main/local-models/semantic-indexer';
 
@@ -440,6 +452,7 @@ vi.mock('../../../../main/local-models/tab-cleanup', () => ({
 }));
 
 vi.mock('../../../../main/local-models/work-search', () => ({
+	browseSemanticIndexRequest: vi.fn(async () => ({ entries: [], total: 0, offset: 5, limit: 10 })),
 	searchPastWorkRequest: vi.fn().mockResolvedValue({
 		status: 'ok',
 		mode: 'semantic',
@@ -447,7 +460,10 @@ vi.mock('../../../../main/local-models/work-search', () => ({
 		durationMs: 4,
 	}),
 }));
-import { searchPastWorkRequest } from '../../../../main/local-models/work-search';
+import {
+	browseSemanticIndexRequest,
+	searchPastWorkRequest,
+} from '../../../../main/local-models/work-search';
 import { suggestTabCleanup } from '../../../../main/local-models/tab-cleanup';
 
 // The Local Models service reads the model store and runs the downloader; the
@@ -849,6 +865,11 @@ describe('WebSocketMessageHandler', () => {
 	const lastReply = (target: WebClient = client): Record<string, any> => {
 		const calls = vi.mocked(target.socket.send).mock.calls;
 		return JSON.parse(String(calls[calls.length - 1][0]));
+	};
+
+	const sendSync = (message: Record<string, unknown>, target: WebClient = client) => {
+		handler.handleMessage(target, message as WebClientMessage);
+		return lastReply(target);
 	};
 
 	const sendAndAwaitReply = async (
@@ -1687,10 +1708,15 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it.each([
-			['last-message-changed', 'LAST_MESSAGE_CHANGED'],
-			['host-cannot-guard', 'UNSUPPORTED'],
-			['busy', 'DISPATCH_REFUSED'],
-		])('answers a guarded send refused as %s with %s', async (reason, code) => {
+			['last-message-changed', 'LAST_MESSAGE_CHANGED', 'moved on'],
+			['host-cannot-guard', 'UNSUPPORTED', 'is hosted'],
+			[
+				'host-refused:The host has no such agent.',
+				'DISPATCH_REFUSED',
+				'Nothing was sent: The host has no such agent.',
+			],
+			['busy', 'DISPATCH_REFUSED', 'mid-turn'],
+		])('answers a guarded send refused as %s with %s', async (reason, code, says) => {
 			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false, reason });
 
 			handler.handleMessage(client, {
@@ -1723,6 +1749,7 @@ describe('WebSocketMessageHandler', () => {
 				type: 'command_result',
 				success: false,
 				code,
+				error: expect.stringContaining(says),
 				requestId: 'req-guard',
 			});
 		});
@@ -2676,143 +2703,80 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Open File Tab (Web → Desktop)', () => {
-		it('should forward open file tab to desktop with sessionId and filePath', async () => {
-			handler.handleMessage(client, {
+		const resolvedFile = (filePath: string) =>
+			path.resolve(path.resolve('/home/user/project'), filePath);
+
+		it.each([
+			[
+				'should forward open file tab to desktop with sessionId and filePath',
+				'/home/user/project/src/index.ts',
+				{},
+				{ background: false, switchToAgent: true, mediaMode: 'play' },
+			],
+			[
+				'keeps switchToAgent=false meaning --no-switch, NOT --background',
+				'/home/user/project/src/index.ts',
+				{ switchToAgent: false },
+				{ background: false, switchToAgent: false, mediaMode: 'play' },
+			],
+			[
+				'forwards background:true as the stronger, independent ask',
+				'/home/user/project/src/index.ts',
+				{ background: true },
+				{ background: true, switchToAgent: true, mediaMode: 'play' },
+			],
+			[
+				'carries both flags when both are passed, background being stronger',
+				'/home/user/project/src/index.ts',
+				{ background: true, switchToAgent: false },
+				{ background: true, switchToAgent: false, mediaMode: 'play' },
+			],
+			[
+				"forwards mediaMode 'queue' so audio/video is queued without playing",
+				'/home/user/project/ep1.mp3',
+				{ mediaMode: 'queue' },
+				{ background: false, switchToAgent: true, mediaMode: 'queue' },
+			],
+			[
+				"treats any mediaMode other than 'queue' as play",
+				'/home/user/project/ep1.mp3',
+				{ mediaMode: 'shuffle' as never },
+				{ background: false, switchToAgent: true, mediaMode: 'play' },
+			],
+			[
+				'forwards the heading to land on',
+				'/home/user/project/notes.md',
+				{ heading: ' Setup ' },
+				{ background: false, switchToAgent: true, mediaMode: 'play', heading: 'Setup' },
+			],
+		] as const)('%s', async (_label, filePath, extras, expectedOptions) => {
+			const response = await sendAndAwaitReply({
 				type: 'open_file_tab',
 				sessionId: 'session-1',
-				filePath: '/home/user/project/src/index.ts',
+				filePath,
+				...extras,
 			});
 
-			await vi.waitFor(() => {
-				// The handler forwards `path.resolve(sessionRoot, filePath)`, which on
-				// Windows carries the CWD drive letter. Route the expectation through
-				// the same primitive so it stays platform-symmetric (no-op on POSIX).
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/src/index.ts'),
-					{ background: false, switchToAgent: true, mediaMode: 'play' }
-				);
-			});
-
-			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('open_file_tab_result');
-			expect(response.success).toBe(true);
-			expect(response.sessionId).toBe('session-1');
-			expect(response.filePath).toBe('/home/user/project/src/index.ts');
-		});
-
-		it('keeps switchToAgent=false meaning --no-switch, NOT --background', async () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
+			expect(callbacks.openFileTab).toHaveBeenCalledWith(
+				'session-1',
+				resolvedFile(filePath),
+				expectedOptions
+			);
+			expect(response).toMatchObject({
+				type: 'open_file_tab_result',
+				success: true,
 				sessionId: 'session-1',
-				filePath: '/home/user/project/src/index.ts',
-				switchToAgent: false,
-			});
-
-			// The weaker, older ask: stay on the current agent, but still activate
-			// the tab in the target one. Folding it into `background` would silently
-			// change behaviour for every caller already passing `--no-switch`.
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/src/index.ts'),
-					{ background: false, switchToAgent: false, mediaMode: 'play' }
-				);
-			});
-		});
-
-		it('forwards background:true as the stronger, independent ask', async () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				sessionId: 'session-1',
-				filePath: '/home/user/project/src/index.ts',
-				background: true,
-			});
-
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/src/index.ts'),
-					{ background: true, switchToAgent: true, mediaMode: 'play' }
-				);
-			});
-		});
-
-		it('carries both flags when both are passed, background being stronger', async () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				sessionId: 'session-1',
-				filePath: '/home/user/project/src/index.ts',
-				background: true,
-				switchToAgent: false,
-			});
-
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/src/index.ts'),
-					{ background: true, switchToAgent: false, mediaMode: 'play' }
-				);
+				filePath,
 			});
 		});
 
-		it("forwards mediaMode 'queue' so audio/video is queued without playing", async () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				sessionId: 'session-1',
-				filePath: '/home/user/project/ep1.mp3',
-				mediaMode: 'queue',
-			});
+		it.each([
+			['missing sessionId', { filePath: '/home/user/project/src/index.ts' }],
+			['missing filePath', { sessionId: 'session-1' }],
+		] as const)('should reject open file tab with %s', (_label, fields) => {
+			const response = sendSync({ type: 'open_file_tab', ...fields });
 
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/ep1.mp3'),
-					{ background: false, switchToAgent: true, mediaMode: 'queue' }
-				);
-			});
-		});
-
-		it("treats any mediaMode other than 'queue' as play", async () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				sessionId: 'session-1',
-				filePath: '/home/user/project/ep1.mp3',
-				// Untrusted wire input: the handler narrows anything unknown to play.
-				mediaMode: 'shuffle' as never,
-			});
-
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/ep1.mp3'),
-					{ background: false, switchToAgent: true, mediaMode: 'play' }
-				);
-			});
-		});
-
-		it('should reject open file tab with missing sessionId', () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				filePath: '/home/user/project/src/index.ts',
-			});
-
-			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('open_file_tab_result');
-			expect(response.success).toBe(false);
-			expect(response.error).toContain('Missing sessionId or filePath');
-			expect(callbacks.openFileTab).not.toHaveBeenCalled();
-		});
-
-		it('should reject open file tab with missing filePath', () => {
-			handler.handleMessage(client, {
-				type: 'open_file_tab',
-				sessionId: 'session-1',
-			});
-
-			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('open_file_tab_result');
-			expect(response.success).toBe(false);
+			expect(response).toMatchObject({ type: 'open_file_tab_result', success: false });
 			expect(response.error).toContain('Missing sessionId or filePath');
 			expect(callbacks.openFileTab).not.toHaveBeenCalled();
 		});
@@ -2820,51 +2784,34 @@ describe('WebSocketMessageHandler', () => {
 		it('should handle open file tab callback failure', async () => {
 			(callbacks.openFileTab as any).mockRejectedValue(new Error('File not found'));
 
-			handler.handleMessage(client, {
+			const lastResponse = await sendAndAwaitReply({
 				type: 'open_file_tab',
 				sessionId: 'session-1',
 				filePath: '/home/user/project/nonexistent/file.ts',
 			});
 
-			await vi.waitFor(() => {
-				const calls = (client.socket.send as any).mock.calls;
-				const lastResponse = JSON.parse(calls[calls.length - 1][0]);
-				expect(lastResponse.type).toBe('open_file_tab_result');
-				expect(lastResponse.success).toBe(false);
-				expect(lastResponse.error).toContain('File not found');
-			});
+			expect(lastResponse).toMatchObject({ type: 'open_file_tab_result', success: false });
+			expect(lastResponse.error).toContain('File not found');
 		});
 
 		it('should forward paths that resolve outside the worktree', async () => {
-			// Opening files outside the worktree is intentionally allowed - a paired
-			// client already has shell-level access (execute_command), so confining
-			// preview tabs to the worktree gated nothing the connection token didn't.
-			handler.handleMessage(client, {
+			const filePath = '/home/user/project/../../etc/passwd';
+			const response = await sendAndAwaitReply({
 				type: 'open_file_tab',
 				sessionId: 'session-1',
-				filePath: '/home/user/project/../../etc/passwd',
+				filePath,
 			});
 
-			await vi.waitFor(() => {
-				expect(callbacks.openFileTab).toHaveBeenCalledWith(
-					'session-1',
-					path.resolve(path.resolve('/home/user/project'), '/home/user/project/../../etc/passwd'),
-					{ background: false, switchToAgent: true, mediaMode: 'play' }
-				);
+			expect(callbacks.openFileTab).toHaveBeenCalledWith('session-1', resolvedFile(filePath), {
+				background: false,
+				switchToAgent: true,
+				mediaMode: 'play',
 			});
-
-			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('open_file_tab_result');
-			expect(response.success).toBe(true);
+			expect(response).toMatchObject({ type: 'open_file_tab_result', success: true });
 		});
 	});
 
 	describe('Open Browser Tab (Web → Desktop)', () => {
-		const sendSync = (message: Record<string, unknown>, target: WebClient = client) => {
-			handler.handleMessage(target, message as WebClientMessage);
-			return lastReply(target);
-		};
-
 		it.each([
 			[
 				'should forward open browser tab with sessionId and url',
@@ -9395,6 +9342,26 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		expect(invokeTool).toHaveBeenCalledWith('acme/dostuff', { value: 1 }, { callerAgentId: null });
 	});
 
+	it('refuses every plugin tool to a core-tools proof', async () => {
+		vi.mocked(getActivePluginManager).mockReturnValue(verifiedManager());
+		const runToken = pluginToolRunIdentity.issueCoreTools('agent-a');
+		try {
+			handler.handleMessage(client, {
+				type: 'plugins_call_tool',
+				toolId: 'acme/dostuff',
+				args: {},
+				runToken,
+			});
+			await vi.waitFor(() =>
+				expect(lastResult()).toMatchObject({ ok: false, error: 'PLUGIN_DENIED' })
+			);
+			expect(sandboxInvokeTool).not.toHaveBeenCalled();
+			expect(invokeTool).not.toHaveBeenCalled();
+		} finally {
+			pluginToolRunIdentity.revoke(runToken);
+		}
+	});
+
 	it('binds tool identity to a run proof, ignoring forged model arguments and tabId', async () => {
 		vi.mocked(getActivePluginManager).mockReturnValue(verifiedManager());
 		sandboxInvokeTool.mockResolvedValue({ done: true });
@@ -10383,6 +10350,23 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 				expect(lastResponse().type).toBe('local_models_semantic_index_status_result')
 			);
 			expect(lastResponse()).toMatchObject({ success: false, error: 'indexer exploded' });
+		});
+
+		it('reads, browses and clears the semantic index through the shared services', async () => {
+			const ask = async (verb: string, fields: Record<string, unknown> = {}) => {
+				const type = `local_models_semantic_index_${verb}`;
+				handler.handleMessage(client, { type, requestId: verb, ...fields });
+				await vi.waitFor(() => expect(lastResponse().type).toBe(`${type}_result`));
+				return lastResponse();
+			};
+
+			expect(await ask('storage')).toMatchObject({ success: true, storage: { totalChunks: 7 } });
+
+			const page = { modelId: 'local:m', sourceType: 'history', offset: 5, limit: 10 };
+			expect(await ask('browse', page)).toMatchObject({ success: true, page: { offset: 5 } });
+			expect(browseSemanticIndexRequest).toHaveBeenCalledWith(page);
+
+			expect(await ask('clear')).toMatchObject({ success: true, storage: { totalChunks: 0 } });
 		});
 
 		it('local_models_proxy_status answers with the proxy report', async () => {

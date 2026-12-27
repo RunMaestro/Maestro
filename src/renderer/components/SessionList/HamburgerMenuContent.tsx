@@ -6,6 +6,7 @@ import {
 	Plus,
 	Settings,
 	Keyboard,
+	KeyRound,
 	ScanEye,
 	ScrollText,
 	Cpu,
@@ -498,6 +499,16 @@ export function HamburgerMenuContent({
 				onSelect={select(() => openModal('settings'))}
 				shortcut={shortcuts.settings?.keys}
 			/>
+			{!isWebDesktop() && (
+				<MenuRow
+					theme={theme}
+					icon={KeyRound}
+					label="Sign in Everywhere"
+					description="Provider logins on your SSH hosts"
+					onSelect={select(() => openUiSurface({ surface: 'sign-in-everywhere' }))}
+					shortcut={shortcuts.signInEverywhere?.keys}
+				/>
+			)}
 			<MenuRow
 				theme={theme}
 				icon={ScrollText}

@@ -215,7 +215,7 @@ export const KeyboardStats = memo(function KeyboardStats({ timeRange, theme }: K
 		() =>
 			collectBoundShortcuts(
 				availableShortcuts(shortcuts, encoreFeatures),
-				tabShortcuts,
+				availableShortcuts(tabShortcuts, encoreFeatures),
 				availableShortcuts(FIXED_SHORTCUTS, encoreFeatures)
 			),
 		[shortcuts, tabShortcuts, encoreFeatures]
