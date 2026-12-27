@@ -22,7 +22,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { isTransientFsError } from '../../shared/crossProcessLock';
+import { isWindowsBusyRefusal } from '../../shared/crossProcessLock';
 import { assertPathContainedInRoot } from './path-safety';
 
 // ---------------------------------------------------------------------------
@@ -442,7 +442,7 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 	const flags = buildExclusiveNoFollowFlags();
 
 	// Elsewhere these codes are a real permission problem, which must fail at once.
-	const isBusyRefusal = (err: unknown): boolean => platform === 'win32' && isTransientFsError(err);
+	const isBusyRefusal = (err: unknown): boolean => isWindowsBusyRefusal(err, platform);
 
 	const deadline = Date.now() + timeoutMs;
 	let backoffMs = 5;
