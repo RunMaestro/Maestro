@@ -35,6 +35,7 @@ import { isSessionRemote } from '../../utils/sessionHelpers';
 import { resolveActiveTabRef, resolveTabRefRenameValue, sameTabRef } from '../../utils/panelLayout';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
+import { jumpToAgent } from '../../services/agentNavigation';
 import { cueService } from '../../services/cue';
 import { resumeSelectionKey } from '../../services/resumableSession';
 import { hostedTargetOf } from '../../services/hostedTurns';
@@ -299,6 +300,22 @@ export function useModalHandlers(
 		[inputRef]
 	);
 
+	// The picker edits a tab of the agent on screen, so go to the tab that failed first (or
+	// to the active one, when the failed tab was closed under the dialog).
+	const handleChooseModelAfterError = useCallback(
+		(sessionId: string, failedTabId?: string) => {
+			const session = selectSessionById(sessionId)(useSessionStore.getState());
+			const tab =
+				session?.aiTabs.find((t) => t.id === failedTabId) ??
+				session?.aiTabs.find((t) => t.id === session.activeTabId);
+			handleClearAgentError(sessionId, failedTabId);
+			if (tab && jumpToAgent(sessionId, { tabId: tab.id, stayInTiledGroup: true })) {
+				useModalStore.getState().openModal('modelEffort', { tabId: tab.id });
+			}
+		},
+		[handleClearAgentError]
+	);
+
 	const handleRestartAgentAfterError = useCallback(
 		async (sessionId: string) => {
 			await useAgentStore.getState().restartAgentAfterError(sessionId);
@@ -371,6 +388,10 @@ export function useModalHandlers(
 				: undefined,
 		onInstall:
 			!isHistorical && errorSession ? () => handleInstallAfterError(errorSession.id) : undefined,
+		onChooseModel:
+			!isHistorical && errorSession
+				? () => handleChooseModelAfterError(errorSession.id, errorSession.agentErrorTabId)
+				: undefined,
 		isRemote: isSessionRemote(errorSession),
 	});
 
