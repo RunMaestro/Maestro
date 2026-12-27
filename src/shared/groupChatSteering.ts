@@ -32,7 +32,7 @@ import {
 	type QueueSteerResult,
 	type SteeringResultFrame,
 } from './chatSteering';
-import { extractAllMentions, mentionMatches } from './group-chat-types';
+import { extractAllMentions, mentionMatches, type GroupChatMessage } from './group-chat-types';
 
 /** The name a steer into the moderator's turn is recorded under. */
 export const GROUP_CHAT_MODERATOR_STEER_TARGET = 'Moderator';
@@ -113,6 +113,15 @@ export interface GroupChatSteerTarget {
 export interface GroupChatRunningTurns {
 	moderator?: string;
 	participants: GroupChatSteerTarget[];
+}
+
+/**
+ * True when `message` was steered into a round that was already running, and so is
+ * drawn stitched to the message above it. The room's counterpart of
+ * `steerJoinsRunningTurn()` in src/renderer/utils/logEntries.ts.
+ */
+export function steerJoinsRunningRound(message: GroupChatMessage | undefined): boolean {
+	return message?.from === 'user' && (message.steeredTo?.length ?? 0) > 0;
 }
 
 /** Which turn `text` goes to, by the rule in this file's header. */
