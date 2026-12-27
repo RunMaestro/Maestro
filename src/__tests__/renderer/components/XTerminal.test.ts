@@ -12,10 +12,10 @@
 import { describe, it, expect } from 'vitest';
 import {
 	mapThemeToXterm,
-	terminalMinimumContrast,
 	evaluateCustomKeyEvent,
 	buildTerminalSearchDecorations,
 } from '../../../renderer/components/XTerminal';
+import { terminalMinimumContrast } from '../../../renderer/utils/ansiContrast';
 import type { Theme } from '../../../shared/theme-types';
 import { createMockTheme } from '../../helpers/mockTheme';
 

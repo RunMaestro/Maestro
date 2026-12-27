@@ -100,6 +100,18 @@ describe('colorContrast', () => {
 			expect(cssColorToHex('rgb(249 231 159 / 100%)')).toBe('#f9e79f');
 		});
 
+		it('returns null for a malformed number instead of a color made of NaN', () => {
+			for (const value of [
+				'hsl(0, ..%, 50%)',
+				'hsl(0, 0%, .%)',
+				'hsl(1.2.3, 0%, 50%)',
+				`hsl(${'9'.repeat(400)}, 50%, 50%)`,
+				'rgb(., 0, 0)',
+			]) {
+				expect(cssColorToHex(value), value).toBeNull();
+			}
+		});
+
 		it('reads named colors and hsl(), which a custom theme may be typed in', () => {
 			expect(cssColorToHex('White')).toBe('#ffffff');
 			expect(cssColorToHex('rebeccapurple')).toBe('#663399');
@@ -107,6 +119,7 @@ describe('colorContrast', () => {
 			expect(cssColorToHex('hsl(210deg 100% 50%)')).toBe('#0080ff');
 			expect(cssColorToHex('hsl(-150, 100%, 50%)')).toBe('#0080ff');
 			expect(cssColorToHex('hsla(0, 0%, 98%, 0.5)')).toBeNull();
+			expect(cssColorToHex('hsl(210 100% 50% / 100%)')).toBe('#0080ff');
 		});
 
 		it('refuses translucent colors, whose effective color depends on the backdrop', () => {

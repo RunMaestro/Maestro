@@ -146,12 +146,17 @@ export function isFetchTimeoutError(error: unknown): boolean {
 	return error instanceof DOMException && error.name === 'TimeoutError';
 }
 
+/** undici's words for "could not connect" and "the connection dropped while the body was read". */
+const NETWORK_FAILURE_MESSAGES = new Set(['fetch failed', 'terminated']);
+
 /**
- * True when the request got no answer at all: it timed out, or `fetch()` could not connect (the
- * machine is offline, DNS failed, the connection was refused). A fact about the network, not a bug.
+ * True when the request got no whole answer: it timed out, `fetch()` could not connect (the machine
+ * is offline, DNS failed, the connection was refused), or the connection dropped part way through
+ * the body. A fact about the network, not a bug.
  */
 export function isFetchUnreachableError(error: unknown): boolean {
 	return (
-		isFetchTimeoutError(error) || (error instanceof TypeError && error.message === 'fetch failed')
+		isFetchTimeoutError(error) ||
+		(error instanceof TypeError && NETWORK_FAILURE_MESSAGES.has(error.message))
 	);
 }

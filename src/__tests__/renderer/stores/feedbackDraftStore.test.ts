@@ -139,6 +139,32 @@ describe('feedbackDraftStore', () => {
 		);
 	});
 
+	it('saveActiveDraftForRestart waits for a save already running, then builds on what it stored', async () => {
+		const stored = makeDraft({ updatedAt: 1 });
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(stored);
+		store.markResumed(stored);
+		store.setActiveDraft(makeDraft({ inputDraft: 'typed' }));
+		const save = window.maestro.feedback.drafts.save;
+		let land = () => {};
+		save.mockImplementationOnce(async (draft: FeedbackDraft) => {
+			await new Promise<void>((resolve) => (land = resolve));
+			return { draft: { ...draft, updatedAt: 2 } };
+		});
+
+		const manual = store.saveDraft(makeDraft({ inputDraft: 'typed' }));
+		store.setActiveDraft(makeDraft({ inputDraft: 'typed more' }));
+		const quitSave = store.saveActiveDraftForRestart();
+		expect(save).toHaveBeenCalledTimes(1);
+		land();
+		await Promise.all([manual, quitSave]);
+
+		// The first save's stamp is the base: with the older one, main would keep a second draft.
+		expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ inputDraft: 'typed more' }), {
+			baseUpdatedAt: 2,
+		});
+	});
+
 	it('saveActiveDraftForRestart is a no-op when the editor is empty', async () => {
 		useFeedbackDraftStore.setState({ activeDraft: null });
 

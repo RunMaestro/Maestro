@@ -11,7 +11,8 @@ type ISearchDecorationOptions = NonNullable<ISearchOptions['decorations']>;
 import type { ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { Theme } from '../../shared/theme-types';
-import { AA_LARGE_CONTRAST, cssColorToHex } from '../../shared/colorContrast';
+import { cssColorToHex } from '../../shared/colorContrast';
+import { terminalMinimumContrast } from '../utils/ansiContrast';
 import type { ITheme } from '@xterm/xterm';
 import { LinkContextMenu, type LinkContextMenuState } from './LinkContextMenu';
 import {
@@ -249,16 +250,6 @@ export function mapThemeToXterm(theme: Theme): ITheme {
 		// in this color at all times; the scrollbar has no border of its own.
 		overviewRulerBorder: 'transparent',
 	};
-}
-
-/**
- * The contrast xterm keeps between a cell's text and its own background. A light
- * theme needs it: its "white" slots are dark so they read on a light terminal,
- * which makes a program's white-on-black label dark on dark. The built-in palettes
- * already clear this ratio on the plain background, so only such cells change.
- */
-export function terminalMinimumContrast(theme: Theme): number {
-	return theme.mode === 'light' ? AA_LARGE_CONTRAST : 1;
 }
 
 /**

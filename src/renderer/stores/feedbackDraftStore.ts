@@ -118,6 +118,10 @@ interface FeedbackDraftState {
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
 
+// The latest save still running, whoever asked for it. A quit or restart save waits for it: both
+// would start from the same stored copy, and main keeps the second one as another draft.
+let latestSave: Promise<string | null> | null = null;
+
 // Lifts a restart pause that no release reached (the restarting window went
 // away mid-attempt), so the editor never stays paused for good.
 let restartPauseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,7 +241,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		// Read once, before any await: a reuse of the minted id below must still
 		// count as a save for the editor that was open when this call began.
 		const generation = editorGeneration;
-		const run = async (target: FeedbackDraft): Promise<string | null> => {
+		const write = async (target: FeedbackDraft): Promise<string | null> => {
 			try {
 				const { draft: saved, kept } = options
 					? await window.maestro.feedback.drafts.save(target, options)
@@ -274,6 +278,15 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 				return null;
 			}
 		};
+		const run = async (target: FeedbackDraft): Promise<string | null> => {
+			const save = write(target);
+			latestSave = save;
+			try {
+				return await save;
+			} finally {
+				if (latestSave === save) latestSave = null;
+			}
+		};
 		const isNewDraft = !draft.id;
 		if (isNewDraft && pendingNewDraftSave) {
 			const mintedId = await pendingNewDraftSave;
@@ -294,6 +307,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		}
 	},
 	saveActiveDraftForRestart: async () => {
+		while (latestSave) await latestSave;
 		const state = get();
 		if (!state.activeDraft) return true;
 		const stored = state.persistedDraft;
@@ -343,8 +357,9 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	reset: () => {
 		editorGeneration += 1;
 		// A first save still in flight belongs to the closed editor; a new draft
-		// must mint its own id instead of reusing that one.
+		// must mint its own id instead of reusing that one, and must not wait for it.
 		pendingNewDraftSave = null;
+		latestSave = null;
 		set((state) => ({
 			isMinimized: false,
 			hasDraft: false,

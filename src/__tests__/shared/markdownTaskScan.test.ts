@@ -68,6 +68,26 @@ describe('forEachMarkdownLine', () => {
 	});
 });
 
+describe('fences forEachMarkdownLine recognises', () => {
+	const tasksIn = (...lines: string[]) => listUncheckedTaskTexts(lines.join('\n'));
+
+	it.each(['- ```sh', '1. ```sh', '- - ~~~'])(
+		'reads the tasks after a block opened by %j',
+		(open) => {
+			const close = open.includes('~') ? '  ~~~' : '  ```';
+			expect(tasksIn(open, '  - [ ] example', close, '- [ ] Ship')).toEqual(['Ship']);
+		}
+	);
+
+	it('does not close a block on a line that mixes both fence characters', () => {
+		expect(tasksIn('```', '```~', '- [ ] example', '```', '- [ ] Ship')).toEqual(['Ship']);
+	});
+
+	it('does not open a block on inline code that starts a line', () => {
+		expect(tasksIn('```npm test``` runs the suite', '- [ ] Ship')).toEqual(['Ship']);
+	});
+});
+
 describe('uncheckAllTasks', () => {
 	it('unticks every checked form, and leaves fenced examples and line endings as written', () => {
 		const doc = '- [x] a\r\n* [X] b\n+ [✓] c\r```md\n- [x] example\n```\n  - [✔] d\n- [ ] e';

@@ -24,6 +24,17 @@ export const CHECKED_TASK_COUNT_REGEX = /^[\s]*[-*+]\s*\[[xX✓✔]\]\s*.+$/;
 /** Global form used to rewrite checked boxes back to unchecked (reset-on-completion). */
 export const CHECKED_TASK_REGEX = /^(\s*[-*+]\s*)\[[xX✓✔]\]/gm;
 
+/** A run of three or more of ONE fence character. */
+const FENCE_RUN = /^(`{3,}|~{3,})/;
+
+/** Leading indentation and any list markers a fence can open behind. */
+const LIST_MARKERS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*/;
+
+/** A backtick fence has no backtick after it: "```a``` b" on one line is inline code. */
+function isInlineCodeSpan(text: string, fence: string): boolean {
+	return fence[0] === '`' && text.includes('`', fence.length);
+}
+
 /**
  * Walk markdown content line by line, skipping fenced code blocks so example
  * snippets inside a playbook never register as real tasks or markers.
@@ -41,10 +52,12 @@ export function forEachMarkdownLine(
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const fenceMatch = line.trimStart().match(/^([`~]{3,})/);
+		// Only an OPENING fence can follow a list marker (`- ```sh`): inside a block that is content.
+		const fenceText = inFencedCode ? line.trimStart() : line.replace(LIST_MARKERS, '');
+		const fenceMatch = fenceText.match(FENCE_RUN);
 		if (fenceMatch) {
 			const currentFenceChar = fenceMatch[1][0] as '`' | '~';
-			if (!inFencedCode) {
+			if (!inFencedCode && !isInlineCodeSpan(fenceText, fenceMatch[1])) {
 				inFencedCode = true;
 				fenceChar = currentFenceChar;
 				openFenceLength = fenceMatch[1].length;
@@ -53,6 +66,7 @@ export function forEachMarkdownLine(
 			// CommonMark: a closing fence carries nothing but trailing whitespace.
 			// `~~~text` inside a `~~~` block is content, not the end of the block.
 			const closesFence =
+				inFencedCode &&
 				fenceChar === currentFenceChar &&
 				fenceMatch[1].length >= openFenceLength &&
 				line.trim() === fenceMatch[1];

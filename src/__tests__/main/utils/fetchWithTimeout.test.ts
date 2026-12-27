@@ -189,8 +189,10 @@ describe('isFetchTimeoutError', () => {
 });
 
 describe('isFetchUnreachableError', () => {
-	it('is true for a request that got no answer, and false for any other failure', () => {
+	it('is true for a request that got no whole answer, and false for any other failure', () => {
 		expect(isFetchUnreachableError(new TypeError('fetch failed'))).toBe(true);
+		// undici's error for a connection that drops while the body is read.
+		expect(isFetchUnreachableError(new TypeError('terminated'))).toBe(true);
 		expect(isFetchUnreachableError(new DOMException('too slow', 'TimeoutError'))).toBe(true);
 		expect(isFetchUnreachableError(new TypeError('x is not a function'))).toBe(false);
 		expect(isFetchUnreachableError(new SyntaxError('Unexpected token <'))).toBe(false);

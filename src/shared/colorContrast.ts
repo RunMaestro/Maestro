@@ -52,6 +52,19 @@ function hslToHex(hue: number, saturation: number, lightness: number): string {
 	return `#${channel(0)}${channel(8)}${channel(4)}`;
 }
 
+/** One CSS number of a sane length, so `..` never parses and a huge one never reaches Infinity. */
+const CSS_NUMBER = '((?:\\d{1,9}(?:\\.\\d{1,20})?|\\.\\d{1,20}))';
+/** A comma or white space. The two never overlap, so a long malformed value fails in linear time. */
+const CSS_SEPARATOR = '(?:\\s*,\\s*|\\s+)';
+const CSS_ALPHA = `\\s*(?:[,/]\\s*${CSS_NUMBER}(%?)\\s*)?`;
+
+const RGB_COLOR = new RegExp(
+	`^rgba?\\(\\s*${[CSS_NUMBER, CSS_NUMBER, CSS_NUMBER].join(CSS_SEPARATOR)}${CSS_ALPHA}\\)$`
+);
+const HSL_COLOR = new RegExp(
+	`^hsla?\\(\\s*(-?)${CSS_NUMBER}(?:deg)?${CSS_SEPARATOR}${CSS_NUMBER}%?${CSS_SEPARATOR}${CSS_NUMBER}%?${CSS_ALPHA}\\)$`
+);
+
 /**
  * Normalize an OPAQUE CSS color to `#rrggbb` so it can be fed to the math in
  * this file. Accepts `#rgb`, `#rrggbb`, `#rrggbbff`, named colors, and
@@ -74,16 +87,13 @@ export function cssColorToHex(value: string | null | undefined): string | null {
 	const isOpaque = (alpha: string | undefined, percent: string | undefined) =>
 		alpha === undefined || Number(alpha) / (percent ? 100 : 1) >= 1;
 
-	const hsl =
-		/^hsla?\(\s*(-?[\d.]+)(?:deg)?\s*[,\s]\s*([\d.]+)%?\s*[,\s]\s*([\d.]+)%?\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(
-			color
-		);
-	if (hsl) return isOpaque(hsl[4], hsl[5]) ? hslToHex(+hsl[1], +hsl[2], +hsl[3]) : null;
+	const hsl = HSL_COLOR.exec(color);
+	if (hsl) {
+		const hue = hsl[1] ? -hsl[2] : +hsl[2];
+		return isOpaque(hsl[5], hsl[6]) ? hslToHex(hue, +hsl[3], +hsl[4]) : null;
+	}
 
-	const fn =
-		/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(
-			color
-		);
+	const fn = RGB_COLOR.exec(color);
 	if (!fn) return namedCssColorToHex(color);
 	if (!isOpaque(fn[4], fn[5])) return null;
 	const channel = (raw: string) => Math.min(255, Math.max(0, Math.round(Number(raw))));

@@ -790,6 +790,27 @@ describe('playbooks IPC handlers', () => {
 				operation: 'import',
 			});
 		});
+
+		it.each(['EACCES', 'EPERM', 'EROFS', 'ENOSPC'])(
+			'does not report a folder that refuses the files (%s)',
+			async (code) => {
+				const refused = Object.assign(new Error(`${code}: refused, mkdir`), { code });
+				vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+					canceled: false,
+					filePaths: ['/import/playbook.zip'],
+				});
+				vi.mocked(readZipArchive).mockImplementationOnce(() => {
+					throw refused;
+				});
+
+				const handler = handlers.get('playbooks:import');
+				expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+					success: false,
+					error: expect.stringContaining(code),
+				});
+				expect(captureException).not.toHaveBeenCalled();
+			}
+		);
 	});
 
 	describe('an agent id that is not one file name', () => {

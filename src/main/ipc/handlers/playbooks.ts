@@ -18,6 +18,9 @@ const EXPECTED_PLAYBOOK_ERRORS = new Set([
 	'Invalid playbook manifest',
 ]);
 
+/** The folder refused the files (read-only, no permission, full disk): a fact about the disk. */
+const REFUSED_WRITE_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC']);
+
 function isExpectedPlaybookError(error: unknown): boolean {
 	if (!(error instanceof Error)) {
 		return false;
@@ -25,7 +28,8 @@ function isExpectedPlaybookError(error: unknown): boolean {
 	if (EXPECTED_PLAYBOOK_ERRORS.has(error.message) || error.message.startsWith('Refusing zip:')) {
 		return true;
 	}
-	return typeof (error as { code?: unknown }).code === 'number';
+	const { code } = error as { code?: unknown };
+	return typeof code === 'number' || (typeof code === 'string' && REFUSED_WRITE_CODES.has(code));
 }
 
 // Helper to create handler options with consistent context

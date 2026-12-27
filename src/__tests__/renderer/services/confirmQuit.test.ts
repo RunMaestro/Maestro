@@ -135,6 +135,8 @@ describe('saveSessionsAndConfirmQuit', () => {
 		});
 
 		beforeEach(() => {
+			// Closes the editor, so a save an earlier test left stuck does not hold this one.
+			useFeedbackDraftStore.getState().reset();
 			resetStore(useFeedbackDraftStore);
 			useSessionStore.setState({ sessions: [] });
 			registerSessionPersistenceFlush(async () => {
@@ -331,7 +333,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 			it('is saved once they answer', async () => {
 				useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'one' }));
 				drafts.saveOpenForRestart.mockImplementationOnce(async () => {
-					await new Promise((resolve) => setTimeout(resolve, 5));
+					await vi.waitFor(() => expect(steps).toContain('own one'), { interval: 1 });
 					type('one two');
 					return { ok: true, revisions: {} };
 				});
@@ -499,13 +501,21 @@ describe('saveSessionsAndConfirmQuit', () => {
 		it("lets the other windows finish when this window's save fails", async () => {
 			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'mine' }));
 			drafts.save.mockRejectedValue(new Error('disk full'));
+			let answer = () => {};
 			drafts.saveOpenForRestart.mockImplementation(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 20));
+				await new Promise<void>((resolve) => (answer = resolve));
 				steps.push('other windows');
 				return { ok: true, revisions: {} };
 			});
 
-			await saveSessionsAndConfirmQuit();
+			const quit = saveSessionsAndConfirmQuit();
+			// This window's save has failed; the other windows are still at work.
+			await vi.waitFor(() => expect(useFeedbackDraftStore.getState().saveError).not.toBeNull(), {
+				interval: 1,
+			});
+			expect(confirmQuit).not.toHaveBeenCalled();
+			answer();
+			await quit;
 
 			expect(steps.slice(-2)).toEqual(['other windows', 'confirm']);
 			expect(captureException).toHaveBeenCalledTimes(1);
