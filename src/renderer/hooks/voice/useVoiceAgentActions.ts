@@ -1,12 +1,13 @@
 /**
  * useVoiceAgentActions - the voice actions available for a single agent.
  *
- * Three surfaces offer "Talk to this agent": the microphone under the composer's
- * Send button, the Left Bar right-click menu, and the command palette. They all
- * call this hook rather than each re-deriving the Encore gate, the scope shape,
- * and the IPC call, for the same reason `useGitAgentActions` exists - three
- * implementations of one menu entry drift, and the one that drifts is always the
- * one the user reaches for.
+ * Two surfaces offer "Talk to this agent": the Left Bar right-click menu and the
+ * command palette. They call this hook rather than each re-deriving the Encore
+ * gate, the scope shape, and the IPC call, for the same reason
+ * `useGitAgentActions` exists - separate implementations of one menu entry
+ * drift, and the one that drifts is always the one the user reaches for. The
+ * composer's microphone takes the gate and `showHud` from here, but opens a
+ * session on its TAB (`useComposerVoice`).
  *
  * It also owns jumping to a tab a turn was dispatched into, because that is the
  * other direction of the same relationship: the transcript's route chips, and
@@ -103,8 +104,8 @@ export function useVoiceAgentActions(session: Session | undefined): VoiceAgentAc
 	const agentSessionId = session?.id;
 
 	// A document conversation counts: it IS a session bound to this agent, and a
-	// composer microphone that read as idle during one would offer to start a
-	// second session on top of the one already running.
+	// menu that read as idle during one would offer to start a second session on
+	// top of the one already running.
 	const hasVoiceFloor = useMemo(() => {
 		if (!agentSessionId || !isVoiceSessionActive(state)) return false;
 		return voiceScopeAgentId(scope) === agentSessionId;

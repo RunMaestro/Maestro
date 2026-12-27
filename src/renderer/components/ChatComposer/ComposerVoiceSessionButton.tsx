@@ -2,7 +2,7 @@
  * ComposerVoiceSessionButton - the A Cappella microphone under a composer's
  * Send button.
  *
- * It opens a voice session bound to the surface (an agent, or a group chat).
+ * It opens a voice session bound to the surface (a tab, or a group chat).
  * It is not dictation: dictation types into the draft (DictationButton), while
  * a session listens, routes and speaks back. The surface decides what a click
  * does and whether the button is drawn at all (the A Cappella Encore Feature
@@ -17,13 +17,13 @@ export interface ComposerVoiceSessionButtonProps {
 	theme: Theme;
 	/** True while this surface holds the voice floor. */
 	active: boolean;
-	/** Start (or, with `activeLabel`, end) the session. Stable identity. */
+	/** Start the session, or whatever `activeLabel` names. Stable identity. */
 	onToggle: () => void;
-	/** Accessible name and tooltip while idle, e.g. "Talk to this agent". */
+	/** Accessible name and tooltip while idle, e.g. "Talk to this tab". */
 	label: string;
 	/**
-	 * Accessible name while active. Set it when a click ends the session, so an
-	 * open microphone never reads the same as a shut one.
+	 * Accessible name while active. Set it when a click then does something other
+	 * than start, so an open microphone never reads the same as a shut one.
 	 */
 	activeLabel?: string;
 	testId?: string;

@@ -32,6 +32,7 @@ import type { DictationTarget } from '../../../utils/dictationTargets';
 import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
+import { TAB_VOICE_ACTIVE_LABEL, TAB_VOICE_LABEL } from '../../../hooks/voice/useComposerVoice';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
@@ -291,6 +292,15 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// the one layout with no microphone.
 	const showACappellaVoiceButton =
 		phone && capabilities.voice && !!onToggleVoiceInput && voiceHandledElsewhere;
+	const phoneVoiceTitle = showACappellaVoiceButton
+		? isVoiceListening
+			? TAB_VOICE_ACTIVE_LABEL
+			: TAB_VOICE_LABEL
+		: isVoiceListening
+			? 'Stop voice input'
+			: 'Voice input';
+	const phoneVoiceLabel =
+		showACappellaVoiceButton || isVoiceListening ? phoneVoiceTitle : 'Start voice input';
 
 	// Hide `standard` for agents without a working relay: if a stale tab is
 	// somehow in `standard`, display it as `full` so we never surface a
@@ -521,8 +531,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 									? { color: theme.colors.accent, backgroundColor: `${theme.colors.accent}20` }
 									: undefined
 							}
-							title={isVoiceListening ? 'Stop voice input' : 'Voice input'}
-							aria-label={isVoiceListening ? 'Stop voice input' : 'Start voice input'}
+							title={phoneVoiceTitle}
+							aria-label={phoneVoiceLabel}
 							aria-pressed={!!isVoiceListening}
 						>
 							<Mic className="w-5 h-5" />

@@ -14,8 +14,16 @@ import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
 import type { Session } from '../../../../renderer/types';
+import type { VoiceScope } from '../../../../shared/acappella/protocol';
 
-const session = { id: 'agent-1', name: 'Backend' } as Session;
+const session = {
+	id: 'agent-1',
+	name: 'Backend',
+	inputMode: 'ai',
+	aiTabs: [{ id: 'tab-1' }, { id: 'tab-2' }],
+	activeTabId: 'tab-1',
+} as unknown as Session;
+const TAB_SCOPE = { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-1' } as const;
 
 const startVoiceInput = vi.fn();
 const stopVoiceInput = vi.fn();
@@ -35,11 +43,11 @@ vi.mock('../../../../renderer/hooks/utils/useVoiceInput', () => ({
 	},
 }));
 
-function render(enabled: boolean) {
+function render(enabled: boolean, target: Session = session) {
 	useSettingsStore.setState({ encoreFeatures: { aCappella: enabled } } as never);
 	return renderHook(() =>
 		useComposerVoice({
-			session,
+			session: target,
 			currentValue: '',
 			onTranscriptionChange: vi.fn(),
 		})
@@ -79,34 +87,44 @@ describe('with A Cappella off', () => {
 });
 
 describe('with A Cappella on', () => {
-	it('reveals a live default Conductor session without starting it again', async () => {
-		useVoiceUiStore.setState({ defaultMode: 'conductor', minimized: true });
-		useVoiceSessionStore.setState({ state: 'listening', scope: { kind: 'conductor' } });
-		const { result } = render(true);
-		expect(result.current.isListening).toBe(true);
-		await act(async () => result.current.toggle());
-		expect(useVoiceUiStore.getState().minimized).toBe(false);
-		expect(window.maestro.voice.start).not.toHaveBeenCalled();
-	});
-	it('uses the configured default Conductor mode from the composer', async () => {
+	it.each(['conductor', 'agent', 'tab'] as const)(
+		'opens a session on the focused tab when the default voice mode is %s',
+		async (defaultMode) => {
+			useVoiceUiStore.setState({ defaultMode });
+			const { result } = render(true);
+			expect(result.current.usesACappella).toBe(true);
+
+			await act(async () => result.current.toggle());
+
+			expect(window.maestro.voice.start).toHaveBeenCalledTimes(1);
+			expect(window.maestro.voice.start).toHaveBeenCalledWith(TAB_SCOPE);
+			expect(toggleVoiceInput).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each<[string, VoiceScope]>([
+		['Conductor', { kind: 'conductor' }],
+		['whole-agent', { kind: 'agent', sessionId: 'agent-1' }],
+		['other-tab', { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-2' }],
+		['document', { kind: 'document', sessionId: 'agent-1', path: 'README.md' }],
+	])('stays unlit during a %s session, and a press moves voice to this tab', async (_, scope) => {
 		useVoiceUiStore.setState({ defaultMode: 'conductor' });
+		useVoiceSessionStore.setState({ state: 'listening', scope });
 		const { result } = render(true);
+		expect(result.current.isListening).toBe(false);
+
 		await act(async () => result.current.toggle());
-		expect(window.maestro.voice.start).toHaveBeenCalledWith({ kind: 'conductor' });
+
+		// One start and no stop: main ends the running session itself.
+		expect(window.maestro.voice.start).toHaveBeenCalledTimes(1);
+		expect(window.maestro.voice.start).toHaveBeenCalledWith(TAB_SCOPE);
+		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
 	});
-	it('opens a voice session bound to this agent instead of dictating', async () => {
-		const { result } = render(true);
-		expect(result.current.usesACappella).toBe(true);
 
-		await act(async () => {
-			result.current.toggle();
-		});
-
-		expect(window.maestro.voice.start).toHaveBeenCalledWith({
-			kind: 'agent',
-			sessionId: 'agent-1',
-		});
-		expect(toggleVoiceInput).not.toHaveBeenCalled();
+	it('starts nothing when no AI tab is in front', async () => {
+		const { result } = render(true, { ...session, aiTabs: [], activeTabId: '' } as Session);
+		await act(async () => result.current.toggle());
+		expect(window.maestro.voice.start).not.toHaveBeenCalled();
 	});
 
 	it('surfaces a provider downgrade reported by the start', async () => {
@@ -125,7 +143,7 @@ describe('with A Cappella on', () => {
 			snapshot: {
 				sessionId: 'voice-1',
 				state: 'listening',
-				scope: { kind: 'agent', sessionId: 'agent-1' },
+				scope: TAB_SCOPE,
 				seq: 1,
 				startedAt: 0,
 				providerIds: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
@@ -148,13 +166,13 @@ describe('with A Cappella on', () => {
 
 	it('brings a minimized HUD back on a second press, and keeps the session listening', async () => {
 		// The regression: minimizing the HUD and reaching for the microphone again
-		// ended the session the user had asked to keep. Only Escape on the HUD
-		// closes a voice session; this button opens and restores.
+		// ended the session the user had asked to keep. This button opens and
+		// restores; it never ends a session.
 		const { result, rerender } = render(true);
 		act(() => {
 			useVoiceSessionStore.setState({
 				state: 'listening',
-				scope: { kind: 'agent', sessionId: 'agent-1' },
+				scope: TAB_SCOPE,
 			});
 			useVoiceUiStore.setState({ minimized: true });
 		});
@@ -175,7 +193,7 @@ describe('with A Cappella on', () => {
 		act(() => {
 			useVoiceSessionStore.setState({
 				state: 'listening',
-				scope: { kind: 'agent', sessionId: 'agent-1' },
+				scope: TAB_SCOPE,
 				dismissed: true,
 			});
 		});
@@ -197,9 +215,6 @@ describe('with A Cappella on', () => {
 			result.current.toggle();
 		});
 
-		expect(window.maestro.voice.start).toHaveBeenCalledWith(
-			{ kind: 'agent', sessionId: 'agent-1' },
-			{ paused: true }
-		);
+		expect(window.maestro.voice.start).toHaveBeenCalledWith(TAB_SCOPE, { paused: true });
 	});
 });

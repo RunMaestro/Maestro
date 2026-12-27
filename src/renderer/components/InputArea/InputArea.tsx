@@ -22,7 +22,11 @@ import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
-import { useComposerVoice } from '../../hooks/voice/useComposerVoice';
+import {
+	TAB_VOICE_ACTIVE_LABEL,
+	TAB_VOICE_LABEL,
+	useComposerVoice,
+} from '../../hooks/voice/useComposerVoice';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
@@ -773,7 +777,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	});
 
 	// The composer microphone. With the A Cappella Encore Feature on it opens a
-	// voice session bound to this agent; with it off it is the Web Speech
+	// voice session bound to this tab; with it off it is the Web Speech
 	// dictation this button has always been, unchanged. See `useComposerVoice`.
 	// Disabled in terminal mode (the button only renders in AI mode anyway).
 	const voice = useComposerVoice({
@@ -1342,8 +1346,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 						theme={theme}
 						active={voice.isListening}
 						onToggle={handleToggleVoiceInput}
-						label="Talk to this agent"
-						activeLabel="End the voice session"
+						label={TAB_VOICE_LABEL}
+						activeLabel={TAB_VOICE_ACTIVE_LABEL}
 						testId="composer-voice-button"
 					/>
 				) : undefined

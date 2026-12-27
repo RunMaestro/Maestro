@@ -4,9 +4,10 @@
  * There are two voice stacks in Maestro and exactly one button, so this hook is
  * the seam that decides which one the button drives:
  *
- *   - **A Cappella on.** The button opens a voice session bound to this agent.
- *     That is strictly more than dictation - the utterance is routed, the reply
- *     is spoken back, and barge-in works - and it runs on the engines the user
+ *   - **A Cappella on.** The button opens a voice session bound to the tab this
+ *     composer shows, always: never the whole agent, never the Conductor. That
+ *     is strictly more than dictation - the utterance is sent, the reply is
+ *     spoken back, and barge-in works - and it runs on the engines the user
  *     configured rather than on whatever the embedder happens to ship.
  *   - **A Cappella off.** The Web Speech path stays exactly as it was:
  *     `useVoiceInput` streams interim results into the draft and appends the
@@ -23,7 +24,7 @@
  * second microphone alongside the session's.
  */
 
-import { scopeForMode } from '../../../shared/acappella/voice-mode';
+import { isSameVoiceScope } from '../../../shared/acappella/voice-mode';
 import { beginVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
@@ -33,6 +34,10 @@ import { useCallback } from 'react';
 import { useVoiceInput } from '../utils/useVoiceInput';
 import { useVoiceAgentActions } from './useVoiceAgentActions';
 import type { Session } from '../../types';
+
+/** What the A Cappella button is called, idle and while this tab holds the floor. */
+export const TAB_VOICE_LABEL = 'Talk to this tab';
+export const TAB_VOICE_ACTIVE_LABEL = "Show this tab's voice session";
 
 export interface UseComposerVoiceOptions {
 	/** The agent whose composer this is. */
@@ -67,12 +72,17 @@ export function useComposerVoice({
 }: UseComposerVoiceOptions): UseComposerVoiceReturn {
 	const voiceActions = useVoiceAgentActions(session);
 	const usesACappella = voiceActions.enabled && !disabled;
-	const defaultMode = useVoiceUiStore((s) => s.defaultMode);
-	const conductorFloor = useVoiceSessionStore(
-		(s) => isVoiceSessionActive(s.state) && s.scope?.kind === 'conductor'
+	const agentSessionId = session?.id;
+	const tabId = resolveFocusedAiTabId(session);
+	// Strictly this tab's session: a Conductor, whole-agent, document or
+	// other-tab session is somebody else's floor, and a press moves it here.
+	const hasTabFloor = useVoiceSessionStore(
+		(s) =>
+			!!agentSessionId &&
+			!!tabId &&
+			isVoiceSessionActive(s.state) &&
+			isSameVoiceScope(s.scope, { kind: 'agent', sessionId: agentSessionId, tabId })
 	);
-	const hasComposerFloor =
-		voiceActions.hasVoiceFloor || (defaultMode === 'conductor' && conductorFloor);
 
 	const webSpeech = useVoiceInput({
 		currentValue,
@@ -85,25 +95,22 @@ export function useComposerVoice({
 
 	const toggle = useCallback(() => {
 		if (usesACappella) {
-			// With a session already bound to this agent, the button brings its HUD
-			// back (it may be minimized) and never ends it: only Escape on the HUD
-			// closes a voice session. It used to hang up here, so minimizing the HUD
-			// and reaching for the microphone again silently stopped the listening
-			// the user had asked to keep.
-			if (hasComposerFloor) voiceActions.showHud();
+			// With a session already bound to this tab, the button brings its HUD
+			// back (it may be minimized) and never ends it. It used to hang up here,
+			// so minimizing the HUD and reaching for the microphone again silently
+			// stopped the listening the user had asked to keep.
+			if (hasTabFloor) voiceActions.showHud();
 			else
 				void (async () => {
 					try {
+						if (!agentSessionId || !tabId) {
+							throw new Error('Open an AI tab before starting a voice session.');
+						}
+						// The start reads the listen mode, so the stored one must be in.
 						await useVoiceUiStore.getState().load();
-						const scope = scopeForMode(useVoiceUiStore.getState().defaultMode, {
-							scope: null,
-							lastDispatch: null,
-							focusedAgentId: session?.id ?? null,
-							activeTabOf: () => resolveFocusedAiTabId(session),
-						});
-						if (!scope) throw new Error('Open an AI tab before starting Tab voice mode.');
 						voiceActions.showHud();
-						await beginVoiceSession(scope);
+						// Main ends any session already running, so this moves the floor.
+						await beginVoiceSession({ kind: 'agent', sessionId: agentSessionId, tabId });
 					} catch (error) {
 						notifyVoiceStartFailed(error);
 					}
@@ -111,14 +118,14 @@ export function useComposerVoice({
 			return;
 		}
 		webSpeech.toggleVoiceInput();
-	}, [usesACappella, voiceActions, webSpeech, session, hasComposerFloor]);
+	}, [usesACappella, voiceActions, webSpeech, agentSessionId, tabId, hasTabFloor]);
 
 	return {
 		// A Cappella needs no browser support check: the capability gate answers
 		// that question, and it answers it when the session is started rather than
 		// by hiding the button and never saying why.
 		voiceSupported: usesACappella || webSpeech.voiceSupported,
-		isListening: usesACappella ? hasComposerFloor : webSpeech.isListening,
+		isListening: usesACappella ? hasTabFloor : webSpeech.isListening,
 		toggle,
 		usesACappella,
 	};

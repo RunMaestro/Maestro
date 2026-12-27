@@ -7,7 +7,7 @@
  * IS a surface, not a reimplementation of the others.
  *
  * It is also the ONLY surface for some of these. The composer microphone talks
- * to the agent on screen and the Left Bar menu to the agent under the cursor, so
+ * to the tab on screen and the Left Bar menu to the agent under the cursor, so
  * "Talk to the Conductor", "Show Voice HUD", and the transcript toggle are
  * reachable here and nowhere else.
  *

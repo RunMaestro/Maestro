@@ -18,20 +18,20 @@ describe('ComposerVoiceSessionButton', () => {
 				theme={inputAreaTheme}
 				active={false}
 				onToggle={onToggle}
-				label="Talk to this agent"
-				activeLabel="End the voice session"
+				label="Talk to this tab"
+				activeLabel="Show this tab's voice session"
 				testId="composer-voice-button"
 			/>
 		);
 
 		const button = screen.getByTestId('composer-voice-button');
-		expect(button.getAttribute('aria-label')).toBe('Talk to this agent');
+		expect(button.getAttribute('aria-label')).toBe('Talk to this tab');
 		expect(button.getAttribute('aria-pressed')).toBe('false');
 		fireEvent.click(button);
 		expect(onToggle).toHaveBeenCalledTimes(1);
 	});
 
-	it('offers to END the session while the floor is open', () => {
+	it('takes its active name while the floor is open', () => {
 		// The one button here that can leave a microphone running, so it must not
 		// read the same open as shut.
 		render(
@@ -39,16 +39,16 @@ describe('ComposerVoiceSessionButton', () => {
 				theme={inputAreaTheme}
 				active
 				onToggle={vi.fn()}
-				label="Talk to this agent"
-				activeLabel="End the voice session"
+				label="Talk to this tab"
+				activeLabel="Show this tab's voice session"
 			/>
 		);
 
-		const button = screen.getByRole('button', { name: 'End the voice session' });
+		const button = screen.getByRole('button', { name: "Show this tab's voice session" });
 		expect(button.getAttribute('aria-pressed')).toBe('true');
 	});
 
-	it('keeps its label while active when a click does not end the session', () => {
+	it('keeps its label while active when no active name is given', () => {
 		render(
 			<ComposerVoiceSessionButton
 				theme={inputAreaTheme}
@@ -75,7 +75,7 @@ describe('ComposerVoiceSessionButton', () => {
 						theme={inputAreaTheme}
 						active={false}
 						onToggle={vi.fn()}
-						label="Talk to this agent"
+						label="Talk to this tab"
 						testId="composer-voice-button"
 					/>
 				}

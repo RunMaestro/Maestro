@@ -5,7 +5,7 @@
  * lands at the caret of the text box it belongs to. It records through the
  * `dictation` Local Models assignment and nothing else: no voice session is
  * started and the Conductor never hears it. That is the difference from the
- * composer's "Talk to this agent" microphone, which opens one.
+ * composer's "Talk to this tab" microphone, which opens one.
  *
  * What it draws follows the task's readiness (mirrored in `dictationStore`):
  *   - hidden: nothing. The task is off, which is the default, or this client
