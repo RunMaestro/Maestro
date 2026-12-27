@@ -1,3 +1,4 @@
+import type { RefusalSideStepPill } from '../../shared/maestro-lib/refusal/side-step';
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
@@ -544,20 +545,7 @@ export interface LogEntry {
 	// model instead. The refused exchange is gone, so this pill is the record of
 	// it. Written by services/refusalSideStep.ts, driven by retryStore. See
 	// components/RefusalSideStepCard.tsx.
-	refusalSideStep?: {
-		/** The model that refused, when it is known. */
-		fromModel?: string;
-		/** What the message was asked again on, in words. */
-		toModel: string;
-		/** The provider's refusal category and explanation, when it sent them. */
-		category?: string;
-		explanation?: string;
-		/**
-		 * Set when only part of the conversation went with the message
-		 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
-		 */
-		excerpt?: { included: number; omitted: number; redacted: boolean };
-	};
+	refusalSideStep?: RefusalSideStepPill;
 	// A step the model above declined in prose, inside a turn that ended normally,
 	// with an offer to ask the Refusal model for that step alone. Nothing is sent
 	// until the user has seen what goes. Written by services/declinedStep.ts. See

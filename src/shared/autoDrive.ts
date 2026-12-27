@@ -14,7 +14,7 @@
  * Everything here is pure: the stored setting and its validation, the caps that
  * keep a reply inside a small model's context, the reply contract, and the
  * limit on consecutive messages. The model call is main-process only
- * (`src/main/auto-drive/evaluate.ts`); the turn-end hook and the send are the
+ * (`src/shared/maestro-lib/auto-drive/evaluate.ts`); the turn-end hook and the send are the
  * renderer's (`src/renderer/services/autoDrive.ts`).
  */
 

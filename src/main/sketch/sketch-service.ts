@@ -125,6 +125,7 @@ import {
 	type SketchDesktopConfirmPrompt,
 } from './sketch-desktop-confirm';
 import { screenText, type SketchScreenTextRequest } from './sketch-guardrail';
+import { screenOutbound } from './sketch-outbound';
 import {
 	configuredSketchServerUrl,
 	getSketchOwnerAuth,
@@ -438,6 +439,34 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 		}
 		const data = await fs.readFile(filePath, { encoding: 'base64' });
 		return { op: 'load', fileName, mimeType, data };
+	}
+
+	/**
+	 * What an agent loads leaves the agent, so its text goes through the outbound
+	 * screen like every other agent write (spec section 8.5). One refused text
+	 * refuses the whole file.
+	 */
+	async function screenLoadFile(
+		record: SketchRecord,
+		edit: Extract<SketchSceneEdit, { op: 'load' }>,
+		agentId: string
+	): Promise<Extract<SketchSceneEdit, { op: 'load' }>> {
+		const { fileName, mimeType, data } = edit;
+		const read = await renderer(record.ownerAgentId, {
+			action: 'readFileTexts',
+			file: { fileName, mimeType, data },
+		});
+		if (!read.success) throw new Error(`Sketch Book: ${read.error}`);
+		if (!read.texts) throw new Error('Sketch Book: the window did not say what the file holds.');
+		if (read.texts.length === 0) return edit;
+		const screened = await screenOutbound({
+			sketchId: record.sketchId,
+			agentId,
+			purpose: 'element',
+			texts: read.texts,
+		});
+		if (!screened.ok) throw new Error(`Sketch Book: ${screened.reason}`);
+		return { ...edit, texts: screened.texts };
 	}
 
 	/** Run one scene edit in the owner's window, after an agent caller's confirmation. */
@@ -1011,10 +1040,16 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 
 		async loadSketchFile(sketchId, filePath, caller) {
 			const record = await requireSketch(open(), sketchId);
-			const file = await readLoadFile(requireString(filePath, 'filePath'));
-			return editScene(record, file, caller, {
+			requireLocalOwner(record);
+			const source = requireString(filePath, 'filePath');
+			const file = await readLoadFile(source);
+			const byAgent = caller?.agentId || caller?.requestedBy;
+			const edit = byAgent
+				? await screenLoadFile(record, file, caller?.agentId ?? record.ownerAgentId)
+				: file;
+			return editScene(record, edit, caller, {
 				title: 'Load a file into a sketch?',
-				message: `Replace the drawing in "${record.name}" with ${file.fileName}?`,
+				message: `Replace the drawing in "${record.name}" with ${source}?`,
 			});
 		},
 

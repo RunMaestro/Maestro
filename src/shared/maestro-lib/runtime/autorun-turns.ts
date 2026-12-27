@@ -47,7 +47,11 @@ import type { TurnToolCall } from '../client/types';
 import type { MaestroPaths } from '../paths/resolve';
 import { readSettingsStore } from '../store/read-stores';
 import { sshRecordOf } from '../agents/rules';
-import { assembleAutoRunTurn, assembleSideQuestionTurn } from '../turns/assemble';
+import {
+	assembleAutoRunTurn,
+	assembleHelperTurn,
+	assembleSideQuestionTurn,
+} from '../turns/assemble';
 import { loadTurnContext } from '../turns/context';
 import { describeCrash } from '../turns/record-turn';
 import { toTurnAgent } from '../turns/records';
@@ -132,6 +136,11 @@ export interface AutoRunTurnRunnerOptions {
 	 * `sideQuestion:ask` writes none.
 	 */
 	sideQuestion?: boolean;
+	/**
+	 * Each turn answers one question for Maestro itself (`runtime/helper-models.ts`): the prompt goes
+	 * alone, read-only, with tools off, and writes no usage row, as the desktop's one-shot turns do.
+	 */
+	helper?: boolean;
 	/**
 	 * Each turn is an agent run another machine asked for (`runtime/agent-runs.ts`): it has the
 	 * permission and images that machine sent, and no usage row, since the asker records the run.
@@ -220,11 +229,13 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 					},
 					loaded.context
 				)
-			: assembleAutoRunTurn(
-					agent,
-					{ ...input, ...options.agentRun, prompt: request.prompt },
-					loaded.context
-				);
+			: options.helper
+				? assembleHelperTurn(agent, { ...input, prompt: request.prompt }, loaded.context)
+				: assembleAutoRunTurn(
+						agent,
+						{ ...input, ...options.agentRun, prompt: request.prompt },
+						loaded.context
+					);
 		if (!assembled.ok) return attempt(failure(assembled.message));
 		const turn = assembled.turn;
 		const provider = turn.settings.provider;
@@ -242,7 +253,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 				? {}
 				: { claudeTokenSource: getClaudeTokenSourceFields(record as ClaudeTokenSourceFields) }),
 			maestroPBinPath: host.maestroPBinPath ?? null,
-			...(options.agentRun ? { unattended: true } : {}),
+			...(options.agentRun || options.helper ? { unattended: true } : {}),
 			...(request.signal ? { signal: request.signal } : {}),
 			...(host.grokLaunchScope ? { grokLaunchScope: host.grokLaunchScope } : {}),
 			...(options.retainedNativeSessionBinding
@@ -324,7 +335,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 		const endedAt = deps.now();
 
 		// The usage row the desktop writes for every turn it spawns, marked as automation.
-		if (!options.sideQuestion && !options.agentRun) {
+		if (!options.sideQuestion && !options.agentRun && !options.helper) {
 			await statsRecorder.recordQuery({
 				sessionId: agentId,
 				agentType: provider,

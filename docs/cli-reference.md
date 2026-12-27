@@ -3928,6 +3928,23 @@ Report the host: pid, uptime, lock holder, Cue state, and work in flight
 maestro-cli host status --dev --json
 ```
 
+## `maestro-cli host auto-drive`
+
+Show or set (on | off) whether this host answers the finished turns of agents with Auto Drive on; off by default
+
+**Usage:** `maestro-cli host auto-drive [options] [state]`
+
+| Option              | Description                                                     | Default |
+| ------------------- | --------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory (default: resolved like the desktop app) | -       |
+| `--dev`             | Use the development data directory                              | -       |
+| `--json`            | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli host auto-drive
+maestro-cli host auto-drive on
+```
+
 ## `maestro-cli host endpoint`
 
 Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH

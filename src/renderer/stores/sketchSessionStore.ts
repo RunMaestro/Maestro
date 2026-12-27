@@ -339,7 +339,9 @@ interface SketchSessionState {
 		sketchId: string,
 		change: SketchLocalChange,
 		editor?: SketchEditor,
-		actor?: SketchActor
+		actor?: SketchActor,
+		/** The change came out of a file, so its text is nobody's here. */
+		fromFile?: boolean
 	) => SketchLocalChangeResult;
 	/**
 	 * Fold an agent's change into the session: `elements` is the whole next
@@ -351,19 +353,21 @@ interface SketchSessionState {
 		sketchId: string,
 		elements: readonly SketchWireElement[],
 		agent: SketchAgentIdentity,
-		files?: Record<string, unknown>
+		loadedFiles?: Record<string, unknown>
 	) => SketchWireElement[];
 	/**
 	 * Fold a change the conductor made outside the canvas (the Collaborate panel's
 	 * delete of a flagged element, `maestro-cli sketch load`): `elements` is the
 	 * whole next scene, stamped as the conductor, saved, and pushed to mounted
-	 * views the way an agent's change is. `files` replaces the scene's image
-	 * files; without it they stay. Returns the stamped copies.
+	 * views the way an agent's change is. `loadedFiles`: the scene came
+	 * out of a file (`sketch load`), with these image files. What it brought is
+	 * then screened like a guest's text. Without it the scene's own files stay.
+	 * Returns the stamped copies.
 	 */
 	applyConductorChange: (
 		sketchId: string,
 		elements: readonly SketchWireElement[],
-		files?: Record<string, unknown>
+		loadedFiles?: Record<string, unknown>
 	) => SketchWireElement[];
 	/** Show or hide the sketch's Collaborate panel. */
 	setSketchCollaborateOpen: (sketchId: string, open: boolean) => void;
@@ -474,7 +478,8 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 	async function recordLocalAuthorship(
 		sketchId: string,
 		elements: SketchWireElement[],
-		actor: SketchActor
+		actor: SketchActor,
+		fromFile: boolean
 	): Promise<void> {
 		const hashes = await Promise.all(elements.map((element) => sketchTextHash(element)));
 		elements.forEach((element, index) => {
@@ -482,6 +487,7 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 				version: element.version,
 				actor,
 				textHash: hashes[index],
+				...(fromFile && element.isDeleted !== true ? { fromFile } : {}),
 			});
 		});
 	}
@@ -497,16 +503,17 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 		elements: readonly SketchWireElement[],
 		editor?: SketchEditor,
 		actor?: SketchActor,
-		files?: Record<string, unknown>
+		loadedFiles?: Record<string, unknown>
 	): SketchWireElement[] {
 		const session = get().sessions[sketchId];
 		if (!session?.scene) return [];
 		const { scene } = session;
 		const result = get().applyLocalChange(
 			sketchId,
-			{ elements, appState: scene.appState, files: files ?? scene.files },
+			{ elements, appState: scene.appState, files: loadedFiles ?? scene.files },
 			editor,
-			actor
+			actor,
+			loadedFiles !== undefined
 		);
 		if (!result.changed) return [];
 		patchSession(sketchId, (current) => ({
@@ -556,7 +563,8 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 			sketchId,
 			change,
 			editor = conductorEditor(),
-			actor = localConductorActor()
+			actor = localConductorActor(),
+			fromFile = false
 		) => {
 			const session = get().sessions[sketchId];
 			if (!session?.scene) return { changed: false, stamped: [] };
@@ -588,21 +596,23 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 
 			const changed = new Set(changedIds);
 			const stamped = elements.filter((element) => changed.has(element.id));
-			if (stamped.length > 0) void recordLocalAuthorship(sketchId, stamped, actor);
+			if (stamped.length > 0) {
+				void recordLocalAuthorship(sketchId, stamped, actor, fromFile);
+			}
 			return { changed: true, stamped };
 		},
 
-		applyAgentChange: (sketchId, elements, agent, files) =>
+		applyAgentChange: (sketchId, elements, agent, loadedFiles) =>
 			applyPushedChange(
 				sketchId,
 				elements,
 				botEditor(agent.id, agent.name),
 				botActor(agent.id, agent.name),
-				files
+				loadedFiles
 			),
 
-		applyConductorChange: (sketchId, elements, files) =>
-			applyPushedChange(sketchId, elements, undefined, undefined, files),
+		applyConductorChange: (sketchId, elements, loadedFiles) =>
+			applyPushedChange(sketchId, elements, undefined, undefined, loadedFiles),
 
 		setSketchCollaborateOpen: (sketchId, open) =>
 			patchSession(sketchId, (session) =>
@@ -699,7 +709,12 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 		recordAuthorship: (sketchId, elementId, update) => {
 			patchSession(sketchId, (session) => {
 				const previous = session.authors[elementId];
-				if (previous && previous.version >= update.version) return session;
+				if (previous && previous.version >= update.version) {
+					// A newer edit was recorded first. It moved the file's text, it did not write it.
+					if (!update.fromFile || previous.guestTouched) return session;
+					const touched = { ...previous, guestTouched: true };
+					return { ...session, authors: { ...session.authors, [elementId]: touched } };
+				}
 				return {
 					...session,
 					authors: {

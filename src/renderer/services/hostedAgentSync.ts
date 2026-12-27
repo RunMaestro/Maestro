@@ -485,7 +485,7 @@ export function syncHostedAgents(): void {
 				ended: hosted.connected && !linkLost && !hosted.autoRun,
 				endedHere,
 				hostAnswers:
-					hosted.hostKind === 'desktop' &&
+					(hosted.hostKind === 'desktop' || hosted.link.agent.hostAutoDrives === true) &&
 					activeAutoDrive(hosted.link.agent.autoDrive) !== undefined,
 			});
 		}

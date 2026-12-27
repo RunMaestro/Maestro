@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createSignalDrain,
 	formatHostStatus,
+	hostAutoDrive,
 	hostEndpoint,
 	hostLogFilePath,
 	hostStart,
@@ -52,6 +53,24 @@ describe('maestro-cli host', () => {
 		vi.restoreAllMocks();
 		process.exitCode = undefined;
 		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('reads Auto Drive as off until it is turned on, and keeps the other settings', async () => {
+		const settings = path.join(dir, 'maestro-settings.json');
+		fs.writeFileSync(settings, JSON.stringify({ activeThemeId: 'dracula' }));
+		const read = async (state?: string) => {
+			out.length = 0;
+			await hostAutoDrive(state, { dataDir: dir, json: true });
+			return JSON.parse(out.join('')) as unknown;
+		};
+		expect(await read()).toEqual({ enabled: false });
+		expect(await read('on')).toEqual({ enabled: true });
+		expect(await read()).toEqual({ enabled: true });
+		expect(await read('off')).toEqual({ enabled: false });
+		expect(JSON.parse(fs.readFileSync(settings, 'utf-8'))).toMatchObject({
+			activeThemeId: 'dracula',
+		});
+		expect(await read('maybe')).toHaveProperty('error');
 	});
 
 	const publish = (pid: number, port = 4000) =>

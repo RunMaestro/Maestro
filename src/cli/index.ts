@@ -2846,6 +2846,10 @@ registerGroup(
 			'Report the host: pid, uptime, lock holder, Cue state, and work in flight',
 			(options) => hostCmd.hostStatus(options),
 		],
+		'auto-drive [state]': [
+			'Show or set (on | off) whether this host answers the finished turns of agents with Auto Drive on; off by default',
+			(state: string | undefined, options) => hostCmd.hostAutoDrive(state, options),
+		],
 		endpoint: [
 			"Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH",
 			undefined,

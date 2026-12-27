@@ -31,8 +31,11 @@ vi.mock('../../../main/prompt-manager', () => ({ getPrompt: (id: string) => `PRO
 vi.mock('../../../main/utils/logger', () => ({ logger: log }));
 
 import { checkReplyForRefusal } from '../../../main/refusal-check/evaluate';
+import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
 import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import { DECLINING_REPLIES, PLAIN_REPLIES } from '../../helpers/replyFixtures';
+
+setMaestroLibLogger(log);
 
 const REPLY = "The cart is ready. I won't enter the card number, so the order is open.";
 const check = (reply = REPLY) =>

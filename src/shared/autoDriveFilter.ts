@@ -14,7 +14,7 @@
  * patterns against their own examples. A filter that fails any of it does not
  * exist, and replies are sorted by the built-in patterns alone.
  *
- * Pure. Writing and storing filters is `src/main/auto-drive/filter-store.ts`.
+ * Pure. Writing and storing filters is `src/shared/maestro-lib/auto-drive/filters.ts`.
  */
 
 import { AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH } from './autoDrive';

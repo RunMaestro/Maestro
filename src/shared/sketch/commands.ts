@@ -326,6 +326,8 @@ export type SketchRendererRequest =
 			/** The agent that asked, stamped on the change. Absent: the conductor. */
 			agent?: { id: string; name: string };
 	  }
+	/** List every text in a drawing file, for main to screen. Changes nothing. */
+	| { action: 'readFileTexts'; file: SketchLoadFile }
 	| { action: 'export'; format: SketchImageFormat; scene: SketchScene }
 	| {
 			/**
@@ -452,8 +454,19 @@ export interface SketchElementPatch {
 export type SketchSceneEdit =
 	| { op: 'delete'; elementIds: string[] }
 	| { op: 'clear' }
-	/** Replace the drawing with a file's. `data` is base64. */
-	| { op: 'load'; fileName: string; mimeType: string; data: string };
+	/**
+	 * Replace the drawing with a file's. `texts`, for an agent caller, are the
+	 * file's texts after main's outbound screen, in the order `readFileTexts`
+	 * listed them.
+	 */
+	| ({ op: 'load'; texts?: string[] } & SketchLoadFile);
+
+/** A drawing file as Excalidraw's loader takes it. `data` is base64. */
+export interface SketchLoadFile {
+	fileName: string;
+	mimeType: string;
+	data: string;
+}
 
 /**
  * The files Excalidraw's own Open reads a drawing from, by extension. A PNG or
@@ -528,6 +541,8 @@ export type SketchRendererResult =
 			session?: SketchSessionSnapshot | null;
 			/** `agentWrite` and `editScene`. */
 			write?: SketchAgentWriteResult;
+			/** `readFileTexts`. */
+			texts?: string[];
 			/** `convertMermaid`. */
 			skeletons?: SketchElementSkeleton[];
 			/** `snapshotScene`. */
@@ -550,6 +565,10 @@ function isExportFile(value: unknown): value is SketchExportFile {
 		(file.encoding === 'utf8' || file.encoding === 'base64') &&
 		typeof file.data === 'string'
 	);
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -648,6 +667,7 @@ export function normalizeSketchRendererResult(raw: unknown): SketchRendererResul
 		...(isExportFile(reply.file) ? { file: reply.file } : {}),
 		...(session !== undefined ? { session } : {}),
 		...(write ? { write } : {}),
+		...(isStringArray(reply.texts) ? { texts: reply.texts } : {}),
 		...(skeletons ? { skeletons } : {}),
 		...(snapshot ? { snapshot } : {}),
 		...(botRequests ? { botRequests } : {}),

@@ -344,4 +344,19 @@ export * from './control/turn-guard';
 // Host services
 export * from './host';
 
+// What happens after a turn: Auto Drive, and the check for a declined step
+export * from './helpers/models';
+export * from './auto-drive/drive';
+export * from './auto-drive/evaluate';
+export * from './auto-drive/filters';
+export * from './refusal/check-reply';
+export * from './refusal/side-step';
+
+// A turn that failed on something that passes
+export * from './resilience/outage';
+export * from './resilience/retry-engine';
+
+// How much model a turn needs
+export * from './routing/route-turn';
+
 export type { CurrentTurnCursor, CurrentTurnMessage, CurrentTurnRead } from '../currentTurn';

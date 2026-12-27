@@ -259,6 +259,11 @@ export interface AuthorshipUpdate {
 	opSeq?: number;
 	/** Server ms of the delivering op. Never a client clock; absent for a local edit. */
 	ts?: number;
+	/**
+	 * The element came out of a file (`sketch load`). Whoever loaded it did not
+	 * write it, so it is screened as a guest's text is.
+	 */
+	fromFile?: boolean;
 }
 
 /**
@@ -280,7 +285,7 @@ export function nextElementAuthorship(
 		version: update.version,
 		actor: update.actor,
 		textHash: update.textHash,
-		guestTouched: (previous?.guestTouched ?? false) || guestWroteText,
+		guestTouched: (previous?.guestTouched ?? false) || guestWroteText || update.fromFile === true,
 	};
 	if (update.opSeq !== undefined) entry.opSeq = update.opSeq;
 	const guestTextAt = guestWroteText ? update.ts : previous?.guestTextAt;

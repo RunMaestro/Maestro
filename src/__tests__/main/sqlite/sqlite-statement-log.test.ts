@@ -26,8 +26,12 @@ import {
 	sqliteLoggedFailure,
 } from '../../../main/sqlite/sqlite-statement-log';
 import { logger } from '../../../main/utils/logger';
+import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
 import { captureException } from '../../../main/utils/sentry';
 import type { SqliteStatementLogRecord } from '../../../shared/sqlite/statementLog';
+
+// The logger here may be a mock, which registers itself nowhere.
+setMaestroLibLogger(logger);
 
 function write(sql: string, at = 1): SqliteStatementLogRecord {
 	return {

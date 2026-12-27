@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createJsonStoreFile } from '../../../main/utils/json-store-file';
 import { logger } from '../../../main/utils/logger';
+import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
+
+// The logger here may be a mock, which registers itself nowhere.
+setMaestroLibLogger(logger);
 
 interface Counter {
 	count: number;

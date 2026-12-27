@@ -1,3 +1,4 @@
+import type { AutoDrivePatch } from '../../autoDrive';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
@@ -247,6 +248,8 @@ export interface AgentCreateInput {
 	newSessionMessage?: string;
 	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Auto Drive on the host's own copy of the agent (`shared/autoDrive.ts`). */
+	autoDrive?: AutoDrivePatch;
 	/**
 	 * Control Mode, as New Agent offers it. Only `'native'` is stored, and only for a provider with
 	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
@@ -397,6 +400,11 @@ export interface AgentPatch {
 	peerDescription?: string | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/**
+	 * Auto Drive on the host's own copy of the agent; null removes it. Only `maestro-cli` beside the
+	 * host sets it: a conductor keeps its own answers and never sends them.
+	 */
+	autoDrive?: AutoDrivePatch | null;
 	/**
 	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
 	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not

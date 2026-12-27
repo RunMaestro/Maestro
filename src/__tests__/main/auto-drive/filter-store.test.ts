@@ -1,5 +1,5 @@
 /**
- * Tests for src/main/auto-drive/filter-store.ts: a filter is used only for the
+ * Tests for src/shared/maestro-lib/auto-drive/filters.ts: a filter is used only for the
  * text it was written for, and only once it passed its checks.
  */
 
@@ -9,18 +9,16 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answerOnProvider = vi.hoisted(() => vi.fn());
-vi.mock('../../../main/local-models/provider-answer', () => ({ answerOnProvider }));
-vi.mock('../../../main/prompt-manager', () => ({ getPrompt: (id: string) => `PROMPT:${id}` }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
-import { createAutoDriveFilters } from '../../../main/auto-drive/filter-store';
-import type { ProviderAnswerDependencies } from '../../../main/local-models/provider-answer';
+import { createAutoDriveFilters } from '../../../shared/maestro-lib/auto-drive/filters';
+import type { HelperModels } from '../../../shared/maestro-lib/helpers/models';
 import { PR_FILTER, PR_INSTRUCTIONS } from '../../helpers/autoDriveFilterFixture';
 
-const deps = {} as ProviderAnswerDependencies;
+const deps: HelperModels = {
+	answer: vi.fn(),
+	askProvider: answerOnProvider,
+	prompt: (id) => `PROMPT:${id}`,
+};
 const request = {
 	agentId: 'agent-1',
 	instructions: PR_INSTRUCTIONS,

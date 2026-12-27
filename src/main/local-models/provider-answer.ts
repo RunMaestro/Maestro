@@ -10,14 +10,15 @@
 
 import type Store from 'electron-store';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
 import {
 	resolveSlotProvider,
 	resolveTaskProvider,
 	SESSION_PROVIDER_SLOT,
 } from '../../shared/local-models/model-map';
-import type { LocalModelAssignment, LocalModelTaskId } from '../../shared/local-models/tasks';
-import type { HostedStatelessHelper } from '../../shared/maestro-lib/agents/hosted-launch';
+import type {
+	ProviderAnswer,
+	ProviderAnswerRequest,
+} from '../../shared/maestro-lib/helpers/models';
 import { cheapTurnSettings, helperTurnChatModel } from '../../shared/modelTiers';
 import type { ToolType } from '../../shared/types';
 import type { AgentDetector } from '../agents';
@@ -35,23 +36,7 @@ export interface ProviderAnswerDependencies {
 	settingsStore: Store<MaestroSettings>;
 }
 
-export interface ProviderAnswerRequest {
-	/**
-	 * The task whose Model Map slot names the provider. Leave it out for a job that
-	 * runs on the agent's own provider whatever the Model Map says.
-	 */
-	taskId?: LocalModelTaskId;
-	prompt: string;
-	/** The agent the answer is about. */
-	agentId: string;
-	launch: HelperTurnLaunch;
-	launchFeature: HostedStatelessHelper;
-	timeoutMs: number;
-	/** An agent's own choice for the task, in place of the stored assignment. */
-	assignment?: LocalModelAssignment;
-}
-
-export type ProviderAnswer = { ok: true; response: string } | { ok: false; reason: string };
+export type { ProviderAnswer, ProviderAnswerRequest };
 
 export async function answerOnProvider(
 	request: ProviderAnswerRequest,

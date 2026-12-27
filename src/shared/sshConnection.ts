@@ -309,3 +309,14 @@ export function sameSshTarget(a: SshTarget, b: SshTarget): boolean {
 		});
 	return target(a) === target(b);
 }
+
+/**
+ * Whether an agent error is ssh failing to reach its host, which the outage
+ * dialog reports for every agent on that remote at once.
+ */
+export function isSshTransportError(error: {
+	type: string;
+	sshRemoteId?: string;
+}): error is { type: 'network_error'; sshRemoteId: string } {
+	return error.type === 'network_error' && Boolean(error.sshRemoteId);
+}

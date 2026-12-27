@@ -18,6 +18,10 @@
  * (`send-terminal --control C`), and a `!` command has its own card Stop.
  */
 
+import {
+	isTurnStoppedNote,
+	TURN_FORCE_KILLED_NOTE,
+} from '../../shared/maestro-lib/turns/finished-turn';
 import { hostedTargetOf, interruptHostedTurn } from './hostedTurns';
 import type { MirroredStopAnswer } from './peerMirror';
 import {
@@ -107,16 +111,7 @@ export interface InterruptTurnOptions {
 	confirmForceKill?: () => boolean;
 }
 
-/** The system note a force-killed turn ends with (Stop's is `TURN_CANCELED_NOTE`). */
-export const TURN_FORCE_KILLED_NOTE = 'Process forcefully terminated';
-
-/** Whether a transcript entry is the note a stopped turn ends on (Stop, or a force-kill). */
-export function isTurnStoppedNote(log: Pick<LogEntry, 'source' | 'text'>): boolean {
-	return (
-		log.source === 'system' &&
-		(log.text === TURN_CANCELED_NOTE || log.text === TURN_FORCE_KILLED_NOTE)
-	);
-}
+export { isTurnStoppedNote, TURN_FORCE_KILLED_NOTE };
 
 /** The question the desktop asks before it force-kills a turn that ignored Stop. */
 const FORCE_KILL_PROMPT =

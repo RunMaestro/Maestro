@@ -49,6 +49,8 @@ vi.mock('electron', () => ({
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+const screenOutbound = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/sketch/sketch-outbound', () => ({ screenOutbound }));
 vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({ get: (key: string) => h.settings[key] }),
 	getLiveSessions: () => h.sessions,
@@ -463,6 +465,43 @@ describe('SketchService', () => {
 				confirming().loadSketchFile(SKETCH_ID, path.join(dir, 'none.excalidraw'))
 			).rejects.toThrow('no file at');
 			expect(renderer).not.toHaveBeenCalled();
+		});
+
+		it("screens an agent's file before it asks, and loads the screened text", async () => {
+			const board = path.join(dir, 'board.excalidraw');
+			writeFileSync(board, '{}');
+			renderer
+				.mockResolvedValueOnce({ success: true, texts: ['the key'] } as never)
+				.mockResolvedValue({ success: true, write } as never);
+			screenOutbound.mockResolvedValueOnce({ ok: true, texts: ['[redacted]'], redactedCount: 1 });
+			await confirming().loadSketchFile(SKETCH_ID, board, caller);
+			expect(screenOutbound).toHaveBeenCalledWith({
+				sketchId: SKETCH_ID,
+				agentId: 'agent-1',
+				purpose: 'element',
+				texts: ['the key'],
+			});
+			expect(confirm).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining(board) })
+			);
+			expect(renderer).toHaveBeenLastCalledWith(
+				'agent-1',
+				expect.objectContaining({
+					edit: expect.objectContaining({ op: 'load', texts: ['[redacted]'] }),
+				})
+			);
+		});
+
+		it('refuses the whole file when the screen refuses one text', async () => {
+			const board = path.join(dir, 'board.excalidraw');
+			writeFileSync(board, '{}');
+			renderer.mockResolvedValueOnce({ success: true, texts: ['secret'] } as never);
+			screenOutbound.mockResolvedValueOnce({ ok: false, reason: 'it holds a secret' } as never);
+			await expect(confirming().loadSketchFile(SKETCH_ID, board, caller)).rejects.toThrow(
+				'it holds a secret'
+			);
+			expect(confirm).not.toHaveBeenCalled();
+			expect(renderer).toHaveBeenCalledTimes(1);
 		});
 	});
 

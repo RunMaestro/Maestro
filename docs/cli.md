@@ -3280,7 +3280,28 @@ Cue drains the way [`cue engine start`](/maestro-cue-server#stop) does. On the f
 
 ### `host status`
 
-Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, and the Cue state. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say).
+Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, the Cue state, and whether the host answers with Auto Drive. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say).
+
+| Flag                | Description                        | Default                       |
+| ------------------- | ---------------------------------- | ----------------------------- |
+| `--data-dir <path>` | Maestro data directory             | resolved like the desktop app |
+| `--dev`             | Use the development data directory | -                             |
+| `--json`            | Output as JSON (for scripting)     | -                             |
+
+### `host auto-drive`
+
+`host auto-drive [on|off]` shows or sets whether this host answers finished turns itself with [Auto Drive](/general-usage#auto-drive), while no desktop is connected. It is off by default: each answer starts another turn, and nobody may be watching. A running host follows the change at once.
+
+The switch only says who answers. Each agent still needs Auto Drive of its own on this host, so run `update-agent` on the host's machine:
+
+```bash
+maestro-cli update-agent <agent-id> --auto-drive "Say yes to a commit. Never push."
+maestro-cli host auto-drive on
+```
+
+- **The model must be a provider.** A headless host has no local models or endpoints. If the Auto Drive task is set to one of those, the turn waits for you and the host's log says why.
+- **One answer per turn.** While the host answers for an agent, a connected Maestro leaves that agent's turns to it. A Maestro older than this feature does not know that and may answer too, so update both.
+- **Problems go to the host's log**, not to a notification. The limit on messages in a row is the same as on the desktop.
 
 | Flag                | Description                        | Default                       |
 | ------------------- | ---------------------------------- | ----------------------------- |

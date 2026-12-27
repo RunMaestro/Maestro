@@ -149,6 +149,11 @@ export interface AgentRecord extends UnknownFields {
 	sessionKind?: 'agent' | 'conversation';
 	/** Timestamp (ms) when a lightweight Studio thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
+	/**
+	 * Laid over a record a headless host sends, never stored: that host answers this agent's finished
+	 * turns with Auto Drive, so a connected desktop must not answer them too.
+	 */
+	hostAutoDrives?: boolean;
 	/** Set on a worktree agent: the agent it was created from. */
 	parentSessionId?: string;
 	worktreeBranch?: string;

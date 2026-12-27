@@ -1007,10 +1007,13 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Composer, queue, and transcript
 
-- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; driven by `scheduleRefusalSideStep()` in `src/renderer/stores/retryStore.ts`
+- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; `decideRefusalSideStep()` in `src/shared/maestro-lib/refusal/side-step.ts`
+- **The automatic retry engine (outage, lost link, full context, refusal):** `createRetryEngine(host)`, `RetryHost` in `src/shared/maestro-lib/resilience/retry-engine.ts`, records in `resilience/outage.ts`; the desktop binding is `src/renderer/stores/retryStore.ts`
+- **Auto Drive on a headless host, and a one-shot answer there:** `createRuntimeAutoDrive()`, `readHostAutoDrive()` in `src/shared/maestro-lib/runtime/auto-drive.ts`; `createRuntimeHelperModels()` in `src/shared/maestro-lib/runtime/helper-models.ts`
+- **The turn a tab came to rest on, and which entries are the answer:** `readFinishedTurn()`, `isAnswerEntry()`, `isSelfContainedCard()`, `isTurnStoppedNote()` in `src/shared/maestro-lib/turns/finished-turn.ts`
 - **Sorting a finished reply with cheap patterns before a model reads it:** `scanReply()`, `patternIds()`, `passagesAround()` in `src/shared/replyPrefilter.ts`; `flagRefusal()` in `src/shared/proseRefusal.ts`; `prefilterAutoDriveReply()` in `src/shared/autoDrivePrefilter.ts`
 - **A regular expression Maestro did not write (a model's, a user's, a file's):** `compileBoundedRegex()` in `src/shared/boundedRegex.ts`
-- **A step declined in the prose of a finished turn:** `checkReplyForRefusal()` in `src/main/refusal-check/evaluate.ts`; `checkFinishedTurnForDecline()`, `prepareDeclinedStep()`, `askDeclinedStep()` in `src/renderer/services/declinedStep.ts`
+- **A step declined in the prose of a finished turn:** `checkReplyForRefusal()` in `src/shared/maestro-lib/refusal/check-reply.ts`; `checkFinishedTurnForDecline()`, `prepareDeclinedStep()`, `askDeclinedStep()` in `src/renderer/services/declinedStep.ts`
 - **The relevant part of a conversation, for a model that should not get all of it:** `selectRelevantContext()`, `redactForModel()` in `src/shared/relevantContext.ts`
 - **A turn in a session of its own, in a tab that keeps its session:** `QueuedItem.detachedSession`; `handBackDetachedTurn()` in `src/renderer/services/detachedTurn.ts`; `readFinishedTurn()` in `src/renderer/services/finishedTurn.ts`
 - **The Refusal model's real context window:** `refusalModelWindow()`, `followRefusalModelWindow()` in `src/renderer/services/refusalModelWindow.ts`

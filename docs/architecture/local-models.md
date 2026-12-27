@@ -886,7 +886,7 @@ quietly changing source. Save-time checks (catalog membership, matching kind) ar
 Tasks inherit `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is read only by the
 refusal side-step (`src/shared/refusalSideStep.ts`); there a provider slot with no `agentId` means
 "not set" (`isModelMapSlotSet()`), because the session's provider is the one that refused. The `refusal-check` task finds the
-refusals no provider signals (`src/main/refusal-check/evaluate.ts`): patterns first, then its model, and
+refusals no provider signals (`src/shared/maestro-lib/refusal/check-reply.ts`): patterns first, then its model, and
 only a model on this machine. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
 follows the session's provider), a catalog text model, or an endpoint model. `readModelMap(read)`
 takes a settings getter so main, renderer, and CLI read it alike; without a stored map it builds the

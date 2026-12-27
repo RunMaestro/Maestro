@@ -34,6 +34,9 @@ export type LiveTabsLookup = (agentId: string) => ReadonlyMap<string, number>;
 /** The agent's tabs whose failed turn the host retries now: `MaestroRuntime.retryingTabs`. */
 export type RetryingTabsLookup = (agentId: string) => ReadonlySet<string>;
 
+/** Whether the host answers its agents' turns with Auto Drive: `MaestroRuntime.autoDrives`. */
+export type AutoDrivesLookup = () => boolean;
+
 /**
  * One tab with its live state: busy, with the turn's start time, while a process runs for it, and
  * idle otherwise. A stored `busy` is stale by definition (the process registry is the truth), so it
@@ -54,12 +57,14 @@ function withLiveTab(tab: AITabRecord, startedAt: number | undefined): AITabReco
  * The record a host sends for an agent: each tab's state from the live process registry, and the
  * agent busy while any of its tabs is. An agent whose stored state is not `busy` (an error) keeps
  * it when nothing runs. With `retrying`, each tab also says whether the host holds its failed turn
- * for a retry (`AITabRecord.retryPending`), so a client leaves that message to the host.
+ * for a retry (`AITabRecord.retryPending`), so a client leaves that message to the host. With
+ * `autoDrives`, the record says the host answers its finished turns (`hostAutoDrives`).
  */
 export function withLiveTabState(
 	agent: AgentRecord,
 	running: ReadonlyMap<string, number>,
-	retrying?: ReadonlySet<string>
+	retrying?: ReadonlySet<string>,
+	autoDrives = false
 ): AgentRecord {
 	if (!Array.isArray(agent.aiTabs)) return agent;
 	let changed = false;
@@ -71,8 +76,13 @@ export function withLiveTabState(
 	});
 	const anyBusy = aiTabs.some((tab) => tab.state === 'busy');
 	const state = anyBusy ? 'busy' : agent.state === 'busy' ? 'idle' : agent.state;
-	if (!changed && state === agent.state) return agent;
-	return { ...agent, aiTabs, ...(state !== undefined ? { state } : {}) };
+	if (!changed && state === agent.state && !autoDrives) return agent;
+	return {
+		...agent,
+		aiTabs,
+		...(state !== undefined ? { state } : {}),
+		...(autoDrives ? { hostAutoDrives: true } : {}),
+	};
 }
 
 /** One waiting message in `list_queue`'s item shape (the desktop bridge's, and the CLI's output). */
@@ -237,16 +247,19 @@ export interface FrameState {
 	/** The live tab state agent frames carry. Absent: records go out as stored. */
 	liveTabs?: LiveTabsLookup;
 	retryingTabs?: RetryingTabsLookup;
+	autoDrives?: AutoDrivesLookup;
 }
 
 export function createFrameState(
 	liveTabs?: LiveTabsLookup,
-	retryingTabs?: RetryingTabsLookup
+	retryingTabs?: RetryingTabsLookup,
+	autoDrives?: AutoDrivesLookup
 ): FrameState {
 	return {
 		erroredTurns: new Set(),
 		...(liveTabs ? { liveTabs } : {}),
 		...(retryingTabs ? { retryingTabs } : {}),
+		...(autoDrives ? { autoDrives } : {}),
 	};
 }
 
@@ -420,7 +433,8 @@ export function framesForEvent(event: MaestroEvent, state: FrameState): Frame[] 
 				? withLiveTabState(
 						event.agent,
 						state.liveTabs(event.agent.id),
-						state.retryingTabs?.(event.agent.id)
+						state.retryingTabs?.(event.agent.id),
+						state.autoDrives?.()
 					)
 				: event.agent;
 			return [bridgeEvent('sessions:lifecycleSync', { added: [agent], removedIds: [] })];

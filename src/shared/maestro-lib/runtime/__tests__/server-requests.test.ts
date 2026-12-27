@@ -111,6 +111,7 @@ describe('update_session_config', () => {
 
 	/** A value each allowlisted key accepts. A key added to the allowlist without one fails the test below. */
 	const SAMPLE: Record<string, unknown> = {
+		autoDrive: { enabled: true, instructions: 'Say yes to a push.' },
 		nudgeMessage: 'keep going',
 		newSessionMessage: 'hello',
 		customPath: '/opt/bin/codex',

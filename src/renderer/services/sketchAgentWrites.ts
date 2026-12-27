@@ -15,11 +15,16 @@
  * changes nothing makes no version.
  */
 
+import {
+	collectSketchOutboundTexts,
+	replaceSketchOutboundTexts,
+} from '../../shared/sketch/agent-writes';
 import type {
 	SketchAgentWrite,
 	SketchAgentWriteResult,
 	SketchElementPatch,
 	SketchElementSkeleton,
+	SketchLoadFile,
 	SketchSceneEdit,
 } from '../../shared/sketch/commands';
 import { sketchSceneVersion } from '../../shared/sketch/agent-view';
@@ -319,11 +324,35 @@ function applyEdit(
 	sketchId: string,
 	next: SketchWireElement[],
 	agent: SketchAgentIdentity | undefined,
-	files?: Record<string, unknown>
+	loadedFiles?: Record<string, unknown>
 ): void {
 	const store = useSketchSessionStore.getState();
-	if (agent) store.applyAgentChange(sketchId, next, agent, files);
-	else store.applyConductorChange(sketchId, next, files);
+	if (agent) store.applyAgentChange(sketchId, next, agent, loadedFiles);
+	else store.applyConductorChange(sketchId, next, loadedFiles);
+}
+
+/** The live elements and image files of a drawing file, read by Excalidraw's own loader. */
+async function readSketchFile(
+	module: ExcalidrawModule,
+	file: SketchLoadFile
+): Promise<{ elements: SketchWireElement[]; files: Record<string, unknown> }> {
+	const bytes = Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0));
+	const loaded = await module.loadFromBlob(
+		new File([bytes], file.fileName, { type: file.mimeType }),
+		null,
+		null
+	);
+	return {
+		elements: (loaded.elements as unknown as SketchWireElement[]).filter(
+			(element) => element.isDeleted !== true
+		),
+		files: loaded.files as unknown as Record<string, unknown>,
+	};
+}
+
+/** Every text a drawing file would put on the canvas, for main's outbound screen. */
+export async function readSketchFileTexts(file: SketchLoadFile): Promise<string[]> {
+	return collectSketchOutboundTexts((await readSketchFile(await excalidraw(), file)).elements);
 }
 
 /**
@@ -339,26 +368,22 @@ async function loadFile(
 	agent: SketchAgentIdentity | undefined
 ): Promise<SketchAgentWriteResult> {
 	const module = await excalidraw();
-	const bytes = Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0));
-	const loaded = await module.loadFromBlob(
-		new File([bytes], file.fileName, { type: file.mimeType }),
-		null,
-		null
-	);
+	const loaded = await readSketchFile(module, file);
+	const drawn = file.texts
+		? replaceSketchOutboundTexts(loaded.elements, file.texts)
+		: loaded.elements;
 	const { scene } = await openReadySketchSession(sketchId);
 	const known = new Map(scene.elements.map((element) => [element.id, element]));
-	const incoming = (loaded.elements as unknown as SketchWireElement[])
-		.filter((element) => element.isDeleted !== true)
-		.map((element) => {
-			const next = withoutElementStamp(element);
-			const held = known.get(element.id);
-			if (!held) return next;
-			type Element = Parameters<ExcalidrawModule['bumpVersion']>[0];
-			return module.bumpVersion(
-				next as unknown as Element,
-				Math.max(held.version, next.version)
-			) as unknown as SketchWireElement;
-		});
+	const incoming = drawn.map((element) => {
+		const next = withoutElementStamp(element);
+		const held = known.get(element.id);
+		if (!held) return next;
+		type Element = Parameters<ExcalidrawModule['bumpVersion']>[0];
+		return module.bumpVersion(
+			next as unknown as Element,
+			Math.max(held.version, next.version)
+		) as unknown as SketchWireElement;
+	});
 	const replaced = new Set(incoming.map((element) => element.id));
 	const kept = scene.elements
 		.filter((element) => !replaced.has(element.id))
@@ -367,7 +392,7 @@ async function loadFile(
 		sketchId,
 		[...kept, ...withAppendedIndices(module.restoreElements, kept, incoming)],
 		agent,
-		{ ...scene.files, ...(loaded.files as unknown as Record<string, unknown>) }
+		{ ...scene.files, ...loaded.files }
 	);
 	return writeResult(
 		sketchId,

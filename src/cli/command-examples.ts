@@ -53,6 +53,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'throughput-gauge status': ['maestro-cli throughput-gauge status --json'],
 	'host start': ['maestro-cli host start --dev'],
 	'host status': ['maestro-cli host status --dev --json'],
+	'host auto-drive': ['maestro-cli host auto-drive', 'maestro-cli host auto-drive on'],
 	'host stop': ['maestro-cli host stop --dev --wait'],
 	'host endpoint': ['maestro-cli host endpoint --json'],
 	'remote-host status': ['maestro-cli remote-host status <ssh-remote> --json'],

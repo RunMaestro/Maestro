@@ -1,3 +1,4 @@
+import type { AutoDrivePatch } from '../../autoDrive';
 import { inspectTabProvider } from '../../desktopTabs';
 /**
  * The requests a detached host answers: the desktop bridge's typed messages, run against a
@@ -67,6 +68,7 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type AutoDrivesLookup,
 	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
@@ -149,6 +151,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	for (const field of PEER_GRANT_FIELDS) take(field, field);
 	take('peerDescription', 'peerDescription');
 	take('sessionKind', 'sessionKind');
+	take('autoDrive', 'autoDrive');
 	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
@@ -415,6 +418,7 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 		...(isHarnessControlMode(message.harnessControlMode)
 			? { harnessControlMode: message.harnessControlMode }
 			: {}),
+		...(obj(message.autoDrive) ? { autoDrive: obj(message.autoDrive) as AutoDrivePatch } : {}),
 	};
 }
 
@@ -596,6 +600,8 @@ export interface RequestHandlerOptions {
 	liveTabs?: LiveTabsLookup;
 	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
 	retryingTabs?: RetryingTabsLookup;
+	/** Whether the host answers its agents' turns with Auto Drive, said on every agent record. */
+	autoDrives?: AutoDrivesLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -604,9 +610,10 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs, retryingTabs } = options;
+	const { liveTabs, retryingTabs, autoDrives } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id))
+		? (agent) =>
+				withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id), autoDrives?.())
 		: (agent) => agent;
 
 	return async (message) => {

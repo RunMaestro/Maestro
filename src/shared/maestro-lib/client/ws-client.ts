@@ -399,6 +399,7 @@ function agentWireFields(
 		['sessionSshRemoteConfig', input.ssh],
 		['autoRunFolderPath', input.autoRunFolderPath],
 		['sessionKind', input.sessionKind],
+		['autoDrive', input.autoDrive],
 		['harnessControlMode', input.harnessControlMode],
 	];
 	for (const [key, value] of optional) if (value !== undefined && value !== '') fields[key] = value;

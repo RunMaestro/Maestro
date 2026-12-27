@@ -55,6 +55,7 @@ import {
 	applySketchAgentWrite,
 	convertMermaidToSkeletons,
 	editSketchScene,
+	readSketchFileTexts,
 } from './sketchAgentWrites';
 import {
 	closeTabOfSketch,
@@ -196,6 +197,9 @@ export async function runRemoteSketchCommand(
 				success: true,
 				write: await editSketchScene(request.sketchId, request.edit, request.agent),
 			};
+		}
+		if (request.action === 'readFileTexts') {
+			return { success: true, texts: await readSketchFileTexts(request.file) };
 		}
 		if (request.action === 'forget') {
 			forgetSketchInWindow(request.sketchId);

@@ -48,6 +48,7 @@ function replyTimeoutMs(request: SketchRendererRequest): number {
 		// Joining a room (`syncRoom`) may load Excalidraw for `reconcileElements` first.
 		case 'agentWrite':
 		case 'convertMermaid':
+		case 'readFileTexts':
 		case 'renderForAgent':
 		case 'syncRoom':
 			return AGENT_TOOL_REPLY_MS;
