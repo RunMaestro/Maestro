@@ -99,7 +99,13 @@ describe('requests without a token', () => {
 	});
 
 	it('never limits the rate, so no 429 can appear', async () => {
-		const answers = await Promise.all(Array.from({ length: 150 }, () => send('GET', '/')));
+		// In batches: macOS queues at most 128 pending connections (somaxconn) and
+		// resets the rest, so 150 at once fails before the server sees them all.
+		const answers: string[] = [];
+		for (let batch = 0; batch < 3; batch++) {
+			answers.push(...(await Promise.all(Array.from({ length: 50 }, () => send('GET', '/')))));
+		}
+		expect(answers).toHaveLength(150);
 		expect(new Set(answers)).toEqual(new Set([BARE_404]));
 	});
 
