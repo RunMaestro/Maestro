@@ -13,7 +13,7 @@ import {
 	useOutputSearchMatching,
 	type UseOutputSearchMatchingOptions,
 } from '../../../../renderer/hooks/ui/useOutputSearchMatching';
-import { AA_CONTRAST, contrastRatio } from '../../../../shared/colorContrast';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 import { THEMES } from '../../../../shared/themes';
 
 type Result = ReturnType<typeof useOutputSearchMatching>;
@@ -155,7 +155,10 @@ describe('outputSearchHighlightCss', () => {
 			const css = outputSearchHighlightCss({ ...theme, colors: { ...theme.colors, warning } });
 			const [, background, color] = /background-color: (#\w+); color: (#\w+);/.exec(css)!;
 			expect(background).toBe(warning);
-			expect(contrastRatio(color, background)).toBeGreaterThanOrEqual(AA_CONTRAST);
+			// `contrastRatio()` passes a color it cannot read, `#fff` included.
+			const text = cssColorToHex(color);
+			expect(text).not.toBeNull();
+			expect(contrastRatio(text!, background)).toBeGreaterThanOrEqual(AA_CONTRAST);
 		}
 	);
 });
