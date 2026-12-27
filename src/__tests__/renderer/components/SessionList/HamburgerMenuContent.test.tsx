@@ -3,13 +3,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import {
 	HamburgerMenuContent,
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -20,11 +21,12 @@ vi.mock('../../../../renderer/contexts/WindowContext', async (importOriginal) =>
 	useWindowContextOptional: () => (ownsSession ? { ownsSession } : null),
 }));
 
-/** Row labels in render order. */
+/** Row labels in render order. The gear and the footer controls are not rows. */
 function rowLabels(): string[] {
 	return screen
 		.getAllByRole('button')
-		.map((button) => button.querySelector('.text-sm')?.textContent ?? '');
+		.map((button) => button.querySelector('.text-sm')?.textContent ?? '')
+		.filter(Boolean);
 }
 
 describe('HamburgerMenuContent', () => {
@@ -32,6 +34,8 @@ describe('HamburgerMenuContent', () => {
 	const initialSessions = useSessionStore.getState();
 
 	beforeEach(() => {
+		// The footer prints the version, a build-time constant.
+		vi.stubGlobal('__APP_VERSION__', '1.0.0');
 		useSettingsStore.setState((prev) => ({
 			encoreFeatures: {
 				...prev.encoreFeatures,
@@ -49,30 +53,48 @@ describe('HamburgerMenuContent', () => {
 	afterEach(() => {
 		useSettingsStore.setState(initialSettings, true);
 		useSessionStore.setState(initialSessions, true);
+		useModalStore.getState().closeModal('settings');
 		ownsSession = undefined;
 	});
 
-	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, System Logs', () => {
-		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
-		const labels = rowLabels();
-		const settings = labels.indexOf('Settings');
-		expect(settings).toBeGreaterThan(-1);
-		expect(labels.slice(settings - 2, settings + 2)).toEqual([
-			'Process Monitor',
-			'Search',
-			'Settings',
-			'System Logs',
-		]);
-	});
-
-	it('shows Search with every Encore Feature off: it is built in', () => {
+	const turnEveryFeatureOff = () =>
 		useSettingsStore.setState((prev) => ({
 			encoreFeatures: Object.fromEntries(
 				Object.keys(prev.encoreFeatures).map((key) => [key, false])
 			) as typeof prev.encoreFeatures,
 		}));
+
+	it('offers Browse Plugins in place of the feature rows when every feature is off', () => {
+		turnEveryFeatureOff();
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
-		expect(rowLabels()).toContain('Search');
+		const labels = rowLabels();
+		expect(labels).toContain('Search');
+		expect(labels.slice(labels.indexOf('System Logs') + 1)).toEqual(['Browse Plugins']);
+	});
+
+	it('drops Browse Plugins once a feature is on', () => {
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).not.toContain('Browse Plugins');
+	});
+
+	it('opens Settings on the Plugins tab from the gear, and closes the menu', () => {
+		const setMenuOpen = vi.fn();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Plugin settings' }));
+		const settings = useModalStore.getState().modals.get('settings');
+		expect(settings?.open).toBe(true);
+		expect(settings?.data).toMatchObject({ tab: 'encore' });
+		expect(setMenuOpen).toHaveBeenCalledWith(false);
+	});
+
+	it('heads the Agents section only when it has a row', () => {
+		useSessionStore.setState({ sessions: [] });
+		const { rerender } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(screen.queryByText('AGENTS')).toBeNull();
+		rerender(
+			<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} onNewAgentSession={vi.fn()} />
+		);
+		expect(screen.getByText('AGENTS')).toBeTruthy();
 	});
 
 	it('shows Tasks only while the Dataview Encore Feature is on', () => {
@@ -122,8 +144,7 @@ describe('HamburgerMenuContent', () => {
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		const labels = rowLabels();
 		const start = labels.indexOf('System Logs') + 1;
-		const end = labels.indexOf('Maestro Website');
-		const featureRows = labels.slice(start, end);
+		const featureRows = labels.slice(start);
 
 		expect(featureRows).toEqual(
 			expect.arrayContaining([

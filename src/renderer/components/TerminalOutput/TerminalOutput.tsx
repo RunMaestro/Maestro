@@ -13,12 +13,10 @@ import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
-import { focusAiTabInSession, getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
+import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
 import { useComeHomeWaitText } from '../../stores/federationAutoStore';
-import { useAgentRetryWallTabId } from '../../stores/retryStore';
-import { retryWallWaitText } from '../../utils/queueHolds';
 import { useTranscriptBackfill } from '../../hooks/agent/useTranscriptBackfill';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useProgressiveRenderWindow } from '../../hooks/utils/useProgressiveRenderWindow';
@@ -560,27 +558,6 @@ export const TerminalOutput = memo(
 			session.liftedTo,
 			isAwaitingComeHome(session, hostingOn)
 		);
-		// Another tab's provider-wall retry holds this agent's whole queue: the
-		// queued cards name which tab, instead of sitting there with no reason.
-		const retryWallTabId = useAgentRetryWallTabId(session.id);
-		const retryWaitNote = retryWallWaitText(session, session.activeTabId, retryWallTabId);
-		const focusRetryTab = useCallback(() => {
-			if (!retryWallTabId) return;
-			updateSessionWith(session.id, (s) => focusAiTabInSession(s, retryWallTabId));
-		}, [session.id, retryWallTabId]);
-		const queueWaitNote =
-			comeHomeWait ??
-			(retryWaitNote && (
-				<button
-					type="button"
-					className="card-button text-left underline underline-offset-2 hover:opacity-80 focus-visible:outline focus-visible:outline-2"
-					style={{ color: theme.colors.accent }}
-					title="Jump to the tab waiting on auto-retry"
-					onClick={focusRetryTab}
-				>
-					{retryWaitNote}
-				</button>
-			));
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
 		const publishedGists = useMessageGistStore((s) => s.published);
@@ -1918,7 +1895,7 @@ export const TerminalOutput = memo(
 								shortcutEnabled={forceSendShortcutEnabled}
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
-								waitingNote={queueWaitNote}
+								waitingNote={comeHomeWait}
 							/>
 						)}
 					</div>

@@ -329,7 +329,7 @@ Maestro checks for updates on startup and once a day while it runs. Turn this of
 **To manually check for updates:**
 
 - **Quick Actions:** `Cmd+K` / `Ctrl+K` → "Check for Updates or Rollback"
-- **Menu:** Click the hamburger menu (☰) → "Check for Updates or Rollback"
+- **Menu:** Click the hamburger menu (☰) → **Check for Updates** at the foot of the menu (the same window offers rollback)
 
 When an update is available, you'll see:
 
