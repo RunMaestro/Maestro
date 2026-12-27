@@ -124,25 +124,22 @@ describe('requests without a token', () => {
 		expect(new Set(answers)).toEqual(new Set([REDIRECT]));
 	});
 
-	it('refuses a WebSocket upgrade with the redirect', async () => {
-		const headers = [
-			'Upgrade: websocket',
-			'Sec-WebSocket-Version: 13',
-			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
-		];
-		const answer = await new Promise<string>((resolve, reject) => {
-			const request = ['GET /ws HTTP/1.1', 'Host: h', 'Connection: Upgrade', ...headers, '', ''];
-			const socket = net.connect(port, '127.0.0.1', () => socket.write(request.join('\r\n')));
-			// The server leaves this socket open, so the first chunk is the answer.
-			socket.once('data', (chunk) => {
-				resolve(chunk.toString());
-				socket.destroy();
-			});
-			socket.on('error', reject);
-		});
-		expect(answer).toMatch(/^HTTP\/1\.1 302 /);
-		expect(answer).toContain('location: https://runmaestro.ai\r\n');
-	});
+	// exchange() waits for the server to hang up: an upgrade socket left open
+	// leaks, and keeps server.close() from ever finishing.
+	it.each(['/', '/00000000-0000-4000-8000-000000000000/ws', '/%zz'])(
+		'refuses a WebSocket upgrade on %s with the redirect and closes the socket',
+		async (path) => {
+			const request = [
+				`GET ${path} HTTP/1.1`,
+				'Host: h',
+				'Connection: Upgrade',
+				'Upgrade: websocket',
+				'Sec-WebSocket-Version: 13',
+				'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+			];
+			expect(await exchange([...request, '', ''].join('\r\n'))).toBe(REDIRECT);
+		}
+	);
 
 	it('answers malformed HTTP like a plain Node server', async () => {
 		expect(await exchange('NOT HTTP\r\n\r\n')).toBe(
