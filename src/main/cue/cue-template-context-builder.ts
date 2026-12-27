@@ -231,6 +231,16 @@ function buildPresenceContext(event: CueEvent): Record<string, string> {
 enricherRegistry.set('presence.return', buildPresenceContext);
 enricherRegistry.set('presence.leave', buildPresenceContext);
 
+/** power.battery / power.ac enricher - the new power source and when it came. */
+function buildPowerContext(event: CueEvent): Record<string, string> {
+	return {
+		powerSource: String(event.payload.power_source ?? ''),
+		powerChangedAt: String(event.payload.changed_at ?? ''),
+	};
+}
+enricherRegistry.set('power.battery', buildPowerContext);
+enricherRegistry.set('power.ac', buildPowerContext);
+
 /** Cap on webhook body text injected into a prompt by default. */
 const MAX_WEBHOOK_BODY_CHARS = 10_000;
 /** Hard upper bound for configurable `webhook_body_max_chars`. */

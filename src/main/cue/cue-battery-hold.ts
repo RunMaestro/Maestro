@@ -7,8 +7,8 @@
  *
  * Three behaviors are deliberate:
  *
- * - **A change must last.** The power source has to stay changed for
- *   {@link CUE_BATTERY_SETTLE_MS} before a hold starts or ends, so a bumped
+ * - **A change must last.** A hold starts or ends once the power source has
+ *   stayed changed for the settle time in `cue-power-monitor.ts`, so a bumped
  *   cable does nothing. The computer's state at engine start needs no wait: it
  *   did not just change.
  * - **What is waiting is saved.** Each held event is a row in `cue.db`, so it
@@ -42,7 +42,8 @@ import {
 } from '../../shared/cue/battery-hold';
 import { formatCountNoun } from '../../shared/formatters';
 import { errorText } from '../../shared/serializeError';
-import { hasPowerSource, isOnBattery, whenPowerMayHaveChanged } from '../power-source';
+import { isOnBattery } from '../power-source';
+import { countsAsOnBattery, watchCuePower } from './cue-power-monitor';
 import { passesFilter } from './triggers/cue-trigger-filter';
 import {
 	getBatteryHolds,
@@ -50,9 +51,6 @@ import {
 	safeRemoveBatteryHold,
 	type CueBatteryHoldRecord,
 } from './cue-db';
-
-/** How long the power source must stay changed before it counts. */
-export const CUE_BATTERY_SETTLE_MS = 2 * 60_000;
 
 /** The gap between two held runs starting once power is back. */
 export const CUE_BATTERY_RELEASE_STAGGER_MS = 15_000;
@@ -136,35 +134,13 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 	/** Released rows whose gate or screen has not answered: saved, but no longer waiting. */
 	const checking = new Set<CueBatteryHoldRecord>();
 	const waitingRows = () => [...held.values()].filter((row) => !checking.has(row));
-	let watching: AbortController | null = null;
-	/** The power source that counts: the live one once it has lasted. */
+	/** Stops watching the power source. A new function per start. */
+	let watching: (() => void) | null = null;
+	/** Whether the computer counts as on battery, as of the last look. */
 	let onBattery = false;
-	/** When the live source began to differ from {@link onBattery}. */
-	let changedAt: number | null = null;
-	let lastLookAt = 0;
 	/** Whether the user was told a hold is on, and not yet that it ended. */
 	let announced = false;
-	let settleTimer: NodeJS.Timeout | null = null;
 	let releaseTimer: NodeJS.Timeout | null = null;
-
-	/** Read the live power source and move {@link onBattery} once a change has lasted. */
-	function settle(): void {
-		const now = Date.now();
-		const live = isOnBattery();
-		if (live === onBattery) {
-			changedAt = null;
-		} else {
-			// A gap this long between two looks means the computer slept through
-			// it. The change is then older than this look, and overdue work is
-			// about to fire: waiting again would let all of it start on battery.
-			changedAt ??= now - lastLookAt >= CUE_BATTERY_SETTLE_MS ? lastLookAt : now;
-			if (now - changedAt >= CUE_BATTERY_SETTLE_MS) {
-				onBattery = live;
-				changedAt = null;
-			}
-		}
-		lastLookAt = now;
-	}
 
 	/** Without an event: whether the subscription's own trigger waits. */
 	function waits(sessionId: string, sub: CueSubscription, event?: CueEvent | null): boolean {
@@ -340,9 +316,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 
 	function look(): void {
 		if (!watching) return;
-		settle();
+		onBattery = countsAsOnBattery();
 		announce();
-		scheduleSettle();
 		// Unplugged again, though not for long enough to count: start nothing
 		// more until it is known which way this goes.
 		if (releaseTimer || waitingRows().length === 0 || (isOnBattery() && !onBattery)) return;
@@ -352,22 +327,6 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				look();
 			}, CUE_BATTERY_RELEASE_STAGGER_MS);
 			releaseTimer.unref?.();
-		}
-	}
-
-	/** Look again the moment a pending change has lasted long enough. */
-	function scheduleSettle(): void {
-		if (settleTimer) clearTimeout(settleTimer);
-		settleTimer = null;
-		if (changedAt === null) return;
-		settleTimer = setTimeout(look, Math.max(0, changedAt + CUE_BATTERY_SETTLE_MS - Date.now()));
-		settleTimer.unref?.();
-	}
-
-	async function watch(signal: AbortSignal): Promise<void> {
-		while (!signal.aborted) {
-			await whenPowerMayHaveChanged(signal);
-			if (!signal.aborted) look();
 		}
 	}
 
@@ -381,7 +340,8 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 			} catch (err) {
 				deps.onLog('warn', `[CUE] Could not read the work held on battery: ${errorText(err)}`);
 			}
-			if (!hasPowerSource()) {
+			watching = watchCuePower(look);
+			if (!watching) {
 				if (saved.length > 0) {
 					deps.onLog(
 						'cue',
@@ -391,21 +351,15 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				return;
 			}
 			for (const row of saved) held.set(holdKey(row), row);
-			onBattery = isOnBattery();
-			changedAt = null;
-			lastLookAt = Date.now();
+			onBattery = countsAsOnBattery();
 			// With work already waiting, the user was told before the restart.
 			announced = held.size > 0;
-			watching = new AbortController();
-			void watch(watching.signal);
 		},
 
 		stop(): void {
-			watching?.abort();
+			watching?.();
 			watching = null;
-			if (settleTimer) clearTimeout(settleTimer);
 			if (releaseTimer) clearTimeout(releaseTimer);
-			settleTimer = null;
 			releaseTimer = null;
 			held.clear();
 			checking.clear();
@@ -414,7 +368,7 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 
 		hold(dispatch: CueHoldableDispatch): boolean {
 			if (!watching) return false;
-			settle();
+			onBattery = countsAsOnBattery();
 			const { sessionId, subscription, event } = dispatch;
 			const key = {
 				sessionId,

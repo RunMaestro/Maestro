@@ -41,8 +41,11 @@ describe('TriggerConfig - On battery', () => {
 	});
 
 	it('is not offered on an event that never waits', () => {
-		renderTrigger('time.once');
-		expect(screen.queryByLabelText('On battery')).toBeNull();
+		for (const event of ['time.once', 'power.battery'] as const) {
+			const { unmount } = renderTrigger(event);
+			expect(screen.queryByLabelText('On battery')).toBeNull();
+			unmount();
+		}
 	});
 
 	it('stores a choice, and removes the key to follow the setting', () => {

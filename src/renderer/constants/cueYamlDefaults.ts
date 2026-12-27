@@ -72,6 +72,11 @@ export const CUE_YAML_TEMPLATE = `# .maestro/cue.yaml
 #     prompt: prompts/catch-up.md  # {{CUE_AWAY_MINUTES}} / {{CUE_AWAY_SINCE}}
 #     enabled: true
 #
+#   - name: "on battery"
+#     event: power.battery         # or power.ac (plugged in again)
+#     prompt: prompts/on-battery.md  # {{CUE_POWER_SOURCE}} / {{CUE_POWER_CHANGED_AT}}
+#     enabled: true
+#
 # settings:
 #   timeout_minutes: 30
 #   timeout_on_fail: break

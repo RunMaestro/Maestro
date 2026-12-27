@@ -416,6 +416,10 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		expect(data.config.settle_minutes).toBeUndefined();
 	});
 
+	it.each(['power.battery', 'power.ac'] as const)('%s keeps its event', (eventType) => {
+		expect(getReconstructedTriggerConfig(eventType, {}).eventType).toBe(eventType);
+	});
+
 	it('github.pull_request preserves repo and poll_minutes', () => {
 		const data = getReconstructedTriggerConfig('github.pull_request', {
 			repo: 'org/repo',

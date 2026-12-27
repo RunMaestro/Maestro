@@ -34,6 +34,8 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `plugin.event`        | Durable event emitted by an installed Maestro plugin                                          | `plugin_event`                                                                                                 |
 | `presence.return`     | The user comes back to the machine (unlock, or first input after going idle) after an absence | `away_minutes` (minimum absence, default 10), `settle_minutes` (0 = fire immediately)                          |
 | `presence.leave`      | The user has been away from the machine for `away_minutes` (locked, idle, or switched out)    | `away_minutes` (default 10)                                                                                    |
+| `power.battery`       | This computer switched to battery and stayed on it for 2 minutes                              | -                                                                                                              |
+| `power.ac`            | This computer is back on mains power and stayed on it for 2 minutes                           | -                                                                                                              |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -289,7 +291,7 @@ Cue substitutes event variables before delivery. Existing Maestro custom and pro
 - `mode: shell` honors the owning session's SSH remote config - runs on the remote host via `bash -c <substituted-command>` with the remote `projectRoot` as cwd.
 - `mode: cli` is intentionally **local-only**. `maestro-cli send` targets the local Maestro daemon, so SSH-wrapping it would point at the wrong daemon.
 
-**Trigger compatibility:** **Every event type can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `time.once`, `file.changed`, `agent.completed`, `autorun.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`, `presence.return`, `presence.leave`, `webhook.received`, `plugin.event`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above. Note that `action: command` (`mode: shell`) defaults to `shell_arg_mode: env-only` (reading `CUE_*` environment variables rather than raw template interpolation) and requires a Tier 2 policy waiver on external triggers (`github.*`, `webhook.received`).
+**Trigger compatibility:** **Every event type can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `time.once`, `file.changed`, `agent.completed`, `autorun.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`, `presence.return`, `presence.leave`, `power.battery`, `power.ac`, `webhook.received`, `plugin.event`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above. Note that `action: command` (`mode: shell`) defaults to `shell_arg_mode: env-only` (reading `CUE_*` environment variables rather than raw template interpolation) and requires a Tier 2 policy waiver on external triggers (`github.*`, `webhook.received`).
 
 **Output exposure & chaining (READ THIS):** Command runs route through the **same** completion path as agent runs and emit `agent.completed`. Downstream subscriptions chain off Command nodes the exact same way they chain off prompt subs - there is **no** separate `{{CUE_COMMAND_OUTPUT}}` variable, no separate event type:
 
@@ -396,6 +398,10 @@ A subscription never overlaps itself in either lane.
 
 Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark; a short sleep before the mark does not cancel it. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
 
+**`power.battery` / `power.ac`:** `{{CUE_POWER_SOURCE}}` (`battery` or `ac`), `{{CUE_POWER_CHANGED_AT}}` (ISO timestamp of the change; for one made during sleep, when the computer woke)
+
+Reach for these when the user says "when I unplug" or "when I plug back in". They fire once per change, never for the state Maestro starts in. To make existing work wait for power, use `on_battery` or Save battery (below), not a `power.ac` trigger: held work starts by itself and nothing is missed. The standalone engine (`maestro-cli cue engine`) cannot read the power source, so there they never fire.
+
 ### Gate (`gate`)
 
 Any subscription may carry a `gate`: one sentence in plain language that the event must meet before a run starts. A local model (the **Cue gate** task in Settings > Models > System One) reads the event payload and answers yes or no. A "no" starts nothing and records a `gated` event with the reason in the Activity Log.
@@ -445,7 +451,7 @@ GitHub issues, pull requests, comments, and webhook deliveries carry text other 
 
 The user can turn on Save battery for this computer. Agent work from `time.heartbeat`, `time.scheduled` and `github.*`, and agent work that a Cue run starts with `cue trigger`, then waits while the computer is on battery, and starts when power returns: one run for each clock subscription however many fires it missed, and one for each GitHub item. Commands, notices, `time.once`, webhooks, chains, file triggers, agents that run on another computer (SSH or hosted) and runs a person starts never wait.
 
-- Leave `on_battery` out to follow the setting. `run` never waits: use it for work with a deadline. `hold` always waits, also with the setting off: use it for a heavy shell command, or for an agent on another computer that should wait too. It is refused on `time.once` and `plugin.event`.
+- Leave `on_battery` out to follow the setting. `run` never waits: use it for work with a deadline. `hold` always waits, also with the setting off: use it for a heavy shell command, or for an agent on another computer that should wait too. It is refused on `time.once`, `plugin.event` and `power.battery`, which always run.
 - If a subscription did not fire when expected, check `cue status`: it lists waiting work and the reason. Do not edit cue.yaml to start it. `cue trigger` run for a person starts it now; from inside a Cue run it waits too and answers `waitingForPower`.
 
 ```bash

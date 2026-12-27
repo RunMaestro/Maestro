@@ -51,6 +51,8 @@ export type CueEventType =
 	| 'cli.trigger'
 	| 'presence.return'
 	| 'presence.leave'
+	| 'power.battery'
+	| 'power.ac'
 	| 'webhook.received'
 	| 'plugin.event';
 
@@ -70,6 +72,8 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'cli.trigger',
 	'presence.return',
 	'presence.leave',
+	'power.battery',
+	'power.ac',
 	'webhook.received',
 	'plugin.event',
 ];

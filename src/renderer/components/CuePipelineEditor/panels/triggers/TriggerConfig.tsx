@@ -789,6 +789,20 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 				</>
 			);
 		}
+		case 'power.battery':
+		case 'power.ac':
+			return wrapGated(
+				renderSchemaFields([
+					{
+						kind: 'note',
+						italic: true,
+						text:
+							data.eventType === 'power.battery'
+								? 'Fires once when this computer has been on battery for two minutes, so a bumped cable does nothing. It never waits for power, whatever Save battery says.'
+								: 'Fires once when this computer has been back on mains power for two minutes, so a bumped cable does nothing.',
+					},
+				])
+			);
 		case 'app.startup':
 			return wrapGated(
 				renderSchemaFields([

@@ -151,6 +151,8 @@ const TRIGGER_TYPE_LABELS: Record<string, string> = {
 	'github.label': 'GitHub Label',
 	'presence.return': 'User Returned',
 	'presence.leave': 'User Left',
+	'power.battery': 'Switched to Battery',
+	'power.ac': 'Plugged In',
 	'webhook.received': 'Webhook',
 };
 

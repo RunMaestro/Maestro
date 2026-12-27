@@ -448,4 +448,19 @@ describe('cue-template-context-builder', () => {
 			}
 		});
 	});
+	describe('power enricher', () => {
+		it('surfaces the new source and when it came', () => {
+			const event = createEvent({
+				type: 'power.battery',
+				payload: { power_source: 'battery', changed_at: '2026-10-07T09:00:00.000Z' },
+			});
+			const ctx = buildCueTemplateContext(
+				event,
+				createSubscription({ event: 'power.battery' }),
+				'run-1'
+			);
+			expect(ctx.powerSource).toBe('battery');
+			expect(ctx.powerChangedAt).toBe('2026-10-07T09:00:00.000Z');
+		});
+	});
 });

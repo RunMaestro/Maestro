@@ -18,12 +18,12 @@ vi.mock('../../../main/cue/cue-db', () => ({
 
 import {
 	CUE_BATTERY_RELEASE_STAGGER_MS,
-	CUE_BATTERY_SETTLE_MS,
 	createCueBatteryHold,
 	type CueBatteryHold,
 	type CueHoldableDispatch,
 	type CueWiredSubscription,
 } from '../../../main/cue/cue-battery-hold';
+import { CUE_BATTERY_SETTLE_MS } from '../../../main/cue/cue-power-monitor';
 import { installPowerSource, resetPowerSourceForTests } from '../../../main/power-source';
 import type { CueSubscription } from '../../../shared/cue';
 import { createEvent, makeSub } from './cue-test-helpers';

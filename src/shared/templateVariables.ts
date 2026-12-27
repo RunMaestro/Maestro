@@ -77,7 +77,7 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{SYSTEM_ONE_BUDGET}}     - The daily budget and roughly how much of it is left
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, autorun.completed, github.*, task.pending, cli.trigger, presence.*, power.*, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -127,7 +127,10 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{CUE_PRESENCE_REASON}} - What marked the transition: unlock, input, session-active (return) or lock, idle, suspend, session-inactive (leave) - presence.* events
  *   {{CUE_AWAY_SINCE}}      - ISO timestamp of the user's last input before the absence (presence.* events)
  *   {{CUE_AWAY_MINUTES}}    - How long the user was away, in whole minutes (presence.* events)
-
+ *
+ *   {{CUE_POWER_SOURCE}}     - The power source this computer switched to: battery or ac (power.* events)
+ *   {{CUE_POWER_CHANGED_AT}} - ISO timestamp of the switch; for one made during sleep, when the computer woke (power.* events)
+ *
  *   {{CUE_WEBHOOK_BODY}}        - Webhook payload, pretty-printed JSON (webhook.received events)
  *   {{CUE_WEBHOOK_EVENT}}       - Vendor event name, e.g. "pull_request" (webhook.received events)
  *   {{CUE_WEBHOOK_PATH}}        - Path segment the delivery arrived on (webhook.received events)
@@ -368,6 +371,9 @@ export interface TemplateContext {
 		presenceReason?: string;
 		awaySince?: string;
 		awayMinutes?: string;
+		// Power fields (power.battery, power.ac)
+		powerSource?: string;
+		powerChangedAt?: string;
 		// CLI trigger fields (cli.trigger)
 		cliPrompt?: string;
 		sourceAgentId?: string;
@@ -567,6 +573,16 @@ export const TEMPLATE_VARIABLES = [
 	{
 		variable: '{{CUE_AWAY_MINUTES}}',
 		description: 'How long the user was away, in minutes (presence.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_POWER_SOURCE}}',
+		description: 'Power source this computer switched to: battery or ac (power.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_POWER_CHANGED_AT}}',
+		description: 'When the power source changed (power.*)',
 		cueOnly: true,
 	},
 	{ variable: '{{CUE_RUN_ID}}', description: 'Cue run UUID', cueOnly: true },
@@ -1049,6 +1065,11 @@ export function substituteTemplateVariables(
 		CUE_PRESENCE_REASON: context.cue?.presenceReason || '',
 		CUE_AWAY_SINCE: context.cue?.awaySince || '',
 		CUE_AWAY_MINUTES: context.cue?.awayMinutes || '',
+
+		// Cue power variables
+		CUE_POWER_SOURCE: context.cue?.powerSource || '',
+		CUE_POWER_CHANGED_AT: context.cue?.powerChangedAt || '',
+
 		// Cue webhook.received variables
 		CUE_WEBHOOK_PATH: context.cue?.webhookPath || '',
 		CUE_WEBHOOK_EVENT: context.cue?.webhookEvent || '',

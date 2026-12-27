@@ -422,6 +422,10 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'User Returns';
 		case 'presence.leave':
 			return 'User Leaves';
+		case 'power.battery':
+			return 'On Battery';
+		case 'power.ac':
+			return 'Plugged In';
 		case 'webhook.received':
 			return 'Webhook';
 		default:

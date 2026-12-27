@@ -35,6 +35,8 @@ export const CUE_EVENT_LABELS: Record<CueEventType, string> = {
 	'plugin.event': 'Plugin event',
 	'presence.return': 'User Returned',
 	'presence.leave': 'User Left',
+	'power.battery': 'Switched to Battery',
+	'power.ac': 'Plugged In',
 	'webhook.received': 'Webhook',
 };
 

@@ -41,6 +41,7 @@ describe('cueWaitsForPower', () => {
 		'task.pending',
 		'presence.return',
 		'presence.leave',
+		'power.ac',
 	])('keeps %s running', (event) => {
 		expect(waits({ event })).toBe(false);
 	});
@@ -62,6 +63,11 @@ describe('cueWaitsForPower', () => {
 	it('never holds an event that must run when it fires, whatever is written', () => {
 		expect(waits({ event: 'time.once', on_battery: 'hold' })).toBe(false);
 		expect(waits({ event: 'plugin.event', on_battery: 'hold' })).toBe(false);
+		// Held until power is back, it could never run on battery.
+		expect(waits({ event: 'power.battery', on_battery: 'hold' })).toBe(false);
+		expect(
+			cueWaitsForPower({ event: 'power.battery' }, { saveBattery: true, startedByCue: true })
+		).toBe(false);
 	});
 
 	it('covers agent work that a Cue run started by name, whatever its event', () => {

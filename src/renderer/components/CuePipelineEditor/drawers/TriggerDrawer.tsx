@@ -111,6 +111,20 @@ const TRIGGER_ITEMS: TriggerItem[] = [
 		color: EVENT_COLORS['presence.leave'],
 	},
 	{
+		eventType: 'power.battery',
+		label: 'On Battery',
+		description: 'This computer switches to battery',
+		icon: EVENT_ICONS['power.battery'],
+		color: EVENT_COLORS['power.battery'],
+	},
+	{
+		eventType: 'power.ac',
+		label: 'Plugged In',
+		description: 'This computer is back on mains power',
+		icon: EVENT_ICONS['power.ac'],
+		color: EVENT_COLORS['power.ac'],
+	},
+	{
 		eventType: 'webhook.received',
 		label: 'Webhook',
 		description: 'HTTP POST from any external service',

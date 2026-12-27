@@ -682,9 +682,16 @@ describe('validateSubscription - on_battery', () => {
 	});
 
 	it('refuses it on an event that never waits, where it would do nothing', () => {
-		expect(
-			errs({ name: 'once', event: 'time.once', prompt: 'x', on_battery: 'hold' }).join('\n')
-		).toMatch(/"on_battery" is not supported on "time.once"/);
+		for (const event of ['time.once', 'power.battery']) {
+			expect(errs({ name: 'x', event, prompt: 'x', on_battery: 'hold' }).join('\n')).toContain(
+				`"on_battery" is not supported on "${event}"`
+			);
+		}
+	});
+
+	it('accepts the power events with no fields of their own', () => {
+		expect(errs({ name: 'unplugged', event: 'power.battery', prompt: 'x' })).toEqual([]);
+		expect(errs({ name: 'plugged', event: 'power.ac', prompt: 'x' })).toEqual([]);
 	});
 });
 

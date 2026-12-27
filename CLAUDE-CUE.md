@@ -286,6 +286,7 @@ Every source implements the interface in `triggers/cue-trigger-source.ts`. They 
 | `github.label`                       | same                                   | same                                                     | **yes**                | **yes** (`pollNow()` on resume; SQLite-deduped)                 |
 | `task.pending`                       | `cue-task-scanner-trigger-source.ts`   | 1m default                                               | **yes** (content hash) | no                                                              |
 | `presence.return` / `presence.leave` | `cue-presence-trigger-source.ts`       | OS lock/sleep events + idle poll (15s present / 2s away) | n/a                    | no (a leave whose timer slept through its threshold is dropped) |
+| `power.battery` / `power.ac`         | `cue-power-trigger-source.ts`          | OS power events + a look each minute, settled for 2m     | n/a                    | no (a change during sleep counts at wake)                       |
 | `webhook.received`                   | `cue-webhook-trigger-source.ts`        | inbound HTTP                                             | n/a                    | no                                                              |
 | `cli.trigger`                        | (not a source; `maestro-cli` fires it) | on command                                               | n/a                    | no                                                              |
 | `plugin.event`                       | `cue-plugin-trigger-source.ts`         | plugin runtime                                           | n/a                    | no                                                              |
@@ -318,6 +319,15 @@ One process-wide `CuePresenceMonitor` serves every presence subscription. It is 
 - **An absence starts at the last input** (`now - idle`), so a lock after five idle minutes is a five-minute-old absence, and an idle stretch followed by a lock keeps the earlier start.
 - **Every sleep is remembered** (`sleptAcross`, `asleepMsBetween`), not only the last: a leave whose mark any sleep covered stays dropped, and only lateness beyond the time asleep counts against the tolerance.
 - **A settle-window drop carries the absence forward** in the trigger source (`carriedAwaySince`), so a glance in the middle of a long absence does not reset it to the glance.
+
+### Power (`cue-power-monitor.ts`)
+
+One process-wide watcher over `src/main/power-source.ts` decides when the computer has switched between battery and mains. The battery hold and the `power.battery` / `power.ac` source both read it, so the settle rule (`CUE_BATTERY_SETTLE_MS`) exists once. Rules worth knowing:
+
+- **The hold watches for as long as the engine runs**, so a YAML reload that rebuilds the sources never resets the state: a change still settling is neither lost nor reported twice.
+- **The state at the first watch is the baseline**, not a change.
+- **`countsAsOnBattery()` settles on read but never calls a listener.** A change found there is reported on the next tick, so a trigger cannot dispatch from inside `hold()`.
+- **`power.battery` is in `NEVER_HELD_EVENTS`**: held until power is back, it could never run on battery. `power.ac` is not, because a Cue run may trigger its subscription by name on battery.
 
 ## Filter operators (`cue-filter.ts`)
 

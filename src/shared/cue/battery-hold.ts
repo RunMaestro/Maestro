@@ -51,8 +51,18 @@ export const CUE_BATTERY_RELEASE_REASON = 'Power is back: starting soon.';
  *   (`grace_minutes`).
  * - `plugin.event` owes its sender a receipt for a run that was admitted, and a
  *   held event has none.
+ * - `power.battery` says that the computer is on battery now. Held until power is
+ *   back, it could only ever run when that is no longer true.
+ *
+ * `power.ac` is not here. By the time it fires the hold has ended, so nothing
+ * holds it, and a Cue run that triggers its subscription by name on battery is
+ * starting work like any other.
  */
-const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set<CueEventType>(['time.once', 'plugin.event']);
+const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set<CueEventType>([
+	'time.once',
+	'plugin.event',
+	'power.battery',
+]);
 
 /** Whether `on_battery` means anything on this event. */
 export function cueEventCanHoldOnBattery(eventType: string | undefined): boolean {
@@ -143,6 +153,7 @@ export function cueBatteryHoldItemKey(event: Pick<CueEvent, 'id' | 'type' | 'pay
 		case 'app.startup':
 		case 'presence.return':
 		case 'presence.leave':
+		case 'power.ac':
 			return '';
 		case 'github.pull_request':
 		case 'github.issue':

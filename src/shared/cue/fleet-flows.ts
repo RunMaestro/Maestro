@@ -58,6 +58,7 @@ export type CueFlowGroupKind =
 	| 'task'
 	| 'webhook'
 	| 'presence'
+	| 'power'
 	| 'startup'
 	| 'cli'
 	| 'plugin'
@@ -75,6 +76,7 @@ export const CUE_FLOW_GROUP_ORDER: readonly CueFlowGroupKind[] = [
 	'task',
 	'webhook',
 	'presence',
+	'power',
 	'startup',
 	'cli',
 	'plugin',
@@ -92,6 +94,7 @@ export const CUE_FLOW_GROUP_LABELS: Record<CueFlowGroupKind, string> = {
 	task: 'When a task is pending',
 	webhook: 'When a webhook is called',
 	presence: 'When you leave or come back',
+	power: 'When the power source changes',
 	startup: 'At app start',
 	cli: 'From the CLI',
 	plugin: 'When a plugin reports an event',
@@ -112,6 +115,8 @@ const GROUP_OF_EVENT: Record<Exclude<CueEventType, 'agent.completed'>, CueFlowGr
 	'webhook.received': 'webhook',
 	'presence.return': 'presence',
 	'presence.leave': 'presence',
+	'power.battery': 'power',
+	'power.ac': 'power',
 	'app.startup': 'startup',
 	'cli.trigger': 'cli',
 	'plugin.event': 'plugin',
@@ -289,6 +294,10 @@ export function describeCueFlowTrigger(fleetSub: CueFleetSubscription): {
 				trigger: 'You step away',
 				...(sub.away_minutes ? { detail: `for ${sub.away_minutes}m` } : {}),
 			};
+		case 'power.battery':
+			return { trigger: 'Switched to battery' };
+		case 'power.ac':
+			return { trigger: 'Plugged in' };
 		case 'app.startup':
 			return { trigger: 'At app start' };
 		case 'cli.trigger':

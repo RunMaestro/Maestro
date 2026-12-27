@@ -6,6 +6,7 @@
  */
 
 import {
+	BatteryMedium,
 	Clock,
 	FileText,
 	Zap,
@@ -14,6 +15,7 @@ import {
 	Tag,
 	CheckSquare,
 	ListChecks,
+	PlugZap,
 	Power,
 	Terminal,
 	UserCheck,
@@ -39,6 +41,8 @@ export const EVENT_ICONS: Record<CueEventType, typeof Clock> = {
 	'cli.trigger': Terminal,
 	'presence.return': UserCheck,
 	'presence.leave': UserX,
+	'power.battery': BatteryMedium,
+	'power.ac': PlugZap,
 	'webhook.received': Webhook,
 	'plugin.event': Webhook,
 };
@@ -100,6 +104,8 @@ All labels: {{CUE_GH_LABELS}}
 	'presence.return':
 		'The user is back after {{CUE_AWAY_MINUTES}} minutes away (since {{CUE_AWAY_SINCE}}).\n\n',
 	'presence.leave': 'The user stepped away at {{CUE_AWAY_SINCE}} ({{CUE_PRESENCE_REASON}}).\n\n',
+	'power.battery': 'This computer switched to battery at {{CUE_POWER_CHANGED_AT}}.\n\n',
+	'power.ac': 'This computer was plugged in at {{CUE_POWER_CHANGED_AT}}.\n\n',
 };
 
 /**
@@ -127,6 +133,8 @@ export const EVENT_COLORS: Record<CueEventType, string> = {
 	'cli.trigger': '#64748b',
 	'presence.return': '#84cc16',
 	'presence.leave': '#f43f5e',
+	'power.battery': '#eab308',
+	'power.ac': '#0ea5e9',
 	'webhook.received': '#ec4899',
 	'plugin.event': '#22c55e',
 };
