@@ -39,8 +39,18 @@ export function isUnderPathPrefix(path: string, prefix: string): boolean {
 	return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** The one answer for anything outside the known prefixes. */
+/**
+ * The one answer for anything outside the known prefixes. A WebSocket upgrade is
+ * refused with it too. Node gives up a socket when it hands over an upgrade, and
+ * the WebSocket plugin only closes sockets its own later hook has seen, so that
+ * one is closed here. Left open, it would also block `server.close()`.
+ */
 export function redirectToWebsite(reply: FastifyReply): FastifyReply {
+	const { headers, socket } = reply.request.raw;
+	if (headers.upgrade) {
+		reply.raw.shouldKeepAlive = false;
+		reply.raw.once('finish', () => socket.destroySoon());
+	}
 	return reply
 		.header('Referrer-Policy', 'no-referrer')
 		.header('Cache-Control', 'no-store')
