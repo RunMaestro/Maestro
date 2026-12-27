@@ -52,12 +52,13 @@ export function useUsageDashboardKeyboard({
 	);
 
 	const navigateToSection = useCallback(
-		(sectionId: SectionId) => {
+		(sectionId: SectionId, block: ScrollLogicalPosition = 'nearest') => {
 			setFocusedSection(sectionId);
 			const sectionEl = sectionRefs.current.get(sectionId);
 			if (sectionEl) {
-				sectionEl.focus();
-				sectionEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+				// Focus would jump there first and leave nothing to scroll smoothly.
+				sectionEl.focus({ preventScroll: true });
+				sectionEl.scrollIntoView({ behavior: 'smooth', block });
 			}
 		},
 		[sectionRefs, setFocusedSection]
@@ -139,6 +140,7 @@ export function useUsageDashboardKeyboard({
 	return {
 		handleTabKeyDown,
 		handleSectionKeyDown,
+		navigateToSection,
 		setSectionRef,
 	};
 }

@@ -63,7 +63,8 @@ import {
 	focusAiTabInSession,
 	groupFocusFields,
 } from '../../utils/tabHelpers';
-import { useStuckTabSignature, useTabHasActiveOutage } from '../../stores/retryStore';
+import { useStuckTabSignature } from '../../stores/retryStore';
+import { useTabRetrying } from '../../hooks/agent/useTabRetrying';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { MAIN_PANEL_MIN_WIDTH } from '../../utils/sidePanelFit';
 import { useModalStore } from '../../stores/modalStore';
@@ -456,7 +457,7 @@ export const MainPanel = React.memo(
 			return session && lastDefaultModel(sessions, session);
 		}, [studio, activeSession?.id, activeSession?.toolType, activeTab?.id]);
 		const activeTabError = activeTab?.agentError;
-		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
+		const activeTabRetrying = useTabRetrying(activeSession?.id ?? '', activeTab?.id ?? '');
 		const retryFailedMessage = useCallback(() => {
 			if (activeSession?.id && activeTab?.id) resendFailedMessage(activeSession.id, activeTab.id);
 		}, [activeSession?.id, activeTab?.id]);

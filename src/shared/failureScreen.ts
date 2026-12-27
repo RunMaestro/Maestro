@@ -57,6 +57,11 @@ export function withoutResendAdvice(message: string): string {
 	return withoutFailureScreen(message).replace(RESEND_ADVICE, '');
 }
 
+/** `message` as a surface shows it while a retry, here or on a hosted agent's host, will send it. */
+export function retryingErrorText(message: string): string {
+	return `${withoutResendAdvice(message)} Maestro is retrying it for you.`;
+}
+
 /** Characters of an error message an inline surface (banner, toast, tooltip) shows at most. */
 export const INLINE_ERROR_MAX_CHARS = 280;
 

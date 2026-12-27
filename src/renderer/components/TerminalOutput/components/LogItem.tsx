@@ -652,7 +652,12 @@ const LogItemInner = memo(
 					logId={log.id}
 					contentVisibility={OFFSCREEN_ROW_120}
 				>
-					<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
+					<RetryStatusCard
+						outageId={log.retryOutageId}
+						theme={theme}
+						fallbackText={log.text}
+						sessionId={sessionId}
+					/>
 				</LogCardRow>
 			);
 		}

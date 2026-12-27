@@ -13,16 +13,20 @@ export interface DashboardSectionNavContextValue {
 	focusedSection: SectionId | null;
 	setSectionRef: (sectionId: SectionId) => (el: HTMLDivElement | null) => void;
 	handleSectionKeyDown: (event: KeyboardEvent<HTMLDivElement>, sectionId: SectionId) => void;
+	/** Focus a section and scroll to it. `block` is where it lands; default `nearest`. */
+	navigateToSection: (sectionId: SectionId, block?: ScrollLogicalPosition) => void;
 	theme?: Theme;
 }
 
 const NO_SECTION_REF = () => () => {};
 const NO_SECTION_KEYS = () => {};
+const NO_SECTION_NAVIGATION = () => {};
 
 const DEFAULT_SECTION_NAV: DashboardSectionNavContextValue = {
 	focusedSection: null,
 	setSectionRef: NO_SECTION_REF,
 	handleSectionKeyDown: NO_SECTION_KEYS,
+	navigateToSection: NO_SECTION_NAVIGATION,
 };
 
 export const DashboardSectionNavContext =

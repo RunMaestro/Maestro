@@ -12,7 +12,7 @@ import { activeStatusHalo, getConnectingColor } from '../../utils/theme';
 import { AITabOverlayMenu } from './AITabOverlayMenu';
 import { TabChipShell } from './TabChipShell';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
-import { useTabHasActiveOutage } from '../../stores/retryStore';
+import { useTabRetrying } from '../../hooks/agent/useTabRetrying';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -148,7 +148,7 @@ export const AITab = memo(function AITab({
 	const [showCopied, setShowCopied] = useState<'sessionId' | 'deepLink' | false>(false);
 	const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// Agent Resilience: pulsing orange dot when this tab is stuck auto-retrying.
-	const hasActiveOutage = useTabHasActiveOutage(sessionId ?? '', tabId);
+	const hasActiveOutage = useTabRetrying(sessionId ?? '', tabId);
 
 	useEffect(() => {
 		return () => {
