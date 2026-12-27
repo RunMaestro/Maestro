@@ -15,6 +15,13 @@ const CHAIN_COUNTER_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CHAIN_COUNTERS = 10_000;
 const MAX_RATE_LIMIT_BONUS_KEYS = 10_000;
 
+/** How often one chain has run, and the cap it was last checked against. */
+interface ChainRunCounter {
+	count: number;
+	updatedAt: number;
+	max: number;
+}
+
 export const DEFAULT_MAX_CHAIN_RUNS = 25;
 export const DEFAULT_MAX_RUNS_PER_HOUR = 120;
 export const DEFAULT_CIRCUIT_BREAKER_FAILURES = 5;
@@ -181,7 +188,7 @@ function addTimedGrant(
 
 export class CueRuntimeGuards {
 	private readonly isWaiverActive?: (waiverId: string) => boolean;
-	private readonly chainRuns = new Map<string, { count: number; updatedAt: number }>();
+	private readonly chainRuns = new Map<string, ChainRunCounter>();
 	private readonly chainRunBonus = new Map<string, number>();
 	private readonly hourlyStarts = new Map<string, number[]>();
 	private readonly rateLimitBonus = new Map<string, TimedGrant[]>();
@@ -246,18 +253,24 @@ export class CueRuntimeGuards {
 					reason: `Chain "${chainRootId}" reached max_chain_runs (${effectiveMax}) - pausing further dispatches`,
 				};
 			}
-			this.chainRuns.set(chainRootId, { count: existing.count + 1, updatedAt: now });
+			this.chainRuns.set(chainRootId, {
+				count: existing.count + 1,
+				updatedAt: now,
+				max: maxChainRuns,
+			});
 			return { allowed: true };
 		}
 		if (existing) {
 			this.chainRuns.delete(chainRootId);
 		}
 
-		// New chain: prune expired entries only. Never evict a live counter to
-		// admit a new chain (fail closed if capacity is full of live counters).
+		// New chain: make room by dropping expired counters, then the oldest chain
+		// that ran once. A busy fleet starts more than 10,000 one-run chains a day
+		// (every heartbeat is one), and those must not refuse new work. A chain that
+		// ran again, or that is at its cap, is never dropped.
 		if (this.chainRuns.size >= MAX_CHAIN_COUNTERS) {
 			this.pruneExpiredChains(now);
-			if (this.chainRuns.size >= MAX_CHAIN_COUNTERS) {
+			if (this.chainRuns.size >= MAX_CHAIN_COUNTERS && !this.evictOldestSingleRunChain()) {
 				return {
 					allowed: false,
 					code: 'MAX_CHAIN_RUNS',
@@ -265,7 +278,7 @@ export class CueRuntimeGuards {
 				};
 			}
 		}
-		this.chainRuns.set(chainRootId, { count: 1, updatedAt: now });
+		this.chainRuns.set(chainRootId, { count: 1, updatedAt: now, max: maxChainRuns });
 		return { allowed: true };
 	}
 
@@ -277,7 +290,7 @@ export class CueRuntimeGuards {
 		if (existing.count <= 1) {
 			this.chainRuns.delete(chainRootId);
 		} else {
-			this.chainRuns.set(chainRootId, { count: existing.count - 1, updatedAt: existing.updatedAt });
+			this.chainRuns.set(chainRootId, { ...existing, count: existing.count - 1 });
 		}
 	}
 
@@ -290,6 +303,22 @@ export class CueRuntimeGuards {
 
 	getChainRunCount(chainRootId: string): number {
 		return this.chainRuns.get(chainRootId)?.count ?? 0;
+	}
+
+	/**
+	 * Drop the oldest chain that ran once and is below its cap. If that chain runs
+	 * again it is counted from 1, so the cap is late by one run at most. Returns
+	 * false when every counter belongs to a chain that ran more than once.
+	 */
+	private evictOldestSingleRunChain(): boolean {
+		for (const [key, entry] of this.chainRuns) {
+			if (entry.count === 1 && entry.max > 1) {
+				this.chainRuns.delete(key);
+				this.chainRunBonus.delete(key);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private pruneExpiredChains(now: number): void {

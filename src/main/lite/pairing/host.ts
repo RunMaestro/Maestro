@@ -489,6 +489,18 @@ export class PairingHost {
 	): boolean {
 		return this.evaluateRequestPolicy(authority, address, localAddress) === true;
 	}
+	/**
+	 * Whether this host answers at all on the connection the request came in on. Wider than
+	 * isPublishedRequest(): a peer missing from a refreshing Tailscale list still gets the
+	 * retryable refusal, so its paired device does not take a short gap for a revocation.
+	 */
+	servesConnection(
+		authority: string | undefined,
+		address?: string,
+		localAddress?: string
+	): boolean {
+		return this.evaluateRequestPolicy(authority, address, localAddress) !== false;
+	}
 	resolveDevice(
 		credential: unknown,
 		authority: string | undefined,

@@ -13,6 +13,7 @@
  */
 
 import * as fs from 'fs';
+import { isWindowsBusyRefusal } from '../crossProcessLock';
 import { trimJsonlToFit, PIANOLA_DECISION_RECORD_MAX_BYTES } from './storage';
 
 /** Conservative lower bound on a serialized decision-record line (the id, two
@@ -33,6 +34,15 @@ export function appendDecisionLine(filePath: string, line: string): void {
 	fs.appendFileSync(filePath, line, 'utf-8');
 }
 
+/**
+ * Whether a failed `wx` create means the lock is taken. Windows also refuses the open while
+ * the last holder's unlink is finishing. A failed write is not contention: that lock is ours.
+ */
+export function isLockTaken(error: unknown): boolean {
+	const { code, syscall } = error as NodeJS.ErrnoException;
+	return code === 'EEXIST' || (syscall === 'open' && isWindowsBusyRefusal(error));
+}
+
 /** Take the compaction lock. Returns a unique owner token on success (passed back
  * to releaseLock), or null when another process holds it. */
 function acquireLock(lockPath: string): string | null {
@@ -44,7 +54,7 @@ function acquireLock(lockPath: string): string | null {
 	} catch (error) {
 		// Standalone compaction is best effort. Only the canonical store's lock
 		// acquisition reclaims dead owners; a slow live mutation is never stolen.
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+		if (isLockTaken(error)) return null;
 		throw error;
 	}
 }

@@ -51,7 +51,7 @@ import {
 	type PianolaPlan,
 	type PianolaSupervisedTarget,
 } from './storage';
-import { appendDecisionLine, compactDecisionLog } from './decision-log';
+import { appendDecisionLine, compactDecisionLog, isLockTaken } from './decision-log';
 import type { PianolaRule } from './types';
 import {
 	validatePianolaScopeCheckpoint,
@@ -60,7 +60,7 @@ import {
 import { isPianolaScopeId } from './pianola-scope';
 import { canonicalJson } from '../canonicalJson';
 import { isWindows } from '../platformDetection';
-import { retryWhileFileIsOpen } from '../crossProcessLock';
+import { isWindowsBusyRefusal, retryWhileFileIsOpen } from '../crossProcessLock';
 import type { PianolaProgram, PianolaAsk } from './pianola-programs';
 import {
 	validateProgramLoopMemo,
@@ -520,25 +520,31 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 		label: string,
 		waitForTurn = false,
 		immediate = false
-	): Generator<void, (renew?: boolean) => void> {
+	): Generator<unknown, (renew?: boolean) => void> {
 		const lock = filePath(name) + '.lock';
 		fs.mkdirSync(path.dirname(lock), { recursive: true });
 		const token = process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2);
 		let observedMtime: number | undefined;
 		let deadline = Date.now() + (waitForTurn ? ASKS_LOCK_STALE_MS : ASKS_LOCK_TIMEOUT_MS);
+		// Windows refusing the last attempt with something other than "it exists".
+		let refusal: unknown;
 		while (true) {
-			if (!waitForTurn && Date.now() >= deadline)
-				throw new Error(`Timed out waiting for Pianola ${label} lock`);
+			if ((!waitForTurn || refusal) && Date.now() >= deadline)
+				// Still refused at the deadline: a permission problem, so say that.
+				throw refusal ?? new Error(`Timed out waiting for Pianola ${label} lock`);
+			refusal = undefined;
 			try {
 				fs.writeFileSync(lock, token, { flag: 'wx' });
 				break;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+				if (!isLockTaken(error)) throw error;
+				if (isWindowsBusyRefusal(error)) refusal = error;
 			}
 			if (immediate) {
-				yield;
+				yield refusal;
 				return () => {};
 			}
+			let moved = false;
 			try {
 				const mtime = fs.statSync(lock).mtimeMs;
 				if (waitForTurn) {
@@ -565,6 +571,7 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					if (!alive) {
 						const stale = lock + '.' + token + '.stale';
 						fs.renameSync(lock, stale);
+						moved = true;
 						const movedToken = fs.readFileSync(stale, 'utf8');
 						if (movedToken !== observedToken || ownerAlive(movedToken)) {
 							try {
@@ -582,8 +589,10 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 					}
 				}
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-				throw error;
+				if (!moved && isWindowsBusyRefusal(error)) refusal = error;
+				else if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				// A refused open pauses even when the file is gone, so it cannot spin.
+				if (!refusal) continue;
 			}
 			yield;
 		}
@@ -620,7 +629,11 @@ export function createPianolaFsStore(config: PianolaFsStoreConfig): PianolaFsSto
 		while (!attempt.done) {
 			if (immediate) {
 				acquisition.return(() => {});
-				throw new Error(`Pianola ${label} lock busy; no mutation admitted, reread before retrying`);
+				const busy = new Error(
+					`Pianola ${label} lock busy; no mutation admitted, reread before retrying`
+				);
+				// One attempt cannot tell a busy file from a permission problem: keep the reason.
+				throw attempt.value ? Object.assign(busy, { cause: attempt.value }) : busy;
 			}
 			Atomics.wait(lockWait, 0, 0, 10);
 			attempt = acquisition.next();
