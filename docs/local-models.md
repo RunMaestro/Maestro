@@ -369,7 +369,7 @@ A model can do most of the work and decline one step in plain words. The provide
 
 If one was, a card under the reply names the step. Nothing is deleted and nothing is sent. **Ask ...** opens a preview of the exact text the Refusal model gets, with secrets removed, and **Send** sends it. The message asks for that step alone and says the rest is done, so finished work is not repeated.
 
-- **The check runs on this computer only.** It needs a downloaded model, or a model your own Ollama or LM Studio runs here. With a cloud model, a server on another machine, or no model at all, no card is shown. The reason is in the log.
+- **The check runs only on your own computers.** It needs a downloaded model, a model your own Ollama or LM Studio runs here, or a model on the [Maestro Pool](#maestro-pool). With a cloud model, any other server on another machine, or no model at all, no card is shown. The reason is in the log.
 - **There is no length limit on the reply.** Declined steps turn up in long replies too. What the model reads is limited instead.
 - **It is a judgment, so some cards are wrong.** Dismiss those. Nothing happens until you click.
 - **The phrases are English.** A refusal in another language gets no card.
@@ -405,7 +405,7 @@ maestro-cli tab refusals dismiss [step-id]
 | Computer History digests        | Two    | Text generation                    | Housekeeping model | Writes the 15-minute digests and 6-hour roll-ups of [Computer History](./computer-history#digests-optional) while its digest source is the local model.                            |
 | Director's Notes                | Two    | Text generation                    | Agent model        | Writes the [Director's Notes](./director-notes#ai-overview) AI Overview synopsis while its **Written by** setting is the local model.                                              |
 | Auto Drive                      | Two    | Text generation                    | Housekeeping model | Reads a finished turn against the agent's [Auto Drive](./general-usage#auto-drive) instructions and answers it for you when they say how. An agent can name its own model instead. |
-| Refusal check                   | Two    | Text generation                    | Housekeeping model | Reads a reply that looks like it declined a step and says which one, for the [offer to ask the Refusal model](#a-step-declined-inside-a-reply). Runs on this computer only.        |
+| Refusal check                   | Two    | Text generation                    | Housekeeping model | Reads a reply that looks like it declined a step and says which one, for the [offer to ask the Refusal model](#a-step-declined-inside-a-reply). Runs only on your own computers.   |
 | Delegation summaries            | Two    | Text generation                    | Housekeeping model | Writes the [card that closes a chat's hand-offs](./agent-delegation#the-closing-summary) to other agents: who was involved, what each got done, and what still needs you.          |
 | Local judge                     | One    | Text generation                    | Off                | The text model the System One local judge answers on: yes or no, pick one, or rate on a rubric. Its answers are not calibrated.                                                    |
 
@@ -1079,7 +1079,7 @@ The card is on **Models -> Sources**, below the model server. Sharing is off unt
 
 Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
 
-- **Which tasks.** Tab naming, Summaries, Git drafts, Computer History digests, Director's Notes and Delegation summaries. Screens, gates, judgments, embeddings, speech and agents never use the pool. Neither does a Model Map slot.
+- **Which tasks.** Tab naming, Summaries, Git drafts, Computer History digests, Director's Notes, Auto Drive, Refusal check and Delegation summaries. Auto Drive and Refusal check read an agent's reply, so that text goes to the computer that runs them. Screens, gates, judgments, embeddings, speech and agents never use the pool. Neither does a Model Map slot.
 - **The same model, always.** You choose one Library text model, and only a computer with the same file runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
 - **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests wait for power instead (see below).
 - **A shared computer comes first for its owner.** It takes no new job while a task its owner started is running, and at most two at a time. It takes no job on battery. A job already running when the plug is pulled finishes.

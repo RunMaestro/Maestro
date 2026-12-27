@@ -4538,9 +4538,9 @@ Agents do not run on the pool, and one request never spreads over two machines.
 
 The battery hold covers Computer History digests and the semantic index. A held digest stays in the
 scheduler's queue, whose cap of 24 is six hours of them. That includes one a member offered to take
-and then refused: background pool work that comes home on battery fails as `held-on-battery`
-(`text-gen.ts`), and the scheduler puts it back. Director's Notes is not held: a person waits
-for it.
+and then refused: pool work sent with `waitsForPower` that comes home on battery fails as
+`held-on-battery` (`text-gen.ts`), and the scheduler puts it back. No other task sends it. Director's
+Notes is not held: a person waits for it. A refusal check is not held either: nothing asks it again.
 
 ## Curated text models and load checks
 

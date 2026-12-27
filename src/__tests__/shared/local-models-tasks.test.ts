@@ -1172,10 +1172,12 @@ describe('the Maestro Pool as a source', () => {
 		);
 		expect([...allowed].sort()).toEqual(
 			[
+				'auto-drive',
 				'delegation-summary',
 				'directors-notes',
 				'git-drafts',
 				'history-digests',
+				'refusal-check',
 				'tab-naming',
 				'tab-summary',
 			].sort()

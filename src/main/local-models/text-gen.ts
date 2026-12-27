@@ -105,8 +105,8 @@ export interface GenerateTextRequest {
 	 * model server and other servers run at the context they were started with.
 	 */
 	contextTokens?: number;
-	/** Nobody is waiting: on the Maestro Pool it waits for power rather than run here on battery. */
-	background?: boolean;
+	/** It can run hours late: on the Maestro Pool it waits for power rather than run here on battery. */
+	waitsForPower?: boolean;
 }
 
 export interface GenerateTextResult {
@@ -184,11 +184,11 @@ export async function generateText(request: GenerateTextRequest): Promise<Genera
 		}
 	} else if (source.endpointId === POOL_ENDPOINT_ID) {
 		// Here or on another of the user's machines, always on this exact model.
-		const { source: _pool, background, ...work } = request;
+		const { source: _pool, waitsForPower, ...work } = request;
 		const here = { type: 'local', modelId: source.model } as const;
 		reply = await runOnPool({ ...work, temperature, model: source.model }, async () => {
-			// A member offered to take it and then did not. Work nobody waits for still holds.
-			if (background) throwIfHeldOnBattery(here, CONSUMER_ID);
+			// A member offered to take it and then did not. Work that can wait still holds.
+			if (waitsForPower) throwIfHeldOnBattery(here, CONSUMER_ID);
 			return generateText({ ...work, source: here });
 		});
 	} else {

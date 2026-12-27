@@ -145,6 +145,12 @@ export interface LocalTaskInput extends LocalTaskAttribution {
 	 */
 	background?: boolean;
 	/**
+	 * The caller runs this again later when it is held on battery (a Computer
+	 * History digest). Without it a pool job that finds no other computer runs
+	 * here. In-process callers only.
+	 */
+	waitsForPower?: boolean;
+	/**
 	 * In-process callers only: run on this instead of the task's assignment. An
 	 * agent that names its own Auto Drive model sets it. A Model Map slot is
 	 * resolved the way a stored assignment is.
@@ -287,7 +293,7 @@ export async function runLocalTask(
 				...(input.jsonSchema ? { jsonSchema: input.jsonSchema } : {}),
 				...(input.signal ? { signal: input.signal } : {}),
 				...(input.contextTokens !== undefined ? { contextTokens: input.contextTokens } : {}),
-				...(input.background === true ? { background: true } : {}),
+				...(input.waitsForPower === true ? { waitsForPower: true } : {}),
 			}),
 		{
 			agentId: input.agentId,

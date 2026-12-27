@@ -262,8 +262,9 @@ export interface LocalModelTaskDefinition {
 	readonly alsoNeeds?: readonly LocalModelTaskNeed[];
 	/**
 	 * Whether the task may run on the Maestro Pool, so its text may go to another
-	 * of the user's computers. Only a task that writes text and can stand a slow
-	 * answer: never a screen, a gate, a judgment, or one that blocks a turn.
+	 * of the user's computers. Only a text task that can stand a slow answer and
+	 * that runs after a turn or on request: never a screen, a gate, or one that
+	 * a turn waits on before it starts.
 	 */
 	readonly runsOnPool?: true;
 	/**
@@ -609,6 +610,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'auto-drive': defineTask({
 			id: 'auto-drive',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Auto Drive',
 			description:
 				"Reads the end of a turn against an agent's Auto Drive instructions and answers for you, or leaves it. An agent can name a model of its own in its settings.",
@@ -620,9 +622,10 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'refusal-check': defineTask({
 			id: 'refusal-check',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Refusal check',
 			description:
-				'Reads a finished reply that looks like it declined a step, and offers to ask the Refusal model for that step. Used while Side-step refusals is on. Runs only on a model on this machine.',
+				'Reads a finished reply that looks like it declined a step, and offers to ask the Refusal model for that step. Used while Side-step refusals is on. Runs only on a model on this machine, or on another of your own through the Maestro Pool.',
 			needs: 'text-gen',
 			// No agent path: a reply can hold private data, so a provider slot means off.
 			allowsModelMap: true,

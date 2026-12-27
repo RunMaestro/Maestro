@@ -294,7 +294,7 @@ describe('createHistoryDigestWriter: the verdicts', () => {
 		expect(result).toMatchObject({ success: true, answer: '- done' });
 		expect(router.runLocalTask).toHaveBeenCalledWith(
 			'history-digests',
-			expect.objectContaining({ background: true })
+			expect.objectContaining({ background: true, waitsForPower: true })
 		);
 	});
 });

@@ -1,6 +1,6 @@
 /**
  * Tests for src/main/refusal-check/evaluate.ts: which replies reach a model,
- * that the model is on this machine, and that anything short of a verdict shows
+ * that the model is on one of the user's machines, and that anything short of a verdict shows
  * the user nothing.
  */
 
@@ -96,6 +96,7 @@ describe('checkReplyForRefusal', () => {
 		['a server on another machine', 'lan', 'qwen3', false],
 		['a cloud model behind the local Ollama', 'here', 'deepseek-v4.1-flash:cloud', false],
 		['a model the local Ollama runs', 'here', 'qwen3', true],
+		["a model on the user's own machines through the pool", 'maestro-pool', 'qwen3', true],
 	])('%s', async (_name, endpointId, model, asked) => {
 		source.current = { type: 'endpoint', endpointId, model };
 		const verdict = await check();

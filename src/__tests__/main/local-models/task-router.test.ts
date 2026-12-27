@@ -1106,11 +1106,21 @@ describe('interactive call tracking', () => {
 
 		const running = runLocalTask('history-digests', { prompt: 'a window', background: true });
 		expect(isInteractiveLocalTaskRunning()).toBe(false);
-		// The text layer needs the flag: on the pool, this work waits for power.
-		expect(generate.generateText.mock.calls[0][0]).toHaveProperty('background', true);
 
 		call.resolve(okReply(LOCAL));
 		await expect(running).resolves.toMatchObject({ status: 'ok' });
+	});
+
+	it('holds work for power only when the caller will run it again', async () => {
+		assign('history-digests', LOCAL);
+		generate.generateText.mockReset().mockResolvedValue(okReply(LOCAL));
+
+		await runLocalTask('history-digests', { prompt: 'a window', background: true });
+		await runLocalTask('history-digests', { prompt: 'a window', waitsForPower: true });
+
+		const [background, retried] = generate.generateText.mock.calls.map(([request]) => request);
+		expect(background).not.toHaveProperty('waitsForPower');
+		expect(retried).toHaveProperty('waitsForPower', true);
 	});
 
 	it('releases the count when the call fails', async () => {

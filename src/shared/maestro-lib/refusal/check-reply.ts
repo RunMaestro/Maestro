@@ -5,7 +5,8 @@
  * question to the `refusal-check` Local Models task about the text around a hit.
  *
  * The reply can hold anything the user works on, so the question never leaves
- * this machine. A source that would send it elsewhere is not asked, and a source
+ * the user's own machines: this one, or a Maestro Pool member the user added. A
+ * source that would send it elsewhere is not asked, and a source
  * that cannot answer is not replaced: the verdict is `unavailable`, which shows
  * the user nothing. Every stage is logged under the `Refusal` context, so a
  * refusal nobody was offered can be traced to the stage that let it go. The log
@@ -39,8 +40,8 @@ export interface RefusalCheckRequest {
 
 /** The model that judges a reply, which the host lends. */
 export interface RefusalCheckModel {
-	/** Why the assigned source may not read a reply, or null when it stays on this machine. */
-	leavesThisMachine(): string | null;
+	/** Why the assigned source may not read a reply, or null when it stays on the user's own machines. */
+	leavesOwnMachines(): string | null;
 	/** One JSON answer from the source the `refusal-check` task runs on. */
 	answer(
 		request: Omit<HelperAnswerRequest, 'launch' | 'launchFeature' | 'assignment'>
@@ -69,7 +70,7 @@ export async function checkReplyForRefusal(
 	};
 
 	if (hits.length === 0) return settle({ status: 'clear', reason: 'no-pattern' });
-	const away = model.leavesThisMachine();
+	const away = model.leavesOwnMachines();
 	if (away) return settle({ status: 'unavailable', reason: away });
 
 	const answer = await model.answer({

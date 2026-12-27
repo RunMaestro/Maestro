@@ -1,7 +1,7 @@
 /**
- * A pool job that comes home on battery. The promise under test: background work
- * waits for power even when a member offered to take it and then did not, and a
- * task a person started still runs here.
+ * A pool job that comes home on battery. The promise under test: work that can
+ * run hours late waits for power even when a member offered to take it and then
+ * did not, and every other task still runs here.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,12 +29,12 @@ vi.mock('../../../main/local-models/endpoint-client', () => ({ endpointChat: sta
 import { generateText } from '../../../main/local-models/text-gen';
 import { QWEN3_1_7B_ID } from '../../../shared/local-models/model-catalog';
 
-const run = (background?: boolean) =>
+const run = (waitsForPower?: boolean) =>
 	generateText({
 		source: { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID },
 		prompt: 'digest this',
 		maxTokens: 8,
-		background,
+		waitsForPower,
 	});
 
 beforeEach(() => {
@@ -43,17 +43,17 @@ beforeEach(() => {
 });
 
 describe('a pool job that comes home', () => {
-	it('waits when nobody is waiting for it and this computer is on battery', async () => {
+	it('waits when it can run later and this computer is on battery', async () => {
 		await expect(run(true)).rejects.toMatchObject({ code: 'held-on-battery' });
 		expect(state.local).not.toHaveBeenCalled();
 	});
 
 	it.each([
-		['a person started it', {}, undefined],
+		['it cannot run later', {}, undefined],
 		['there is power again', { battery: false }, true],
 		['the hold is off', { hold: false }, true],
-	])('runs here when %s', async (_name, change, background) => {
+	])('runs here when %s', async (_name, change, waitsForPower) => {
 		Object.assign(state, change);
-		await expect(run(background)).resolves.toMatchObject({ text: 'from here' });
+		await expect(run(waitsForPower)).resolves.toMatchObject({ text: 'from here' });
 	});
 });

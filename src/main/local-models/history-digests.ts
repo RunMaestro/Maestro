@@ -262,6 +262,7 @@ export function createHistoryDigestWriter(
 			maxTokens,
 			contextTokens: budget.contextTokens,
 			background: true,
+			waitsForPower: true,
 			signal: AbortSignal.timeout(DIGEST_CALL_TIMEOUT_MS),
 		});
 		switch (verdict.status) {

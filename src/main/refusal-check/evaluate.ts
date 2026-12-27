@@ -2,6 +2,7 @@
 
 import { endpointModelRunsHere, findLocalModelEndpoint } from '../../shared/local-models/endpoints';
 import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
+import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import { resolveLocalModelAssignment } from '../../shared/local-models/tasks';
 import {
 	checkReplyForRefusal as checkReply,
@@ -16,19 +17,22 @@ import { getPrompt } from '../prompt-manager';
 
 export type { RefusalCheckRequest };
 
-function leavesThisMachine(): string | null {
+/** Built in, and on the user's own machines: this one, or a pool member they added. */
+const OWN_ENDPOINT_IDS: ReadonlySet<string> = new Set([MODEL_SERVER_ENDPOINT_ID, POOL_ENDPOINT_ID]);
+
+function leavesOwnMachines(): string | null {
 	const source = sourceForAssignment(
 		resolveLocalModelAssignment(readLocalModelAssignments(), REFUSAL_CHECK_TASK_ID)
 	);
-	if (source?.type !== 'endpoint' || source.endpointId === MODEL_SERVER_ENDPOINT_ID) return null;
+	if (source?.type !== 'endpoint' || OWN_ENDPOINT_IDS.has(source.endpointId)) return null;
 	const found = findLocalModelEndpoint(getConfiguredLocalModelEndpoints(), source.endpointId);
 	// A missing or disabled endpoint is the router's to report.
 	if (!found.ok || endpointModelRunsHere(found.endpoint, source.model)) return null;
-	return `${source.model} does not run on this machine, and a reply is only checked by a model that does.`;
+	return `${source.model} does not run on this machine or the Maestro Pool, and a reply is only checked by a model that does.`;
 }
 
 const model: RefusalCheckModel = {
-	leavesThisMachine,
+	leavesOwnMachines,
 	answer: async (request) => {
 		const answer = await answerLocally(request);
 		// The task has no agent path, so a provider slot already resolved to `off`.
