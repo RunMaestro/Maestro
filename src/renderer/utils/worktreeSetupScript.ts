@@ -28,6 +28,8 @@ interface RunWorktreeSetupScriptArgs {
 	baseBranch?: string;
 	/** SSH remote to run the script on, for remote worktrees */
 	sshRemoteId?: string;
+	/** Say nothing when the script succeeds. A failure still shows. */
+	quiet?: boolean;
 }
 
 /**
@@ -86,6 +88,7 @@ export async function runWorktreeSetupScript({
 	branchName,
 	baseBranch,
 	sshRemoteId,
+	quiet,
 }: RunWorktreeSetupScriptArgs): Promise<boolean> {
 	const owner = parentSession ?? findParentSessionByRepoPath(mainRepoPath);
 	const script = owner?.worktreeConfig?.setupScript?.trim();
@@ -109,11 +112,13 @@ export async function runWorktreeSetupScript({
 			return false;
 		}
 
-		notifyToast({
-			type: 'success',
-			title: 'Worktree Setup Complete',
-			message: `Setup script finished for ${branchName}`,
-		});
+		if (!quiet) {
+			notifyToast({
+				type: 'success',
+				title: 'Worktree Setup Complete',
+				message: `Setup script finished for ${branchName}`,
+			});
+		}
 		return true;
 	} catch (err) {
 		notifyToast({

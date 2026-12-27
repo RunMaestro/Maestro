@@ -6,8 +6,11 @@
  * at once, the same on a desktop host and a headless one. A client that does not know the type
  * ignores it.
  *
- * Only a client admitted by the CLI secret reads the frame (a Federation client, `maestro-cli`),
- * so it goes to those clients alone: a browser, a phone over the tunnel, never gets it. A client
+ * A typed socket subscribed to the agent (a phone client) gets the whole list without images, as
+ * its `list_queue` answers by default, so no image crosses the tunnel unasked. Every frame says
+ * `readOnly` only when the sender chose it; `list_queue` also says the tab's. A web-desktop
+ * browser never gets the frame. The rest is for the clients admitted by the CLI secret (a
+ * Federation client, `maestro-cli`), which get it for every agent with its images. Such a client
  * that said at connect it reads queue CHANGES (`QUEUE_CHANGES_QUERY_PARAM`, M28) gets the change
  * only: the waiting ids in order and the items new or changed since the agent's last frame, with
  * their images (`QueueChangesFrame`), so an item's images go once. Any other client (an older
@@ -19,6 +22,7 @@
 import { canonicalJson } from '../../shared/canonicalJson';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import type { QueueExit } from '../../shared/maestro-lib/client/types';
+import type { PushFrame } from '../../shared/typedProtocol';
 import {
 	desktopQueueChanges,
 	type QueueChangesFrame,
@@ -41,10 +45,11 @@ export type CliAudience = 'queue-changes' | 'whole-queue';
 /** The part of the web server the broadcast uses. */
 export interface QueueChangeBroadcaster {
 	/** To the clients admitted by the CLI secret only (no browser reads it), or one audience of them. */
-	broadcastToCliClients(message: object, audience?: CliAudience): void;
-	getWebClientCount(): number;
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void;
+	/** To the agent's subscribers that are not `broadcastToCliClients()` clients. */
+	broadcastToTypedSubscribers(sessionId: string, message: PushFrame): void;
 	/** How many open clients the CLI secret admitted are in each audience. */
-	getCliClientCounts?(): Record<CliAudience, number>;
+	getCliClientCounts(): Record<CliAudience, number>;
 }
 
 /** One agent's frames go out in the order of its writes, though each inlines its images first. */
@@ -97,14 +102,18 @@ async function changesFrames(
 }
 
 /**
- * Tell the Federation clients how the agents' queues changed between two writes of the stored
- * agents. One frame per item that left (each with the whole list after the write), or one frame
- * with no exit when items only waited, moved, or changed. Every frame says the desktop names its
- * exits, except the last frame of a change with an exit it could not prove (`unnamedExit`): there
- * the claim is left off, so a client counts a gap and judges what waits by the tab, and keeps
- * every exit the frames before it named (CodeRabbit on #2154). Images ride as data URLs, as a
- * client's queue read asks for them, so a hosted queued card keeps drawing them: once per item for
- * a client that reads changes, on every frame for one that does not.
+ * Tell the Federation clients and the agents' typed subscribers how the agents' queues changed
+ * between two writes of the stored agents. One frame per item that left (each with the whole list
+ * after the write), or one frame with no exit when items only waited, moved, or changed. Every
+ * frame says the desktop names its exits, except the last frame of a change with an exit it could
+ * not prove (`unnamedExit`): there the claim is left off, so a client counts a gap and judges what
+ * waits by the tab, and keeps every exit the frames before it named (CodeRabbit on #2154). Images
+ * ride as data URLs, as a client's queue read asks for them, so a hosted queued card keeps drawing
+ * them: once per item for a client that reads changes, on every frame for one that does not.
+ *
+ * The typed frames go at once, outside `frameOrder`, so no image read delays them or costs a phone
+ * its frame, and they go with no socket open too: the broadcast service keeps them for a phone that resumes, or
+ * records that it skipped them, so a phone back too late reads the queue again.
  */
 export function broadcastDesktopQueueChanges(
 	server: QueueChangeBroadcaster | null | undefined,
@@ -118,7 +127,7 @@ export function broadcastDesktopQueueChanges(
 		if (stillStored.has(agent.id)) continue;
 		void frameOrder.enqueue(agent.id, async () => forgetFramedQueue(agent.id));
 	}
-	if (!server || server.getWebClientCount() === 0) return;
+	if (!server) return;
 	for (const change of desktopQueueChanges(previous, next)) {
 		// Each proven exit rides a frame that names it. A change that also lost an item it cannot
 		// name ends on one frame that does not claim to name every exit, so the proven ones are kept
@@ -129,11 +138,21 @@ export function broadcastDesktopQueueChanges(
 		}));
 		if (change.unnamedExit) frames.push({ namesExits: false });
 		else if (frames.length === 0) frames.push({ namesExits: true });
+		const named = frames.map((frame) => ({
+			type: 'queue_changed' as const,
+			sessionId: change.agentId,
+			...(frame.namesExits ? { namesExits: true } : {}),
+			...(frame.exit ? { exit: frame.exit } : {}),
+		}));
+		const withoutImages = change.items.map(({ images: _images, ...item }) => item);
+		for (const frame of named) {
+			server.broadcastToTypedSubscribers(change.agentId, { ...frame, items: withoutImages });
+		}
 		void frameOrder
 			.enqueue(change.agentId, async () => {
-				const counts = server.getCliClientCounts?.();
-				const toWhole = !counts || counts['whole-queue'] > 0;
-				const toChanges = !counts || counts['queue-changes'] > 0;
+				const counts = server.getCliClientCounts();
+				const toWhole = counts['whole-queue'] > 0;
+				const toChanges = counts['queue-changes'] > 0;
 				// Read once for both audiences: a whole frame inlines every item's images.
 				const inlinedAll = toWhole
 					? await (
@@ -143,18 +162,12 @@ export function broadcastDesktopQueueChanges(
 				const changes = toChanges
 					? await changesFrames(change.agentId, change.items, frames.length, inlinedAll)
 					: [];
-				frames.forEach((frame, index) => {
-					const named = {
-						type: 'queue_changed',
-						sessionId: change.agentId,
-						...(frame.namesExits ? { namesExits: true } : {}),
-						...(frame.exit ? { exit: frame.exit } : {}),
-					};
+				named.forEach((frame, index) => {
 					if (inlinedAll) {
-						server.broadcastToCliClients({ ...named, items: inlinedAll }, 'whole-queue');
+						server.broadcastToCliClients({ ...frame, items: inlinedAll }, 'whole-queue');
 					}
 					if (changes[index]) {
-						server.broadcastToCliClients({ ...named, changes: changes[index] }, 'queue-changes');
+						server.broadcastToCliClients({ ...frame, changes: changes[index] }, 'queue-changes');
 					}
 				});
 			})

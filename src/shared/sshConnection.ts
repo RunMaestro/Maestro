@@ -220,6 +220,11 @@ export function describeSshUnreachable(
 	return `Unable to connect to "${label}" over SSH.${detail ? ` ${detail}` : ''}`;
 }
 
+/** Whether an error message is one {@link describeSshUnreachable} wrote: the host is down, not a bug. */
+export function isSshUnreachableMessage(message: string): boolean {
+	return /^Unable to connect to ".*" over SSH\./.test(message);
+}
+
 /** How often an unreachable remote is probed to notice it came back. */
 export const SSH_RECOVERY_PROBE_INTERVAL_SECONDS = 30;
 

@@ -27,6 +27,8 @@ describe('Forwarding Listeners', () => {
 			patterns: {
 				REGEX_AI_SUFFIX: /-ai-.+$/,
 				REGEX_AI_TAB_ID: /-ai-(.+?)(?:-fp-\d+)?$/,
+				REGEX_BATCH_SESSION: /-batch-\d+$/,
+				REGEX_SYNOPSIS_SESSION: /-synopsis-\d+$/,
 			},
 		};
 
@@ -194,6 +196,20 @@ describe('Forwarding Listeners', () => {
 			['sess-1', 'tab-1', 'thinking', false],
 			['sess-1', 'tab-1', 'Hello', true],
 		]);
+	});
+
+	it('does not broadcast the thinking of Auto Run and synopsis turns (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-batch-1700000000000', 'thinking');
+		handler?.('sess-1-synopsis-1700000000000', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
 	});
 
 	it('does not broadcast thinking when only bridge clients are connected (#2461)', () => {

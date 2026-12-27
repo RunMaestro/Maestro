@@ -34,14 +34,14 @@ export const SessionMessageBubble = React.memo(function SessionMessageBubble({
 					className="max-w-[75%] rounded-lg px-4 py-3 text-sm"
 					style={{
 						backgroundColor: isUser ? theme.colors.accent : theme.colors.bgActivity,
-						color: isUser ? (theme.mode === 'light' ? '#fff' : '#000') : theme.colors.textMain,
+						color: isUser ? theme.colors.accentForeground : theme.colors.textMain,
 					}}
 				>
 					<div className="whitespace-pre-wrap break-words">{message.content || '[No content]'}</div>
 					<div
 						className="text-2xs mt-2 opacity-60"
 						style={{
-							color: isUser ? (theme.mode === 'light' ? '#fff' : '#000') : theme.colors.textDim,
+							color: isUser ? theme.colors.accentForeground : theme.colors.textDim,
 						}}
 					>
 						{formatRelativeTime(message.timestamp)}

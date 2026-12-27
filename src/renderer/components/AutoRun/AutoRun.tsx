@@ -75,7 +75,11 @@ import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { PANE_FONT_SCALE_VAR } from '../../../shared/typography';
-import { findHumanOnlyTasks } from '../../hooks/batch/batchUtils';
+import {
+	countMarkdownTasks,
+	findHumanOnlyTasks,
+	uncheckAllTasks,
+} from '../../hooks/batch/batchUtils';
 import { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
 import { isAutoRunRunDocument } from '../../utils/autoRunDraft';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
@@ -362,23 +366,20 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		if (!folderPath || !selectedFile || isPairedUnavailable) return;
 
 		// Count how many completed tasks we're resetting
-		const completedRegex = /^[\s]*[-*]\s*\[x\]/gim;
-		const completedMatches = localContent.match(completedRegex) || [];
-		const resetCount = completedMatches.length;
+		const resetCount = countMarkdownTasks(localContent).checked;
 
 		// Push undo state before resetting
 		pushUndoState();
 
 		// Replace all completed checkboxes with unchecked ones
-		const uncheckAll = (text: string) => text.replace(/^([\s]*[-*]\s*)\[x\]/gim, '$1[ ]');
-		const resetContent = uncheckAll(localContent);
+		const resetContent = uncheckAllTasks(localContent);
 		setLocalContent(resetContent);
 		lastUndoSnapshotRef.current = resetContent;
 
 		// Auto-save the reset, applied to the SAVED text rather than the draft:
 		// persisting the draft would bake the user's unsaved edits into the file
 		// and leave Revert nothing to discard.
-		const resetSaved = uncheckAll(savedContent);
+		const resetSaved = uncheckAllTasks(savedContent);
 		if (!(await writeAutoRunDocument(folderPath, selectedFile, resetSaved, sshRemoteId))) return;
 		setSavedContent(resetSaved);
 
@@ -497,11 +498,10 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	);
 
 	// Helper function to count completed tasks (used by useImperativeHandle before taskCounts is defined)
-	const getCompletedTaskCountFromContent = useCallback(() => {
-		const completedRegex = /^[\s]*[-*]\s*\[x\]/gim;
-		const completedMatches = localContent.match(completedRegex) || [];
-		return completedMatches.length;
-	}, [localContent]);
+	const getCompletedTaskCountFromContent = useCallback(
+		() => countMarkdownTasks(localContent).checked,
+		[localContent]
+	);
 
 	// Expose methods to parent via ref
 	useImperativeHandle(

@@ -182,6 +182,14 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	 */
 	'steer-auto-run': false,
 	/**
+	 * maestro-cli auto-run - moves no view, but a `--worktree` launch says when it
+	 * opened an existing worktree and when the setup script finished.
+	 *
+	 * `--background` suppresses those two notices and nothing else. A refused
+	 * launch still raises its toast, as every error does.
+	 */
+	'auto-run': false,
+	/**
 	 * maestro-cli diff-review send - NEW verb, so it has no "today" to keep.
 	 *
 	 * The Send Review button jumps to the agent and flashes "Review sent", because

@@ -24,6 +24,12 @@ import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
 import { MAX_AUTO_RUN_DOCUMENTS } from '../../../../shared/autoRunDocumentLimit';
 
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
+import { captureException } from '../../../../main/utils/sentry';
+
 // Mock electron's ipcMain
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron({
@@ -2292,6 +2298,81 @@ describe('autorun IPC handlers', () => {
 
 				expect(result.success).toBe(false);
 				expect(result.error).toContain('SSH remote not found');
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('keeps local ENOENT and expected remote errors out of Sentry on autorun:listDocs', async () => {
+				const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+					code: 'ENOENT',
+				});
+				vi.mocked(fs.stat).mockRejectedValueOnce(missing);
+
+				const listDocs = handlers.get('autorun:listDocs');
+				const resMissing = await listDocs!({} as any, '/missing/folder');
+				expect(resMissing.success).toBe(false);
+				expect(captureException).not.toHaveBeenCalled();
+
+				const boom = new Error('Unexpected disk I/O fault');
+				vi.mocked(fs.stat).mockRejectedValueOnce(boom);
+				const resBoom = await listDocs!({} as any, '/broken/folder');
+				expect(resBoom.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(boom, {
+					context: '[AutoRun]',
+					operation: 'listDocs',
+				});
+			});
+
+			it('still reports local EIO errors containing "not found" in the path to Sentry', async () => {
+				const ioError = Object.assign(new Error("EIO: i/o error, stat '/work/not found/tasks'"), {
+					code: 'EIO',
+				});
+				vi.mocked(fs.stat).mockRejectedValueOnce(ioError);
+
+				const listDocs = handlers.get('autorun:listDocs');
+				const res = await listDocs!({} as any, '/work/not found/tasks');
+				expect(res.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(ioError, {
+					context: '[AutoRun]',
+					operation: 'listDocs',
+				});
+			});
+
+			it('keeps local EACCES and EPERM permission refusals out of Sentry', async () => {
+				const listDocs = handlers.get('autorun:listDocs');
+				for (const code of ['EACCES', 'EPERM'] as const) {
+					const permError = Object.assign(new Error(`${code}: permission denied`), { code });
+					vi.mocked(fs.stat).mockRejectedValueOnce(permError);
+
+					const res = await listDocs!({} as any, '/restricted/folder');
+					expect(res.success).toBe(false);
+				}
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('classifies remote errors by label prefix, not pathname text', async () => {
+				const readDoc = handlers.get('autorun:readDoc');
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'File not found: /work/a.md',
+				});
+				const missing = await readDoc!({} as any, '/work', 'a.md', 'ssh-remote-1');
+				expect(missing.success).toBe(false);
+				expect(captureException).not.toHaveBeenCalled();
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'cat: /work/not found/a.md: Too many levels of symbolic links',
+				});
+				const rawError = await readDoc!({} as any, '/work/not found', 'a.md', 'ssh-remote-1');
+				expect(rawError.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+					context: '[AutoRun]',
+					operation: 'readDoc',
+				});
 			});
 		});
 	});

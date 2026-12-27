@@ -37,6 +37,7 @@ import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
 import { headingSlug } from '../../../shared/markdownHeadings';
+import { uncheckAllTasks } from '../../../shared/markdownTaskScan';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -1075,6 +1076,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							newBranchName: config.worktree.branchName,
 							baseBranch: config.worktree.baseBranch || config.worktree.prTargetBranch || 'main',
 							createPROnCompletion: Boolean(config.worktree.createPROnCompletion),
+							...(config.background === true && { quiet: true }),
 						};
 					}
 
@@ -1230,6 +1232,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						newBranchName: config.branchName,
 						baseBranch: config.baseBranch || undefined,
 						createPROnCompletion: false,
+						...(background && { quiet: true }),
 					},
 				});
 				if (!newSessionId) {
@@ -1366,7 +1369,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					);
 					if (!readResult?.success) return false;
 					const original: string = readResult.content ?? '';
-					const reset = original.replace(/^(\s*[-*]\s*)\[[xX]\](\s?)/gm, '$1[ ]$2');
+					const reset = uncheckAllTasks(original);
 					if (reset === original) return true;
 					const writeResult = await window.maestro.autorun.writeDoc(
 						folderPath,

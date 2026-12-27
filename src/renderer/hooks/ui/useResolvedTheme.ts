@@ -15,6 +15,7 @@
 
 import { useMemo } from 'react';
 import { THEMES } from '../../constants/themes';
+import { inferThemeMode } from '../../../shared/colorContrast';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePluginContributions } from '../usePluginContributions';
 import { resolvePluginTheme } from '../../utils/pluginThemes';
@@ -56,7 +57,11 @@ export function useResolvedTheme(): Theme {
 	return useMemo(() => {
 		const resolve = (): Theme => {
 			if (themeId === 'custom') {
-				return { ...THEMES.custom, colors: customThemeColors };
+				return {
+					...THEMES.custom,
+					mode: inferThemeMode(customThemeColors.bgMain),
+					colors: customThemeColors,
+				};
 			}
 			const builtIn = THEMES[themeId as keyof typeof THEMES];
 			if (builtIn) return builtIn;

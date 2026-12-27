@@ -278,7 +278,7 @@ export function installWebContentsBridgeHook(broadcastService: BroadcastService)
 	notifyConnectedClientsListeners(broadcastService.hasConnectedClients?.() ?? false);
 	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
-			type: 'bridge.event',
+			type: 'bridge.event' as const,
 			channel,
 			args,
 			timestamp: Date.now(),
