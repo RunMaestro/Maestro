@@ -107,7 +107,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		title: 'Remote Control',
 		headline: 'You can take Maestro with you.',
 		summary:
-			'Flip OFFLINE to LIVE in the Left Bar and scan the QR code to drive your agents from your phone.',
+			'Flip OFFLINE to LIVE in the Left Bar to open Maestro in any browser. Scan the QR code for your phone, or use the link on a laptop or tablet.',
 		ask: 'Turn on Live mode so I can check in from my phone',
 		icon: 'TowerControl',
 		docsSlug: 'remote-control',
@@ -305,6 +305,7 @@ export const PINNED_TIP_IDS: readonly string[] = [
 	'cross-agent-mentions',
 	'group-chat',
 	'remote-agents',
+	'remote-control',
 ];
 
 /** Lifetime hands-on time a user needs before tips open by themselves at launch. */
