@@ -20,7 +20,9 @@
  *                 claims no outcome.
  *
  * Whether the bubble is stitched is `steerJoinsRunningTurn()` in
- * src/renderer/utils/logEntries.ts, so the row and its neighbor agree.
+ * src/renderer/utils/logEntries.ts for an agent's chat, and
+ * `steerJoinsRunningRound()` in src/shared/groupChatSteering.ts for a group chat,
+ * so the row and its neighbor agree.
  */
 
 import { Check, Navigation } from 'lucide-react';
@@ -136,10 +138,13 @@ export interface SteerTurnConnectorProps {
  * The line from the entry above down to a steered bubble's header: drawn in the
  * indent between the timestamp column and the bubble, as a sibling of both.
  *
- * It lives INSIDE its own row because rows are `content-visibility: auto`, which
- * clips paint to the row's box; the row pulls itself up over the previous row's
- * bottom padding so the line still starts at the bubble above. Hidden on a phone,
- * where the row stacks and there is no gutter to draw in.
+ * It lives INSIDE its own row because an agent chat's rows are
+ * `content-visibility: auto`, which clips paint to the row's box; the row pulls
+ * itself up over the previous row's bottom padding so the line still starts at the
+ * bubble above. A group chat's rows are positioned by a virtualizer, where a
+ * margin would leave a gap below, so the row drops its top padding instead: the
+ * bubble lands in the same place. Hidden on a phone, where the row stacks and
+ * there is no gutter to draw in.
  */
 export function SteerTurnConnector({
 	theme,
