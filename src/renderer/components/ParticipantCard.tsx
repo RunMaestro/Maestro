@@ -16,6 +16,7 @@ import {
 	EyeOff,
 } from 'lucide-react';
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Theme, GroupChatParticipant, SessionState } from '../types';
 import { getStatusColor } from '../utils/theme';
 import { formatCost } from '../utils/formatters';
@@ -26,6 +27,7 @@ import { DURATION_MS } from '../../shared/duration';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { AgentModePill } from './SessionList/AgentModePill';
 import { useSessionStore } from '../stores/sessionStore';
 import { findSessionForParticipantName } from '../../shared/group-chat-types';
@@ -53,6 +55,53 @@ function formatParticipantActivity(timestamp: number): string {
 		return formatRelativeTime(timestamp);
 	}
 	return formatTimestamp(timestamp, 'time');
+}
+
+/** Widest an action's overlay gets before its explanation wraps. */
+const ACTION_TOOLTIP_MAX_WIDTH = 240;
+
+interface CardActionProps {
+	theme: Theme;
+	/** Short accessible name. */
+	name: string;
+	/** What a click does, shown in the hover overlay. */
+	description: string;
+	onClick: () => void;
+	/** Set only on a two-state toggle. */
+	pressed?: boolean;
+	style: CSSProperties;
+	children: ReactNode;
+}
+
+/** One icon-only action on the card, with a hover overlay that says what it does. */
+function CardAction({
+	theme,
+	name,
+	description,
+	onClick,
+	pressed,
+	style,
+	children,
+}: CardActionProps): JSX.Element {
+	return (
+		<HoverTooltip
+			theme={theme}
+			label={description}
+			maxWidth={ACTION_TOOLTIP_MAX_WIDTH}
+			triggerClassName="inline-flex shrink-0"
+			closeOnClick
+		>
+			<GhostIconButton
+				onClick={onClick}
+				ariaLabel={name}
+				pressed={pressed}
+				className="hover:opacity-80 cursor-pointer"
+				style={style}
+			>
+				{children}
+			</GhostIconButton>
+		</HoverTooltip>
+	);
 }
 
 export function ParticipantCard({
@@ -290,19 +339,19 @@ export function ParticipantCard({
 				)}
 				{/* Reset button */}
 				{showResetButton && (
-					<GhostIconButton
+					<CardAction
+						theme={theme}
+						name="Reset context"
+						description="Reset context: summarize the current session and start fresh"
 						onClick={handleReset}
-						ariaLabel="Reset context"
-						className="shrink-0 hover:opacity-80 cursor-pointer"
 						style={{
 							backgroundColor: `${theme.colors.warning}20`,
 							color: theme.colors.warning,
 							border: `1px solid ${theme.colors.warning}40`,
 						}}
-						title="Reset context: Summarize current session and start fresh"
 					>
 						<RotateCcw className="w-3 h-3" />
-					</GhostIconButton>
+					</CardAction>
 				)}
 				{/* Reset in progress indicator */}
 				{isResetting && (
@@ -321,19 +370,19 @@ export function ParticipantCard({
 				)}
 				{/* Remove button */}
 				{showRemoveButton && !confirmRemove && (
-					<GhostIconButton
+					<CardAction
+						theme={theme}
+						name="Remove participant"
+						description="Remove this participant from the group chat (asks you to confirm)"
 						onClick={() => setConfirmRemove(true)}
-						ariaLabel="Remove participant"
-						className="shrink-0 hover:opacity-80 cursor-pointer"
 						style={{
 							backgroundColor: `${theme.colors.error}20`,
 							color: theme.colors.error,
 							border: `1px solid ${theme.colors.error}40`,
 						}}
-						title="Remove participant from group chat"
 					>
 						<UserMinus className="w-3 h-3" />
-					</GhostIconButton>
+					</CardAction>
 				)}
 				{/* Remove confirmation */}
 				{confirmRemove && !isRemoving && (
@@ -377,20 +426,20 @@ export function ParticipantCard({
 					</span>
 				)}
 				{/* Peek button - always visible */}
-				<GhostIconButton
+				<CardAction
+					theme={theme}
+					name="Peek at live output"
+					description={peekOpen ? 'Hide live output' : 'Show live output'}
 					onClick={() => setPeekOpen((v) => !v)}
-					ariaLabel="Peek at live output"
 					pressed={peekOpen}
-					className="shrink-0 hover:opacity-80 cursor-pointer"
 					style={{
 						backgroundColor: peekOpen ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
 						color: peekOpen ? theme.colors.accent : theme.colors.textDim,
 						border: `1px solid ${peekOpen ? theme.colors.accent + '60' : theme.colors.border}`,
 					}}
-					title="Peek at live output"
 				>
 					{peekOpen ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-				</GhostIconButton>
+				</CardAction>
 			</div>
 
 			{/* Live output peek panel */}
