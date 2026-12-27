@@ -29,6 +29,8 @@ interface ConfirmModalProps {
 	ignoreHeldKeys?: boolean;
 	/** Dialog width in pixels. Defaults to 450. */
 	width?: number;
+	/** Render at the document root, for a dialog opened from inside another surface. */
+	portal?: boolean;
 	/** Content shown under the message across the full width (a code block). */
 	children?: React.ReactNode;
 }
@@ -47,6 +49,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 	initialFocus = 'confirm',
 	ignoreHeldKeys = false,
 	width = 450,
+	portal,
 	children,
 }: ConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
@@ -77,6 +80,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 			onClose={onClose}
 			headerIcon={headerIcon ?? <Trash2 className="w-4 h-4" style={{ color: iconColor }} />}
 			width={width}
+			portal={portal}
 			zIndex={10000}
 			initialFocusRef={initialFocusRef}
 			footer={

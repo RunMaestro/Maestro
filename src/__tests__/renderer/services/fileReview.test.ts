@@ -107,6 +107,25 @@ describe('deliverFileReview', () => {
 		expect(useFileReviewStore.getState().commentsByKey[KEY].map((c) => c.id)).toEqual(['stale']);
 	});
 
+	it('counts only the comment of the person who sends it as typed', async () => {
+		const send = async (byPerson?: boolean) => {
+			useFileReviewStore
+				.getState()
+				.addComment(KEY, { ...comment('c', 2, 'Name the parser.'), typed: true });
+			await deliverFileReview({
+				sessionId: 'agent-1',
+				key: KEY,
+				content: DOC,
+				mode: 'send',
+				background: true,
+				byPerson,
+			});
+			return queued().at(-1)!.typed;
+		};
+		expect(await send(true)).toBe('Name the parser.');
+		expect(await send()).toBeUndefined();
+	});
+
 	it('refuses, and keeps everything, when every comment is outdated', async () => {
 		useFileReviewStore.getState().addComment(KEY, comment('c', 2));
 		const result = await deliverFileReview({

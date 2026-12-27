@@ -186,6 +186,16 @@ describe('sendDraftMessages', () => {
 		expect(liveTab('s1', 'b').inputValue).toBe('second');
 	});
 
+	it('says who sent it: a script sending an unsent draft says nothing in the name of the person', () => {
+		const typed = (byPerson?: boolean) => {
+			seed(agent('s1', [tab('a', { inputValue: 'Merge it' })]));
+			sendDraftMessages(['a'], undefined, byPerson);
+			return liveSession('s1').executionQueue[0].typed;
+		};
+		expect(typed()).toBeUndefined();
+		expect(typed(true)).toBe(true);
+	});
+
 	it("hands each queued draft to its agent's host, as the composer does on Enter", () => {
 		handQueuedItemToHost.mockClear();
 		seed(

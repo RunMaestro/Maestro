@@ -3,6 +3,7 @@ import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
@@ -138,6 +139,23 @@ describe('useAgentErrorListener', () => {
 		const agentErrorEntry = modal.modals.get('agentError');
 		expect(agentErrorEntry).toBeDefined();
 		expect(agentErrorEntry?.data).toEqual({ sessionId: 'sess-1' });
+	});
+
+	it('keeps a failure in the thread in Studio, under an id every client agrees on', () => {
+		const { encoreFeatures } = useSettingsStore.getState();
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, studio: true } });
+		const tab = createMockAITab({ id: 'tab-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+		useSettingsStore.setState({ encoreFeatures });
+
+		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		const [failed] = useSessionStore.getState().sessions[0].aiTabs;
+		expect(failed.agentError?.type).toBe('agent_crashed');
+		expect(failed.logs.at(-1)?.id).toBe(`agent-error-tab-1-${baseError.timestamp}`);
 	});
 
 	it('tells about a background agent with a toast and leaves the view alone', () => {

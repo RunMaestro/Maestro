@@ -67,7 +67,7 @@ function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
  * back to their own affordance.
  */
 export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
-	encoreSection('pianola', ['encore-pianola-auto-fix'], PianolaSection),
+	encoreSection('pianola', ['encore-pianola-web-owner', 'encore-pianola-auto-fix'], PianolaSection),
 	encoreSection('usageStats', ['encore-usage-stats'], UsageStatsSection),
 	encoreSection('symphony', ['encore-symphony'], SymphonyRegistrySection),
 	encoreSection(

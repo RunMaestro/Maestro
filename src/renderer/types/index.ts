@@ -1,3 +1,4 @@
+import type { TypedMark } from '../../shared/typedWords';
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
 import type {
 	ProviderMigrationState,
@@ -313,6 +314,11 @@ export interface LogEntry {
 	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
 	// conversation several computers write to names who sent what. Absent on older entries.
 	sentFrom?: string;
+	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
+	byPianola?: string;
+	// For user messages - a person typed it here, and which words (`typedFields()`). Absent for
+	// every other sender, so that only a person's words can allow Pianola something.
+	typed?: TypedMark;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -333,6 +339,8 @@ export interface LogEntry {
 	metadata?: {
 		toolState?: {
 			status?: 'running' | 'completed' | 'error' | 'failed';
+			/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+			interrupted?: boolean;
 			input?: unknown;
 			output?: unknown;
 		};
@@ -519,6 +527,8 @@ export interface QueuedItemEditPatch {
 	text: string;
 	images: string[];
 	turnSettings: QueuedTurnSettings;
+	/** A person typed this edit in a modal. A script's edit takes the mark off the message. */
+	byPerson?: boolean;
 }
 
 /**
@@ -605,6 +615,8 @@ export interface QueuedItem {
 	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
 	 */
 	automated?: boolean;
+	/** A person typed it here, and which words. Goes with it into the chat (`LogEntry.typed`). */
+	typed?: TypedMark;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)
@@ -991,6 +1003,8 @@ export interface AITab {
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** `logs` already show what `pendingMergedContext` says, so a merge reads it once. Whatever replaces the context clears this. */
+	pendingContextInLogs?: boolean;
 	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
 	pendingProviderHandoff?: {
 		fromProvider: ToolType;
@@ -1596,6 +1610,8 @@ export interface Session {
 	// Worktree child indicator (only set on worktree child sessions)
 	parentSessionId?: string; // Links back to parent agent session
 	worktreeBranch?: string; // The git branch this worktree is checked out to
+	/** Studio: the checkout a thread's own worktree was made from, whose project it stays listed under. */
+	worktreeOf?: string;
 	// Whether worktree children are expanded in the sidebar (only on parent sessions)
 	worktreesExpanded?: boolean;
 	// Legacy: Worktree parent path for auto-discovery (will be migrated to worktreeConfig)

@@ -1,3 +1,4 @@
+import { typedFields, type TypedMark } from '../../../shared/typedWords';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import type {
 	Session,
@@ -91,6 +92,7 @@ import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
+import { isThreadMoving } from '../../stores/threadMoveStore';
 import { admitGrokNativeCommand, resolveWorkbenchCommand } from '../../slashCommands';
 import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -549,6 +551,10 @@ export type BatchState = BatchRunState;
  */
 /** Optional pins for deferred sends (replay / recovery) so a late timeout cannot retarget. */
 export type ProcessInputOptions = {
+	/** A message that failed, going to the AI tab it failed in, whatever is open now. */
+	resend?: boolean;
+	/** The mark of the message that is sent again. A text without one is nobody's words. */
+	typed?: TypedMark;
 	/** Automatic context sends must retain their origin instead of inheriting a composer click. */
 	querySource?: QueuedItem['querySource'];
 	forceParallel?: boolean;
@@ -674,6 +680,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return;
 			}
 
+			if (activeSession && isThreadMoving(activeSession.id)) {
+				notifyToast({
+					flashWhenToastsOff: true,
+					color: 'yellow',
+					title: 'Message not sent yet',
+					message:
+						'This thread is moving to its own worktree. Your message stays here: send it when the move is done.',
+				});
+				return;
+			}
+
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send
 			// must keep using the tab that owned the submitted input.
@@ -697,6 +714,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// text in. Only a composer submit consumes the composer: the others never
 			// read the draft, so its text, staged images, and command mode stay put.
 			const isComposerSubmit = overrideInputValue === undefined;
+			// A macro or a transfer sends text that nobody typed for this chat just now. A message
+			// that is sent again keeps the words it had, and gets none it had not.
+			const typedOf = (text: string): string | undefined => {
+				if (isComposerSubmit) return querySource === 'user' ? text : undefined;
+				return options?.typed === true ? text : options?.typed;
+			};
 			const inputValueAtSubmit = overrideInputValue ?? getInputValue();
 			let effectiveInputValue = inputValueAtSubmit;
 			// When the caller passes explicit images (e.g. a replayed message's
@@ -1038,6 +1061,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages);
 					}
 				}
+				// The host has the message again, so its failure is over. The mirror learns so only later.
+				if (receipt && options?.resend) {
+					useAgentStore.getState().clearAgentError(activeSession.id, targetTabId);
+				}
 				if (receipt || kept) {
 					updateSessionWith(activeSession.id, (s) => {
 						const aiCommandHistory = withRecallEntry(s.aiCommandHistory, text);
@@ -1158,6 +1185,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							text: commandText,
 							images: effectiveImages,
 							slashCommand: true,
+							typed: typedOf(commandText),
 						}),
 						querySource,
 						commandDescription: queuedCommand.description,
@@ -1210,7 +1238,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				}
 			}
 
-			const currentMode = activeSession.inputMode;
+			// The failed message was for the agent, whatever its agent shows now.
+			const currentMode = options?.resend ? 'ai' : activeSession.inputMode;
 			const typedText = effectiveInputValue;
 			const typedImages = effectiveImages;
 			const expandedPicks = expandPicksForSend(designPicks, typedText, typedImages);
@@ -1289,7 +1318,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			};
 
 			// Wizard mode routes messages to onWizardSendMessage instead of the AI queue.
-			if (currentMode === 'ai' && isWizardActive && onWizardSendMessage) {
+			if (currentMode === 'ai' && !options?.resend && isWizardActive && onWizardSendMessage) {
 				if (typedText.trim().startsWith('/') && !typedText.trim().startsWith('/wizard')) {
 					logger.info(
 						'[processInput] Ignoring slash command in wizard mode:',
@@ -1343,6 +1372,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...typedFields(typedOf(typedText), effectiveInputValue),
 				...originHostFields(),
 				...designPickFields,
 				...queuedMentionFields(crossAgentMentionPlan),
@@ -1412,6 +1442,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					source: 'user' as const,
 					text: effectiveInputValue,
 					images: [...effectiveImages],
+					...typedFields(typedOf(typedText), effectiveInputValue),
 					...sentFromFields(),
 				} satisfies LogEntry;
 
@@ -1552,7 +1583,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							...s,
 							...(processStateRequiresQueue &&
 								!processState.probeFailed && {
-									state: 'busy' as SessionState,
+									// The live turn may be stopped on a question for the user.
+									state: s.state === 'waiting_input' ? s.state : ('busy' as SessionState),
 									busySource: 'ai' as const,
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
@@ -1563,6 +1595,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// Clear non-limit error state so the queue can drain once the user sends again.
 					if (liveSession.state === 'error' && !isLimitPausedSession(liveSession)) {
 						useAgentStore.getState().clearAgentError(resolvedSessionId);
+					}
+					if (options?.resend) {
+						useAgentStore.getState().clearAgentError(resolvedSessionId, liveTabIdForHolds);
 					}
 					if (options?.steer) {
 						void steerQueuedItemOrExplain(resolvedSessionId, queuedItem.id);
@@ -1601,6 +1636,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				source: 'user' as const,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...typedFields(typedOf(typedText), effectiveInputValue),
 				...sentFromFields(),
 				...(isReadOnlyEntry && { readOnly: true }),
 				...(isForceParallel && { forceParallel: true }),

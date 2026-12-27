@@ -73,6 +73,7 @@ describe('readCodexModelAccess', () => {
 			models: null,
 			daybreakDefault: true,
 			defaultModel: 'gpt-6-sol',
+			defaultEffort: null,
 		});
 	});
 
@@ -81,6 +82,7 @@ describe('readCodexModelAccess', () => {
 			models: null,
 			daybreakDefault: false,
 			defaultModel: null,
+			defaultEffort: null,
 		});
 	});
 });

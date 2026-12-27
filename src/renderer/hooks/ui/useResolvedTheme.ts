@@ -16,9 +16,10 @@
 import { useMemo } from 'react';
 import { THEMES } from '../../constants/themes';
 import { inferThemeMode } from '../../../shared/colorContrast';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePluginContributions } from '../usePluginContributions';
 import { resolvePluginTheme } from '../../utils/pluginThemes';
+import { studioReadableTheme } from '../../utils/studioTheme';
 import { usePrefersDarkColorScheme } from './usePrefersDarkColorScheme';
 import type { Theme } from '../../types';
 
@@ -51,20 +52,25 @@ export function useResolvedTheme(): Theme {
 		prefersDark
 	);
 
+	const studio = useSettingsStore(selectStudioEnabled);
+
 	return useMemo(() => {
-		if (themeId === 'custom') {
-			return {
-				...THEMES.custom,
-				mode: inferThemeMode(customThemeColors.bgMain),
-				colors: customThemeColors,
-			};
-		}
-		const builtIn = THEMES[themeId as keyof typeof THEMES];
-		if (builtIn) return builtIn;
-		// A plugin-contributed theme may be active (its id is outside the built-in
-		// union). Resolve it from contributions; fall back to dracula so the app
-		// never renders with an undefined theme if the plugin was removed.
-		const pluginTheme = pluginContributions.themes.find((t) => t.id === themeId);
-		return pluginTheme ? resolvePluginTheme(pluginTheme) : THEMES.dracula;
-	}, [themeId, customThemeColors, pluginContributions.themes]);
+		const resolve = (): Theme => {
+			if (themeId === 'custom') {
+				return {
+					...THEMES.custom,
+					mode: inferThemeMode(customThemeColors.bgMain),
+					colors: customThemeColors,
+				};
+			}
+			const builtIn = THEMES[themeId as keyof typeof THEMES];
+			if (builtIn) return builtIn;
+			// A plugin-contributed theme may be active (its id is outside the built-in
+			// union). Resolve it from contributions; fall back to dracula so the app
+			// never renders with an undefined theme if the plugin was removed.
+			const pluginTheme = pluginContributions.themes.find((t) => t.id === themeId);
+			return pluginTheme ? resolvePluginTheme(pluginTheme) : THEMES.dracula;
+		};
+		return studio ? studioReadableTheme(resolve()) : resolve();
+	}, [themeId, customThemeColors, pluginContributions.themes, studio]);
 }

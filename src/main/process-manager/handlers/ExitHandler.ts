@@ -543,6 +543,7 @@ export class ExitHandler {
 					if (managedProcess.sshRemoteId) {
 						agentError.sshRemoteId = managedProcess.sshRemoteId;
 					}
+					agentError.raw = { ...agentError.raw, command: managedProcess.command };
 					emitAgentErrorAfterOutput(
 						this.emitter,
 						this.bufferManager,

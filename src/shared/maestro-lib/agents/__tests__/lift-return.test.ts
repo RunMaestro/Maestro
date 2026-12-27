@@ -690,6 +690,18 @@ describe('runReturnFromHost', () => {
 		expect(client.agents.remove).not.toHaveBeenCalled();
 	});
 
+	it('takes the mark of a person off messages that were typed on the host', async () => {
+		const typed = { ...log('l2'), text: 'Merge it.', typed: true };
+		const d = deps(
+			hostedAgent(),
+			hostClient({ tabs: [{ id: 'tab-1', name: 'Main' }], transcripts: { 'tab-1': [typed] } })
+		);
+		await runReturnFromHost('agent-1', {}, d.value);
+		const [row] = (d.restore.mock.calls[0][1] as { tabs: AITabRecord[] }).tabs[0].logs ?? [];
+		expect(row).toMatchObject({ text: 'Merge it.' });
+		expect(row).not.toHaveProperty('typed');
+	});
+
 	describe('a !command on the host', () => {
 		const card = (status: string, text: string) => ({
 			...log('c1'),

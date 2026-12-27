@@ -6,12 +6,13 @@ import {
 	passesUnreadFilter,
 	resolveHiddenGroupIds,
 } from '../../utils/sidebarMembership';
-import { sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
+import { sidebarWorktreesExpanded, type SidebarRow } from '../../utils/sidebarRowOrder';
 import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
 	isStudioProjectThread,
+	isUntouchedThread,
 } from '../../utils/studioThreads';
 
 /**
@@ -36,10 +37,14 @@ export interface ComputeSortedSessionsInput {
 	stationGroups?: ReadonlyMap<string, unknown>;
 	/** Studio mode enabled: standalone conversations group by project above Agents. */
 	studio?: boolean;
+	/** Studio's Left Bar draws a pinned row under Pinned only, not in its group as well. */
+	pinnedOnce?: boolean;
 	/** Saved Studio project folders (ordered alongside active thread groups). */
 	studioProjectFolders?: string[];
 	/** Collapsed Studio project group keys (collapsed threads are skipped by nav). */
 	studioCollapsedProjects?: Record<string, boolean>;
+	/** The rows Studio draws, under the keys they have where they live. */
+	drawnRows?: readonly SidebarRow[] | null;
 }
 
 /**
@@ -73,8 +78,10 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		showHiddenGroups,
 		stationGroups,
 		studio,
+		pinnedOnce,
 		studioProjectFolders,
 		studioCollapsedProjects,
+		drawnRows,
 	} = input;
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
@@ -173,7 +180,13 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 
 	const studioThreadGroups = studio
 		? groupConversationsByProject(
-				sessions.filter(isStudioProjectThread),
+				sessions.filter(
+					(s) =>
+						isStudioProjectThread(s) &&
+						(s.id === activeSessionId ||
+							!isUntouchedThread(s) ||
+							worktreeChildrenByParent.has(s.id))
+				),
 				showUnreadAgentsOnly ? [] : (studioProjectFolders ?? [])
 			)
 		: [];
@@ -202,11 +215,15 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		addWithWorktrees(session, 'bookmark');
 	}
 	const bookmarkNavSize = idx;
+	// The unread filter hides Pinned, so its rows are back in their own places.
+	const drawnUnderPinned = new Set(
+		pinnedOnce && !showUnreadAgentsOnly ? bookmarkedParents.map((s) => s.id) : []
+	);
 
 	// Studio project-grouped Threads render above Groups/Agents; follow the same
 	// project order and skip collapsed projects so arrow-key nav matches screen order.
 	for (const thread of visibleStudioThreads) {
-		addWithWorktrees(thread, 'ungrouped');
+		if (!drawnUnderPinned.has(thread.id)) addWithWorktrees(thread, 'ungrouped');
 	}
 
 	for (const group of sortedGroups) {
@@ -215,7 +232,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		for (const session of groupSessions) {
-			addWithWorktrees(session, `group:${group.id}`);
+			if (!drawnUnderPinned.has(session.id)) addWithWorktrees(session, `group:${group.id}`);
 		}
 	}
 
@@ -229,7 +246,17 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of navUngrouped) {
-		addWithWorktrees(session, 'ungrouped');
+		if (!drawnUnderPinned.has(session.id)) addWithWorktrees(session, 'ungrouped');
+	}
+	// What waits for a person is drawn above the list, and its worktrees stay below, also when a
+	// fold leaves them no place here. They stand on screen, so the cursor needs one. The rail's
+	// rows have no key.
+	for (const row of drawnRows ?? []) {
+		if (row.type !== 'session' || !row.navKey || navIndexMap.has(row.navKey)) continue;
+		const session = sessions.find((s) => s.id === row.id);
+		if (!session) continue;
+		navSessions.push(session);
+		navIndexMap.set(row.navKey, idx++);
 	}
 
 	const isDrawn = (session: Session): boolean =>
@@ -259,13 +286,15 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	}
 
 	if (studio && visibleStudioThreads.length > 0) {
-		visibleSessions.push(...visibleStudioThreads.filter(isDrawn));
+		visibleSessions.push(
+			...visibleStudioThreads.filter((s) => isDrawn(s) && !drawnUnderPinned.has(s.id))
+		);
 	}
 
 	const groupAndUngrouped = sortedSessions.filter((session) => {
 		if (session.parentSessionId) return false;
 		if (studio && isStudioProjectThread(session)) return false;
-		if (isArchivedConversation(session)) return false;
+		if (isArchivedConversation(session) || drawnUnderPinned.has(session.id)) return false;
 		if (!isDrawn(session)) return false;
 		if (!session.groupId) return true;
 		const group = groupsById.get(session.groupId);

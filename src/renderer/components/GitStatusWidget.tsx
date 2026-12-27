@@ -6,6 +6,7 @@ import { useGitFileStatus, useGitDetail, type GitFileChange } from '../contexts/
 import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { GitChangeCounts } from './ui/GitChangeCounts';
 import { StartTruncatedText } from './ui/StartTruncatedText';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { formatCount, formatNumberWhole } from '../../shared/formatters';
 import { formatGitChangeSummary, type GitChangeTotals } from '../../shared/gitUtils';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
@@ -67,6 +68,7 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 	const { getFileCount } = useGitFileStatus();
 	const { getFileDetails } = useGitDetail();
 
+	const studio = useSettingsStore(selectStudioEnabled);
 	const fileCount = getFileCount(sessionId);
 	const fileDetails = getFileDetails(sessionId);
 
@@ -105,7 +107,11 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 				// Styling hook only (studio.css): Studio joins it to the branch pill.
 				data-header-git-changes
 				style={{ color: theme.colors.textMain }}
-				title={formatGitChangeSummary(totals)}
+				title={
+					studio
+						? `${fileCount} changed ${fileCount === 1 ? 'file' : 'files'}. Open the review`
+						: formatGitChangeSummary(totals)
+				}
 			>
 				{/* Compact mode: just show file count - shown at narrow widths via CSS */}
 				<span className="header-git-status-compact flex items-center gap-1" aria-hidden="true">

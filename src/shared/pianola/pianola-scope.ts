@@ -25,6 +25,25 @@ export interface PianolaAgentGroupSelection {
 	excludedAgentIds: string[];
 }
 
+/**
+ * All of Maestro, except what the owner left out. Agents, chats, worktrees and
+ * groups created later are part of it without being named anywhere.
+ */
+export interface PianolaEverythingSelection {
+	label: string;
+	mode: 'everything';
+	excludedAgentIds: string[];
+	excludedGroupIds: string[];
+}
+
+/** A selection by native identity. Only these are ever watched. */
+export type PianolaWatchSelection = PianolaAgentGroupSelection | PianolaEverythingSelection;
+
+export const isPianolaWatchSelection = (
+	selection: PianolaScopeSelection | undefined
+): selection is PianolaWatchSelection =>
+	selection?.mode === 'agents-and-groups' || selection?.mode === 'everything';
+
 /** Readable for migration only. Path consent is never expanded into ID consent. */
 export interface PianolaLegacyScopeSelection {
 	label: string;
@@ -36,7 +55,7 @@ export interface PianolaLegacyScopeSelection {
 	excludedAgentIds: string[];
 }
 
-export type PianolaScopeSelection = PianolaAgentGroupSelection | PianolaLegacyScopeSelection;
+export type PianolaScopeSelection = PianolaWatchSelection | PianolaLegacyScopeSelection;
 
 export interface PianolaScopeOwner {
 	id: string;
@@ -45,8 +64,14 @@ export interface PianolaScopeOwner {
 	groupId?: string | null;
 	parentSessionId?: string | null;
 	isPianola: boolean;
-	/** Remote identities are excluded until a host-bound scope is supported. */
+	/** Another machine. Excluded, except as `ssh` says and "everything" allows. */
 	remote: boolean;
+	/**
+	 * This desktop runs its CLI through ssh, so the native turn, the transcript and the
+	 * only queue that sends to it are here, and every fence holds as it does for a local
+	 * agent. A lost connection pauses the chat like any other agent error.
+	 */
+	ssh?: true;
 }
 
 export interface PianolaScopeTab {
@@ -105,6 +130,10 @@ export interface PianolaScopeCandidate {
 	createdAt: number;
 	managerAgentId: string;
 	selection: PianolaScopeSelection;
+	/** The owner pressed the button: Pianola answers and continues these agents by itself. */
+	drive?: true;
+	/** The owner chose "Only watch": nothing is sent to these agents, not by a rule either. */
+	onlyWatch?: true;
 }
 
 export interface PianolaExplicitWatch {
@@ -145,6 +174,18 @@ export function validatePianolaScopeSelection(raw: unknown): PianolaScopeSelecti
 		return null;
 	const excludedAgentIds = selectionIds(value.excludedAgentIds);
 	if (!excludedAgentIds) return null;
+	if (value.mode === 'everything') {
+		const excludedGroupIds = selectionIds(value.excludedGroupIds);
+		// A list of agents beside "everything" would be two answers to one question.
+		if (
+			!excludedGroupIds ||
+			['agentIds', 'groupIds', 'futureLocalAgents', 'projectRoots', 'ownerRoots'].some(
+				(key) => value[key] !== undefined
+			)
+		)
+			return null;
+		return { label: value.label.trim(), mode: value.mode, excludedAgentIds, excludedGroupIds };
+	}
 	if (value.mode === 'agents-and-groups') {
 		const agentIds = selectionIds(value.agentIds);
 		const groupIds = selectionIds(value.groupIds);
@@ -218,6 +259,10 @@ export function validatePianolaScopeSelection(raw: unknown): PianolaScopeSelecti
 	};
 }
 
+/** Whether this desktop can prove what is said in the owner's chats, for this selection. */
+const isWithinReach = (selection: PianolaScopeSelection, owner: PianolaScopeOwner): boolean =>
+	owner.remote === false || (selection.mode === 'everything' && owner.ssh === true);
+
 /** Match current membership and verify the entire native ancestry before admission. */
 function ownerSelectionState(
 	selection: PianolaScopeSelection,
@@ -226,7 +271,7 @@ function ownerSelectionState(
 	excluded: ReadonlySet<string>,
 	requireGroupMetadata: boolean
 ): 'selected' | 'unselected' | 'unknown' {
-	if (selection.mode !== 'agents-and-groups') return 'unknown';
+	if (!isPianolaWatchSelection(selection)) return 'unknown';
 	const seen = new Set<string>();
 	let current: PianolaScopeOwner | undefined = owner;
 	let selected = false;
@@ -236,7 +281,7 @@ function ownerSelectionState(
 			seen.size >= 100 ||
 			excluded.has(current.id) ||
 			selection.excludedAgentIds.includes(current.id) ||
-			current.remote !== false ||
+			!isWithinReach(selection, current) ||
 			current.isPianola !== false
 		)
 			return 'unknown';
@@ -251,8 +296,12 @@ function ownerSelectionState(
 				current.groupId.length > 200)
 		)
 			return 'unknown';
+		if (selection.mode === 'everything') {
+			if (current.groupId && selection.excludedGroupIds.includes(current.groupId)) return 'unknown';
+			selected = true;
+		}
 		// Missing group metadata is never interpreted as current membership.
-		if (
+		else if (
 			selection.agentIds.includes(current.id) ||
 			(selection.futureLocalAgents === true &&
 				Array.isArray(selection.futureAgentBaselineIds) &&
@@ -266,13 +315,26 @@ function ownerSelectionState(
 	return 'unknown';
 }
 
+/** Whether group membership decides anything, so that a missing one must not be guessed. */
+const usesGroups = (selection: PianolaScopeSelection): boolean =>
+	(selection.mode === 'agents-and-groups' && selection.groupIds.length > 0) ||
+	(selection.mode === 'everything' && selection.excludedGroupIds.length > 0);
+
 /** Passive hint suppression only. Incomplete census/ancestry must continue to wake. */
 export function pianolaOwnerSelectionState(
-	selection: PianolaAgentGroupSelection,
+	selection: PianolaWatchSelection,
 	owner: PianolaScopeOwner,
 	owners: ReadonlyMap<string, PianolaScopeOwner>
 ): 'selected' | 'unselected' | 'unknown' {
-	return ownerSelectionState(selection, owner, owners, new Set(), selection.groupIds.length > 0);
+	// Certain on their own, so Pianola's own chat, an agent on another machine and one
+	// that was left out never wake the worker while they talk.
+	if (
+		owner.isPianola === true ||
+		(owner.remote === true && !isWithinReach(selection, owner)) ||
+		selection.excludedAgentIds.includes(owner.id)
+	)
+		return 'unselected';
+	return ownerSelectionState(selection, owner, owners, new Set(), usesGroups(selection));
 }
 
 /**
@@ -291,7 +353,7 @@ export function resolvePianolaScopeOwnership(
 		owners.size !== ownerList.length ||
 		!owner ||
 		owner.isPianola !== false ||
-		owner.remote !== false ||
+		(owner.remote !== false && owner.ssh !== true) ||
 		tab.paused !== false ||
 		tab.consult !== false ||
 		tab.ephemeral !== false
@@ -308,12 +370,13 @@ export function resolvePianolaScopeOwnership(
 	);
 	if (explicit.some((watch) => !watch.enabled))
 		return { kind: 'excluded', reason: 'disabled watch' };
+	// A single-chat watch never covered another machine, and still does not.
+	if (explicit.length && owner.remote)
+		return { kind: 'excluded', reason: 'owner or tab is unavailable or ineligible' };
 	if (explicit.length) return { kind: 'explicit-watch' };
 	// null explicitly means no group. An absent value cannot rule out a paused
 	// group overlapping a direct selection, so require the relevant ancestry.
-	const requireGroupMetadata = scopes.some(
-		(scope) => scope.selection.mode === 'agents-and-groups' && scope.selection.groupIds.length > 0
-	);
+	const requireGroupMetadata = scopes.some((scope) => usesGroups(scope.selection));
 	const matching = scopes.filter(
 		(scope) =>
 			ownerSelectionState(scope.selection, owner, owners, excluded, requireGroupMetadata) ===

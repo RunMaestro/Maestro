@@ -28,10 +28,12 @@ import {
 } from './hostedLinkLoss';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
-import { logsKeptAtTurnEnd } from '../../shared/types';
+import { logsKeptAtTurnEnd, settleOpenToolCalls } from '../../shared/types';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { holdQueue } from './queueHold';
 import { cancelContextCompaction, stopRetriesForAgent } from '../stores/retryStore';
 import { dropMentionHandoffs } from './crossAgentHandoff';
 import { dropStoppedHostStartMentions, settleStoppedHostStartMentions } from './hostedQueuedTurn';
@@ -50,6 +52,7 @@ import {
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
 import { parseSessionId } from '../utils/sessionIdParser';
 import { canAppendToLogEntry } from '../utils/logEntries';
+import { withCanceledNote } from '../utils/canceledNote';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
@@ -83,6 +86,22 @@ export interface TurnInterruptDeps {
 
 let turnInterruptDeps: TurnInterruptDeps | null = null;
 
+/** Processes a Stop in this window signalled, whose exit has not come yet. */
+const stopsRunHere = new Set<string>();
+
+/** A Stop in this window that signals `processId` itself, outside {@link interruptTurn}. */
+export function noteStopRunHere(processId: string): void {
+	stopsRunHere.add(processId);
+}
+
+/**
+ * Whether this window's own Stop ended the process that just exited. That Stop settles the tab and
+ * writes its line; one pressed in a browser leaves both to the window that hears the exit.
+ */
+export function takeStopRunHere(processId: string): boolean {
+	return stopsRunHere.delete(processId);
+}
+
 /**
  * Wire the hook-owned deps. Null until registered (app still mounting, or a
  * test): a stop then skips the synopsis cancel and the immediate queue drain,
@@ -112,11 +131,18 @@ const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
 	'Warning: This may cause data loss or leave the process in an inconsistent state.';
 
-/** UI stops ask before escalating, whether the target is an agent or a single tab. */
-export function interruptTurnFromUI(
+/**
+ * UI stops ask before escalating, whether the target is an agent or a single tab. In Studio a stop
+ * also holds the messages queued behind the turn, unless it is there to send one (`sendNext`).
+ */
+export async function interruptTurnFromUI(
 	sessionId: string,
-	tabId?: string
+	tabId?: string,
+	{ sendNext = false }: { sendNext?: boolean } = {}
 ): Promise<InterruptTurnResult> {
+	if (!sendNext && selectStudioEnabled(useSettingsStore.getState())) {
+		await holdQueue(sessionId, tabId);
+	}
 	return interruptTurn(sessionId, { tabId, confirmForceKill: () => confirm(FORCE_KILL_PROMPT) });
 }
 
@@ -345,7 +371,7 @@ export async function interruptTurn(
 	const aiInScope = endedTurn || consultsCanceled > 0;
 	const settle = (note: LogEntry, startQueued: boolean) => {
 		if (!aiInScope) return;
-		if (scopedTab) settleStoppedTabs(sessionId, [scopedTab.id], note);
+		if (scopedTab) settleStoppedTabs(sessionId, [scopedTab.id], note, session);
 		else settleStoppedAgent(sessionId, note, startQueued, consults.tabIds, endedTurn);
 	};
 
@@ -353,9 +379,14 @@ export async function interruptTurn(
 	// no drain can start another one in between: a Federation client of this desktop learns which
 	// of its waiting messages was the stopped turn, where this host's queue frames trail (M27).
 	stoppedItemIds = queuedItemsOfRunningTurns(sessionId, stoppedTabIds);
+	targets.forEach(noteStopRunHere);
 	const results = await Promise.allSettled(
 		targets.map((id) => window.maestro.process.interrupt(id))
 	);
+	// Nothing was signalled there, so no exit will come to take the mark.
+	results.forEach((result, i) => {
+		if (result.status === 'rejected' || result.value !== true) stopsRunHere.delete(targets[i]);
+	});
 	if (results[0].status === 'fulfilled') {
 		interrupted = interrupted || results.some((r) => r.status === 'fulfilled' && r.value === true);
 		settle(systemLog(TURN_CANCELED_NOTE), true);
@@ -526,30 +557,18 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * A stopped tab: idle, applying the tab's thinking-mode retention policy.
- * Non-sticky tabs strip transient thinking/tool rows; sticky tabs preserve
- * prior thinking/tool history and settle any in-flight running tool row so it
- * stops pulsing once canceled.
- */
+/** A stopped tab: idle, its transcript kept as at any turn end (`logsKeptAtTurnEnd()`). */
 function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
-	const retained = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
-	const logs = retained.map((log) =>
-		log.source === 'tool' && log.metadata?.toolState?.status === 'running'
-			? {
-					...log,
-					metadata: {
-						...log.metadata,
-						toolState: { ...log.metadata.toolState, status: 'failed' as const },
-					},
-				}
-			: log
-	);
+	const logs = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
 	return {
 		...tab,
 		state: 'idle',
 		thinkingStartTime: undefined,
-		logs: note ? [...logs, note] : logs,
+		logs: !note
+			? logs
+			: note.text === TURN_CANCELED_NOTE
+				? withCanceledNote(logs)
+				: [...logs, note],
 	};
 }
 
@@ -558,8 +577,17 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
  * idle each, with `note`, and recompute the agent from what is still running. The queue is left
  * to the exit listener and the idle drain, exactly as when a turn ends on its own. An orphan is
  * only signalled: the exit listener retires it.
+ *
+ * That drain can win: by the time a browser hears that its Stop went through, the host may have
+ * started the next queued message on the same tab. `before` is the agent as Stop found it; where a
+ * later message is already running, the tab stays busy and `note` closes the turn above it.
  */
-function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: LogEntry): void {
+function settleStoppedTabs(
+	sessionId: string,
+	tabIds: Iterable<string>,
+	note: LogEntry,
+	before?: Session
+): void {
 	const ids = new Set(tabIds);
 	for (const id of ids) {
 		cancelPendingToolUpdates(sessionId, id);
@@ -568,7 +596,18 @@ function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: Lo
 		if (!s.aiTabs.some((t) => ids.has(t.id))) return s;
 		return syncAgentStateToTabs({
 			...s,
-			aiTabs: s.aiTabs.map((t) => (ids.has(t.id) ? idleStoppedTab(t, note) : t)),
+			aiTabs: s.aiTabs.map((tab) => {
+				if (!ids.has(tab.id)) return tab;
+				const known = before?.aiTabs.find((old) => old.id === tab.id)?.logs;
+				const nextTurnAt = known
+					? tab.logs.findIndex(
+							(log) => log.source === 'user' && !known.some((old) => old.id === log.id)
+						)
+					: -1;
+				if (nextTurnAt === -1) return idleStoppedTab(tab, note);
+				const stopped = idleStoppedTab({ ...tab, logs: tab.logs.slice(0, nextTurnAt) }, note);
+				return { ...tab, logs: [...stopped.logs, ...tab.logs.slice(nextTurnAt)] };
+			}),
 		});
 	});
 }
@@ -722,7 +761,9 @@ function settleStoppedAgent(
 				aiTabs: s.aiTabs.map((tab) => {
 					// The next message runs on a tab whose consult Stop ended: the line first.
 					if (tab.id === target.tabId) {
-						const settled = consultTabIds.has(tab.id) ? idleStoppedTab(tab, note) : tab;
+						const settled = consultTabIds.has(tab.id)
+							? idleStoppedTab(tab, note)
+							: { ...tab, logs: settleOpenToolCalls(tab.logs) };
 						return markTabRunningQueuedItem(settled, nextItem, s);
 					}
 					return tab.state === 'busy' || consultTabIds.has(tab.id)

@@ -161,12 +161,9 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 				className={`group/think ${open && !isStreaming ? 'inline-flex max-w-full' : 'flex w-full'} items-center gap-1.5 min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer list-none`}
 				data-thinking-toggle
 			>
-				<span className={`shrink-0 ${isStreaming ? 'studio-shimmer font-medium' : ''}`}>
-					{isStreaming ? 'Thinking' : durationLabel}
-				</span>
+				<span className="shrink-0">{isStreaming ? 'Thinking' : durationLabel}</span>
 				{preview && (
 					<>
-						<span aria-hidden="true">·</span>
 						<span className="truncate flex-1 min-w-0">{preview}</span>
 					</>
 				)}

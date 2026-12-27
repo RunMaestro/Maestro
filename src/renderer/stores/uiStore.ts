@@ -29,6 +29,20 @@ export type SidebarExtraSelection =
 	| { kind: 'starred'; key: string }
 	| { kind: 'groupChat'; id: string };
 
+/** Pages of Pianola's workspace. */
+export type PianolaPage = 'now' | 'rules' | 'history' | 'memory' | 'programs';
+
+/** Where a thread or agent menu opens, and for which session. */
+export interface SessionMenuRequest {
+	x: number;
+	y: number;
+	sessionId: string;
+	/** Opened from the keyboard: the menu takes focus and hands it back. */
+	fromKeyboard?: boolean;
+	/** Hang the menu off this button instead of the point. */
+	anchor?: HTMLElement;
+}
+
 /** Per-window state for the AI chat "Find" bar (one slot per agent+AI-tab). */
 export interface OutputSearchSlot {
 	open: boolean;
@@ -109,14 +123,18 @@ export interface UIStoreState {
 	preFilterActiveTabId: string | null;
 	preTerminalFileTabId: string | null;
 
-	// Pianola workspace: which pinned view is showing (its chat or the agent dashboard).
+	// Pianola workspace: which pinned view is showing (its chat or the dashboard),
+	// and which of the dashboard's pages.
 	pianolaView: 'chat' | 'dashboard';
+	pianolaPage: PianolaPage;
 
 	// Session sidebar selection
 	selectedSidebarIndex: number;
 	// Keyboard cursor when it lands on a Starred / Group Chat row (see type docs).
 	// null when the cursor is on a plain agent row (tracked by selectedSidebarIndex).
 	sidebarExtraSelection: SidebarExtraSelection | null;
+	/** The open thread or agent menu. The Left Bar draws it, whoever opened it. */
+	sessionMenu: SessionMenuRequest | null;
 
 	// Output search (the AI chat "Find" bar). Scoped per agent+AI-tab so a search
 	// opened in one chat window doesn't follow the user - state, open flag, and
@@ -292,10 +310,12 @@ export interface UIStoreActions {
 	setPreFilterActiveTabId: (id: string | null) => void;
 	setPreTerminalFileTabId: (id: string | null) => void;
 	setPianolaView: (view: 'chat' | 'dashboard') => void;
+	setPianolaPage: (page: PianolaPage) => void;
 
 	// Session sidebar selection
 	setSelectedSidebarIndex: (index: number | ((prev: number) => number)) => void;
 	setSidebarExtraSelection: (selection: SidebarExtraSelection | null) => void;
+	setSessionMenu: (menu: SessionMenuRequest | null) => void;
 
 	/**
 	 * Compatibility shim - fires a yellow center flash.
@@ -452,8 +472,10 @@ export const useUIStore = create<UIStore>()((set) => ({
 	preFilterActiveTabId: null,
 	preTerminalFileTabId: null,
 	pianolaView: 'dashboard',
+	pianolaPage: 'now',
 	selectedSidebarIndex: 0,
 	sidebarExtraSelection: null,
+	sessionMenu: null,
 	outputSearchByKey: {},
 	pendingLogJump: null,
 	messagePinsTabId: null,
@@ -535,10 +557,12 @@ export const useUIStore = create<UIStore>()((set) => ({
 	setPreFilterActiveTabId: (id) => set({ preFilterActiveTabId: id }),
 	setPreTerminalFileTabId: (id) => set({ preTerminalFileTabId: id }),
 	setPianolaView: (view) => set({ pianolaView: view }),
+	setPianolaPage: (page) => set({ pianolaPage: page }),
 
 	setSelectedSidebarIndex: (v) =>
 		set((s) => ({ selectedSidebarIndex: resolve(v, s.selectedSidebarIndex) })),
 	setSidebarExtraSelection: (selection) => set({ sidebarExtraSelection: selection }),
+	setSessionMenu: (menu) => set({ sessionMenu: menu }),
 
 	setFlashNotification: (v) => {
 		const value = typeof v === 'function' ? v(null) : v;

@@ -19,6 +19,7 @@ import { FileDiff, FileEdit, Minus, Plus } from 'lucide-react';
 import { formatNumberWhole } from '../../../shared/formatters';
 import type { GitChangeTotals } from '../../../shared/gitUtils';
 import type { Theme } from '../../types';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 
 export interface GitChangeCountsProps {
 	theme: Theme;
@@ -37,7 +38,18 @@ export const GitChangeCounts = memo(function GitChangeCounts({
 	iconClassName = 'w-3 h-3',
 }: GitChangeCountsProps) {
 	const { fileCount, additions, deletions, modified } = totals;
+	const studio = useSettingsStore(selectStudioEnabled);
 	if (fileCount <= 0) return null;
+
+	// These line counts leave out new files, so in Studio they would disagree
+	// with the review they open. The file count is the same in both.
+	if (studio) {
+		return (
+			<span className={className} data-testid="git-change-counts">
+				{formatNumberWhole(fileCount)} {fileCount === 1 ? 'file' : 'files'}
+			</span>
+		);
+	}
 
 	// Fallback readout: files changed, but nobody counted the lines.
 	if (additions === 0 && deletions === 0 && modified === 0) {

@@ -50,6 +50,7 @@ export function MiniBadge({
 			style={{ backgroundColor: `${tint}20`, color: tint, ...style }}
 			title={title}
 			data-testid={testId}
+			data-mini-badge
 		>
 			{label}
 		</span>

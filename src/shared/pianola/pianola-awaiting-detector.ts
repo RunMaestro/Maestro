@@ -39,12 +39,29 @@ const QUESTION_INTENT_RE =
 /** Words that signal the text is inviting a choice/decision. */
 const CHOICE_CONTEXT_RE = /\b(choose|choice|which|option|options|prefer|proceed|select|pick|or)\b/i;
 
+const LIST_LINE_RE = /^\s*(?:\d+[.)]|[-*•])\s+\S/;
+
+/** Wording of a decision. "What changed?" above a list of changes is not one. */
+const DECISION_RE = /\b(should|shall|would|want|prefer|which|do you|can you|could you)\b/i;
+
+/** The question a message closes on when only its possible answers follow, as a list; else ''. */
+function questionOverList(content: string): string {
+	const lines = content.trimEnd().split('\n');
+	let end = lines.length;
+	while (end > 0 && (!lines[end - 1].trim() || LIST_LINE_RE.test(lines[end - 1]))) end -= 1;
+	const question = end > 0 && end < lines.length ? lines[end - 1] : '';
+	return endsWithQuestionMark(question) && DECISION_RE.test(question) ? question : '';
+}
+
+/** Whether the message closes on a question, the list of answers under it aside. */
+export function closesOnQuestion(content: string): boolean {
+	return endsWithQuestionMark(content) || questionOverList(content) !== '';
+}
+
 /** True if the text reads like it is asking the user to decide. */
 export function looksLikeAsking(content: string): boolean {
 	return (
-		content.trim().endsWith('?') ||
-		QUESTION_INTENT_RE.test(content) ||
-		CHOICE_CONTEXT_RE.test(content)
+		closesOnQuestion(content) || QUESTION_INTENT_RE.test(content) || CHOICE_CONTEXT_RE.test(content)
 	);
 }
 
@@ -83,28 +100,59 @@ export function extractOptions(content: string): string[] {
 	return [];
 }
 
+/** Whether the text ends on a question mark, bold or italic closing marks aside. */
+export function endsWithQuestionMark(content: string): boolean {
+	return /\?[*_~\s]*$/.test(content);
+}
+
+/** The last sentence that ends in a question mark, or ''. "README.md" does not end a sentence. */
+export function lastQuestion(content: string): string {
+	const text = content.trim();
+	const end = text.lastIndexOf('?');
+	if (end < 0) return '';
+	return text
+		.slice(0, end + 1 + (/^[*_~]+/.exec(text.slice(end + 1))?.[0].length ?? 0))
+		.split(/\n|(?<=[.?!])\s+/)
+		.at(-1)!
+		.trim();
+}
+
 /** A short prompt string: the last question sentence, else the first line. */
 function extractPrompt(content: string): string | undefined {
 	const trimmed = content.trim();
 	if (!trimmed) return undefined;
-	const questionEnd = trimmed.lastIndexOf('?');
-	const questionStart =
-		questionEnd <= 0
-			? -1
-			: Math.max(
-					trimmed.lastIndexOf('.', questionEnd - 1),
-					trimmed.lastIndexOf('?', questionEnd - 1),
-					trimmed.lastIndexOf('!', questionEnd - 1),
-					trimmed.lastIndexOf('\n', questionEnd - 1)
-				);
-	const lastQuestion =
-		questionEnd < 0 ? '' : trimmed.slice(questionStart + 1, questionEnd + 1).trim();
 	const firstLine = trimmed
 		.split('\n')
 		.map((l) => l.trim())
 		.find(Boolean);
-	const prompt = lastQuestion || firstLine || trimmed;
+	const prompt = lastQuestion(trimmed) || firstLine || trimmed;
 	return prompt.length > 200 ? `${prompt.slice(0, 197)}...` : prompt;
+}
+
+/** Wording that asks to pick from a list, as opposed to approving what the list describes. */
+const PICK_RE = /\b(which|prefer|choose|pick|select|either|options?|\d\s*(?:or|,|\/)\s*\d)\b/i;
+
+/** An open question, whose answer cannot be yes or no. */
+const OPEN_QUESTION_RE = /^[\s*_>#]*(?:how|what|where|when|who|which)\b/i;
+
+/**
+ * Replies worth offering as buttons. A numbered list counts only when the
+ * question asks to pick from it: the steps of a plan are not answers to "Should I
+ * go ahead?".
+ */
+export function offeredAnswers(content: string): string[] {
+	const lists: string[][] = [];
+	for (const line of content.split('\n')) {
+		const item = /^\s*(\d+)[.)]\s+(.+)$/.exec(line);
+		if (!item) continue;
+		if (item[1] === '1') lists.push([]);
+		lists.at(-1)?.push(item[2].trim());
+	}
+	if (lists.length === 0) return extractOptions(content);
+	const list = lists.at(-1)!;
+	const asksToPick =
+		PICK_RE.test(lastQuestion(content)) || OPEN_QUESTION_RE.test(questionOverList(content));
+	return list.length > 1 && list.length <= 6 && asksToPick ? list : [];
 }
 
 /** Bounded question cores for native enrollment, never a general text revision.
@@ -173,7 +221,7 @@ export function detectAwaitingInput(content: string): AwaitingInputSignal | null
 	}
 	// A question intent only becomes a structured signal when the text is
 	// actually a question; weaker phrasing is left to the classifier heuristics.
-	if (QUESTION_INTENT_RE.test(content) && content.trim().endsWith('?')) {
+	if (QUESTION_INTENT_RE.test(content) && endsWithQuestionMark(content)) {
 		return { kind: 'question', prompt };
 	}
 

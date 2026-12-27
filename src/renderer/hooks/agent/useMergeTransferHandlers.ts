@@ -183,14 +183,10 @@ export function useMergeTransferHandlers(
 		setSessions,
 		activeTabId,
 		onSessionCreated: (info, placement) => {
-			// Pin source tab before navigate so deferred clear does not race focus switch.
-			const sourceTabIdToClear = activeTabId;
 			const clearSourceTab = () => {
-				if (sourceTabIdToClear) {
-					setTimeout(() => {
-						clearMergeTabState(sourceTabIdToClear);
-					}, 1000);
-				}
+				setTimeout(() => {
+					clearMergeTabState(info.sourceTabId);
+				}, 1000);
 			};
 			if (placement?.background) {
 				clearSourceTab();

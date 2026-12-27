@@ -77,6 +77,7 @@ function measureScrollState(
 	container: HTMLElement,
 	isProgrammatic: boolean,
 	programmaticTargetTop: number,
+	parkedSize: { scrollHeight: number; clientHeight: number },
 	userScrolledRecently: boolean
 ): { scrollTop: number; atBottom: boolean; parkedAtProgrammaticTarget: boolean } {
 	const { scrollTop, scrollHeight, clientHeight } = container;
@@ -98,10 +99,19 @@ function measureScrollState(
 		// as ours whenever the user has not touched the scroll recently, armed or
 		// not. `programmaticTargetTop < 0` means we have not written one yet, or
 		// the user's own input superseded it.
+		//
+		// The browser moves the offset too: when a reflow (a font swap, a width
+		// change as the window finishes its layout) leaves the content shorter than
+		// the offset, it clamps, and the event arrives after the content has grown
+		// back. That offset IS below the target, yet nobody scrolled. The size we
+		// parked at tells the two apart: every resize while following re-parks, so a
+		// deliberate scroll finds the size unchanged.
 		parkedAtProgrammaticTarget:
 			programmaticTargetTop >= 0 &&
 			(isProgrammatic || !userScrolledRecently) &&
-			scrollTop >= programmaticTargetTop - PROGRAMMATIC_TARGET_EPSILON_PX,
+			(scrollTop >= programmaticTargetTop - PROGRAMMATIC_TARGET_EPSILON_PX ||
+				(!userScrolledRecently &&
+					(scrollHeight !== parkedSize.scrollHeight || clientHeight !== parkedSize.clientHeight))),
 	};
 }
 
@@ -186,6 +196,8 @@ export function useTerminalOutputScroll({
 	// scrolls; comparing against it tells our own scroll events apart from a
 	// real user scroll-up. -1 = no programmatic jump yet.
 	const programmaticTargetTopRef = useRef(-1);
+	// How large the transcript and its viewport were at that moment.
+	const parkedSizeRef = useRef({ scrollHeight: 0, clientHeight: 0 });
 	// When the user last actually touched the scroll: wheel, trackpad, touch, a
 	// scroll key, or a scrollbar drag. This is the only proof a scroll came from
 	// them - this component moves the offset constantly on its own, and each of
@@ -230,6 +242,7 @@ export function useTerminalOutputScroll({
 			scrollContainerRef.current,
 			isProgrammaticScrollRef.current,
 			programmaticTargetTopRef.current,
+			parkedSizeRef.current,
 			userScrolledRecently
 		);
 		// A restore in flight owns these three refs outright. Every offset it
@@ -335,6 +348,7 @@ export function useTerminalOutputScroll({
 				container,
 				isProgrammaticScrollRef.current,
 				programmaticTargetTopRef.current,
+				parkedSizeRef.current,
 				isPointerDraggingRef.current ||
 					Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
 			);
@@ -364,7 +378,9 @@ export function useTerminalOutputScroll({
 		const container = scrollContainerRef.current;
 		if (!container) return;
 		isProgrammaticScrollRef.current = true;
-		programmaticTargetTopRef.current = Math.max(0, container.scrollHeight - container.clientHeight);
+		const { scrollHeight, clientHeight } = container;
+		programmaticTargetTopRef.current = Math.max(0, scrollHeight - clientHeight);
+		parkedSizeRef.current = { scrollHeight, clientHeight };
 		container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
 		window.clearTimeout(programmaticGuardTimerRef.current);
 		programmaticGuardTimerRef.current = window.setTimeout(() => {

@@ -1,5 +1,8 @@
 import type { LogEntry } from '../../../types';
 import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
+import { getBasename } from '../../../../shared/formatters';
+import { ASK_USER_QUESTION_TOOL, parseAskUserQuestions } from '../../../../shared/askUserQuestion';
+import { isEncodedAnswer } from '../../../../shared/questionAnswer';
 import { extractReadableToolOutput, formatToolPreviewLine } from './toolSummaries';
 
 export type ToolArchetype =
@@ -17,7 +20,11 @@ export interface ToolRowDescriptor {
 	verb: string;
 	target: string;
 	targetFilePath?: string;
+	/** Every file of an edit that names more than one. */
+	filePaths?: string[];
 	facts: string[];
+	/** What the agent said the call is for. */
+	purpose?: string;
 	diffCounts?: { added: number; removed: number };
 	exitCode?: number;
 	errorSummary?: string;
@@ -56,6 +63,8 @@ export interface ParsedEditDiff {
 	removed: number;
 	rawPatch: string;
 	isVerifiedDiff: boolean;
+	/** The replaced text, when the rows count from its first line instead of the file's. */
+	replacement?: string;
 }
 
 export interface ParsedBashResult {
@@ -106,6 +115,8 @@ export interface TurnActivitySummary {
 	failedCount: number;
 	hasRunning: boolean;
 	runningLabel?: string;
+	/** The files this turn has changed so far: "edited deliver.ts", "edited 3 files". */
+	edited?: string;
 	durationMs?: number;
 	onlyThinking: boolean;
 }
@@ -448,6 +459,36 @@ function diffLineArrays(oldLines: string[], newLines: string[]): DiffRow[] {
 	return rows;
 }
 
+/**
+ * The line of the file a replacement starts on. An edit names only its text, so the place comes
+ * from the numbered snippet some versions of the tool answer with, else from the file as it is
+ * now. Null when neither places it exactly once: no number is better than a wrong one.
+ */
+export function replacementStartLine(
+	replacement: string,
+	output: unknown,
+	fileText: string | null
+): number | null {
+	// A deletion leaves nothing to look for.
+	if (!replacement.trim()) return null;
+	const wanted = replacement.split(/\r?\n/);
+	const numbered = (extractReadableToolOutput(output) ?? '')
+		.split(/\r?\n/)
+		.map((line) => /^\s*(\d+)(?:→|\t)(.*)$/.exec(line))
+		.filter((match): match is RegExpExecArray => match !== null);
+	const starts = numbered.filter((_, i) =>
+		wanted.every((text, offset) => numbered[i + offset]?.[2] === text)
+	);
+	if (starts.length === 1) return Number(starts[0][1]);
+
+	if (!fileText) return null;
+	const text = fileText.replace(/\r\n/g, '\n');
+	const needle = wanted.join('\n');
+	const at = text.indexOf(needle);
+	if (at === -1 || text.indexOf(needle, at + 1) !== -1) return null;
+	return text.slice(0, at).split('\n').length;
+}
+
 /** Parse OMP hashline patches, unified diffs, or `old_string`/`new_string` into unified diff rows. */
 export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff | null {
 	if (input === undefined || input === null) return null;
@@ -469,6 +510,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			removed,
 			rawPatch: `--- before\n${oldStr}\n+++ after\n${newStr}`,
 			isVerifiedDiff: true,
+			replacement: newStr,
 		};
 	}
 
@@ -697,6 +739,13 @@ export function parseBashResult(input: unknown, output: unknown): ParsedBashResu
 		cleanOutput = (prefixBeforeLine + finalLine.slice(0, exitMatch.index)).trimEnd();
 	}
 
+	// Claude Code opens a failed command's output with its code instead.
+	const leadingExit = /^Exit code (\d+)(?:\r?\n|$)/.exec(cleanOutput);
+	if (leadingExit) {
+		exitCode ??= Number(leadingExit[1]);
+		cleanOutput = cleanOutput.slice(leadingExit[0].length);
+	}
+
 	const outputLines = cleanOutput ? cleanOutput.split(/\r?\n/) : [];
 	const firstErrorLine = outputLines.find((l) => l.trim().length > 0)?.trim();
 
@@ -888,9 +937,8 @@ export function parseTodoResult(input: unknown, output: unknown): ParsedTodoResu
 	return { op, targetSummary, items, doneCount, totalCount, rawText };
 }
 
-/** Compact a long shell command for the collapsed row without blindly cutting the end. */
-function formatBashRowTarget(command: string, description?: string): string {
-	if (description && description.length <= 80) return toSingleLine(description, 80);
+/** The first line of a shell command, for the collapsed row. */
+function formatBashRowTarget(command: string): string {
 	const firstLine =
 		command
 			.split(/\r?\n/)
@@ -963,6 +1011,8 @@ export function describeToolRow(
 				verb: isRunning ? 'Editing' : isFailed ? 'Edit failed' : 'Edited',
 				target,
 				targetFilePath: fileCount <= 1 ? cleanPath || undefined : undefined,
+				filePaths:
+					fileCount > 1 ? parsed!.files.flatMap(({ filePath }) => filePath ?? []) : undefined,
 				facts: [],
 				diffCounts,
 				errorSummary: isFailed ? firstOutputLine : undefined,
@@ -994,7 +1044,8 @@ export function describeToolRow(
 			return {
 				archetype,
 				verb: isRunning ? 'Running' : isFailed ? 'Command failed' : 'Ran',
-				target: formatBashRowTarget(parsed.command, parsed.description),
+				target: formatBashRowTarget(parsed.command),
+				purpose: parsed.description,
 				facts,
 				exitCode: parsed.exitCode,
 				errorSummary: isFailed ? parsed.firstErrorLine : undefined,
@@ -1144,6 +1195,18 @@ export function describeToolRow(
 		}
 
 		default: {
+			const asked = toolName === ASK_USER_QUESTION_TOOL ? rec?.questions : undefined;
+			const questions: unknown[] = Array.isArray(asked) ? asked : [];
+			const question = getStr(asRecord(questions[0]), 'question');
+			if (question) {
+				return {
+					archetype: 'generic',
+					verb: isRunning ? 'Asking' : 'Asked',
+					target: toSingleLine(question, 90),
+					facts: questions.length > 1 ? [`${questions.length} questions`] : [],
+					errorSummary: isFailed ? firstOutputLine : undefined,
+				};
+			}
 			const cleanVerb = toolName.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 			const preview = formatToolPreviewLine(toolName, input) ?? '';
 			const lineCount = rawOutput ? rawOutput.split(/\r?\n/).length : 0;
@@ -1173,6 +1236,20 @@ export function formatCompactDuration(ms: number): string {
 type ToolState = NonNullable<NonNullable<LogEntry['metadata']>['toolState']>;
 
 /**
+ * How a step stands for the person who reads it. Claude gets their answer to a question as the
+ * text of a refusal (`encodeQuestionAnswer`) and so reports the call as failed; it is not.
+ */
+export function toolStepStatus(log: LogEntry): string | undefined {
+	const state = log.metadata?.toolState;
+	if (state?.status !== 'failed' || log.text !== ASK_USER_QUESTION_TOOL) return state?.status;
+	const answered = isEncodedAnswer(
+		parseAskUserQuestions(state.input),
+		extractReadableToolOutput(state.output) ?? ''
+	);
+	return answered ? 'completed' : state.status;
+}
+
+/**
  * Finished work of {@link describeToolRow}, by the tool state it was read from. A step gets a new
  * state object when it changes, so a long turn describes only the step that did, and not every
  * diff and file read before it. The descriptor holds counts and labels, never the diff itself.
@@ -1183,7 +1260,7 @@ function describeToolLog(log: LogEntry): ToolRowDescriptor {
 	const state = log.metadata?.toolState;
 	const known = state && describedToolStates.get(state);
 	if (known && known.text === log.text) return known.row;
-	const row = describeToolRow(log.text, state?.input, state?.output, state?.status);
+	const row = describeToolRow(log.text, state?.input, state?.output, toolStepStatus(log));
 	if (state) describedToolStates.set(state, { text: log.text, row });
 	return row;
 }
@@ -1196,13 +1273,22 @@ export function summarizeTurnActivity(
 	let thinkingCount = 0;
 	let toolCount = 0;
 	let failedCount = 0;
+	let wasStopped = false;
 	let hasRunning = false;
 	let runningLabel: string | undefined;
 
-	let reads = 0;
-	let edits = 0;
-	let editedFile: string | undefined;
-	let writes = 0;
+	/** The files each kind of step named, once each however often a step came back to one. */
+	const files = { read: new Set<string>(), edit: new Set<string>(), write: new Set<string>() };
+	const changedFiles = new Set<string>();
+	let unnamed = 0;
+	// A step that names no file counts as one of its own. No path has a NUL in it.
+	const noteFiles = (kind: keyof typeof files, paths: readonly string[], done: boolean) => {
+		for (const path of paths.length > 0 ? paths : [`\0${unnamed++}`]) {
+			const key = path.replace(/\\/g, '/').replace(/^\.\//, '');
+			files[kind].add(key);
+			if (done && kind !== 'read') changedFiles.add(key);
+		}
+	};
 	let commands = 0;
 	let searches = 0;
 	let todos = 0;
@@ -1215,25 +1301,27 @@ export function summarizeTurnActivity(
 		}
 		if (log.source !== 'tool') continue;
 		toolCount++;
-		const status = log.metadata?.toolState?.status;
+		const status = toolStepStatus(log);
 		const desc = describeToolLog(log);
 		if (status === 'running') {
 			hasRunning = true;
 			runningLabel = desc.target ? `${desc.verb} ${desc.target}` : `${desc.verb}...`;
+		} else if (log.metadata?.toolState?.interrupted) {
+			wasStopped = true;
 		} else if (status === 'failed' || status === 'error') {
 			failedCount++;
 		}
 
+		const done = status === 'completed';
 		switch (desc.archetype) {
 			case 'read':
-				reads++;
-				break;
 			case 'edit':
-				edits++;
-				if (!editedFile && desc.target && desc.target !== 'file') editedFile = desc.target;
-				break;
 			case 'write':
-				writes++;
+				noteFiles(
+					desc.archetype,
+					desc.filePaths ?? (desc.targetFilePath ? [desc.targetFilePath] : []),
+					done
+				);
 				break;
 			case 'bash':
 				commands++;
@@ -1250,12 +1338,10 @@ export function summarizeTurnActivity(
 					(inner) => inner.op !== 'todo' && inner.op !== 'todo_write'
 				);
 				if (realOps && realOps.length > 0) {
-					for (const inner of realOps) {
-						if (inner.op === 'read') reads++;
-						else if (inner.op === 'edit') edits++;
-						else if (inner.op === 'write') writes++;
-						else if (inner.op === 'bash') commands++;
-						else if (inner.op === 'grep' || inner.op === 'glob' || inner.op === 'find') searches++;
+					for (const { op } of realOps) {
+						if (op === 'read' || op === 'edit' || op === 'write') noteFiles(op, [], done);
+						else if (op === 'bash') commands++;
+						else if (op === 'grep' || op === 'glob' || op === 'find') searches++;
 						else otherTools++;
 					}
 				} else if (desc.evalOps && desc.evalOps.length > 0) {
@@ -1271,6 +1357,13 @@ export function summarizeTurnActivity(
 		}
 	}
 
+	/** One file by its name when a step gave it, more as a number. */
+	const nameFiles = (set: ReadonlySet<string>): string => {
+		const [first] = set;
+		if (set.size === 1 && !first.startsWith('\0')) return getBasename(first);
+		return `${set.size} ${set.size === 1 ? 'file' : 'files'}`;
+	};
+	const edited = changedFiles.size > 0 ? `edited ${nameFiles(changedFiles)}` : undefined;
 	const onlyThinking = thinkingCount > 0 && toolCount === 0;
 	const stepCount = toolCount + thinkingCount;
 	const durationMs = options?.durationMs;
@@ -1279,10 +1372,10 @@ export function summarizeTurnActivity(
 
 	// Build human work summary parts
 	const parts: string[] = [];
-	if (reads > 0) parts.push(`Read ${reads} ${reads === 1 ? 'file' : 'files'}`);
-	if (edits === 1 && editedFile) parts.push(`Edited ${editedFile}`);
-	else if (edits > 0) parts.push(`Edited ${edits} ${edits === 1 ? 'file' : 'files'}`);
-	if (writes > 0) parts.push(`Wrote ${writes} ${writes === 1 ? 'file' : 'files'}`);
+	const { read, edit, write } = files;
+	if (read.size > 0) parts.push(`Read ${read.size} ${read.size === 1 ? 'file' : 'files'}`);
+	if (edit.size > 0) parts.push(`Edited ${nameFiles(edit)}`);
+	if (write.size > 0) parts.push(`Wrote ${write.size} ${write.size === 1 ? 'file' : 'files'}`);
 	if (searches > 0) parts.push(`${searches} ${searches === 1 ? 'search' : 'searches'}`);
 	if (commands > 0) parts.push(`Ran ${commands} ${commands === 1 ? 'command' : 'commands'}`);
 	if (otherTools > 0) parts.push(`${otherTools} ${otherTools === 1 ? 'tool' : 'tools'}`);
@@ -1307,7 +1400,12 @@ export function summarizeTurnActivity(
 		label = durStr ? `Thought for ${durStr}` : 'Thought';
 	} else {
 		const workText = parts.length > 0 ? parts.join(' · ') : `${toolCount} steps`;
-		label = durStr ? `Worked for ${durStr} · ${workText}` : workText;
+		// How long a stopped turn ran is not known here: its last row says when a call began.
+		label = wasStopped
+			? `Stopped · ${workText}`
+			: durStr
+				? `Worked for ${durStr} · ${workText}`
+				: workText;
 	}
 
 	const facts: string[] = [];
@@ -1324,6 +1422,7 @@ export function summarizeTurnActivity(
 		failedCount,
 		hasRunning: hasRunning || !!options?.isTurnRunning,
 		runningLabel,
+		edited,
 		durationMs,
 		onlyThinking,
 	};

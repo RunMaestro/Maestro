@@ -96,6 +96,25 @@ export function projectFolderDisplayName(folderPath: string): string {
 	return getBasename(trimmed) || trimmed;
 }
 
+/** The project a session belongs to: its folder, the machine that has it, and the key Studio lists it by. */
+export function projectPlacement(session: Session): {
+	key: string;
+	path: string;
+	sshRemoteId?: string;
+	hostedHostId?: string;
+} {
+	const path = session.worktreeOf || session.projectRoot || session.cwd || '';
+	const baseKey = projectFolderKey(path) || '__workspace__';
+	const hostedHostId = session.liftedTo?.peer;
+	if (hostedHostId) return { key: `hosted:${hostedHostId}:${baseKey}`, path, hostedHostId };
+	const sshRemoteId =
+		session.sessionSshRemoteConfig?.enabled || session.sshRemoteId
+			? (session.sessionSshRemoteConfig?.remoteId ?? session.sshRemoteId)
+			: undefined;
+	if (sshRemoteId) return { key: `ssh:${sshRemoteId}:${baseKey}`, path, sshRemoteId };
+	return { key: baseKey, path };
+}
+
 /** Compact ages share the same column for project threads and agents. */
 export function studioActivityAge(timestamp: number): string {
 	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
@@ -107,13 +126,46 @@ export function studioActivityAge(timestamp: number): string {
 
 /** Most recent activity timestamp for a session (last log message or creation time). */
 export function getSessionActivityTimestamp(session: Session): number {
-	let latest = session.createdAt || 0;
+	// A browser client boots without transcripts; the host sends their last time.
+	let latest = Math.max(session.createdAt || 0, session.deferredContent?.lastActivityAt ?? 0);
 	for (const tab of session.aiTabs ?? []) {
 		if (tab.createdAt && tab.createdAt > latest) latest = tab.createdAt;
 		const lastLog = tab.logs?.[tab.logs.length - 1];
 		if (lastLog?.timestamp && lastLog.timestamp > latest) latest = lastLog.timestamp;
 	}
 	return latest;
+}
+
+/**
+ * What the list sorts by: a running turn counts from its start, so a row moves
+ * when work begins and when it ends, never with each line it writes.
+ */
+export function getSessionOrderTimestamp(session: Session): number {
+	if (session.state !== 'busy') return getSessionActivityTimestamp(session);
+	let latest = session.createdAt || 0;
+	for (const tab of session.aiTabs) {
+		const at =
+			tab.state === 'busy'
+				? (tab.thinkingStartTime ?? session.thinkingStartTime ?? 0)
+				: (tab.logs[tab.logs.length - 1]?.timestamp ?? 0);
+		if (at > latest) latest = at;
+	}
+	return latest;
+}
+
+/** Rows a project shows before the rest wait behind "N older". */
+const PROJECT_ROWS = 8;
+
+/**
+ * A project's newest threads, and any older one that `keep` still wants on
+ * screen. One thread too many is drawn rather than hidden behind a line.
+ */
+export function recentProjectThreads(
+	threads: readonly Session[],
+	keep: (thread: Session) => boolean
+): Session[] {
+	if (threads.length <= PROJECT_ROWS + 1) return [...threads];
+	return threads.filter((thread, index) => index < PROJECT_ROWS || keep(thread));
 }
 
 /** Produce a unique name not colliding (case-insensitively) with any existing session. */
@@ -190,6 +242,47 @@ export function resolveDefaultConversationProvider(
 }
 
 /**
+ * A thread nobody has used: never sent to, and holding nothing a person typed,
+ * attached, opened, pinned or named. Studio leaves it out of its lists until it
+ * is opened again, and "New thread" in its folder takes it up instead of adding
+ * another. It is never deleted for being empty.
+ */
+export function isUntouchedThread(s: Session): boolean {
+	if (!isConversationSession(s) || !isDefaultConversationName(s.name)) return false;
+	if (s.archivedAt !== undefined || s.bookmarked || s.groupId || s.parentSessionId) return false;
+	// Somebody gave it a worktree of its own, which would be lost from sight with it.
+	if (s.worktreeOf) return false;
+	if (s.state !== 'idle' || s.executionQueue.length > 0 || s.agentError) return false;
+	if (
+		(s.filePreviewTabs?.length ?? 0) > 0 ||
+		(s.terminalTabs?.length ?? 0) > 0 ||
+		(s.browserTabs?.length ?? 0) > 0 ||
+		(s.tabGroups?.length ?? 0) > 0
+	) {
+		return false;
+	}
+	// A browser may not have read this thread's transcript yet; the host says when
+	// it was last used, and says nothing for a thread that never was.
+	if (s.deferredContent?.lastActivityAt || s.deferredContent?.ownerUnavailable) return false;
+	// A chat closed in this thread can still be reopened from it.
+	if (s.closedTabHistory?.length || s.unifiedClosedTabHistory?.length) return false;
+	if (s.aiTabs.length !== 1) return false;
+	const tab = s.aiTabs[0];
+	return (
+		tab.state === 'idle' &&
+		!tab.agentSessionId &&
+		!tab.name &&
+		!tab.starred &&
+		tab.logs.length === 0 &&
+		tab.inputValue.trim().length === 0 &&
+		tab.stagedImages.length === 0 &&
+		!tab.stagedDesignPicks?.length &&
+		!tab.pendingMergedContext &&
+		!tab.pendingProviderHandoff
+	);
+}
+
+/**
  * Find an existing unstarted empty thread in `workingDir` matching `sshRemoteId`
  * (or local when omitted) so repeated "+" clicks reuse it instead of piling up
  * "New thread 2", "New thread 3", etc.
@@ -203,9 +296,7 @@ export function findReusableEmptyThread(
 	const targetKey = projectFolderKey(workingDir);
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
-		if (!isConversationSession(s)) return false;
-		if (s.archivedAt !== undefined) return false;
-		if (s.liftedTo) return false;
+		if (!isUntouchedThread(s) || s.liftedTo) return false;
 		const sessionRemoteId = s.sessionSshRemoteConfig?.enabled
 			? s.sessionSshRemoteConfig.remoteId
 			: s.sshRemoteId;
@@ -215,30 +306,7 @@ export function findReusableEmptyThread(
 			return false;
 		}
 		if (isOwnedHere && !isOwnedHere(s.id)) return false;
-		if (!isDefaultConversationName(s.name)) return false;
-		if (projectFolderKey(s.cwd) !== targetKey) return false;
-		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
-		if (
-			(s.filePreviewTabs?.length ?? 0) > 0 ||
-			(s.terminalTabs?.length ?? 0) > 0 ||
-			(s.browserTabs?.length ?? 0) > 0 ||
-			(s.tabGroups?.length ?? 0) > 0
-		) {
-			return false;
-		}
-		if (s.deferredContent) return false;
-		const visibleTabs = s.aiTabs.filter((t) => !t.hidden);
-		if (visibleTabs.length !== 1) return false;
-		const tab = visibleTabs[0];
-		return (
-			tab.state === 'idle' &&
-			!tab.agentSessionId &&
-			tab.logs.length === 0 &&
-			tab.inputValue.trim().length === 0 &&
-			tab.stagedImages.length === 0 &&
-			!tab.pendingMergedContext &&
-			!tab.pendingProviderHandoff
-		);
+		return projectFolderKey(s.cwd) === targetKey;
 	});
 }
 
@@ -284,7 +352,7 @@ export function collectProjectFolders(
 		if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId || session.liftedTo) {
 			continue;
 		}
-		const root = session.projectRoot || session.cwd;
+		const root = session.worktreeOf || session.projectRoot || session.cwd;
 		if (!root) continue;
 		const entry = ensureEntry(root, false);
 		if (!entry) continue;
@@ -314,7 +382,8 @@ export function collectProjectFolders(
  */
 export function groupConversationsByProject(
 	conversations: ReadonlyArray<Session>,
-	savedPaths: ReadonlyArray<string>
+	savedPaths: ReadonlyArray<string>,
+	orderTime: (session: Session) => number = getSessionOrderTimestamp
 ): ProjectThreadGroup[] {
 	const groups = new Map<string, ProjectThreadGroup>();
 
@@ -334,18 +403,7 @@ export function groupConversationsByProject(
 
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
-		const rawPath = thread.projectRoot || thread.cwd || '';
-		const baseKey = projectFolderKey(rawPath) || '__workspace__';
-		const hostedHostId = thread.liftedTo?.peer;
-		const sshRemoteId =
-			!hostedHostId && (thread.sessionSshRemoteConfig?.enabled || thread.sshRemoteId)
-				? (thread.sessionSshRemoteConfig?.remoteId ?? thread.sshRemoteId)
-				: undefined;
-		const key = hostedHostId
-			? `hosted:${hostedHostId}:${baseKey}`
-			: sshRemoteId
-				? `ssh:${sshRemoteId}:${baseKey}`
-				: baseKey;
+		const { key, path: rawPath, sshRemoteId, hostedHostId } = projectPlacement(thread);
 		let group = groups.get(key);
 		if (!group) {
 			group = {
@@ -362,13 +420,13 @@ export function groupConversationsByProject(
 			groups.set(key, group);
 		}
 		group.threads.push(thread);
-		const ts = getSessionActivityTimestamp(thread);
+		const ts = orderTime(thread);
 		if (ts > group.lastActivityAt) group.lastActivityAt = ts;
 	}
 
 	const result = [...groups.values()];
 	for (const group of result) {
-		group.threads.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a));
+		group.threads.sort((a, b) => orderTime(b) - orderTime(a));
 	}
 	result.sort((a, b) => {
 		if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;

@@ -25,8 +25,10 @@
 import { useEffect } from 'react';
 import { updateAiTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
 import { useModalStore } from '../../../stores/modalStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
-import { notifyToast } from '../../../stores/notificationStore';
+import { notifyToast, useNotificationStore } from '../../../stores/notificationStore';
+import { studioBarSpeaks } from '../../ui/useStudioBarSpeaks';
 import {
 	parseSessionId,
 	parseGroupChatSessionId,
@@ -55,7 +57,7 @@ import {
 	type RaisedErrorRetry,
 } from '../../../stores/retryStore';
 import { scheduleAutoResume } from '../../../stores/autoRunResumeStore';
-import { reportAuthFailure } from '../../../stores/authOutageStore';
+import { announceAuthFailure } from '../../../services/signInPrompt';
 import {
 	isSshRemoteDown,
 	isSshTransportError,
@@ -412,7 +414,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					// state so this stash stays dormant.
 					const stashLimitPrompt = isLimit && !!lastUserPrompt && !!targetTab;
 					const errorLogEntry: LogEntry = {
-						id: generateId(),
+						// Every client logs the same failure, so they must agree on its id or
+						// the one that sent the turn shows it twice once they sync.
+						id: targetTab ? `agent-error-${targetTab.id}-${agentError.timestamp}` : generateId(),
 						timestamp: agentError.timestamp,
 						source: canRecoverMissingSession || willAutoRetry ? 'system' : 'error',
 						text: canOfferRecovery
@@ -644,7 +648,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					if (ownsSideEffects && authTabId) {
 						void persistDispatchSnapshotForAuth(actualSessionId, authTabId);
 					}
-					const { opened, providerKey } = reportAuthFailure({
+					announceAuthFailure({
 						sessionId: actualSessionId,
 						message: agentError.message,
 						// Recorded now so the resume can replay exactly this turn. Same
@@ -652,7 +656,6 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 						// process id, else the active one.
 						tabId: authTabId,
 					});
-					if (opened && providerKey) openModal('reauth', { providerKey });
 				} else if (!batchHandlesErrorUi) {
 					// The dialog blocks the whole window, so only the agent on screen may
 					// raise it (an open group chat covers the active agent). An agent in the
@@ -665,9 +668,12 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 							useSessionStore.getState().activeSessionId === actualSessionId &&
 							useGroupChatStore.getState().activeGroupChatId === null;
 						if (isOnScreen) {
+							// Studio keeps the failure in the thread: the bar above it says what
+							// happened, tries again, and opens this same dialog for the details.
+							if (selectStudioEnabled(useSettingsStore.getState())) return;
 							openModal('agentError', { sessionId: actualSessionId });
 						} else if (erroredSession) {
-							notifyToast({
+							const toastId = notifyToast({
 								type: 'error',
 								title: getErrorTitleForType(agentError.type),
 								message: inlineErrorText(agentError.message),
@@ -675,6 +681,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 								tabId: tabIdFromSession,
 								skipCustomNotification: !ownsSideEffects,
 							});
+							// The sound, system notification and history entry have gone out. Studio's
+							// open Left Bar names the failure itself, so the popup is not needed too.
+							if (studioBarSpeaks()) useNotificationStore.getState().removeToast(toastId);
 						}
 					};
 					if (isSshTransportError(agentError)) {
@@ -722,14 +731,11 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 	// token still produces exactly one prompt listing all of them.
 	useEffect(() => {
 		return window.maestro.process.onAuthExpired((payload) => {
-			const { opened, providerKey } = reportAuthFailure({
+			announceAuthFailure({
 				sessionId: payload.sessionId,
 				message: payload.message,
 				fromPipeline: payload.fromPipeline,
 			});
-			if (opened && providerKey) {
-				useModalStore.getState().openModal('reauth', { providerKey });
-			}
 		});
 	}, []);
 }

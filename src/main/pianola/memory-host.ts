@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type {
@@ -74,25 +75,23 @@ export class PianolaMemoryHost {
 								enabled: false,
 							});
 				}
-				return {
-					...state,
-					...discovery,
-					config: {
-						...state.config,
-						roots: [
-							...state.config.roots,
-							...roots.filter(
-								(r) =>
-									!state.config.roots.some(
-										(old) =>
-											old.provider === r.provider && path.resolve(old.path) === path.resolve(r.path)
-									)
-							),
-						],
-					},
-				};
+				state.config.roots.push(
+					...roots.filter(
+						(r) =>
+							!state.config.roots.some(
+								(old) =>
+									old.provider === r.provider && path.resolve(old.path) === path.resolve(r.path)
+							)
+					)
+				);
 			}
-			return { ...state, ...discovery };
+			return {
+				...state,
+				...discovery,
+				existingRoots: state.config.roots
+					.map((root) => root.path)
+					.filter((root) => fs.existsSync(root)),
+			};
 		}
 		return result;
 	}

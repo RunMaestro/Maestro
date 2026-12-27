@@ -16,6 +16,8 @@ interface QuickActionsListProps {
 	selectedIndex: number;
 	firstVisibleIndex: number;
 	showBucketHeaders: boolean;
+	/** Whether the row answers to a number hotkey, so its digit is only shown when it works. */
+	isNumberable: (index: number) => boolean;
 	now: number;
 	theme: Theme;
 	scrollContainerRef: React.Ref<HTMLDivElement>;
@@ -29,6 +31,7 @@ export function QuickActionsList({
 	selectedIndex,
 	firstVisibleIndex,
 	showBucketHeaders,
+	isNumberable,
 	now,
 	theme,
 	scrollContainerRef,
@@ -94,7 +97,11 @@ export function QuickActionsList({
 				const maxFirstIndex = Math.max(0, filtered.length - 10);
 				const effectiveFirstIndex = Math.min(firstVisibleIndex, maxFirstIndex);
 				const distanceFromFirstVisible = index - effectiveFirstIndex;
-				const showNumber = !phone && distanceFromFirstVisible >= 0 && distanceFromFirstVisible < 10;
+				const showNumber =
+					!phone &&
+					distanceFromFirstVisible >= 0 &&
+					distanceFromFirstVisible < 10 &&
+					isNumberable(index);
 				const numberBadge = distanceFromFirstVisible === 9 ? 0 : distanceFromFirstVisible + 1;
 
 				// One header at each bucket boundary. Derived from the shared bucket
@@ -103,8 +110,11 @@ export function QuickActionsList({
 				const prevBucket = index > 0 ? getAgentBucket(filtered[index - 1]) : null;
 				const startsBucket = showBucketHeaders && bucket !== prevBucket;
 
+				const startsSection = action.section && action.section !== filtered[index - 1]?.section;
+
 				return (
 					<React.Fragment key={action.id}>
+						{startsSection && <div data-studio-palette-section>{action.section}</div>}
 						{startsBucket && bucket === 'live' && (
 							<SectionHeader label="LIVE" color={getStatusColor('busy', theme)} />
 						)}

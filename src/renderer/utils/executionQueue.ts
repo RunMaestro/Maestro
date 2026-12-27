@@ -13,6 +13,7 @@
  * likewise blocks its tab, independently of the user's pause flag.
  */
 
+import { typedAfterEdit, typedFields, typedWordsOf } from '../../shared/typedWords';
 import type {
 	AITab,
 	LogEntry,
@@ -91,6 +92,16 @@ export function applyQueuedItemEdit(
 			text: patch.text,
 			images: patch.images,
 			turnSettings: patch.turnSettings,
+			// A script may move a message, but what it writes is not what the person typed. A page
+			// that came with a message stays out of their words, also when they edit around it.
+			typed:
+				patch.text === item.text || (patch.byPerson && item.designPickPageText)
+					? item.typed
+					: patch.byPerson
+						? typeof item.typed === 'string' && item.type === 'message'
+							? typedAfterEdit(item.typed, item.text ?? '', patch.text)
+							: true
+						: undefined,
 			...(crossAgent ?? {}),
 		};
 		if (!slashCommand) {
@@ -121,6 +132,8 @@ export function toQueuedCommandItem(
 ): QueuedItem {
 	return {
 		...item,
+		// The text goes, and the words stay.
+		typed: typedWordsOf(item) ?? undefined,
 		type: 'command',
 		text: undefined,
 		command: slashCommand.command,
@@ -616,8 +629,11 @@ export function mergeQueuedItemIntoPrevious(
 	if (!target || !item) return null;
 	const text = joinMergedQueueText(target.text, item.text);
 	const images = joinMergedQueueImages(target.images, item.images);
+	const typed = [target, item].map(typedWordsOf).filter((words) => words !== null);
 	const merged: QueuedItem = {
 		...target,
+		// Only the part that was typed stays the person's.
+		typed: typedFields(typed.join('\n\n'), text).typed,
 		// Combining queued data cannot promote automatic/unknown work to a human turn.
 		querySource: target.querySource === 'user' ? item.querySource : target.querySource,
 		automated: target.automated || item.automated || undefined,

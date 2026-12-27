@@ -47,6 +47,8 @@ export const TURN_CANCELED_NOTE = 'Canceled by user';
 /** A tool call's progress, carried on `source: 'tool'` entries. */
 export interface LogEntryToolState extends UnknownFields {
 	status?: 'running' | 'completed' | 'error' | 'failed';
+	/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+	interrupted?: boolean;
 	input?: unknown;
 	output?: unknown;
 }
@@ -64,6 +66,8 @@ export interface LogEntryRecord extends UnknownFields {
 	delivered?: boolean;
 	/** User messages: the hostname of the computer it was sent from (`TurnInput.originHost`). */
 	sentFrom?: string;
+	/** The words a person typed (`typedFields()`), on a message of theirs. */
+	typed?: true | string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;
