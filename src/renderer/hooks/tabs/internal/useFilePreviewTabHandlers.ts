@@ -658,6 +658,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							file.pendingScrollToLine !== undefined
 								? file.pendingScrollToLine
 								: tab.pendingScrollToLine,
+						pendingScrollToHeading: file.pendingScrollToHeading ?? tab.pendingScrollToHeading,
 					}));
 					const nextActiveFileTabId = activate ? existingTab.id : s.activeFileTabId;
 					const updatedTabs = dehydrateInactiveFileTabs(
@@ -745,6 +746,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							navigationHistory: finalHistory,
 							navigationIndex: finalHistory.length - 1,
 							pendingScrollToLine: file.pendingScrollToLine,
+							pendingScrollToHeading: file.pendingScrollToHeading,
 						};
 					});
 					const updatedTabs = dehydrateInactiveFileTabs(updatedTabsRaw, currentTabId, s.tabGroups);
@@ -780,6 +782,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					navigationHistory: [{ path: file.path, name: nameWithoutExtension, scrollTop: 0 }],
 					navigationIndex: 0,
 					pendingScrollToLine: file.pendingScrollToLine,
+					pendingScrollToHeading: file.pendingScrollToHeading,
 				};
 
 				const newTabRef: UnifiedTabRef = { type: 'file', id: newTabId };

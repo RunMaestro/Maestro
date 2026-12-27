@@ -9,7 +9,7 @@
  *   surfaces as an `ipc-message` event on the `<webview>` element, where the host checks every message with
  *   `parseSandboxMessage(raw, 'guest')`. Only the page's own window posts here: the CSP forbids frames and
  *   main denies popups.
- * - **Clicks.** `open.link` and `toggle.task` act outside the guest, and a script can post them without any
+ * - **Clicks.** `open.link`, `toggle.task`, and `run.live` act outside the guest, and a script can post them without any
  *   click. So each real click (`isTrusted`, seen here before the page sees it) lets ONE of them through, and
  *   only while that click's transient user activation lasts. A script can never open a link or tick a task
  *   on its own.
@@ -60,7 +60,7 @@ declare const document: {
 declare const navigator: { userActivation?: { isActive: boolean } };
 
 /** Guest messages that act outside the guest, and so need a click behind them. */
-const CLICK_ACTIONS = new Set(['open.link', 'toggle.task']);
+const CLICK_ACTIONS = new Set(['open.link', 'toggle.task', 'run.live']);
 
 /** Whether a real click happened that has not been spent on an action yet. */
 let clickUnspent = false;

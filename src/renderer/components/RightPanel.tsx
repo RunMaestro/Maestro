@@ -83,6 +83,7 @@ import {
 	useIsMirroredBatchRun,
 } from '../hooks/batch/useAutoRunStateMirror';
 import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
+import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
 
 /** The Right Bar views that take the focus when their tab is activated. */
 type FocusableView = 'history' | 'autorun';
@@ -176,7 +177,7 @@ interface RightPanelProps {
 
 	// Modal handlers
 	onOpenAboutModal?: () => void;
-	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onFileClick?: (path: string, options?: FileLinkClickOptions) => void;
 	onOpenMarketplace?: () => void;
 	onLaunchWizard?: () => void;
 

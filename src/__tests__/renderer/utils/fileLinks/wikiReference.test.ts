@@ -3,7 +3,7 @@ import {
 	hasWikiFragment,
 	parseWikiReference,
 	resolveWikiLink,
-	stripLinkFragment,
+	splitLinkFragment,
 	wikiReferenceLabel,
 } from '../../../../renderer/utils/fileLinks/wikiReference';
 import { buildFileTreeIndices } from '../../../../renderer/utils/fileLinks/matcher';
@@ -110,6 +110,7 @@ describe('resolveWikiLink', () => {
 			kind: 'file',
 			path: `Course Content/Labs/${READINESS}.md`,
 			display: `${READINESS} > ${heading}`,
+			heading: 'fixes-landed-2026-10-27-the-answer-key-is-sealed-at-rest',
 		});
 	});
 
@@ -118,11 +119,15 @@ describe('resolveWikiLink', () => {
 			kind: 'file',
 			path: 'Notes.md',
 			display: 'today',
+			heading: 'today',
 		});
 	});
 
 	it('resolves nested headings and block references to the note', () => {
-		expect(resolveWikiLink('Notes#H1#H2', undefined, indices, '')?.kind).toBe('file');
+		expect(resolveWikiLink('Notes#H1#H2', undefined, indices, '')).toMatchObject({
+			kind: 'file',
+			heading: 'h2',
+		});
 		expect(resolveWikiLink('Notes#^abc', undefined, indices, '')).toEqual({
 			kind: 'file',
 			path: 'Notes.md',
@@ -190,14 +195,33 @@ describe('resolveWikiLink', () => {
 	});
 });
 
-describe('stripLinkFragment', () => {
-	it('returns the path before the fragment', () => {
-		expect(stripLinkFragment('Notes.md#today')).toBe('Notes.md');
-		expect(stripLinkFragment('My%20Notes.md#a-b')).toBe('My%20Notes.md');
+describe('splitLinkFragment', () => {
+	it('splits the file from the heading it names', () => {
+		expect(splitLinkFragment('Notes.md#today')).toEqual({ path: 'Notes.md', heading: 'today' });
 	});
 
-	it('returns null when there is nothing to strip', () => {
-		expect(stripLinkFragment('Notes.md')).toBeNull();
-		expect(stripLinkFragment('#today')).toBeNull();
+	it("slugs Obsidian's encoded heading text and leaves the path encoded", () => {
+		expect(splitLinkFragment('My%20Notes.md#Install%20Steps')).toEqual({
+			path: 'My%20Notes.md',
+			heading: 'install-steps',
+		});
+	});
+
+	it('keeps an encoded %23 in the file name', () => {
+		expect(splitLinkFragment('C%23.md#Today')).toEqual({ path: 'C%23.md', heading: 'today' });
+	});
+
+	it('gives no heading for a block id or an empty fragment', () => {
+		expect(splitLinkFragment('Notes.md#^abc')).toEqual({ path: 'Notes.md' });
+		expect(splitLinkFragment('Notes.md#')).toEqual({ path: 'Notes.md' });
+	});
+
+	it('does not throw on a malformed escape', () => {
+		expect(splitLinkFragment('Notes.md#100%')?.path).toBe('Notes.md');
+	});
+
+	it('returns null when there is nothing to split', () => {
+		expect(splitLinkFragment('Notes.md')).toBeNull();
+		expect(splitLinkFragment('#today')).toBeNull();
 	});
 });

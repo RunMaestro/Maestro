@@ -20,6 +20,12 @@
  * must agree on what a call is. No Electron or Node imports.
  */
 
+import {
+	emptyThroughputRecord,
+	measureThroughput,
+	type ThroughputRecord,
+} from './throughputLevels';
+
 /** Calls shorter than this are dropped: a line timestamp is too coarse to time them. */
 export const TOKEN_SPEED_MIN_CALL_MS = 1_000;
 
@@ -134,6 +140,13 @@ export interface TokenSpeedSummary {
 	/** Per model key, for the busiest models only (see {@link TOKEN_SPEED_TIMELINE_MODELS}). */
 	timelineByModel: Record<string, TokenSpeedPoint[]>;
 	busiestHour: TokenSpeedBusiestHour | null;
+	/**
+	 * Best clock hour and best day of fleet OUTPUT inside the window. Not
+	 * `busiestHour`, which is picked by total tokens and so follows cache reads.
+	 */
+	throughput: ThroughputRecord;
+	/** The same over every bucket from `recordSinceMs` on, whatever the window. */
+	allTimeThroughput: ThroughputRecord;
 	/** Provider ids with at least one timed call in the window. */
 	measuredAgents: string[];
 	/**
@@ -661,6 +674,11 @@ export function tokenHourPeaks(sources: Iterable<TokenSpeedSource>, sinceMs = 0)
 export interface TokenSpeedSummaryOptions {
 	sinceMs?: number;
 	untilMs?: number;
+	/**
+	 * Where the all-time throughput record starts, counting from the hour that
+	 * holds it. Work from before Maestro's first use is not Maestro's record.
+	 */
+	recordSinceMs?: number;
 	/** Display label for a provider id. */
 	agentLabel: (agentType: string) => string;
 	/** Grouping key for a raw model id (e.g. normalization). */
@@ -729,6 +747,8 @@ export function emptyTokenSpeedSummary(): TokenSpeedSummary {
 		timelineByAgent: {},
 		timelineByModel: {},
 		busiestHour: null,
+		throughput: emptyThroughputRecord(),
+		allTimeThroughput: emptyThroughputRecord(),
 		measuredAgents: [],
 		measurableAgents: [],
 	};
@@ -748,8 +768,17 @@ export function summarizeTokenSpeed(
 	// from these merged hours, never from one session's slice of an hour.
 	const merged = new Map<string, { agentType: string; bucket: TokenSpeedBucket }>();
 	let earliest = Infinity;
+	const allOutputByHour = new Map<number, number>();
+	const recordStartMs =
+		options.recordSinceMs === undefined ? -Infinity : localHourStart(options.recordSinceMs);
 	for (const source of sources) {
 		for (const bucket of source.buckets) {
+			if (bucket.startMs >= recordStartMs) {
+				allOutputByHour.set(
+					bucket.startMs,
+					(allOutputByHour.get(bucket.startMs) ?? 0) + bucket.outputTokens
+				);
+			}
 			if (bucket.startMs < minStartMs || bucket.startMs > untilMs) continue;
 			const model = options.modelKey(bucket.model);
 			const key = `${source.agentType}|${model}|${bucket.startMs}`;
@@ -845,6 +874,10 @@ export function summarizeTokenSpeed(
 				.map(([model, points]) => [model, toPoints(points)])
 		),
 		busiestHour,
+		throughput: measureThroughput(
+			new Map([...tokensByHour].map(([startMs, t]) => [startMs, t.output]))
+		),
+		allTimeThroughput: measureThroughput(allOutputByHour),
 		measuredAgents: [...byAgent.keys()].sort(),
 		measurableAgents: [...(options.measurableAgents ?? [])],
 	};

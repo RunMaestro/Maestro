@@ -65,6 +65,12 @@ export const DATAVIEW_JS_MAX_FRAME_HEIGHT = 10_000;
 /** Guests one window keeps mounted at once (R-3). A block past the cap waits for a slot. */
 export const DATAVIEW_JS_MAX_GUESTS_PER_WINDOW = 8;
 
+/**
+ * Scripts one window runs in the background at once, on top of the guests on screen. Outside the slots above, or
+ * a note whose painted blocks hold every slot would keep its last blocks from ever running.
+ */
+export const DATAVIEW_JS_MAX_BACKGROUND_RUNS = 4;
+
 const PARTITION_PATTERN = /^dataview-guest:[0-9a-f]{16}$/;
 
 const FNV64_OFFSET = BigInt('0xcbf29ce484222325');
@@ -97,4 +103,19 @@ export function isDataviewGuestPartition(partition: string): boolean {
  */
 export function isAllowedDataviewGuestAttachment(partition: string, src: string): boolean {
 	return isDataviewGuestPartition(partition) && src === DATAVIEW_GUEST_URL;
+}
+
+/** Why a guest was stopped (a timeout or a crash) or never ran (a failed load). */
+export type DataviewJsGuestFailure = 'timeout' | 'crashed' | 'loadFailed';
+
+/** The text a host shows for a stopped guest. */
+export function dataviewJsGuestFailureText(failure: DataviewJsGuestFailure): string {
+	switch (failure) {
+		case 'timeout':
+			return `DataviewJS: the script did not finish within ${DATAVIEW_JS_RUN_TIMEOUT_MS / 1000} seconds, so it was stopped.`;
+		case 'crashed':
+			return 'DataviewJS: the sandbox stopped unexpectedly.';
+		case 'loadFailed':
+			return 'DataviewJS: the sandbox could not load.';
+	}
 }

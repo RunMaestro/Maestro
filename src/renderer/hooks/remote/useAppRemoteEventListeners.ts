@@ -36,6 +36,7 @@ import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/
 import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
+import { headingSlug } from '../../../shared/markdownHeadings';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -363,6 +364,8 @@ export interface UseAppRemoteEventListenersDeps {
 			lastModified?: number;
 			/** Optional 1-based line to jump to once the editor mounts (deep links). */
 			pendingScrollToLine?: number;
+			/** Optional slug of the heading to land on (`open-file --heading`). */
+			pendingScrollToHeading?: string;
 		},
 		options?: { targetSessionId?: string; activate?: boolean; mediaMode?: MediaOpenMode }
 	) => void;
@@ -517,6 +520,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent,
 			mediaMode,
 			line,
+			heading,
 		}: {
 			sessionId: string;
 			filePath: string;
@@ -524,6 +528,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent?: boolean;
 			mediaMode?: MediaOpenMode;
 			line?: number;
+			/** Heading to land on, as text or slug (`open-file --heading`). */
+			heading?: string;
 		}) => {
 			const session = findSession(sessionId);
 			if (!session) {
@@ -576,6 +582,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							lastModified,
 							sshRemoteId,
 							pendingScrollToLine: line,
+							pendingScrollToHeading: heading ? headingSlug(heading) : undefined,
 						},
 						{ targetSessionId: sessionId, activate: !background, mediaMode }
 					);

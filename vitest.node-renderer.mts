@@ -7,6 +7,7 @@
 // Only add a new .test.ts path here if it genuinely needs a DOM or `forks`.
 export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/Concerto/concertoDesignerBridge.test.ts',
+	'src/__tests__/renderer/components/CuePipelineEditor/utils/stableFlowElements.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/FilesAutoRefreshModeParity.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/hooks/useAutoRefresh.test.ts',
 	'src/__tests__/renderer/components/FileExplorerPanel/hooks/useDragToMove.test.ts',
@@ -31,6 +32,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/FilePreview/shared/headings.test.ts',
 	'src/__tests__/renderer/components/FilePreview/shared/lazyShikiObserver.test.ts',
 	'src/__tests__/renderer/components/FilePreview/textFast/codeHighlighter.test.ts',
+	'src/__tests__/renderer/components/FilePreview/usePendingHeadingScroll.test.ts',
 	'src/__tests__/renderer/components/ImageAnnotator/useAnnotatorState.shapeFill.test.ts',
 	'src/__tests__/renderer/components/InputArea/hooks/useAiTabToolbarBinding.test.ts',
 	'src/__tests__/renderer/components/Markdown/renderedCopy.test.ts',
@@ -185,6 +187,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/documentStats.test.ts',
 	'src/__tests__/renderer/utils/editableTarget.test.ts',
 	'src/__tests__/renderer/utils/fileExplorer.test.ts',
+	'src/__tests__/renderer/utils/fileLinks/markdownItAdapter.test.ts',
 	'src/__tests__/renderer/utils/gitDiffParser.test.ts',
 	'src/__tests__/renderer/utils/imageData.test.ts',
 	'src/__tests__/renderer/utils/ime.test.ts',

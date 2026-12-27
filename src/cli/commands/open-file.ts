@@ -16,6 +16,10 @@
 // something already loaded, it lines up behind it and nothing is interrupted.
 // It never switches agents - the player is app-wide, so there is nowhere to go.
 //
+// `--heading` lands a markdown file on one of its headings, the same thing
+// clicking `[[Note#Heading]]` or `Note.md#heading` does. The heading is checked
+// against the file first, so a typo fails here instead of opening at the top.
+//
 // An http(s) URL instead of a path streams it in the media player: progressive
 // MP4 (H.264/AAC) and plain audio files over HTTP. It never becomes a tab and
 // never switches agents. The agent it is filed under is `--agent`, else the
@@ -30,6 +34,7 @@ import {
 	isRemoteMediaUrl,
 	type MediaOpenMode,
 } from '../../shared/mediaTypes';
+import { findHeadingLine, headingSlug } from '../../shared/markdownHeadings';
 import { resolveTargetAgentOrExit } from '../utils/owning-agent';
 import { failPlain, runDesktopCommand } from '../services/session-command';
 
@@ -41,6 +46,8 @@ interface OpenFileOptions {
 	focus?: boolean;
 	/** Add audio/video to the player's queue without starting playback. */
 	queue?: boolean;
+	/** Heading to land on: its text (`My Heading`) or its slug (`my-heading`). */
+	heading?: string;
 	json?: boolean;
 }
 
@@ -63,6 +70,11 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 			options.json
 		);
 	}
+	const heading = options.heading?.trim();
+	if (options.heading !== undefined) {
+		const error = headingError(heading ?? '', target.absolutePath, remote);
+		if (error) return failPlain(error, options.json);
+	}
 	const mediaMode: MediaOpenMode = options.queue ? 'queue' : 'play';
 	const displayName = remote
 		? getRemoteMediaName(target.absolutePath)
@@ -81,6 +93,7 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 			background,
 			switchToAgent,
 			mediaMode,
+			...(heading ? { heading } : {}),
 		},
 		responseType: 'open_file_tab_result',
 		json: options.json,
@@ -95,6 +108,7 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 						background,
 						switchToAgent,
 						mediaMode,
+						...(heading ? { heading } : {}),
 					})
 				);
 			else if (mediaMode === 'queue')
@@ -103,6 +117,18 @@ export async function openFile(filePath: string, options: OpenFileOptions): Prom
 			else console.log(`Opened ${displayName} in Maestro${background ? ' (background tab)' : ''}`);
 		},
 	});
+}
+
+/** Why `--heading` cannot be honored for this target, or null when it can. */
+function headingError(heading: string, absolutePath: string, remote: boolean): string | null {
+	if (!heading) return '--heading needs the text or slug of a heading';
+	if (remote || !/\.mdx?$/i.test(absolutePath)) {
+		return `--heading only applies to markdown files: ${absolutePath}`;
+	}
+	const content = fs.readFileSync(absolutePath, 'utf-8');
+	return findHeadingLine(content, headingSlug(heading)) === null
+		? `No heading "${heading}" in ${absolutePath}`
+		: null;
 }
 
 /**

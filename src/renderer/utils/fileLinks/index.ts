@@ -19,6 +19,8 @@ export {
 	type FileTreeIndices,
 } from './matcher';
 
+export type { FileLinkClickOptions } from './clickOptions';
+
 export {
 	ABSOLUTE_PATH_PATTERN,
 	IMAGE_EMBED_PATTERN,

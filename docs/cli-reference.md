@@ -1187,6 +1187,7 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--focus`          | Switch to the file after opening it (default)                                                             | -       |
 | `--no-switch`      | Don't switch to the target agent, but still activate the tab there                                        | -       |
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
+| `--heading <text>` | Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)          | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
 
 ## `maestro-cli open-visualization <path>`
@@ -4653,6 +4654,24 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 | `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
 | `--json`       | Output as JSON (for scripting)                                       | -       |
 
+## `maestro-cli dataview rendered <file>`
+
+Show when a note's Dataview blocks were last rendered, and whether each output is still current
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
+## `maestro-cli dataview refresh <file>`
+
+Render all of a note's Dataview blocks again in the app, whatever is cached (scripts only in a trusted vault)
+
+| Option         | Description                                                          | Default |
+| -------------- | -------------------------------------------------------------------- | ------- |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
+| `--json`       | Output as JSON (for scripting)                                       | -       |
+
 ## `maestro-cli dataview tasks`
 
 List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)
@@ -6034,7 +6053,7 @@ Show aggregated Usage Dashboard metrics for a time range
 
 ## `maestro-cli stats-tokens`
 
-Show token usage, cost, and tokens per second (average and peak) per provider and model
+Show token usage, cost, tokens per second (average and peak) per provider and model, and the throughput level
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

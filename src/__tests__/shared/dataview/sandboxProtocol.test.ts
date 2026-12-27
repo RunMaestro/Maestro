@@ -47,6 +47,7 @@ const VALID_GUEST: Record<SandboxGuestMessage['type'], Raw> = {
 	'io.load': ioLoad('Views/table/view.js'),
 	'open.link': { type: 'open.link', kind: 'file', path: 'People/Ada.md', newTab: false },
 	'toggle.task': { type: 'toggle.task', path: 'Tasks.md', line: 3, text: 'Ship it' },
+	'run.live': { type: 'run.live' },
 	'render.done': { type: 'render.done', blockId: 'b-1', runId: 'run-1', height: 240 },
 	'render.error': { type: 'render.error', blockId: 'b-1', runId: 'run-1', message: 'boom' },
 	'index.ready': { type: 'index.ready', runId: 'run-1' },

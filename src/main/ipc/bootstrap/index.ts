@@ -211,7 +211,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	const { registerDataviewHandlers } =
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
-	registerDataviewHandlers({ safeSend: deps.safeSend });
+	registerDataviewHandlers({ safeSend: deps.safeSend, getMainWindow: deps.getMainWindow });
 
 	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
 	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.

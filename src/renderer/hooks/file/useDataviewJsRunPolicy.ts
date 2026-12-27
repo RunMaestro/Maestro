@@ -32,6 +32,25 @@ export function dataviewJsRootCacheKey(agentId: string, filePath: string | null)
 	return JSON.stringify(['dataview:jsRoot', agentId, filePath]);
 }
 
+/** The same decision outside a component, asking main for the root when the policy depends on it. */
+export async function resolveDataviewJsRunPolicy(note: {
+	agentId: string;
+	filePath: string;
+}): Promise<DataviewJsRunPolicy> {
+	const { encoreFeatures, dataviewJsEnabled, dataviewJsTrustedRoots } = useSettingsStore.getState();
+	const input = {
+		encoreOn: encoreFeatures?.dataview === true,
+		jsEnabled: dataviewJsEnabled,
+		trustedRoots: dataviewJsTrustedRoots,
+		isWebDesktop: isWebDesktop(),
+		inNote: true,
+	};
+	const unrooted = dataviewJsRunPolicy({ ...input, root: null });
+	if (unrooted !== 'ask') return unrooted;
+	const { root } = await window.maestro.dataview.jsRoot(note);
+	return dataviewJsRunPolicy({ ...input, root });
+}
+
 export function useDataviewJsRunPolicy(note: {
 	agentId: string;
 	filePath: string | null;

@@ -26,6 +26,8 @@ function readStoredGrouping(): ProcessGrouping {
 export interface UseProcessTableResult {
 	/** The lines to draw, after filter, sort, grouping and folding. */
 	entries: ProcessTableEntry[];
+	/** Memory of the largest process. Ignores the filter and folding, so meters keep their scale. */
+	peakMemoryBytes: number;
 	/** Rows left by the filter, folded or not. */
 	matchCount: number;
 	filter: string;
@@ -41,7 +43,7 @@ export function useProcessTable(rows: ProcessRow[]): UseProcessTableResult {
 	const [filter, setFilter] = useState('');
 	const [grouping, setGroupingState] = useState(readStoredGrouping);
 	const [collapsedBandIds, setCollapsedBandIds] = useState<ReadonlySet<string>>(new Set());
-	const sort = useTableSort<ProcessSortKey>('uptime', { defaultDirectionFor });
+	const sort = useTableSort<ProcessSortKey>('cpu', { defaultDirectionFor });
 
 	const setGrouping = useCallback((next: ProcessGrouping) => {
 		setGroupingState(next);
@@ -56,6 +58,10 @@ export function useProcessTable(rows: ProcessRow[]): UseProcessTableResult {
 		});
 	}, []);
 
+	const peakMemoryBytes = useMemo(
+		() => Math.max(0, ...rows.map((row) => row.process.memoryBytes ?? 0)),
+		[rows]
+	);
 	const matches = useMemo(() => filterProcessRows(rows, filter), [rows, filter]);
 	const entries = useMemo(
 		() =>
@@ -69,6 +75,7 @@ export function useProcessTable(rows: ProcessRow[]): UseProcessTableResult {
 
 	return {
 		entries,
+		peakMemoryBytes,
 		matchCount: matches.length,
 		filter,
 		setFilter,

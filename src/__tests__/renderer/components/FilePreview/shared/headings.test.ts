@@ -32,7 +32,7 @@ describe('scrollToHeadingSlug', () => {
 		const container = buildDocument();
 		const target = container.querySelector('#section-b') as HTMLElement;
 		const spy = vi.spyOn(target, 'scrollIntoView');
-		scrollToHeadingSlug('section-b', container, 'smooth');
+		expect(scrollToHeadingSlug('section-b', container, 'smooth')).toBe(true);
 		expect(spy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
 	});
 
@@ -44,13 +44,13 @@ describe('scrollToHeadingSlug', () => {
 		expect(spy).toHaveBeenCalledWith({ behavior: 'auto', block: 'start' });
 	});
 
-	it('no-ops silently when the heading is not in the DOM', () => {
+	it('reports false when the heading is not in the DOM', () => {
 		const container = buildDocument();
-		expect(() => scrollToHeadingSlug('does-not-exist', container, 'smooth')).not.toThrow();
+		expect(scrollToHeadingSlug('does-not-exist', container, 'smooth')).toBe(false);
 	});
 
-	it('no-ops silently when there is no container yet', () => {
-		expect(() => scrollToHeadingSlug('section-a', null, 'smooth')).not.toThrow();
+	it('reports false when there is no container yet', () => {
+		expect(scrollToHeadingSlug('section-a', null, 'smooth')).toBe(false);
 	});
 
 	it('lets a Fast-tier override claim the jump and skips the DOM path', () => {
