@@ -25,7 +25,7 @@ import type {
  *
  * Security:
  * - Token regenerated on each app restart (unless Persistent Web Link is enabled)
- * - Invalid/missing token redirects to website
+ * - Invalid/missing token gets a bare 404 that names nothing (see undisclosed.ts)
  * - No access without knowing the token
  * - Bound to 127.0.0.1 unless created with `lanAccess` (Live Mode), so the
  *   always-on CLI channel is never reachable from the network
@@ -94,6 +94,12 @@ import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
 import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
+import {
+	undisclosedClientError,
+	undisclosedFrameworkErrors,
+	undisclosedPathHook,
+} from './undisclosed';
+import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 
 // Import shared types from canonical location
 import type {
@@ -304,6 +310,10 @@ export class WebServer {
 			routerOptions: {
 				maxParamLength: MEDIA_PATH_PARAM_MAX_LENGTH,
 			},
+			// Fastify answers these two before any hook runs, so the hook in
+			// setupMiddleware cannot cover them (see undisclosed.ts).
+			frameworkErrors: undisclosedFrameworkErrors,
+			clientErrorHandler: undisclosedClientError,
 		});
 
 		// Use provided token (persistent mode) or generate a new one (ephemeral mode)
@@ -642,6 +652,14 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// First, ahead of every hook that can answer: a request outside these
+		// prefixes gets a bare 404 whatever it asked for, WebSocket upgrades
+		// included. A route outside them stays hidden until its prefix is added.
+		this.server.addHook(
+			'onRequest',
+			undisclosedPathHook([`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH])
+		);
+
 		// No CORS plugin on purpose: every legitimate client is same-origin (the
 		// web interface this server serves) or not a browser (maestro-cli), so a
 		// cross-origin page gets no Access-Control-Allow-Origin and cannot read
@@ -698,11 +716,7 @@ export class WebServer {
 					retryAfter: context.after,
 				};
 			},
-			allowList: (request: FastifyRequest) => {
-				if (!this.rateLimitConfig.enabled) return true;
-				if (request.url === '/health') return true;
-				return false;
-			},
+			allowList: () => !this.rateLimitConfig.enabled,
 			keyGenerator: (request: FastifyRequest) => {
 				return request.ip;
 			},
@@ -795,7 +809,7 @@ export class WebServer {
 			() => true,
 			app.getVersion()
 		);
-		// Setup static routes (web-desktop SPA, PWA files, health check). The
+		// Setup static routes (web-desktop SPA, PWA files, tunnel probe). The
 		// desktop bundle is served at the token root and at /<token>/desktop -
 		// see StaticRoutes.registerRoutes.
 		this.staticRoutes.registerRoutes(this.server);

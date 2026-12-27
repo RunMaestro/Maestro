@@ -1,15 +1,15 @@
 /**
  * Tests for StaticRoutes
  *
- * Static Routes serve the web-desktop interface (the default browser UI),
- * PWA files, and security redirects. Routes are protected by a security token
- * prefix.
+ * Static Routes serve the web-desktop interface (the default browser UI)
+ * and PWA files. Routes are protected by a security token prefix.
  *
  * Routes tested:
- * - / - Redirect to website (no access without token)
- * - /health - Health check endpoint
- * - /:token - Invalid token catch-all, redirect to website
+ * - TUNNEL_PROBE_PATH - Answers the tunnel monitor
  * - /$TOKEN - Web-desktop interface served from the web-desktop bundle
+ *
+ * What a request WITHOUT the token gets is tested in ../undisclosed.test.ts,
+ * against the real server.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -23,6 +23,8 @@ import {
 	StaticRoutes,
 } from '../../../../main/web-server/routes/staticRoutes';
 import { registerResponseCompression } from '../../../../main/web-server/asset-compression';
+import { TUNNEL_PROBE_PATH } from '../../../../main/tunnel-health';
+import { OG_IMAGE_URL } from '../../../../main/web-server/social-preview';
 import { WEB_LOGIN_PATHS } from '../../../../shared/webLogin';
 
 // Web Login. The policy itself is exercised in its own suite; here it is a
@@ -109,17 +111,13 @@ describe('StaticRoutes', () => {
 
 	describe('Route Registration', () => {
 		it('should register all static routes', () => {
-			// 11 routes: /, /health, /og.png, manifest.json, sw.js, token root,
-			// token root/, /desktop, /desktop/, session/:id, /:token
-			expect(mockFastify.get).toHaveBeenCalledTimes(11);
+			// 8 routes: tunnel probe, manifest.json, sw.js, token root, token root/,
+			// /desktop, /desktop/, session/:id
+			expect(mockFastify.get).toHaveBeenCalledTimes(8);
 		});
 
 		it('should register routes with correct paths', () => {
-			expect(mockFastify.routes.has('GET:/')).toBe(true);
-			expect(mockFastify.routes.has('GET:/health')).toBe(true);
-			// The social card is deliberately NOT under the token prefix, so that
-			// the security token stays out of an image URL chat clients cache.
-			expect(mockFastify.routes.has('GET:/og.png')).toBe(true);
+			expect(mockFastify.routes.has(`GET:${TUNNEL_PROBE_PATH}`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/manifest.json`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/sw.js`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}`)).toBe(true);
@@ -127,27 +125,25 @@ describe('StaticRoutes', () => {
 			expect(mockFastify.routes.has(`GET:/${securityToken}/desktop`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/desktop/`)).toBe(true);
 			expect(mockFastify.routes.has(`GET:/${securityToken}/session/:sessionId`)).toBe(true);
-			expect(mockFastify.routes.has('GET:/:token')).toBe(true);
+		});
+
+		it('registers nothing outside the token prefix except the tunnel probe', () => {
+			// A readable path here (/health, /og.png) is how a scanner learns
+			// that the server is Maestro.
+			const outside = [...mockFastify.routes.keys()].filter(
+				(route) => !route.startsWith(`GET:/${securityToken}`)
+			);
+			expect(outside).toEqual([`GET:${TUNNEL_PROBE_PATH}`]);
 		});
 	});
 
-	describe('GET / (Root Redirect)', () => {
-		it('should redirect to website', async () => {
-			const route = mockFastify.getRoute('GET', '/');
+	describe('GET TUNNEL_PROBE_PATH', () => {
+		it('answers 204 with no body', async () => {
 			const reply = createMockReply();
-			await route!.handler({}, reply);
+			await mockFastify.getRoute('GET', TUNNEL_PROBE_PATH)!.handler({}, reply);
 
-			expect(reply.redirect).toHaveBeenCalledWith('https://runmaestro.ai', 302);
-		});
-	});
-
-	describe('GET /health', () => {
-		it('should return health status', async () => {
-			const route = mockFastify.getRoute('GET', '/health');
-			const result = await route!.handler();
-
-			expect(result.status).toBe('ok');
-			expect(result.timestamp).toBeDefined();
+			expect(reply.code).toHaveBeenCalledWith(204);
+			expect(reply.send).toHaveBeenCalledWith();
 		});
 	});
 
@@ -189,16 +185,6 @@ describe('StaticRoutes', () => {
 			expect(reply.send).toHaveBeenCalledWith(
 				expect.objectContaining({ error: 'Service Unavailable' })
 			);
-		});
-	});
-
-	describe('GET /:token (Invalid Token Catch-all)', () => {
-		it('should redirect to website for invalid token', async () => {
-			const route = mockFastify.getRoute('GET', '/:token');
-			const reply = createMockReply();
-			await route!.handler({ params: { token: 'invalid-token' } }, reply);
-
-			expect(reply.redirect).toHaveBeenCalledWith('https://runmaestro.ai', 302);
 		});
 	});
 
@@ -334,10 +320,7 @@ describe('StaticRoutes', () => {
 
 	describe('Social preview card', () => {
 		/** Serve the desktop index from a throwaway bundle and return the HTML. */
-		async function serveIndexWith(
-			request: unknown,
-			assetsPath: string | null = webAssetsPath
-		): Promise<string> {
+		async function serveIndexWith(request: unknown): Promise<string> {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');
 			mkdirSync(tempDesktopPath, { recursive: true });
@@ -347,7 +330,12 @@ describe('StaticRoutes', () => {
 					'<!doctype html><html><head><title>Maestro</title></head><body></body></html>',
 					'utf8'
 				);
-				const routes = new StaticRoutes(securityToken, assetsPath, tempDesktopPath, concertoToken);
+				const routes = new StaticRoutes(
+					securityToken,
+					webAssetsPath,
+					tempDesktopPath,
+					concertoToken
+				);
 				const fastify = createMockFastify();
 				routes.registerRoutes(fastify as any);
 
@@ -359,16 +347,16 @@ describe('StaticRoutes', () => {
 			}
 		}
 
-		it('injects an absolute og:image built from the request host', async () => {
-			// A crawler resolves og:image against nothing, so the URL has to name
-			// the host the link was actually shared as - which only the request
-			// knows, since one server answers on a LAN IP, on localhost, and
-			// through a tunnel.
-			const html = await serveIndexWith({ headers: { host: '192.168.1.39:8420' } });
+		it.each([
+			['a LAN host', { headers: { host: '192.168.1.39:8420' } }],
+			['no Host header', {}],
+		])('injects the same website-hosted card for %s', async (_label, request) => {
+			const html = await serveIndexWith(request);
 
-			expect(html).toContain('<meta property="og:image" content="http://192.168.1.39:8420/og.png"');
+			expect(html).toContain(`<meta property="og:image" content="${OG_IMAGE_URL}" />`);
 			expect(html).toContain('<meta property="og:title" content="Maestro" />');
 			expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
+			expect(html).toContain('__MAESTRO_CONFIG__');
 		});
 
 		it('keeps the security token out of the card', async () => {
@@ -380,88 +368,8 @@ describe('StaticRoutes', () => {
 			expect(metaTags.length).toBeGreaterThan(0);
 			expect(metaTags.join('')).not.toContain(securityToken);
 		});
-
-		it('serves the page without a card when the request names no host', async () => {
-			// Degrades to the plain title rather than emitting a card pointing at
-			// a guessed origin. The page itself must still load.
-			const html = await serveIndexWith({});
-
-			expect(html).not.toContain('og:image');
-			expect(html).toContain('__MAESTRO_CONFIG__');
-			expect(html).toContain('<title>Maestro</title>');
-		});
-
-		it('returns 404 for /og.png when the web assets are not built', async () => {
-			const routes = new StaticRoutes(securityToken, null, webDesktopPath, concertoToken);
-			const fastify = createMockFastify();
-			routes.registerRoutes(fastify as any);
-
-			const reply = createMockReply();
-			await fastify.getRoute('GET', '/og.png')!.handler({}, reply);
-
-			expect(reply.code).toHaveBeenCalledWith(404);
-		});
-
-		it('answers /og.png rather than the invalid-token redirect', async () => {
-			// The one property the mock Fastify above cannot express. `/og.png`
-			// and `/:token` both match a single-segment path, and if the
-			// parametric route ever won, every crawler asking for the card would
-			// be redirected to the marketing site and the preview would render
-			// with a hole in it. Fastify resolves static ahead of parametric, so
-			// this asserts that ordering against the real router.
-			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-priority-'));
-			let server: FastifyInstance | null = null;
-			try {
-				writeFileSync(path.join(tempRoot, 'og-image.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-
-				server = Fastify();
-				new StaticRoutes(securityToken, tempRoot, webDesktopPath, concertoToken).registerRoutes(
-					server
-				);
-				await server.ready();
-
-				const card = await server.inject({ method: 'GET', url: '/og.png' });
-				expect(card.statusCode).toBe(200);
-				expect(card.headers['content-type']).toContain('image/png');
-
-				// The catch-all still owns everything else that looks like a token.
-				const bogus = await server.inject({ method: 'GET', url: '/not-the-token' });
-				expect(bogus.statusCode).toBe(302);
-			} finally {
-				await server?.close();
-				rmSync(tempRoot, { recursive: true, force: true });
-			}
-		});
-
-		it('serves the card as a cacheable PNG', async () => {
-			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-og-asset-'));
-			mkdirSync(tempRoot, { recursive: true });
-			try {
-				const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-				writeFileSync(path.join(tempRoot, 'og-image.png'), bytes);
-
-				const routes = new StaticRoutes(securityToken, tempRoot, webDesktopPath, concertoToken);
-				const fastify = createMockFastify();
-				routes.registerRoutes(fastify as any);
-
-				const reply = createMockReply();
-				await fastify.getRoute('GET', '/og.png')!.handler({}, reply);
-
-				expect(reply.type).toHaveBeenCalledWith('image/png');
-				expect(reply.header).toHaveBeenCalledWith(
-					'Cache-Control',
-					expect.stringContaining('max-age')
-				);
-				// Sent as bytes, not through the utf-8 string cache - decoding a PNG
-				// as text corrupts it.
-				const sent = reply.send.mock.calls[0][0];
-				expect(Buffer.isBuffer(sent)).toBe(true);
-				expect(sent.equals(bytes)).toBe(true);
-			} finally {
-				rmSync(tempRoot, { recursive: true, force: true });
-			}
-		});
 	});
+
 	/**
 	 * The Web Login gate on the HTML surface.
 	 *
@@ -646,8 +554,6 @@ describe('StaticRoutes', () => {
 				expect(getStaticRouteCacheStats()).toEqual({
 					fileEntries: 0,
 					fileBytes: 0,
-					ogImageEntries: 0,
-					ogImageBytes: 0,
 					indexTemplateEntries: 0,
 					indexTemplateBytes: 0,
 				});
@@ -661,22 +567,14 @@ describe('StaticRoutes', () => {
 			clearStaticRouteCaches();
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-static-inflight-'));
 			const indexPath = path.join(tempRoot, 'index.html');
-			const ogPath = path.join(tempRoot, 'og-image.png');
 			const htmlBody =
 				'<!doctype html><html><head><title>Maestro</title></head><body>ok</body></html>';
-			const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 			writeFileSync(indexPath, htmlBody, 'utf8');
-			writeFileSync(ogPath, pngBytes);
 
 			let releaseIndexRead!: () => void;
 			let indexReadStarted!: () => void;
 			const indexReadStartedPromise = new Promise<void>((resolve) => {
 				indexReadStarted = resolve;
-			});
-			let releaseOgRead!: () => void;
-			let ogReadStarted!: () => void;
-			const ogReadStartedPromise = new Promise<void>((resolve) => {
-				ogReadStarted = resolve;
 			});
 
 			fsHooks.readFile = (targetPath: unknown) => {
@@ -684,12 +582,6 @@ describe('StaticRoutes', () => {
 					indexReadStarted();
 					return new Promise<string>((resolve) => {
 						releaseIndexRead = () => resolve(htmlBody);
-					});
-				}
-				if (targetPath === ogPath) {
-					ogReadStarted();
-					return new Promise<Buffer>((resolve) => {
-						releaseOgRead = () => resolve(pngBytes);
 					});
 				}
 				throw new Error(`Unexpected readFile path: ${String(targetPath)}`);
@@ -701,27 +593,21 @@ describe('StaticRoutes', () => {
 				routes.registerRoutes(fastify as any);
 
 				const indexReply = createMockReply();
-				const ogReply = createMockReply();
 				const pendingIndex = fastify.getRoute('GET', `/${securityToken}`)!.handler({}, indexReply);
-				const pendingOg = fastify.getRoute('GET', '/og.png')!.handler({}, ogReply);
 
-				await Promise.all([indexReadStartedPromise, ogReadStartedPromise]);
+				await indexReadStartedPromise;
 
-				// Clear caches while both async reads are still in flight (simulating WebServer.stop()).
+				// Clear caches while the async read is still in flight (simulating WebServer.stop()).
 				clearStaticRouteCaches();
 
 				releaseIndexRead();
-				releaseOgRead();
-				await Promise.all([pendingIndex, pendingOg]);
+				await pendingIndex;
 
-				// Both in-flight requests still complete normally, without repopulating the cleared caches.
+				// The in-flight request still completes normally, without repopulating the cleared cache.
 				expect(indexReply.type).toHaveBeenCalledWith('text/html');
-				expect(ogReply.type).toHaveBeenCalledWith('image/png');
 				expect(getStaticRouteCacheStats()).toEqual({
 					fileEntries: 0,
 					fileBytes: 0,
-					ogImageEntries: 0,
-					ogImageBytes: 0,
 					indexTemplateEntries: 0,
 					indexTemplateBytes: 0,
 				});

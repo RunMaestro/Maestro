@@ -325,8 +325,6 @@ The web server provides HTTP and WebSocket access to Maestro for mobile devices 
 **URL structure:**
 
 ```text
-http://IP:PORT/                          -> Redirect to runmaestro.ai
-http://IP:PORT/health                    -> Health check (no auth)
 http://IP:PORT/$TOKEN/                   -> Dashboard (SPA)
 http://IP:PORT/$TOKEN/session/$UUID      -> Session view (SPA)
 http://IP:PORT/$TOKEN/api/*              -> REST API
@@ -334,13 +332,14 @@ http://IP:PORT/$TOKEN/ws                 -> WebSocket
 http://IP:PORT/$TOKEN/assets/*           -> Static assets
 http://IP:PORT/$TOKEN/manifest.json      -> PWA manifest
 http://IP:PORT/$TOKEN/sw.js              -> Service worker
+http://IP:PORT/<anything else>           -> Bare 404 (no body)
 ```
 
 ### Security
 
-- UUID security token required in all URLs (except `/health`)
+- UUID security token required in all URLs. The two exceptions are unguessable too: the Concerto token prefix and the tunnel monitor's `TUNNEL_PROBE_PATH` (`src/main/tunnel-health.ts`), both random per launch
 - Token regenerated per app restart (ephemeral mode) or persisted in settings (persistent web link mode)
-- Invalid/missing tokens redirect to `runmaestro.ai`
+- Without a valid prefix every request gets the same bare 404, so a visitor cannot tell the server is Maestro. One `onRequest` hook does this (`undisclosedPathHook` in `src/main/web-server/undisclosed.ts`), ahead of the origin policy and body parsing. A new route outside the token prefix stays hidden until its prefix is added to that hook
 - Token validated as UUID v4 format when loading from storage
 - Session IDs and tab IDs sanitized to alphanumeric+hyphens to prevent XSS injection in HTML responses
 
@@ -360,12 +359,10 @@ Lifecycle: `constructor()` initializes all components, `start()` registers middl
 
 **Static Routes** (`routes/staticRoutes.ts`):
 
-- `/` - Redirect to runmaestro.ai
-- `/health` - Health check
+- `TUNNEL_PROBE_PATH` - Answers the tunnel monitor (204)
 - `/$TOKEN/manifest.json`, `/$TOKEN/sw.js` - PWA files (cached after first read)
 - `/$TOKEN`, `/$TOKEN/` - Dashboard SPA
 - `/$TOKEN/session/:sessionId` - Session view SPA (injects config script with token, session ID, tab ID)
-- `/:token` - Invalid token catch-all redirect
 
 **API Routes** (`routes/apiRoutes.ts`):
 

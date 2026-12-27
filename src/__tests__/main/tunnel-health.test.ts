@@ -15,6 +15,7 @@ vi.mock('../../main/utils/logger', () => ({
 import {
 	CLOUDFLARED_METRICS_PATTERN,
 	TUNNEL_EDGE_HOST,
+	TUNNEL_PROBE_PATH,
 	TunnelHealthMonitor,
 	combineTunnelProbes,
 	probeCloudflaredReady,
@@ -90,13 +91,13 @@ describe('probeCloudflaredReady', () => {
 });
 
 describe('probePublicUrl', () => {
-	it('is up when the public /health answers', async () => {
+	it('is up when the probe path answers, and never sends the security token', async () => {
 		const deps = makeDeps();
 		await expect(probePublicUrl(`${QUICK_URL}/token`, deps)).resolves.toMatchObject({
 			verdict: 'up',
 		});
 		expect(deps.fetch).toHaveBeenCalledWith(
-			`${QUICK_URL}/health`,
+			`${QUICK_URL}${TUNNEL_PROBE_PATH}`,
 			{ redirect: 'manual' },
 			expect.any(Number)
 		);
@@ -152,6 +153,24 @@ describe('probePublicUrl', () => {
 			}),
 		});
 		await expect(probePublicUrl(QUICK_URL, failed)).resolves.toMatchObject({ verdict: 'unknown' });
+	});
+
+	it("is inconclusive on the server's bare 404: the hostname reaches some other server", async () => {
+		const deps = makeDeps({ fetch: vi.fn(async () => new Response(null, { status: 404 })) });
+		await expect(probePublicUrl(NAMED_URL, deps, { named: true })).resolves.toEqual({
+			verdict: 'unknown',
+			detail: 'public URL answered HTTP 404',
+		});
+	});
+
+	it('keeps the probe path out of the detail when the request times out', async () => {
+		const deps = makeDeps({
+			fetch: vi.fn(async (url: string) => {
+				throw new DOMException(`Request to ${url} timed out after 10000ms`, 'TimeoutError');
+			}),
+		});
+		const { detail } = await probePublicUrl(QUICK_URL, deps);
+		expect(detail).toBe('public URL request failed: timed out');
 	});
 });
 

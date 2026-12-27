@@ -6,13 +6,14 @@
  * quick-tunnel hostname (NXDOMAIN). The process supervisor in tunnel-manager.ts
  * reacts to process exits only, so this module watches the tunnel from both
  * sides: cloudflared's own `/ready` endpoint (edge connections) and the public
- * URL (DNS, then an HTTP request to the web server's `/health` route through
+ * URL (DNS, then an HTTP request to the web server's TUNNEL_PROBE_PATH through
  * Cloudflare). When the tunnel stays down, the monitor asks its owner to
  * restart it.
  */
 
+import { randomUUID } from 'crypto';
 import { lookup as dnsLookup } from 'dns/promises';
-import { fetchWithTimeout } from './utils/fetchWithTimeout';
+import { fetchWithTimeout, isFetchTimeoutError } from './utils/fetchWithTimeout';
 import { logger } from './utils/logger';
 import { TUNNEL_HEALTH_GRACE_MS, type TunnelHealth } from '../shared/liveMode';
 
@@ -29,6 +30,15 @@ export const CLOUDFLARED_METRICS_PATTERN = /Starting metrics server on ([^\s/]+)
  * and this machine is not simply offline.
  */
 export const TUNNEL_EDGE_HOST = 'region1.v2.argotunnel.com';
+
+/**
+ * The path the public URL is probed on. The web server gives every visitor
+ * without a token the same bare 404, so a fixed health route would give it away.
+ * This one is random per launch and known only to this process: it proves the
+ * tunnel reaches THIS server, needs no Web Login exemption, and keeps the
+ * security token out of the probe.
+ */
+export const TUNNEL_PROBE_PATH = `/${randomUUID()}`;
 
 /** Cloudflare answers 530 (error 1033) when no cloudflared serves the hostname. */
 const CLOUDFLARE_NO_TUNNEL_STATUS = 530;
@@ -108,7 +118,7 @@ export async function probeCloudflaredReady(
 
 /**
  * Probe the tunnel's public URL the way a remote browser reaches it: resolve
- * the hostname, then request the web server's unauthenticated `/health`.
+ * the hostname, then request the web server's TUNNEL_PROBE_PATH.
  * `offline` means this machine cannot resolve anything, so the result says
  * nothing about the tunnel and a restart could not help.
  */
@@ -149,7 +159,7 @@ export async function probePublicUrl(
 
 	try {
 		const response = await deps.fetch(
-			`${parsed.origin}/health`,
+			`${parsed.origin}${TUNNEL_PROBE_PATH}`,
 			{ redirect: 'manual' },
 			PUBLIC_TIMEOUT_MS
 		);
@@ -160,7 +170,9 @@ export async function probePublicUrl(
 		}
 		return { verdict: 'unknown', detail: `public URL answered HTTP ${response.status}` };
 	} catch (err) {
-		return { verdict: 'unknown', detail: `public URL request failed: ${errorMessage(err)}` };
+		// A timeout's own message quotes the URL, and `detail` is logged and shown.
+		const reason = isFetchTimeoutError(err) ? 'timed out' : errorMessage(err);
+		return { verdict: 'unknown', detail: `public URL request failed: ${reason}` };
 	}
 }
 
