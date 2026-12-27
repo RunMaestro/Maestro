@@ -124,7 +124,8 @@ and the placement flags apply.
 
 `refresh-files` and `files-root` render no notice and move no selection: the
 Files panel they touch is only drawn for the agent already on screen. `live on` / `live off`
-move no view either: every window's LIVE pill follows the switch. They still
+move no view either: every window's LIVE pill follows the switch. `auto-run` starts
+its run without leaving the agent on screen. They still
 accept `--background`, and `ALREADY_QUIET_VERBS` in `shared/focusPlacement.ts`
 is where that is recorded.
 

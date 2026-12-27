@@ -9,6 +9,7 @@ import {
 	countMarkdownTasks,
 	firstMarkdownHeading,
 	listUncheckedTaskTexts,
+	uncheckAllTasks,
 } from '../../shared/markdownTaskScan';
 
 describe('listUncheckedTaskTexts', () => {
@@ -64,5 +65,14 @@ describe('forEachMarkdownLine', () => {
 	it('closes a fence only on a line with nothing but the marker and trailing whitespace', () => {
 		const doc = ['~~~text', '~~~literal', '- [ ] Example', '~~~ \t', '- [ ] Ship'].join('\n');
 		expect(listUncheckedTaskTexts(doc)).toEqual(['Ship']);
+	});
+});
+
+describe('uncheckAllTasks', () => {
+	it('unticks every checked form, and leaves fenced examples and line endings as written', () => {
+		const doc = '- [x] a\r\n* [X] b\n+ [✓] c\r```md\n- [x] example\n```\n  - [✔] d\n- [ ] e';
+		expect(uncheckAllTasks(doc)).toBe(
+			'- [ ] a\r\n* [ ] b\n+ [ ] c\r```md\n- [x] example\n```\n  - [ ] d\n- [ ] e'
+		);
 	});
 });

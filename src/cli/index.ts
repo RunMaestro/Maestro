@@ -1442,6 +1442,7 @@ registerSubcommands(
 				...IGNORE_HINTS_OPT,
 				'--queue':
 					'Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)',
+				'--background': 'Accepted and ignored: an auto-run never moves the view',
 			},
 			autoRun,
 			{ json: false },

@@ -99,6 +99,19 @@ export function countMarkdownTasks(content: string): MarkdownTaskCounts {
 	return { checked, unchecked, total: checked + unchecked };
 }
 
+/**
+ * Untick every checked task (reset-on-completion, Reset Tasks). Fenced code is
+ * left as written, and so are the line endings.
+ */
+export function uncheckAllTasks(content: string): string {
+	// Odd entries are the line breaks, so line `i` of the walk is entry `2 * i`.
+	const parts = content.split(/(\r\n?|\n)/);
+	forEachMarkdownLine(content, (line, index) => {
+		parts[index * 2] = line.replace(CHECKED_TASK_REGEX, '$1[ ]');
+	});
+	return parts.join('');
+}
+
 const UNCHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[\s*\](\s*)(.+)$/;
 
 /**

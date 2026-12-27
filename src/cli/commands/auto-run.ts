@@ -35,6 +35,11 @@ interface AutoRunOptions {
 	maxAutoResumes?: string;
 	/** Launch now if the agent is idle, else queue behind its current Auto Run. */
 	queue?: boolean;
+	/**
+	 * Accepted and ignored: this verb never moves the view. See
+	 * `ALREADY_QUIET_VERBS` in `shared/focusPlacement.ts`.
+	 */
+	background?: boolean;
 }
 
 /** A whole-number flag of 1 or more, or exit naming the flag that was wrong. */

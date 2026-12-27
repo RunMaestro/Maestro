@@ -269,6 +269,9 @@ export const ALREADY_QUIET_VERBS = [
 	'refresh-files',
 	// Switching which directory the Files panel lists changes that panel only.
 	'files-root',
+	// Starting, queueing or saving an Auto Run leaves the user where they are. A
+	// refused launch still raises its toast, as every error does.
+	'auto-run',
 	// The four snooze verbs that render nothing and select nothing. `wake`
 	// restores a tab WITHOUT focusing it (unlike the Snoozed Tabs list, which
 	// jumps to it), so it belongs here rather than in the table above.

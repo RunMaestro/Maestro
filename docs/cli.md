@@ -122,7 +122,7 @@ Maestro's own system prompt tells agents to **pass `--background` by default** a
 | `create-worktree`           | selects the new agent                                  |
 | `switch-mode`               | switches the mode                                      |
 | `refresh-auto-run`          | **background** (`--focus` to switch)                   |
-| `refresh-files`             | **already quiet**; flag accepted, no effect            |
+| `refresh-files`, `auto-run` | **already quiet**; flag accepted, no effect            |
 
 `focus-agent`, `send --tab`, `open`, and `open-graph` exist _to_ move the view - you named that intent - so they take no placement flag. The graph in particular is a full-window overlay whose only effect is being looked at, so a background one would do nothing at all.
 

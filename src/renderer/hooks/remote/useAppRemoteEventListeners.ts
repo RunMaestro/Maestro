@@ -37,6 +37,7 @@ import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
 import { headingSlug } from '../../../shared/markdownHeadings';
+import { uncheckAllTasks } from '../../../shared/markdownTaskScan';
 import {
 	getRemoteMediaKind,
 	getRemoteMediaName,
@@ -1366,7 +1367,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					);
 					if (!readResult?.success) return false;
 					const original: string = readResult.content ?? '';
-					const reset = original.replace(/^(\s*[-*]\s*)\[[xX]\](\s?)/gm, '$1[ ]$2');
+					const reset = uncheckAllTasks(original);
 					if (reset === original) return true;
 					const writeResult = await window.maestro.autorun.writeDoc(
 						folderPath,

@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
-	CHECKED_TASK_REGEX,
+	uncheckAllTasks,
 	UNCHECKED_TASK_REGEX,
 	countMarkdownTasks,
 	forEachMarkdownLine,
@@ -71,6 +71,6 @@ export function createLocalDocuments(): LocalDocuments {
 			fs.mkdirSync(path.dirname(target), { recursive: true });
 			fs.writeFileSync(target, content, 'utf-8');
 		},
-		uncheckAll: (content) => content.replace(CHECKED_TASK_REGEX, '$1[ ]'),
+		uncheckAll: uncheckAllTasks,
 	};
 }
