@@ -101,9 +101,11 @@ export function ReauthModal({
 
 	const station = usePairedStation(session);
 	const onStation = station !== null;
-	// This computer's variables say nothing about a paired station: a key set here would name the
-	// wrong account, or rule out a login the host needs. The agent's own vars are the host's too.
-	const shellEnvVars = onStation ? undefined : viewerShellEnvVars;
+	// This computer's variables say nothing about a paired station, or about an agent only a host
+	// knows: a key set here would name the wrong account, or rule out a login the host needs. The
+	// agent's own vars are the host's too.
+	const hostOwnsEnv = onStation || session.onHost !== undefined;
+	const shellEnvVars = hostOwnsEnv ? undefined : viewerShellEnvVars;
 
 	// One login shell per modal open. The `reauth-` prefix keeps the routing
 	// key from colliding with an agent's own terminal tabs (see LoginTerminal).
@@ -129,10 +131,12 @@ export function ReauthModal({
 	const blockedNames = useMemo(() => {
 		const byId = new Map(sessions.map((s) => [s.id, s.name]));
 		return outage.blocked
-			.map((b) => byId.get(b.sessionId))
+			.map((b) => b.hostAgent?.name ?? byId.get(b.sessionId))
 			.filter((name): name is string => !!name);
 	}, [sessions, outage.blocked]);
 	const blockedCount = outage.blocked.length;
+	/** Agents with a record here, whose lost turns Resume sends again. A host's own have none. */
+	const resumableCount = outage.blocked.filter((b) => !b.hostAgent).length;
 	/**
 	 * True when the user opened this from the command palette and nothing has
 	 * failed. Only the copy changes - a login the user asked for is not a
@@ -140,13 +144,15 @@ export function ReauthModal({
 	 * go and disprove.
 	 */
 	const userInitiated = outage.initiatedBy === 'user';
+	/** Nothing here to send again once the login is done, so the dialog only closes. */
+	const closesOnly = userInitiated || resumableCount === 0;
 
 	// The environment decides WHICH credentials the login writes and the agent
 	// reads - a base URL override, an API-key var, a profile selector - so an
 	// auth failure is exactly when it needs to be visible. Merged the same way
 	// the spawner merges it, so this is what the login shell below actually got.
 	useEffect(() => {
-		if (onStation) {
+		if (hostOwnsEnv) {
 			setProviderEnv({});
 			return;
 		}
@@ -164,7 +170,7 @@ export function ReauthModal({
 		return () => {
 			cancelled = true;
 		};
-	}, [session.toolType, onStation]);
+	}, [session.toolType, hostOwnsEnv]);
 
 	const effectiveEnv: ResolvedEnvVar[] = useMemo(
 		() =>
@@ -191,9 +197,12 @@ export function ReauthModal({
 	 */
 	const loginBlockedReason = useMemo(() => {
 		if (providerEnv === null) return null;
-		const env = Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value]));
+		const env = {
+			...session.hostEnv,
+			...Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value])),
+		};
 		return credentialKindBlocksLogin(classifyCredentialKind(session.toolType, env), agentName);
-	}, [providerEnv, effectiveEnv, session.toolType, agentName]);
+	}, [providerEnv, effectiveEnv, session.toolType, session.hostEnv, agentName]);
 
 	// An agent that runs on a remote host must re-authenticate on that host, not on this laptop.
 	const sshConfig = useMemo(
@@ -396,9 +405,9 @@ export function ReauthModal({
 	}, [outage.providerKey, onClose]);
 
 	const statusLine = loginBlockedReason
-		? `Fix the credential this agent presents, then ${userInitiated ? 'close' : 'resume'}.`
+		? `Fix the credential this agent presents, then ${closesOnly ? 'close' : 'resume'}.`
 		: station
-			? `Sign in on ${station.name}, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+			? `Sign in on ${station.name}, then ${closesOnly ? 'close this dialog' : 'resume'}.`
 			: signInCheck === 'signed-in'
 				? 'Signed in. Resume to re-run what failed.'
 				: signInCheck === 'checking'
@@ -406,14 +415,14 @@ export function ReauthModal({
 					: status === 'failed'
 						? spawnError
 						: status === 'exited'
-							? userInitiated
+							? closesOnly
 								? 'The login session ended.'
 								: 'The login session ended. Resume to re-run everything that failed.'
 							: status === 'running'
-								? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+								? `Complete the provider login above, then ${closesOnly ? 'close this dialog' : 'resume'}.`
 								: loginStarted
 									? 'Starting the login shell...'
-									: `Sign in, then ${userInitiated ? 'close this dialog' : 'resume'}.`;
+									: `Sign in, then ${closesOnly ? 'close this dialog' : 'resume'}.`;
 
 	const statusColor = loginBlockedReason
 		? theme.colors.warning
@@ -473,10 +482,10 @@ export function ReauthModal({
 						}}
 						data-testid="reauth-resume"
 					>
-						{userInitiated
+						{closesOnly
 							? 'Done'
-							: blockedCount > 1
-								? `Resume ${blockedCount} Agents`
+							: resumableCount > 1
+								? `Resume ${resumableCount} Agents`
 								: 'Resume Agent'}
 					</button>
 				</div>
@@ -489,6 +498,12 @@ export function ReauthModal({
 						Every agent on this provider{station ? ` on ${station.name}` : ''} shares the credential
 						store, so signing in once covers all of them. Nothing is stopped and no turn is
 						interrupted.
+					</p>
+				) : closesOnly ? (
+					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
+						<span style={{ color: theme.colors.textDim }}>{agentName}</span> is signed out on{' '}
+						{session.onHost}. Every agent there that uses this account is stopped until you sign in
+						again. Their next turns use the new sign-in.
 					</p>
 				) : (
 					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
@@ -675,6 +690,7 @@ export function ReauthModal({
 							cwd: session.cwd || session.projectRoot,
 							toolType: session.toolType,
 							customEnvVars: session.customEnvVars,
+							omitLocalEnv: hostOwnsEnv,
 						}}
 						onStatusChange={handleStatusChange}
 						testIdPrefix="reauth"

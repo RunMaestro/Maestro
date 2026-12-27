@@ -3220,12 +3220,12 @@ A safety rule can refuse the trigger. The command then exits with code `6` and n
 ```bash
 maestro-cli cue policy preset get              # strict, balanced, power-user, or custom
 maestro-cli cue policy list --tier 3           # the rules of one tier
-maestro-cli cue policy escalations             # paused runs that wait for a decision
+maestro-cli cue policy escalations             # held runs that wait for a decision
 maestro-cli cue susfactor list                 # events that SusFactor screening blocked
 maestro-cli cue settings get                   # merged global Cue settings, safety limits included
 ```
 
-`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+`cue policy` manages presets, rules, overrides (waivers), held runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
 
 ## Director's Notes
 

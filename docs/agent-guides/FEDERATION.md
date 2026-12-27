@@ -182,6 +182,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
 - **A login or install for an agent on a paired station:** `usePairedStation()` in `src/renderer/hooks/federation/usePairedStation.ts`, `<HostCommand>` in `src/renderer/components/ui/HostCommand.tsx`, `pairedStationRemoteIdOf()`, `agentShellPrefix()`, `isProcessOfAgent()` in `src/shared/executionTarget.ts`
 - **Refusing a terminal tab for an agent on a paired station:** `refuseStationTerminal()`, `stationTerminalRefusal()` in `src/renderer/services/stationTerminal.ts`, over `pairedStationOf()` in `src/renderer/hooks/federation/usePairedStation.ts`
+- **A sign-in failure of an agent only its host knows:** `noteHostSignInFailure()` in `src/renderer/services/hostSignInFailure.ts`, `BlockedAgent.hostAgent` in `src/renderer/stores/authOutageStore.ts`
 - **Resending a hosted agent's failed turn on its host:** `failedHostedTurnItem()` in `src/renderer/services/hostedLinkLoss.ts`, reached through `replayAfterAuth()` in `src/renderer/stores/retryStore.ts`
 - **Closing the tool rows a turn left open:** `settleOpenToolCalls()` in `src/shared/types.ts`
 - **Which env vars a Federation lift sends:** `planLiftEnv()`, `providerSessionDirSelector()`, `liftSessionDirProblem()` in `src/shared/maestro-lib/agents/lift-env.ts`

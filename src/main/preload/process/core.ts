@@ -266,6 +266,8 @@ export function createProcessCoreApi() {
 			shellEnvVars?: Record<string, string>;
 			toolType?: string;
 			sessionCustomEnvVars?: Record<string, string>;
+			/** Leave out the env configured on this computer (global and per provider). */
+			omitLocalEnv?: boolean;
 			cols?: number;
 			rows?: number;
 			sessionSshRemoteConfig?: {

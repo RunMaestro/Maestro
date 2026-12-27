@@ -1,6 +1,7 @@
 /**
  * CueDashboard - Dashboard tab body: the fleet questions no other tab answers.
  *
+ *   - what Cue holds for the user, only when there is something (`heldItems`),
  *   - a one-line stat strip,
  *   - When it runs (runs per hour, the next fires) beside Needs attention
  *     (failing, late, never fired, unowned, off, spent): both answer "is
@@ -13,7 +14,7 @@
  * headers. Pure presentational: CueModal owns the data and the callbacks.
  */
 
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
@@ -34,6 +35,8 @@ export interface CueDashboardProps {
 	graphError: string | null;
 	/** Set while another Maestro process holds the engine lease. */
 	leaseBlockedReason: string | null;
+	/** Drawn above the fleet panels; renders nothing when Cue holds nothing. */
+	heldItems?: ReactNode;
 	onRetry: () => void;
 	activeRuns: CueRunResult[];
 	queueStatus: Record<string, number>;
@@ -58,6 +61,7 @@ export function CueDashboard({
 	error,
 	graphError,
 	leaseBlockedReason,
+	heldItems,
 	onRetry,
 	activeRuns,
 	queueStatus,
@@ -115,6 +119,8 @@ export function CueDashboard({
 							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 				</CueStatusBanner>
 			)}
+
+			{heldItems}
 
 			<FleetStatStrip
 				theme={theme}

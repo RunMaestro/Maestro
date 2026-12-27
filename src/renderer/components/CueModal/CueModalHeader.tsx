@@ -18,16 +18,10 @@ import {
 	ListChecks,
 	Shield,
 } from 'lucide-react';
-import type {
-	CuePendingEscalationSummary,
-	CueWaiverRecord,
-} from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
-import { CountBadge } from '../ui/CountBadge';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
-import { CueSafetyHeaderPill } from './CueSafetyHeaderPill';
 
 /** Tab ids. Kept in sync with the `cue` entry in `shared/uiSurfaces.ts`, which
  *  is what `maestro-cli open cue --tab <id>` deep-links against.
@@ -70,17 +64,6 @@ export interface CueModalHeaderProps {
 	handleToggle: () => void;
 	onOpenHelp: () => void;
 	onClose: () => void;
-	/** Optional safety header pill state (omitted in isolated header tests). */
-	safetyPresetLabel?: string;
-	safetyWaivers?: CueWaiverRecord[];
-	safetyEscalations?: CuePendingEscalationSummary[];
-	safetyNowMs?: number;
-	susFactorFailOpen?: boolean;
-	onOpenEscalations?: () => void;
-	/** Open safety items, shown as a count on the Safety tab. 0 or omitted hides it. */
-	safetyAttentionCount?: number;
-	/** True when one of the open items is critical (the count turns red). */
-	safetyAttentionCritical?: boolean;
 }
 
 function CueModalHeaderInner({
@@ -92,23 +75,7 @@ function CueModalHeaderInner({
 	handleToggle,
 	onOpenHelp,
 	onClose,
-	safetyPresetLabel,
-	safetyWaivers,
-	safetyEscalations,
-	safetyNowMs,
-	susFactorFailOpen,
-	onOpenEscalations,
-	safetyAttentionCount = 0,
-	safetyAttentionCritical = false,
 }: CueModalHeaderProps) {
-	const pendingEscalationCount = (safetyEscalations ?? []).filter(
-		(e) => e.status === 'pending'
-	).length;
-	const now = safetyNowMs ?? Date.now();
-	const activeWaiverCount = (safetyWaivers ?? []).filter(
-		(w) => w.revokedAt === null && (w.expiresAt === null || w.expiresAt > now)
-	).length;
-	const attentionColor = safetyAttentionCritical ? theme.colors.error : theme.colors.warning;
 	return (
 		<div className="shrink-0">
 			{/* Title row */}
@@ -133,20 +100,6 @@ function CueModalHeaderInner({
 					</button>
 				</div>
 				<div className="flex items-center gap-3">
-					{/* Safety posture / active overrides / pending escalations pill */}
-					{safetyPresetLabel !== undefined && (
-						<CueSafetyHeaderPill
-							theme={theme}
-							presetLabel={safetyPresetLabel}
-							waivers={safetyWaivers ?? []}
-							escalations={safetyEscalations ?? []}
-							nowMs={safetyNowMs ?? Date.now()}
-							susFactorFailOpen={susFactorFailOpen}
-							onOpenSafety={() => setActiveTab('safety')}
-							onOpenEscalations={onOpenEscalations ?? (() => setActiveTab('safety'))}
-						/>
-					)}
-
 					{/* Master toggle */}
 					<button
 						onClick={handleToggle}
@@ -196,30 +149,6 @@ function CueModalHeaderInner({
 						>
 							<Icon className="w-3.5 h-3.5" />
 							{label}
-							{id === 'safety' && safetyAttentionCount > 0 ? (
-								<CountBadge
-									count={safetyAttentionCount}
-									theme={theme}
-									label="open safety item"
-									max={99}
-									style={{
-										backgroundColor: `${attentionColor}25`,
-										border: `1px solid ${attentionColor}70`,
-										color: attentionColor,
-									}}
-									data-testid="cue-safety-tab-badge"
-								/>
-							) : id === 'safety' && (pendingEscalationCount > 0 || activeWaiverCount > 0) ? (
-								<span
-									className="w-1.5 h-1.5 rounded-full shrink-0"
-									style={{
-										backgroundColor:
-											pendingEscalationCount > 0 ? theme.colors.error : theme.colors.warning,
-									}}
-									aria-hidden="true"
-									data-testid="cue-safety-tab-dot"
-								/>
-							) : null}
 						</button>
 					);
 				})}

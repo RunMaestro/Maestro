@@ -163,9 +163,7 @@ import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
-import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
-import { parseSessionId } from '../../utils/sessionIdParser';
-import { jumpToAgent } from '../../services/agentNavigation';
+import { jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
@@ -1383,10 +1381,18 @@ function SessionListInner(props: SessionListProps) {
 							isStudioProjectThread(s) &&
 							!isArchivedConversation(s) &&
 							!pinnedIds.has(s.id) &&
-							(s.id === activeSessionId || !isUntouchedThread(s))
+							(s.id === activeSessionId ||
+								!isUntouchedThread(s) ||
+								sortedWorktreeChildrenByParentId.has(s.id))
 					)
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions, pinnedIds, activeSessionId]
+		[
+			renderStudioThreadsSection,
+			sortedFilteredSessions,
+			pinnedIds,
+			activeSessionId,
+			sortedWorktreeChildrenByParentId,
+		]
 	);
 	const [showArchivedThreads, setShowArchivedThreads] = useState(false);
 	const archivedConversationSessions = useMemo(
@@ -1448,9 +1454,12 @@ function SessionListInner(props: SessionListProps) {
 			);
 			// A project whose every thread is drawn above has nothing left to head.
 			if (held.length === 0 && project.threads.length > 0) return [];
+			const hasNews = (s: Session) => isDrawnActive(s.id) || statusOf(s) !== null;
 			const recent = recentProjectThreads(
 				project.threads,
-				(s) => isDrawnActive(s.id) || statusOf(s) !== null || !!s.bookmarked
+				// A worktree is drawn below its parent, so it goes out of sight with it.
+				(s) =>
+					hasNews(s) || !!s.bookmarked || withoutAttention(worktreeChildrenFor(s)).some(hasNews)
 			);
 			const all = olderShown.has(project.key) || !!deferredSessionFilter;
 			return [
@@ -1889,16 +1898,7 @@ function SessionListInner(props: SessionListProps) {
 				return;
 			}
 			setActiveSessionId(id);
-			// Opening a thread that asks lands on the question, in the chat that asks it.
-			const request = usePermissionRequestStore
-				.getState()
-				.queue.find((r) => parseSessionId(r.sessionId).baseSessionId === id);
-			if (!request) return;
-			usePermissionRequestStore.setState({ focusRequestId: request.requestId });
-			jumpToAgent(id, {
-				tabId: parseSessionId(request.sessionId).tabId ?? undefined,
-				stayInTiledGroup: true,
-			});
+			jumpToOpenRequest(id);
 		},
 		[setActiveSessionId]
 	);
@@ -2113,9 +2113,9 @@ function SessionListInner(props: SessionListProps) {
 				onStartRename={getStartRenameHandler(renameKey)}
 				onHoverChange={prefetchOnHover}
 				draggable={!options.dragDisabled}
-				onDragStart={handleDragStart}
-				onDragOver={handleDragOver}
-				onDrop={options.onDrop ?? handleUngroupedDrop}
+				onDragStart={options.dragDisabled ? undefined : handleDragStart}
+				onDragOver={options.dragDisabled ? undefined : handleDragOver}
+				onDrop={options.dragDisabled ? undefined : (options.onDrop ?? handleUngroupedDrop)}
 			/>
 		);
 	};
@@ -2168,6 +2168,7 @@ function SessionListInner(props: SessionListProps) {
 								keyPrefix: `worktree-${session.id}`,
 								isBranch: !above,
 								dragDisabled,
+								onDrop: options.onDrop,
 							})
 						)}
 				</Fragment>

@@ -981,6 +981,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				toolType?: string;
 				// Session-level custom env vars (override agent-level)
 				sessionCustomEnvVars?: Record<string, string>;
+				// Skip the env configured on this computer: the login of an agent only a host knows
+				omitLocalEnv?: boolean;
 				// Per-session SSH remote config
 				sessionSshRemoteConfig?: {
 					enabled: boolean;
@@ -1044,8 +1046,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				// Merge env vars: global → agent-level → session-level → per-invocation
 				// Each layer takes precedence over the previous
 				const mergedEnvVars = {
-					...globalShellEnvVars,
-					...agentCustomEnvVars,
+					...(config.omitLocalEnv === true ? {} : { ...globalShellEnvVars, ...agentCustomEnvVars }),
 					...(config.sessionCustomEnvVars || {}),
 					...(config.shellEnvVars || {}),
 				};

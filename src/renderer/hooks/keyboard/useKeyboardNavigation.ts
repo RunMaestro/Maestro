@@ -7,6 +7,7 @@ import { selectVisibleGroupChats } from '../../utils/groupChatOrdering';
 import { isGroupChatBusy } from '../../utils/groupChatStatus';
 import type { SidebarNavigationSection } from '../../utils/sidebarRowOrder';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
+import { jumpToOpenRequest } from '../../services/agentNavigation';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
 import {
@@ -875,6 +876,7 @@ export function useKeyboardNavigation(
 			const current = order[findCurrentPos(order)];
 			if (current?.type === 'session' && isEntryVisible(current)) {
 				setActiveSessionId(current.session.id);
+				if (isStudioNow()) jumpToOpenRequest(current.session.id);
 			}
 			return true;
 		},

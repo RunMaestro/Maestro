@@ -383,7 +383,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					(v) => v.policyId === 'cue.critical.unattended-full-access'
 				);
 				expect(violation?.subscriptionHash).toBeTruthy();
-				expect(violation?.configHash).toBeTruthy();
+				// An approval of full access is pinned to the job's access, not to the whole file.
+				expect(violation?.configHash).toBeUndefined();
 
 				await runtime.service.grantWaiver({
 					policyId: 'cue.critical.unattended-full-access',
@@ -392,10 +393,6 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					subscriptionName: 'pr-auto-fix',
 					pipelineName: 'auto-pr',
 					subscriptionHash: violation!.subscriptionHash,
-					configHash: violation!.configHash,
-					durationMs: 60 * 60 * 1000,
-					confirmPhrase: 'ALLOW FULL ACCESS pr-auto-fix',
-					reason: 'Approved PR automation in trusted repo',
 					actorSurface: 'desktop-ui',
 				});
 
@@ -445,55 +442,36 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				});
 				expect(outputRes.ok).toBe(true);
 
-				// Modifying cue.yaml on disk invalidates the pinned hashes (fail closed)
+				// A prompt edit keeps the approval, but a queued run that still carries the
+				// old prompt does not match the saved subscription and must not start.
 				const editedYamlText = yamlText.replace('Fix PR', 'Summarize README for PR');
 				fs.writeFileSync(path.join(projectDir, '.maestro', 'cue.yaml'), editedYamlText, 'utf-8');
-				const driftedRes = await resolveCueSpawnPermissionMode(baseConfig);
-				expect(driftedRes.ok).toBe(false);
-
-				// Even after approving the edited Prompt B on disk with a new waiver, a stale
-				// queued run carrying the old Prompt A MUST NOT borrow Prompt B's approval.
-				const evalB = await runtime.service.evaluateConfig({
-					yamlText: editedYamlText,
-					projectRoot: projectDir,
-					sessionId: 'sess-1',
-					chokePoint: 'config-save',
-				});
-				const violationB = evalB.violations.find(
-					(v) => v.policyId === 'cue.critical.unattended-full-access'
-				);
-				expect(violationB).toBeDefined();
-				await runtime.service.grantWaiver({
-					policyId: 'cue.critical.unattended-full-access',
-					scope: 'once',
-					projectRoot: projectDir,
-					sessionId: 'sess-1',
-					subscriptionName: 'pr-auto-fix',
-					subscriptionHash: violationB!.subscriptionHash,
-					configHash: violationB!.configHash,
-					confirmPhrase: 'ALLOW FULL ACCESS pr-auto-fix',
-					reason: 'Approved edited benign prompt B',
-					actorSurface: 'desktop-ui',
-				});
-
 				const stalePromptARes = await resolveCueSpawnPermissionMode(baseConfig);
 				expect(stalePromptARes.ok).toBe(false);
 				if (!stalePromptARes.ok) {
 					expect(stalePromptARes.message).toContain('no longer matches the saved subscription');
 				}
 
-				// Prompt B's once waiver was not consumed by stale Prompt A, so Prompt B still passes.
 				const promptBSub: CueSubscription = {
 					...routerSub,
 					prompt: 'Summarize README for PR {{CUE_GH_TITLE}}',
 				};
-				const promptBRes = await resolveCueSpawnPermissionMode({
+				const promptBConfig = {
 					...baseConfig,
 					runId: 'run-2',
 					subscription: promptBSub,
 					promptPath: promptBSub.prompt,
-				});
-				expect(promptBRes.ok).toBe(true);
+				};
+				expect((await resolveCueSpawnPermissionMode(promptBConfig)).ok).toBe(true);
+
+				// A wider trigger is new access: the job has to be approved again.
+				fs.writeFileSync(
+					path.join(projectDir, '.maestro', 'cue.yaml'),
+					editedYamlText.replace('action: opened', 'action: synchronize'),
+					'utf-8'
+				);
+				const widened = await resolveCueSpawnPermissionMode({ ...promptBConfig, runId: 'run-3' });
+				expect(widened.ok).toBe(false);
 			} finally {
 				await runtime.dispose();
 			}
@@ -716,7 +694,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					undefined,
 					1
 				)
-			).toBe(false); // blocked immediately at execute because rate limit already reached (1/1)!
+			).toBe(true); // held in the queue at execute because rate limit already reached (1/1)
+			expect(started).toEqual(['run-1']);
 
 			// Now test the exact Greptile scenario: max_runs_per_hour = 2, run 1 starts (1/2), run 2 queues (slot full),
 			// another run consumes slot 2/2 before run 1 finishes -> drainQueue leaves run 2 queued on rate limit!
@@ -1496,13 +1475,13 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			}
 		});
 
-		it('drainQueue parks or drops untimed runtime guard hits instead of stranding queued entries', async () => {
+		it('drainQueue reports or drops untimed runtime guard hits instead of stranding queued entries', async () => {
 			let resolveFirst!: (res: CueRunResult) => void;
 			const removedPersistIds: string[] = [];
-			const parkedHits: Array<{ guardKind: string; subscriptionName: string }> = [];
+			const blockedHits: Array<{ guardKind: string; subscriptionName: string }> = [];
 			const guards = new CueRuntimeGuards();
 
-			const makeManager = (withParkCallback: boolean) =>
+			const makeManager = (withGuardCallback: boolean) =>
 				makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_cost_usd_per_day: 1 }),
@@ -1512,10 +1491,10 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							removedPersistIds.push(id);
 						},
 					}),
-					...(withParkCallback
+					...(withGuardCallback
 						? {
-								parkQueuedGuardHit: (hit) => {
-									parkedHits.push({
+								onRuntimeGuardHit: (hit) => {
+									blockedHits.push({
 										guardKind: hit.guardKind,
 										subscriptionName: hit.subscriptionName,
 									});
@@ -1532,7 +1511,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					},
 				});
 
-			// Case 1: With parkQueuedGuardHit installed, untimed guard splices out & parks
+			// Case 1: With onRuntimeGuardHit installed, untimed guard splices out & is reported
 			const rmWithGate = makeManager(true);
 			rmWithGate.execute('s1', 'first', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
 			rmWithGate.execute('s1', 'second', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
@@ -1560,7 +1539,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 			expect(rmWithGate.getQueueStatus().size).toBe(0);
 			expect(removedPersistIds).toHaveLength(1);
-			expect(parkedHits).toEqual([{ guardKind: 'cost_cap', subscriptionName: 'sub-1' }]);
+			expect(blockedHits).toEqual([{ guardKind: 'cost_cap', subscriptionName: 'sub-1' }]);
 
 			// Case 2: Without gate, untimed guard splices out & drops cleanly (never strands)
 			removedPersistIds.length = 0;
@@ -2245,14 +2224,15 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			);
 
 			try {
-				const subHash = runtime.service.computeSubscriptionHash(subDef, { projectRoot: dirA });
+				const subHash = runtime.service.computePolicySubscriptionHash(
+					'cue.critical.unattended-full-access',
+					subDef,
+					{ projectRoot: dirA }
+				);
 				await runtime.service.grantWaiver({
 					policyId: 'cue.critical.unattended-full-access',
 					scope: 'subscription',
-					durationMs: 60 * 60_000,
 					actorSurface: 'desktop-ui',
-					reason: 'Explicit approval for agent A fan-out subscription',
-					confirmPhrase: 'ALLOW FULL ACCESS gh-fanout',
 					projectRoot: dirA,
 					sessionId: 'sess-a',
 					subscriptionName: 'gh-fanout',
@@ -2692,7 +2672,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				let resolveBlocking!: (res: CueRunResult) => void;
 				const startedPrompts: string[] = [];
-				const parkedHits: Array<{ guardKind: string; prompt: string; chainRootId?: string }> = [];
+				const blockedHits: Array<{ guardKind: string; prompt: string; chainRootId?: string }> = [];
 				const removedPersistIds: string[] = [];
 				const revokedWaivers = new Set<string>();
 				const guards = new CueRuntimeGuards();
@@ -2704,8 +2684,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 1 }),
 					runtimeGuards: guards,
 					isGuardBypassValid: ({ waiverId }) => !waiverId || !revokedWaivers.has(waiverId),
-					parkQueuedGuardHit: (hit) => {
-						parkedHits.push({
+					onRuntimeGuardHit: (hit) => {
+						blockedHits.push({
 							guardKind: hit.guardKind,
 							prompt: hit.prompt,
 							chainRootId: hit.chainRootId,
@@ -2782,7 +2762,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				expect(startedPrompts).toEqual(['blocking-root']);
 				expect(rm.getQueueStatus().size).toBe(0);
 				expect(removedPersistIds).toHaveLength(2);
-				expect(parkedHits).toEqual([
+				expect(blockedHits).toEqual([
 					{
 						guardKind: 'max_chain_runs',
 						prompt: 'descendant-revoked',
@@ -2807,7 +2787,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				let resolveBlocking!: (res: CueRunResult) => void;
 				const startedPrompts: string[] = [];
-				const parkedHits: unknown[] = [];
+				const blockedHits: unknown[] = [];
 				const guards = new CueRuntimeGuards();
 				// Chain A is already full (2/2); Chain B has 1/2 used (room for 1 reserved descendant)
 				expect(guards.tryConsumeChainRun('chain-a', 2, baseTime).allowed).toBe(true);
@@ -2819,7 +2799,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 2 }),
 					runtimeGuards: guards,
 					isGuardBypassValid: () => true,
-					parkQueuedGuardHit: (hit) => parkedHits.push(hit),
+					onRuntimeGuardHit: (hit) => blockedHits.push(hit),
 					onCueRun: async (req) => {
 						startedPrompts.push(req.prompt);
 						if (req.prompt === 'blocking-root') {
@@ -2878,7 +2858,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					'waived-descendant',
 					'reserved-descendant',
 				]);
-				expect(parkedHits).toHaveLength(0);
+				expect(blockedHits).toHaveLength(0);
 				// Existing reservation on chain-b was NOT charged a second time, and waived chain-a stayed at 2
 				expect(guards.getChainRunCount('chain-b')).toBe(2);
 				expect(guards.getChainRunCount('chain-a')).toBe(2);
@@ -2962,7 +2942,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			}
 		});
 
-		it('execute enforces untimed runtime guards on restored drained entries (exemptFromQueueCap) and hands off to escalation gate', async () => {
+		it('execute enforces untimed runtime guards on restored drained entries (exemptFromQueueCap) and records the block without asking', async () => {
 			const { runtime } = await createTempPolicyRuntime(tmpDir, 'drained-esc-data');
 			try {
 				const gate = new CueEscalationGate({
@@ -2975,7 +2955,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				expect(guards.tryConsumeChainRun('chain-root-drained', 1).allowed).toBe(true);
 
 				const startedPrompts: string[] = [];
-				const parkPromises: Array<Promise<unknown>> = [];
+				const blockPromises: Array<Promise<unknown>> = [];
 				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({
@@ -2984,9 +2964,9 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 						max_chain_runs: 1,
 					}),
 					runtimeGuards: guards,
-					parkQueuedGuardHit: (hit) => {
-						parkPromises.push(
-							gate.parkOrBlock({
+					onRuntimeGuardHit: (hit) => {
+						blockPromises.push(
+							gate.recordBlock({
 								policyId: 'cue.guard.chain-depth',
 								tier: 1,
 								chokePoint: 'execute',
@@ -3046,18 +3026,11 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				expect(accepted).toBe(false);
 				expect(startedPrompts).toEqual([]);
-				expect(parkPromises).toHaveLength(1);
-				await Promise.all(parkPromises);
+				expect(blockPromises).toHaveLength(1);
+				await Promise.all(blockPromises);
 
-				const pending = await gate.listPending();
-				expect(pending).toHaveLength(1);
-				expect(pending[0]).toMatchObject({
-					policyId: 'cue.guard.chain-depth',
-					sessionId: 's1',
-					subscriptionName: 'sub-chain',
-					status: 'pending',
-				});
-				// Parked `paused_policy` row must not count as a firing in guard history
+				expect(await gate.listPending()).toEqual([]);
+				// The `blocked_policy` row must not count as a firing in guard history
 				expect(getCueRuntimeGuardHistory(Date.now() + 1000).firingEvents).toHaveLength(0);
 			} finally {
 				await runtime.dispose();
@@ -3224,8 +3197,6 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					correlationToken: pending[0].correlationToken,
 					scope: 'once',
 					actorSurface: 'desktop',
-					reason: 'Operator reviewed PR triage escalation',
-					confirmPhrase: pending[0].violation.expectedConfirmPhrase,
 				});
 				expect(approved.ok).toBe(true);
 

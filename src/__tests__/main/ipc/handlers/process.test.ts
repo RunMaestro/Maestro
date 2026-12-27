@@ -3478,6 +3478,26 @@ describe('process IPC handlers', () => {
 					expect(mockNoteSshExit).not.toHaveBeenCalled();
 				}
 			);
+			it.each([true, undefined])(
+				'keeps the env configured on this computer out of the shell when asked (%s)',
+				async (omitLocalEnv) => {
+					const settings = mockSettingsStore.get.getMockImplementation()!;
+					mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) =>
+						key === 'shellEnvVars' ? { MY_TOKEN: 'local' } : settings(key, fallback)
+					);
+					await handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId,
+						cwd: '',
+						sessionCustomEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						omitLocalEnv,
+					});
+					expect(mockProcessManager.spawn.mock.calls[0][0].shellEnvVars).toEqual({
+						...(omitLocalEnv ? {} : { MY_TOKEN: 'local' }),
+						CLAUDE_CONFIG_DIR: '/srv/.claude',
+					});
+				}
+			);
 			it('detaches after an unsuccessful PTY spawn without an exit event', async () => {
 				mockProcessManager.spawn.mockReturnValueOnce({ success: false, pid: 0 });
 				expect(await start()).toEqual({ success: false, pid: 0 });

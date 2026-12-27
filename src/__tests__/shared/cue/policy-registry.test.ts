@@ -12,12 +12,12 @@ import {
 	CUE_POLICY_RULE_MAP,
 	CUE_TIER3_MAX_DURATION_MS,
 	CUE_TIER3_MIN_REASON_LENGTH,
-	CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS,
 	DEFAULT_CUE_BOUNDARY_PRESET,
 	canonicalConfigHashPayload,
 	canonicalContentHashPayload,
 	canonicalSubscriptionHashPayload,
 	cueDailyCapRaisesPreset,
+	cuePolicyPinsAccessOnly,
 	formatCueConfirmPhrase,
 	getCueBoundaryPresetConfig,
 	getCuePolicyRule,
@@ -154,23 +154,30 @@ describe('Cue policy tier invariants and scope bounds', () => {
 		for (const rule of listCuePolicyRules(3)) {
 			expect(rule.overridable).toBe(true);
 			expect(rule.allowRemoteGrant).toBe(false);
-			expect(rule.requireConfirmPhrase).toBe(true);
-			expect(rule.requireReason).toBe(true);
-			expect(rule.minReasonLength).toBe(CUE_TIER3_MIN_REASON_LENGTH);
 			expect(rule.allowedScopes).not.toContain('global');
 			expect(rule.allowedScopes).not.toContain('project');
 			expect(rule.allowedScopes).not.toContain('pipeline');
+			// Full access is approved once per job, with one click.
+			if (rule.policyId === 'cue.critical.unattended-full-access') continue;
+			expect(rule.requireConfirmPhrase).toBe(true);
+			expect(rule.requireReason).toBe(true);
+			expect(rule.minReasonLength).toBe(CUE_TIER3_MIN_REASON_LENGTH);
 			expect(formatCueConfirmPhrase(rule, 'pr-triage')).toContain('pr-triage');
 		}
 
 		const fullAccess = getCuePolicyRule('cue.critical.unattended-full-access')!;
-		expect(fullAccess.allowedScopes).toEqual(['once', 'duration', 'subscription']);
+		expect(fullAccess.allowedScopes).toEqual(['subscription', 'duration', 'once']);
+		expect(fullAccess.requireConfirmPhrase).toBe(false);
+		expect(fullAccess.requireReason).toBe(false);
 		expect(getMaxDurationForScope(fullAccess, 'duration')).toBe(CUE_TIER3_MAX_DURATION_MS);
-		expect(getMaxDurationForScope(fullAccess, 'subscription')).toBe(
-			CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS
-		);
+		expect(getMaxDurationForScope(fullAccess, 'subscription')).toBeNull();
 		expect(getMaxDurationForScope(fullAccess, 'once')).toBeNull();
-		expect(formatCueConfirmPhrase(fullAccess, 'pr-triage')).toBe('ALLOW FULL ACCESS pr-triage');
+		expect(formatCueConfirmPhrase(fullAccess, 'pr-triage')).toBeUndefined();
+		expect(
+			CUE_POLICY_RULES.filter((rule) => cuePolicyPinsAccessOnly(rule.policyId)).map(
+				(rule) => rule.policyId
+			)
+		).toEqual(['cue.critical.unattended-full-access']);
 
 		const destructive = getCuePolicyRule('cue.critical.destructive-action')!;
 		expect(destructive.allowedScopes).toEqual(['once']);
