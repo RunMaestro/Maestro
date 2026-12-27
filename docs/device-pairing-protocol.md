@@ -12,7 +12,7 @@ To pair a second computer with Lite, you do not need this page. See [Remote Cont
 
 - **One credential for each device.** It is not the security token in the web interface URL.
 - **Full operator access.** The only scope is `host.control`: chats, agents, terminals, and files.
-- **No expiry.** The credential works until the user revokes the device or the client cancels its own pairing.
+- **No expiry.** The credential works until the user removes the device on the desktop. For a short time after pairing, the client can also [cancel](#cancel).
 - **One host and one address.** The credential is valid only for the `instanceId` and the endpoint origin it was paired on. If a tunnel gets a new URL, pair again.
 
 Store the credential in the platform's secure storage. The desktop keeps only a SHA-256 digest of it.
@@ -49,16 +49,20 @@ LAN endpoints use plain HTTP. OPAQUE keeps the code and the session key off the 
 | 7    | `claim`    | `id`, `capability`, `proof`                                                               | `{ grant, proof }`             |
 
 1. **`describe`** returns `protocol`, `hostKey`, `epoch`, `instanceId`, and `scope`. Refuse any `protocol` or `scope` you do not know. The host makes a new `hostKey` and `epoch` each time it starts pairing, so do not pin them. Compare `instanceId` with the host the user selected.
-2. **`begin`** opens a request. `clientNonce` and `capability` are each 32 random bytes in base64url. Send `capabilityHash`, the lowercase hex SHA-256 of the `capability` **text**, and keep `capability` secret until step 3. `clientName` is 1 to 64 characters with no control characters and no space at either end. The response repeats the descriptor and the route, and adds `requestId`, `hostNonce`, `issuedAt`, and `expiresAt`. Check that every value you sent, and every value from `describe`, came back unchanged.
+2. **`begin`** opens a request. `clientNonce` and `capability` are each 32 random bytes in base64url. Send `capabilityHash`, the lowercase hex SHA-256 of the `capability` **text**, and keep `capability` secret until step 3. `clientName` is 1 to 64 characters with no control characters and no space at either end. The response repeats the descriptor and the route, and adds `requestId`, `hostNonce`, `issuedAt`, and `expiresAt`. Check that `clientNonce` and `clientName` are the values you sent, that `endpoint` and `source` match your `route`, and that `protocol`, `hostKey`, `epoch`, `instanceId`, and `scope` match `describe`. The host does not return `capabilityHash` or `supportsIssuedAt`. An `issuedAt` in the response shows that the host accepted `supportsIssuedAt`.
 3. **Poll `status`** until `state` is `pin-issued`. The user has now chosen **Show code** on the desktop. `id` is the `requestId`.
 4. **`start`** sends KE1 and returns KE2 as `loginResponse`.
 5. **`finish`** sends KE3. If the client cannot open KE2, the code was wrong: send `reject` with `id`, `capability`, and `attemptId`, then ask for the code again.
 6. **Poll `status`** until `state` is `approved`. The user has now chosen **Pair device and allow control**.
 7. **`claim`** proves the session key and returns the grant. The host accepts it once.
 
-`cancel` with `id` and `capability` ends the request at any time. After `claim`, it also revokes the device.
-
 The other states are `awaiting-host`, `awaiting-confirmation`, `paired`, `cancelled`, `expired`, and `locked`. The last three are final.
+
+### Cancel
+
+`cancel` with `id` and `capability` ends an open request. After `claim`, it also revokes the device, but only until `grant.expiresAt`, 8 hours after the user approved, and only while the host still has the request.
+
+After that, `cancel` cannot remove the device. It can return success and leave the credential valid, or fail because the host restarted or stopped pairing and no longer knows the request. Do not tell the user that access is gone. Tell them to remove the device on the desktop, under **Paired devices** in **Manage access**. If the response to `claim` was lost, the device can still be in that list.
 
 ### Limits
 
