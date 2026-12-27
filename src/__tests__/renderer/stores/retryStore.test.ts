@@ -2,11 +2,10 @@
  * Tests for retryStore - the Agent Resilience auto-retry engine.
  *
  * Covers scheduling/classification gating, the scheduled → in-flight state
- * machine, backoff continuation, resend vs batch-resume modes, dispatch
- * supersession, and the manual retry-now / cancel / settle transitions.
+ * machine, backoff continuation, dispatch supersession, and the manual retry-now / cancel / settle transitions.
  *
  * Uses fake timers so the scheduled setTimeout is deterministic. `fireRetry`
- * invokes `processQueuedItem` (or the batch resumer) synchronously before its
+ * invokes `processQueuedItem` synchronously before its
  * first await, so assertions can run immediately after a timer flush or
  * retryNow without additional microtask flushing.
  */
@@ -24,7 +23,6 @@ import {
 	hasPendingRetry,
 	getOutage,
 	sessionHasActiveOutage,
-	registerBatchResumer,
 	registerDispatchDepsProvider,
 	noteDirectDispatch,
 	replayAfterAuth,
@@ -90,7 +88,7 @@ function setupTabs(id: string, tabIds: string[], overrides = {}) {
 	useSessionStore.setState({ sessions: [session] } as any);
 }
 
-/** Record a dispatch snapshot so a `resend` retry has something to replay. */
+/** Record a dispatch snapshot so a retry has something to replay. */
 function seedSnapshot(id: string, tabId: string) {
 	noteDispatch(id, { id: 'item-1', timestamp: 1, tabId, type: 'message', text: 'hi' }, deps);
 }
@@ -104,13 +102,11 @@ beforeEach(() => {
 	// opposite, and `fireRetry` reads that as a prompt that was never sent.
 	processQueuedItem = vi.fn().mockResolvedValue(true);
 	useAgentStore.setState({ processQueuedItem } as any);
-	registerBatchResumer(null);
 });
 
 afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
-	registerBatchResumer(null);
 	registerDispatchDepsProvider(null);
 });
 
@@ -123,7 +119,6 @@ describe('scheduleRetryForError - classification gating', () => {
 
 		const entry = getRetryEntry('s1', 't1');
 		expect(entry?.strategy).toBe('availability');
-		expect(entry?.mode).toBe('resend');
 		expect(entry?.status).toBe('scheduled');
 		expect(entry?.attempt).toBe(0);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
@@ -905,27 +900,6 @@ describe('hasPendingRetry', () => {
 
 	it('is false for a tab with no retry at all', () => {
 		expect(hasPendingRetry('nope', 'nope')).toBe(false);
-	});
-});
-
-describe('batch-resume mode', () => {
-	it('schedules without a snapshot and resumes the batch instead of resending', () => {
-		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		setupSession('s15', 't1');
-		// No snapshot - batch resume does not need one.
-
-		expect(scheduleRetryForError('s15', 't1', overload(), { batch: true })).toBe(true);
-		expect(getRetryEntry('s15', 't1')?.mode).toBe('batch-resume');
-
-		vi.advanceTimersByTime(availabilityDelayMs(0));
-		expect(resumer).toHaveBeenCalledWith('s15');
-		expect(processQueuedItem).not.toHaveBeenCalled();
-	});
-
-	it('returns false when batch mode is requested but no resumer is registered', () => {
-		setupSession('s16', 't1');
-		expect(scheduleRetryForError('s16', 't1', overload(), { batch: true })).toBe(false);
 	});
 });
 

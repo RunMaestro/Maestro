@@ -52,7 +52,6 @@ import { noteBlockedTabDispatched } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type { AgentError, QueuedItem } from '../types';
-import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
 // ============================================================================
@@ -60,16 +59,6 @@ import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitch
 // ============================================================================
 
 export type RetryStatus = 'scheduled' | 'in-flight';
-
-/**
- * How the retry re-runs the failed work:
- *  - `resend` - interactive turn: replay the snapshotted QueuedItem through
- *    `processQueuedItem`.
- *  - `batch-resume` - an Auto Run batch owns the turn: the batch loop is parked
- *    at its error-resolution await, so we resume it (goal-based or spec-driven
- *    alike) via the registered resumer instead of resending a prompt.
- */
-export type RetryMode = 'resend' | 'batch-resume';
 
 export interface RetryEntry {
 	sessionId: string;
@@ -79,7 +68,6 @@ export interface RetryEntry {
 	/** Links this active retry to its persistent `OutageRecord` (transcript card). */
 	outageId: string;
 	strategy: RetryStrategy;
-	mode: RetryMode;
 	status: RetryStatus;
 	/** 0-indexed count of the NEXT resend (0 = first retry). */
 	attempt: number;
@@ -373,14 +361,6 @@ async function forgetPersistedSnapshot(key: string): Promise<void> {
 }
 
 /**
- * Resuming a parked Auto Run is not this store's idea alone - the auto-resume
- * coordinator does it too - so the callback registry lives in
- * `services/batchResumer` and both ask it. Re-exported here because App and the
- * existing tests have always registered through this module.
- */
-export { registerBatchResumer };
-
-/**
  * Supplies the `ProcessQueuedItemDeps` a replay needs (conductor profile and the
  * slash-command lists), registered once by `useQueueProcessing`, which already
  * owns them. Null until registered (e.g. in tests).
@@ -637,23 +617,17 @@ function resolveStrategy(sessionId: string, error: ClassifiableError): RetryStra
 export function scheduleRetryForError(
 	sessionId: string,
 	tabId: string,
-	error: AgentError,
-	opts?: { batch?: boolean }
+	error: AgentError
 ): boolean {
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
 
-	const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 	const key = keyFor(sessionId, tabId);
+	const heldSnapshot = snapshots.get(key);
 
-	if (mode === 'resend' && !snapshots.has(key)) {
+	if (!heldSnapshot) {
 		// No captured prompt - we can't reliably resend, so let the modal handle it.
 		logger.warn('[retry] No prompt snapshot to resend; falling back to modal', undefined, { key });
-		return false;
-	}
-	if (mode === 'batch-resume' && !getBatchResumer()) {
-		// No resume hook wired - fall back to the batch's manual error controls.
-		logger.warn('[retry] No batch resumer registered; falling back', undefined, { key });
 		return false;
 	}
 
@@ -683,20 +657,18 @@ export function scheduleRetryForError(
 			: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 
 	clearTimer(key);
-	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
 	const entry: RetryEntry = {
 		sessionId,
 		tabId,
 		key,
 		outageId,
 		strategy,
-		mode,
 		status: 'scheduled',
 		attempt,
 		startedAt,
 		nextRetryAt,
 		lastMessage: error.message,
-		heldItemId: heldSnapshot?.item.id,
+		heldItemId: heldSnapshot.item.id,
 		...(continueAfterSleep && { continueAfterSleep: true }),
 	};
 	useRetryStore.getState().setEntry(key, entry);
@@ -705,7 +677,7 @@ export function scheduleRetryForError(
 	// that could run something else on this tab reads the queue, so this is what
 	// makes "finish the one that failed, then carry on in order" a property of
 	// the data rather than of whichever hold happens to still be set.
-	if (heldSnapshot) holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
+	holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
 
 	// Re-point the agent and the wait is over: see startProviderWatch.
 	startProviderWatch(key, sessionId);
@@ -952,21 +924,11 @@ async function fireRetry(key: string): Promise<void> {
 
 	logger.info('[retry] Re-running failed work', undefined, {
 		key,
-		mode: entry.mode,
 		strategy: entry.strategy,
 		attempt: entry.attempt,
 	});
 
 	try {
-		if (entry.mode === 'batch-resume') {
-			// The batch loop is parked at its error-resolution await; resuming it
-			// re-reads the doc and re-dispatches the current task itself. Works for
-			// goal-based and spec-driven runs alike.
-			const resumer = getBatchResumer();
-			if (resumer) resumer(entry.sessionId);
-			else removeEntry(key);
-			return;
-		}
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
 			// No prompt to replay. The queue copy is the only remaining record of

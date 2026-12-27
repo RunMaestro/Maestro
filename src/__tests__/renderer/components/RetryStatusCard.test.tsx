@@ -91,7 +91,6 @@ describe('RetryStatusCard', () => {
 					key: 's1:t1',
 					outageId: 'o1',
 					strategy: 'availability',
-					mode: 'resend',
 					status: 'in-flight',
 					attempt: 0,
 					startedAt: NOW,

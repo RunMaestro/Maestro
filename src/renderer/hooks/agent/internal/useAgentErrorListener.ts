@@ -12,9 +12,10 @@
  *     specifically, the stale `agentSessionId` is cleared so the next
  *     spawn starts fresh, and the modal is suppressed.
  *
- * If an Auto Run batch is active, this listener pauses it via
- * `pauseBatchOnErrorRef` and records a USER-facing history entry with a
- * remediation hint specific to the error type.
+ * If the failing process is a live Auto Run's own task, this listener pauses the
+ * run via `pauseBatchOnErrorRef` and records a USER-facing history entry with a
+ * remediation hint specific to the error type. A chat tab failing while a run is
+ * active on the same agent is NOT the run's error and leaves it alone.
  *
  * Auto Run's own `{sessionId}-batch-{timestamp}` processes own no AI tab, so
  * branch 3 never falls back to the active tab for them: the batch banner is
@@ -211,34 +212,33 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			const isSessionNotFound = agentError.type === 'session_not_found';
 
 			// Agent Resilience: for transient upstream / quota errors, auto-retry
-			// instead of surfacing the blocking error modal. Two paths, both gated
-			// on the per-agent toggles inside scheduleRetryForError:
-			//   - interactive turn → resend the snapshotted prompt.
-			//   - Auto Run batch (goal-based or spec-driven) → resume the parked
-			//     batch loop after the backoff (via the registered resumer). The
-			//     loop is parked by pauseBatchOnError further below in this handler.
-			// Skipped for session_not_found (recovered below). Requires a concrete
-			// tab so the retry targets the right turn / countdown.
+			// instead of surfacing the blocking error modal, by resending the
+			// snapshotted prompt. Gated on the per-agent toggles inside
+			// scheduleRetryForError. Skipped for session_not_found (recovered below).
+			// Requires a concrete tab so the retry targets the right turn / countdown,
+			// which an Auto Run task never has: its failures park the run below.
+			const willAutoRetry =
+				!isSessionNotFound &&
+				!!tabIdFromSession &&
+				scheduleRetryForError(actualSessionId, tabIdFromSession, agentError);
+
+			// The live Auto Run this error belongs to, if any. The failing process has
+			// to BE the run's task: a chat tab can fail while a run is active on the
+			// same agent, and treating that as the run's failure parked a healthy run
+			// and never re-sent the user's message.
 			// A MIRRORED batch belongs to another Maestro client (see
 			// useAutoRunStateMirror). `agent:error` fans out to every client, so
-			// without this the mirroring client would also schedule a batch resume
-			// it cannot perform, and write a second copy of the owner's history
-			// entry. Treat a mirror as no batch at all: the owner handles its own
-			// run, and this client behaves exactly as it did before it could see
-			// the run.
-			const rawBatchState = deps.getBatchStateRef.current?.(actualSessionId);
-			const batchState = rawBatchState?.mirrored === true ? undefined : rawBatchState;
-			const batchOwnsError = !!(batchState?.isRunning && !batchState.errorPaused);
-			const canAutoRetry = !isSessionNotFound && !!tabIdFromSession;
-			const willAutoRetryInteractive =
-				canAutoRetry &&
-				!batchOwnsError &&
-				scheduleRetryForError(actualSessionId, tabIdFromSession!, agentError);
-			const willAutoRetryBatch =
-				canAutoRetry &&
-				batchOwnsError &&
-				scheduleRetryForError(actualSessionId, tabIdFromSession!, agentError, { batch: true });
-			const willAutoRetry = willAutoRetryInteractive || willAutoRetryBatch;
+			// without this the mirroring client would also park a loop it does not
+			// have, and write a second copy of the owner's history entry. Treat a
+			// mirror as no batch at all: the owner handles its own run, and this
+			// client behaves exactly as it did before it could see the run.
+			const batchState = isBatchError
+				? deps.getBatchStateRef.current?.(actualSessionId)
+				: undefined;
+			const owningBatch =
+				batchState?.isRunning && !batchState.errorPaused && batchState.mirrored !== true
+					? batchState
+					: undefined;
 
 			// A resend that comes back with an error auto-retry did not take over
 			// (session not found, auth, ...) ended the outage badly. Say so now;
@@ -270,9 +270,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 			// conversation from the batch run. A batch error with no running batch
 			// (e.g. a straggler after a kill) still falls through to the generic
 			// handling below so it is never swallowed silently.
-			const batchHandlesErrorUi = isBatchError && batchOwnsError;
-
-			if (!batchHandlesErrorUi) {
+			if (!owningBatch) {
 				// Main sends a failed turn's last output ahead of its error, but the
 				// renderer still holds that output in the batch. Land it first, or the
 				// error card is appended above the text it ends.
@@ -444,95 +442,76 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				}
 			}
 
-			// Pause active Auto Run batch and record history when applicable.
-			if (deps.getBatchStateRef.current && deps.pauseBatchOnErrorRef.current) {
-				const batchState = deps.getBatchStateRef.current(actualSessionId);
-				// Mirrored run - the owning client pauses it and writes the history
-				// entry. Doing either here duplicates a persisted record and parks a
-				// loop that does not exist in this client.
-				if (batchState.isRunning && !batchState.errorPaused && batchState.mirrored !== true) {
-					logger.info(
-						'[onAgentError] Pausing active batch run due to error:',
-						undefined,
-						actualSessionId
-					);
-					const currentDoc = batchState.documents[batchState.currentDocumentIndex];
-					deps.pauseBatchOnErrorRef.current(
-						actualSessionId,
-						agentError,
-						batchState.currentDocumentIndex,
-						currentDoc ? `Processing ${currentDoc}` : undefined
-					);
+			// Pause the Auto Run whose task failed and record history.
+			if (owningBatch && deps.pauseBatchOnErrorRef.current) {
+				logger.info(
+					'[onAgentError] Pausing active batch run due to error:',
+					undefined,
+					actualSessionId
+				);
+				const currentDoc = owningBatch.documents[owningBatch.currentDocumentIndex];
+				deps.pauseBatchOnErrorRef.current(
+					actualSessionId,
+					agentError,
+					owningBatch.currentDocumentIndex,
+					currentDoc ? `Processing ${currentDoc}` : undefined
+				);
 
-					// Auto Run auto-resume: the LAST resort, reached only because
-					// `willAutoRetryBatch` above already declined - Agent Resilience did
-					// not recognise this failure, so nothing else is going to un-park
-					// the run. Schedules the run's configured wait and counts the
-					// attempt against its ceiling; when it declines (opted out, a limit
-					// error the limit coordinator owns, or attempts exhausted) the run
-					// stays paused and the ERR badge asks for a human.
-					if (!willAutoRetryBatch) {
-						scheduleAutoResume(actualSessionId, batchState.autoResumePolicy, agentError);
-					}
+				// Auto Run auto-resume. Schedules the run's configured wait and
+				// counts the attempt against its ceiling; when it declines (opted
+				// out, a limit error the limit coordinator owns, or attempts
+				// exhausted) the run stays paused and the ERR badge asks for a human.
+				scheduleAutoResume(actualSessionId, owningBatch.autoResumePolicy, agentError);
 
-					const session = getSessions().find((s) => s.id === actualSessionId);
+				const session = getSessions().find((s) => s.id === actualSessionId);
 
-					if (ownsSideEffects && deps.addHistoryEntryRef.current && session) {
-						const errorTitle = getErrorTitleForType(agentError.type);
-						const missingBinaryReason = classifyAgentErrorMissingBinary(agentError);
-						const errorExplanation = [
-							`**Auto Run Error: ${errorTitle}**`,
-							'',
-							`Auto Run encountered an error while processing:`,
-							currentDoc ? `- Document: ${currentDoc}` : '',
-							`- Error: ${agentError.message}`,
-							'',
-							'**What to do:**',
-							willAutoRetryBatch
-								? '- Agent Resilience is retrying this automatically; the run will continue on its own once the provider recovers.'
-								: agentError.type === 'auth_expired'
-									? '- Re-authenticate with the provider (e.g., run `claude login` in terminal)'
-									: agentError.type === 'agent_not_installed'
-										? missingBinaryReason?.reason === 'runtime-missing'
-											? `- Restore ${missingRuntimeLabel(missingBinaryReason.runtime ?? 'node')} to PATH (follow the steps in the error), then resume`
-											: '- Install the provider CLI (open the error for the install command), then resume'
-										: agentError.type === 'token_exhaustion'
-											? '- Start a new session to reset the context window'
-											: agentError.type === 'rate_limited'
-												? '- Wait a few minutes before retrying'
-												: agentError.type === 'network_error'
-													? '- Check your internet connection and try again'
-													: '- Review the error message and take appropriate action',
-							'',
-							willAutoRetryBatch
-								? 'You can also cancel the auto-retry to resume, skip, or abort manually.'
-								: 'After resolving the issue, you can resume, skip, or abort the Auto Run.',
-						]
-							.filter(Boolean)
-							.join('\n');
-
-						deps.addHistoryEntryRef.current({
-							type: 'AUTO',
-							summary: `Auto Run ${willAutoRetryBatch ? 'auto-retry' : 'error'}: ${errorTitle}${currentDoc ? ` (${currentDoc})` : ''}`,
-							fullResponse: errorExplanation,
-							projectPath: session.cwd,
-							sessionId: actualSessionId,
-							success: false,
-						});
-					}
-
+				if (ownsSideEffects && deps.addHistoryEntryRef.current && session) {
 					const errorTitle = getErrorTitleForType(agentError.type);
-					notifyToast({
-						type: willAutoRetryBatch ? 'warning' : 'error',
-						title: willAutoRetryBatch
-							? `Auto Run: retrying (${errorTitle})`
-							: `Auto Run: ${errorTitle}`,
-						message: willAutoRetryBatch
-							? `${agentError.message} Auto Run will continue automatically.`
-							: agentError.message,
+					const missingBinaryReason = classifyAgentErrorMissingBinary(agentError);
+					const errorExplanation = [
+						`**Auto Run Error: ${errorTitle}**`,
+						'',
+						`Auto Run encountered an error while processing:`,
+						currentDoc ? `- Document: ${currentDoc}` : '',
+						`- Error: ${agentError.message}`,
+						'',
+						'**What to do:**',
+						agentError.type === 'auth_expired'
+							? '- Re-authenticate with the provider (e.g., run `claude login` in terminal)'
+							: agentError.type === 'agent_not_installed'
+								? missingBinaryReason?.reason === 'runtime-missing'
+									? `- Restore ${missingRuntimeLabel(missingBinaryReason.runtime ?? 'node')} to PATH (follow the steps in the error), then resume`
+									: '- Install the provider CLI (open the error for the install command), then resume'
+								: agentError.type === 'token_exhaustion'
+									? '- Start a new session to reset the context window'
+									: agentError.type === 'rate_limited'
+										? '- Wait a few minutes before retrying'
+										: agentError.type === 'network_error'
+											? '- Check your internet connection and try again'
+											: '- Review the error message and take appropriate action',
+						'',
+						'After resolving the issue, you can resume, skip, or abort the Auto Run.',
+					]
+						.filter(Boolean)
+						.join('\n');
+
+					deps.addHistoryEntryRef.current({
+						type: 'AUTO',
+						summary: `Auto Run error: ${errorTitle}${currentDoc ? ` (${currentDoc})` : ''}`,
+						fullResponse: errorExplanation,
+						projectPath: session.cwd,
 						sessionId: actualSessionId,
+						success: false,
 					});
 				}
+
+				const errorTitle = getErrorTitleForType(agentError.type);
+				notifyToast({
+					type: 'error',
+					title: `Auto Run: ${errorTitle}`,
+					message: agentError.message,
+					sessionId: actualSessionId,
+				});
 			}
 
 			const erroredSession = getSessions().find((s) => s.id === actualSessionId);
@@ -568,7 +547,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 						tabId: authTabId,
 					});
 					if (opened && providerKey) openModal('reauth', { providerKey });
-				} else if (!batchHandlesErrorUi) {
+				} else if (!owningBatch) {
 					if (isSshTransportError(agentError)) {
 						// ssh could not reach the host. When the remote is confirmed down,
 						// the one SSH outage dialog speaks for every agent on it; a

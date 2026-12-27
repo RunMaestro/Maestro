@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -9,8 +9,14 @@ import {
 	useRetryStore,
 	noteDispatch,
 	cancelRetry,
-	registerBatchResumer,
+	retryNow,
 } from '../../../../../renderer/stores/retryStore';
+import { registerBatchResumer } from '../../../../../renderer/services/batchResumer';
+import { useAgentStore } from '../../../../../renderer/stores/agentStore';
+import {
+	clearAutoResume,
+	useAutoRunResumeStore,
+} from '../../../../../renderer/stores/autoRunResumeStore';
 import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
 import { useSshOutageStore } from '../../../../../renderer/stores/sshOutageStore';
 import {
@@ -493,42 +499,102 @@ describe('useAgentErrorListener', () => {
 		cancelRetry('sess-1', 'tab-1');
 	});
 
-	it('auto-continues an Auto Run batch (resumes instead of pausing for the user)', () => {
-		const tab = createMockAITab({ id: 'tab-1' });
-		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
-
-		// A running batch owns the turn; register the resume hook App normally wires.
+	describe('while an Auto Run is running on the same agent', () => {
+		const policy = { delayMs: 60_000, maxAttempts: 3 };
 		const resumer = vi.fn();
-		registerBatchResumer(resumer);
-		const pauseBatchOnError = vi.fn();
-		const deps = {
-			...makeDeps(),
-			getBatchStateRef: {
-				current: () => ({
-					isRunning: true,
-					errorPaused: false,
-					documents: ['plan.md'],
-					currentDocumentIndex: 0,
-				}),
-			},
-			pauseBatchOnErrorRef: { current: pauseBatchOnError },
-		} as any;
+		const processQueuedItem = vi.fn().mockResolvedValue(true);
+		const realProcessQueuedItem = useAgentStore.getState().processQueuedItem;
 
-		renderHook(() => useAgentErrorListener(deps));
-		handler!('sess-1-ai-tab-1', overloadError);
+		function setup() {
+			const tab = createMockAITab({ id: 'tab-1' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session] } as any);
+			const pauseBatchOnError = vi.fn();
+			const addHistoryEntry = vi.fn();
+			const deps = {
+				...makeDeps(),
+				getBatchStateRef: {
+					current: () => ({
+						isRunning: true,
+						errorPaused: false,
+						documents: ['plan.md'],
+						currentDocumentIndex: 0,
+						autoResumePolicy: policy,
+					}),
+				},
+				pauseBatchOnErrorRef: { current: pauseBatchOnError },
+				addHistoryEntryRef: { current: addHistoryEntry },
+			} as any;
+			renderHook(() => useAgentErrorListener(deps));
+			return { pauseBatchOnError, addHistoryEntry };
+		}
 
-		// The batch was parked (so the loop can be resumed) but the modal stays shut.
-		expect(pauseBatchOnError).toHaveBeenCalled();
-		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		beforeEach(() => {
+			registerBatchResumer(resumer);
+			useAgentStore.setState({ processQueuedItem } as any);
+			useNotificationStore.setState({ toasts: [] });
+			useAutoRunResumeStore.setState({ entries: {} });
+		});
 
-		// A batch-resume retry was scheduled (no prompt snapshot needed).
-		const entry = useRetryStore.getState().retries['sess-1:tab-1'];
-		expect(entry?.mode).toBe('batch-resume');
-		expect(entry?.strategy).toBe('availability');
+		afterEach(() => {
+			cancelRetry('sess-1', 'tab-1');
+			clearAutoResume('sess-1');
+			registerBatchResumer(null);
+			useAgentStore.setState({ processQueuedItem: realProcessQueuedItem });
+		});
 
-		cancelRetry('sess-1', 'tab-1');
-		registerBatchResumer(null);
+		// The run's tasks have their own `-batch-` process. A chat tab failing beside
+		// it used to be taken for the run's failure: the retry resumed the run instead
+		// of re-sending the message, and its card stuck on "Next attempt now...".
+		it('re-sends a failed chat turn and leaves the run alone', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+			seedSnapshot('sess-1', 'tab-1');
+
+			handler!('sess-1-ai-tab-1', overloadError);
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useNotificationStore.getState().toasts).toHaveLength(0);
+			expect(useRetryStore.getState().retries['sess-1:tab-1']?.heldItemId).toBe('item-1');
+
+			retryNow('sess-1', 'tab-1');
+			expect(processQueuedItem).toHaveBeenCalledWith(
+				'sess-1',
+				expect.objectContaining({ id: 'item-1', text: 'hi' }),
+				expect.anything()
+			);
+			expect(resumer).not.toHaveBeenCalled();
+		});
+
+		it('leaves the run alone when the chat failure cannot be retried', () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).not.toHaveBeenCalled();
+			expect(addHistoryEntry).not.toHaveBeenCalled();
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toBeUndefined();
+			// The chat tab still surfaces its own error.
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].agentError?.type).toBe(
+				'agent_crashed'
+			);
+			expect(useModalStore.getState().modals.get('agentError')?.open).toBe(true);
+		});
+
+		it("parks the run and schedules its auto-resume when the run's own task fails", () => {
+			const { pauseBatchOnError, addHistoryEntry } = setup();
+
+			handler!('sess-1-batch-1700000000000', { ...baseError, type: 'agent_crashed' });
+
+			expect(pauseBatchOnError).toHaveBeenCalledTimes(1);
+			expect(addHistoryEntry).toHaveBeenCalledTimes(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+			expect(useAutoRunResumeStore.getState().entries['sess-1']).toMatchObject({
+				attempts: 1,
+				maxAttempts: policy.maxAttempts,
+			});
+			expect(useRetryStore.getState().retries).toEqual({});
+		});
 	});
 
 	it('falls back to the error modal when there is no prompt to resend', () => {
@@ -826,7 +892,7 @@ describe('Auto Run history hint for agent_not_installed', () => {
 		};
 
 		renderHook(() => useAgentErrorListener(deps as any));
-		handler!('sess-batch-ai-tab-1', error);
+		handler!('sess-batch-batch-1700000000000', error);
 		return addHistoryEntry;
 	}
 

@@ -81,7 +81,6 @@ describe('QueuedItemsList held-for-retry badge', () => {
 			key: 's1:tab-1',
 			outageId: 'o1',
 			strategy: 'token-exhaustion',
-			mode: 'resend',
 			status: 'scheduled',
 			attempt: 0,
 			startedAt: 0,
