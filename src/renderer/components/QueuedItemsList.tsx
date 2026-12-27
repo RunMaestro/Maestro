@@ -124,7 +124,7 @@ interface QueuedItemsListProps {
 	// the images are read-only (navigable, no delete).
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
-	waitingNote?: React.ReactNode;
+	waitingNote?: string;
 }
 
 /**
