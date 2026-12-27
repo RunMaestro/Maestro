@@ -179,6 +179,35 @@ describe('Forwarding Listeners', () => {
 		expect(mockSafeSend).toHaveBeenCalledWith('process:thinking-chunk', testSessionId, 'final-bit');
 	});
 
+	it('broadcasts the same coalesced chunks to typed web clients, keeping answer text apart (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-ai-tab-1', 'think');
+		handler?.('sess-1-ai-tab-1', 'ing');
+		handler?.('sess-1-ai-tab-1', 'Hello', true);
+		vi.advanceTimersByTime(50);
+
+		expect(broadcastThinkingChunk.mock.calls).toEqual([
+			['sess-1', 'tab-1', 'thinking', false],
+			['sess-1', 'tab-1', 'Hello', true],
+		]);
+	});
+
+	it('does not broadcast thinking when only bridge clients are connected (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => false, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		eventHandlers.get('thinking-chunk')?.('sess-1-ai-tab-1', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
+	});
+
 	it('should ignore empty thinking-chunk content', () => {
 		setupForwardingListeners(mockProcessManager, mockDeps);
 

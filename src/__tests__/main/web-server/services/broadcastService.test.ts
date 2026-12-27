@@ -646,6 +646,40 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		]);
 	});
 
+	it('sends thinking_chunk only to typed clients subscribed to that agent, live and on replay (#2461)', () => {
+		const subscribed = createMockClient('subscribed', { subscribedSessionId: 'session-a' });
+		const other = createMockClient('other', { subscribedSessionId: 'session-b' });
+		const unsubscribed = createMockClient('unsubscribed');
+		const bridge = {
+			...createMockClient('bridge', { subscribedSessionId: 'session-a' }),
+			bridgeClient: true,
+		};
+		for (const client of [subscribed, other, unsubscribed, bridge]) clients.set(client.id, client);
+
+		service.broadcastThinkingChunk('session-a', 'tab-1', 'reasoning');
+		service.broadcastThinkingChunk('session-a', 'tab-1', 'partial answer', true);
+
+		const frames = (subscribed.socket.send as any).mock.calls.map((call: any[]) =>
+			JSON.parse(call[0])
+		);
+		expect(frames).toEqual([
+			{
+				type: 'thinking_chunk',
+				sessionId: 'session-a',
+				tabId: 'tab-1',
+				data: 'reasoning',
+				timestamp: expect.any(Number),
+				seq: 1,
+			},
+			expect.objectContaining({ data: 'partial answer', answer: true, seq: 2 }),
+		]);
+		for (const client of [other, unsubscribed, bridge]) {
+			expect(client.socket.send).not.toHaveBeenCalled();
+		}
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, 'session-a')).toHaveLength(2);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, 'session-b')).toEqual([]);
+	});
+
 	// Parity M26: `queue_changed` (images inlined) went to every web client, a phone over the
 	// tunnel included, and into every browser's replay, though only a CLI-secret client reads it.
 	it('sends a CLI-only frame to the clients the CLI secret admitted, live and on replay (M26)', () => {
