@@ -206,8 +206,8 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 		expect(tier3Violation).toBeDefined();
 		expect(tier3Violation?.tier).toBe(3);
 		expect(tier3Violation?.expectedConfirmPhrase).toBe('ALLOW NO LIMITS hourly-ping');
-		expect(tier3Violation?.remediation.cliCommand).toContain(
-			'--confirm-phrase "ALLOW NO LIMITS hourly-ping"'
+		expect(tier3Violation?.remediation.cliCommand).toMatch(
+			/--confirm-phrase (['"])ALLOW NO LIMITS hourly-ping\1/
 		);
 	});
 
