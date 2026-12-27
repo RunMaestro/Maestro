@@ -311,6 +311,27 @@ describe('capability-gate', () => {
 			expect(readiness.slots.find((slot) => slot.slot === 'brain')?.reason).toBe('api-key-missing');
 		});
 
+		it('checks what a realtime session runs, not the slots it replaces', async () => {
+			const readiness = await resolveVoiceReadiness({
+				settings: {
+					...ALL_LOCAL,
+					pipeline: 'realtime',
+					realtime: 'openai-realtime-text',
+					tts: 'elevenlabs-tts',
+				},
+				readModelStatus: statusReader(),
+				hasApiKey: (service) => service === 'openai',
+			});
+
+			const slot = (name: string) => readiness.slots.find((entry) => entry.slot === name)!;
+			expect(slot('stt')).toMatchObject({ providerId: 'openai-realtime-text', satisfied: true });
+			expect(slot('brain')).toMatchObject({ providerId: 'openai-realtime-text', satisfied: true });
+			expect(slot('tts')).toMatchObject({
+				providerId: 'elevenlabs-tts',
+				reason: 'api-key-missing',
+			});
+		});
+
 		it('reports provider-unreachable when the probe says so', async () => {
 			const readiness = await resolveVoiceReadiness({
 				settings: { ...ALL_LOCAL, brain: 'openai-realtime' },

@@ -332,11 +332,6 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		max: MAX_IDLE_TIMEOUT_MS,
 		description: 'Listening silence that closes the session. Milliseconds.',
 	},
-	'ui.transcriptVisible': {
-		kind: 'boolean',
-		default: false,
-		description: 'Whether the Voice HUD shows the live transcript.',
-	},
 	'ui.hudPosition': {
 		kind: 'position',
 		default: null,

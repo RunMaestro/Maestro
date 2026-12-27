@@ -66,6 +66,7 @@ import {
 	parseSendPhrases,
 } from '../../../shared/acappella/voice-controls';
 import {
+	getVoiceProvider,
 	summariseVoiceEgress,
 	BUILTIN_BRAIN_PROVIDER_ID,
 	ENDPOINT_BRAIN_PROVIDER_ID,
@@ -73,6 +74,7 @@ import {
 	LOCAL_PROVIDER_IDS,
 	LOCAL_STT_PROVIDER_ID,
 	OPENAI_REALTIME_PROVIDER_ID,
+	OPENAI_REALTIME_TEXT_PROVIDER_ID,
 	OPENAI_TTS_PROVIDER_ID,
 	QWEN3_BRAIN_PROVIDER_ID,
 	SYSTEM_TTS_PROVIDER_ID,
@@ -547,7 +549,7 @@ export function resolveVoicePipeline(
 ): VoiceProviderResolution {
 	const settings = options.settings ?? {};
 
-	if (settings.pipeline === 'realtime') return resolveRealtime(settings);
+	if (settings.pipeline === 'realtime') return resolveRealtime(settings, options.mock);
 	return resolveCascade(settings, options.mock);
 }
 
@@ -621,16 +623,19 @@ function resolveCascade(
 }
 
 /**
- * The realtime shape. One adapter fills all three slots, so there is nothing to
- * resolve per role and nothing that could be substituted per role either.
+ * The realtime shape. One adapter fills every slot, except the voice when the
+ * session answers in text: that one resolves like any Text-to-Speech choice.
  */
-function resolveRealtime(settings: VoiceProviderSettings): VoiceProviderResolution {
+function resolveRealtime(
+	settings: VoiceProviderSettings,
+	mock: MockProviderOptions | undefined
+): VoiceProviderResolution {
 	const requestedId = settings.realtime ?? OPENAI_REALTIME_PROVIDER_ID;
+	const substitutions: VoiceProviderSubstitution[] = [];
 
-	if (requestedId !== OPENAI_REALTIME_PROVIDER_ID) {
-		// Exactly one realtime provider exists. An unknown one becomes three
-		// refusing slots rather than quietly becoming the one that does exist.
-		const substitutions: VoiceProviderSubstitution[] = [];
+	if (getVoiceProvider(requestedId)?.role !== 'realtime') {
+		// An unknown realtime provider becomes three refusing slots rather than
+		// quietly becoming one that does exist.
 		const providers: VoiceProviderTrio = {
 			stt: unresolved('stt', requestedId, 'unknown-provider', substitutions).provider,
 			tts: unresolved('tts', requestedId, 'unknown-provider', substitutions).provider,
@@ -645,17 +650,17 @@ function resolveRealtime(settings: VoiceProviderSettings): VoiceProviderResoluti
 		};
 	}
 
-	const pipeline = createRealtimePipeline({ voice: settings.voiceId });
+	const tts =
+		requestedId === OPENAI_REALTIME_TEXT_PROVIDER_ID
+			? resolveRole('tts', settings.tts, substitutions, { settings, mock })
+			: undefined;
+	const pipeline = createRealtimePipeline({ voice: settings.voiceId, tts: tts?.provider });
 	return {
 		pipeline,
 		shape: 'realtime',
 		providers: pipeline.providers,
-		substitutions: [],
-		resolvedIds: {
-			stt: OPENAI_REALTIME_PROVIDER_ID,
-			tts: OPENAI_REALTIME_PROVIDER_ID,
-			brain: OPENAI_REALTIME_PROVIDER_ID,
-		},
+		substitutions,
+		resolvedIds: { stt: requestedId, tts: tts?.id ?? requestedId, brain: requestedId },
 	};
 }
 

@@ -39,16 +39,13 @@ function harness(
 ) {
 	const actions = voiceActions(overrides);
 	const setQuickActionOpen = vi.fn();
-	const toggleTranscript = vi.fn().mockResolvedValue(undefined);
 	const commands = buildVoiceCommands({
 		activeSession: options.noActiveSession ? undefined : ({ id: 'a1', name: 'Backend' } as Session),
 		voiceActions: actions,
-		transcriptVisible: false,
-		toggleTranscript,
 		setQuickActionOpen,
 		tabShortcuts: options.tabShortcuts,
 	});
-	return { commands, actions, setQuickActionOpen, toggleTranscript };
+	return { commands, actions, setQuickActionOpen };
 }
 
 const idsOf = (commands: ReturnType<typeof harness>['commands']) => commands.map((c) => c.id);
@@ -107,8 +104,7 @@ describe('buildVoiceCommands', () => {
 
 	// Through the real filter, not an approximation of it: palette search reads
 	// LABELS, so "Talk to Backend" was invisible to someone typing "voice" - the
-	// palette's only voice hit was the transcript toggle, which cannot start
-	// anything. These pin the entries to the words a user actually types.
+	// palette's only voice hit was a view toggle, which cannot start anything. These pin the entries to the words a user actually types.
 	// The two voice chords are GLOBAL hotkeys - the main process registers them
 	// system-wide and the renderer's keyboard handler never matches their ids. So
 	// the palette entry is the only place a user meets the chord at all, and an
@@ -142,7 +138,7 @@ describe('buildVoiceCommands', () => {
 		it.each(['voice', 'acappella', 'a cappella', 'mic'])(
 			'surfaces a way to START talking when searching "%s"',
 			(term) => {
-				// Not just "returns something": an entry that only toggles a transcript
+				// Not just "returns something": an entry that starts nothing
 				// is exactly the dead end this replaced.
 				expect(search(term)).toEqual(
 					expect.arrayContaining(['voiceTalkToAgent', 'voiceTalkToConductor'])

@@ -371,7 +371,7 @@ export type VoicePipelineShape = 'cascade' | 'realtime';
  */
 export interface VoicePipeline {
 	readonly shape: VoicePipelineShape;
-	/** The three seams. For a realtime pipeline all three are the same instance. */
+	/** The three seams. A realtime pipeline fills them with one instance, except a voice it leaves to `tts`. */
 	readonly providers: VoiceProviderTrio;
 	/**
 	 * Release everything the pipeline holds: sockets, loaded models, decoders.

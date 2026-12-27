@@ -13,6 +13,7 @@ import {
 	captionFontFamily,
 	captionPlacement,
 	selectVoiceCaption,
+	selectVoiceCaptionThinking,
 } from '../../../../renderer/components/ACappella/voiceCaptionModel';
 import { MONO_FALLBACK_STACK } from '../../../../shared/fontStack';
 import type { VoiceSpeechRun } from '../../../../shared/acappella/hud-state';
@@ -98,6 +99,42 @@ describe('selectVoiceCaption', () => {
 		expect(
 			selectVoiceCaption({ ...quiet, state: 'speaking', speech: speech(['Done.']) }, off)
 		).toEqual({ speaker: 'assistant', text: 'Done.' });
+	});
+});
+
+describe('selectVoiceCaptionThinking', () => {
+	const working = { agentSessionId: 'agent-1', agentName: 'Backend' };
+	const waiting = {
+		state: 'dispatching' as const,
+		speech: null,
+		working,
+		scope: { kind: 'agent' as const, sessionId: 'agent-2' },
+	};
+
+	it('names the agent that has the request, not the one voice moved to', () => {
+		expect(selectVoiceCaptionThinking(waiting)).toBe('Backend is thinking');
+	});
+
+	it('stays through "still working", and goes when the reply itself is spoken', () => {
+		const aside = { ...speech(['It is still working on that one.']), aside: true };
+		expect(selectVoiceCaptionThinking({ ...waiting, state: 'speaking', speech: aside })).toBe(
+			'Backend is thinking'
+		);
+		expect(
+			selectVoiceCaptionThinking({ ...waiting, state: 'speaking', speech: speech(['Done.']) })
+		).toBeNull();
+	});
+
+	it('goes by the room for a Group Chat round, and is quiet with nothing sent', () => {
+		expect(
+			selectVoiceCaptionThinking({
+				...waiting,
+				working: null,
+				scope: { kind: 'group-chat', groupChatId: 'g1', name: 'Launch' },
+			})
+		).toBe('Launch is thinking');
+		expect(selectVoiceCaptionThinking({ ...waiting, working: null })).toBeNull();
+		expect(selectVoiceCaptionThinking({ ...waiting, state: 'listening' })).toBeNull();
 	});
 });
 

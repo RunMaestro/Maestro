@@ -168,9 +168,9 @@ vi.mock('../../../../main/acappella/providers/realtime/realtime-session', () => 
 		acceptsAudio: true,
 	};
 	return {
-		createRealtimePipeline: () => ({
+		createRealtimePipeline: ({ tts }: { tts?: unknown } = {}) => ({
 			shape: 'realtime',
-			providers: { stt: adapter, tts: adapter, brain: adapter },
+			providers: { stt: adapter, tts: tts ?? adapter, brain: adapter },
 			dispose: realtimeDispose,
 		}),
 	};
@@ -418,6 +418,21 @@ describe('provider registry', () => {
 		expect(shape).toBe('realtime');
 		expect(providers.stt).toBe(providers.tts);
 		expect(providers.tts).toBe(providers.brain);
+	});
+
+	it('leaves the voice to the Text-to-Speech slot when realtime answers in text', () => {
+		const { shape, providers, resolvedIds } = resolveVoicePipeline({
+			settings: { pipeline: 'realtime', realtime: 'openai-realtime-text', tts: 'elevenlabs-tts' },
+		});
+
+		expect(shape).toBe('realtime');
+		expect(providers.tts.id).toBe('elevenlabs-tts');
+		expect(providers.stt).toBe(providers.brain);
+		expect(resolvedIds).toEqual({
+			stt: 'openai-realtime-text',
+			tts: 'elevenlabs-tts',
+			brain: 'openai-realtime-text',
+		});
 	});
 
 	it('refuses an unknown realtime provider rather than using the one that exists', () => {

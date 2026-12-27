@@ -26,10 +26,12 @@ import {
 	RealtimePipeline,
 	RealtimeVoiceAdapter,
 	ROUTE_TOOL_NAME,
+	createRealtimePipeline,
+	type RealtimeSessionOptions,
 	type RealtimeSocket,
 } from '../../../../main/acappella/providers/realtime/realtime-session';
 import type { RosterAgent } from '../../../../shared/acappella/protocol';
-import type { SttCallbacks, TtsChunk } from '../../../../shared/acappella/providers';
+import type { SttCallbacks, TtsChunk, TtsProvider } from '../../../../shared/acappella/providers';
 
 const ROSTER: RosterAgent[] = [
 	{
@@ -71,6 +73,25 @@ class FakeSocket implements RealtimeSocket {
 		this.emit('message', JSON.stringify(payload));
 	}
 
+	/** Start the newest requested response, as the API does, and return its id. */
+	begin(): string {
+		const request = this.sentOfType('response.create').at(-1)!.response as {
+			metadata: { request: string };
+		};
+		const id = `resp-${request.metadata.request}`;
+		this.server({ type: 'response.created', response: { id, metadata: request.metadata } });
+		return id;
+	}
+
+	/** Finish a response begun with {@link begin}. */
+	finish(id: string, extra: Record<string, unknown> = {}): void {
+		const metadata = { request: id.replace('resp-', '') };
+		this.server({
+			type: 'response.done',
+			response: { id, status: 'completed', metadata, ...extra },
+		});
+	}
+
 	/** Everything sent of a given type. */
 	sentOfType(type: string): Array<Record<string, unknown>> {
 		return this.sent.filter((message) => message.type === type);
@@ -84,13 +105,17 @@ function noopCallbacks(): SttCallbacks {
 let socket: FakeSocket;
 
 /** Build an adapter over a socket that opens on the next tick. */
-async function startAdapter(callbacks: SttCallbacks = noopCallbacks()) {
+async function startAdapter(
+	callbacks: SttCallbacks = noopCallbacks(),
+	options: RealtimeSessionOptions = {}
+) {
 	socket = new FakeSocket();
 	const adapter = new RealtimeVoiceAdapter({
 		readCredential: () => 'sk-test-abcdefghijklmnop',
 		socketFactory: () => socket,
 		routeTimeoutMs: 50,
 		responseTimeoutMs: 50,
+		...options,
 	});
 
 	const started = adapter.start(callbacks);
@@ -114,16 +139,51 @@ describe('RealtimeVoiceAdapter', () => {
 		expect(sent).toContain('Omit emoji');
 		expect(sent).toContain('Pedro Sidián finished.');
 		expect(sent).not.toContain('🏢');
-		socket.server({ type: 'response.audio_transcript.delta', delta: 'Finished.' });
-		socket.server({ type: 'response.done' });
+		const id = socket.begin();
+		socket.server({
+			type: 'response.output_audio_transcript.delta',
+			response_id: id,
+			delta: 'Finished.',
+		});
+		socket.finish(id);
 		await pending;
 	});
-	it('declares the routing tool on the session', async () => {
-		await startAdapter();
+	it('configures the session in the shape the API accepts, with no server turn detection', async () => {
+		const headers: Record<string, string>[] = [];
+		const current = new FakeSocket();
+		const adapter = new RealtimeVoiceAdapter({
+			readCredential: () => 'sk-test-abcdefghijklmnop',
+			voice: 'an-elevenlabs-voice-id',
+			socketFactory: (_url, sent) => {
+				headers.push(sent);
+				return current;
+			},
+		});
+		const started = adapter.start(noopCallbacks());
+		current.emit('open');
+		await started;
 
-		const update = socket.sentOfType('session.update')[0];
-		const session = update.session as { tools: Array<{ name: string }> };
-		expect(session.tools.map((tool) => tool.name)).toEqual([ROUTE_TOOL_NAME]);
+		// The beta protocol is refused by the API, and the header selects it.
+		expect(headers[0]).not.toHaveProperty('OpenAI-Beta');
+		// A second endpointer would commit the buffer behind flush()'s back, and a
+		// voice from another provider would fail the whole update.
+		expect(current.sentOfType('session.update')[0].session).toMatchObject({
+			type: 'realtime',
+			output_modalities: ['audio'],
+			audio: { input: { turn_detection: null }, output: { voice: 'alloy' } },
+		});
+	});
+
+	it('sends names to the transcriber, once per change', async () => {
+		const adapter = await startAdapter();
+		adapter.setVocabulary(['Backend', 'Pedsidian']);
+		adapter.setVocabulary(['Backend', 'Pedsidian']);
+
+		const updates = socket.sentOfType('session.update');
+		expect(updates).toHaveLength(2);
+		expect(updates[1].session).toMatchObject({
+			audio: { input: { transcription: { prompt: 'Backend, Pedsidian' } } },
+		});
 	});
 
 	it('refuses to connect without a key', async () => {
@@ -144,13 +204,17 @@ describe('RealtimeVoiceAdapter', () => {
 			onError: () => {},
 		});
 
-		socket.server({ type: 'conversation.item.input_audio_transcription.delta', delta: 'open ' });
+		const partial = 'conversation.item.input_audio_transcription.delta';
+		socket.server({ type: partial, item_id: 'i1', delta: 'open ' });
+		socket.server({ type: partial, item_id: 'i1', delta: 'the auth' });
 		socket.server({
 			type: 'conversation.item.input_audio_transcription.completed',
+			item_id: 'i1',
 			transcript: 'open the auth tab',
 		});
 
-		expect(partials).toEqual(['open ']);
+		// The whole hypothesis each time, which is what the callback takes.
+		expect(partials).toEqual(['open ', 'open the auth']);
 		expect(finals).toEqual(['open the auth tab']);
 	});
 
@@ -162,8 +226,10 @@ describe('RealtimeVoiceAdapter', () => {
 			scope: { kind: 'conductor' },
 		});
 
+		const id = socket.begin();
 		socket.server({
 			type: 'response.function_call_arguments.done',
+			response_id: id,
 			arguments: JSON.stringify({
 				target: { sessionId: 'agent-backend' },
 				tabAction: 'recall',
@@ -172,6 +238,7 @@ describe('RealtimeVoiceAdapter', () => {
 				confidence: 0.8,
 			}),
 		});
+		socket.finish(id);
 
 		// The decision Maestro will EXECUTE, not something the model performed.
 		expect(await routing).toEqual({
@@ -192,8 +259,10 @@ describe('RealtimeVoiceAdapter', () => {
 			scope: { kind: 'conductor' },
 		});
 
+		const id = socket.begin();
 		socket.server({
 			type: 'response.function_call_arguments.done',
+			response_id: id,
 			arguments: JSON.stringify({
 				target: { sessionId: 'ghost' },
 				tabAction: 'current',
@@ -201,8 +270,63 @@ describe('RealtimeVoiceAdapter', () => {
 				confidence: 0.9,
 			}),
 		});
+		socket.finish(id);
 
 		expect((await routing).target).toBe('conductor');
+	});
+
+	it('reads a decision the model wrote as text, and points it at the audio it heard', async () => {
+		const adapter = await startAdapter();
+		socket.server({ type: 'input_audio_buffer.committed', item_id: 'item-1' });
+
+		const routing = adapter.route('ask backend about auth', {
+			roster: ROSTER,
+			scope: { kind: 'conductor' },
+		});
+		const id = socket.begin();
+		socket.server({
+			type: 'response.output_text.delta',
+			response_id: id,
+			delta: JSON.stringify({
+				target: { sessionId: 'agent-backend' },
+				tabAction: 'current',
+				prompt: 'Check auth. Then report.',
+				confidence: 0.8,
+			}),
+		});
+		socket.finish(id);
+
+		expect(await routing).toMatchObject({
+			target: { sessionId: 'agent-backend' },
+			prompt: 'Check auth. Then report.',
+		});
+		expect(socket.sentOfType('response.create')[0].response).toMatchObject({
+			conversation: 'none',
+			input: [{ type: 'item_reference', id: 'item-1' }, { type: 'message' }],
+		});
+	});
+
+	it('does not give a late routing answer to the reply that follows it', async () => {
+		const adapter = await startAdapter();
+		const routing = adapter.route('do the thing', {
+			roster: ROSTER,
+			scope: { kind: 'conductor' },
+		});
+		const late = socket.begin();
+		await routing;
+		expect(socket.sentOfType('response.cancel')).toEqual([
+			{ type: 'response.cancel', response_id: late },
+		]);
+
+		const conversing = adapter.converse('Done.', { agentSessionId: 'a', tabId: 't' });
+		const current = socket.begin();
+		const delta = 'response.output_audio_transcript.delta';
+		socket.server({ type: delta, response_id: late, delta: 'Wrong.' });
+		socket.finish(late);
+		socket.server({ type: delta, response_id: current, delta: 'Right.' });
+		socket.finish(current);
+
+		expect(await conversing).toBe('Right.');
 	});
 
 	it('hands the turn to the conductor when no tool call arrives', async () => {
@@ -227,11 +351,15 @@ describe('RealtimeVoiceAdapter', () => {
 			tabId: 'tab-auth',
 		});
 
-		socket.server({ type: 'response.audio_transcript.delta', delta: 'Migration done. ' });
-		socket.server({ type: 'response.audio.delta', delta: Buffer.from([1, 2]).toString('base64') });
-		socket.server({ type: 'response.audio_transcript.delta', delta: 'Tests pass.' });
-		socket.server({ type: 'response.audio.delta', delta: Buffer.from([3, 4]).toString('base64') });
-		socket.server({ type: 'response.done' });
+		const response_id = socket.begin();
+		const words = 'response.output_audio_transcript.delta';
+		const audio = 'response.output_audio.delta';
+		const bytes = (...values: number[]) => Buffer.from(values).toString('base64');
+		socket.server({ type: words, response_id, delta: 'Migration done. ' });
+		socket.server({ type: audio, response_id, delta: bytes(1, 2) });
+		socket.server({ type: words, response_id, delta: 'Tests pass.' });
+		socket.server({ type: audio, response_id, delta: bytes(3, 4) });
+		socket.finish(response_id);
 
 		const spoken = await conversing;
 		expect(spoken).toBe('Migration done. Tests pass.');
@@ -245,16 +373,21 @@ describe('RealtimeVoiceAdapter', () => {
 		expect(chunks[0].audio).toBeInstanceOf(Uint8Array);
 	});
 
-	it('propagates an interruption to the server and drops queued audio', async () => {
+	it('cancels a running response on the server, and nothing when none is running', async () => {
 		const adapter = await startAdapter();
 
+		// Cancelling with nothing running is an error the API answers with.
 		adapter.cancel();
+		expect(socket.sentOfType('response.cancel')).toHaveLength(0);
 
-		// Both matter. `response.cancel` stops generation; without the buffer clear
-		// the server keeps streaming what it had already made and the assistant
-		// talks over the interruption.
-		expect(socket.sentOfType('response.cancel')).toHaveLength(1);
-		expect(socket.sentOfType('output_audio_buffer.clear')).toHaveLength(1);
+		const conversing = adapter.converse('Done.', { agentSessionId: 'a', tabId: 't' });
+		const id = socket.begin();
+		adapter.cancel();
+		expect(socket.sentOfType('response.cancel')).toEqual([
+			{ type: 'response.cancel', response_id: id },
+		]);
+		socket.finish(id, { status: 'cancelled' });
+		await conversing;
 	});
 
 	it('stops delivering sentences once cancelled', async () => {
@@ -264,8 +397,13 @@ describe('RealtimeVoiceAdapter', () => {
 			agentSessionId: 'agent-backend',
 			tabId: 'tab-auth',
 		});
-		socket.server({ type: 'response.audio_transcript.delta', delta: 'One. Two. Three.' });
-		socket.server({ type: 'response.done' });
+		const id = socket.begin();
+		socket.server({
+			type: 'response.output_audio_transcript.delta',
+			response_id: id,
+			delta: 'One. Two. Three.',
+		});
+		socket.finish(id);
 		const spoken = await conversing;
 
 		const chunks: TtsChunk[] = [];
@@ -288,6 +426,72 @@ describe('RealtimeVoiceAdapter', () => {
 		socket.server({ type: 'error', error: { message: 'session expired' } });
 
 		expect(errors[0].message).toContain('session expired');
+	});
+
+	it('does not end the session over a cancel that lost its race', async () => {
+		const onError = vi.fn();
+		await startAdapter({ ...noopCallbacks(), onError });
+		socket.server({ type: 'error', error: { code: 'response_cancel_not_active', message: 'x' } });
+		expect(onError).not.toHaveBeenCalled();
+	});
+
+	it('keeps a quiet room on this machine, and sends the lead-in with the speech', async () => {
+		const adapter = await startAdapter();
+		// Two seconds of quiet, in 20 ms frames.
+		for (let i = 0; i < 100; i++) adapter.feed(new Int16Array(320), { speech: false });
+		await adapter.flush();
+		expect(socket.sentOfType('input_audio_buffer.append')).toHaveLength(0);
+		expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(0);
+
+		adapter.feed(new Int16Array(1600), { speech: true });
+		const sent = socket.sentOfType('input_audio_buffer.append');
+		expect(sent).toHaveLength(1);
+		// Half a second of lead-in plus 100 ms of speech, at 24 kHz, 16-bit.
+		expect(Buffer.from(String(sent[0].audio), 'base64').byteLength).toBe(0.6 * 24_000 * 2);
+
+		await adapter.flush();
+		expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(1);
+	});
+
+	it('reconnects when an old connection ends, and keeps what was said meanwhile', async () => {
+		vi.useFakeTimers();
+		try {
+			const sockets: FakeSocket[] = [];
+			const onError = vi.fn();
+			const adapter = new RealtimeVoiceAdapter({
+				readCredential: () => 'sk-test-abcdefghijklmnop',
+				socketFactory: () => {
+					sockets.push(new FakeSocket());
+					return sockets[sockets.length - 1];
+				},
+			});
+			const started = adapter.start({ ...noopCallbacks(), onError });
+			sockets[0].emit('open');
+			await started;
+
+			vi.advanceTimersByTime(60 * 60_000);
+			sockets[0].close();
+			expect(sockets).toHaveLength(2);
+			adapter.feed(new Int16Array(3200), { speech: true });
+			const flushed = adapter.flush();
+			expect(sockets[1].sent).toHaveLength(0);
+
+			sockets[1].emit('open');
+			await flushed;
+			expect(sockets[1].sent.map((message) => message.type)).toEqual([
+				'session.update',
+				'input_audio_buffer.append',
+				'input_audio_buffer.commit',
+			]);
+			expect(onError).not.toHaveBeenCalled();
+
+			// A connection that drops at once is a fault, and is not retried.
+			sockets[1].close();
+			expect(sockets).toHaveLength(2);
+			expect(onError).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('closes the socket on stop', async () => {
@@ -375,6 +579,38 @@ describe('RealtimePipeline', () => {
 		expect(pipeline.providers.stt).toBe(adapter);
 		expect(pipeline.providers.tts).toBe(adapter);
 		expect(pipeline.providers.brain).toBe(adapter);
+	});
+
+	it('answers in text for another provider to speak', async () => {
+		const tts = { id: 'elevenlabs-tts', cancel: vi.fn() } as unknown as TtsProvider;
+		const current = new FakeSocket();
+		const pipeline = createRealtimePipeline({
+			tts,
+			readCredential: () => 'sk-test-abcdefghijklmnop',
+			socketFactory: () => current,
+		});
+		expect(pipeline.providers.tts).toBe(tts);
+		expect(pipeline.providers.brain.id).toBe('openai-realtime-text');
+
+		const started = pipeline.providers.stt.start(noopCallbacks());
+		current.emit('open');
+		await started;
+		const conversing = pipeline.providers.brain.converse('It finished.', {
+			agentSessionId: 'a',
+			tabId: 't',
+		});
+		const id = current.begin();
+		current.server({ type: 'response.output_text.delta', response_id: id, delta: 'It is done.' });
+		current.finish(id);
+
+		expect(await conversing).toBe('It is done.');
+		expect(current.sentOfType('response.create')[0].response).toMatchObject({
+			output_modalities: ['text'],
+		});
+
+		await pipeline.dispose();
+		expect(tts.cancel).toHaveBeenCalled();
+		expect(current.closed).toBe(true);
 	});
 
 	it('closes the session when disposed', async () => {

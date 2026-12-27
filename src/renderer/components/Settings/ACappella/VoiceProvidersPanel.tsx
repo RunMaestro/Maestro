@@ -31,6 +31,8 @@ import { AlertTriangle, Check, KeyRound, Radio, ShieldCheck } from 'lucide-react
 import {
 	VOICE_CREDENTIALS,
 	OPENAI_REALTIME_PROVIDER_ID,
+	OPENAI_REALTIME_TEXT_PROVIDER_ID,
+	activeVoiceProviderIds,
 	getVoiceProvider,
 	summariseVoiceEgress,
 	voiceProvidersForRole,
@@ -75,6 +77,11 @@ const SETUP_OPTIONS: Array<{ value: VoiceSetupMode; label: string }> = [
 	{ value: 'custom', label: 'Custom' },
 ];
 
+const REPLY_VOICE_OPTIONS: Array<{ value: string; label: string }> = [
+	{ value: OPENAI_REALTIME_PROVIDER_ID, label: 'OpenAI voice' },
+	{ value: OPENAI_REALTIME_TEXT_PROVIDER_ID, label: 'My own voice' },
+];
+
 export function VoiceProvidersPanel({
 	theme,
 	enabled,
@@ -107,17 +114,18 @@ export function VoiceProvidersPanel({
 		return map;
 	}, [models.readiness]);
 
-	/**
-	 * Where audio and text go under the CURRENT selection. Realtime is one
-	 * provider in all three slots, so it is summarised as one.
-	 */
+	/** Where audio and text go under the CURRENT selection. */
 	const egress = useMemo(() => {
-		const ids =
-			selection.pipeline === 'realtime'
-				? [OPENAI_REALTIME_PROVIDER_ID]
-				: [selection.providerIds.stt, selection.providerIds.tts, selection.providerIds.brain];
-		return summariseVoiceEgress(ids, { endpointName: selection.brainSource?.endpointName });
-	}, [selection.pipeline, selection.providerIds, selection.brainSource]);
+		const active = activeVoiceProviderIds({
+			...selection.providerIds,
+			pipeline: selection.pipeline,
+			realtime: selection.realtimeId,
+		});
+		return summariseVoiceEgress([active.stt, active.tts, active.brain], {
+			endpointName: selection.brainSource?.endpointName,
+		});
+	}, [selection.pipeline, selection.realtimeId, selection.providerIds, selection.brainSource]);
+	const realtimeUsesOwnVoice = selection.realtimeId === OPENAI_REALTIME_TEXT_PROVIDER_ID;
 
 	const brainGroups = useMemo(
 		() =>
@@ -139,6 +147,12 @@ export function VoiceProvidersPanel({
 		},
 		[selection, models, onSelectionChanged]
 	);
+
+	const handleRealtimeChange = async (providerId: string) => {
+		await selection.setRealtimeId(providerId);
+		onSelectionChanged?.();
+		await models.refresh();
+	};
 
 	const handleBrainChange = useCallback(
 		async (_role: VoiceProviderRole, value: string) => {
@@ -291,10 +305,32 @@ export function VoiceProvidersPanel({
 					<div>
 						<div className="font-medium text-sm">OpenAI Realtime</div>
 						<p className="text-xs opacity-70 mt-0.5">
-							One service handles your conversation and speaks in an OpenAI voice. Microphone audio
-							is sent to OpenAI. Choose Custom to use ElevenLabs or a local voice.
+							{realtimeUsesOwnVoice
+								? 'OpenAI hears you and writes the reply. The voice you pick below speaks it.'
+								: 'One service handles your conversation and speaks in an OpenAI voice.'}{' '}
+							Microphone audio is sent to OpenAI.
 						</p>
 					</div>
+					<div>
+						<ToggleButtonGroup
+							options={REPLY_VOICE_OPTIONS}
+							value={selection.realtimeId}
+							onChange={(next) => void handleRealtimeChange(next)}
+							theme={theme}
+							disabled={!selection.loaded}
+						/>
+					</div>
+					{realtimeUsesOwnVoice && (
+						<SlotSelector
+							theme={theme}
+							role="tts"
+							selection={selection}
+							credentials={credentials}
+							onChange={handleProviderChange}
+							onCredentialsChanged={refreshCredentials}
+							onDownload={(modelId) => void models.download(modelId)}
+						/>
+					)}
 					<SlotReadinessSummary
 						theme={theme}
 						slots={models.readiness?.slots}

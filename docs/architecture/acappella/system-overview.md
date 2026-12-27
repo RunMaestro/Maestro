@@ -226,6 +226,12 @@ emits transcripts the realtime session already produces, `BrainProvider.route()`
 session's tool-call channel, and `TtsProvider` becomes a passthrough. The session service cannot
 tell the tiers apart, which is the point.
 
+`openai-realtime-text` is the same adapter answering in text. The pipeline then takes its
+`TtsProvider` from the Text-to-Speech slot, so the realtime session hears and decides while a voice
+of the user's choosing speaks. `activeVoiceProviderIds()` in the provider catalog says which provider
+runs in each slot for either shape. Maestro's own detector ends every utterance; server turn
+detection is off.
+
 ### Provider resolution rules
 
 `src/main/acappella/providers/provider-registry.ts` resolves the active trio from settings, and is

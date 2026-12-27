@@ -67,14 +67,42 @@ const STATE_MAP: Record<VoiceSessionState, VoiceHudVisualState> = {
 };
 
 /**
- * @param paused Whether the microphone is gated shut (`listen-gate`). It only
- *               changes the answer where the session would otherwise read as
- *               listening: a paused session that is thinking or speaking is
- *               still doing exactly that.
+ * @param paused   Whether the microphone is gated shut (`listen-gate`). It only
+ *                 changes the answer where the session would otherwise read as
+ *                 listening: a paused session that is thinking or speaking is
+ *                 still doing exactly that.
+ * @param micMuted Whether the user is who shut it. A gate shut only by the busy
+ *                 hold is an agent at work, so it reads as thinking: "Paused"
+ *                 there would say the user's own switch had moved.
  */
-export function voiceHudVisualState(state: VoiceSessionState, paused = false): VoiceHudVisualState {
+export function voiceHudVisualState(
+	state: VoiceSessionState,
+	paused = false,
+	micMuted = paused
+): VoiceHudVisualState {
 	const visual = STATE_MAP[state];
-	return paused && visual === 'listening' ? 'paused' : visual;
+	if (!paused || visual !== 'listening') return visual;
+	return micMuted ? 'paused' : 'thinking';
+}
+
+/** The agent that has the user's spoken request and has not answered it yet. */
+export interface VoiceWorkingAgent {
+	agentSessionId: string;
+	agentName: string;
+}
+
+/**
+ * Who is thinking about the last spoken request, or null when nobody is.
+ *
+ * Not the bound scope: the user can switch to another agent while the first one
+ * still works, and the wait is on the first. Kept through an aside ("It is still
+ * working on that one."), which is spoken while the agent works.
+ */
+export function voiceWorkingAgent(
+	source: Pick<VoiceSessionProjection, 'state' | 'speech' | 'working'>
+): VoiceWorkingAgent | null {
+	const aside = source.state === 'speaking' && source.speech?.aside === true;
+	return source.state === 'dispatching' || aside ? source.working : null;
 }
 
 /** Short label, spoken English. Also the accessible name of the indicator. */
@@ -86,6 +114,11 @@ export const VOICE_HUD_STATE_LABELS: Record<VoiceHudVisualState, string> = {
 	speaking: 'Speaking',
 	error: 'Error',
 };
+
+/** The state label when a named agent has the request, on every surface. */
+export function voiceThinkingLabel(agentName: string): string {
+	return `${agentName} is thinking`;
+}
 
 /** What a listening session says while dictation mode is armed, in place of "Listening". */
 export const VOICE_DICTATING_LABEL = 'Dictating';
@@ -178,6 +211,8 @@ export interface VoiceSpeechRun {
 	sentenceCount: number;
 	/** True while more sentences are still being written. */
 	streaming: boolean;
+	/** A line said while the agent still works, not its reply. */
+	aside?: boolean;
 	sentences: string[];
 	/** Null while the run is live. */
 	endedReason: 'complete' | 'cancelled' | 'error' | null;
@@ -246,6 +281,12 @@ export interface VoiceSessionProjection {
 	 * (`agentSessionId` + `tabId`).
 	 */
 	lastDispatch: DispatchEvent | null;
+	/**
+	 * The agent the current turn is waiting on. Beside `lastDispatch`, which
+	 * outlives its turn as a reply address, so it cannot say who works NOW. Read
+	 * it through {@link voiceWorkingAgent}.
+	 */
+	working: VoiceWorkingAgent | null;
 	speech: VoiceSpeechRun | null;
 	/**
 	 * Latest downsampled input level, 0 to 1. Updated ~20 times a second, so
@@ -270,10 +311,17 @@ export interface VoiceSessionProjection {
 	 *
 	 * Its own field rather than a session state, because the session really is
 	 * still `listening` - it can answer, speak, and be re-bound. What changed is
-	 * the device, and `voiceHudVisualState(state, listenPaused)` is how every
-	 * surface turns the pair into one honest answer about the microphone.
+	 * the device, and `voiceHudVisualState` (`selectVoiceVisualState` in the
+	 * renderer) is how every surface turns this and {@link micMuted} into one
+	 * honest answer about the microphone.
 	 */
 	listenPaused: boolean;
+	/**
+	 * The user's own half of the gate (`micMuted` on `listen-gate`). Every
+	 * microphone control shows and toggles this one: only a click moves it, so a
+	 * mute survives a busy agent, a reply, and a switch to another agent.
+	 */
+	micMuted: boolean;
 	/**
 	 * The phrase a Wake word session is waiting for, or null when it is taking
 	 * requests (awake, or another listen mode). From `listen-mode`.

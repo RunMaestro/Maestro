@@ -406,6 +406,7 @@ export class SpeechOutputCoordinator {
 					sentenceCount: event.sentenceCount,
 					ttsProviderId: event.ttsProviderId,
 					streaming: params.streaming,
+					...(params.aside ? { aside: true } : {}),
 				}),
 			onSentence: (event) => {
 				if (!params.aside) this.deps.markTimer('firstSpokenSentence');

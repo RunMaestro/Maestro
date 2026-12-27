@@ -45,7 +45,6 @@ import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { isImeComposing } from '../../utils/ime';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
-import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
 import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
@@ -595,8 +594,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const gitActions = useGitAgentActions(activeSession);
 	// Same arrangement for voice - see `buildVoiceCommands`.
 	const voiceActions = useVoiceAgentActions(activeSession);
-	const voiceTranscriptVisible = useVoiceUiStore((s) => s.transcriptVisible);
-	const toggleVoiceTranscript = useVoiceUiStore((s) => s.toggleTranscript);
 	// Output search is scoped per agent+AI-tab; open the active window's slot so
 	// the Find bar doesn't follow the user to other agents/tabs.
 	const openActiveOutputSearch = useCallback(
@@ -1374,8 +1371,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				activeSession,
 				voiceActions,
 				openVoiceSetup: () => getModalActions().setVoiceSetupOpen(true),
-				transcriptVisible: voiceTranscriptVisible,
-				toggleTranscript: toggleVoiceTranscript,
 				setQuickActionOpen,
 				tabShortcuts,
 				voiceSetupShortcut: shortcuts.openVoiceSetup,
@@ -1594,8 +1589,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setDebugAgentProbeOpen,
 		onDebugReleaseQueuedItem,
 		voiceActions,
-		voiceTranscriptVisible,
-		toggleVoiceTranscript,
 		shortcuts,
 		tabShortcuts,
 	]);

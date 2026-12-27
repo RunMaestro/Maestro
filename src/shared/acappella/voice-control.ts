@@ -91,7 +91,13 @@ export interface VoiceSessionView {
 	scope: VoiceScope | null;
 	origin: VoiceOrigin;
 	windowId: string | null;
+	/** No audio is taken right now, whoever shut the gate. */
 	listenPaused: boolean;
+	/**
+	 * The user shut the microphone (or push-to-talk is not held). False while the
+	 * gate is shut only because the agent works. Absent from an older app.
+	 */
+	micMuted?: boolean;
 	/** Open mic (`hands-free`), Wake word, or Push-to-talk. */
 	listenMode: VoiceListenMode;
 	/** Wake word mode: whether the next request needs no phrase. True in the other modes. */

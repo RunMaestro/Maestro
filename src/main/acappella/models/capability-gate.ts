@@ -32,6 +32,7 @@ import { findPretrainedWakePhrase } from '../../../shared/acappella/voice-models
 import { DEFAULT_WAKE_PHRASE } from '../../../shared/acappella/voice-controls';
 import {
 	credentialLabel,
+	activeVoiceProviderIds,
 	voiceProviderRequirement,
 	type VoiceCredentialService,
 	type VoiceProviderRequirement,
@@ -65,7 +66,7 @@ import {
 	systemVoiceUnavailability,
 	type SystemVoiceUnavailable,
 } from '../providers/local/system-tts';
-import { DEFAULT_PROVIDER_IDS, type VoiceProviderSettings } from '../providers/provider-registry';
+import type { VoiceProviderSettings } from '../providers/provider-registry';
 import { getStatus, modelFilePath, type ModelStatus } from '../../local-models/model-store';
 import { hasEnrolledWakeModel } from '../wake/wake-enrollment-store';
 import { VoiceStudioClient } from '../providers/local/voice-studio-tts';
@@ -261,7 +262,7 @@ function providerForSlot(slot: VoiceSlot, settings: VoiceProviderSettings): stri
 			: WAKE_WORD_PROVIDER_ID;
 	}
 	if (slot === 'microphone') return MICROPHONE_PROVIDER_ID;
-	return settings[slot] ?? DEFAULT_PROVIDER_IDS[slot];
+	return activeVoiceProviderIds(settings)[slot];
 }
 
 /**

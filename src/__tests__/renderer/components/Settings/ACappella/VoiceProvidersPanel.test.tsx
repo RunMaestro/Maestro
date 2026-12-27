@@ -427,7 +427,29 @@ describe('VoiceProvidersPanel', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Cloud', exact: true }));
 		expect(await screen.findByText('OpenAI Realtime')).toBeInTheDocument();
 		expect(screen.getByText(/speaks in an OpenAI voice/)).toHaveTextContent(
-			'Choose Custom to use ElevenLabs or a local voice.'
+			'Microphone audio is sent to OpenAI.'
+		);
+	});
+
+	it('lets the Cloud preset speak through the Text-to-Speech choice', async () => {
+		vi.mocked(window.maestro.settings.get).mockResolvedValue(
+			storedBlob({ tts: 'elevenlabs-tts' }, { pipeline: 'realtime' })
+		);
+		render(<VoiceProvidersPanel theme={mockTheme} enabled />);
+		expect(await screen.findByText('Audio is sent to OpenAI.')).toBeInTheDocument();
+		expect(screen.queryByLabelText('Text-to-Speech provider')).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: 'My own voice' }));
+
+		expect(await screen.findByLabelText('Text-to-Speech provider')).toHaveValue('elevenlabs-tts');
+		expect(screen.getByText('Audio is sent to OpenAI and ElevenLabs.')).toBeInTheDocument();
+		await waitFor(() =>
+			expect(window.maestro.settings.set).toHaveBeenCalledWith(
+				'acappella',
+				expect.objectContaining({
+					providers: expect.objectContaining({ realtime: 'openai-realtime-text' }),
+				})
+			)
 		);
 	});
 

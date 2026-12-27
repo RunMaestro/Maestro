@@ -276,7 +276,7 @@ function makeHarness(
 		navigate?: (request: NavigateRequest) => Promise<NavigateResult>;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
-		isScopeBusy?: () => boolean;
+		isScopeBusy?: (scope: VoiceScope) => boolean;
 		isDispatchTargetBusy?: (target: { agentSessionId: string; tabId: string }) => boolean;
 		/** Roster override, for the tests that need more than one agent running. */
 		getRoster?: () => RosterAgent[];
@@ -4984,6 +4984,29 @@ describe('VoiceSessionService busy hold', () => {
 		h.service.setListening(true);
 		expect(h.service.isListenPaused()).toBe(false);
 		await h.service.stopSession();
+	});
+	it('keeps a mute made while an agent works through a switch to an idle agent', async () => {
+		vi.useFakeTimers();
+		const h = makeHarness({
+			getHoldWhileBusy: () => true,
+			isScopeBusy: (scope) => scope.kind === 'agent' && scope.sessionId === 'agent-backend',
+		});
+		await h.service.startSession({ scope: { kind: 'agent', sessionId: 'agent-backend' } });
+		await vi.advanceTimersByTimeAsync(250);
+		// Held for the agent, and the user's own switch has not moved.
+		expect(h.service.getSnapshot()).toMatchObject({ listenPaused: true, micMuted: false });
+
+		h.service.setListening(false);
+		// The gate was already shut, so the mute itself is the news.
+		expect(h.events.at(-1)).toMatchObject({ type: 'listen-gate', paused: true, micMuted: true });
+
+		h.service.setScope({ kind: 'agent', sessionId: 'agent-api' });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(h.service.getSnapshot()).toMatchObject({ listenPaused: true, micMuted: true });
+
+		h.service.setListening(true);
+		expect(h.service.getSnapshot()).toMatchObject({ listenPaused: false, micMuted: false });
+		await h.service.stopSession('user');
 	});
 	it('applies a changed preference to a running busy session', async () => {
 		vi.useFakeTimers();

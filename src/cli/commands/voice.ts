@@ -112,7 +112,11 @@ function isLive(session: VoiceSessionView | null): session is VoiceSessionView {
 /** A session as one line. */
 export function describeVoiceSession(session: VoiceSessionView | null): string {
 	if (!isLive(session)) return 'no session';
-	const microphone = session.listenPaused ? 'microphone shut' : 'microphone open';
+	const microphone = !session.listenPaused
+		? 'microphone open'
+		: (session.micMuted ?? true)
+			? 'microphone shut'
+			: 'microphone on hold while the agent works';
 	const held = session.origin.kind === 'remote' ? `, held by ${session.origin.deviceName}` : '';
 	const mode = describeListenMode(session);
 	const dictating = session.dictating ? ', dictating' : '';

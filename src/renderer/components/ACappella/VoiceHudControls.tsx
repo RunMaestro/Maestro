@@ -1,6 +1,5 @@
 /**
- * The HUD's control row: talk, listen mode, send wait, stop the reply,
- * transcript, mute.
+ * The HUD's control row: talk, listen mode, send wait, stop the reply, mute.
  *
  * The talk button is the interesting one, and the hand button beside it decides
  * which of two things it is:
@@ -39,18 +38,7 @@
  */
 
 import { useCallback } from 'react';
-import {
-	Ear,
-	Hand,
-	Mic,
-	MicOff,
-	Radio,
-	ScrollText,
-	Square,
-	Timer,
-	Volume2,
-	VolumeX,
-} from 'lucide-react';
+import { Ear, Hand, Mic, MicOff, Radio, Square, Timer, Volume2, VolumeX } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
@@ -97,11 +85,15 @@ export interface VoiceHudControlsProps {
 	state: VoiceHudVisualState;
 	/** True while the microphone is open: a live session whose gate is not shut. */
 	micOpen: boolean;
+	/**
+	 * The user's own switch. On with `micOpen` false is the busy hold: the
+	 * microphone waits for the agent and opens by itself.
+	 */
+	micOn: boolean;
 	listenMode: VoiceListenMode;
 	/** The send wait in force, or null before main has reported it. */
 	sendWait: VoiceSendWait | null;
 	waitPickerOpen: boolean;
-	transcriptVisible: boolean;
 	muted: boolean;
 	/** Open the microphone. `hold` is a push-to-talk press. Rejections are the caller's to report. */
 	onOpenMic: (options: { hold: boolean }) => void;
@@ -111,7 +103,6 @@ export interface VoiceHudControlsProps {
 	onToggleWaitPicker: () => void;
 	/** Barge-in: cancel speech, keep the floor. */
 	onInterrupt: () => void;
-	onToggleTranscript: () => void;
 	onToggleMute: () => void;
 }
 
@@ -119,17 +110,16 @@ export function VoiceHudControls({
 	theme,
 	state,
 	micOpen,
+	micOn,
 	listenMode,
 	sendWait,
 	waitPickerOpen,
-	transcriptVisible,
 	muted,
 	onOpenMic,
 	onCloseMic,
 	onToggleListenMode,
 	onToggleWaitPicker,
 	onInterrupt,
-	onToggleTranscript,
 	onToggleMute,
 }: VoiceHudControlsProps) {
 	const pushToTalk = listenMode === 'push-to-talk';
@@ -149,9 +139,9 @@ export function VoiceHudControls({
 	});
 
 	const toggleHandsFree = useCallback(() => {
-		if (micOpen) onCloseMic({ send: false });
+		if (micOn) onCloseMic({ send: false });
 		else onOpenMic({ hold: false });
-	}, [micOpen, onCloseMic, onOpenMic]);
+	}, [micOn, onCloseMic, onOpenMic]);
 
 	const onAccent = readableTextOn(theme.colors.accentForeground, [theme.colors.accent]);
 	// Lit while audio is actually being taken: an open microphone, or a held one
@@ -165,14 +155,18 @@ export function VoiceHudControls({
 				: 'Hold to talk'
 		: micOpen
 			? 'Listening'
-			: 'Not listening';
+			: micOn
+				? 'On hold'
+				: 'Not listening';
 	const talkLabel = pushToTalk
 		? holding
 			? 'Release to send'
 			: 'Hold to talk, release to send'
 		: micOpen
 			? 'Listening. Click to stop listening (the session stays open)'
-			: 'Not listening. Click to start listening';
+			: micOn
+				? 'On hold while the agent works. It listens again by itself. Click to stop listening'
+				: 'Not listening. Click to start listening';
 
 	const waitText = sendWait ? formatSendWait(sendWait.waitMs) : '';
 	const sendPhrase = sendWait?.sendPhrases[0];
@@ -194,7 +188,7 @@ export function VoiceHudControls({
 					data-testid="voice-hud-talk"
 					data-listen-mode={listenMode}
 					aria-label={talkLabel}
-					aria-pressed={lit}
+					aria-pressed={pushToTalk ? lit : micOn}
 					// Hands-free is a plain click, keyboard included. Push-to-talk never
 					// acts on click: the press and the release are the two events.
 					onClick={pushToTalk ? undefined : toggleHandsFree}
@@ -227,7 +221,11 @@ export function VoiceHudControls({
 						touchAction: pushToTalk ? 'none' : undefined,
 					}}
 				>
-					{lit || pushToTalk ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+					{lit || micOn || pushToTalk ? (
+						<Mic className="w-3.5 h-3.5" />
+					) : (
+						<MicOff className="w-3.5 h-3.5" />
+					)}
 					<span>{talkText}</span>
 				</button>
 			</HoverTooltip>
@@ -287,20 +285,6 @@ export function VoiceHudControls({
 			/>
 
 			<div className="flex-1" />
-
-			<IconControl
-				theme={theme}
-				testId="voice-hud-transcript-toggle"
-				icon={ScrollText}
-				label={transcriptVisible ? 'Hide the transcript' : 'Show the transcript'}
-				hint={
-					transcriptVisible
-						? 'Hide the transcript (the latest line stays visible)'
-						: 'Show the transcript of this conversation'
-				}
-				pressed={transcriptVisible}
-				onClick={onToggleTranscript}
-			/>
 
 			<IconControl
 				theme={theme}

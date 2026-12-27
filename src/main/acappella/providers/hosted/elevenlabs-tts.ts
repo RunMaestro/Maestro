@@ -13,11 +13,10 @@
  * audio nobody will hear. Barge-in is the most common interaction in a voice UI;
  * it has to be free.
  *
- * Audio comes back as raw 16 kHz PCM rather than MP3 so it can go straight to the
+ * Audio comes back as raw 24 kHz PCM rather than MP3 so it can go straight to the
  * audio host's `pcm16` playback path with no decoder in the main process.
  */
 
-import { ACAPPELLA_AUDIO_SAMPLE_RATE } from '../../../../shared/acappella/audio-host';
 import { ELEVENLABS_TTS_PROVIDER_ID } from '../../../../shared/acappella/provider-catalog';
 import type {
 	TtsChunk,
@@ -38,6 +37,12 @@ const DEFAULT_MODEL = 'eleven_flash_v2_5';
 const DEFAULT_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** What is asked for and handed on. 16 kHz loses the top of a voice, audibly. */
+const ELEVENLABS_SAMPLE_RATE = 24_000;
+
+/** How much of the reply so far is sent for the next sentence to follow on from. */
+const PREVIOUS_TEXT_CHARS = 300;
 
 /**
  * Rate is sent as ElevenLabs' `speed`, which they bound to 0.7 - 1.2. Anything
@@ -144,7 +149,8 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 
 			let audio: Uint8Array;
 			try {
-				audio = await this.synthesize(sentences[index], options);
+				const previous = sentences.slice(0, index).join(' ').slice(-PREVIOUS_TEXT_CHARS);
+				audio = await this.synthesize(sentences[index], previous, options);
 			} catch (error) {
 				// A barge-in aborts the request, and an abort is not a failure: the run
 				// it belonged to is already over, so it ends quietly. Everything else
@@ -164,12 +170,16 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 				text: sentences[index],
 				format: 'pcm16',
 				audio,
-				sampleRate: ACAPPELLA_AUDIO_SAMPLE_RATE,
+				sampleRate: ELEVENLABS_SAMPLE_RATE,
 			};
 		}
 	}
 
-	private async synthesize(sentence: string, options: TtsSpeakOptions): Promise<Uint8Array> {
+	private async synthesize(
+		sentence: string,
+		previousText: string,
+		options: TtsSpeakOptions
+	): Promise<Uint8Array> {
 		const key = requireCredential(this.id, 'elevenlabs', this.readCredential);
 		const controller = new AbortController();
 		this.inFlight = controller;
@@ -178,6 +188,9 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 		const body: Record<string, unknown> = {
 			text: sentence,
 			model_id: this.model,
+			// Each sentence is its own request. Without this, each one starts with
+			// the intonation of a first sentence.
+			...(previousText ? { previous_text: previousText } : {}),
 		};
 		const settings = this.buildVoiceSettings(options.rate);
 		if (settings) body.voice_settings = settings;
@@ -186,7 +199,7 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 			const response = await hostedRequest({
 				providerId: this.id,
 				service: 'elevenlabs',
-				url: `${API_ROOT}/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_16000`,
+				url: `${API_ROOT}/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_${ELEVENLABS_SAMPLE_RATE}`,
 				init: {
 					method: 'POST',
 					headers: { 'xi-api-key': key, 'content-type': 'application/json' },

@@ -23,9 +23,6 @@ interface BuildVoiceCommandsArgs {
 	activeSession: Session | undefined;
 	/** The same action set the header pill and the Left Bar menu use. */
 	voiceActions: VoiceAgentActions;
-	/** Whether the transcript panel is currently open. */
-	transcriptVisible: boolean;
-	toggleTranscript: () => Promise<void>;
 	setQuickActionOpen: (open: boolean) => void;
 	/** Opens the first-run model walkthrough. */
 	openVoiceSetup: () => void;
@@ -56,8 +53,6 @@ const VOICE_KEYWORDS = ['voice', 'acappella', 'a cappella', 'talk', 'speak', 'mi
 export function buildVoiceCommands({
 	activeSession,
 	voiceActions,
-	transcriptVisible,
-	toggleTranscript,
 	setQuickActionOpen,
 	openVoiceSetup,
 	tabShortcuts,
@@ -128,16 +123,6 @@ export function buildVoiceCommands({
 		shortcut: voiceSetupShortcut,
 		action: () => {
 			openVoiceSetup();
-			setQuickActionOpen(false);
-		},
-	});
-
-	commands.push({
-		id: 'voiceToggleTranscript',
-		keywords: VOICE_KEYWORDS,
-		label: transcriptVisible ? 'Hide Voice Transcript' : 'Show Voice Transcript',
-		action: () => {
-			void toggleTranscript();
 			setQuickActionOpen(false);
 		},
 	});

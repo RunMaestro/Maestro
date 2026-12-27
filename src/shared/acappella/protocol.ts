@@ -349,6 +349,12 @@ export interface SpeakStartEvent extends VoiceEventBase {
 	 * whole reply exists.
 	 */
 	streaming?: boolean;
+	/**
+	 * Not part of the reply: a line said while the agent still has the request
+	 * ("It is still working on that one."). A client goes on showing that agent
+	 * as working through it.
+	 */
+	aside?: boolean;
 }
 
 export interface SpeakSentenceEvent extends VoiceEventBase {
@@ -589,12 +595,21 @@ export interface ScopeChangeEvent extends VoiceEventBase {
  * that showed "Listening" from `listen-start` alone would be claiming a hot
  * microphone over a closed one.
  *
- * Sent only on a change, and before the session's first `listen-start` when it
- * opens paused, so no consumer ever opens a device it then has to close.
+ * Sent only on a change (of either field), and before the session's first
+ * `listen-start` when it opens paused, so no consumer ever opens a device it
+ * then has to close.
  */
 export interface ListenGateEvent extends VoiceEventBase {
 	type: 'listen-gate';
 	paused: boolean;
+	/**
+	 * The user's own switch: they shut the microphone, or push-to-talk is not
+	 * held. `paused` without this is the busy hold, which opens by itself. A
+	 * microphone control shows and toggles THIS, so an agent starting or stopping
+	 * work never looks like the user's switch moving. Absent from an older app:
+	 * read it as `paused`.
+	 */
+	micMuted?: boolean;
 }
 
 /**

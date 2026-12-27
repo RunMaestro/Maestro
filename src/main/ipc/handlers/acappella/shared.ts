@@ -215,6 +215,7 @@ export function toVoiceSessionView(snapshot: VoiceSessionSnapshot | null): Voice
 		origin: snapshot.origin,
 		windowId: snapshot.windowId,
 		listenPaused: snapshot.listenPaused,
+		micMuted: snapshot.micMuted,
 		listenMode: snapshot.listenMode,
 		awake: snapshot.awake,
 		wakePhrase: snapshot.wakePhrase,

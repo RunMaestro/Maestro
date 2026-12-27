@@ -12,7 +12,11 @@ import type {
 	VoiceCaptionPosition,
 	VoiceCaptionSize,
 } from '../../../shared/acappella/ui-prefs';
-import type { VoiceSessionProjection } from '../../../shared/acappella/hud-state';
+import {
+	voiceThinkingLabel,
+	voiceWorkingAgent,
+	type VoiceSessionProjection,
+} from '../../../shared/acappella/hud-state';
 
 /** Who a caption line belongs to. */
 export type VoiceCaptionSpeaker = 'you' | 'assistant';
@@ -59,6 +63,27 @@ export function selectVoiceCaption(
 	if (utterance && HANDLING_STATES.has(source.state)) return { speaker: 'you', text: utterance };
 	return null;
 }
+
+/**
+ * The line beside the caption's spinner, or null when no agent has a request.
+ *
+ * It names the agent that has it, which is not always the one voice is bound to
+ * now: after a switch, the answer still being waited on is the first agent's. A
+ * Group Chat round reports where it went only at its end, so it goes by the room.
+ */
+export function selectVoiceCaptionThinking(
+	source: Pick<VoiceSessionProjection, 'state' | 'speech' | 'working' | 'scope'>
+): string | null {
+	const working = voiceWorkingAgent(source);
+	if (working) return voiceThinkingLabel(working.agentName);
+	if (source.state === 'dispatching' && source.scope?.kind === 'group-chat') {
+		return voiceThinkingLabel(source.scope.name || 'Group Chat');
+	}
+	return null;
+}
+
+/** The thinking line's size against the caption's own, so it reads as a status. */
+export const CAPTION_THINKING_SCALE = 0.6;
 
 /** Caption type size, in pixels. */
 export const CAPTION_FONT_SIZES: Record<VoiceCaptionSize, number> = {

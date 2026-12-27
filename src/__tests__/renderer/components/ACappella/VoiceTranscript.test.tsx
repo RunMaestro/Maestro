@@ -5,6 +5,9 @@
  * partial settles into a final rather than piling up, the sentence currently
  * coming out of the speakers is the one highlighted, and a route chip is a
  * working address rather than a label.
+ *
+ * Following the newest line is covered too, because the box can lose its tail
+ * without a word being said: the user makes the window shorter.
  */
 
 import React from 'react';
@@ -60,6 +63,39 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+});
+
+describe('VoiceTranscript scrolling', () => {
+	/** Give the scroll box the geometry jsdom does not compute. */
+	function sizeBox(box: HTMLElement, scrollHeight: number, clientHeight: number): void {
+		Object.defineProperties(box, {
+			scrollHeight: { configurable: true, value: scrollHeight },
+			clientHeight: { configurable: true, value: clientHeight },
+		});
+	}
+	const say = (text: string) => event('partial-transcript', { text, stability: 0.4 });
+
+	it('follows the newest line, and leaves a reader who scrolled up alone', () => {
+		renderTranscript();
+		const box = screen.getByTestId('voice-transcript').firstElementChild as HTMLElement;
+		sizeBox(box, 1000, 200);
+		apply(say('one'));
+		expect(box.scrollTop).toBe(1000);
+
+		box.scrollTop = 100;
+		fireEvent.scroll(box);
+		apply(say('one two'));
+		expect(box.scrollTop).toBe(100);
+	});
+
+	it('fills its parent when asked, and caps its own height otherwise', () => {
+		const { rerender } = renderTranscript();
+		const box = () => screen.getByTestId('voice-transcript').firstElementChild as HTMLElement;
+		expect(box().style.maxHeight).not.toBe('');
+
+		rerender(<VoiceTranscript theme={mockTheme} fill />);
+		expect(box().style.maxHeight).toBe('');
+	});
 });
 
 describe('VoiceTranscript partials', () => {

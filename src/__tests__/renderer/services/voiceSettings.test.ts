@@ -64,7 +64,7 @@ describe('patchVoiceSettingsSection', () => {
 	it('writes only the patched field and keeps the rest of the blob', async () => {
 		const store = fakeStore({
 			providers: { stt: 'parakeet-local' },
-			ui: { transcriptVisible: true },
+			ui: { captionsShowYou: true },
 			controls: { wakePhrase: 'okay computer' },
 		});
 
@@ -72,7 +72,7 @@ describe('patchVoiceSettingsSection', () => {
 
 		expect(store.read()).toEqual({
 			providers: { stt: 'parakeet-local' },
-			ui: { transcriptVisible: true },
+			ui: { captionsShowYou: true },
 			controls: { wakePhrase: 'okay computer', sendPhrases: 'go maestro' },
 		});
 	});
@@ -101,13 +101,13 @@ describe('patchVoiceSettingsSection', () => {
 		const store = fakeStore({}, 5);
 
 		await Promise.all([
-			patchVoiceSettingsSection('ui', { transcriptVisible: true }),
+			patchVoiceSettingsSection('ui', { captionsShowYou: true }),
 			patchVoiceSettingsSection('controls', { sendPhrases: 'go maestro' }),
 			patchVoiceSettingsSection('ui', { listenMode: 'push-to-talk' }),
 		]);
 
 		expect(store.read()).toEqual({
-			ui: { transcriptVisible: true, listenMode: 'push-to-talk' },
+			ui: { captionsShowYou: true, listenMode: 'push-to-talk' },
 			controls: { sendPhrases: 'go maestro' },
 		});
 	});
@@ -118,8 +118,8 @@ describe('patchVoiceSettingsSection', () => {
 
 		await expect(patchVoiceSettingsSection('ui', { muted: true })).rejects.toThrow('disk full');
 		// A rejected write must not wedge the queue behind it.
-		await patchVoiceSettingsSection('ui', { transcriptVisible: true });
+		await patchVoiceSettingsSection('ui', { captionsShowYou: true });
 
-		expect(store.read()).toEqual({ ui: { transcriptVisible: true } });
+		expect(store.read()).toEqual({ ui: { captionsShowYou: true } });
 	});
 });

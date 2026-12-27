@@ -181,6 +181,9 @@ export interface VoiceProviderSelection {
 	setBrainChoice: (value: string) => Promise<string | null>;
 	pipeline: VoicePipelineShape;
 	setPipeline: (shape: VoicePipelineShape) => Promise<void>;
+	/** Which realtime provider runs while the pipeline is `realtime`. */
+	realtimeId: string;
+	setRealtimeId: (providerId: string) => Promise<void>;
 	setupMode: VoiceSetupMode;
 	setSetupMode: (mode: VoiceSetupMode) => Promise<void>;
 	/** Voice for the TTS slot, when its provider offers a choice. */
@@ -230,6 +233,7 @@ export function useVoiceProviderSelection(
 	const [providerIds, setProviderIds] =
 		useState<Record<VoiceProviderRole, string>>(DEFAULT_SLOT_PROVIDER_IDS);
 	const [pipeline, setPipelineState] = useState<VoicePipelineShape>('cascade');
+	const [realtimeId, setRealtimeIdState] = useState(OPENAI_REALTIME_PROVIDER_ID);
 	const [preferredSetupMode, setPreferredSetupMode] = useState<VoiceSetupMode>();
 	const [voiceId, setVoiceIdState] = useState<string | null>(null);
 	const [rate, setRateState] = useState(DEFAULT_TTS_RATE);
@@ -254,6 +258,7 @@ export function useVoiceProviderSelection(
 				brain: asId(providers.brain) ?? DEFAULT_SLOT_PROVIDER_IDS.brain,
 			});
 			setPipelineState(stored?.pipeline === 'realtime' ? 'realtime' : 'cascade');
+			setRealtimeIdState(asId(providers.realtime) ?? OPENAI_REALTIME_PROVIDER_ID);
 			setPreferredSetupMode(
 				stored?.setupMode === 'custom' || stored?.setupMode === 'local'
 					? stored.setupMode
@@ -394,6 +399,16 @@ export function useVoiceProviderSelection(
 		[persist]
 	);
 
+	const setRealtimeId = useCallback(
+		async (providerId: string) => {
+			setRealtimeIdState(providerId);
+			await persist((blob) => {
+				blob.providers = { ...blob.providers, realtime: providerId };
+			});
+		},
+		[persist]
+	);
+
 	const setSetupMode = useCallback(
 		async (mode: VoiceSetupMode) => {
 			if (mode === setupMode) return;
@@ -406,7 +421,7 @@ export function useVoiceProviderSelection(
 					if (mode === 'local') {
 						blob.providers = { ...blob.providers, ...DEFAULT_SLOT_PROVIDER_IDS };
 					} else if (mode === 'cloud') {
-						blob.providers = { ...blob.providers, realtime: OPENAI_REALTIME_PROVIDER_ID };
+						blob.providers = { ...blob.providers, realtime: realtimeId };
 					}
 				},
 				() => {
@@ -420,7 +435,7 @@ export function useVoiceProviderSelection(
 				}
 			);
 		},
-		[setupMode, writeBrainAssignment, persist]
+		[setupMode, realtimeId, writeBrainAssignment, persist]
 	);
 
 	const setVoiceId = useCallback(
@@ -503,6 +518,8 @@ export function useVoiceProviderSelection(
 		setBrainChoice,
 		pipeline,
 		setPipeline,
+		realtimeId,
+		setRealtimeId,
 		setupMode,
 		setSetupMode,
 		voiceId,

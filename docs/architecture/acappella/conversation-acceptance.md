@@ -183,13 +183,14 @@ A control that hides itself must not silently leave a hot microphone. On desktop
 live session in view after a close; the browser has no dock, so close must stop the audio there. This is the one pair in the feature where getting it
 backwards is a safety problem rather than a papercut.
 
-### 9. The transcript survives a restart and does not interrupt
+### 9. The transcript is always there, and the controls stay put
 
-**Do:** turn the transcript on from the HUD, quit and reopen Maestro, then turn it off mid-reply.
+**Do:** hold a few turns of conversation, drag the voice window taller and then shorter, and scroll
+up in the transcript while a reply is being spoken.
 
-**Look for:** the transcript still open after the restart, and turning it off leaving the
-conversation running - the speech does not stop, the floor is not released, and the next sentence
-still arrives.
+**Look for:** every extra pixel going to the transcript with the controls pinned to the bottom edge,
+the newest line still in view after each resize, and the transcript staying where you scrolled it
+until you return to the bottom.
 
 ### 10. Reduced motion actually stops the motion
 

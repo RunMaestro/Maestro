@@ -32,6 +32,12 @@ export interface HoverTooltipProps {
 	/** Skip rendering the tooltip entirely. */
 	disabled?: boolean;
 	/**
+	 * Hide the tooltip and keep the trigger mounted. For a trigger whose tooltip
+	 * comes and goes with state: `disabled` drops the wrapper, which remounts the
+	 * trigger and loses its keyboard focus.
+	 */
+	suppressed?: boolean;
+	/**
 	 * Where the tooltip sits relative to the trigger. `"vertical"` (default)
 	 * prefers below and flips above; `"left"` sits to the left and flips right
 	 * when there's no room - the right placement for a vertical, right-edge
@@ -89,6 +95,7 @@ export function HoverTooltip({
 	children,
 	theme,
 	disabled,
+	suppressed = false,
 	placement = 'vertical',
 	onlyWhenTruncated = false,
 	triggerClassName = 'inline-flex',
@@ -104,7 +111,8 @@ export function HoverTooltip({
 	const shortcutId = shortcut === undefined ? '' : JSON.stringify(shortcut);
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
-	const [open, setOpen] = useState(false);
+	const [hovered, setOpen] = useState(false);
+	const open = hovered && !suppressed;
 	const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
 	const handleEnter = () => {

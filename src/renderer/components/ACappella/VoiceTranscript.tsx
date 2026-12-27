@@ -20,15 +20,20 @@
  * pattern the group chat and history panels use: rows here are markdown and
  * genuinely variable in height, so a fixed row estimate would misplace the
  * scroll position on any reply longer than a line.
+ *
+ * It follows the newest line through `useStickToBottom`, and lets go while the
+ * reader is scrolled up in it.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { CornerDownRight } from 'lucide-react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import type { DispatchAction } from '../../../shared/acappella/protocol';
 import { useGroupChatStore } from '../../stores/groupChatStore';
+import { useElementSize } from '../../hooks/ui/useElementWidth';
+import { useStickToBottom } from '../../hooks/ui/useStickToBottom';
 import { jumpToVoiceTab } from '../../hooks/voice/useVoiceAgentActions';
 import {
 	useVoiceSessionStore,
@@ -40,8 +45,12 @@ import { Markdown } from '../Markdown';
 
 export interface VoiceTranscriptProps {
 	theme: Theme;
-	/** Max height of the scroll area, in px. */
-	maxHeight?: number;
+	/**
+	 * Take all the height the parent flex column has left, instead of growing
+	 * with the conversation up to {@link NATURAL_MAX_HEIGHT}. For a window the
+	 * user sizes.
+	 */
+	fill?: boolean;
 	onNavigate?: (route: VoiceFeedRoute) => void;
 }
 
@@ -68,7 +77,10 @@ const ACTION_LABELS: Record<DispatchAction, string> = {
  */
 const ESTIMATED_ROW_HEIGHT = 34;
 
-export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTranscriptProps) {
+/** How tall the scroll area grows, in px, when nothing else decides its height. */
+const NATURAL_MAX_HEIGHT = 220;
+
+export function VoiceTranscript({ theme, fill = false, onNavigate }: VoiceTranscriptProps) {
 	const feed = useVoiceSessionStore((s) => s.feed);
 	const partial = useVoiceSessionStore((s) => s.partialTranscript);
 	const speech = useVoiceSessionStore((s) => s.speech);
@@ -80,7 +92,7 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 		return s.transcribing ? 'Heard you. Working out the words...' : null;
 	});
 
-	const containerRef = useRef<HTMLDivElement>(null);
+	const containerRef = useRef<HTMLDivElement | null>(null);
 
 	const virtualizer = useVirtualizer({
 		count: feed.length,
@@ -91,16 +103,32 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 		// jsdom has no layout, so without a seed rect the virtualizer reports a zero
 		// viewport and renders nothing at all - which would make every test here
 		// pass against an empty list.
-		initialRect: { width: 320, height: maxHeight },
+		initialRect: { width: 320, height: NATURAL_MAX_HEIGHT },
 	});
 
-	// Follow the conversation. A voice transcript is read at the bottom by
-	// definition: the interesting line is the one being said right now.
-	useEffect(() => {
-		const container = containerRef.current;
-		if (!container || feed.length === 0) return;
-		container.scrollTop = container.scrollHeight;
-	}, [feed.length, partial, pending, speech]);
+	// Follow the conversation. The key is everything that moves the last line: new
+	// words, a row that measured taller than its estimate, and the box itself
+	// changing height, which hides the tail without firing a scroll event.
+	const { height: boxHeight } = useElementSize(containerRef);
+	const stickRef = useStickToBottom<HTMLDivElement>(
+		[
+			feed.length,
+			virtualizer.getTotalSize(),
+			partial,
+			pending,
+			speech?.utteranceId,
+			speech?.sentences.length,
+			speech?.endedReason,
+			boxHeight,
+		].join('|')
+	);
+	const setContainer = useCallback(
+		(node: HTMLDivElement | null) => {
+			containerRef.current = node;
+			stickRef(node);
+		},
+		[stickRef]
+	);
 
 	const accentText = useMemo(
 		() => readableTextOn(theme.colors.accent, [theme.colors.bgSidebar]),
@@ -114,13 +142,14 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 			data-testid="voice-transcript"
 			role="log"
 			aria-label="Voice transcript"
-			className="border-t select-text"
-			style={{ borderColor: theme.colors.border }}
+			// The minimum is what stops the notices and the open send panel from
+			// squeezing it out: past that point the HUD scrolls instead.
+			className={`select-text ${fill ? 'flex-1 min-h-24 flex flex-col' : ''}`}
 		>
 			<div
-				ref={containerRef}
-				className="overflow-y-auto scrollbar-thin px-3 py-2"
-				style={{ maxHeight }}
+				ref={setContainer}
+				className={`overflow-y-auto scrollbar-thin px-3 py-2 ${fill ? 'flex-1 min-h-0' : ''}`}
+				style={{ maxHeight: fill ? undefined : NATURAL_MAX_HEIGHT }}
 			>
 				{feed.length === 0 && !partial && !pending && (
 					<div className="text-xs-plus italic" style={{ color: theme.colors.textDim }}>

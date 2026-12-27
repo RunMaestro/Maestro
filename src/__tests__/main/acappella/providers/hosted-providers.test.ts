@@ -322,7 +322,7 @@ describe('ElevenLabsTtsProvider', () => {
 	}
 
 	it('synthesises one chunk per sentence', async () => {
-		const fetchImpl = vi.fn(async () => pcmResponse());
+		const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => pcmResponse());
 		const provider = new ElevenLabsTtsProvider({ readCredential: KEY, fetchImpl });
 
 		const chunks = [];
@@ -332,8 +332,12 @@ describe('ElevenLabsTtsProvider', () => {
 
 		expect(chunks.map((chunk) => chunk.text)).toEqual(['First one.', 'Second one.']);
 		expect(chunks[0].format).toBe('pcm16');
-		expect(chunks[0].sampleRate).toBe(16_000);
-		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		// The rate asked for is the rate handed on, or the voice plays at the wrong pitch.
+		expect(chunks[0].sampleRate).toBe(24_000);
+		expect(fetchImpl.mock.calls[0][0]).toContain('output_format=pcm_24000');
+		// The second sentence follows on from the first.
+		const bodies = fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+		expect(bodies.map((body) => body.previous_text)).toEqual([undefined, 'First one.']);
 	});
 
 	it('cancels an in-flight synthesis by aborting the request', async () => {

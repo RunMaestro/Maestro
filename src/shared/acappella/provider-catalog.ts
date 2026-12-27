@@ -28,7 +28,7 @@ import {
 import type { NativeRuntimeId } from '../local-models/native-runtimes';
 import type { LocalModelTaskId } from '../local-models/tasks';
 import { taskAssignmentLocation } from '../local-models/settings-location';
-import type { VoiceProviderRole, VoiceProviderTier } from './providers';
+import type { VoicePipelineShape, VoiceProviderRole, VoiceProviderTier } from './providers';
 
 // ---------------------------------------------------------------------------
 // Credentials
@@ -248,6 +248,8 @@ export const ANTHROPIC_BRAIN_PROVIDER_ID = 'anthropic-brain';
 export const ELEVENLABS_TTS_PROVIDER_ID = 'elevenlabs-tts';
 
 export const OPENAI_REALTIME_PROVIDER_ID = 'openai-realtime';
+/** The realtime session answering in text, spoken by the Text-to-Speech slot. */
+export const OPENAI_REALTIME_TEXT_PROVIDER_ID = 'openai-realtime-text';
 
 /**
  * The local trio, by role. Read by the capability gate and by Voice Setup.
@@ -483,6 +485,17 @@ export const VOICE_PROVIDER_CATALOG: readonly VoiceProviderDescriptor[] = Object
 		description:
 			'Speech to speech in one hop. Lowest latency, but it speaks in the OpenAI voice and your audio goes to their servers.',
 	}),
+	defineProvider({
+		id: OPENAI_REALTIME_TEXT_PROVIDER_ID,
+		role: 'realtime',
+		label: 'OpenAI Realtime with your own voice',
+		tier: 'cloud',
+		requires: { kind: 'api-key', service: 'openai' },
+		egress: 'audio',
+		egressService: 'openai',
+		description:
+			'OpenAI hears you and writes the reply, and your Text-to-Speech provider speaks it. Your audio goes to OpenAI.',
+	}),
 ]);
 
 /**
@@ -529,6 +542,40 @@ export function getVoiceProvider(id: string): VoiceProviderDescriptor | undefine
 /** Every provider a user can PICK for a slot, in catalog order. */
 export function voiceProvidersForRole(role: VoiceProviderSlotKind): VoiceProviderDescriptor[] {
 	return VOICE_PROVIDER_CATALOG.filter((entry) => entry.role === role);
+}
+
+/** The stored choices that decide which provider runs in each slot. */
+export interface VoiceSlotSelection {
+	pipeline?: VoicePipelineShape;
+	realtime?: string;
+	stt?: string;
+	tts?: string;
+	brain?: string;
+}
+
+/**
+ * The provider each slot RUNS, which is not always the one stored for it: a
+ * realtime session fills the slots itself, except a voice it leaves to the
+ * Text-to-Speech choice. The gate, the privacy sentence and the panels all ask
+ * this, so none of them checks an engine that is not in use.
+ */
+export function activeVoiceProviderIds(
+	selection: VoiceSlotSelection
+): Record<VoiceProviderRole, string> {
+	const tts = selection.tts ?? LOCAL_PROVIDER_IDS.tts;
+	if (selection.pipeline === 'realtime') {
+		const realtime = selection.realtime ?? OPENAI_REALTIME_PROVIDER_ID;
+		return {
+			stt: realtime,
+			tts: realtime === OPENAI_REALTIME_TEXT_PROVIDER_ID ? tts : realtime,
+			brain: realtime,
+		};
+	}
+	return {
+		stt: selection.stt ?? LOCAL_PROVIDER_IDS.stt,
+		tts,
+		brain: selection.brain ?? LOCAL_PROVIDER_IDS.brain,
+	};
 }
 
 /** The requirement for a provider id. An unknown id needs nothing, like the mocks. */

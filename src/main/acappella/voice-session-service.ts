@@ -674,6 +674,8 @@ export interface VoiceSessionSnapshot {
 	 * joined after the event went out. False while idle.
 	 */
 	listenPaused: boolean;
+	/** The user's own switch behind {@link listenPaused}, without the busy hold. */
+	micMuted: boolean;
 	/** The listen mode in force (`listen-mode`), for a client that joined late. */
 	listenMode: VoiceListenMode;
 	/** Wake word mode: whether the next request needs no phrase. True while idle. */
@@ -810,7 +812,10 @@ export class VoiceSessionService {
 	 * a paused session is still `listening` as far as the state machine goes.
 	 */
 	private listenPaused = false;
+	/** The user's own half of the gate: nothing but their gesture moves it. */
 	private manualListenPaused = false;
+	/** The `micMuted` last announced, so a mute made during a busy hold is told too. */
+	private announcedMicMuted = false;
 	private busyGateTimer: ReturnType<typeof setInterval> | null = null;
 	private routeAbort: AbortController | null = null;
 	private readonly getHoldWhileBusy: () => boolean;
@@ -1222,6 +1227,7 @@ export class VoiceSessionService {
 			windowId: this.windowId,
 			seq: this.seq,
 			listenPaused: this.listenPaused,
+			micMuted: this.manualListenPaused,
 			listenMode: this.getListenMode(),
 			awake: this.getListenMode() !== 'wake-word' || this.awake,
 			wakePhrase: this.getWakePhrase(),
@@ -1412,10 +1418,7 @@ export class VoiceSessionService {
 		// Ahead of the first `listen-start`, so nothing that follows the stream
 		// opens a device it would then have to close.
 		this.manualListenPaused = params.paused === true;
-		if (params.paused) {
-			this.listenPaused = true;
-			this.emit('listen-gate', { paused: true });
-		}
+		if (this.manualListenPaused) this.announceListenGate(true);
 
 		this.busyGateTimer = setInterval(() => this.refreshListeningGate(), 250);
 		this.busyGateTimer.unref?.();
@@ -1490,6 +1493,7 @@ export class VoiceSessionService {
 		// The gate belongs to the session it was closed in. Carried over, the next
 		// session would open deaf with nothing on screen having asked for that.
 		this.listenPaused = false;
+		this.announcedMicMuted = false;
 		this.clearAwakeTimer();
 		this.awake = true;
 		this.resetDictation();
@@ -3013,13 +3017,16 @@ export class VoiceSessionService {
 			this.partialInFlight = false;
 			this.composer.cancel();
 		}
-		this.setListenPaused(paused);
+		this.announceListenGate(paused);
 	}
 
-	private setListenPaused(paused: boolean): void {
-		if (this.listenPaused === paused) return;
+	/** Apply the gate and tell every client, when either half of it moved. */
+	private announceListenGate(paused: boolean): void {
+		const micMuted = this.manualListenPaused;
+		if (this.listenPaused === paused && this.announcedMicMuted === micMuted) return;
 		this.listenPaused = paused;
-		this.emit('listen-gate', { paused });
+		this.announcedMicMuted = micMuted;
+		this.emit('listen-gate', { paused, micMuted });
 	}
 
 	/**

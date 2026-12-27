@@ -83,7 +83,6 @@ function renderHud(
 	props: {
 		enabled?: boolean;
 		showDevHarness?: boolean;
-		transcript?: boolean;
 		/**
 		 * Also mount the Left Bar voice dock (its status row, where a minimized HUD
 		 * lives, and the footer microphone).
@@ -93,9 +92,7 @@ function renderHud(
 		children?: React.ReactNode;
 	} = {}
 ) {
-	// The transcript is off by default and lives behind the toggle, so a test
-	// that wants to read the scrollback has to open it - exactly as a user does.
-	useVoiceUiStore.setState({ transcriptVisible: props.transcript === true, loaded: true });
+	useVoiceUiStore.setState({ loaded: true });
 	// The HUD takes the Encore flag as a prop; the Left Bar dock reads it from
 	// the store, the way every other Left Bar surface does.
 	if (props.withDock) {
@@ -191,7 +188,6 @@ beforeEach(() => {
 	// next test's starting focus.
 	useSessionStore.setState({ activeSessionId: '', sessions: [] });
 	useVoiceUiStore.setState({
-		transcriptVisible: false,
 		hudPosition: null,
 		minimizeBehavior: 'manual',
 		minimized: false,
@@ -337,19 +333,6 @@ describe('VoiceHud rendering', () => {
 		expect(screen.getByTestId('voice-hud-scope').textContent).toBe('Conductor');
 	});
 
-	it('shows the live hypothesis on the collapsed HUD without opening the transcript', () => {
-		renderHud();
-		startSession();
-
-		emit(event('partial-transcript', { text: 'start a new', stability: 0.4 }));
-		expect(screen.getByTestId('voice-hud-latest').textContent).toBe('start a new');
-
-		// The settled utterance belongs to the scrollback, which is closed. The
-		// one-line readout is for what is happening NOW, not a running history.
-		emit(event('final-transcript', { text: 'start a new tab', confidence: 1 }));
-		expect(screen.queryByTestId('voice-hud-latest')).toBeNull();
-	});
-
 	it('says a finished sentence is waiting for a send phrase, and sends it on request', () => {
 		// Hold-until-send keeps a request for up to thirty seconds. Without this
 		// line the HUD showed the sentence and then nothing happened, which read as
@@ -385,7 +368,7 @@ describe('VoiceHud rendering', () => {
 	});
 
 	it('streams the partial transcript and settles it into the transcript', async () => {
-		renderHud({ transcript: true });
+		renderHud();
 		startSession();
 
 		emit(event('partial-transcript', { text: 'start a new', stability: 0.4 }));
@@ -509,7 +492,7 @@ describe('VoiceHud rendering', () => {
 	});
 
 	it('names the agent and tab a dispatch landed on', async () => {
-		renderHud({ transcript: true });
+		renderHud();
 		startSession();
 		emit(
 			event('dispatch', {
@@ -528,7 +511,7 @@ describe('VoiceHud rendering', () => {
 	});
 
 	it('switches the indicator and counts sentences while speaking', () => {
-		renderHud({ transcript: true });
+		renderHud();
 		startSession();
 		emit(
 			event('speak-start', { utteranceId: 'u1', sentenceCount: 2, ttsProviderId: 'mock-tts' }),
@@ -545,7 +528,7 @@ describe('VoiceHud rendering', () => {
 		// A streamed reply starts speaking before the sentence count is known, so
 		// the count at `speak-start` is a lower bound the delivered index runs past.
 		// The live app printed "1 of 0" here.
-		renderHud({ transcript: true });
+		renderHud();
 		startSession();
 		emit(
 			event('speak-start', {
@@ -561,7 +544,7 @@ describe('VoiceHud rendering', () => {
 	});
 
 	it('marks a barge-in as a cut and hands the floor back', () => {
-		renderHud({ transcript: true });
+		renderHud();
 		startSession();
 		emit(
 			event('speak-start', { utteranceId: 'u1', sentenceCount: 3, ttsProviderId: 'mock-tts' }),
@@ -1092,24 +1075,16 @@ describe('VoiceHud controls', () => {
 		expect(screen.queryByTestId('voice-hud-mode')).not.toBeInTheDocument();
 	});
 
-	it('toggles the transcript and remembers the answer', async () => {
+	it('always shows the transcript, above every control, with nothing to hide it', () => {
 		renderHud();
 		startSession();
-		expect(screen.queryByTestId('voice-transcript')).toBeNull();
 
-		await act(async () => {
-			fireEvent.click(screen.getByTestId('voice-hud-transcript-toggle'));
-		});
-
-		expect(useVoiceUiStore.getState().transcriptVisible).toBe(true);
-		expect(screen.getByTestId('voice-transcript')).toBeTruthy();
-		expect(useVoiceUiStore.getState().transcriptVisible).toBe(true);
-		// The write goes through the shared settings queue, a few ticks behind the click.
-		await flushLayout();
-		expect(window.maestro.settings.set).toHaveBeenCalledWith(
-			'acappella',
-			expect.objectContaining({ ui: expect.objectContaining({ transcriptVisible: true }) })
-		);
+		const transcript = screen.getByTestId('voice-transcript');
+		const footer = screen.getByTestId('voice-hud-footer');
+		expect(transcript.nextElementSibling).toBe(footer);
+		expect(footer.contains(screen.getByRole('switch', { name: 'Hold while busy' }))).toBe(true);
+		expect(footer.contains(screen.getByTestId('voice-hud-controls'))).toBe(true);
+		expect(screen.queryByRole('button', { name: /transcript/i })).toBeNull();
 	});
 
 	it('mutes the live output without persisting the mute', async () => {
@@ -1193,6 +1168,26 @@ describe('VoiceHud controls', () => {
 		emit(event('listen-gate', { paused: false }));
 		expect(talk.textContent).toContain('Listening');
 		expect(screen.getByTestId('voice-indicator-listening')).toBeTruthy();
+	});
+
+	it('hands-free: the busy hold leaves the talk button on, and a click mutes', async () => {
+		renderHud();
+		startSession();
+		emit(event('listen-gate', { paused: true, micMuted: false }));
+
+		const talk = screen.getByTestId('voice-hud-talk');
+		expect(talk.textContent).toContain('On hold');
+		expect(talk.getAttribute('aria-pressed')).toBe('true');
+		expect(screen.queryByTestId('voice-indicator-paused')).toBeNull();
+		expect(screen.queryByTestId('voice-indicator-listening')).toBeNull();
+
+		await act(async () => {
+			fireEvent.click(talk);
+		});
+		expect(window.maestro.voice.setListening).toHaveBeenCalledWith({
+			listening: false,
+			send: false,
+		});
 	});
 
 	it('starts a session when there is none left to resume', async () => {
@@ -1881,6 +1876,7 @@ describe('VoiceHud pending and Force Send', () => {
 			windowId: null,
 			seq: 1,
 			listenPaused: false,
+			micMuted: false,
 			startedAt: 0,
 			providerIds: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
 			lastDecision: null,
@@ -1987,7 +1983,6 @@ describe('VoiceHud desktop window', () => {
 		const snapshot: VoiceWidgetState = {
 			session,
 			ui: {
-				transcriptVisible: false,
 				hudPosition: null,
 				minimizeBehavior: 'manual',
 				listenMode: 'hands-free',
@@ -2030,7 +2025,7 @@ describe('VoiceHud desktop window', () => {
 		act(() =>
 			stateHandler?.({ ...snapshot, session: { ...session, partialTranscript: 'Mirrored speech' } })
 		);
-		expect(screen.getByTestId('voice-hud-latest')).toHaveTextContent('Mirrored speech');
+		expect(screen.getByTestId('voice-transcript-partial')).toHaveTextContent('Mirrored speech');
 		expect(api.publishState).not.toHaveBeenCalled();
 	});
 });

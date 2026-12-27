@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, within } from '@testing-library/react';
 import { AgentVoiceIndicator } from '../../../../renderer/components/SessionList/AgentVoiceIndicator';
 import { TabVoiceIndicator } from '../../../../renderer/components/TabBar/TabVoiceIndicator';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
@@ -92,6 +92,34 @@ describe('voice floor glyph placement', () => {
 
 		expect(screen.getByTestId('tab-voice-indicator')).toBeTruthy();
 		expect(screen.queryByTestId('tab-voice-floor')).toBeNull();
+	});
+
+	it('keeps the thinking spinner on the agent that has the request after a switch', () => {
+		render(
+			<>
+				<div data-testid="row-1">
+					<AgentVoiceIndicator sessionId={AGENT} theme={mockTheme} />
+				</div>
+				<div data-testid="row-2">
+					<AgentVoiceIndicator sessionId="agent-2" theme={mockTheme} />
+				</div>
+			</>
+		);
+		open({ kind: 'agent', sessionId: AGENT });
+		applyVoiceEvents(
+			voiceEvent('dispatch', {
+				agentSessionId: AGENT,
+				agentName: 'Backend',
+				tabId: TAB,
+				action: 'focused',
+				promptSent: true,
+			}),
+			voiceEvent('scope-change', { scope: { kind: 'agent', sessionId: 'agent-2' } })
+		);
+
+		expect(within(screen.getByTestId('row-1')).getByTestId('agent-voice-thinking')).toBeTruthy();
+		expect(within(screen.getByTestId('row-2')).queryByTestId('agent-voice-thinking')).toBeNull();
+		expect(within(screen.getByTestId('row-2')).getByTestId('agent-voice-floor')).toBeTruthy();
 	});
 
 	it('moves the floor glyph when a live session changes mode and clears it when stopped', () => {

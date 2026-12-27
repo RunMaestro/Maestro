@@ -254,6 +254,7 @@ describe('SpeechOutputCoordinator', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(h.transitions).toEqual(['speaking', 'dispatching']);
+			expect(h.events.find((e) => e.type === 'speak-start')?.body).toMatchObject({ aside: true });
 			expect(h.events.find((e) => e.type === 'speak-end')?.body).toMatchObject({ replyOpen: true });
 			expect(h.unwatch).not.toHaveBeenCalled();
 			expect(h.closeTurnMetrics).not.toHaveBeenCalled();

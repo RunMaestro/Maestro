@@ -177,7 +177,7 @@ describe('with A Cappella on', () => {
 		expect(result.current.visualState).toBe('speaking');
 
 		// Gated shut after a push-to-talk release: open session, shut microphone.
-		setSession({ state: 'listening', listenPaused: true });
+		setSession({ state: 'listening', listenPaused: true, micMuted: true });
 		expect(result.current.visualState).toBe('paused');
 	});
 

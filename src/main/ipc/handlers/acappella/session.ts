@@ -82,6 +82,7 @@ function idleVoiceSessionSnapshot(
 			windowId: null,
 			seq: 0,
 			listenPaused: false,
+			micMuted: false,
 			listenMode: readVoiceListenMode(settingsStore),
 			awake: true,
 			wakePhrase: readVoiceWakePhrase(settingsStore),

@@ -994,7 +994,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Voice HUD',
 		description:
-			'The live transcript with its route chips, what minimizing the HUD does, and a button that puts the widget back in its default corner',
+			'What minimizing the HUD does, and a button that puts the widget back in its default corner',
 		keywords: [
 			'hud',
 			'voice hud',
@@ -1004,12 +1004,8 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'open mic',
 			'wake word mode',
 			'push-to-talk',
-			'transcript',
-			'live transcript',
 			'minimize',
 			'reset hud position',
-			'route chips',
-			'scrollback',
 		],
 	},
 	{

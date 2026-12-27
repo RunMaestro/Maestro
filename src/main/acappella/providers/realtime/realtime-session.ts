@@ -9,14 +9,20 @@
  * of turn latency.
  *
  * What it costs, stated here because it is stated in the settings copy too: the
- * assistant speaks in that provider's voice, and the microphone's samples go to
- * their servers. Neither is true of the local cascade, which is why realtime is
- * an opt-in and never a fallback.
+ * microphone's samples go to that provider's servers, which is not true of the
+ * local cascade, so realtime is an opt-in and never a fallback.
+ *
+ * ## Two ways to speak
+ *
+ * `openai-realtime` speaks for itself, in an OpenAI voice. `openai-realtime-text`
+ * hears and thinks in the same session but answers in TEXT, and the user's
+ * Text-to-Speech slot says it: the realtime model's hearing with a voice of the
+ * user's own choosing. {@link RealtimePipeline} takes that provider as its `tts`.
  *
  * ## How it satisfies three interfaces at once
  *
- * `RealtimeVoiceAdapter` is ONE object registered as the STT, TTS, and Brain of a
- * {@link RealtimePipeline}. That is not a trick to fit an interface: it is the
+ * `RealtimeVoiceAdapter` is ONE object registered as the STT, Brain, and (when it
+ * speaks) TTS of a {@link RealtimePipeline}. That is not a trick to fit an interface: it is the
  * accurate model of what a realtime session is - a single conversation that
  * happens to be sampled at three points. Because it satisfies the same three
  * seams the cascade does, the session service, the protocol, the router, and
@@ -30,14 +36,29 @@
  * roster and executes itself. Tab and agent dispatch therefore work identically
  * in both pipeline shapes, and a model that invents an agent id gets the same
  * treatment it gets in the cascade: the conductor takes the turn.
+ *
+ * Every response is out of band (`conversation: 'none'`). Maestro already sends
+ * the roster and the recent exchange with each request, so letting the server
+ * keep its own copy would bill the whole roster again on every turn.
+ *
+ * ## Endpointing stays Maestro's
+ *
+ * Server turn detection is off. The audio pipeline has one detector for every
+ * recogniser, and it also carries push-to-talk, the early look at a finished
+ * command, and the echo guard. A second detector on the server commits the
+ * buffer behind its back, and the commit that `flush()` then sends is an error.
  */
 
 import { ACAPPELLA_AUDIO_SAMPLE_RATE } from '../../../../shared/acappella/audio-host';
-import { OPENAI_REALTIME_PROVIDER_ID } from '../../../../shared/acappella/provider-catalog';
+import {
+	OPENAI_REALTIME_PROVIDER_ID,
+	OPENAI_REALTIME_TEXT_PROVIDER_ID,
+} from '../../../../shared/acappella/provider-catalog';
 import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
 import type {
 	BrainProvider,
 	SttCallbacks,
+	SttFeedHint,
 	SttProvider,
 	TtsChunk,
 	TtsProvider,
@@ -50,26 +71,72 @@ import type {
 import type { RouteDecision } from '../../../../shared/acappella/route-decision';
 import { ROUTE_DECISION_JSON_SCHEMA } from '../../../../shared/acappella/route-decision';
 import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
+import { normalizeSpeechVocabulary } from '../../../../shared/acappella/speech-vocabulary';
 import { logger } from '../../../utils/logger';
 import {
 	buildRouteUserPrompt,
 	buildConverseUserPrompt,
 	converseSystemPrompt,
+	limitSpokenReply,
 	parseRouteDecision,
 	routeSystemPrompt,
 } from '../brain-prompt';
 import { prepareSpeechText } from '../../../../shared/acappella/speech-text';
 import { getCredential } from '../credentials';
 import { requireCredential } from '../hosted/http';
-import { resampleLinear } from '../pcm';
+import { PcmBuffer, resampleLinear } from '../pcm';
 
 const LOG_CONTEXT = 'ACappella';
 
-const DEFAULT_MODEL = 'gpt-4o-realtime-preview';
+const DEFAULT_MODEL = 'gpt-realtime';
+/** Transcribes inside the session. Names reach it through its prompt. */
+const TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
 const REALTIME_URL = 'wss://api.openai.com/v1/realtime';
 
 /** The realtime API speaks 24 kHz PCM in both directions. */
 const REALTIME_SAMPLE_RATE = 24_000;
+
+const DEFAULT_VOICE = 'alloy';
+
+/**
+ * The voices the realtime model has, which are not quite the speech endpoint's.
+ * One it does not know fails the whole `session.update`, and the stored voice id
+ * is often another provider's, so an unknown id becomes the default voice.
+ */
+const REALTIME_VOICES: ReadonlySet<string> = new Set([
+	'alloy',
+	'ash',
+	'ballad',
+	'cedar',
+	'coral',
+	'echo',
+	'marin',
+	'sage',
+	'shimmer',
+	'verse',
+]);
+
+/**
+ * Quiet audio kept back until speech starts, then sent ahead of it, so the first
+ * syllable is whole. Everything quieter than that never leaves the machine.
+ */
+const PRE_ROLL_SAMPLES = ACAPPELLA_AUDIO_SAMPLE_RATE * 0.5;
+
+/** The API refuses to commit less than 100 ms of audio. */
+const MIN_COMMIT_SAMPLES = ACAPPELLA_AUDIO_SAMPLE_RATE * 0.1;
+
+/**
+ * How long a connection must have lasted for its close to be worth a reconnect.
+ * OpenAI ends every session at 60 minutes, which is ordinary; a connection that
+ * drops at once is a fault, and retrying it would loop.
+ */
+const MIN_RECONNECT_AGE_MS = 60_000;
+
+/** Errors that say "nothing to do": a cancel that lost its race with the end. */
+const HARMLESS_ERROR_CODES: ReadonlySet<string> = new Set([
+	'input_audio_buffer_commit_empty',
+	'response_cancel_not_active',
+]);
 
 /** The tool the model must call to route. Its schema is the shared one. */
 export const ROUTE_TOOL_NAME = 'route_utterance';
@@ -140,15 +207,17 @@ export const defaultRealtimeSocketFactory: RealtimeSocketFactory = (url, headers
 export interface RealtimeSessionOptions {
 	model?: string;
 	voice?: string;
+	/** False answers in text, for another provider to speak. Defaults to true. */
+	speaks?: boolean;
 	socketFactory?: RealtimeSocketFactory;
 	readCredential?: typeof getCredential;
 	routeTimeoutMs?: number;
 	responseTimeoutMs?: number;
 }
 
-/** One realtime conversation, wearing all three provider hats. */
+/** One realtime conversation, wearing all three provider hats, or two when it does not speak. */
 export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProvider {
-	readonly id = OPENAI_REALTIME_PROVIDER_ID;
+	readonly id: string;
 	readonly label = 'OpenAI Realtime';
 	readonly tier = 'cloud' as const;
 	/**
@@ -162,6 +231,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 
 	private readonly model: string;
 	private readonly voice: string;
+	private readonly speaks: boolean;
 	private readonly socketFactory: RealtimeSocketFactory;
 	private readonly readCredential: typeof getCredential;
 	private readonly routeTimeoutMs: number;
@@ -170,14 +240,27 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	private socket: RealtimeSocket | null = null;
 	private callbacks: SttCallbacks | null = null;
 	private opened: Promise<void> | null = null;
+	/** When the current socket opened, or null while it is still connecting. */
+	private openedAt: number | null = null;
+	private vocabulary: string[] = [];
 
-	/** Resolved by the model's routing tool call, or by its timeout. */
-	private pendingRoute: Deferred<Record<string, unknown>> | null = null;
-	/** Resolved when the model finishes a spoken response. */
-	private pendingResponse: Deferred<SpokenResponse> | null = null;
+	/** Audio not sent yet: the pre-roll, or speech heard while reconnecting. */
+	private unsent = new PcmBuffer();
+	/** True from the first speech of an utterance until its commit. */
+	private hearing = false;
+	/** Samples appended since the last commit. */
+	private appended = 0;
+	/** The transcript so far of each utterance still being transcribed. */
+	private partials = new Map<string, string>();
+	/** The utterances the next route decision is about, by conversation item. */
+	private heardItems: string[] = [];
+	/** True once a decision read {@link heardItems}, so the next commit starts afresh. */
+	private heardItemsRouted = false;
 
-	/** Sentence-aligned audio for the reply currently being generated. */
-	private building: ResponseBuilder = newResponseBuilder();
+	/** Responses in flight, by the request token echoed in their metadata. */
+	private pending = new Map<string, PendingResponse>();
+	private requests = 0;
+
 	/** The last completed response, waiting for `speak()` to hand it out. */
 	private spoken: SpokenResponse | null = null;
 
@@ -186,7 +269,10 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 
 	constructor(options: RealtimeSessionOptions = {}) {
 		this.model = options.model ?? DEFAULT_MODEL;
-		this.voice = options.voice ?? 'alloy';
+		this.voice =
+			options.voice && REALTIME_VOICES.has(options.voice) ? options.voice : DEFAULT_VOICE;
+		this.speaks = options.speaks ?? true;
+		this.id = this.speaks ? OPENAI_REALTIME_PROVIDER_ID : OPENAI_REALTIME_TEXT_PROVIDER_ID;
 		this.socketFactory = options.socketFactory ?? defaultRealtimeSocketFactory;
 		this.readCredential = options.readCredential ?? getCredential;
 		this.routeTimeoutMs = options.routeTimeoutMs ?? ROUTE_TIMEOUT_MS;
@@ -196,79 +282,64 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	// -- SttProvider ---------------------------------------------------------
 
 	async start(callbacks: SttCallbacks): Promise<void> {
-		const key = requireCredential(this.id, 'openai', this.readCredential);
+		requireCredential(this.id, 'openai', this.readCredential);
 		this.callbacks = callbacks;
-
-		const socket = this.socketFactory(`${REALTIME_URL}?model=${encodeURIComponent(this.model)}`, {
-			Authorization: `Bearer ${key}`,
-			'OpenAI-Beta': 'realtime=v1',
-		});
-		this.socket = socket;
-
-		this.opened = new Promise<void>((resolve, reject) => {
-			socket.on('open', () => {
-				if (this.socket !== socket) {
-					reject(sessionClosed(this.id));
-					return;
-				}
-				this.configureSession();
-				resolve();
-			});
-			socket.on('error', (error) =>
-				reject(
-					new VoiceProviderError(
-						`The realtime connection failed: ${error.message}. Check your connection, or switch to the cascade pipeline.`,
-						{ kind: 'network', providerId: this.id, cause: error }
-					)
-				)
-			);
-			socket.on('close', () => reject(sessionClosed(this.id)));
-		});
-
-		socket.on('message', (data) => {
-			if (this.socket === socket) this.handleMessage(data);
-		});
-		socket.on('close', () => {
-			if (this.socket === socket) this.handleClose();
-		});
-
-		await this.opened;
+		this.resetAudio();
+		await this.connect();
 	}
 
 	/**
-	 * Push audio to the model.
+	 * Push audio to the model, from the first speech of an utterance to its commit.
 	 *
-	 * Base64 over the socket, which is what the API takes. No local endpointing:
-	 * the model's own semantic VAD decides when a turn ended, and that judgement is
-	 * most of what the realtime tier is buying.
+	 * A quiet room is kept on this machine: only the last half second before
+	 * speech goes with it. A caller that gives no hint is taken to be all speech.
 	 */
-	feed(pcm: Int16Array): void {
+	feed(pcm: Int16Array, hint?: SttFeedHint): void {
 		if (!this.socket) return;
-		const upsampled = resampleLinear(pcm, ACAPPELLA_AUDIO_SAMPLE_RATE, REALTIME_SAMPLE_RATE);
-		this.send({
-			type: 'input_audio_buffer.append',
-			audio: Buffer.from(upsampled.buffer, upsampled.byteOffset, upsampled.byteLength).toString(
-				'base64'
-			),
-		});
+		this.unsent.push(pcm);
+		if (hint?.speech ?? true) this.hearing = true;
+		if (!this.hearing) {
+			this.unsent.keepLast(PRE_ROLL_SAMPLES);
+			return;
+		}
+		if (this.openedAt !== null) this.sendAudio();
 	}
 
-	/** Force endpointing. Used by push-to-talk, where the key release IS the end. */
+	/** Names to listen for. They reach the transcriber through its prompt. */
+	setVocabulary(terms: readonly string[]): void {
+		const next = normalizeSpeechVocabulary(terms);
+		if (next.join() === this.vocabulary.join()) return;
+		this.vocabulary = next;
+		if (this.openedAt !== null) this.configureSession();
+	}
+
+	/** The utterance is over: hand it to the transcriber. */
 	async flush(): Promise<void> {
+		if (!this.hearing) return;
+		this.hearing = false;
+		try {
+			await this.opened;
+		} catch {
+			// The connection's own failure path has already told the user.
+			return;
+		}
 		if (!this.socket) return;
-		this.send({ type: 'input_audio_buffer.commit' });
+
+		this.sendAudio();
+		const long = this.appended >= MIN_COMMIT_SAMPLES;
+		this.appended = 0;
+		this.send({ type: long ? 'input_audio_buffer.commit' : 'input_audio_buffer.clear' });
 	}
 
 	async stop(): Promise<void> {
 		this.callbacks = null;
-		this.pendingRoute?.reject(sessionClosed(this.id));
-		this.pendingRoute = null;
-		this.pendingResponse?.reject(sessionClosed(this.id));
-		this.pendingResponse = null;
+		this.failPending(SESSION_CLOSED_MESSAGE);
 		this.spoken = null;
+		this.resetAudio();
 
 		const socket = this.socket;
 		this.socket = null;
+		this.openedAt = null;
 		try {
 			socket?.close();
 		} catch {
@@ -281,87 +352,86 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	/**
 	 * The routing decision for an utterance.
 	 *
-	 * The model has already heard the audio, so this does not re-send the words: it
-	 * publishes the roster the decision has to be made against and waits for the
-	 * tool call. Maestro validates and executes it, exactly as in the cascade.
+	 * The request points at the audio the model already has, beside the roster the
+	 * decision has to be made against. Maestro validates and executes the answer,
+	 * exactly as in the cascade.
 	 */
 	async route(input: string, context: VoiceRouteContext): Promise<RouteDecision> {
 		if (!this.socket) throw sessionClosed(this.id);
 
-		const pending = deferred<Record<string, unknown>>();
-		this.pendingRoute = pending;
-
-		// The roster changes between turns, so it is pushed per turn rather than
-		// baked into the session instructions at connect time.
-		this.send({
-			type: 'conversation.item.create',
-			item: {
-				type: 'message',
-				role: 'system',
-				content: [{ type: 'input_text', text: buildRouteUserPrompt(input, context) }],
+		this.heardItemsRouted = true;
+		const finished = await this.respond(
+			{
+				output_modalities: ['text'],
+				instructions: routeSystemPrompt(),
+				tools: [
+					{
+						type: 'function',
+						name: ROUTE_TOOL_NAME,
+						description:
+							'Route the user utterance to an agent and a tab. Always call this instead of describing where it should go.',
+						parameters: ROUTE_DECISION_JSON_SCHEMA,
+					},
+				],
+				tool_choice: { type: 'function', name: ROUTE_TOOL_NAME },
+				input: [
+					...this.heardItems.map((id) => ({ type: 'item_reference', id })),
+					textMessage(buildRouteUserPrompt(input, context)),
+				],
 			},
-		});
-		this.send({
-			type: 'response.create',
-			response: { modalities: ['text'], tool_choice: { type: 'function', name: ROUTE_TOOL_NAME } },
-		});
+			this.routeTimeoutMs
+		);
 
-		const args = await withTimeout(pending.promise, this.routeTimeoutMs, null);
-		if (this.pendingRoute === pending) this.pendingRoute = null;
-
-		if (!args) {
-			logger.warn('Realtime session did not route in time; the conductor takes it', LOG_CONTEXT);
+		// The model sometimes writes the tool's arguments as plain text, even with
+		// the tool forced. They are the same JSON, so both are read.
+		const decision = finished?.toolArguments ?? finished?.text;
+		if (!decision?.trim()) {
+			logger.warn(
+				`Realtime session did not route (${finished?.error ?? 'no answer in time'}); the conductor takes it`,
+				LOG_CONTEXT
+			);
 			return { target: 'conductor', tabAction: 'current', prompt: input.trim(), confidence: 0.3 };
 		}
 
 		// Same parser as every other Brain: a tool call is a well-formed shape, not
 		// a true one, and only the roster knows which agent ids exist.
-		return parseRouteDecision(JSON.stringify(args), context, input);
+		return parseRouteDecision(decision, context, input);
 	}
 
 	/**
 	 * Turn an agent's written answer into the spoken reply.
 	 *
-	 * The realtime model produces the words AND the audio in one response, so this
-	 * generates both and keeps the audio for the `speak()` that follows. Returning
-	 * the text first is what lets the session service count sentences and announce
-	 * the run before a sample is played, which is the ordering every client's
-	 * transcript depends on.
+	 * When the model speaks, it produces the words AND the audio in one response,
+	 * so this generates both and keeps the audio for the `speak()` that follows.
+	 * Returning the text first is what lets the session service count sentences
+	 * and announce the run before a sample is played, which is the ordering every
+	 * client's transcript depends on.
 	 */
 	async converse(agentText: string, context: VoiceConverseContext): Promise<string> {
 		if (!this.socket) throw sessionClosed(this.id);
 
-		const pending = deferred<SpokenResponse>();
-		this.pendingResponse = pending;
-		this.building = newResponseBuilder();
-
-		this.send({
-			type: 'conversation.item.create',
-			item: {
-				type: 'message',
-				role: 'system',
-				content: [
-					{
-						type: 'input_text',
-						text: `${converseSystemPrompt()}\n\n${buildConverseUserPrompt(prepareSpeechText(agentText), context)}`,
-					},
-				],
+		const finished = await this.respond(
+			{
+				output_modalities: [this.speaks ? 'audio' : 'text'],
+				instructions: converseSystemPrompt(),
+				input: [textMessage(buildConverseUserPrompt(prepareSpeechText(agentText), context))],
 			},
-		});
-		this.send({ type: 'response.create', response: { modalities: ['audio', 'text'] } });
+			this.responseTimeoutMs
+		);
 
-		const response = await withTimeout(pending.promise, this.responseTimeoutMs, null);
-		if (this.pendingResponse === pending) this.pendingResponse = null;
-
-		if (!response) {
+		if (!finished) {
 			throw new VoiceProviderError('The realtime model did not answer in time.', {
 				kind: 'timeout',
 				providerId: this.id,
 			});
 		}
+		if (finished.error) {
+			throw new VoiceProviderError(finished.error, { kind: 'network', providerId: this.id });
+		}
 
-		this.spoken = response;
-		return response.text;
+		if (!this.speaks) return limitSpokenReply(finished.text, context.maxSentences);
+		this.spoken = finished.spoken;
+		return finished.spoken.text;
 	}
 
 	// -- TtsProvider ---------------------------------------------------------
@@ -380,15 +450,19 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		return this.stream(response ?? { text, sentences: [] }, ++this.run, options);
 	}
 
-	/** Barge-in. Cancels generation AND drops audio already queued on the server. */
+	/**
+	 * Barge-in. Stops generation on the server, and the iterator here.
+	 *
+	 * Only a response that is still running is cancelled: over a WebSocket the
+	 * server plays nothing itself, so audio already received is dropped by the run
+	 * counter, and cancelling a finished response is an error.
+	 */
 	cancel(): void {
 		this.run += 1;
 		this.spoken = null;
-		if (!this.socket) return;
-		this.send({ type: 'response.cancel' });
-		// Without this the server keeps streaming the audio it had already made,
-		// and the user hears the assistant talk over the interruption.
-		this.send({ type: 'output_audio_buffer.clear' });
+		for (const response of this.pending.values()) {
+			if (response.id) this.send({ type: 'response.cancel', response_id: response.id });
+		}
 	}
 
 	// -- Internals -----------------------------------------------------------
@@ -418,35 +492,108 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 	}
 
-	/**
-	 * Declare the session: audio format, transcription, the routing tool, and
-	 * server-side turn detection.
-	 */
+	/** Open a socket and configure the session on it. */
+	private async connect(): Promise<void> {
+		const key = requireCredential(this.id, 'openai', this.readCredential);
+		const socket = this.socketFactory(`${REALTIME_URL}?model=${encodeURIComponent(this.model)}`, {
+			Authorization: `Bearer ${key}`,
+		});
+		this.socket = socket;
+		this.openedAt = null;
+		// Items and transcripts belong to the session that made them.
+		this.heardItems = [];
+		this.partials.clear();
+		this.appended = 0;
+
+		this.opened = new Promise<void>((resolve, reject) => {
+			socket.on('open', () => {
+				if (this.socket !== socket) {
+					reject(sessionClosed(this.id));
+					return;
+				}
+				this.openedAt = Date.now();
+				this.configureSession();
+				resolve();
+			});
+			socket.on('error', (error) =>
+				reject(
+					new VoiceProviderError(
+						`The realtime connection failed: ${error.message}. Check your connection, or switch to the cascade pipeline.`,
+						{ kind: 'network', providerId: this.id, cause: error }
+					)
+				)
+			);
+			socket.on('close', () => reject(sessionClosed(this.id)));
+		});
+
+		socket.on('message', (data) => {
+			if (this.socket === socket) this.handleMessage(data);
+		});
+		socket.on('close', () => {
+			if (this.socket === socket) this.handleClose();
+		});
+
+		await this.opened;
+	}
+
+	/** Declare the session: audio formats, transcription, and no server turn detection. */
 	private configureSession(): void {
+		const format = { type: 'audio/pcm', rate: REALTIME_SAMPLE_RATE };
 		this.send({
 			type: 'session.update',
 			session: {
-				modalities: ['text', 'audio'],
-				voice: this.voice,
-				instructions: routeSystemPrompt(),
-				input_audio_format: 'pcm16',
-				output_audio_format: 'pcm16',
-				input_audio_transcription: { model: 'whisper-1' },
-				// Server VAD with interruption: the model stops speaking when the user
-				// starts, which is the behaviour the cascade has to emulate with its own
-				// detector and its own barge-in path.
-				turn_detection: { type: 'server_vad', create_response: false, interrupt_response: true },
-				tools: [
-					{
-						type: 'function',
-						name: ROUTE_TOOL_NAME,
-						description:
-							'Route the user utterance to an agent and a tab. Always call this instead of describing where it should go.',
-						parameters: ROUTE_DECISION_JSON_SCHEMA,
+				type: 'realtime',
+				output_modalities: [this.speaks ? 'audio' : 'text'],
+				audio: {
+					input: {
+						format,
+						noise_reduction: { type: 'near_field' },
+						transcription: {
+							model: TRANSCRIPTION_MODEL,
+							...(this.vocabulary.length ? { prompt: this.vocabulary.join(', ') } : {}),
+						},
+						turn_detection: null,
 					},
-				],
+					...(this.speaks ? { output: { format, voice: this.voice } } : {}),
+				},
 			},
 		});
+	}
+
+	/**
+	 * Ask for one response and wait for all of it, or null when it is late.
+	 *
+	 * The token travels in the response's metadata, so an answer that arrives
+	 * after its request gave up cannot be taken for the next one's.
+	 */
+	private async respond(
+		response: Record<string, unknown>,
+		timeoutMs: number
+	): Promise<FinishedResponse | null> {
+		const token = String(++this.requests);
+		const pending: PendingResponse = {
+			id: null,
+			finished: deferred<FinishedResponse>(),
+			building: newResponseBuilder(),
+			toolArguments: null,
+		};
+		this.pending.set(token, pending);
+		this.send({
+			type: 'response.create',
+			response: { conversation: 'none', metadata: { request: token }, ...response },
+		});
+
+		const finished = await withTimeout(pending.finished.promise, timeoutMs, null);
+		// Still listed means it never finished, so stop paying for it.
+		if (this.pending.delete(token) && pending.id) {
+			this.send({ type: 'response.cancel', response_id: pending.id });
+		}
+		return finished;
+	}
+
+	private responseById(id?: string): PendingResponse | undefined {
+		if (!id) return undefined;
+		return [...this.pending.values()].find((response) => response.id === id);
 	}
 
 	private handleMessage(raw: string): void {
@@ -459,33 +606,65 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 
 		switch (event.type) {
-			case 'conversation.item.input_audio_transcription.delta':
-				if (event.delta) this.callbacks?.onPartial(event.delta, 0.5);
+			case 'input_audio_buffer.committed':
+				if (!event.item_id) return;
+				if (this.heardItemsRouted) this.heardItems = [];
+				this.heardItemsRouted = false;
+				this.heardItems.push(event.item_id);
 				return;
 
+			case 'conversation.item.input_audio_transcription.delta': {
+				if (!event.delta || !event.item_id) return;
+				// The callback takes the whole hypothesis, not the piece that arrived.
+				const text = (this.partials.get(event.item_id) ?? '') + event.delta;
+				this.partials.set(event.item_id, text);
+				this.callbacks?.onPartial(text, 0.5);
+				return;
+			}
+
 			case 'conversation.item.input_audio_transcription.completed':
+				if (event.item_id) this.partials.delete(event.item_id);
 				if (event.transcript?.trim()) this.callbacks?.onFinal(event.transcript.trim(), 1);
 				return;
 
-			case 'response.audio_transcript.delta':
-				if (event.delta) appendTranscript(this.building, event.delta);
+			case 'conversation.item.input_audio_transcription.failed':
+				if (event.item_id) this.partials.delete(event.item_id);
+				this.reportError(event.error?.message ?? 'OpenAI could not transcribe that.');
 				return;
 
-			case 'response.audio.delta':
-				if (event.delta) appendAudio(this.building, Buffer.from(event.delta, 'base64'));
+			case 'response.created': {
+				const pending = this.pending.get(event.response?.metadata?.request ?? '');
+				if (pending) pending.id = event.response?.id ?? null;
 				return;
+			}
 
-			case 'response.function_call_arguments.done':
-				this.resolveRoute(event.arguments);
+			case 'response.output_text.delta':
+			case 'response.output_audio_transcript.delta': {
+				const pending = this.responseById(event.response_id);
+				if (pending && event.delta) appendTranscript(pending.building, event.delta);
 				return;
+			}
+
+			case 'response.output_audio.delta': {
+				const pending = this.responseById(event.response_id);
+				if (pending && event.delta) {
+					appendAudio(pending.building, Buffer.from(event.delta, 'base64'));
+				}
+				return;
+			}
+
+			case 'response.function_call_arguments.done': {
+				const pending = this.responseById(event.response_id);
+				if (pending) pending.toolArguments = event.arguments ?? null;
+				return;
+			}
 
 			case 'response.done':
-				this.pendingResponse?.resolve(finishResponse(this.building));
-				this.pendingResponse = null;
-				this.building = newResponseBuilder();
+				this.finishPending(event);
 				return;
 
 			case 'error':
+				if (HARMLESS_ERROR_CODES.has(event.error?.code ?? '')) return;
 				this.reportError(event.error?.message ?? 'The realtime session reported an error.');
 				return;
 
@@ -494,25 +673,73 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 	}
 
-	private resolveRoute(rawArguments?: string): void {
-		if (!this.pendingRoute || !rawArguments) return;
-		try {
-			this.pendingRoute.resolve(JSON.parse(rawArguments) as Record<string, unknown>);
-		} catch {
-			// Unparseable arguments are the same as no decision: the timeout path
-			// hands the turn to the conductor rather than guessing.
-			this.pendingRoute.resolve({});
-		}
-		this.pendingRoute = null;
+	private finishPending(event: RealtimeEvent): void {
+		const token = event.response?.metadata?.request ?? '';
+		const pending = this.pending.get(token);
+		if (!pending) return;
+		this.pending.delete(token);
+		pending.finished.resolve({
+			text: pending.building.transcript,
+			toolArguments: pending.toolArguments,
+			spoken: finishResponse(pending.building),
+			error:
+				event.response?.status === 'failed'
+					? (event.response.status_details?.error?.message ??
+						'The realtime model failed to answer.')
+					: null,
+		});
 	}
 
+	private failPending(message: string): void {
+		for (const pending of this.pending.values()) {
+			pending.finished.resolve({
+				text: '',
+				toolArguments: null,
+				spoken: { text: '', sentences: [] },
+				error: message,
+			});
+		}
+		this.pending.clear();
+	}
+
+	/**
+	 * The server closed the connection.
+	 *
+	 * Nothing the session needs lives on the server, so an old connection is
+	 * replaced without a word. Audio heard meanwhile waits in {@link unsent}.
+	 */
 	private handleClose(): void {
-		this.pendingRoute?.resolve({});
-		this.pendingRoute = null;
-		this.pendingResponse?.reject(sessionClosed(this.id));
-		this.pendingResponse = null;
+		const age = this.openedAt === null ? 0 : Date.now() - this.openedAt;
+		this.openedAt = null;
+		this.failPending(SESSION_CLOSED_MESSAGE);
 		if (!this.callbacks) return;
-		this.reportError('The realtime connection closed. Start voice mode again to reconnect.');
+		if (age < MIN_RECONNECT_AGE_MS) {
+			this.reportError('The realtime connection closed. Start voice mode again to reconnect.');
+			return;
+		}
+		logger.info('Realtime connection ended; reconnecting', LOG_CONTEXT);
+		this.connect().catch((error: Error) => this.callbacks?.onError(error));
+	}
+
+	private resetAudio(): void {
+		this.unsent.clear();
+		this.hearing = false;
+		this.appended = 0;
+	}
+
+	/** Everything unsent, as one append. */
+	private sendAudio(): void {
+		const pcm = this.unsent.toInt16();
+		this.unsent.clear();
+		if (pcm.length === 0) return;
+		this.appended += pcm.length;
+		const upsampled = resampleLinear(pcm, ACAPPELLA_AUDIO_SAMPLE_RATE, REALTIME_SAMPLE_RATE);
+		this.send({
+			type: 'input_audio_buffer.append',
+			audio: Buffer.from(upsampled.buffer, upsampled.byteOffset, upsampled.byteLength).toString(
+				'base64'
+			),
+		});
 	}
 
 	private reportError(message: string): void {
@@ -531,26 +758,37 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 // ---------------------------------------------------------------------------
 
 /**
- * The realtime pipeline: one adapter in all three slots.
+ * The realtime pipeline: one adapter in every slot it fills.
  *
  * One of exactly two `VoicePipeline` implementations. Everything downstream is
- * handed the same `VoiceProviderTrio` it would get from the cascade.
+ * handed the same `VoiceProviderTrio` it would get from the cascade. `tts` is
+ * the provider that speaks for an adapter that answers in text.
  */
 export class RealtimePipeline implements VoicePipeline {
 	readonly shape = 'realtime' as const;
 	readonly providers: VoiceProviderTrio;
 
-	constructor(private readonly adapter: RealtimeVoiceAdapter) {
-		this.providers = { stt: adapter, tts: adapter, brain: adapter };
+	constructor(
+		private readonly adapter: RealtimeVoiceAdapter,
+		tts: TtsProvider = adapter
+	) {
+		this.providers = { stt: adapter, tts, brain: adapter };
 	}
 
 	async dispose(): Promise<void> {
+		this.providers.tts.cancel();
 		await this.adapter.stop();
 	}
 }
 
-export function createRealtimePipeline(options: RealtimeSessionOptions = {}): RealtimePipeline {
-	return new RealtimePipeline(new RealtimeVoiceAdapter(options));
+export interface RealtimePipelineOptions extends Omit<RealtimeSessionOptions, 'speaks'> {
+	/** Speaks the replies. Absent, the realtime model speaks for itself. */
+	tts?: TtsProvider;
+}
+
+export function createRealtimePipeline(options: RealtimePipelineOptions = {}): RealtimePipeline {
+	const { tts, ...session } = options;
+	return new RealtimePipeline(new RealtimeVoiceAdapter({ ...session, speaks: !tts }), tts);
 }
 
 // ---------------------------------------------------------------------------
@@ -651,7 +889,38 @@ interface RealtimeEvent {
 	delta?: string;
 	transcript?: string;
 	arguments?: string;
-	error?: { message?: string };
+	item_id?: string;
+	response_id?: string;
+	response?: {
+		id?: string;
+		status?: string;
+		metadata?: { request?: string } | null;
+		status_details?: { error?: { message?: string } } | null;
+	};
+	error?: { code?: string | null; message?: string };
+}
+
+/** A response asked for and not finished yet. */
+interface PendingResponse {
+	/** Known once the server says it started. */
+	id: string | null;
+	finished: Deferred<FinishedResponse>;
+	/** Sentence-aligned text and audio, as they arrive. */
+	building: ResponseBuilder;
+	toolArguments: string | null;
+}
+
+interface FinishedResponse {
+	/** Everything the model wrote, untouched: a routing answer is JSON. */
+	text: string;
+	toolArguments: string | null;
+	spoken: SpokenResponse;
+	/** Why it failed, in words for the user, or null. */
+	error: string | null;
+}
+
+function textMessage(text: string): Record<string, unknown> {
+	return { type: 'message', role: 'user', content: [{ type: 'input_text', text }] };
 }
 
 interface Deferred<T> {
@@ -695,9 +964,9 @@ async function withTimeout<T>(
 	}
 }
 
+const SESSION_CLOSED_MESSAGE =
+	'The realtime session is not connected. Start voice mode again to reconnect.';
+
 function sessionClosed(providerId: string): VoiceProviderError {
-	return new VoiceProviderError(
-		'The realtime session is not connected. Start voice mode again to reconnect.',
-		{ kind: 'network', providerId }
-	);
+	return new VoiceProviderError(SESSION_CLOSED_MESSAGE, { kind: 'network', providerId });
 }

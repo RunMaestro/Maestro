@@ -30,7 +30,6 @@ describe('VoiceOutputPanel', () => {
 			{ id: 'am_puck', name: 'Puck' },
 		]);
 		useVoiceUiStore.setState({
-			transcriptVisible: false,
 			hudPosition: null,
 			minimizeBehavior: 'manual',
 			holdWhileBusy: true,
@@ -256,18 +255,6 @@ describe('VoiceOutputPanel', () => {
 		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
 			ui: { captionsShowYou: true },
 		});
-	});
-
-	it('persists the transcript toggle', async () => {
-		render(<VoiceOutputPanel theme={mockTheme} enabled />);
-
-		fireEvent.click(await screen.findByLabelText('Live transcript'));
-
-		await waitFor(() => expect(useVoiceUiStore.getState().transcriptVisible).toBe(true));
-		expect(window.maestro.settings.set).toHaveBeenCalledWith(
-			'acappella',
-			expect.objectContaining({ ui: expect.objectContaining({ transcriptVisible: true }) })
-		);
 	});
 
 	it('puts the HUD back in its default corner', async () => {

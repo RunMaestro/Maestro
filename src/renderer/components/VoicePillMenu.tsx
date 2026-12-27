@@ -15,7 +15,7 @@
 
 import { memo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, ScrollText, Square, Users } from 'lucide-react';
+import { Mic, Square, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { useClickOutside } from '../hooks/ui/useClickOutside';
@@ -37,10 +37,8 @@ export interface VoicePillMenuProps {
 	hasVoiceFloor: boolean;
 	/** This agent's wake phrase, shown so the mapping is discoverable. */
 	wakePhrase: string | null;
-	transcriptVisible: boolean;
 	onTalkToAgent: () => void;
 	onTalkToConductor: () => void;
-	onToggleTranscript: () => void;
 	onEndSession: () => void;
 	onClose: () => void;
 }
@@ -92,10 +90,8 @@ export const VoicePillMenu = memo(function VoicePillMenu({
 	agentName,
 	hasVoiceFloor,
 	wakePhrase,
-	transcriptVisible,
 	onTalkToAgent,
 	onTalkToConductor,
-	onToggleTranscript,
 	onEndSession,
 	onClose,
 }: VoicePillMenuProps) {
@@ -139,13 +135,6 @@ export const VoicePillMenu = memo(function VoicePillMenu({
 				label="Talk to the Conductor"
 				onClick={onTalkToConductor}
 				testId="voice-pill-talk-conductor"
-			/>
-			<MenuRow
-				theme={theme}
-				icon={<ScrollText className="w-3.5 h-3.5" style={iconStyle} />}
-				label={transcriptVisible ? 'Hide the transcript' : 'Show the transcript'}
-				onClick={onToggleTranscript}
-				testId="voice-pill-transcript"
 			/>
 			{/* Only offered when there is something to end. A row that ends nothing
 			    is a row that teaches people the menu does nothing. */}

@@ -88,7 +88,6 @@ beforeEach(() => {
 	vi.mocked(window.maestro.voice.getState).mockResolvedValue(null);
 	useVoiceSessionStore.getState().reset();
 	useVoiceUiStore.setState({
-		transcriptVisible: false,
 		hudPosition: null,
 		minimizeBehavior: 'manual',
 		minimized: false,
@@ -197,7 +196,6 @@ describe('Keyboard reachability', () => {
 			'voice-hud-listen-mode',
 			'voice-hud-wait-chip',
 			'voice-hud-interrupt',
-			'voice-hud-transcript-toggle',
 			'voice-hud-mute',
 			'voice-hud-minimize',
 			'voice-hud-close',
@@ -292,10 +290,8 @@ describe('Header-anchored menu placement', () => {
 					agentName="Backend"
 					hasVoiceFloor={false}
 					wakePhrase={null}
-					transcriptVisible={false}
 					onTalkToAgent={vi.fn()}
 					onTalkToConductor={vi.fn()}
-					onToggleTranscript={vi.fn()}
 					onEndSession={vi.fn()}
 					onClose={vi.fn()}
 				/>

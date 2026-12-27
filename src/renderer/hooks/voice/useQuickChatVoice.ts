@@ -24,7 +24,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { voiceHudVisualState, type VoiceHudVisualState } from '../../../shared/acappella/hud-state';
+import type { VoiceHudVisualState } from '../../../shared/acappella/hud-state';
 import {
 	QUICK_CHAT_VOICE_SCOPE,
 	isQuickChatScope,
@@ -33,7 +33,11 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { useVoiceSession } from '../../components/ACappella/useVoiceSession';
 import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { stopVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import {
+	selectVoiceVisualState,
+	stopVoiceSession,
+	useVoiceSessionStore,
+} from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 
@@ -76,7 +80,7 @@ export function useQuickChatVoice(): QuickChatVoice {
 
 	const bound = useVoiceSessionStore((s) => isQuickChatScope(s.scope));
 	const state = useVoiceSessionStore((s) => s.state);
-	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
+	const visualState = useVoiceSessionStore(selectVoiceVisualState);
 	const partialTranscript = useVoiceSessionStore((s) => s.partialTranscript);
 	const speechDetected = useVoiceSessionStore((s) => s.speechDetected);
 	const sessionError = useVoiceSessionStore((s) => s.error);
@@ -119,7 +123,7 @@ export function useQuickChatVoice(): QuickChatVoice {
 	return {
 		enabled,
 		active,
-		visualState: voiceHudVisualState(state, listenPaused),
+		visualState,
 		partialTranscript: active ? partialTranscript : '',
 		hearing: active && speechDetected,
 		// A session error names the session that carried it, so it is shown only

@@ -63,8 +63,6 @@ export function clampCaptionOpacity(value: unknown): number {
 }
 
 export interface VoiceUiPrefs {
-	/** Whether the live transcript panel is open. Off by default. */
-	transcriptVisible: boolean;
 	/** Remembered HUD position, or null for the default bottom-right placement. */
 	hudPosition: VoiceHudPosition | null;
 	minimizeBehavior: VoiceHudMinimizeBehavior;
@@ -98,7 +96,6 @@ export const DEFAULT_VOICE_UI_PREFS: VoiceUiPrefs = {
 	// Off by default: the HUD is meant to be something you are happy to leave on
 	// screen all day, and a scrolling transcript is not that. It is one click
 	// away and it remembers the answer.
-	transcriptVisible: false,
 	hudPosition: null,
 	minimizeBehavior: 'manual',
 	listenMode: DEFAULT_VOICE_LISTEN_MODE,
@@ -126,7 +123,6 @@ export function readVoiceHudPosition(value: unknown): VoiceHudPosition | null {
 export function readVoiceUiPrefs(stored: Record<string, unknown> | undefined): VoiceUiPrefs {
 	const raw = stored ?? {};
 	return {
-		transcriptVisible: raw.transcriptVisible === true,
 		hudPosition: readVoiceHudPosition(raw.hudPosition),
 		minimizeBehavior: raw.minimizeBehavior === 'auto-idle' ? 'auto-idle' : 'manual',
 		listenMode: asVoiceListenMode(raw.listenMode),

@@ -47,7 +47,7 @@ Choose a preset in **Voice setup**:
 | Preset                                                    | Providers                                                                                                        |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **On this Mac** (**On this computer** on other platforms) | Local Parakeet transcription, built-in routing, and the system voice. Clears the Voice routing model assignment. |
-| **Cloud**                                                 | OpenAI Realtime handles speech and replies in an OpenAI voice. Microphone audio goes to OpenAI.                  |
+| **Cloud**                                                 | OpenAI Realtime hears you and answers, in an OpenAI voice or in your own. Microphone audio goes to OpenAI.       |
 | **Custom**                                                | Pick Transcription, Brain, and Voice independently, including ElevenLabs and VoiceStudio.                        |
 
 Cloud preserves your custom provider choices so you can return to them with Custom. Existing mixed configurations open as Custom without rewriting settings. The local preset restores the default providers; it keeps voice speed, volume, and unrelated model assignments.
@@ -68,25 +68,26 @@ Each slot is configured and validated on its own. A missing speech model does no
 
 ### The providers, and what leaves your machine
 
-| Provider                               | Id                     | Slot            | Leaves this machine                    |
-| -------------------------------------- | ---------------------- | --------------- | -------------------------------------- |
-| Parakeet (local)                       | `parakeet-local`       | Speech-to-Text  | Nothing                                |
-| Whisper (local)                        | `whisper-local`        | Speech-to-Text  | Nothing                                |
-| Local Models Dictation                 | `dictation-local`      | Speech-to-Text  | Nothing (the local Dictation model)    |
-| OpenAI (hosted)                        | `openai-stt`           | Speech-to-Text  | **Your audio**, to OpenAI              |
-| Microphone check (no transcription)    | `echo-stt`             | Speech-to-Text  | Nothing                                |
-| System voice (built in)                | `system-tts`           | Text-to-Speech  | Nothing                                |
-| Kokoro (local neural voice)            | `kokoro-local`         | Text-to-Speech  | Nothing                                |
-| VoiceStudio (local voices)             | `voicestudio-tts`      | Text-to-Speech  | Nothing                                |
-| OpenAI (hosted)                        | `openai-tts`           | Text-to-Speech  | The reply text, to OpenAI              |
-| ElevenLabs (hosted)                    | `elevenlabs-tts`       | Text-to-Speech  | The reply text, to ElevenLabs          |
-| Built-in (keyword routing)             | `mock-brain`           | Conductor Brain | Nothing                                |
-| Local model                            | `qwen3-local`          | Conductor Brain | Nothing                                |
-| Model endpoint                         | `endpoint-brain`       | Conductor Brain | Your transcripts, to your model server |
-| OpenAI (hosted)                        | `openai-brain`         | Conductor Brain | Your transcripts, to OpenAI            |
-| Anthropic (hosted)                     | `anthropic-brain`      | Conductor Brain | Your transcripts, to Anthropic         |
-| Mock (typed input), Mock (silent)      | `mock-stt`, `mock-tts` | Any             | Nothing (no microphone, no model)      |
-| **OpenAI Realtime** (speech-to-speech) | `openai-realtime`      | All three       | **Your audio**, to OpenAI              |
+| Provider                                | Id                     | Slot            | Leaves this machine                    |
+| --------------------------------------- | ---------------------- | --------------- | -------------------------------------- |
+| Parakeet (local)                        | `parakeet-local`       | Speech-to-Text  | Nothing                                |
+| Whisper (local)                         | `whisper-local`        | Speech-to-Text  | Nothing                                |
+| Local Models Dictation                  | `dictation-local`      | Speech-to-Text  | Nothing (the local Dictation model)    |
+| OpenAI (hosted)                         | `openai-stt`           | Speech-to-Text  | **Your audio**, to OpenAI              |
+| Microphone check (no transcription)     | `echo-stt`             | Speech-to-Text  | Nothing                                |
+| System voice (built in)                 | `system-tts`           | Text-to-Speech  | Nothing                                |
+| Kokoro (local neural voice)             | `kokoro-local`         | Text-to-Speech  | Nothing                                |
+| VoiceStudio (local voices)              | `voicestudio-tts`      | Text-to-Speech  | Nothing                                |
+| OpenAI (hosted)                         | `openai-tts`           | Text-to-Speech  | The reply text, to OpenAI              |
+| ElevenLabs (hosted)                     | `elevenlabs-tts`       | Text-to-Speech  | The reply text, to ElevenLabs          |
+| Built-in (keyword routing)              | `mock-brain`           | Conductor Brain | Nothing                                |
+| Local model                             | `qwen3-local`          | Conductor Brain | Nothing                                |
+| Model endpoint                          | `endpoint-brain`       | Conductor Brain | Your transcripts, to your model server |
+| OpenAI (hosted)                         | `openai-brain`         | Conductor Brain | Your transcripts, to OpenAI            |
+| Anthropic (hosted)                      | `anthropic-brain`      | Conductor Brain | Your transcripts, to Anthropic         |
+| Mock (typed input), Mock (silent)       | `mock-stt`, `mock-tts` | Any             | Nothing (no microphone, no model)      |
+| **OpenAI Realtime** (speech-to-speech)  | `openai-realtime`      | All three       | **Your audio**, to OpenAI              |
+| **OpenAI Realtime with your own voice** | `openai-realtime-text` | All but Voice   | **Your audio**, to OpenAI              |
 
 The **Local model** and **Model endpoint** Brains are not picked by id: they follow the model assigned to the **Voice routing** task (`maestro-cli models assign voice-routing <source>`).
 
@@ -94,7 +95,7 @@ The **Local model** and **Model endpoint** Brains are not picked by id: they fol
 
 **One OpenAI key runs the Cloud preset.** To combine hosted transcription or routing with ElevenLabs, VoiceStudio, or another voice, choose Custom.
 
-**Realtime is a pipeline shape, not a fourth slot.** Choosing it replaces all three slots with one speech-to-speech API: the lowest latency available, in exchange for your audio going to OpenAI and the assistant speaking in that provider's voice.
+**Realtime is a pipeline shape, not a fourth slot.** Choosing it replaces the slots with one OpenAI session, in exchange for your audio going to OpenAI. In **Cloud**, choose who speaks: **OpenAI voice** has the same service speak the reply, and **My own voice** has OpenAI write the reply while the Text-to-Speech provider you pick (ElevenLabs, for example) speaks it. From the command line, set `realtime` to `openai-realtime` or `openai-realtime-text`. Only audio from when you start to speak until you stop is sent; a quiet room stays on this machine.
 
 Hosted providers need an API key, entered in **Voice setup** beside the provider that needs it, with **Save**, **Test**, **Remove**, and a **Get a key** link. Keys are stored per service in the operating system keychain only, never in a settings file, and **Test** asks the service whether the key works. From the command line, `maestro-cli voice credentials` manages the same keys for `openai`, `elevenlabs`, and `anthropic`: `list` (never prints a key), `set <service>` (reads the key from standard input, so it stays out of shell history), `test <service>` (add `--stdin` to test a key before storing it), and `clear <service>`.
 
@@ -267,7 +268,7 @@ Start talking over a reply, press the HUD's stop square, press a voice hotkey wh
 
 In **Conductor** mode an agent does not hold the conversation while it works. If an answer has not started after 8 seconds, or the agent goes quiet partway through one, Maestro flashes _Backend is on it. You will hear its answer when it is done._ and listens for your next request. When the agent finishes, its answer is read out at the next quiet moment, starting with its name: "From Backend: all tests pass." After that, "tell me more" is about that answer. **Background completions** set to **Never** turns this off, and the session waits for each answer.
 
-In **Agent** and **Tab** mode the session waits for the agent. After 20 quiet seconds it says _It is still working on that one._ and keeps waiting.
+In **Agent** and **Tab** mode the session waits for the agent. After 20 quiet seconds it says _It is still working on that one._ and keeps waiting. If you switch to another agent meanwhile, a spinner keeps naming the agent that has your request: in the captions, in the voice panel and HUD, and on that agent's row in the Left Bar.
 
 ### Follow-ups
 
@@ -453,7 +454,7 @@ You can also start a session from:
 - Right-clicking an agent in the **Left Bar**: **Talk to this agent**, or **End voice session** while one is bound to it.
 - The command line: `maestro-cli voice start` (see [Who you are talking to](#who-you-are-talking-to)).
 
-The palette also has **Show Voice HUD** (while it is minimized), **Show Voice Transcript** / **Hide Voice Transcript**, **End Voice Session** (while a session is bound to the agent you are looking at), and **Set Up Voice Models**.
+The palette also has **Show Voice HUD** (while it is minimized), **End Voice Session** (while a session is bound to the agent you are looking at), and **Set Up Voice Models**.
 
 If a session cannot start, a **Voice session could not start** notice says why.
 
@@ -498,7 +499,7 @@ The panel goes away when the session ends. The HUD also opens on its own when so
 
 Spoken commands the Operator knows (going to an agent, the next unread tab, switching the listen mode) run the moment they are recognised, without waiting out the send pause, so you can give them back to back.
 
-The voice HUD appears without taking focus. It is its own window, floating over other apps on every desktop, even while Maestro is minimized. It appears over a full-screen app only when it is shown while that app is in front, and it never follows you into a full-screen app you switch to later. Drag its title strip to move it; resize its edges to change its size. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
+The voice HUD appears without taking focus. It is its own window, floating over other apps on every desktop, even while Maestro is minimized. It appears over a full-screen app only when it is shown while that app is in front, and it never follows you into a full-screen app you switch to later. Drag its title strip to move it; resize its edges to change its size. The controls stay pinned to the bottom, so a taller window shows more of the transcript. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
 
 `maestro-cli voice status` reports whether A Cappella is on, the live session's state and where it is talking to, whether the microphone is open, the send wait, and whether each slot is ready.
 
@@ -510,15 +511,14 @@ The indicator has six states, told apart by shape and motion as well as colour: 
 
 ### The control row
 
-| Control         | What it does                                                                                                                                                                                                                                          | Command line                                          |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| **Talk button** | Open mic and Wake word (**Listening** / **Not listening**): click to open the microphone, click again to shut it. Push-to-talk (**Hold to talk**): hold while you speak, release to send. `Enter` and `Space` also hold it. It never ends the session | `voice listen on`, `voice listen off [--send]`        |
-| **Mode**        | Cycles **Open mic**, **Wake word** and **Push-to-talk**. You can also say the switch (see [Listen modes](#listen-modes)). The choice is remembered                                                                                                    | `voice listen-mode <open\|wake-word\|push-to-talk>`   |
-| **Timer chip**  | Shows the send wait and opens the send panel: a slider for the wait and a field for the send phrase. Hands-free only                                                                                                                                  | `voice wait <ms>` (0 to 120000), `voice wait default` |
-| **Stop square** | Cuts off a reply that is being spoken and keeps the session. Available only while the assistant is speaking                                                                                                                                           | `voice stop-reply`                                    |
-| **Transcript**  | Shows or hides the scrollback. The latest line stays visible when it is hidden                                                                                                                                                                        | Palette: **Show Voice Transcript**                    |
-| **Speaker**     | Mutes spoken replies for this session. They still appear in the transcript. Not saved across restarts                                                                                                                                                 | `voice mute`, `voice unmute`                          |
-| **Microphone**  | Picks the input device (**System default** or a named microphone)                                                                                                                                                                                     | `voice input list`, `voice input set <id>`            |
+| Control         | What it does                                                                                                                                                                                                                                                                                | Command line                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Talk button** | Open mic and Wake word (**Listening** / **Not listening**, or **On hold** while the agent works): click to open the microphone, click again to shut it. Push-to-talk (**Hold to talk**): hold while you speak, release to send. `Enter` and `Space` also hold it. It never ends the session | `voice listen on`, `voice listen off [--send]`        |
+| **Mode**        | Cycles **Open mic**, **Wake word** and **Push-to-talk**. You can also say the switch (see [Listen modes](#listen-modes)). The choice is remembered                                                                                                                                          | `voice listen-mode <open\|wake-word\|push-to-talk>`   |
+| **Timer chip**  | Shows the send wait and opens the send panel: a slider for the wait and a field for the send phrase. Hands-free only                                                                                                                                                                        | `voice wait <ms>` (0 to 120000), `voice wait default` |
+| **Stop square** | Cuts off a reply that is being spoken and keeps the session. Available only while the assistant is speaking                                                                                                                                                                                 | `voice stop-reply`                                    |
+| **Speaker**     | Mutes spoken replies for this session. They still appear in the transcript. Not saved across restarts                                                                                                                                                                                       | `voice mute`, `voice unmute`                          |
+| **Microphone**  | Picks the input device (**System default** or a named microphone)                                                                                                                                                                                                                           | `voice input list`, `voice input set <id>`            |
 
 Every command in the table is a `maestro-cli` verb. `maestro-cli voice volume <0.1-1>` sets the reply volume, and `maestro-cli voice send` sends what you said now, as the **Send now** button does.
 
@@ -605,13 +605,13 @@ In **Wake word** mode, start a request with the phrase: "Hey Jarvis, open settin
 
 Switch modes by voice in any of them. Say "wake word mode", "switch to open mic", "open talking", "push to talk" or "toggle wake word". In **Wake word** mode, start the switch with the phrase: "Hey Jarvis, open mic". The session confirms the switch out loud. From a script, `maestro-cli voice listen-mode <open|wake-word|push-to-talk>` does the same, with or without a session running.
 
-**Hold while busy** pauses microphone input while the conversation is working and resumes it when the destination is free. It is on by default and applies to agent conversations and Group Chat. Change it with the toggle in the HUD or on the **Voice session** card. While it holds, the HUD shows **Paused**. A microphone you closed yourself, including a push-to-talk microphone after release, stays closed.
+**Hold while busy** pauses microphone input while the conversation is working and resumes it when the destination is free. It is on by default and applies to agent conversations and Group Chat. Change it with the toggle in the HUD or on the **Voice session** card. While it holds, voice shows **Thinking** and the talk button reads **On hold**. Your own microphone switch does not move: it changes only when you click it (or say or script the change). A microphone you muted stays muted when the agent finishes and when you switch to another agent, and a push-to-talk microphone stays closed after release.
 
 With **Hold while busy** off, the HUD can keep a request pending for the exact destination tab while you speak additions in the same scope. Maestro retries when the destination is free. Group Chat accepts another spoken message into its submission queue. The HUD says _Session is busy, send is pending._ **Force Send** allows delivery beside other working tabs when **forced parallel execution** is enabled in Settings. It still waits if the destination tab itself is busy. The toggle resets when the voice session ends.
 
 - **Close ends the session in the browser, and returns to the dock on desktop.** In the browser, press `Esc` or the HUD's ESC pill (**End voice session (Esc)**). On the desktop widget, the same control (**Return to voice dock (Esc)**) hands the session back to the Left Bar dock and keeps it running. Run `maestro-cli voice stop` to end a session anywhere. Shutting the microphone with the talk button keeps the session, its transcript, and its mode. A session that ends on its own (the idle timeout) leaves the HUD where it was, showing a closed microphone one click from open.
-- **Minimize hides the HUD and leaves the session running**, microphone included. The voice panel above the Left Bar footer holds it; its **Minimize** control tucks it into the active footer icon. The panel's **Expand** control, the composer microphone, or **Show Voice HUD** in the palette bring the HUD back, and none of them ends the session. The footer icon is different: while the HUD is open or the panel is tucked away, one click brings the panel back; while the panel is showing, the same click ends the session. **Minimize the HUD** on the **Voice session** card picks when it minimizes: **Only when I ask** (the default) or **When the turn ends**.
-- The **transcript** panel shows what was heard, what was sent, and which agent and tab each turn landed in, with each line marked **You**, **Agent**, or **Maestro**. Route chips (**new tab**, **back to tab**, **current tab**) jump you straight to that tab, reopening it if you had closed or snoozed it. **Live transcript** on the **Voice session** card (off by default) shows it from the start.
+- **Minimize hides the HUD and leaves the session running**, microphone included. The voice panel above the Left Bar footer holds it; its **Minimize** control tucks it into the active footer icon. The panel's **Expand** control, the composer microphone, or **Show Voice HUD** in the palette bring the HUD back, and none of them ends the session. The footer icon is different: while the HUD is open or the panel is tucked away, one click brings the panel back; while the panel is showing, the same click ends the session. It shows live activity and a hover card only when neither is on screen. **Minimize the HUD** on the **Voice session** card picks when it minimizes: **Only when I ask** (the default) or **When the turn ends**.
+- The **transcript** is always on screen in the HUD. It shows what was heard, what was sent, and which agent and tab each turn landed in, with each line marked **You**, **Agent**, or **Maestro**. Route chips (**new tab**, **back to tab**, **current tab**) jump you straight to that tab, reopening it if you had closed or snoozed it. It follows the newest line; scroll up to read back and it stays where you put it, and scrolling to the bottom follows again.
 - A session that hears nothing goes cold on its own. **Idle timeout** defaults to **60 seconds** and goes from 5 seconds to 30 minutes (`maestro-cli settings set acappella.controls.idleTimeoutMs 120000`).
 
 ### Dictation mode
@@ -629,7 +629,7 @@ Every other Operator command is typed as words, so you can dictate "next tab". S
 
 ### Live captions
 
-While a session runs, what A Cappella says back floats over Maestro in large type, sentence by sentence as it is spoken, so you can read along without opening the HUD. What you say is not captioned unless you turn on **Show what I say**: the moving rings around the microphone already show you are being heard. With it on, your words show while they are recognised and while the request is handled. A caption stays for a moment after the speech ends, then fades. Captions never take a click: everything under them keeps working.
+While a session runs, what A Cappella says back floats over Maestro in large type, sentence by sentence as it is spoken, so you can read along without opening the HUD. What you say is not captioned unless you turn on **Show what I say**: the moving rings around the microphone already show you are being heard. With it on, your words show while they are recognised and while the request is handled. A caption stays for a moment after the speech ends, then fades. While an agent works on your request, a spinner shows with its name (_Backend is thinking_). Captions never take a click: everything under them keeps working.
 
 The **Captions** card sets how they look:
 
@@ -765,7 +765,6 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice and Speed** | **Background completions**                                             | Auto                             |
 | **Voice session**   | **Hold while busy**                                                    | On                               |
 | **Voice session**   | **Listening mode** (Open mic, Wake word, Push-to-talk)                 | Open mic                         |
-| **Voice session**   | **Live transcript**                                                    | Off                              |
 | **Voice session**   | **Minimize the HUD**                                                   | Only when I ask                  |
 | **Captions**        | **Live captions**                                                      | On                               |
 | **Captions**        | **Show what I say**                                                    | Off                              |

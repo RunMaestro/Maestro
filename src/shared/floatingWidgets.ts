@@ -58,7 +58,8 @@ export const FLOATING_WIDGET_SPECS: Record<FloatingWidgetId, FloatingWidgetSpec>
 		id: 'acappella-voice',
 		authority: 'app',
 		defaultSize: { width: 360, height: 440 },
-		minSize: { width: 340, height: 200 },
+		// Tall enough for the pinned controls with a few transcript lines above them.
+		minSize: { width: 340, height: 360 },
 	},
 	'media-player': {
 		id: 'media-player',
@@ -250,7 +251,6 @@ export type VoiceWidgetCommand =
 				| 'minimize'
 				| 'interrupt'
 				| 'toggle-mute'
-				| 'toggle-transcript'
 				| 'toggle-listen-mode'
 				| 'send'
 				| 'open-mic-settings'
@@ -274,7 +274,6 @@ export function isVoiceWidgetCommand(value: unknown): value is VoiceWidgetComman
 		case 'minimize':
 		case 'interrupt':
 		case 'toggle-mute':
-		case 'toggle-transcript':
 		case 'toggle-listen-mode':
 		case 'send':
 		case 'open-mic-settings':

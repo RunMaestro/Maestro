@@ -192,6 +192,17 @@ describe('voice commands', () => {
 			);
 		});
 
+		it('tells a microphone the user shut from one on hold for the agent', () => {
+			expect(describeVoiceSession(session({ listenPaused: true, micMuted: true }))).toContain(
+				'microphone shut'
+			);
+			expect(describeVoiceSession(session({ listenPaused: true, micMuted: false }))).toContain(
+				'microphone on hold while the agent works'
+			);
+			// An app too old to say which is read as shut.
+			expect(describeVoiceSession(session({ listenPaused: true }))).toContain('microphone shut');
+		});
+
 		it('leaves the mode out for an app too old to report one', () => {
 			const older = session({ listenMode: undefined as never });
 			expect(describeVoiceSession(older)).toBe(

@@ -26,6 +26,8 @@ import {
 	isQuickChatScope,
 } from '../../../shared/acappella/quick-chat-scope';
 import { voiceScopeTabId } from '../../../shared/acappella/voice-mode';
+import { voiceWorkingAgent } from '../../../shared/acappella/hud-state';
+import type { RosterAgent } from '../../../shared/acappella/protocol';
 import { generateParticipantColor } from '../../utils/participantColors';
 import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
 
@@ -52,6 +54,24 @@ export interface VoiceScopeDisplay {
  */
 const CONDUCTOR_COLOR_INDEX = 0;
 
+/**
+ * One agent's colour, or the conductor's for null, readable on the HUD.
+ *
+ * The colour index is the agent's position in the roster, which is the only
+ * stable per-agent ordinal this side of IPC. `+ 1` keeps every agent off the
+ * conductor's reserved slot. The colour comes from a palette, so a theme whose
+ * background lands near one of the hues would otherwise paint a name invisibly.
+ */
+function voiceAgentColor(agentSessionId: string | null, roster: RosterAgent[], theme: Theme) {
+	const index = agentSessionId
+		? roster.findIndex((agent) => agent.sessionId === agentSessionId) + 1
+		: CONDUCTOR_COLOR_INDEX;
+	return readableTextOn(generateParticipantColor(index, theme), [
+		theme.colors.bgSidebar,
+		theme.colors.bgMain,
+	]);
+}
+
 export function useVoiceScope(theme: Theme): VoiceScopeDisplay {
 	const scope = useVoiceSessionStore((s) => s.scope);
 	const roster = useVoiceSessionStore((s) => s.roster);
@@ -59,20 +79,10 @@ export function useVoiceScope(theme: Theme): VoiceScopeDisplay {
 
 	return useMemo(() => {
 		const agentSessionId = voiceScopeAgentId(scope);
-		const index = agentSessionId
-			? roster.findIndex((agent) => agent.sessionId === agentSessionId)
-			: -1;
-		const agent = index >= 0 ? roster[index] : null;
-
-		// The colour index is the agent's position in the roster, which is the only
-		// stable per-agent ordinal this side of IPC. `+ 1` keeps every agent off the
-		// conductor's reserved slot.
-		const raw = generateParticipantColor(agentSessionId ? index + 1 : CONDUCTOR_COLOR_INDEX, theme);
-
-		// The HUD sits on the sidebar background and the colour comes from a
-		// palette, so a theme whose background lands near one of the hues would
-		// otherwise paint the scope label invisibly on top of itself.
-		const color = readableTextOn(raw, [theme.colors.bgSidebar, theme.colors.bgMain]);
+		const agent = agentSessionId
+			? (roster.find((entry) => entry.sessionId === agentSessionId) ?? null)
+			: null;
+		const color = voiceAgentColor(agentSessionId, roster, theme);
 
 		// The dispatch tab only describes this scope when it went to this agent. A
 		// conductor session dispatches all over the fleet, so its last tab is not
@@ -119,4 +129,30 @@ export function useVoiceScope(theme: Theme): VoiceScopeDisplay {
 			tabId: dispatchMatches ? lastDispatch.tabId : null,
 		};
 	}, [lastDispatch, roster, scope, theme]);
+}
+
+export interface VoiceWorkingDisplay {
+	/** The name of the agent that has the request. */
+	label: string;
+	color: string;
+}
+
+/**
+ * The agent thinking about the last request, when it is NOT what the session is
+ * bound to: the user switched to another agent, or the Conductor sent it. Null
+ * when the scope line already names it, so no surface says one name twice.
+ */
+export function useVoiceWorkingElsewhere(
+	theme: Theme,
+	boundAgentSessionId: string | null
+): VoiceWorkingDisplay | null {
+	const working = useVoiceSessionStore(voiceWorkingAgent);
+	const roster = useVoiceSessionStore((s) => s.roster);
+	return useMemo(() => {
+		if (!working || working.agentSessionId === boundAgentSessionId) return null;
+		return {
+			label: working.agentName,
+			color: voiceAgentColor(working.agentSessionId, roster, theme),
+		};
+	}, [boundAgentSessionId, roster, theme, working]);
 }

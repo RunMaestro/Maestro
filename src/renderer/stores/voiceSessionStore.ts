@@ -18,12 +18,15 @@
  */
 
 import { create } from 'zustand';
-import type {
-	VoiceFeedEntry,
-	VoiceFeedRoute,
-	VoiceFeedKind,
-	VoiceProviderIds,
-	VoiceSessionProjection,
+import {
+	voiceHudVisualState,
+	type VoiceFeedEntry,
+	type VoiceFeedRoute,
+	type VoiceFeedKind,
+	type VoiceHudVisualState,
+	type VoiceProviderIds,
+	type VoiceSessionProjection,
+	type VoiceWorkingAgent,
 } from '../../shared/acappella/hud-state';
 export type {
 	VoiceFeedEntry,
@@ -71,6 +74,10 @@ export interface VoiceSnapshotLike {
 	windowId?: VoiceWindowId;
 	/** Whether the microphone is gated shut. Optional for the same reason. */
 	listenPaused?: boolean;
+	/** Whether the user is who shut it. Absent reads as `listenPaused`. */
+	micMuted?: boolean;
+	/** Where the last request went, read only while it is still being waited on. */
+	lastDispatch?: (VoiceWorkingAgent & { promptSent: boolean }) | null;
 	/** The listen mode, and whether a Wake word session is awake. Optional for the same reason. */
 	listenMode?: VoiceListenMode;
 	awake?: boolean;
@@ -158,6 +165,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	utterance: null,
 	decision: null,
 	lastDispatch: null,
+	working: null,
 	speech: null,
 	audioLevel: 0,
 	speechDetected: false,
@@ -168,6 +176,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	feed: [],
 	dismissed: false,
 	listenPaused: false,
+	micMuted: false,
 	wakeWait: null,
 	dictating: false,
 	surfaced: false,
@@ -190,6 +199,7 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		utterance: null,
 		decision: null,
 		lastDispatch: null,
+		working: null,
 		speech: null,
 		audioLevel: 0,
 		speechDetected: false,
@@ -199,6 +209,7 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		dismissed: false,
 		// A new session opens hot unless its own `listen-gate` says otherwise.
 		listenPaused: false,
+		micMuted: false,
 		// And awake: the first request of a Wake word session needs no phrase.
 		wakeWait: null,
 		// Dictation belongs to the session that armed it.
@@ -224,6 +235,8 @@ function endedSessionFields(): Partial<VoiceSessionStoreState> {
 		sendState: { forceSend: false, pending: [] },
 		// The gate belongs to the session that just ended.
 		listenPaused: false,
+		micMuted: false,
+		working: null,
 		wakeWait: null,
 		dictating: false,
 		// An error describes the session that carried it. A refusal from a session
@@ -234,6 +247,10 @@ function endedSessionFields(): Partial<VoiceSessionStoreState> {
 		// gets to read why).
 		error: null,
 	};
+}
+
+function workingAgentOf({ agentSessionId, agentName }: VoiceWorkingAgent): VoiceWorkingAgent {
+	return { agentSessionId, agentName };
 }
 
 function appendFeed(
@@ -306,6 +323,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'listen-gate':
 					patch.listenPaused = event.paused;
+					patch.micMuted = event.micMuted ?? event.paused;
 					if (event.paused) {
 						// Nothing is arriving to move the meter or finish the hypothesis.
 						patch.audioLevel = 0;
@@ -333,6 +351,8 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 				case 'listen-start':
 					patch.scope = event.scope;
 					patch.origin = event.origin ?? { kind: 'local' };
+					// The floor is back, so nothing is being waited on.
+					patch.working = null;
 					patch.partialTranscript = '';
 					patch.heldUtterance = null;
 					break;
@@ -365,6 +385,8 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					patch.partialTranscript = '';
 					patch.heldUtterance = null;
 					patch.utterance = event.text;
+					// A new request: who gets it is not known until its own dispatch.
+					patch.working = null;
 					patch.feed = appendFeed(base.feed, {
 						id: `${event.sessionId}:${event.seq}`,
 						kind: 'you',
@@ -377,6 +399,11 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'dispatch':
 					patch.lastDispatch = event;
+					patch.working = event.promptSent ? workingAgentOf(event) : null;
+					break;
+				case 'route-correction':
+					// The request was moved, and so was the wait for its answer.
+					if (base.working) patch.working = workingAgentOf(event);
 					break;
 				case 'agent-reply':
 					patch.feed = appendFeed(base.feed, {
@@ -391,6 +418,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						utteranceId: event.utteranceId,
 						sentenceCount: event.sentenceCount,
 						streaming: event.streaming === true,
+						...(event.aside ? { aside: true } : {}),
 						sentences: [],
 						endedReason: null,
 					};
@@ -516,6 +544,11 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 				state: snapshot.state,
 				scope: snapshot.scope,
 				listenPaused: snapshot.listenPaused === true,
+				micMuted: snapshot.micMuted ?? snapshot.listenPaused === true,
+				working:
+					snapshot.state === 'dispatching' && snapshot.lastDispatch?.promptSent
+						? workingAgentOf(snapshot.lastDispatch)
+						: null,
 				wakeWait:
 					snapshot.listenMode === 'wake-word' && snapshot.awake === false
 						? (snapshot.wakePhrase ?? null)
@@ -613,6 +646,10 @@ export async function stopVoiceSession(): Promise<void> {
 /** The floor is open: the service is consuming (or about to consume) audio. */
 export const selectVoiceListening = (s: VoiceSessionStore) =>
 	s.state === 'listening' || s.state === 'arming';
+
+/** What the session is doing, as the one readable state every surface draws. */
+export const selectVoiceVisualState = (s: VoiceSessionStore): VoiceHudVisualState =>
+	voiceHudVisualState(s.state, s.listenPaused, s.micMuted);
 
 export const selectVoiceSpeaking = (s: VoiceSessionStore) => s.state === 'speaking';
 

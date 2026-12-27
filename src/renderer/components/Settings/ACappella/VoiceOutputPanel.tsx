@@ -29,7 +29,7 @@ import { Play, RefreshCw, RotateCcw, Sliders, Subtitles } from 'lucide-react';
 
 import {
 	summariseVoiceEgress,
-	OPENAI_REALTIME_PROVIDER_ID,
+	activeVoiceProviderIds,
 	VOICE_STUDIO_TTS_PROVIDER_ID,
 } from '../../../../shared/acappella/provider-catalog';
 import type { BackgroundAnnouncementSetting } from '../../../../shared/acappella/announcements';
@@ -54,7 +54,6 @@ import {
 } from '../../../../shared/acappella/voice-controls';
 import type { Theme } from '../../../types';
 import { useVoiceUiStore } from '../../../stores/voiceUiStore';
-import { ToggleSwitch } from '../../ui/ToggleSwitch';
 import { ThemedSelect } from '../../shared/ThemedSelect';
 import { ToggleButtonGroup } from '../../ToggleButtonGroup';
 import { SettingsSectionHeading } from '../SettingsSectionHeading';
@@ -125,8 +124,11 @@ export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutp
 	const [voicesLoading, setVoicesLoading] = useState(false);
 	const [voiceListError, setVoiceListError] = useState<string | null>(null);
 
-	const ttsProviderId =
-		selection.pipeline === 'realtime' ? OPENAI_REALTIME_PROVIDER_ID : selection.providerIds.tts;
+	const ttsProviderId = activeVoiceProviderIds({
+		...selection.providerIds,
+		pipeline: selection.pipeline,
+		realtime: selection.realtimeId,
+	}).tts;
 
 	useEffect(() => {
 		setFilters({ gender: 'all', language: 'all', region: 'all' });
@@ -507,25 +509,6 @@ export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutp
 							onChange={(value) => void setVoiceListenMode(value as VoiceListenMode)}
 						/>
 					</div>
-					<div className="flex items-start justify-between gap-3">
-						<div>
-							<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
-								Live transcript
-							</div>
-							<p className="text-xs opacity-70 mt-0.5">
-								Show the scrollback inside the HUD, with a chip on each turn saying which agent and
-								tab it was sent to. Also toggled from the HUD itself.
-							</p>
-						</div>
-						<ToggleSwitch
-							theme={theme}
-							checked={ui.transcriptVisible}
-							disabled={!enabled}
-							ariaLabel="Live transcript"
-							onChange={(checked) => void ui.setTranscriptVisible(checked)}
-						/>
-					</div>
-
 					<div>
 						<div className="text-xs opacity-70 mb-1">Minimize the HUD</div>
 						<ToggleButtonGroup

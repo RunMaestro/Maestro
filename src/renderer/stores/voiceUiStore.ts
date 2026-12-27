@@ -88,8 +88,6 @@ interface VoiceUiState extends VoiceUiPrefs {
 interface VoiceUiActions {
 	/** Read the persisted prefs and the wake-phrase mirror. Safe to call twice. */
 	load: () => Promise<void>;
-	setTranscriptVisible: (visible: boolean) => Promise<void>;
-	toggleTranscript: () => Promise<void>;
 	setHudPosition: (position: VoiceHudPosition | null) => Promise<void>;
 	setMinimizeBehavior: (behavior: VoiceHudMinimizeBehavior) => Promise<void>;
 	setMinimized: (minimized: boolean) => void;
@@ -185,15 +183,6 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 			holdThresholdMs: resolveHoldThresholdMs(stored.controls?.holdThresholdMs),
 			loaded: true,
 		});
-	},
-
-	setTranscriptVisible: async (transcriptVisible) => {
-		set({ transcriptVisible });
-		await persistUi({ transcriptVisible });
-	},
-
-	toggleTranscript: async () => {
-		await get().setTranscriptVisible(!get().transcriptVisible);
 	},
 
 	setHudPosition: async (hudPosition) => {

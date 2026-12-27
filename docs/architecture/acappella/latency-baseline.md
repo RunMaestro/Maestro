@@ -69,7 +69,7 @@ Three network hops in series. Predictable, and bounded by the slowest provider o
 
 ### 4. Realtime (OpenAI speech to speech)
 
-One socket, the provider's own endpointing, and no serial hops at all. The tradeoff is stated in
+One socket and no serial hops at all. The tradeoff is stated in
 the settings copy where the choice is made: the assistant speaks in that provider's voice, and the
 microphone's samples go to their servers.
 

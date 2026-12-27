@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { VoiceEvent } from '../../../shared/acappella/protocol';
+import { voiceWorkingAgent } from '../../../shared/acappella/hud-state';
 import {
 	selectVoiceAudioLevel,
 	selectVoiceMicIssue,
@@ -560,6 +561,21 @@ describe('voiceSessionStore microphone gate', () => {
 		expect(useVoiceSessionStore.getState().listenPaused).toBe(false);
 	});
 
+	it('keeps the user switch apart from the busy hold', () => {
+		apply(wake(), listenStart(), event('listen-gate', { paused: true, micMuted: false }));
+		expect(useVoiceSessionStore.getState()).toMatchObject({ listenPaused: true, micMuted: false });
+
+		// Muted during the hold: the gate does not move, and the mute must be told.
+		apply(event('listen-gate', { paused: true, micMuted: true }));
+		apply(event('scope-change', { scope: { kind: 'agent', sessionId: 'agent-2' } }));
+		expect(useVoiceSessionStore.getState().micMuted).toBe(true);
+	});
+
+	it('reads a gate with no switch, from an older app, as the user shutting it', () => {
+		apply(wake(), listenStart(), event('listen-gate', { paused: true }));
+		expect(useVoiceSessionStore.getState().micMuted).toBe(true);
+	});
+
 	it('drops the meter and the live hypothesis when the microphone shuts', () => {
 		apply(
 			wake(),
@@ -607,6 +623,56 @@ describe('voiceSessionStore microphone gate', () => {
 			providerIds: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
 		});
 		expect(useVoiceSessionStore.getState().listenPaused).toBe(true);
+	});
+});
+
+describe('voiceSessionStore working agent', () => {
+	const dispatch = (promptSent = true) =>
+		event('dispatch', {
+			agentSessionId: 'agent-1',
+			agentName: 'Backend',
+			tabId: 'tab-1',
+			action: 'focused',
+			promptSent,
+		});
+	const working = () => voiceWorkingAgent(useVoiceSessionStore.getState());
+
+	it('is the agent that got the request, across a switch and "still working"', () => {
+		apply(wake(), listenStart(), dispatch());
+		apply(event('scope-change', { scope: { kind: 'agent', sessionId: 'agent-2' } }));
+		expect(working()?.agentName).toBe('Backend');
+
+		apply(
+			event('speak-start', {
+				utteranceId: 'u1',
+				sentenceCount: 1,
+				ttsProviderId: 'mock-tts',
+				aside: true,
+			})
+		);
+		expect(working()?.agentName).toBe('Backend');
+		apply(event('speak-end', { utteranceId: 'u1', reason: 'complete', replyOpen: true }));
+		expect(working()?.agentName).toBe('Backend');
+
+		// The floor is back: the answer has been given, or was given up on.
+		apply(listenStart());
+		expect(working()).toBeNull();
+	});
+
+	it('is nobody for a landing with no prompt, and until the next request is sent', () => {
+		apply(wake(), listenStart(), dispatch(false));
+		expect(working()).toBeNull();
+
+		apply(dispatch(), event('final-transcript', { text: 'and this', confidence: 1 }));
+		apply(
+			event('route-decision', {
+				decision: { target: 'conductor', tabAction: 'new', prompt: 'and this', confidence: 0.9 },
+				brainProviderId: 'mock-brain',
+				latencyMs: 3,
+			})
+		);
+		// The last agent does not get the blame for a request still being routed.
+		expect(working()).toBeNull();
 	});
 });
 

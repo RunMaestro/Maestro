@@ -11,6 +11,10 @@
  *     microphone shuts and reopens the floor without ending it, its settings
  *     corner opens voice's own settings, and its level halo moves only over an
  *     open microphone;
+ *   - the microphone button follows the user's own switch, never the busy hold;
+ *   - the footer microphone is still, with no hover card, while a larger voice
+ *     surface is on screen;
+ *   - after a switch, the agent named as thinking is the one that has the request;
  *   - a session another window owns is that window's, never drawn here.
  */
 
@@ -141,7 +145,37 @@ describe('VoiceDockButton (the footer microphone)', () => {
 		}
 	);
 
+	it.each([
+		['the voice panel', { dockCollapsed: false, minimized: true }],
+		['the HUD', { dockCollapsed: true, minimized: false }],
+	])('is a still microphone with no hover card while %s is on screen', (_name, ui) => {
+		seed({ state: 'dispatching' });
+		useVoiceUiStore.setState(ui);
+		render(<VoiceDockButton theme={mockTheme} />);
+		const button = screen.getByTestId('voice-dock-button');
+
+		expect(screen.getByTestId('voice-dock-still')).toBeTruthy();
+		expect(button.querySelector('.animate-spin')).toBeNull();
+		expect(screen.queryByTestId('voice-level-halo')).toBeNull();
+		fireEvent.mouseEnter(button.parentElement!);
+		expect(screen.queryByTestId('voice-dock-tooltip')).toBeNull();
+		// Only the picture is quiet: a screen reader still gets the state.
+		expect(button.getAttribute('aria-label')).toContain('Thinking');
+	});
+
+	it('spins while an agent works once nothing larger shows it, on the same button', () => {
+		seed({ state: 'dispatching' });
+		render(<VoiceDockButton theme={mockTheme} />);
+		const button = screen.getByTestId('voice-dock-button');
+		act(() => useVoiceUiStore.setState({ dockCollapsed: true }));
+
+		expect(button.querySelector('.animate-spin')).not.toBeNull();
+		// Not remounted: a keyboard user keeps focus when the panel comes and goes.
+		expect(screen.getByTestId('voice-dock-button')).toBe(button);
+	});
+
 	it('draws a bare outline glyph like the rest of the footer, with the level rings while live', () => {
+		useVoiceUiStore.setState({ dockCollapsed: true });
 		render(<VoiceDockButton theme={mockTheme} />);
 		const button = screen.getByTestId('voice-dock-button');
 		// No ringed or filled indicator: the footer's icons are all plain outlines.
@@ -153,6 +187,7 @@ describe('VoiceDockButton (the footer microphone)', () => {
 	});
 
 	it('rings the glyph with the send countdown only while a sentence waits to be sent', () => {
+		useVoiceUiStore.setState({ dockCollapsed: true });
 		render(<VoiceDockButton theme={mockTheme} />);
 		const button = screen.getByTestId('voice-dock-button');
 		expect(button.querySelector('[data-testid="countdown-ring"]')).toBeNull();
@@ -234,12 +269,50 @@ describe('VoiceDock (the live panel and the rail)', () => {
 	});
 
 	it('reopens a shut microphone from the centre button', () => {
-		useVoiceSessionStore.setState({ listenPaused: true });
+		useVoiceSessionStore.setState({ listenPaused: true, micMuted: true });
 		render(<VoiceDock theme={mockTheme} />);
 		const mic = screen.getByTestId('voice-dock-mic');
 		expect(mic.getAttribute('aria-pressed')).toBe('false');
 		fireEvent.click(mic);
 		expect(openVoiceMic).toHaveBeenCalledWith({ hold: false });
+	});
+
+	it('mutes, never unmutes, on a click while only the busy hold has the gate shut', () => {
+		// The bug: the gate was shut for the agent, so the click read as "open" and
+		// the microphone came back on by itself at the next idle agent.
+		seed({ state: 'dispatching' });
+		useVoiceSessionStore.setState({ listenPaused: true, micMuted: false });
+		render(<VoiceDock theme={mockTheme} />);
+		const mic = screen.getByTestId('voice-dock-mic');
+		expect(mic.getAttribute('aria-pressed')).toBe('true');
+		expect(screen.queryByTestId('voice-dock-muted')).toBeNull();
+
+		fireEvent.click(mic);
+		expect(closeVoiceMic).toHaveBeenCalledWith({ send: false });
+		expect(openVoiceMic).not.toHaveBeenCalled();
+	});
+
+	it('keeps a mute in sight while the agent works, but not an unheld push-to-talk', () => {
+		seed({ state: 'dispatching' });
+		useVoiceSessionStore.setState({ listenPaused: true, micMuted: true });
+		render(<VoiceDock theme={mockTheme} />);
+		expect(screen.getByTestId('voice-dock-muted')).toBeTruthy();
+
+		act(() => useVoiceUiStore.setState({ listenMode: 'push-to-talk' }));
+		expect(screen.queryByTestId('voice-dock-muted')).toBeNull();
+	});
+
+	it('names the agent that is thinking, and where the next sentence goes, after a switch', () => {
+		seed({ state: 'dispatching', scope: { kind: 'agent', sessionId: 'agent-1' } });
+		useVoiceSessionStore.setState({
+			working: { agentSessionId: 'agent-2', agentName: 'Pedsidian' },
+		});
+		render(<VoiceDock theme={mockTheme} />);
+		expect(screen.getByTestId('voice-dock-status').textContent).toBe('Thinking · Pedsidian');
+		expect(screen.getByTestId('voice-dock-next').textContent).toBe('Next: Backend');
+
+		act(() => useVoiceSessionStore.setState({ scope: { kind: 'agent', sessionId: 'agent-2' } }));
+		expect(screen.queryByTestId('voice-dock-next')).toBeNull();
 	});
 
 	it('moves the level halo only while the microphone is open', () => {
@@ -251,7 +324,7 @@ describe('VoiceDock (the live panel and the rail)', () => {
 		unmount();
 
 		// Shut: the level may still hold its last value, and must not be drawn.
-		useVoiceSessionStore.setState({ listenPaused: true, audioLevel: 0.25 });
+		useVoiceSessionStore.setState({ listenPaused: true, micMuted: true, audioLevel: 0.25 });
 		render(<VoiceDock theme={mockTheme} />);
 		const shut = screen.getByTestId('voice-level-halo');
 		expect(shut.getAttribute('data-live')).toBe('false');

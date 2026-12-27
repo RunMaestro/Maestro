@@ -23,9 +23,12 @@ import {
 import {
 	VOICE_DICTATING_LABEL,
 	VOICE_HUD_STATE_LABELS,
+	type VoiceSpeechRun,
 	voiceHudIsHotMic,
 	voiceHudStateLabel,
 	voiceHudVisualState,
+	voiceThinkingLabel,
+	voiceWorkingAgent,
 } from '../../shared/acappella/hud-state';
 import {
 	clampTtsRate,
@@ -101,9 +104,8 @@ describe('readVoiceUiPrefs', () => {
 		expect(readVoiceUiPrefs({})).toEqual(DEFAULT_VOICE_UI_PREFS);
 	});
 
-	it('keeps the transcript off unless it was explicitly turned on', () => {
-		expect(readVoiceUiPrefs({ transcriptVisible: 'yes' }).transcriptVisible).toBe(false);
-		expect(readVoiceUiPrefs({ transcriptVisible: true }).transcriptVisible).toBe(true);
+	it('drops the retired transcript switch, so an install that hid it sees it again', () => {
+		expect(readVoiceUiPrefs({ transcriptVisible: false })).toEqual(DEFAULT_VOICE_UI_PREFS);
 	});
 
 	it('remembers push-to-talk, and reads anything else as hands-free', () => {
@@ -177,6 +179,31 @@ describe('defaultVoiceHudPosition', () => {
 	});
 });
 
+describe('voiceWorkingAgent', () => {
+	const working = { agentSessionId: 'agent-1', agentName: 'Atlas' };
+	const aside = { aside: true } as VoiceSpeechRun;
+	const reply = { aside: false } as VoiceSpeechRun;
+
+	it('names the agent the request was dispatched to', () => {
+		expect(voiceWorkingAgent({ state: 'dispatching', speech: null, working })).toEqual(working);
+	});
+
+	it('keeps the wait through an aside spoken while that agent still works', () => {
+		expect(voiceWorkingAgent({ state: 'speaking', speech: aside, working })).toEqual(working);
+	});
+
+	it('clears once the agent has answered, so a stale working agent never reads as current', () => {
+		expect(voiceWorkingAgent({ state: 'speaking', speech: reply, working: null })).toBeNull();
+		expect(voiceWorkingAgent({ state: 'listening', speech: null, working })).toBeNull();
+	});
+});
+
+describe('voiceThinkingLabel', () => {
+	it('names the agent that has the request, on every surface', () => {
+		expect(voiceThinkingLabel('Atlas')).toBe('Atlas is thinking');
+	});
+});
+
 describe('voiceHudVisualState', () => {
 	it('collapses the three working states into one readable "thinking"', () => {
 		expect(voiceHudVisualState('transcribing')).toBe('thinking');
@@ -201,6 +228,12 @@ describe('voiceHudVisualState', () => {
 		expect(voiceHudVisualState('listening', true)).toBe('paused');
 		expect(voiceHudVisualState('interrupted', true)).toBe('paused');
 		expect(voiceHudIsHotMic(voiceHudVisualState('listening', true))).toBe(false);
+	});
+
+	it('reads a gate the busy hold shut as an agent at work, not as the user pausing', () => {
+		expect(voiceHudVisualState('listening', true, false)).toBe('thinking');
+		expect(voiceHudVisualState('listening', true, true)).toBe('paused');
+		expect(voiceHudIsHotMic(voiceHudVisualState('listening', true, false))).toBe(false);
 	});
 
 	it('leaves a paused session that is working or speaking exactly as it is', () => {

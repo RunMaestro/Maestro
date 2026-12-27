@@ -6,6 +6,8 @@
  *     the same shape as the unread bell on the other side. Off: one press starts
  *     the Operator (a Conductor session that drives Maestro and routes work).
  *     On: it carries the live state glyph and the same press ends the session.
+ *     While a larger voice surface (the panel below, or the HUD) is on screen it
+ *     is a still microphone with no hover card: that surface already says it all.
  *   - `VoiceDock`, a small panel above the footer that exists only while a
  *     session runs, laid out around one centred microphone: the level halo that
  *     swells with your voice (the proof you are heard; your words are captioned
@@ -23,14 +25,18 @@
  */
 
 import { Fragment, memo, useCallback, type ReactNode } from 'react';
-import { ChevronUp, Maximize2, Mic, Minus, Settings } from 'lucide-react';
+import { ChevronUp, Maximize2, Mic, MicOff, Minus, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
-import { voiceHudStateLabel, voiceHudVisualState } from '../../../shared/acappella/hud-state';
+import { voiceHudStateLabel } from '../../../shared/acappella/hud-state';
 import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
 import { VOICE_MODE_LABELS, voiceScopeMode } from '../../../shared/acappella/voice-mode';
 import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { stopVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import {
+	selectVoiceVisualState,
+	stopVoiceSession,
+	useVoiceSessionStore,
+} from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
@@ -38,7 +44,7 @@ import type { Shortcut, Theme } from '../../types';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
-import { useVoiceScope } from './useVoiceScope';
+import { useVoiceScope, useVoiceWorkingElsewhere } from './useVoiceScope';
 import { VOICE_STATE_GLYPHS, VoiceIndicator } from './VoiceIndicator';
 import { CountdownRing } from '../ui/CountdownBar';
 import { Spinner } from '../ui/Spinner';
@@ -55,7 +61,8 @@ const TOOLTIP_MAX_WIDTH = 320;
 function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const enabled = useSettingsStore(selectACappellaEnabled);
 	const state = useVoiceSessionStore((s) => s.state);
-	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
+	const sessionVisualState = useVoiceSessionStore(selectVoiceVisualState);
+	const micMuted = useVoiceSessionStore((s) => s.micMuted);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
 	const setDismissed = useVoiceSessionStore((s) => s.setDismissed);
@@ -66,6 +73,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const listenMode = useVoiceUiStore((s) => s.listenMode);
 	const mode = useVoiceSessionStore((s) => voiceScopeMode(s.scope));
 	const scope = useVoiceScope(theme);
+	const workingElsewhere = useVoiceWorkingElsewhere(theme, scope.agentSessionId);
 	const ownsSession = useOwnsVoiceSession();
 	const active = isVoiceSessionActive(state);
 
@@ -91,17 +99,20 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		setMinimized(hudOpen);
 	}, [hudOpen, setDismissed, setMinimized]);
 
-	// Open means hearing: a live session whose gate is not shut.
-	const micOpen = active && !listenPaused;
+	// The user's own switch, never the busy hold: an agent at work must not turn
+	// the click that means "mute" into "open".
+	const micOn = active && !micMuted;
 	const toggleMic = useCallback(() => {
-		if (micOpen) void closeVoiceMic({ send: false });
+		if (micOn) void closeVoiceMic({ send: false });
 		else void openVoiceMic({ hold: false });
-	}, [micOpen]);
+	}, [micOn]);
 	const openSettings = useCallback(() => {
 		useModalStore.getState().openModal('settings', VOICE_SETTINGS_TARGET);
 	}, []);
 
-	const visualState = active ? voiceHudVisualState(state, listenPaused) : null;
+	const visualState = active ? sessionVisualState : null;
+	// A shut push-to-talk microphone is only a button that is not held.
+	const muted = active && micMuted && listenMode !== 'push-to-talk';
 	// Dictating, or asleep in Wake word mode: what speech is for, not "Listening".
 	const stateLabel = !visualState
 		? 'Off'
@@ -116,6 +127,8 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const facts: ReadonlyArray<readonly [name: string, value: string]> = [
 		['Mode', boundTo ? `${modeLabel} (${boundTo})` : modeLabel],
 		['Listen mode', VOICE_LISTEN_MODE_LABELS[listenMode]],
+		...(workingElsewhere ? [['Working', workingElsewhere.label] as const] : []),
+		...(muted ? [['Microphone', 'Muted'] as const] : []),
 	];
 	const toggleHint =
 		!minimized || dockCollapsed ? 'Click to show voice controls' : 'Click to turn voice off';
@@ -123,10 +136,12 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	return {
 		visible: enabled && (!active || ownsSession),
 		active,
-		micOpen,
+		micOn,
+		muted,
 		visualState,
 		stateLabel,
 		scope,
+		workingElsewhere,
 		hudOpen,
 		dockCollapsed,
 		minimizeDock: () => setDockCollapsed(true),
@@ -140,7 +155,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 			? `A Cappella: ${stateLabel}. ${facts.map(([name, value]) => `${name}: ${value}.`).join(' ')} ${toggleHint}.`
 			: `A Cappella: talk to Maestro${hotkey}`,
 		hudTitle: hudOpen ? 'Hide the full voice panel' : 'Expand to the full voice panel',
-		micTitle: micOpen ? 'Shut the microphone (the session stays open)' : 'Open the microphone',
+		micTitle: micOn ? 'Shut the microphone (the session stays open)' : 'Open the microphone',
 	};
 }
 
@@ -154,10 +169,13 @@ type VoiceDockModel = ReturnType<typeof useVoiceDockModel>;
 function DockToggleTooltip({
 	theme,
 	model,
+	quiet,
 	children,
 }: {
 	theme: Theme;
 	model: VoiceDockModel;
+	/** A larger voice surface is on screen, so this card would only repeat it. */
+	quiet: boolean;
 	children: ReactNode;
 }) {
 	const label = model.active ? (
@@ -181,6 +199,7 @@ function DockToggleTooltip({
 			theme={theme}
 			label={label}
 			maxWidth={TOOLTIP_MAX_WIDTH}
+			suppressed={quiet}
 			triggerClassName="inline-flex shrink-0"
 		>
 			{children}
@@ -188,13 +207,43 @@ function DockToggleTooltip({
 	);
 }
 
-/** The state glyph, haloed by the live input level while the microphone is open. */
+/**
+ * The state glyph, haloed by the live input level while the microphone is open.
+ * A mute stays visible while the glyph shows an agent thinking or speaking.
+ */
 function DockGlyph({ theme, model, size }: { theme: Theme; model: VoiceDockModel; size: number }) {
 	if (!model.visualState) return <Mic className="w-4 h-4" />;
 	return (
-		<VoiceLevelHalo theme={theme} live={model.visualState === 'listening'} size={size}>
-			<VoiceIndicator theme={theme} state={model.visualState} size={size} />
-		</VoiceLevelHalo>
+		<>
+			<VoiceLevelHalo theme={theme} live={model.visualState === 'listening'} size={size}>
+				<VoiceIndicator theme={theme} state={model.visualState} size={size} />
+			</VoiceLevelHalo>
+			{model.muted && model.visualState !== 'paused' && (
+				<span
+					data-testid="voice-dock-muted"
+					className="absolute bottom-0.5 right-0.5 flex items-center justify-center w-5 h-5 rounded-full border"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+						color: theme.colors.textMain,
+					}}
+				>
+					<MicOff className="w-3 h-3" />
+				</span>
+			)}
+		</>
+	);
+}
+
+/** The microphone at rest, beside a larger voice surface that shows the rest. */
+function StillDockGlyph({ theme, model }: { theme: Theme; model: VoiceDockModel }) {
+	const Glyph = model.muted ? MicOff : Mic;
+	return (
+		<Glyph
+			data-testid="voice-dock-still"
+			className="w-4 h-4"
+			style={{ color: model.muted ? undefined : theme.colors.accent }}
+		/>
 	);
 }
 
@@ -251,8 +300,9 @@ export const VoiceDockButton = memo(function VoiceDockButton({
 }: VoiceDockButtonProps) {
 	const model = useVoiceDockModel(theme, shortcuts);
 	if (!model.visible) return null;
+	const quiet = model.active && (model.hudOpen || !model.dockCollapsed);
 	return (
-		<DockToggleTooltip theme={theme} model={model}>
+		<DockToggleTooltip theme={theme} model={model} quiet={quiet}>
 			<button
 				type="button"
 				data-testid="voice-dock-button"
@@ -262,8 +312,14 @@ export const VoiceDockButton = memo(function VoiceDockButton({
 				aria-label={model.toggleTitle}
 				aria-pressed={model.active}
 			>
-				<OutlineDockGlyph theme={theme} model={model} />
-				<HeldSendRing theme={theme} />
+				{quiet ? (
+					<StillDockGlyph theme={theme} model={model} />
+				) : (
+					<>
+						<OutlineDockGlyph theme={theme} model={model} />
+						<HeldSendRing theme={theme} />
+					</>
+				)}
 			</button>
 		</DockToggleTooltip>
 	);
@@ -282,14 +338,14 @@ export const VoiceDock = memo(function VoiceDock({
 	shortcuts,
 }: VoiceDockProps) {
 	const model = useVoiceDockModel(theme, shortcuts);
-	const { active, hudOpen, scope, stateLabel, toggleHud, hudTitle } = model;
+	const { active, hudOpen, scope, stateLabel, toggleHud, hudTitle, workingElsewhere } = model;
 
 	if (!model.visible) return null;
 
 	if (collapsed) {
 		return (
 			<div data-testid="voice-dock" className="flex flex-col items-center gap-1 py-1 shrink-0">
-				<DockToggleTooltip theme={theme} model={model}>
+				<DockToggleTooltip theme={theme} model={model} quiet={hudOpen}>
 					<button
 						type="button"
 						data-testid="voice-dock-toggle"
@@ -302,8 +358,14 @@ export const VoiceDock = memo(function VoiceDock({
 						aria-label={model.toggleTitle}
 						aria-pressed={active}
 					>
-						<DockGlyph theme={theme} model={model} size={18} />
-						<HeldSendRing theme={theme} />
+						{hudOpen ? (
+							<StillDockGlyph theme={theme} model={model} />
+						) : (
+							<>
+								<DockGlyph theme={theme} model={model} size={18} />
+								<HeldSendRing theme={theme} />
+							</>
+						)}
 					</button>
 				</DockToggleTooltip>
 				{active && (
@@ -380,7 +442,7 @@ export const VoiceDock = memo(function VoiceDock({
 					className="relative flex items-center justify-center w-16 h-16 rounded-full"
 					title={model.micTitle}
 					aria-label={model.micTitle}
-					aria-pressed={model.micOpen}
+					aria-pressed={model.micOn}
 				>
 					<DockGlyph theme={theme} model={model} size={36} />
 					<HeldSendRing theme={theme} />
@@ -388,14 +450,27 @@ export const VoiceDock = memo(function VoiceDock({
 				<div
 					data-testid="voice-dock-status"
 					className="w-full text-center text-xs leading-tight truncate"
-					title={`A Cappella: ${stateLabel} (${scope.label})`}
+					title={`A Cappella: ${stateLabel} (${(workingElsewhere ?? scope).label})`}
 				>
 					<span className="font-bold" style={{ color: theme.colors.textMain }}>
 						{stateLabel}
 					</span>
 					<span style={{ color: theme.colors.textDim }}>{' · '}</span>
-					<span style={{ color: scope.color }}>{scope.label}</span>
+					<span style={{ color: (workingElsewhere ?? scope).color }}>
+						{(workingElsewhere ?? scope).label}
+					</span>
 				</div>
+				{/* Another agent has the last request: the next one still goes here. */}
+				{workingElsewhere && (
+					<div
+						data-testid="voice-dock-next"
+						className="w-full text-center text-2xs leading-tight truncate"
+						style={{ color: theme.colors.textDim }}
+						title={`What you say next goes to ${scope.label}`}
+					>
+						Next: <span style={{ color: scope.color }}>{scope.label}</span>
+					</div>
+				)}
 				<div className="w-full">
 					<VoiceModeSwitch theme={theme} framed={false} testId="voice-dock-mode" />
 				</div>

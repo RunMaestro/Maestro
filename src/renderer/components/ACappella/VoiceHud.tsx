@@ -20,6 +20,9 @@
  * down for a key something else already claimed, so a completion popup, a shell
  * line and an editor's indent all keep their Tab.
  *
+ * **The transcript is always on screen.** In the desktop widget it takes every
+ * pixel the user gives the window; the controls stay pinned under it.
+ *
  * Desktop geometry belongs to the shared floating-window controller. The
  * browser fallback uses `usePointerDrag` and the persisted voice UI position.
  * The originating app window publishes the projection and handles commands;
@@ -34,6 +37,7 @@ import { readableTextOn } from '../../../shared/colorContrast';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Z_LAYERS } from '../../constants/zLayers';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useElementHeight } from '../../hooks/ui/useElementWidth';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
@@ -42,7 +46,7 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import {
 	VOICE_HUD_STATE_DESCRIPTIONS,
 	voiceHudStateLabel,
-	voiceHudVisualState,
+	voiceThinkingLabel,
 } from '../../../shared/acappella/hud-state';
 import {
 	clampVoiceHudPosition,
@@ -54,7 +58,11 @@ import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode'
 import type { MicIssue } from '../../../shared/acappella/protocol';
 import { micSettingsLabel, micSettingsUrl } from '../../../shared/acappella/mic-settings';
 import { getPlatform } from '../../utils/platformUtils';
-import { selectVoiceRemoteDevice, useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import {
+	selectVoiceRemoteDevice,
+	selectVoiceVisualState,
+	useVoiceSessionStore,
+} from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { closeVoiceMic, openVoiceMic, toggleVoiceListenMode } from '../../services/voiceListening';
 import { floatingWidgetsAvailable } from '../../utils/floatingWidgetMode';
@@ -84,7 +92,7 @@ import { VoiceHeldNotice } from './VoiceHeldNotice';
 import { VoiceModeSwitch } from './VoiceModeSwitch';
 import { VoiceWaitPicker } from './VoiceWaitPicker';
 import { useVoiceModeSwitch } from './useVoiceModeSwitch';
-import { useVoiceScope } from './useVoiceScope';
+import { useVoiceScope, useVoiceWorkingElsewhere } from './useVoiceScope';
 import { useVoiceScopeFollow } from './useVoiceScopeFollow';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
 import { isDocumentScope } from '../../../shared/acappella/document-scope';
@@ -174,7 +182,6 @@ export function VoiceHud({
 	const documentSession = useVoiceSessionStore((s) => isDocumentScope(s.scope));
 	const sendState = useVoiceSessionStore((s) => s.sendState);
 	const forceSendAllowed = useSettingsStore((s) => s.forcedParallelExecution);
-	const partial = useVoiceSessionStore((s) => s.partialTranscript);
 	const speech = useVoiceSessionStore((s) => s.speech);
 	const mic = useVoiceSessionStore((s) => s.mic);
 	const error = useVoiceSessionStore((s) => s.error);
@@ -183,6 +190,8 @@ export function VoiceHud({
 	const lostEvents = useVoiceSessionStore((s) => s.lostEvents);
 	const dismissed = useVoiceSessionStore((s) => s.dismissed);
 	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
+	const micMuted = useVoiceSessionStore((s) => s.micMuted);
+	const visualState = useVoiceSessionStore(selectVoiceVisualState);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
 	const surfaced = useVoiceSessionStore((s) => s.surfaced);
@@ -198,8 +207,6 @@ export function VoiceHud({
 	const loadPrefs = useVoiceUiStore((s) => s.load);
 	const storedPosition = useVoiceUiStore((s) => s.hudPosition);
 	const setHudPosition = useVoiceUiStore((s) => s.setHudPosition);
-	const transcriptVisible = useVoiceUiStore((s) => s.transcriptVisible);
-	const toggleTranscript = useVoiceUiStore((s) => s.toggleTranscript);
 	const minimized = useVoiceUiStore((s) => s.minimized);
 	const setMinimized = useVoiceUiStore((s) => s.setMinimized);
 	const minimizeBehavior = useVoiceUiStore((s) => s.minimizeBehavior);
@@ -216,6 +223,7 @@ export function VoiceHud({
 	const [waitPickerOpen, setWaitPickerOpen] = useState(false);
 
 	const scope = useVoiceScope(theme);
+	const workingElsewhere = useVoiceWorkingElsewhere(theme, scope.agentSessionId);
 	// `HTMLElement`, not `HTMLDivElement`: the collapsed form is a button, and the
 	// clamp measures whichever one is currently mounted.
 	const rootRef = useRef<HTMLElement | null>(null);
@@ -234,10 +242,12 @@ export function VoiceHud({
 	const desktopAuthority = !floatingWindow && floatingWidgetsAvailable() && !devHarness;
 	const externalWindow = floatingWindow || desktopAuthority;
 	const active = isVoiceSessionActive(state);
-	const visualState = voiceHudVisualState(state, listenPaused);
 	// The one answer to "is the microphone open": a live session whose gate is
 	// not shut. Never `active` alone, which stays true across a pause.
 	const micOpen = active && !listenPaused;
+	// What the talk button shows and toggles: the user's own switch, which the
+	// busy hold behind `micOpen` never moves.
+	const micOn = active && !micMuted;
 	const modeSwitch = useVoiceModeSwitch();
 
 	// Live geometry. Seeded from the remembered position, or parked bottom-right.
@@ -270,15 +280,16 @@ export function VoiceHud({
 		);
 	}, [measuredSize, storedPosition, enabled, externalWindow]);
 
-	// A window resize can leave the widget partly or wholly off screen.
-	useEventListener(
-		'resize',
+	// A window resize can leave the widget partly or wholly off screen, and so can
+	// the widget itself, which grows downward as the transcript fills.
+	const pullOnScreen = useCallback(
 		() =>
 			setPosition((prev) =>
 				prev ? clampVoiceHudPosition(prev, measuredSize(), viewport()) : prev
 			),
-		{ enabled: !externalWindow }
+		[measuredSize]
 	);
+	useEventListener('resize', pullOnScreen, { enabled: !externalWindow });
 
 	const onDragHandle = useCallback(
 		(event: ReactPointerEvent<HTMLElement>) => {
@@ -535,6 +546,11 @@ export function VoiceHud({
 		focusTrap: 'none',
 	});
 
+	const hudHeight = useElementHeight(rootRef, visible && !externalWindow && !minimized);
+	useEffect(() => {
+		if (hudHeight > 0) pullOnScreen();
+	}, [hudHeight, pullOnScreen]);
+
 	// Only the originating app window publishes. The replica never owns protocol
 	// subscriptions, scope following, persistence, or microphone enumeration.
 	useEffect(() => {
@@ -550,7 +566,6 @@ export function VoiceHud({
 				return {
 					session,
 					ui: {
-						transcriptVisible: u.transcriptVisible,
 						hudPosition: u.hudPosition,
 						minimizeBehavior: u.minimizeBehavior,
 						listenMode: u.listenMode,
@@ -646,9 +661,6 @@ export function VoiceHud({
 				case 'toggle-mute':
 					handleToggleMute();
 					break;
-				case 'toggle-transcript':
-					void toggleTranscript();
-					break;
 				case 'toggle-listen-mode':
 					handleToggleListenMode();
 					break;
@@ -699,7 +711,6 @@ export function VoiceHud({
 		handleCloseMic,
 		handleInterrupt,
 		handleToggleMute,
-		toggleTranscript,
 		handleToggleListenMode,
 		handlePickWait,
 		handleSetSendPhrases,
@@ -743,7 +754,11 @@ export function VoiceHud({
 	// Asleep in Wake word mode the microphone is open and nothing said is taken
 	// down until the phrase: "Say hey jarvis", never "Listening". Dictating, what
 	// is said is typed, and the label says so.
-	const baseStateLabel = voiceHudStateLabel(visualState, { wakeWait, dictating });
+	// A request that went to another agent names it: the header names the binding.
+	const baseStateLabel =
+		visualState === 'thinking' && workingElsewhere
+			? voiceThinkingLabel(workingElsewhere.label)
+			: voiceHudStateLabel(visualState, { wakeWait, dictating });
 	const stateLabel = remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel;
 	const placement = position ?? { top: 0, left: 0 };
 
@@ -784,7 +799,7 @@ export function VoiceHud({
 				data-testid="voice-hud"
 				className={
 					floatingWindow
-						? 'relative flex-1 min-h-0 overflow-y-auto scrollbar-thin select-none'
+						? 'relative flex-1 min-h-0 flex flex-col overflow-y-auto scrollbar-thin select-none'
 						: 'fixed rounded-lg border shadow-xl select-none overflow-hidden'
 				}
 				style={{
@@ -937,161 +952,155 @@ export function VoiceHud({
 					</div>
 				)}
 
-				{/* The last thing heard, always visible. The full scrollback is behind
-				    the transcript toggle; this one line is what stops the collapsed HUD
-				    from being a widget with no content at all. */}
-				{!transcriptVisible && (partial || spoken > 0) && (
-					<div
-						data-testid="voice-hud-latest"
-						className="px-3 py-1.5 text-xs-plus leading-snug truncate select-text"
-						style={{ color: partial ? theme.colors.textDim : theme.colors.textMain }}
-					>
-						{partial || speech?.sentences[speech.sentences.length - 1]}
-					</div>
-				)}
-
-				{transcriptVisible && (
-					<VoiceTranscript
-						theme={theme}
-						onNavigate={
-							floatingWindow
-								? (route) => {
-										relayCommand({
-											type: 'navigate',
-											agentSessionId: route.agentSessionId,
-											tabId: route.tabId,
-											groupChatId: route.groupChatId,
-										});
-									}
-								: undefined
-						}
-					/>
-				)}
-
-				{/* A finished sentence waiting on a send phrase. */}
-				<VoiceHeldNotice
+				<VoiceTranscript
 					theme={theme}
-					onSend={
+					fill={floatingWindow}
+					onNavigate={
 						floatingWindow
-							? () => {
-									relayCommand({ type: 'send' });
+							? (route) => {
+									relayCommand({
+										type: 'navigate',
+										agentSessionId: route.agentSessionId,
+										tabId: route.tabId,
+										groupChatId: route.groupChatId,
+									});
 								}
 							: undefined
 					}
 				/>
 
-				{/* The one thing "Listening" cannot say for itself. The floor really is
+				{/* Everything below the transcript: pinned to the bottom of the desktop
+				    widget, so a taller window is more transcript and nothing else. */}
+				<div
+					data-testid="voice-hud-footer"
+					className="flex flex-col min-h-0 border-t"
+					style={{ borderColor: theme.colors.border }}
+				>
+					{/* A finished sentence waiting on a send phrase. */}
+					<VoiceHeldNotice
+						theme={theme}
+						onSend={
+							floatingWindow
+								? () => {
+										relayCommand({ type: 'send' });
+									}
+								: undefined
+						}
+					/>
+
+					{/* The one thing "Listening" cannot say for itself. The floor really is
 				    open here - the state machine is not lying - but a text-in recogniser
 				    opens no capture device, so nothing spoken can ever arrive. Said
 				    plainly, and only when it is true. */}
-				{active && sttHearsAudio === false && (
-					<div
-						data-testid="voice-hud-deaf"
-						className="px-3 py-1.5 text-2xs border-b select-text"
-						style={{ borderColor: theme.colors.border, color: warningText }}
-					>
-						This recogniser does not listen to the microphone - it takes typed input only, so
-						speaking will not produce a transcript. Pick a speech-to-text provider in Settings &gt;
-						Plugins &gt; A Cappella &gt; Voice Setup.
-					</div>
-				)}
+					{active && sttHearsAudio === false && (
+						<div
+							data-testid="voice-hud-deaf"
+							className="px-3 py-1.5 text-2xs border-b select-text"
+							style={{ borderColor: theme.colors.border, color: warningText }}
+						>
+							This recogniser does not listen to the microphone - it takes typed input only, so
+							speaking will not produce a transcript. Pick a speech-to-text provider in Settings
+							&gt; Plugins &gt; A Cappella &gt; Voice Setup.
+						</div>
+					)}
 
-				{/* The microphone in use, and the way to change it. In the HUD because
+					{/* The microphone in use, and the way to change it. In the HUD because
 				    "nothing is being heard" is discovered HERE, mid-session, and sending
 				    someone to Settings to find out which device is open is the gap that
 				    made a silent session indistinguishable from a wrong input. Writes
 				    the same persisted setting Voice Setup does, and stays usable while
 				    listening: the swap lands on the next capture, never mid-utterance. */}
-				<div className="px-3 pb-1.5">
-					<VoiceInputPicker theme={theme} devices={inputDevices} compact />
-					<div className="flex items-center justify-between gap-2 pt-2 text-xs">
-						<span>Hold while busy</span>
+					<div className="px-3 pt-2 pb-1.5">
+						<VoiceInputPicker theme={theme} devices={inputDevices} compact />
+						<div className="flex items-center justify-between gap-2 pt-2 text-xs">
+							<span>Hold while busy</span>
+							<ToggleSwitch
+								theme={theme}
+								checked={holdWhileBusy}
+								ariaLabel="Hold while busy"
+								onChange={(value) => {
+									if (!relayCommand({ type: 'set-hold-while-busy', enabled: value }))
+										void setHoldWhileBusy(value);
+								}}
+							/>
+						</div>
+					</div>
+
+					{/* The send panel (wait slider and send phrase), opened from the chip in
+				    the row below it. Hands-free only: in push-to-talk the release is
+				    the send. It scrolls in a short window, so opening it never
+					    pushes the row that opened it off the bottom. */}
+					{waitPickerOpen && sendWait && listenMode !== 'push-to-talk' && (
+						<div className="min-h-0 overflow-y-auto scrollbar-thin">
+							<VoiceWaitPicker
+								theme={theme}
+								sendWait={sendWait}
+								onPick={handlePickWait}
+								onSetPhrases={handleSetSendPhrases}
+							/>
+						</div>
+					)}
+
+					{sendState.pending.length > 0 && (
+						<div
+							role="status"
+							data-testid="voice-hud-pending-send"
+							className="px-3 py-2 text-xs border-t select-text"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+						>
+							<div style={{ color: theme.colors.accent }}>Session is busy, send is pending.</div>
+							<div style={{ color: theme.colors.textDim }}>Feel free to keep adding to it.</div>
+							<div className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap">
+								{sendState.pending.map((item) => item.text).join('\n\n')}
+							</div>
+						</div>
+					)}
+					<div
+						className="flex items-center justify-between gap-2 px-3 py-1.5 border-t text-xs"
+						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+					>
+						<div>
+							<div style={{ color: theme.colors.textMain }}>Force Send</div>
+							<div className="text-2xs">
+								{!forceSendAllowed
+									? 'Enable forced parallel execution in Settings.'
+									: sendState.forceSend
+										? 'Send beside other tabs. A busy target waits.'
+										: 'Wait until the session is free.'}
+							</div>
+						</div>
 						<ToggleSwitch
 							theme={theme}
-							checked={holdWhileBusy}
-							ariaLabel="Hold while busy"
+							size="sm"
+							ariaLabel="Force Send voice requests"
+							checked={forceSendAllowed && sendState.forceSend}
+							disabled={!active || !forceSendAllowed}
 							onChange={(value) => {
-								if (!relayCommand({ type: 'set-hold-while-busy', enabled: value }))
-									void setHoldWhileBusy(value);
+								if (!relayCommand({ type: 'set-force-send', enabled: value }))
+									void window.maestro.voice.setForceSend(value);
 							}}
 						/>
 					</div>
-				</div>
 
-				{/* The send panel (wait slider and send phrase), opened from the chip in
-				    the row below it. Hands-free only: in push-to-talk the release is
-				    the send. */}
-				{waitPickerOpen && sendWait && listenMode !== 'push-to-talk' && (
-					<VoiceWaitPicker
+					<VoiceHudControls
 						theme={theme}
+						state={visualState}
+						micOpen={micOpen}
+						micOn={micOn}
+						listenMode={listenMode}
 						sendWait={sendWait}
-						onPick={handlePickWait}
-						onSetPhrases={handleSetSendPhrases}
+						waitPickerOpen={waitPickerOpen}
+						muted={muted}
+						onOpenMic={handleOpenMic}
+						onCloseMic={handleCloseMic}
+						onToggleListenMode={handleToggleListenMode}
+						onToggleWaitPicker={() => setWaitPickerOpen((open) => !open)}
+						onInterrupt={handleInterrupt}
+						onToggleMute={handleToggleMute}
 					/>
-				)}
 
-				{sendState.pending.length > 0 && (
-					<div
-						role="status"
-						data-testid="voice-hud-pending-send"
-						className="px-3 py-2 text-xs border-t select-text"
-						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-					>
-						<div style={{ color: theme.colors.accent }}>Session is busy, send is pending.</div>
-						<div style={{ color: theme.colors.textDim }}>Feel free to keep adding to it.</div>
-						<div className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap">
-							{sendState.pending.map((item) => item.text).join('\n\n')}
-						</div>
-					</div>
-				)}
-				<div
-					className="flex items-center justify-between gap-2 px-3 py-1.5 border-t text-xs"
-					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-				>
-					<div>
-						<div style={{ color: theme.colors.textMain }}>Force Send</div>
-						<div className="text-2xs">
-							{!forceSendAllowed
-								? 'Enable forced parallel execution in Settings.'
-								: sendState.forceSend
-									? 'Send beside other tabs. A busy target waits.'
-									: 'Wait until the session is free.'}
-						</div>
-					</div>
-					<ToggleSwitch
-						theme={theme}
-						size="sm"
-						ariaLabel="Force Send voice requests"
-						checked={forceSendAllowed && sendState.forceSend}
-						disabled={!active || !forceSendAllowed}
-						onChange={(value) => {
-							if (!relayCommand({ type: 'set-force-send', enabled: value }))
-								void window.maestro.voice.setForceSend(value);
-						}}
-					/>
+					{devHarness && <VoiceDevHarness theme={theme} actions={actions} />}
 				</div>
-
-				<VoiceHudControls
-					theme={theme}
-					state={visualState}
-					micOpen={micOpen}
-					listenMode={listenMode}
-					sendWait={sendWait}
-					waitPickerOpen={waitPickerOpen}
-					transcriptVisible={transcriptVisible}
-					muted={muted}
-					onOpenMic={handleOpenMic}
-					onCloseMic={handleCloseMic}
-					onToggleListenMode={handleToggleListenMode}
-					onToggleWaitPicker={() => setWaitPickerOpen((open) => !open)}
-					onInterrupt={handleInterrupt}
-					onToggleTranscript={() => {
-						if (!relayCommand({ type: 'toggle-transcript' })) void toggleTranscript();
-					}}
-					onToggleMute={handleToggleMute}
-				/>
-
-				{devHarness && <VoiceDevHarness theme={theme} actions={actions} />}
 			</div>
 		</>
 	);
