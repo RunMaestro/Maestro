@@ -4,7 +4,9 @@ description: Reports and forms your agents build and put on your screen, in one 
 icon: window-maximize
 ---
 
-An agent can show you more than text. With `maestro-cli modal` it builds a window for the moment: a report with charts and tables, or a form with choices, sliders, and a live preview. You read it or answer it, and it is gone. Nothing is saved to disk.
+An agent can show you more than text. With `maestro-cli modal` it builds a window for the moment: a report with charts and tables, or a form with choices, sliders, and a live preview. You read it or answer it, and it is gone. The modal itself is never saved to disk. An answer sent back to a tab becomes a message in that conversation.
+
+![A release check report built by an agent, under the AGENT-MADE banner](./screenshots/agent-modal-report.png)
 
 Ask for one in plain words: "show me that as a report", "give me a form for the options", "let me tune it with sliders".
 
@@ -22,12 +24,14 @@ An agent modal is not a Maestro screen. Do not enter passwords or keys in one.
 
 ## When it comes up
 
-A modal never covers another modal, and it never comes up while you type or dictate. If one has to wait, or you set it aside, a notice stays on screen until you open it. You can also open the oldest one waiting from:
+A modal never covers another modal, and it never comes up by itself while you type or dictate in Maestro. If one has to wait, or you set it aside, a notice stays on screen until you open the modal or dismiss the notice. A dismissed notice does not close the modal: it still waits. Open the oldest one waiting from:
 
 - Quick Actions (`Cmd+K` / `Ctrl+K`): **Open Waiting Agent Modal**
 - The hamburger menu: **Agent Modals**, with a count
 - A shortcut: **Open Waiting Agent Modal** is unassigned by default. Bind it in **Settings** -> **Shortcuts**.
 - `maestro-cli open agent-modals`
+
+![A form with three choices, a slider, and a switch, built by an agent](./screenshots/agent-modal-form.png)
 
 `Cmd+Enter` / `Ctrl+Enter` sends a form. Your answer goes back to the tab that asked, as a message, unless the agent is waiting for it.
 
@@ -52,6 +56,6 @@ maestro-cli modal list
 maestro-cli modal close tuner
 ```
 
-With `--wait` the command prints the answer and exits `0`. It exits `1` when the modal was dismissed or closed, and `5` when `--timeout` passed. Only you can answer a modal: there is no command for it.
+With `--wait` the command prints the answer and exits `0`. It exits `1` when the modal was dismissed or closed, and `5` when `--timeout` passed. There is no command that answers a modal, and only you can answer one made of blocks. The script in an HTML modal can send an answer by itself, so do not treat an answer from one as proof that you approved something.
 
 The full vocabulary and the style guide agents follow are in one prompt. Read it with `maestro-cli prompts get _agent-modals`, or change it in **Settings** -> **Maestro Prompts**.

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	agentModalAsks,
 	agentModalFooter,
+	agentModalNoticeText,
 	agentModalTakesInput,
 	formatAgentModalAnswer,
 	parseAgentModalCommand,
@@ -113,4 +114,13 @@ it('indents the answer, so a value with a code fence cannot break out of it', ()
 	expect(text).toContain('`go`');
 	const body = text.split('\n').slice(2);
 	expect(body.every((line) => line.startsWith('    '))).toBe(true);
+});
+
+describe('agentModalNoticeText', () => {
+	it('does not put a period after a title that ends its own sentence', () => {
+		expect(agentModalNoticeText('Release check')).toBe('Release check. Click to open it.');
+		expect(agentModalNoticeText('How should it ship?')).toBe(
+			'How should it ship? Click to open it.'
+		);
+	});
 });
