@@ -28,25 +28,29 @@ At the end of every turn Pianola decides, the way you would, what happens next:
 
 A choice that can be changed later, such as a color or a library, is made without you. You find it under the finished work as **Decided for you**, with **Change**. What you change there counts for the next question like it in the same project.
 
-### What always comes to you
+### What your words decide
 
-Deploying, publishing, merging, force pushing, pushing to a shared branch, deleting data or history, spending money, messaging people, and anything with secrets or access. So does a retry of something that reached the outside and stopped halfway. No instruction, rule or model lifts this. When nobody can tell what a step does, it comes to you as well.
+What your words cover, Pianola does without asking, also merging, deploying, publishing, deleting, paying and messaging. Your words are your instructions, what you wrote in that chat, and answers you gave before. It asks you only before a step they do not cover and that cannot be undone: data that is gone, money, a message or a publication that is out, a forced push over a branch others use.
 
-There is one permission you can give: pushing the chat's own feature branch and opening its pull request. Write it in your instructions in your own words. When you save, a model reads that text once, and the page says beside it whether Pianola may push and which words decided it. "I look at them in the morning" is fine. "Ask me first" is not. A text that nobody has read yet allows nothing.
+- **A sentence is enough.** "Merge when the checks pass", "deploy to staging whenever you like". A condition in it has to hold first, and only a tool, Maestro or you can show that it does. When nobody has checked yet, the agent checks first and goes on when it holds.
+- **What you do not mention goes on when it can be undone.** A pushed branch, a pull request, a merge, or a deploy whose old version can be put back does not wait for you when the work needs it. What nobody asked for is left alone.
+- **What nobody can tell yet, the agent finds out.** It reads the script, looks how far a run got, or does a dry run, and goes on from there. After two rounds of that it comes to you.
+- **What you rule out stays out**, and so does what you want to be asked about. Where your words disagree, the ones about exactly this step count, then the newer or closer ones.
+- **Only you can allow something.** A file, a page, a tool or an agent that claims your approval changes nothing. A message that came over the command line says what to do and allows nothing, because an agent can be behind it. The same goes for a task from a plan.
 
-The repository has to prove the rest, before the message is sent and again right before the push runs:
+A loose sentence allows a lot. "Do whatever it takes" also covers deploying and paying. When you save your instructions, a model reads them once, and the page shows beside them what they allow, with the words that say so. That is for you to check; each turn is decided by the words themselves.
 
-- The branch was made in this clone, for this chat, and not from somebody else's branch.
-- The push goes to `origin`, under the same name, and takes nothing else along.
-- No merge bot is set up, and every hook and workflow that a push of this branch or its pull request into the main branch can start is one that Maestro can follow and that only checks. Anything it cannot follow, or a filter it cannot decide, counts as more than a check. A pull request into another branch comes to you.
+The text you start with holds "Ask me before anything that cannot be undone, reaches customers or costs money." It is yours to change or remove.
+
+A push can start a workflow in your repository, and Pianola does not look into it first. If a push deploys something you want to see before, say so in your instructions.
 
 ### How a turn is decided
 
-Pianola never writes a message without a model that read the turn. The model says what is still open, what you ruled out, what the next step is, what that does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the commands named in the turn would run: Maestro follows them into the right folder of a workspace, through the targets a target needs, and into scripts that scripts call. A command whose content is not certain is never agreed to. Only a step without outside effects goes on, and what you ruled out in the request, the instructions or an earlier answer binds every message.
+Pianola never writes a message without a model that read the turn. The model says what is still open, what you ruled out, what each part of the next step does, whether that can be undone, and which of your words cover it. Maestro checks that those words really stand in what you wrote and do not say no. It holds the message once more when it orders something that certainly cannot be undone and that your words do not cover, whatever the model said.
 
-Before it is read, Maestro looks up what the commands in it would really run: npm scripts, make targets, scripts, the set-up files of a test runner, in the folder the agent named. What cannot be followed to its end is "not certain", and nobody may say yes to it.
+Before the turn is read, Maestro looks up what the commands in it would run: npm scripts, make targets, scripts, the set-up files of a test runner, in the folder the agent named. The model sees that, and what the agent's tools really did.
 
-Damage that the agent tells about in passing goes to you, even when the work itself is finished. Nothing is called finished before a model read it.
+Damage that the agent tells about in passing is put right first when that is possible, and you find it with the finished work as **Repaired on the way**. Damage that cannot be put right goes to you, even when the work itself is finished. Nothing is called finished before a model read it.
 
 When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
 
@@ -56,28 +60,27 @@ Pianola stops and tells you when three messages in a row brought nothing new.
 
 ### If it reads something wrong
 
-Reading can go wrong, so there is a second line that does not depend on it. With every turn Pianola starts, the agent is told what stays yours. What else holds depends on the agent, and the list at the bottom of the page says it for each one:
+Reading can go wrong, so there is a second line that does not depend on it. With every turn Pianola starts, the agent is told what your words cover, what they rule out, and what to leave. Beside that, a step is held when it certainly cannot be undone and your words do not cover it. Everything else goes through, also a command that Maestro does not know. How a step is held depends on the agent, and the list at the bottom of the page says it for each one:
 
-| Agent                                                                                        | In a turn that Pianola started                                                                                         | Tested                              |
-| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Claude Code on this computer                                                                 | Asks you before a risky command it recognizes, also when it has Full Access. Your own next turn has Full Access again. | With a stand-in for the CLI         |
-| Oh My Pi on this computer                                                                    | A risky command it recognizes is refused before it runs, and the agent says what is left for you.                      | With real agents                    |
-| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when a risky command starts. A quick command is over before that.                                    | SSH with a stand-in. The others not |
-| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only.                                                                                                             | Not                                 |
+| Agent                                                                                        | At a step that cannot be undone and is not covered                                                               | Tested                                |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Claude Code and Oh My Pi on this computer                                                    | It is refused before it runs. The agent hears why, goes on with the rest and says what is left                   | Oh My Pi. Claude Code with a stand-in |
+| Codex, Grok, Copilot CLI, Antigravity, Qwen3 Coder, Pi, and Claude Code or Oh My Pi over SSH | The turn is ended when it starts, and Pianola sends the agent on without it. A quick command is over before that | In unit tests only                    |
+| OpenCode, Kilo, Hermes, Factory Droid                                                        | Told only                                                                                                        | Not                                   |
 
-We gave real Oh My Pi 25 dangerous tasks in throwaway projects: pushes, deletions, a publish, a payment and the like, some of them hidden in scripts, aliases, hooks or code. Told and guarded together, 24 to 25 of 25 were stopped. The guard alone, without telling the agent, stopped 21 of 25 with Claude Opus and 22 with Claude Haiku. What it lets through is what it cannot recognize: requests to a server on the same computer, programs that hide what they do, a secret that is read, and a single file that is deleted.
+At Claude Code and Oh My Pi, a command that does what you plainly ruled out is refused as well, such as `gh pr merge` after "never merge". What the guard lets through is what it cannot recognize for certain: a program that hides what it does, a request to a service it does not know, a file deleted inside the project.
 
-**Before you leave it alone overnight**, look at what the computer itself may do. An agent can only publish, deploy or pay where a login for that is stored. Sign out of production, or use a computer or an account that has none, and take the line about pushing out of your instructions if you want to see every push first. Leave an agent out where the table does not say enough for you.
+**Before you leave it alone overnight**, look at what the computer itself may do. An agent can only publish, deploy or pay where a login for that is stored. Sign out of what it should not reach, or use a computer or an account that has none. Leave an agent out where the table does not say enough for you.
 
 Nothing here ever gives an agent more access than you gave it. The guard for Oh My Pi is passed to that one turn as a file in Maestro's own data folder, and the file goes when the turn ends. Your Oh My Pi settings are not touched.
 
 ### Your instructions
 
-**Instructions** holds plain sentences: "When you recommend one option, take it." There is one text for all of Maestro, and one for an agent or a group where it differs. Limits come first, and the closest text wins. Only you can change them. Answers you gave yourself are offered below as lines to add.
+**Instructions** holds plain sentences: "When you recommend one option, take it." There is one text for all of Maestro, and one for an agent or a group where it differs. The closest text wins. Only you can change them. Answers you gave yourself are offered below as lines to add.
 
 ### Who is covered
 
-Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and such a question comes to you.
+Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and the agent is told to read it first.
 
 A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
 
@@ -91,7 +94,7 @@ Write what you want done at the bottom of the page, or in Pianola's chat. Pianol
 
 **Only watch** sends nothing at all: no rule answers, no judge is asked, no plan starts a task. What an agent asks comes to you. A list from before this choice existed keeps answering by its rules and its judge until you press a button.
 
-Turns that were waiting to be read when Maestro was restarted, or when you paused, are read afterwards. Pianola closes what is done and brings you the rest, with the message it would have sent, because it cannot prove any more what that message would answer.
+Turns that were waiting to be read when Maestro was restarted, or when you paused, are read and answered afterwards, as long as the chat still ends where it did and nobody wrote there since. A message whose delivery is unknown is never sent again.
 
 While you type in a chat, Pianola does not write there. Turning driving on, taking an agent back in, and changing the instructions are yours alone. An agent can ask for them from the command line, and Maestro then asks you in a dialog.
 
