@@ -690,6 +690,41 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(service.resumeBridgeClient(epoch, 0, 'session-a', true)).toEqual([]);
 	});
 
+	describe('broadcastStoredTabs (#2462, CodeRabbit on #2470)', () => {
+		const rows = () => [{ id: 'session-a', aiTabs: [], activeTabId: 't1' }];
+
+		it('reaches every client but a web-desktop window, live and on replay', () => {
+			const phone = createMockClient('phone', { subscribedSessionId: 'session-a' });
+			const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+			const bridge = { ...createMockClient('bridge'), bridgeClient: true };
+			for (const client of [phone, cli, bridge]) clients.set(client.id, client);
+			service.broadcastStoredTabs(rows);
+
+			for (const client of [phone, cli]) {
+				expect(vi.mocked(client.socket.send).mock.calls).toEqual([
+					[expect.stringContaining('"type":"tabs_changed"')],
+				]);
+			}
+			expect(bridge.socket.send).not.toHaveBeenCalled();
+			const epoch = service.bridgeEpoch;
+			expect(service.resumeBridgeClient(epoch, 0, 'session-a')).toHaveLength(1);
+			expect(service.resumeBridgeClient(epoch, 0, undefined, false, false, true)).toEqual([]);
+		});
+
+		it('refuses the resume of a phone that missed a change while only a web-desktop window was open', () => {
+			clients.set('bridge', { ...createMockClient('bridge'), bridgeClient: true });
+			const lastSeq = service.getBridgeSeq();
+			const read = vi.fn(rows);
+			service.broadcastStoredTabs(read);
+
+			expect(read).not.toHaveBeenCalled();
+			const epoch = service.bridgeEpoch;
+			expect(service.resumeBridgeClient(epoch, lastSeq, 'session-a')).toBeNull();
+			// The window has the change from `sessions:lifecycleSync`, so its own resume still holds.
+			expect(service.resumeBridgeClient(epoch, lastSeq, undefined, false, false, true)).toEqual([]);
+		});
+	});
+
 	// Parity M28: a client that reads queue changes gets the change frame, any other CLI client the
 	// whole one, live and on replay; a browser gets neither.
 	it('sends each queue frame to its audience of CLI clients only, live and on replay, and counts them (M28)', () => {

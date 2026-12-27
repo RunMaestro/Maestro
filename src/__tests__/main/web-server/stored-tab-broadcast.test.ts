@@ -15,9 +15,8 @@ const agent = (id: string, extra: Partial<StoredTabAgent> = {}): StoredTabAgent 
 
 describe('broadcastStoredTabChanges', () => {
 	const broadcastStoredTabs = vi.fn();
-	const server = (live = false, clients = true) => ({
+	const server = (live = false) => ({
 		isLanAccessible: () => live,
-		hasNonBridgeClients: () => clients,
 		broadcastStoredTabs,
 	});
 	const sentIds = () => broadcastStoredTabs.mock.calls.map(([ids]) => [...ids]);
@@ -30,6 +29,7 @@ describe('broadcastStoredTabChanges', () => {
 		['a rename', { aiTabs: [{ id: 't1', name: 'Two' }] }],
 		['a star', { aiTabs: [{ id: 't1', name: 'One', starred: true }] }],
 		['another active tab', { activeTabId: 't2' }],
+		['a deleted message', { aiTabs: [{ id: 't1', name: 'One', deletedEntryIds: ['m1', 'm2'] }] }],
 	])('sends only the agent with %s', (_label, change) => {
 		broadcastStoredTabChanges(
 			server(),
@@ -59,7 +59,6 @@ describe('broadcastStoredTabChanges', () => {
 
 	it.each([
 		['Live Mode is on, when the renderer sends it', server(true)],
-		['no client reads it', server(false, false)],
 		['there is no server', null],
 	])('stays silent while %s', (_label, target) => {
 		broadcastStoredTabChanges(target, [agent('a1')], [agent('a1', { aiTabs: [] })]);

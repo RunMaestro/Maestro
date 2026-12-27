@@ -143,6 +143,25 @@ describe('broadcastDesktopQueueChanges (M23, M28)', () => {
 		expect(broadcastToCliClients).not.toHaveBeenCalled();
 	});
 
+	it('sends the agent subscribers a later change while a CLI client still waits on an image (CodeRabbit on #2470)', async () => {
+		let finishRead = (): void => {};
+		withQueueItemImages.mockImplementationOnce(
+			(items) => new Promise((resolve) => (finishRead = () => resolve(items as never)))
+		);
+		const first = [{ id: 'a1', executionQueue: [message('q1', { images: ['ref'] })] }];
+		broadcastDesktopQueueChanges(server(1), [{ id: 'a1', executionQueue: [] }], first);
+		broadcastDesktopQueueChanges(server(1), first, [{ id: 'a1', executionQueue: [] }]);
+		await settled();
+		expect(broadcastToTypedSubscribers.mock.calls.map(([, frame]) => frame.items)).toEqual([
+			[message('q1')],
+			[],
+		]);
+		expect(broadcastToCliClients).not.toHaveBeenCalled();
+		finishRead();
+		await settled();
+		expect(broadcastToCliClients).toHaveBeenCalledTimes(2);
+	});
+
 	it('keeps a change for a phone that resumes, and refuses the resume once the grace window is over (CodeRabbit on #2470)', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {

@@ -3,10 +3,12 @@
  * renderer sends the frame (`useRemoteIntegration`): it alone knows a live tab's state and an
  * explicit desktop selection. With Live Mode off the renderer stays silent, but a paired device
  * and `maestro-cli` still hold sockets on this server, so main sends the inventory when a write of
- * the stored agents changes it, as it does for `session_added` and `session_state_change`.
+ * the stored agents changes it, as it does for `session_added` and `session_state_change`. A
+ * web-desktop window is left out: the same write reaches it as `sessions:lifecycleSync`.
  */
 
 import { canonicalJson } from '../../shared/canonicalJson';
+import { readDeletedEntryIds } from '../../shared/messageDeletion';
 
 /** The fields of a stored agent the comparison reads. */
 export interface StoredTabAgent {
@@ -18,6 +20,7 @@ export interface StoredTabAgent {
 		starred?: boolean;
 		hasUnread?: boolean;
 		hidden?: boolean;
+		deletedEntryIds?: string[];
 	}>;
 }
 
@@ -25,12 +28,17 @@ export interface StoredTabAgent {
 export interface StoredTabBroadcaster {
 	/** Listening on the LAN, which is what Live Mode is: the renderer broadcasts tabs then. */
 	isLanAccessible(): boolean;
-	hasNonBridgeClients(): boolean;
-	/** Send these agents' tabs, as `get_sessions` reports them. */
+	/**
+	 * Send these agents' tabs, as `get_sessions` reports them. With no client to read them it
+	 * records the skip, so a client back too late reads the tabs again.
+	 */
 	broadcastStoredTabs(sessionIds: ReadonlySet<string>): void;
 }
 
-/** What a tab list draws. Drafts, usage and turn state change far more often and are left out. */
+/**
+ * What a client draws from the tab list, with the messages a delete removed. Drafts, usage and turn
+ * state change far more often and are left out.
+ */
 function tabInventoryKey(agent: StoredTabAgent): string {
 	return canonicalJson([
 		agent.activeTabId ?? '',
@@ -41,6 +49,7 @@ function tabInventoryKey(agent: StoredTabAgent): string {
 			tab.starred === true,
 			tab.hasUnread === true,
 			tab.hidden === true,
+			readDeletedEntryIds(tab.deletedEntryIds),
 		]),
 	]);
 }
@@ -51,7 +60,7 @@ export function broadcastStoredTabChanges(
 	previous: readonly StoredTabAgent[],
 	next: readonly StoredTabAgent[]
 ): void {
-	if (!server || server.isLanAccessible() || !server.hasNonBridgeClients()) return;
+	if (!server || server.isLanAccessible()) return;
 	const before = new Map(previous.map((agent) => [agent.id, agent]));
 	const changed = new Set<string>();
 	for (const agent of next) {

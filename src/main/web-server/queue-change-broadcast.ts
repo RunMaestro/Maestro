@@ -110,8 +110,8 @@ async function changesFrames(
  * ride as data URLs, as a client's queue read asks for them, so a hosted queued card keeps drawing
  * them: once per item for a client that reads changes, on every frame for one that does not.
  *
- * The typed frames go first, so an image that cannot be read never costs a phone its frame, and
- * they go with no socket open too: the broadcast service keeps them for a phone that resumes, or
+ * The typed frames go at once, outside `frameOrder`, so no image read delays them or costs a phone
+ * its frame, and they go with no socket open too: the broadcast service keeps them for a phone that resumes, or
  * records that it skipped them, so a phone back too late reads the queue again.
  */
 export function broadcastDesktopQueueChanges(
@@ -137,18 +137,18 @@ export function broadcastDesktopQueueChanges(
 		}));
 		if (change.unnamedExit) frames.push({ namesExits: false });
 		else if (frames.length === 0) frames.push({ namesExits: true });
+		const named = frames.map((frame) => ({
+			type: 'queue_changed',
+			sessionId: change.agentId,
+			...(frame.namesExits ? { namesExits: true } : {}),
+			...(frame.exit ? { exit: frame.exit } : {}),
+		}));
+		const withoutImages = change.items.map(({ images: _images, ...item }) => item);
+		for (const frame of named) {
+			server.broadcastToTypedSubscribers(change.agentId, { ...frame, items: withoutImages });
+		}
 		void frameOrder
 			.enqueue(change.agentId, async () => {
-				const named = frames.map((frame) => ({
-					type: 'queue_changed',
-					sessionId: change.agentId,
-					...(frame.namesExits ? { namesExits: true } : {}),
-					...(frame.exit ? { exit: frame.exit } : {}),
-				}));
-				const withoutImages = change.items.map(({ images: _images, ...item }) => item);
-				for (const frame of named) {
-					server.broadcastToTypedSubscribers(change.agentId, { ...frame, items: withoutImages });
-				}
 				const counts = server.getCliClientCounts();
 				const toWhole = counts['whole-queue'] > 0;
 				const toChanges = counts['queue-changes'] > 0;

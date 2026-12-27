@@ -1262,10 +1262,10 @@ export class WebServer {
 
 	/** Broadcast these agents' tabs as `get_sessions` reports them (`broadcastStoredTabChanges()`). */
 	broadcastStoredTabs(sessionIds: ReadonlySet<string>): void {
-		for (const session of this.callbackRegistry.call('getSessions')) {
-			if (!sessionIds.has(session.id)) continue;
-			this.broadcastTabsChange(session.id, session.aiTabs ?? [], session.activeTabId ?? '');
-		}
+		this.liveStateRevision++;
+		this.broadcastService.broadcastStoredTabs(() =>
+			this.callbackRegistry.call('getSessions').filter((session) => sessionIds.has(session.id))
+		);
 	}
 
 	requestNewTab(sessionId: string, background?: boolean): Promise<{ tabId: string } | null> {
