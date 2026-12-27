@@ -73,6 +73,16 @@ class FakeSocket implements RealtimeSocket {
 		this.emit('message', JSON.stringify(payload));
 	}
 
+	/** One utterance committed and transcribed, as the API reports it. */
+	hear(itemId: string, transcript: string): void {
+		this.server({ type: 'input_audio_buffer.committed', item_id: itemId });
+		this.server({
+			type: 'conversation.item.input_audio_transcription.completed',
+			item_id: itemId,
+			transcript,
+		});
+	}
+
 	/** Start the newest requested response, as the API does, and return its id. */
 	begin(): string {
 		const request = this.sentOfType('response.create').at(-1)!.response as {
@@ -277,7 +287,7 @@ describe('RealtimeVoiceAdapter', () => {
 
 	it('reads a decision the model wrote as text, and points it at the audio it heard', async () => {
 		const adapter = await startAdapter();
-		socket.server({ type: 'input_audio_buffer.committed', item_id: 'item-1' });
+		socket.hear('item-1', 'ask backend about auth');
 
 		const routing = adapter.route('ask backend about auth', {
 			roster: ROSTER,
@@ -451,6 +461,49 @@ describe('RealtimeVoiceAdapter', () => {
 
 		await adapter.flush();
 		expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(1);
+	});
+
+	it('keeps speech the session turned away or took back from the next decision', async () => {
+		const adapter = await startAdapter({
+			onPartial: () => {},
+			onFinal: (text) => text !== 'a talk across the room',
+			onError: () => {},
+		});
+		const routedItems = async () => {
+			const routing = adapter.route('ask backend', {
+				roster: ROSTER,
+				scope: { kind: 'conductor' },
+			});
+			socket.finish(socket.begin());
+			await routing;
+			const request = socket.sentOfType('response.create').at(-1)?.response as {
+				input: Array<{ type: string; id?: string }>;
+			};
+			return request.input.filter((item) => item.type === 'item_reference').map((item) => item.id);
+		};
+
+		socket.hear('room', 'a talk across the room');
+		socket.hear('asked', 'ask backend');
+		expect(await routedItems()).toEqual(['asked']);
+
+		socket.hear('taken-back', 'ask frontend');
+		adapter.discard('heard');
+		socket.hear('asked-again', 'ask backend');
+		expect(await routedItems()).toEqual(['asked-again']);
+	});
+
+	it('clears a half-said utterance here and on the server when the microphone shuts', async () => {
+		const adapter = await startAdapter();
+		adapter.feed(new Int16Array(3200), { speech: true });
+		adapter.discard('all');
+		expect(socket.sentOfType('input_audio_buffer.clear')).toHaveLength(1);
+
+		// Nothing is left to commit, and the next utterance starts from its own audio.
+		await adapter.flush();
+		expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(0);
+		adapter.feed(new Int16Array(1600), { speech: true });
+		const next = socket.sentOfType('input_audio_buffer.append').at(-1);
+		expect(Buffer.from(String(next?.audio), 'base64').byteLength).toBe(0.1 * 24_000 * 2);
 	});
 
 	it('reconnects when an old connection ends, and keeps what was said meanwhile', async () => {

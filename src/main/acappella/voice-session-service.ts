@@ -1942,7 +1942,7 @@ export class VoiceSessionService {
 				const admitted = this.admitSpeech(rawText, true);
 				if (!admitted) {
 					this.partialInFlight = false;
-					return;
+					return false;
 				}
 				const text = admitted.text;
 				// The phrase said over a reply is talking over it, the same as speech
@@ -1957,7 +1957,7 @@ export class VoiceSessionService {
 						`Final transcript ignored in state '${this.state}' (${text.length} chars)`,
 						LOG_CONTEXT
 					);
-					return;
+					return false;
 				}
 				// Composed only for a recogniser that listens to a room. A text-in
 				// provider's utterance was already delimited by whoever typed it and
@@ -2486,7 +2486,7 @@ export class VoiceSessionService {
 		this.speechActive = false;
 		if (!options.send) this.partialInFlight = false;
 		if (options.send) this.composer.armImmediateSettle();
-		else this.composer.cancel();
+		else this.dropOpenThought();
 		this.manualListenPaused = true;
 		this.refreshListeningGate();
 		return true;
@@ -2854,6 +2854,7 @@ export class VoiceSessionService {
 			case 'drop':
 				// `drop`, not `cancel`: a push-to-talk key still down keeps its hold.
 				this.composer.drop();
+				this.providers.stt.discard?.('heard');
 				// Clears the held partial and its countdown on every HUD.
 				this.emit('partial-transcript', { text: '', stability: 1 });
 				// On this computer's screen only for its own turn, as the tick is: a
@@ -3015,9 +3016,15 @@ export class VoiceSessionService {
 		if (busy && !this.listenPaused) {
 			this.speechActive = false;
 			this.partialInFlight = false;
-			this.composer.cancel();
+			this.dropOpenThought();
 		}
 		this.announceListenGate(paused);
+	}
+
+	/** The microphone shuts mid-sentence: the words go, and the audio behind them. */
+	private dropOpenThought(): void {
+		this.composer.cancel();
+		this.providers.stt.discard?.('all');
 	}
 
 	/** Apply the gate and tell every client, when either half of it moved. */

@@ -1887,6 +1887,24 @@ describe('VoiceSessionService listen modes', () => {
 		});
 	});
 
+	it('tells the recogniser which words it did not take, and when a sentence was dropped', async () => {
+		const { h, final } = modeHarness('hands-free');
+		const discard = vi.fn();
+		Object.assign(h.stt, { discard });
+		await start(h);
+
+		h.service.setListenMode('wake-word');
+		expect(final('a talk across the room')).toBe(false);
+		expect(final('Hey Jarvis')).not.toBe(false);
+
+		// A release sends what was said, so its audio has to stay.
+		h.service.setListening(false, { send: true });
+		expect(discard).not.toHaveBeenCalled();
+		h.service.setListening(true);
+		h.service.setListening(false);
+		expect(discard).toHaveBeenCalledWith('all');
+	});
+
 	it('wakes on the phrase alone and takes the next thing said', async () => {
 		const { h, operate, final, lastListenMode } = modeHarness('hands-free');
 		await start(h);

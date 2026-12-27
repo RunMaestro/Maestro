@@ -254,7 +254,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 	private partials = new Map<string, string>();
 	/** The utterances the next route decision is about, by conversation item. */
 	private heardItems: string[] = [];
-	/** True once a decision read {@link heardItems}, so the next commit starts afresh. */
+	/** True once a decision read {@link heardItems}, so the next utterance starts afresh. */
 	private heardItemsRouted = false;
 
 	/** Responses in flight, by the request token echoed in their metadata. */
@@ -329,6 +329,15 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		const long = this.appended >= MIN_COMMIT_SAMPLES;
 		this.appended = 0;
 		this.send({ type: long ? 'input_audio_buffer.commit' : 'input_audio_buffer.clear' });
+	}
+
+	/** Keep what the session dropped away from the model: here and on the server. */
+	discard(what: 'heard' | 'all'): void {
+		this.heardItems = [];
+		if (what === 'heard') return;
+		const onServer = this.appended > 0;
+		this.resetAudio();
+		if (onServer) this.send({ type: 'input_audio_buffer.clear' });
 	}
 
 	async stop(): Promise<void> {
@@ -606,13 +615,6 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 
 		switch (event.type) {
-			case 'input_audio_buffer.committed':
-				if (!event.item_id) return;
-				if (this.heardItemsRouted) this.heardItems = [];
-				this.heardItemsRouted = false;
-				this.heardItems.push(event.item_id);
-				return;
-
 			case 'conversation.item.input_audio_transcription.delta': {
 				if (!event.delta || !event.item_id) return;
 				// The callback takes the whole hypothesis, not the piece that arrived.
@@ -624,7 +626,7 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 
 			case 'conversation.item.input_audio_transcription.completed':
 				if (event.item_id) this.partials.delete(event.item_id);
-				if (event.transcript?.trim()) this.callbacks?.onFinal(event.transcript.trim(), 1);
+				if (event.transcript?.trim()) this.takeFinal(event.transcript.trim(), event.item_id);
 				return;
 
 			case 'conversation.item.input_audio_transcription.failed':
@@ -719,6 +721,21 @@ export class RealtimeVoiceAdapter implements SttProvider, TtsProvider, BrainProv
 		}
 		logger.info('Realtime connection ended; reconnecting', LOG_CONTEXT);
 		this.connect().catch((error: Error) => this.callbacks?.onError(error));
+	}
+
+	/**
+	 * Hand a transcript to the session. Its audio is there for the next decision
+	 * only when the session takes the words: speech the wake gate turned away must
+	 * not reach the router as sound.
+	 */
+	private takeFinal(transcript: string, itemId: string | undefined): void {
+		if (this.heardItemsRouted) this.heardItems = [];
+		this.heardItemsRouted = false;
+		// Listed first: the session may route before this call returns.
+		if (itemId) this.heardItems.push(itemId);
+		if (this.callbacks?.onFinal(transcript, 1) === false) {
+			this.heardItems = this.heardItems.filter((id) => id !== itemId);
+		}
 	}
 
 	private resetAudio(): void {

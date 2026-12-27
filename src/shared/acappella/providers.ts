@@ -71,7 +71,12 @@ export interface SttFeedHint {
 export interface SttCallbacks {
 	/** `text` is the full hypothesis so far, not a delta. `stability` is 0 to 1. */
 	onPartial(text: string, stability: number): void;
-	onFinal(text: string, confidence: number, durationMs?: number): void;
+	/**
+	 * Returns false when the session did not take the words (asleep in Wake word
+	 * mode, or not listening). A provider that also gives a model the AUDIO must
+	 * then keep that utterance from it.
+	 */
+	onFinal(text: string, confidence: number, durationMs?: number): boolean | void;
 	/** Known, classified failures only. Anything else should throw and reach Sentry. */
 	onError(error: Error): void;
 }
@@ -128,6 +133,13 @@ export interface SttProvider extends VoiceProviderInfo {
 	 * endpoint omits it, and its utterances end on the detector's silence alone.
 	 */
 	peek?(): Promise<string | null>;
+	/**
+	 * The session dropped what it was told: `heard` is the finished utterances it
+	 * had taken ("scratch that"), `all` is those and the one being said now (the
+	 * microphone was shut mid-sentence). Only a provider that keeps audio past its
+	 * transcript, or on a server, needs it.
+	 */
+	discard?(what: 'heard' | 'all'): void;
 	stop(): Promise<void>;
 	/**
 	 * Text-in seam for providers with no audio path: the dev harness, and a
