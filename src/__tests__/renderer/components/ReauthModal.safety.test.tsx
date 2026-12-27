@@ -108,6 +108,31 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
 	});
 
+	it('asks again when the open dialog turns to another agent', async () => {
+		const dialog = (session: Session) => (
+			<LayerStackProvider>
+				<ReauthModal
+					theme={mockTheme}
+					outage={createOutage()}
+					session={session}
+					onClose={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+		const { rerender } = rtlRender(
+			dialog(createMockSession({ id: 'sess-1', toolType: 'claude-code' }))
+		);
+		await flushSpawn();
+		fireEvent.click(screen.getByTestId('reauth-sign-in'));
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+
+		rerender(dialog(createMockSession({ id: 'sess-2', toolType: 'claude-code' })));
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-sign-in')).toBeTruthy();
+		expect(mockSpawnTerminalTab).toHaveBeenCalledTimes(1);
+	});
+
 	it('kills the login shell when the modal unmounts so no orphan PTY leaks', async () => {
 		const session = createMockSession({ id: 'sess-1' });
 		const { unmount } = openLogin(session);
