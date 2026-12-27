@@ -680,7 +680,8 @@ function QueuedItemRow({
 	const sender = item.originHost !== thisComputer ? item.originHost : undefined;
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
-	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const isHeldLocally = useIsHeldRetryItem(item.id);
+	const isHeldForRetry = isHeldLocally || !!item.hostHeldForRetry;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	// A dispatch callback that reached a busy tab waits here like any message, but
 	// it is the same `[Maestro dispatch callback]` text the transcript draws as a

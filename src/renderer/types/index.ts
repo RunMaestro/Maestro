@@ -637,6 +637,8 @@ export interface QueuedItem {
 	 * never run here. Remove and Hold / Resume act on the host.
 	 */
 	hostQueued?: boolean;
+	/** The host queue item is a failed turn its host sends again by itself: no second copy. */
+	hostHeldForRetry?: boolean;
 	/**
 	 * A host queue item whose images this window does not hold yet: an older desktop host said they
 	 * were unchanged (`imagesKept`) before this window read them (M28). Its card draws none, so an

@@ -792,6 +792,7 @@ function sameQueue(a: readonly QueuedItem[], b: readonly QueuedItem[]): boolean 
 				item.tabId === other.tabId &&
 				item.originHost === other.originHost &&
 				item.hostImagesPending === other.hostImagesPending &&
+				item.hostHeldForRetry === other.hostHeldForRetry &&
 				sameImages(item.images, other.images) &&
 				canonicalJson(item.turnSettings ?? null) === canonicalJson(other.turnSettings ?? null)
 			);
@@ -1279,9 +1280,18 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		if (activeTabId !== session.activeTabId) changed = true;
 	}
 
-	const hostQueue = (input.queue ?? []).map(
-		(item): QueuedItem => ({ ...mirrorQueuedItem(item), hostQueued: true })
+	// The host parks a failed turn at the head of its tab's queue until its retry sends it.
+	const awaitingHeld = new Set(
+		(agent.aiTabs ?? []).filter((tab) => tab.retryPending).map((tab) => tab.id)
 	);
+	const hostQueue = (input.queue ?? []).map((item): QueuedItem => {
+		const held = !item.paused && awaitingHeld.delete(item.tabId);
+		return {
+			...mirrorQueuedItem(item),
+			hostQueued: true,
+			...(held ? { hostHeldForRetry: true } : {}),
+		};
+	});
 	const localQueue = session.executionQueue ?? [];
 	const ownQueue = localQueue.filter((item) => !item.hostQueued);
 	const executionQueue = [...ownQueue, ...hostQueue];

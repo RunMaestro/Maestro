@@ -71,7 +71,7 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from './sessionStore';
-import { noteBlockedTabDispatched } from './authOutageStore';
+import { noteBlockedTabDispatched, sharesProviderAccount } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
@@ -1415,18 +1415,69 @@ export function retryConnectionOutagesNow(
 	sessionIds: ReadonlySet<string>,
 	except?: (sessionId: string, tabId: string) => boolean
 ): number {
-	if (sessionIds.size === 0) return 0;
+	const fired = fireScheduledRetries(
+		'connection',
+		(entry) => sessionIds.has(entry.sessionId) && !except?.(entry.sessionId, entry.tabId)
+	);
+	if (fired > 0) logger.info('[retry] Link is back; retrying now', undefined, { fired });
+	return fired;
+}
+
+/** Fire every `'scheduled'` retry whose outage has `cause` and that `matches`. Returns how many. */
+function fireScheduledRetries(cause: OutageCause, matches: (entry: RetryEntry) => boolean): number {
 	const { retries, outages } = useRetryStore.getState();
 	let fired = 0;
 	for (const entry of Object.values(retries)) {
-		if (!sessionIds.has(entry.sessionId) || entry.status !== 'scheduled') continue;
-		if (outages[entry.outageId]?.cause !== 'connection') continue;
-		if (except?.(entry.sessionId, entry.tabId)) continue;
+		if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
+		if (!matches(entry)) continue;
 		retryNow(entry.sessionId, entry.tabId);
 		fired += 1;
 	}
-	if (fired > 0) logger.info('[retry] Link is back; retrying now', undefined, { fired });
 	return fired;
+}
+
+/**
+ * Fire every `'scheduled'` startup-failure retry on `sessionIds` now that their account signed in.
+ * An ended login that maestro-p cannot name fails as a startup timeout, so its message would
+ * otherwise wait out a backoff of up to 30 minutes after the login that fixed it.
+ */
+export function retryStartupOutagesNow(sessionIds: ReadonlySet<string>): number {
+	const fired = fireScheduledRetries('startup', (entry) => sessionIds.has(entry.sessionId));
+	if (fired > 0) logger.info('[retry] Signed in; retrying now', undefined, { fired });
+	return fired;
+}
+
+/** Outages a working turn already fired early: one that fails again keeps to its backoff. */
+const firedByWorkingTurn = new Set<string>();
+
+/**
+ * A turn on `sessionId` is producing output, so its account can start turns again: fire the
+ * startup-failure retries that wait on the same account. This is how a sign-in made outside
+ * Maestro's dialog (a terminal, another computer) reaches them. The turn must have begun after the
+ * outage did, because one already running when the login ended proves nothing.
+ */
+function retryStartupOutagesProvenOver(sessionId: string, tabId: string): void {
+	const { retries, outages } = useRetryStore.getState();
+	const waiting = Object.values(retries).some(
+		(entry) =>
+			entry.status === 'scheduled' &&
+			outages[entry.outageId]?.cause === 'startup' &&
+			!firedByWorkingTurn.has(entry.outageId)
+	);
+	if (!waiting) return;
+	const working = getSessionById(sessionId);
+	const turnStartedAt = getSessionAiTab(sessionId, tabId)?.thinkingStartTime;
+	if (!working || !turnStartedAt) return;
+	const fired = fireScheduledRetries('startup', (entry) => {
+		if (firedByWorkingTurn.has(entry.outageId) || turnStartedAt <= entry.startedAt) return false;
+		const blocked = getSessionById(entry.sessionId);
+		if (!blocked || !sharesProviderAccount(working, blocked)) return false;
+		firedByWorkingTurn.add(entry.outageId);
+		return true;
+	});
+	if (fired > 0) {
+		logger.info('[retry] Another turn on the account works; retrying now', undefined, { fired });
+	}
 }
 
 /** Tab's most recent user message text, used only to tell the user what could not be replayed. */
@@ -1739,9 +1790,13 @@ export function clearRetryIfSettled(sessionId: string, tabId: string): void {
 	recoverInFlightRetry(sessionId, tabId, 'Resend settled; clearing retry');
 }
 
-/** Mark an `'in-flight'` retry recovered immediately when model output or tool calls arrive. */
+/**
+ * Model output or a tool call arrived on this tab: mark its `'in-flight'` retry recovered, and let
+ * the retries that wait on the same account go.
+ */
 export function noteRetryProgress(sessionId: string, tabId: string): void {
 	recoverInFlightRetry(sessionId, tabId, 'Resend is producing output; outage recovered');
+	retryStartupOutagesProvenOver(sessionId, tabId);
 }
 
 /**

@@ -3,7 +3,7 @@ import { AlertCircle, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import type { AgentError, Theme } from '../../types';
 import { getStatusForeground } from '../../../shared/colorContrast';
-import { inlineErrorText, withoutResendAdvice } from '../../../shared/failureScreen';
+import { inlineErrorText, retryingErrorText } from '../../../shared/failureScreen';
 
 interface AgentErrorBannerProps {
 	error: AgentError;
@@ -23,11 +23,7 @@ export const AgentErrorBanner = React.memo(function AgentErrorBanner({
 }: AgentErrorBannerProps) {
 	// A banner is two lines at most. The full message and the agent's last
 	// screen live behind View Details (the agent error modal).
-	const text = inlineErrorText(
-		retrying
-			? `${withoutResendAdvice(error.message)} Maestro is retrying it for you.`
-			: error.message
-	);
+	const text = inlineErrorText(retrying ? retryingErrorText(error.message) : error.message);
 	return (
 		<div
 			className="flex items-center gap-3 px-4 py-2 border-b shrink-0"
