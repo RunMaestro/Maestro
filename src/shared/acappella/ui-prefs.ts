@@ -11,7 +11,6 @@
  * and the tests need to widen a half-written blob without a DOM.
  */
 
-import { SWITCHABLE_VOICE_MODES, type SwitchableVoiceMode } from './voice-mode';
 import { DEFAULT_VOICE_LISTEN_MODE, asVoiceListenMode, type VoiceListenMode } from './listen-mode';
 
 /** Where the user dragged the HUD, in viewport pixels from the top-left. */
@@ -79,11 +78,6 @@ export interface VoiceUiPrefs {
 	listenMode: VoiceListenMode;
 	/** Pause capture while the addressed conversation is working. */
 	holdWhileBusy: boolean;
-	/**
-	 * Mode used by an agent composer's microphone. Explicit scopes stay explicit.
-	 * Conductor by default: the Operator, which drives Maestro and routes work.
-	 */
-	defaultMode: SwitchableVoiceMode;
 	/** Whether live captions float over the workspace during a session. */
 	captionsEnabled: boolean;
 	/**
@@ -111,7 +105,6 @@ export const DEFAULT_VOICE_UI_PREFS: VoiceUiPrefs = {
 	holdWhileBusy: true,
 	// The Operator is the front door: one voice that moves around Maestro and
 	// sends work where it belongs. Agent and Tab mode are opt-in narrowings.
-	defaultMode: 'conductor',
 	captionsEnabled: true,
 	captionsShowYou: false,
 	captionsPosition: 'center',
@@ -138,7 +131,6 @@ export function readVoiceUiPrefs(stored: Record<string, unknown> | undefined): V
 		minimizeBehavior: raw.minimizeBehavior === 'auto-idle' ? 'auto-idle' : 'manual',
 		listenMode: asVoiceListenMode(raw.listenMode),
 		holdWhileBusy: raw.holdWhileBusy !== false,
-		defaultMode: oneOf(SWITCHABLE_VOICE_MODES, raw.defaultMode, DEFAULT_VOICE_UI_PREFS.defaultMode),
 		captionsEnabled: raw.captionsEnabled !== false,
 		captionsShowYou: raw.captionsShowYou === true,
 		captionsPosition: oneOf(

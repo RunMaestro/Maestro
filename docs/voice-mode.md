@@ -764,7 +764,6 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice and Speed** | **Speed** / **Volume**                                                 | 1.00x / 100%                     |
 | **Voice and Speed** | **Background completions**                                             | Auto                             |
 | **Voice session**   | **Hold while busy**                                                    | On                               |
-| **Voice session**   | **Default voice mode**                                                 | Conductor                        |
 | **Voice session**   | **Listening mode** (Open mic, Wake word, Push-to-talk)                 | Open mic                         |
 | **Voice session**   | **Live transcript**                                                    | Off                              |
 | **Voice session**   | **Minimize the HUD**                                                   | Only when I ask                  |

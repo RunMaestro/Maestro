@@ -63,7 +63,6 @@ beforeEach(() => {
 		loaded: true,
 		minimized: false,
 		listenMode: 'hands-free',
-		defaultMode: 'agent',
 	});
 });
 
@@ -87,20 +86,16 @@ describe('with A Cappella off', () => {
 });
 
 describe('with A Cappella on', () => {
-	it.each(['conductor', 'agent', 'tab'] as const)(
-		'opens a session on the focused tab when the default voice mode is %s',
-		async (defaultMode) => {
-			useVoiceUiStore.setState({ defaultMode });
-			const { result } = render(true);
-			expect(result.current.usesACappella).toBe(true);
+	it('opens a session on the focused tab instead of dictating', async () => {
+		const { result } = render(true);
+		expect(result.current.usesACappella).toBe(true);
 
-			await act(async () => result.current.toggle());
+		await act(async () => result.current.toggle());
 
-			expect(window.maestro.voice.start).toHaveBeenCalledTimes(1);
-			expect(window.maestro.voice.start).toHaveBeenCalledWith(TAB_SCOPE);
-			expect(toggleVoiceInput).not.toHaveBeenCalled();
-		}
-	);
+		expect(window.maestro.voice.start).toHaveBeenCalledTimes(1);
+		expect(window.maestro.voice.start).toHaveBeenCalledWith(TAB_SCOPE);
+		expect(toggleVoiceInput).not.toHaveBeenCalled();
+	});
 
 	it.each<[string, VoiceScope]>([
 		['Conductor', { kind: 'conductor' }],
@@ -108,7 +103,6 @@ describe('with A Cappella on', () => {
 		['other-tab', { kind: 'agent', sessionId: 'agent-1', tabId: 'tab-2' }],
 		['document', { kind: 'document', sessionId: 'agent-1', path: 'README.md' }],
 	])('stays unlit during a %s session, and a press moves voice to this tab', async (_, scope) => {
-		useVoiceUiStore.setState({ defaultMode: 'conductor' });
 		useVoiceSessionStore.setState({ state: 'listening', scope });
 		const { result } = render(true);
 		expect(result.current.isListening).toBe(false);

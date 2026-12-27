@@ -45,19 +45,9 @@ const SIZE = { width: 340, height: 160 };
 const VIEWPORT = { width: 1440, height: 900 };
 
 describe('readVoiceUiPrefs', () => {
-	it('defaults busy hold on and sanitizes the startup routing mode', () => {
-		expect(readVoiceUiPrefs({ holdWhileBusy: false, defaultMode: 'tab' })).toMatchObject({
-			holdWhileBusy: false,
-			defaultMode: 'tab',
-		});
-		expect(readVoiceUiPrefs({ holdWhileBusy: 'no', defaultMode: 'group-chat' })).toMatchObject({
-			holdWhileBusy: true,
-			defaultMode: 'conductor',
-		});
-	});
-
-	it('starts in the Operator (Conductor) mode', () => {
-		expect(DEFAULT_VOICE_UI_PREFS.defaultMode).toBe('conductor');
+	it('keeps a stored busy hold and defaults it on otherwise', () => {
+		expect(readVoiceUiPrefs({ holdWhileBusy: false }).holdWhileBusy).toBe(false);
+		expect(readVoiceUiPrefs({ holdWhileBusy: 'no' }).holdWhileBusy).toBe(true);
 	});
 
 	it("keeps the user's own words out of the captions unless asked", () => {

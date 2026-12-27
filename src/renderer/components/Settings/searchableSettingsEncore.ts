@@ -999,7 +999,6 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'hud',
 			'voice hud',
 			'hold while busy',
-			'default voice mode',
 			'listening mode',
 			'listen mode',
 			'open mic',

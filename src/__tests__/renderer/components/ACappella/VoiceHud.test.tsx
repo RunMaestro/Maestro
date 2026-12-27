@@ -1992,7 +1992,6 @@ describe('VoiceHud desktop window', () => {
 				minimizeBehavior: 'manual',
 				listenMode: 'hands-free',
 				holdWhileBusy: true,
-				defaultMode: u.defaultMode,
 				loaded: true,
 				minimized: false,
 				muted: false,

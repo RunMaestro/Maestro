@@ -84,8 +84,6 @@ describe('voiceSettingProblem', () => {
 	});
 
 	it('takes the caption options a script sets, and refuses what the panel cannot show', () => {
-		expect(voiceSettingProblem('ui.defaultMode', 'conductor')).toBeNull();
-		expect(voiceSettingProblem('ui.defaultMode', 'group-chat')).not.toBeNull();
 		expect(voiceSettingProblem('ui.captionsEnabled', false)).toBeNull();
 		expect(voiceSettingProblem('ui.captionsPosition', 'top')).toBeNull();
 		expect(voiceSettingProblem('ui.captionsPosition', 'left')).not.toBeNull();

@@ -24,7 +24,6 @@ import {
 	type VoiceListenMode,
 } from '../../../../shared/acappella/listen-mode';
 import type { TtsVoice } from '../../../../shared/acappella/providers';
-import type { SwitchableVoiceMode } from '../../../../shared/acappella/voice-mode';
 import { useCallback, useEffect, useState } from 'react';
 import { Play, RefreshCw, RotateCcw, Sliders, Subtitles } from 'lucide-react';
 
@@ -489,26 +488,6 @@ export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutp
 						onChange={(value) => void ui.setHoldWhileBusy(value)}
 						clickableRow
 					/>
-					<div>
-						<div className="font-medium mb-1">Default voice mode</div>
-						<p className="text-xs opacity-70 mb-2">
-							Who a composer microphone talks to. Conductor is the Operator: it drives Maestro (go
-							to an agent or tab, next unread, open a panel) and routes work to the right agent. Tab
-							and Agent pin the session to one conversation. The Left Bar voice button always starts
-							the Operator. Group Chat always talks to its moderator.
-						</p>
-						<ToggleButtonGroup
-							theme={theme}
-							value={ui.defaultMode}
-							options={[
-								{ value: 'tab', label: 'Tab' },
-								{ value: 'agent', label: 'Agent' },
-								{ value: 'conductor', label: 'Conductor' },
-							]}
-							disabled={!enabled}
-							onChange={(value) => void ui.setDefaultMode(value as SwitchableVoiceMode)}
-						/>
-					</div>
 					<div>
 						<div className="font-medium mb-1">Listening mode</div>
 						<p className="text-xs opacity-70 mb-2">

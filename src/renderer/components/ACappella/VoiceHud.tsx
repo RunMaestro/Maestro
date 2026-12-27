@@ -555,7 +555,6 @@ export function VoiceHud({
 						minimizeBehavior: u.minimizeBehavior,
 						listenMode: u.listenMode,
 						holdWhileBusy: u.holdWhileBusy,
-						defaultMode: u.defaultMode,
 						captionsEnabled: u.captionsEnabled,
 						captionsShowYou: u.captionsShowYou,
 						captionsPosition: u.captionsPosition,

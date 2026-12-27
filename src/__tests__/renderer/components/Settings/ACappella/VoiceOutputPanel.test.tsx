@@ -34,7 +34,6 @@ describe('VoiceOutputPanel', () => {
 			hudPosition: null,
 			minimizeBehavior: 'manual',
 			holdWhileBusy: true,
-			defaultMode: 'agent',
 			listenMode: 'hands-free',
 			captionsEnabled: true,
 			captionsShowYou: false,
@@ -198,7 +197,7 @@ describe('VoiceOutputPanel', () => {
 		);
 	});
 
-	it('persists only changed busy hold and routing preferences', async () => {
+	it('persists only the changed busy hold preference', async () => {
 		render(<VoiceOutputPanel theme={mockTheme} enabled />);
 		fireEvent.click(await screen.findByRole('switch', { name: 'Hold while busy' }));
 		await waitFor(() => expect(useVoiceUiStore.getState().holdWhileBusy).toBe(false));
@@ -207,16 +206,6 @@ describe('VoiceOutputPanel', () => {
 				ui: { holdWhileBusy: false },
 			})
 		);
-		fireEvent.click(screen.getByRole('button', { name: 'Conductor', exact: true }));
-		await waitFor(() =>
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
-				ui: { defaultMode: 'conductor' },
-			})
-		);
-		expect(useVoiceUiStore.getState()).toMatchObject({
-			holdWhileBusy: false,
-			defaultMode: 'conductor',
-		});
 	});
 
 	it('persists each caption option on its own', async () => {

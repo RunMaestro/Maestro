@@ -27,7 +27,6 @@ import {
 	VOICE_CAPTION_POSITIONS,
 	VOICE_CAPTION_SIZES,
 } from './ui-prefs';
-import { SWITCHABLE_VOICE_MODES } from './voice-mode';
 import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
@@ -354,12 +353,6 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: true,
 		description:
 			'Pause microphone input while the conversation is working, then resume automatically.',
-	},
-	'ui.defaultMode': {
-		kind: 'enum',
-		default: DEFAULT_VOICE_UI_PREFS.defaultMode,
-		values: () => SWITCHABLE_VOICE_MODES,
-		description: 'Default mode for an agent composer microphone.',
 	},
 	'ui.captionsEnabled': {
 		kind: 'boolean',

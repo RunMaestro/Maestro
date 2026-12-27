@@ -102,7 +102,6 @@ interface VoiceUiActions {
 	 */
 	setListenMode: (mode: VoiceListenMode) => Promise<void>;
 	setHoldWhileBusy: (enabled: boolean) => Promise<void>;
-	setDefaultMode: (mode: VoiceUiPrefs['defaultMode']) => Promise<void>;
 	/** Change any of the live caption options, persisted together. */
 	setCaptionPrefs: (patch: Partial<VoiceCaptionPrefs>) => Promise<void>;
 	/** Re-read the send wait. The stored default can change in Settings at any time. */
@@ -220,11 +219,6 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 	setHoldWhileBusy: async (holdWhileBusy) => {
 		set({ holdWhileBusy });
 		await persistUi({ holdWhileBusy });
-	},
-
-	setDefaultMode: async (defaultMode) => {
-		set({ defaultMode });
-		await persistUi({ defaultMode });
 	},
 
 	setCaptionPrefs: async (patch) => {
