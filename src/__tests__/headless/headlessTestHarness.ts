@@ -8,6 +8,7 @@ import {
 	fakeTurnFromRecording,
 	writeFakeTurn,
 } from '../shared/maestro-lib/run/fakeAgent';
+import { createFakeGroupChatProvider } from '../shared/maestro-lib/run/fakeGroupChatProvider';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import type { ClientResult } from '../../shared/maestro-lib/client/types';
 import { runAgentTurn } from '../../shared/maestro-lib/turns/run-agent-turn';
@@ -87,6 +88,11 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 			watchDirectory,
 			probeBinary: async () => ({ exists: true, path: '/fake/bin/claude' }),
 			turns: { runAgentTurn: fakeProvider },
+			// A consult runs through the background turns. Without this it starts the real shell to
+			// look for a provider that is not there, seconds each time on a Windows runner.
+			background: {
+				runTurn: createFakeGroupChatProvider(work, () => ({ text: 'The answer.' })).runTurn,
+			},
 		};
 	}
 

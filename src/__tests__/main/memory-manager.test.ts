@@ -30,6 +30,7 @@ import {
 	searchMemoryEntries,
 	findOrphanMemories,
 } from '../../main/memory-manager';
+import { canCreateFileSymlink } from '../helpers/symlink';
 
 let tempHome: string;
 
@@ -169,70 +170,81 @@ describe('memory-manager', () => {
 			}
 		);
 
-		it('excludes another account symlink from list, search, orphan analysis and direct operations', async () => {
-			await writeMemoryEntry(layout, 'MEMORY.md', '[[escape]]');
-			await writeMemoryEntry(layout, 'lonely.md', 'Selected project knowledge');
-			const link = path.join(bound, 'escape.md');
-			fs.symlinkSync(other, link, 'file');
-			const list = await listMemoryEntries(layout);
-			expect(list.entries.map((entry) => entry.name)).toEqual(['MEMORY.md', 'lonely.md']);
-			expect(list.stats.totalBytes).toBe(Buffer.byteLength('[[escape]]Selected project knowledge'));
-			expect(await searchMemoryEntries(layout, 'Other account')).toEqual([]);
-			expect(await searchMemoryEntries(layout, 'Selected project')).toEqual([
-				{ name: 'lonely.md', matchedName: false, snippet: 'Selected project knowledge' },
-			]);
-			expect(await findOrphanMemories(layout)).toEqual({
-				orphans: ['lonely.md'],
-				brokenLinks: [{ source: 'MEMORY.md', target: 'escape' }],
-			});
-			for (const operation of [
-				() => readMemoryEntry(layout, 'escape.md'),
-				() => createMemoryEntry(layout, 'escape.md', 'changed'),
-				() => deleteMemoryEntry(layout, 'escape.md'),
-			])
-				await expect(operation()).rejects.toThrow(/escapes its selected root/);
-			await expect(writeMemoryEntry(layout, 'escape.md', 'changed')).rejects.toThrow(
-				/symbolic link/
-			);
-			expect(fs.readlinkSync(link)).toBe(other);
-		});
+		it.skipIf(!canCreateFileSymlink)(
+			'excludes another account symlink from list, search, orphan analysis and direct operations',
+			async () => {
+				await writeMemoryEntry(layout, 'MEMORY.md', '[[escape]]');
+				await writeMemoryEntry(layout, 'lonely.md', 'Selected project knowledge');
+				const link = path.join(bound, 'escape.md');
+				fs.symlinkSync(other, link, 'file');
+				const list = await listMemoryEntries(layout);
+				expect(list.entries.map((entry) => entry.name)).toEqual(['MEMORY.md', 'lonely.md']);
+				expect(list.stats.totalBytes).toBe(
+					Buffer.byteLength('[[escape]]Selected project knowledge')
+				);
+				expect(await searchMemoryEntries(layout, 'Other account')).toEqual([]);
+				expect(await searchMemoryEntries(layout, 'Selected project')).toEqual([
+					{ name: 'lonely.md', matchedName: false, snippet: 'Selected project knowledge' },
+				]);
+				expect(await findOrphanMemories(layout)).toEqual({
+					orphans: ['lonely.md'],
+					brokenLinks: [{ source: 'MEMORY.md', target: 'escape' }],
+				});
+				for (const operation of [
+					() => readMemoryEntry(layout, 'escape.md'),
+					() => createMemoryEntry(layout, 'escape.md', 'changed'),
+					() => deleteMemoryEntry(layout, 'escape.md'),
+				])
+					await expect(operation()).rejects.toThrow(/escapes its selected root/);
+				await expect(writeMemoryEntry(layout, 'escape.md', 'changed')).rejects.toThrow(
+					/symbolic link/
+				);
+				expect(fs.readlinkSync(link)).toBe(other);
+			}
+		);
 
-		it('cannot create an outside target through a dangling entry link', async () => {
-			fs.mkdirSync(bound, { recursive: true });
-			const absent = path.join(path.dirname(other), 'absent.md');
-			const link = path.join(bound, 'dangling.md');
-			fs.symlinkSync(absent, link, 'file');
-			expect((await listMemoryEntries(layout)).entries).toEqual([]);
-			await expect(readMemoryEntry(layout, 'dangling.md')).rejects.toMatchObject({
-				code: 'ENOENT',
-			});
-			await expect(writeMemoryEntry(layout, 'dangling.md', 'changed')).rejects.toThrow(
-				/symbolic link/
-			);
-			await expect(createMemoryEntry(layout, 'dangling.md', 'changed')).rejects.toThrow(
-				/already exists/
-			);
-			expect(fs.readlinkSync(link)).toBe(absent);
-			await deleteMemoryEntry(layout, 'dangling.md');
-			expect(fs.readdirSync(bound)).toEqual([]);
-			expect(fs.existsSync(absent)).toBe(false);
-		});
+		it.skipIf(!canCreateFileSymlink)(
+			'cannot create an outside target through a dangling entry link',
+			async () => {
+				fs.mkdirSync(bound, { recursive: true });
+				const absent = path.join(path.dirname(other), 'absent.md');
+				const link = path.join(bound, 'dangling.md');
+				fs.symlinkSync(absent, link, 'file');
+				expect((await listMemoryEntries(layout)).entries).toEqual([]);
+				await expect(readMemoryEntry(layout, 'dangling.md')).rejects.toMatchObject({
+					code: 'ENOENT',
+				});
+				await expect(writeMemoryEntry(layout, 'dangling.md', 'changed')).rejects.toThrow(
+					/symbolic link/
+				);
+				await expect(createMemoryEntry(layout, 'dangling.md', 'changed')).rejects.toThrow(
+					/already exists/
+				);
+				expect(fs.readlinkSync(link)).toBe(absent);
+				await deleteMemoryEntry(layout, 'dangling.md');
+				expect(fs.readdirSync(bound)).toEqual([]);
+				expect(fs.existsSync(absent)).toBe(false);
+			}
+		);
 
-		it('reads an internal alias but refuses to write through it or replace it', async () => {
-			await createMemoryEntry(layout, 'note.md', 'original');
-			const link = path.join(bound, 'alias.md');
-			fs.symlinkSync('note.md', link, 'file');
-			expect(await readMemoryEntry(layout, 'alias.md')).toBe('original');
-			await expect(writeMemoryEntry(layout, 'alias.md', 'changed')).rejects.toThrow(
-				/symbolic link/
-			);
-			await expect(createMemoryEntry(layout, 'alias.md', 'changed')).rejects.toThrow(
-				/already exists/
-			);
-			expect(fs.readlinkSync(link)).toBe('note.md');
-			await deleteMemoryEntry(layout, 'alias.md');
-			expect(await readMemoryEntry(layout, 'note.md')).toBe('original');
-		});
+		it.skipIf(!canCreateFileSymlink)(
+			'reads an internal alias but refuses to write through it or replace it',
+			async () => {
+				await createMemoryEntry(layout, 'note.md', 'original');
+				const link = path.join(bound, 'alias.md');
+				fs.symlinkSync('note.md', link, 'file');
+				expect(await readMemoryEntry(layout, 'alias.md')).toBe('original');
+				await expect(writeMemoryEntry(layout, 'alias.md', 'changed')).rejects.toThrow(
+					/symbolic link/
+				);
+				await expect(createMemoryEntry(layout, 'alias.md', 'changed')).rejects.toThrow(
+					/already exists/
+				);
+				expect(fs.readlinkSync(link)).toBe('note.md');
+				await deleteMemoryEntry(layout, 'alias.md');
+				expect(await readMemoryEntry(layout, 'note.md')).toBe('original');
+			}
+		);
 	});
 
 	it('returns exists:false with empty entries when the directory is missing', async () => {

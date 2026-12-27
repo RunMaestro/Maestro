@@ -35,6 +35,7 @@ import { PluginAgentSessionBindings } from '../../../main/plugins/plugin-agent-s
 import { PluginEventBusImpl } from '../../../main/plugins/plugin-event-bus';
 import { purgePluginData } from '../../../main/plugins/plugin-host-handlers';
 import { makeSigningKeys, signPluginDir } from './plugin-signing-helper';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const originalRename = vi.mocked(fs.renameSync).getMockImplementation()!;
 
@@ -252,9 +253,10 @@ it.each([
 	expect(fs.existsSync(path.join(dataDir, 'retired-plugins'))).toBe(false);
 });
 
-it.each(['plugin root', 'package', 'file', 'dangling package', 'recovery root'])(
+it.for(['plugin root', 'package', 'file', 'dangling package', 'recovery root'])(
 	'refuses a symlink at the %s without touching its target',
-	async (location) => {
+	async (location, context) => {
+		context.skip(location === 'file' && !canCreateFileSymlink, 'needs a file symlink');
 		const outside = path.join(dataDir, 'outside');
 		fs.mkdirSync(outside);
 		fs.writeFileSync(path.join(outside, 'sentinel'), 'unrelated');
