@@ -44,6 +44,8 @@ export interface FinishedChat extends ChatSubject {
 	reason: string;
 	/** What shows it, such as a check that passed. */
 	proof?: string;
+	/** Damage that was put right on the way. */
+	repaired?: string;
 	/** Code changed and no check on record says that it works. */
 	unchecked: boolean;
 	steps: number;
@@ -159,6 +161,7 @@ export function deriveDriving(
 				id: closed.id,
 				reason: closed.drive.reason,
 				...(closed.drive.proof ? { proof: shortProof(closed.drive.proof) } : {}),
+				...(closed.drive.harm ? { repaired: closed.drive.harm } : {}),
 				unchecked: !closed.drive.proof && own.some((record) => record.drive?.edited),
 				steps: sent.length,
 				decided: decidedIn(tab, sent),

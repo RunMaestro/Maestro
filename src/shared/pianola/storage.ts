@@ -27,7 +27,8 @@ import {
 import { learnableDecisionAction, matchHasNarrowingPredicate } from './pianola-policy';
 import { canonicalJson } from '../canonicalJson';
 import { isRecord, isStringArray } from '../typeGuards';
-import type { DriveKind } from './turn/decide-turn';
+import { EFFECTS, type StepEffect } from './turn/coverage';
+import { DRIVE_KINDS, type DriveKind, type TurnTerms } from './turn/decide-turn';
 import { isPianolaOwnerPrincipal, type PianolaOwnerPrincipal } from './owner-identity';
 import {
 	isPianolaScopeId,
@@ -232,7 +233,7 @@ export interface PianolaDriveRecord {
 	reason: string;
 	/** What shows that the work is done, when something does. */
 	proof?: string;
-	/** Set when the person has to act: the hard stop, or that it got nowhere. */
+	/** Set when the person has to act: the step that is theirs, or that it got nowhere. */
 	stop?: string;
 	stuck?: true;
 	/** A model read this turn, as opposed to a certain case. */
@@ -245,10 +246,10 @@ export interface PianolaDriveRecord {
 	passed?: string;
 	/** The turn changed something a check could judge, so not only prose. */
 	edited?: true;
-	/** Pianola named the thread's own branch as one it may share. */
-	branch?: string;
-	/** The main branch its pull request may go into. */
-	base?: string;
+	/** What the person's words cover in the turn this starts, and what the agent has to know. */
+	terms?: TurnTerms;
+	/** Damage the agent told about, which it was sent to put right. */
+	harm?: string;
 	/** A choice it settled without the person's word, as a short question. */
 	decided?: string;
 	/** The command at which Pianola stopped the turn that this message started. */
@@ -452,15 +453,26 @@ export function isValidHumanDecisionEvidence(raw: unknown): raw is PianolaHumanD
 	);
 }
 
+const isTurnTerms = (raw: unknown): raw is TurnTerms =>
+	isRecord(raw) &&
+	isStringArray(raw.look) &&
+	isStringArray(raw.limits) &&
+	isStringArray(raw.open) &&
+	raw.open.every((effect) => EFFECTS.includes(effect as StepEffect)) &&
+	Array.isArray(raw.allowed) &&
+	raw.allowed.every(
+		(part) => isRecord(part) && typeof part.does === 'string' && typeof part.words === 'string'
+	);
+
 function isValidDrive(raw: unknown): raw is PianolaDriveRecord {
 	return (
 		isRecord(raw) &&
 		raw.version === 1 &&
 		['reading', 'send', 'done', 'person'].includes(raw.outcome as string) &&
-		(raw.kind === undefined ||
-			['answer', 'continue', 'prove', 'unblock'].includes(raw.kind as string)) &&
+		(raw.kind === undefined || DRIVE_KINDS.includes(raw.kind as DriveKind)) &&
+		(raw.terms === undefined || isTurnTerms(raw.terms)) &&
 		typeof raw.reason === 'string' &&
-		['proof', 'stop', 'branch', 'base', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
+		['proof', 'stop', 'harm', 'failing', 'passed', 'decided', 'changed', 'stopped'].every(
 			(key) => raw[key] === undefined || typeof raw[key] === 'string'
 		) &&
 		(raw.cost === undefined || Number.isFinite(raw.cost))

@@ -27,11 +27,11 @@ const CONSEQUENCES: readonly [RegExp, string][] = [
 export function explainHighRisk(text: string): string {
 	const mention = highRiskEvidence(text);
 	if (!mention)
-		return 'High risk, because of something earlier in this turn. These always come to you.';
+		return 'High risk, because of something earlier in this turn. No rule answers these.';
 	const line = text.split('\n').find((entry) => entry.includes(mention)) ?? mention;
 	// "push" in "git push" only turns into a force push further along the line.
 	const consequence = CONSEQUENCES.find(([pattern]) =>
 		pattern.test(/push/i.test(mention) ? line : mention)
 	)?.[1];
-	return `High risk: it mentions "${mention}". ${consequence ? `${consequence} ` : ''}These always come to you.`;
+	return `High risk: it mentions "${mention}". ${consequence ? `${consequence} ` : ''}No rule answers these.`;
 }

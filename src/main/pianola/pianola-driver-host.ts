@@ -9,10 +9,9 @@ import {
 import { ONLY_WATCHES } from '../../shared/pianola/pianola-standing';
 import type { PianolaDecisionRecord } from '../../shared/pianola/storage';
 import {
-	allowsSharing,
 	instructionsFor,
-	parseSharing,
-	SHARING_SCHEMA,
+	parseTextReading,
+	TEXT_READING_SCHEMA,
 	unreadTexts,
 	type PianolaInstructions,
 } from '../../shared/pianola/turn/instructions';
@@ -22,9 +21,15 @@ import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import { awaitsDriver, PianolaDriver, type ChatRow, type DriverContext } from './pianola-driver';
 import { stoppedCommand } from './pianola-driven-turn';
-import { readDrivenTurn, readStoredTurn, resolvePianolaDecision } from './pianola-decisions';
+import {
+	answerStoredTurn,
+	readDrivenTurn,
+	readStoredTurn,
+	resolvePianolaDecision,
+} from './pianola-decisions';
+import { cliPrompts } from './pianola-cli-prompts';
 import { getPrompt } from '../prompt-manager';
-import { readInstructions, writeSharing } from './pianola-instructions-store';
+import { readInstructions, writeReading } from './pianola-instructions-store';
 import { describeFinished, FinishedNotices } from './pianola-notices';
 import * as store from './pianola-store-main';
 import {
@@ -57,35 +62,30 @@ export function configurePianolaDriver(deps: TurnReaderDeps): void {
 export const driverReaderState = (setting: unknown): PianolaReaderState =>
 	readerState(readerDeps?.choice() ?? null, readReaderSetting(setting));
 
-const SHARING_RETRY_MS = 5 * 60_000;
 let checking: Promise<PianolaInstructions> | null = null;
-let checkedAt = 0;
 
 /**
- * Read what the saved texts say about pushing, each of them once. The answers are kept
- * with the texts, so that no turn has to guess about wording. `now` is for the person who
- * just saved; everybody else waits a while after a failed try.
+ * Read what the saved texts allow, each of them once, so that the person sees it beside
+ * them. No turn waits for this: every one is decided by the words themselves.
  */
-export function checkSharing(now = false): Promise<PianolaInstructions> {
+export function readInstructionTexts(): Promise<PianolaInstructions> {
 	const dir = store.pianolaDir();
 	const deps = readerDeps;
-	if (checking) return checking.then(() => (now ? checkSharing() : readInstructions(dir)));
+	if (checking) return checking.then(readInstructionTexts);
 	const texts = unreadTexts(readInstructions(dir));
-	if (!deps || texts.length === 0 || (!now && Date.now() - checkedAt < SHARING_RETRY_MS))
-		return Promise.resolve(readInstructions(dir));
-	checkedAt = Date.now();
+	if (!deps || texts.length === 0) return Promise.resolve(readInstructions(dir));
 	checking = (async () => {
 		for (const text of texts) {
 			const answer = await askReader(
 				deps,
-				getPrompt('pianola-sharing'),
+				getPrompt('pianola-allowed'),
 				JSON.stringify({ text }),
-				SHARING_SCHEMA
+				TEXT_READING_SCHEMA
 			);
-			const verdict = answer && parseSharing(answer.content, text);
+			const reading = answer && parseTextReading(answer.content, text);
 			// The person may have saved something else meanwhile. Then nobody needs this one.
-			if (verdict && unreadTexts(readInstructions(dir)).includes(text))
-				writeSharing(dir, text, verdict);
+			if (reading && unreadTexts(readInstructions(dir)).includes(text))
+				writeReading(dir, text, reading);
 		}
 		return readInstructions(dir);
 	})().finally(() => (checking = null));
@@ -96,15 +96,11 @@ export function checkSharing(now = false): Promise<PianolaInstructions> {
 function wordsFor(
 	record: PianolaDecisionRecord,
 	owners: Parameters<typeof instructionsFor>[2]
-): Pick<DriverContext, 'instructions' | 'sharing'> {
-	const saved = readInstructions(store.pianolaDir());
-	// Saved from the command line, or while no model answered. It is a no until then.
-	if (unreadTexts(saved).length > 0) void checkSharing();
-	const own = instructionsFor(saved, record.agentId, owners);
+): Pick<DriverContext, 'instructions' | 'profile'> {
 	const profile = store.getProfile(record.projectPath).entry?.profile.trim();
 	return {
-		instructions: profile ? `${own}\n\nHow the person tends to decide:\n${profile}` : own,
-		sharing: allowsSharing(saved, record.agentId, owners),
+		instructions: instructionsFor(readInstructions(store.pianolaDir()), record.agentId, owners),
+		...(profile ? { profile } : {}),
 	};
 }
 
@@ -113,12 +109,10 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	if (!record || !awaitsDriver(record)) return null;
 	try {
-		const { messages, observedHigh, owners, openedAt } = orphan
+		const { messages, observedHigh, owners } = orphan
 			? readStoredTurn(callbacks, record)
 			: readDrivenTurn(callbacks, record);
-		const agent = getSessionsStore()
-			.get('sessions', [])
-			.find((session) => session?.id === record.agentId);
+		const fromCli = cliPrompts(store.pianolaDir());
 		const stopped = stoppedCommand(record.agentId, record.tabId);
 		const history = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
 		return {
@@ -127,15 +121,8 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 			history: history as readonly ChatRow[],
 			observedHigh,
 			...wordsFor(record, owners),
-			branchOwner: {
-				since: openedAt,
-				// Maestro made this folder and its branch for this agent.
-				...(agent?.parentSessionId && agent.worktreeBranch
-					? { worktreeBranch: agent.worktreeBranch }
-					: {}),
-			},
+			fromCli: (text) => fromCli(record.agentId, text),
 			...(stopped ? { stopped } : {}),
-			...(orphan ? { readOnly: true as const } : {}),
 			cwd: owners.get(record.agentId)?.remote === false ? owners.get(record.agentId)!.cwd : null,
 		};
 	} catch (error) {
@@ -153,13 +140,16 @@ const PAUSED = 'Pianola was paused before it answered';
 async function send(
 	decisionId: string,
 	message: string,
-	drive: NonNullable<PianolaDecisionRecord['drive']>
+	drive: NonNullable<PianolaDecisionRecord['drive']>,
+	orphan: boolean
 ): Promise<string | null> {
-	const outcome = await resolvePianolaDecision(
-		callbacks,
-		{ decisionId, answer: message },
-		{ kind: 'driver', drive }
-	);
+	const outcome = orphan
+		? await answerStoredTurn(callbacks, decisionId, message, drive)
+		: await resolvePianolaDecision(
+				callbacks,
+				{ decisionId, answer: message },
+				{ kind: 'driver', drive }
+			);
 	if (outcome.status !== 'rejected') return null;
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	const list = store
@@ -276,7 +266,13 @@ async function notify(record: PianolaDecisionRecord, goal: string): Promise<void
 			agentId: record.agentId,
 			tabId: record.tabId,
 			agentName: agent?.name ?? 'An agent',
-			message: [asked, drive.proof?.replace(/`/g, '')].filter(Boolean).join('. '),
+			message: [
+				asked,
+				drive.proof?.replace(/`/g, ''),
+				drive.harm && `Repaired on the way: ${drive.harm}`,
+			]
+				.filter(Boolean)
+				.join('. '),
 		});
 		return;
 	}

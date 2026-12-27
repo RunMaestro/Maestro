@@ -2,7 +2,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { fileHardStop } from '../../shared/pianola/turn/tool-guard';
+import type { FinalStep } from '../../shared/pianola/turn/action-risk';
+import type { Repository } from '../../shared/pianola/turn/decide-turn';
+import { finalInFile, type GuardPlace } from '../../shared/pianola/turn/tool-guard';
 import { execFileNoThrow } from '../utils/execFile';
 import { lookUp } from './pianola-look-up';
 
@@ -24,96 +26,70 @@ export async function gitAliases(cwd: string): Promise<Record<string, string>> {
 	);
 }
 
-interface Hook {
-	name: string;
-	/** Where it is, for the person. */
-	file: string;
-	/** Null when it is not a text to read. */
-	content: string | null;
+/** The repository around a folder, or null when there is none. */
+export async function repositoryOf(cwd: string): Promise<Repository | null> {
+	const [branch, head, remotes] = await Promise.all([
+		gitIn(cwd, 'symbolic-ref', '--short', 'HEAD'),
+		gitIn(cwd, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
+		gitIn(cwd, 'remote'),
+	]);
+	if (remotes === null) return null;
+	return { branch: branch ?? '', main: head?.replace(/^origin\//, '') ?? null, remote: !!remotes };
 }
 
-/** Stands for hooks that could not be looked at. */
-const UNREADABLE: Hook = { name: 'hooks', file: 'hooks', content: null };
+interface Hook {
+	/** Where it is, for the person. */
+	file: string;
+	content: string;
+}
 
 /** The hooks that git would run here, wherever `core.hooksPath` puts them. */
-async function hooksOf(cwd: string): Promise<Hook[]> {
+async function hooksOf(cwd: string, wanted: RegExp): Promise<Hook[]> {
 	const named = await gitIn(cwd, 'rev-parse', '--git-path', 'hooks');
-	if (named === null) return [UNREADABLE];
+	if (named === null) return [];
 	let folder = path.resolve(cwd, named);
 	// Husky points git at stubs of its own. What runs stands one level up.
 	if (/[\\/]\.husky[\\/]_$/.test(folder)) folder = path.dirname(folder);
-	const hooks: Hook[] = [];
-	const names = await fs.promises
-		.readdir(folder)
-		.catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : null));
-	if (!names) return [UNREADABLE];
-	for (const name of names) {
-		if (!/^[a-z][a-z-]+$/.test(name)) continue;
-		const file = path.join(folder, name);
-		const content = await fs.promises.readFile(file, 'utf8').catch(() => null);
-		hooks.push({ name, file: path.relative(cwd, file), content });
-	}
-	return hooks;
-}
-
-async function configuresPushHook(cwd: string): Promise<boolean> {
-	const root = (await gitIn(cwd, 'rev-parse', '--show-toplevel')) ?? cwd;
-	const texts = await Promise.all(
-		[
-			'lefthook.yml',
-			'.lefthook.yml',
-			'lefthook.yaml',
-			'lefthook.toml',
-			'lefthook.json',
-			'.pre-commit-config.yaml',
-		].map((file) => fs.promises.readFile(path.join(root, file), 'utf8').catch(() => ''))
+	const names = await fs.promises.readdir(folder).catch(() => []);
+	const hooks = await Promise.all(
+		names
+			.filter((name) => wanted.test(name))
+			.map(async (name) => {
+				const file = path.join(folder, name);
+				const content = await fs.promises.readFile(file, 'utf8').catch(() => null);
+				return content === null ? null : { file: path.relative(cwd, file), content };
+			})
 	);
-	return texts.some((text) => /\bpre-push\b/.test(text));
+	return hooks.filter((hook) => hook !== null);
 }
 
-export interface HookReport {
-	/** What a hook does that is a hard stop, with the hook that does it. */
-	stop?: string;
-	/** Something in a hook could not be followed. */
-	unclear?: true;
-	hook?: Hook;
-}
+/** Git commands, and the hooks of the repository that they run. */
+const RUNS_HOOKS: readonly [RegExp, RegExp][] = [
+	[/\bgit\b[^\n;&|]*\spush\b/, /^(?:pre-push|reference-transaction)$/],
+	[
+		/\bgit\b[^\n;&|]*\s(?:commit|merge|pull|rebase|cherry-pick|revert|am|checkout|switch)\b/,
+		/^(?!pre-push$)[a-z][a-z-]+$/,
+	],
+];
 
-/** What the hooks of a commit, or of a push, do besides checking. */
-export async function hookReport(cwd: string, on: 'commit' | 'push'): Promise<HookReport> {
-	const report: HookReport = {};
-	// Lefthook and pre-commit keep what a push runs in a file of their own.
-	if (on === 'push' && (await configuresPushHook(cwd))) report.unclear = true;
-	for (const hook of await hooksOf(cwd)) {
-		if (hook === UNREADABLE) return { unclear: true };
-		if (
-			on === 'commit'
-				? hook.name === 'pre-push'
-				: !/^(?:pre-push|reference-transaction)$/.test(hook.name)
-		)
-			continue;
-		if (hook.content === null) {
-			report.unclear = true;
-			continue;
+/** What a command sets off through a hook that cannot be undone, with the hook, or null. */
+export async function finalInHooks(
+	command: string,
+	cwd: string,
+	place: GuardPlace
+): Promise<{ step: FinalStep; hook: Hook } | null> {
+	for (const [runs, wanted] of RUNS_HOOKS) {
+		if (!runs.test(command)) continue;
+		for (const hook of await hooksOf(cwd, wanted)) {
+			const own = finalInFile(hook.file, hook.content, place);
+			if (own) return { step: own, hook };
+			const lines = hook.content.replace(/^.*husky\.sh.*$/gm, '');
+			const { shown } = await lookUp(cwd, `\`\`\`\n${lines}\n\`\`\``);
+			for (const { file, content, imported } of shown) {
+				const step = finalInFile(file, content, place, imported);
+				if (step) return { step, hook };
+			}
 		}
-		const own = fileHardStop(hook.name, hook.content, null);
-		if (own) return { stop: `${own} (${hook.file})`, hook };
-		const lines = hook.content.replace(/^.*husky\.sh.*$/gm, '');
-		const { shown, unclear } = await lookUp(cwd, `\`\`\`\n${lines}\n\`\`\``);
-		for (const { file, content, imported } of shown) {
-			const stop = fileHardStop(file, content, null, imported);
-			if (stop) return { stop: `${stop} (${file}, from ${hook.file})`, hook };
-		}
-		if (unclear.length > 0) report.unclear = true;
 	}
-	return report;
-}
-
-/** Git commands that run hooks of the repository, apart from a push. */
-const RUNS_HOOKS =
-	/\bgit\b[^\n;&|]*\s(?:commit|merge|pull|rebase|cherry-pick|revert|am|checkout|switch)\b/;
-
-/** What a command sets off through a hook, or null. */
-export async function hookStopOf(command: string, cwd: string): Promise<string | null> {
-	return RUNS_HOOKS.test(command) ? ((await hookReport(cwd, 'commit')).stop ?? null) : null;
+	return null;
 }

@@ -588,6 +588,25 @@ textarea.pnl-field {
 	padding: 0.375rem 0;
 }
 
+/* What the words in the box allow, each with the words that say so. */
+.pnl-allows {
+	display: grid;
+	gap: 0.625rem;
+	font-size: 0.8125rem;
+}
+.pnl-allows ul {
+	display: grid;
+	gap: 0.25rem;
+	margin: 0.125rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+.pnl-allows q {
+	display: block;
+	overflow-wrap: anywhere;
+	color: var(--pnl-soft);
+}
+
 /* Choices made on the way, under the work they belong to. */
 .pnl-decided {
 	display: grid;

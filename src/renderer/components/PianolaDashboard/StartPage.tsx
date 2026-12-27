@@ -9,12 +9,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { FailureNotice, PnlButton } from './controls';
-import {
-	ALWAYS_YOURS,
-	InstructionField,
-	SharingNote,
-	type InstructionsState,
-} from './Instructions';
+import { AllowsNote, InstructionField, THE_RULE, type InstructionsState } from './Instructions';
 import type { PianolaStatus } from './usePianolaFeed';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 import { useKeepMoving } from './useKeepMoving';
@@ -103,16 +98,16 @@ export function StartPage({
 					<InstructionField
 						label="How Pianola should decide"
 						value={words}
-						rows={6}
+						rows={7}
 						disabled={busy}
 						onChange={setWords}
 					/>
-					<SharingNote instructions={NO_INSTRUCTIONS} checking={false} words={words} saved={null} />
 					<p className="pnl-soft mt-2">
-						{ALWAYS_YOURS}
+						{THE_RULE}
 						{pianola &&
 							` To decide, it lets ${supervisor.reader.name ?? getAgentDisplayName(pianola.toolType)} read the end of a turn.`}
 					</p>
+					<AllowsNote instructions={NO_INSTRUCTIONS} checking={false} words={words} saved={null} />
 					<div className="pnl-actions mt-4">
 						<PnlButton type="submit" kind="primary" className="pnl-go" disabled={busy}>
 							{busy ? 'Starting' : 'Keep my agents moving'}

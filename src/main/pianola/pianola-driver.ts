@@ -8,9 +8,8 @@
  */
 
 import { logger } from '../utils/logger';
-import { hookReport } from './pianola-git';
+import { finalInHooks, repositoryOf } from './pianola-git';
 import { lookUp, lookUpTurn } from './pianola-look-up';
-import { sharePermission, type BranchOwner } from './pianola-share';
 import { captureException } from '../utils/sentry';
 import { updatePianolaDecision } from '../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord, PianolaDriveRecord } from '../../shared/pianola/storage';
@@ -55,14 +54,12 @@ export interface DriverContext {
 	/** The whole chat as it is stored, to find what the person asked for. */
 	history: readonly ChatRow[];
 	observedHigh: boolean;
-	/** Everything the person wrote that applies to this agent, plus their saved profile. */
+	/** Everything the person wrote that applies to this agent. */
 	instructions: string;
-	/** The person saved words that let Pianola push a chat's own branch. */
-	sharing: boolean;
-	/** What ties the checked-out branch to this chat. */
-	branchOwner: BranchOwner;
-	/** The turn is only known from the stored chat, so nothing can be sent for it. */
-	readOnly?: true;
+	/** Their saved profile. It says how they tend to decide, and allows nothing. */
+	profile?: string;
+	/** Whether a message in this chat came over the command line, where an agent can be behind it. */
+	fromCli: (text: string) => boolean;
 	/** The command that made Pianola stop this turn itself. */
 	stopped?: string;
 	/** Where the agent works, on this machine. Null when it works on another one. */
@@ -77,7 +74,12 @@ export interface DriverActions {
 	context: (decisionId: string, orphan?: boolean) => DriverContext | null;
 	decisions: () => PianolaDecisionRecord[];
 	/** Send through the fenced path. Resolves to an error text, or null when it was taken. */
-	send: (decisionId: string, message: string, drive: PianolaDriveRecord) => Promise<string | null>;
+	send: (
+		decisionId: string,
+		message: string,
+		drive: PianolaDriveRecord,
+		orphan: boolean
+	) => Promise<string | null>;
 	settle: (record: PianolaDecisionRecord) => Promise<void>;
 	/** Tell the person now: only they can go on, or the work they asked for is done. */
 	notify: (record: PianolaDecisionRecord, goal: string) => Promise<void>;
@@ -86,27 +88,42 @@ export interface DriverActions {
 	readerDown: (reason: string) => Promise<void>;
 }
 
-/** The person's own messages, and what the agent said between them. */
-export function readChat(history: readonly ChatRow[]): {
+/** The person's own messages, the work others gave the agent, and what it said between them. */
+export function readChat(
+	history: readonly ChatRow[],
+	fromCli: (text: string) => boolean = () => false
+): {
 	requests: string[];
+	tasks: string[];
 	earlier: string[];
-	/** ISO time of the person's last message, or ''. */
+	/** What was asked for last, by whom ever. */
+	goal: string;
+	/** ISO time of that message, or ''. */
 	lastRequestAt: string;
 } {
 	const requests: string[] = [];
+	const tasks: string[] = [];
 	const earlier: string[] = [];
+	let goal = '';
 	let lastRequestAt = '';
-	let lastUser = -1;
+	const users = history.flatMap(({ role }, index) => (role === 'user' ? [index] : []));
+	const lastUser = users.at(-1) ?? -1;
 	history.forEach((row, index) => {
-		if (row.role === 'user') lastUser = index;
-	});
-	history.forEach((row, index) => {
-		if (row.role === 'user' && !row.byPianola && row.content.trim()) {
-			requests.push(row.content);
+		if (row.role === 'user' && row.content.trim()) {
+			// A chat that Pianola's plan opened starts with the task. The rest are its answers.
+			if (row.byPianola && index !== users[0]) return;
+			(row.byPianola || fromCli(row.content) ? tasks : requests).push(row.content);
+			goal = row.content;
 			lastRequestAt = row.timestamp;
 		} else if (row.role === 'assistant' && index < lastUser) earlier.push(row.content);
 	});
-	return { requests: requests.slice(-20), earlier: earlier.slice(-60), lastRequestAt };
+	return {
+		requests: requests.slice(-20),
+		tasks: tasks.slice(-5),
+		earlier: earlier.slice(-60),
+		goal,
+		lastRequestAt,
+	};
 }
 
 /** What Pianola sent in this chat since the person last wrote, and what came of it. */
@@ -132,6 +149,7 @@ export function driveExchanges(
 						kind: entry.drive.kind ?? 'answer',
 						// The turn after it was decided next, and that decision says what it did.
 						progressed: chain[index + 1]?.drive?.progressed ?? progressedNow,
+						...(entry.drive.stopped ? { stopped: entry.drive.stopped } : {}),
 					},
 				]
 			: []
@@ -151,7 +169,11 @@ function pastAnswers(
 			const question = classification.questionText ?? classification.topic;
 			if (drive?.changed)
 				return [{ question: drive.decided ?? question, answer: drive.changed, corrected: true }];
-			return decision.action === 'auto_answer' && lifecycle?.source.kind === 'human'
+			// A browser that nobody signed in to can be an agent's.
+			const { source } = lifecycle ?? {};
+			return decision.action === 'auto_answer' &&
+				source?.kind === 'human' &&
+				source.actorId !== 'web-owner'
 				? [{ question, answer: decision.answer }]
 				: [];
 		})
@@ -192,9 +214,8 @@ function provenBefore(chain: readonly PianolaDecisionRecord[]): string | undefin
 const KEEP_MS = 3 * 60_000;
 /** This often a turn without a holder is looked at before it goes to the person. */
 const LOST_AFTER = 3;
-const LOST = 'Maestro was restarted or paused before a model read this. Look at it yourself.';
-const unsent = (message: string): string =>
-	`Maestro was restarted or paused, so this was not sent: "${message.slice(0, 300)}"`;
+const LOST =
+	'Maestro was restarted or paused, and this chat could not be read since. Look at it yourself.';
 const NOT_READ = 'No model could read this for twelve hours. Look at it yourself.';
 const NOT_SENT = 'Its next message could not be sent, so the agent stands still.';
 
@@ -302,7 +323,7 @@ export class PianolaDriver {
 		if (!context) return this.lost(decisionId);
 		const { record, messages } = context;
 		const decisions = actions.decisions();
-		const chat = readChat(context.history);
+		const chat = readChat(context.history, context.fromCli);
 		const before = [...decisions]
 			.reverse()
 			.find((entry) => entry.id !== decisionId && entry.tabId === record.tabId && !!entry.drive);
@@ -316,29 +337,32 @@ export class PianolaDriver {
 					entry.timestamp > chat.lastRequestAt
 			)
 		);
-		const [share, looked, commit] = await Promise.all([
-			sharePermission(context.sharing, context.cwd, context.branchOwner),
-			lookUpTurn(context.cwd, messages.at(-1)?.content ?? '', chat.earlier),
-			context.cwd ? hookReport(context.cwd, 'commit') : null,
+		const { cwd } = context;
+		const [repository, looked, hooked] = await Promise.all([
+			cwd ? repositoryOf(cwd) : undefined,
+			lookUpTurn(cwd, messages.at(-1)?.content ?? '', chat.earlier),
+			cwd ? finalInHooks('git commit', cwd, {}) : null,
 		]);
-		// "Commit it" says nothing about a hook that then pushes.
-		if (commit?.stop && commit.hook)
+		// "Commit it" says nothing about a hook that then publishes.
+		if (hooked)
 			looked.shown = [
 				...looked.shown,
-				{ command: 'git commit', file: commit.hook.file, content: commit.hook.content ?? '' },
+				{ command: 'git commit', file: hooked.hook.file, content: hooked.hook.content },
 			];
 		const turn: FinishedTurn = {
 			messages,
 			requests: chat.requests,
+			tasks: chat.tasks,
 			earlier: chat.earlier,
 			exchanges: driveExchanges(decisions, record, chat.lastRequestAt, progressed),
 			...(proven ? { provenBefore: proven } : {}),
 			instructions: context.instructions,
+			...(context.profile ? { profile: context.profile } : {}),
 			pastAnswers: pastAnswers(decisions, record),
 			observedHigh: context.observedHigh,
 			looked,
 			...(context.stopped ? { stopped: context.stopped } : {}),
-			share,
+			repository,
 		};
 		let cost: number | undefined;
 		const verdict = await decideTurn(
@@ -358,7 +382,7 @@ export class PianolaDriver {
 		// The person may have written, paused or changed something while it was read.
 		const now = actions.context(decisionId, orphan);
 		if (!now || now.instructions !== context.instructions) return;
-		const goal = chat.requests.at(-1) ?? '';
+		const { goal } = chat;
 		if (verdict.outcome === 'unread') {
 			const endedAt = Date.parse(messages.at(-1)?.timestamp ?? '');
 			if (Date.now() - endedAt < OLD_TURN_MS) return this.waitForReader(now.record, verdict.reason);
@@ -369,9 +393,14 @@ export class PianolaDriver {
 				goal
 			);
 		}
-		// A hard stop needs no reader, so it says nothing about whether one is back.
+		// Giving up needs no reader, so it says nothing about whether one is back.
 		if (verdict.read) this.readerDown = false;
 		this.tries.delete(decisionId);
+		const since = decisions.filter(
+			(entry) => entry.tabId === record.tabId && entry.timestamp > chat.lastRequestAt
+		);
+		// Said once more with the finished work, which is where the person looks.
+		const repaired = since.flatMap(({ drive }) => drive?.harm ?? []).join(' ');
 		const drive: PianolaDriveRecord = {
 			version: 1,
 			outcome: verdict.outcome,
@@ -381,22 +410,18 @@ export class PianolaDriver {
 			...(cost === undefined ? {} : { cost }),
 			...(verdict.outcome === 'send' ? { kind: verdict.kind } : {}),
 			...(verdict.outcome === 'send' && verdict.decided ? { decided: verdict.decided } : {}),
-			...(verdict.outcome === 'send' && share ? { branch: share.branch, base: share.base } : {}),
+			...(verdict.outcome === 'send' ? { terms: verdict.terms } : {}),
+			...(verdict.outcome === 'send' && verdict.harm ? { harm: verdict.harm } : {}),
 			...(verdict.outcome === 'done' && verdict.proof ? { proof: verdict.proof } : {}),
+			...(verdict.outcome === 'done' && repaired ? { harm: repaired } : {}),
 			...(verdict.outcome === 'person' && verdict.stop ? { stop: verdict.stop } : {}),
 			...(verdict.outcome === 'person' && verdict.stuck ? { stuck: true as const } : {}),
 		};
 		this.orphans.delete(decisionId);
-		if (verdict.outcome === 'send' && context.readOnly)
-			return this.close(
-				now.record,
-				{ ...drive, outcome: 'person', stuck: true, reason: unsent(verdict.message) },
-				goal
-			);
 		if (verdict.outcome === 'send') {
 			for (let attempt = 1; ; attempt += 1) {
 				try {
-					const refused = await actions.send(decisionId, verdict.message, drive);
+					const refused = await actions.send(decisionId, verdict.message, drive, orphan);
 					if (!refused) return;
 					logger.warn('Message not taken', LOG_CONTEXT, { reason: refused });
 					// The chat stands still now, and nobody else would notice.
@@ -409,20 +434,13 @@ export class PianolaDriver {
 					return;
 				} catch (error) {
 					// Nothing was claimed yet, so trying again cannot send twice.
-					if (attempt === CLAIM_ATTEMPTS || !actions.context(decisionId)) throw error;
+					if (attempt === CLAIM_ATTEMPTS || !actions.context(decisionId, orphan)) throw error;
 					await new Promise((resolve) => setTimeout(resolve, CLAIM_RETRY_MS * attempt));
 				}
 			}
 		}
 		// Work got done when any turn since the person wrote brought something new.
-		const worked =
-			progressed ||
-			decisions.some(
-				(entry) =>
-					entry.tabId === record.tabId &&
-					entry.timestamp > chat.lastRequestAt &&
-					entry.drive?.progressed === true
-			);
+		const worked = progressed || since.some((entry) => entry.drive?.progressed === true);
 		await this.close(now.record, drive, drive.outcome === 'person' || worked ? goal : undefined);
 	}
 

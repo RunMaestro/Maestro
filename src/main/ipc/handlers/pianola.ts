@@ -49,7 +49,7 @@ import {
 	type PianolaAttention,
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
-import { checkSharing, driverReaderState } from '../../pianola/pianola-driver-host';
+import { driverReaderState, readInstructionTexts } from '../../pianola/pianola-driver-host';
 import {
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
@@ -79,7 +79,7 @@ const LOG_CONTEXT = '[Pianola]';
 
 /** What pressing the button means, for the dialog that the command line opens. */
 const DRIVE_CONSENT =
-	'It answers your agents for you and keeps them going until the work is done, by your instructions. Deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets always come to you.';
+	'It answers your agents for you and keeps them going until the work is done, by your instructions. What they cover it does without asking, also merging, deploying or paying. Before a step they do not cover and that cannot be undone, it asks you.';
 
 interface PianolaHandlerModules {
 	legacyMigration: typeof import('../../pianola/pianola-legacy-migration');
@@ -1250,11 +1250,11 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		}
 	);
 
-	/** Read what the saved instructions say about pushing, where nobody has yet. */
+	/** Read what the saved instructions allow, where nobody has yet. */
 	ipcMain.handle('pianola:check-instructions', async (): Promise<PianolaInstructions> => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		await loadPianolaModules();
-		return checkSharing(true);
+		return readInstructionTexts();
 	});
 
 	/** Anybody may leave an agent or group out. Taking it back in takes the owner. */

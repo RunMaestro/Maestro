@@ -5,31 +5,32 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-	sharingVerdict,
-	unreadTexts,
 	draftLines,
 	MAX_INSTRUCTION_CHARS,
+	readingOf,
 	STARTER_INSTRUCTIONS,
+	unreadTexts,
+	type Allowance,
 	type PianolaInstructions,
 } from '../../../shared/pianola/turn/instructions';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { FailureNotice, Notice, PnlButton, Section } from './controls';
+import { FailureNotice, PnlButton, Section } from './controls';
 import { describeProtection } from './protection';
 import { pickableAgents } from './watch';
 import type { Session } from '../../types';
 
 /** Said wherever the person decides how much Pianola may do. */
-export const ALWAYS_YOURS =
-	'Deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets or access always come to you.';
+export const THE_RULE =
+	'What your words cover, Pianola does without asking, also merging, deploying or paying. It asks you only before a step they do not cover and that cannot be undone.';
 
 export type InstructionSubject = 'everything' | { agentId: string } | { groupId: string };
 
 export interface InstructionsState {
 	saved: PianolaInstructions | null;
 	error: string | null;
-	/** A model is reading what a saved text says about pushing. */
+	/** A model is reading what a saved text allows. */
 	checking: boolean;
 	save: (subject: InstructionSubject, text: string) => Promise<boolean>;
 }
@@ -39,7 +40,7 @@ export function useInstructions(): InstructionsState {
 	const [error, setError] = useState<string | null>(null);
 	const [checking, setChecking] = useState(false);
 	const live = useRef(true);
-	/** Show the texts, and have the ones read that nobody has read for pushing yet. */
+	/** Show the texts, and have the ones read that nobody has read yet. */
 	const show = useCallback(async (next: PianolaInstructions) => {
 		if (!live.current) return;
 		setSaved(next);
@@ -105,13 +106,30 @@ export function InstructionField({
 	);
 }
 
-const MENTIONS_SHARING = /\b(?:push\w*|branch(?:es)?|pull requests?|prs?|merge requests?)\b/i;
+function Allowances({ title, entries }: { title: string; entries: readonly Allowance[] }) {
+	if (entries.length === 0) return null;
+	return (
+		<div>
+			<div className="pnl-meta">{title}</div>
+			<ul>
+				{entries.map(({ what, quote, condition }) => (
+					<li key={what + quote}>
+						{what}
+						{condition && !what.includes(condition) && `, ${condition}`}
+						{/* Words that say it just like that need not be said twice. */}
+						{!quote.toLowerCase().includes(what.toLowerCase()) && <q>{quote}</q>}
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+}
 
 /**
- * What a text allows about pushing, in words, beside the box it stands in. Every saved text
- * is read once for that. `words` is what the box holds now, `saved` what counts.
+ * What a text lets Pianola do, and with which words, beside the box it stands in. Every
+ * saved text is read once for that. `words` is what the box holds now, `saved` what counts.
  */
-export function SharingNote({
+export function AllowsNote({
 	instructions,
 	checking,
 	words,
@@ -124,7 +142,7 @@ export function SharingNote({
 	words: string;
 	/** Null until the person accepted a text. */
 	saved: string | null;
-	/** Only speak up when this text is about pushing. */
+	/** Only one agent or group. The general part is said once, above. */
 	quiet?: boolean;
 }) {
 	const say = (text: string) => (
@@ -133,38 +151,29 @@ export function SharingNote({
 		</p>
 	);
 	const text = words.trim();
-	const verdict = sharingVerdict(instructions, text);
-	if (saved === null || text !== saved.trim()) {
-		if (verdict?.allows === 'yes')
-			return say(
-				'With these words Pianola may push feature branches and open pull requests. Every other push comes to you.'
-			);
-		return !text || (quiet && !MENTIONS_SHARING.test(text))
-			? null
-			: say('Once you save this, Pianola reads whether it may push, and says so here.');
-	}
-	if (!verdict)
-		return say(
-			checking
-				? 'Reading whether this allows pushing.'
-				: 'No model has read yet whether this allows pushing. Until then, every push comes to you.'
-		);
-	if (verdict.allows === 'yes')
-		return say(
-			'Pianola may push feature branches and open pull requests. Every other push comes to you.'
-		);
-	if (verdict.allows === 'silent')
-		return quiet
-			? null
+	const reading = readingOf(instructions, text);
+	if (!reading)
+		return saved === null || text !== saved.trim()
+			? say('Once you save this, Pianola shows here what it allows.')
 			: say(
-					'Nothing here is about pushing, so pushes and pull requests come to you. You can add: Push feature branches and open pull requests when the work is done.'
+					checking
+						? 'Reading what this allows.'
+						: 'No model has read yet what this allows. Pianola goes by your words all the same.'
 				);
+	const { allows, asks } = reading;
+	if (quiet && allows.length + asks.length === 0) return null;
 	return (
-		<div className="mt-2">
-			<Notice tone="warning">
-				Pianola may not push
-				{verdict.quote ? `, because you wrote: \u201c${verdict.quote}\u201d` : ''}.
-			</Notice>
+		<div className="pnl-allows mt-3" role="status">
+			<Allowances title="Allowed by these words" entries={allows} />
+			<Allowances title="Asks you before" entries={asks} />
+			{!quiet && (
+				<p className="pnl-meta">
+					{allows.length === 0 &&
+						'Nothing here allows a step that cannot be undone, so those come to you. '}
+					A loose sentence allows a lot: {'\u201c'}do whatever it takes{'\u201d'} also covers
+					deploying and paying.
+				</p>
+			)}
 		</div>
 	);
 }
@@ -288,19 +297,18 @@ export function Instructions({
 		<>
 			<Section title="How you decide">
 				<p className="pnl-soft mb-3">
-					Pianola answers and continues your agents by these words. Limits come first.{' '}
-					{ALWAYS_YOURS}
+					Pianola answers and continues your agents by these words. {THE_RULE}
 				</p>
 				<SavedField
 					label="Instructions for all of Maestro"
 					saved={everywhere}
-					rows={7}
+					rows={8}
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
 					onSave={(text) => save('everything', text)}
 					unsaved={saved.everywhere === null}
 					note={(text) => (
-						<SharingNote
+						<AllowsNote
 							instructions={saved}
 							checking={checking}
 							words={text}
@@ -318,9 +326,8 @@ export function Instructions({
 			{driven.length > 0 && (
 				<Section title="If it reads something wrong">
 					<p className="pnl-soft">
-						With every turn it starts, Pianola tells the agent what stays yours.{' '}
-						{describeProtection(driven)} An agent that only asks because of this has its full access
-						back in your own turns.
+						With every turn it starts, Pianola tells the agent what your words cover.{' '}
+						{describeProtection(driven)} In your own turns nothing is held.
 					</p>
 				</Section>
 			)}
@@ -357,7 +364,7 @@ export function Instructions({
 									disabled={!canEdit}
 									onSave={(next) => save(subject, next)}
 									note={(next) => (
-										<SharingNote
+										<AllowsNote
 											quiet
 											instructions={saved}
 											checking={checking}
@@ -380,7 +387,7 @@ export function Instructions({
 									placeholder="Added to the ones above. Where they disagree, these win."
 									disabled={false}
 									note={(text) => (
-										<SharingNote
+										<AllowsNote
 											quiet
 											instructions={saved}
 											checking={checking}

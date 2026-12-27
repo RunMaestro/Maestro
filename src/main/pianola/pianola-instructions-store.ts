@@ -6,7 +6,7 @@ import {
 	MAX_INSTRUCTION_CHARS,
 	readPianolaInstructions,
 	type PianolaInstructions,
-	type SharingVerdict,
+	type TextReading,
 } from '../../shared/pianola/turn/instructions';
 import { atomicWriteJsonSync } from '../utils/atomic-json-store';
 
@@ -33,22 +33,22 @@ function save(dir: string, next: PianolaInstructions): PianolaInstructions {
 	]);
 	const kept = {
 		...next,
-		sharing: Object.fromEntries(
-			Object.entries(next.sharing ?? {}).filter(([text]) => present.has(text))
+		readings: Object.fromEntries(
+			Object.entries(next.readings ?? {}).filter(([text]) => present.has(text))
 		),
 	};
 	atomicWriteJsonSync(path.join(dir, FILENAME), kept);
 	return kept;
 }
 
-/** Keep what a saved text says about pushing. */
-export const writeSharing = (
+/** Keep what a model read out of a saved text. */
+export const writeReading = (
 	dir: string,
 	text: string,
-	verdict: SharingVerdict
+	reading: TextReading
 ): PianolaInstructions => {
 	const current = readInstructions(dir);
-	return save(dir, { ...current, sharing: { ...current.sharing, [text]: verdict } });
+	return save(dir, { ...current, readings: { ...current.readings, [text]: reading } });
 };
 
 /** Save one text. An empty one for an agent or group clears it; for everywhere it stays empty. */

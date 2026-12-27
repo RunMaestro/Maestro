@@ -1,4 +1,4 @@
-import { prepareDrivenTurn, refusesRiskyCalls } from '../../../pianola/pianola-driven-turn';
+import { isGuardedTurn, prepareDrivenTurn } from '../../../pianola/pianola-driven-turn';
 import { pianolaNewTabSpawns } from '../../../pianola/pianola-new-tab-dispatch';
 import {
 	acquireProviderSessionWriter,
@@ -1110,7 +1110,7 @@ async function handleProcessSpawnImpl(
 	}
 
 	// A turn of Pianola's on Oh My Pi asks Maestro before each call, or it does not start.
-	if (refusesRiskyCalls(config.sessionId)) {
+	if (config.toolType === 'omp' && isGuardedTurn(config.sessionId)) {
 		try {
 			finalArgs = [
 				...finalArgs,

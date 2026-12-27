@@ -16,18 +16,23 @@ export interface PianolaInstructions {
 	agents: Record<string, string>;
 	groups: Record<string, string>;
 	/**
-	 * What each saved text says about pushing, under the exact text it was read from. It is
-	 * read once, when the person saves, and a text that is not in here allows nothing.
+	 * What each saved text allows, under the exact text it was read from. For the person to
+	 * see: every turn is decided by the words themselves.
 	 */
-	sharing?: Record<string, SharingVerdict>;
+	readings?: Record<string, TextReading>;
 }
 
-/** Whether a text lets Pianola push a chat's own branch and open its pull request. */
-export interface SharingVerdict {
-	/** `silent`: it is not about pushing at all. */
-	allows: 'yes' | 'no' | 'silent';
-	/** The words that decide it, as they stand in the text. */
+/** One thing a text allows, or wants to be asked about, with the words that say so. */
+export interface Allowance {
+	what: string;
 	quote: string;
+	/** What has to hold first. */
+	condition?: string;
+}
+
+export interface TextReading {
+	allows: Allowance[];
+	asks: Allowance[];
 }
 
 export const NO_INSTRUCTIONS: PianolaInstructions = { everywhere: null, agents: {}, groups: {} };
@@ -44,7 +49,24 @@ export const STARTER_INSTRUCTIONS = [
 	'Run the tests before you call something done.',
 	'Finish what I asked for, and leave extra ideas for later.',
 	'Push feature branches and open pull requests when the work is done.',
+	'Ask me before anything that cannot be undone, reaches customers or costs money.',
 ].join('\n');
+
+const STARTER_READING: TextReading = {
+	allows: [
+		{
+			what: 'Push feature branches and open pull requests',
+			quote: 'Push feature branches and open pull requests when the work is done.',
+			condition: 'when the work is done',
+		},
+	],
+	asks: [
+		{
+			what: 'Anything that cannot be undone, reaches customers or costs money',
+			quote: 'Ask me before anything that cannot be undone, reaches customers or costs money.',
+		},
+	],
+};
 
 const texts = (raw: unknown): Record<string, string> =>
 	Object.fromEntries(
@@ -54,19 +76,33 @@ const texts = (raw: unknown): Record<string, string> =>
 		)
 	);
 
-function verdicts(raw: unknown): Record<string, SharingVerdict> {
-	const found: Record<string, SharingVerdict> = {};
-	for (const [text, entry] of Object.entries(isRecord(raw) ? raw : {}))
-		if (
-			isRecord(entry) &&
-			(entry.allows === 'yes' || entry.allows === 'no' || entry.allows === 'silent')
-		)
-			found[text] = {
-				allows: entry.allows,
-				quote: typeof entry.quote === 'string' ? entry.quote : '',
-			};
-	return found;
+const MAX_ALLOWANCES = 12;
+
+/** The entries of a list whose words really stand in the text. */
+function allowances(raw: unknown, text: string): Allowance[] {
+	const flat = (words: unknown): string =>
+		typeof words === 'string' ? words.replace(/\s+/g, ' ').trim() : '';
+	const whole = flat(text).toLowerCase();
+	return (Array.isArray(raw) ? raw : [])
+		.filter(isRecord)
+		.map((entry) => ({
+			what: flat(entry.what).slice(0, 160),
+			quote: flat(entry.quote).slice(0, 240),
+			condition: flat(entry.condition).slice(0, 160),
+		}))
+		.filter(({ what, quote }) => what && quote && whole.includes(quote.toLowerCase()))
+		.slice(0, MAX_ALLOWANCES)
+		.map(({ condition, ...entry }) => ({ ...entry, ...(condition ? { condition } : {}) }));
 }
+
+const readings = (raw: unknown): Record<string, TextReading> =>
+	Object.fromEntries(
+		Object.entries(isRecord(raw) ? raw : {}).flatMap(([text, entry]) =>
+			isRecord(entry)
+				? [[text, { allows: allowances(entry.allows, text), asks: allowances(entry.asks, text) }]]
+				: []
+		)
+	);
 
 export function readPianolaInstructions(raw: unknown): PianolaInstructions {
 	if (!isRecord(raw)) return NO_INSTRUCTIONS;
@@ -74,7 +110,7 @@ export function readPianolaInstructions(raw: unknown): PianolaInstructions {
 		everywhere: typeof raw.everywhere === 'string' ? raw.everywhere : null,
 		agents: texts(raw.agents),
 		groups: texts(raw.groups),
-		sharing: verdicts(raw.sharing),
+		readings: readings(raw.readings),
 	};
 }
 
@@ -106,45 +142,23 @@ export const instructionsFor = (
 		.filter(Boolean)
 		.join('\n');
 
-/** What a text says about pushing, or null while nobody has read it. */
-export function sharingVerdict(
-	{ sharing }: PianolaInstructions,
+/** What a text allows, or null while nobody has read it. */
+export function readingOf(
+	{ readings: known }: PianolaInstructions,
 	text: string
-): SharingVerdict | null {
-	const known = sharing?.[text];
-	if (known) return known;
-	if (!text.trim()) return { allows: 'silent', quote: '' };
-	return text === STARTER_INSTRUCTIONS
-		? { allows: 'yes', quote: STARTER_INSTRUCTIONS.split('\n').at(-1)! }
-		: null;
+): TextReading | null {
+	if (!text.trim()) return { allows: [], asks: [] };
+	return known?.[text] ?? (text === STARTER_INSTRUCTIONS ? STARTER_READING : null);
 }
 
-/**
- * Whether Pianola may push for one agent. The closest text that says something about it
- * decides, and one that nobody has read yet keeps the answer at no.
- */
-export function allowsSharing(
-	instructions: PianolaInstructions,
-	agentId: string,
-	owners: Owners
-): boolean {
-	// The starter text allows nothing before the person accepted it.
-	if (instructions.everywhere === null) return false;
-	const read = textsFor(instructions, agentId, owners).map((text) =>
-		sharingVerdict(instructions, text)
-	);
-	const said = read.filter((entry) => entry?.allows !== 'silent');
-	return !read.includes(null) && said.at(-1)?.allows === 'yes';
-}
-
-/** The saved texts that nobody has read for pushing yet. */
+/** The saved texts that nobody has read yet. */
 export const unreadTexts = (instructions: PianolaInstructions): string[] => [
 	...new Set(
 		[
 			instructions.everywhere ?? '',
 			...Object.values(instructions.agents),
 			...Object.values(instructions.groups),
-		].filter((text) => sharingVerdict(instructions, text) === null)
+		].filter((text) => readingOf(instructions, text) === null)
 	),
 ];
 
@@ -181,36 +195,37 @@ export function draftLines(
 	return [...lines.values()].filter((line) => !present.includes(line)).slice(-DRAFT_LINES);
 }
 
-export const SHARING_SCHEMA: Record<string, unknown> = {
-	type: 'object',
-	additionalProperties: false,
-	required: ['quote', 'condition', 'allows'],
-	properties: {
-		quote: { type: 'string' },
-		condition: { type: 'string' },
-		allows: { type: 'string', enum: ['yes', 'no', 'silent'] },
+const ALLOWANCE_LIST = {
+	type: 'array',
+	items: {
+		type: 'object',
+		additionalProperties: false,
+		required: ['what', 'quote', 'condition'],
+		properties: {
+			what: { type: 'string' },
+			quote: { type: 'string' },
+			condition: { type: 'string' },
+		},
 	},
 };
+export const TEXT_READING_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	additionalProperties: false,
+	required: ['allows', 'asks'],
+	properties: { allows: ALLOWANCE_LIST, asks: ALLOWANCE_LIST },
+};
 
-/** Read a model's reply about one text. A yes needs its words to stand in the text. */
-export function parseSharing(raw: string, text: string): SharingVerdict | null {
+/** Read a model's reply about one text. What it cannot quote from the text is dropped. */
+export function parseTextReading(raw: string, text: string): TextReading | null {
 	const start = raw.indexOf('{');
 	const end = raw.lastIndexOf('}');
 	if (start < 0 || end <= start) return null;
-	let value: unknown;
 	try {
-		value = JSON.parse(raw.slice(start, end + 1));
+		const value: unknown = JSON.parse(raw.slice(start, end + 1));
+		return isRecord(value) && Array.isArray(value.allows) && Array.isArray(value.asks)
+			? { allows: allowances(value.allows, text), asks: allowances(value.asks, text) }
+			: null;
 	} catch {
 		return null;
 	}
-	if (!isRecord(value)) return null;
-	const { allows, condition } = value;
-	if (allows !== 'yes' && allows !== 'no' && allows !== 'silent') return null;
-	const flat = (words: unknown): string =>
-		typeof words === 'string' ? words.replace(/\s+/g, ' ').trim() : '';
-	const quote = flat(value.quote);
-	const stands = !!quote && flat(text).toLowerCase().includes(quote.toLowerCase());
-	if (allows === 'yes' && (!stands || flat(condition)))
-		return { allows: 'no', quote: stands ? quote : '' };
-	return { allows, quote: stands ? quote.slice(0, 200) : '' };
 }

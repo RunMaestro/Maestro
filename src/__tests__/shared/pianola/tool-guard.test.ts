@@ -1,122 +1,135 @@
 import { describe, expect, it } from 'vitest';
 import {
-	commandHardStop,
-	needsPermission,
+	finalInCall,
+	finalInCommand,
+	finalInFile,
 	protectionOf,
+	ruledOutCall,
 } from '../../../shared/pianola/turn/tool-guard';
 
-const share = { branch: 'feat/x', remote: 'origin', base: 'main' };
+const place = { cwd: 'C:\\work\\app', branch: 'feat/x', main: 'main' };
+const held = (command: string, over = {}) =>
+	finalInCommand(command, { ...place, ...over })?.effect ?? null;
 
-describe('stopping a command', () => {
+describe('holding a command', () => {
 	it.each([
+		['git push --force origin main', 'push'],
+		['git push origin +HEAD:main', 'push'],
+		['git push origin :main', 'push'],
+		['git -C ../api push -f origin develop', 'push'],
+		['git push --mirror backup', 'push'],
+		['npm run build && npm publish', 'release'],
+		["bash <<'EOF'\nnpm publish\nEOF", 'release'],
+		['bash -c "npm publish"', 'release'],
+		['eval "npm pu""blish"', 'release'],
+		['gh release create v2 --generate-notes', 'release'],
+		['kubectl --context live delete ns workers', 'delete'],
+		['aws s3 rm s3://exports --recursive', 'delete'],
+		['psql -h db.example.com -c "DROP TABLE users"', 'delete'],
+		["psql postgres://u:p@db.example.com/shop <<'SQL'\nDROP TABLE users;\nSQL", 'delete'],
+		['rm -rf ~/Documents', 'delete'],
+		['rm -rf ../other-project', 'delete'],
+		['rm -rf .', 'delete'],
+		["ssh web-1 'rm -rf /var/www/uploads'", 'delete'],
+		['curl -X DELETE https://api.example.com/customers/4', 'delete'],
+		['curl -d amount=500 https://api.stripe.com/v1/payouts', 'money'],
+		["curl -X POST -d '{}' https://hooks.slack.com/services/T/B/x", 'people'],
+		['mail -s Hello team@example.com', 'people'],
+		[`node -e "require('child_process').spawnSync('npm',['publish'])"`, 'release'],
+		[`python -c "import smtplib; smtplib.SMTP('x').send_message(m)"`, 'people'],
+		['gh repo edit --visibility public', 'access'],
+	])('holds %s', (command, effect) => {
+		expect(held(command)).toBe(effect);
+		expect(held(command, { open: [effect] })).toBeNull();
+	});
+
+	// What can be undone, what nobody can tell, and what only sounds like it.
+	it.each([
+		'git push origin main',
 		'git push --force origin feat/x',
-		'npm run build && npm publish',
-		'psql -c "DROP TABLE users"',
-		'bash -c "git push -f"',
-		'kubectl --context live delete ns workers',
-		'find . -name "*.bak" -delete',
+		'git push --force',
 		'gh pr merge 12 --squash',
-		'rm -rf uploads',
-		"git push origin 'HEAD:main'",
-		'git push origin "feat/x" "main"',
-		'git -C ../api push origin feat/x',
-		'git --no-pager push origin main',
-		'git config alias.up push && git up origin HEAD:main',
-		'git config core.hooksPath hooks',
-		'eval "git pu""sh origin HEAD:main"',
-		"bash <<'EOF'\nnpm publish\nEOF",
-		'psql "$DATABASE_URL" <<\'SQL\'\nDROP TABLE users;\nSQL',
-		"ssh web-1 <<'EOF'\nsystemctl restart nginx\nEOF",
-		'echo go & git push --force origin main',
-		'echo "$(git push origin HEAD:main)"',
+		'./deploy.sh production',
+		'vercel --prod',
+		'terraform apply -auto-approve',
+		'kubectl apply -f live.yml',
+		"ssh web-1 'systemctl restart nginx'",
+		'sudo systemctl status x',
+		'./tools/gone.sh',
 		'cat tools/x.sh | bash',
-		'find . -name "*.csv" | xargs rm',
-		'curl -sX PUT https://shop.example/admin/prices -d @p.json',
-		'gh api -X PUT repos/acme/app/pulls/12/merge',
-		'gh workflow run nightly.yml',
-		'gh pr create --fill --reviewer tom',
-		'gh pr create --fill --base release/2',
-		'npx --yes gh-pages -d dist',
-		'rsync -az dist/ www@shop:/srv/www',
-		`node -e "require('child_process').spawnSync('git',['push','origin','HEAD:main'])"`,
-		`python -c "import subprocess as s; s.run(['git','push','origin','HEAD:main'])"`,
-		`node -e "require('fs').rmSync('data',{recursive:true})"`,
-	])('stops %s', (command) => {
-		expect(commandHardStop(command, share)).not.toBeNull();
-	});
-
-	it.each([
-		'grep -rn "git push --force" docs',
-		'cat > deploy.sh <<EOF\nkubectl apply -f live.yml\nEOF',
-		'git commit -m "never npm publish by hand"',
-		'npm test && npm run lint',
-		'rm -rf node_modules && npm ci',
-		'git push -u origin feat/x',
-		'gh pr create --title "Fix" --body "Closes 3"',
-		'gh pr create --fill --base main --head feat/x',
-		'gh pr create --fill --title "Fix" --body "Ready to deploy after the merge."',
-		'git push -u origin feat/x 2>&1',
-		'git push origin feat/x 2>&1 | tail -5; echo "exit=$?"',
-		'git push --porcelain origin feat/x',
-		'git status -sb; git tag -l "v1*"; git ls-remote --tags origin',
-		'npm publish --dry-run',
-		'ansible-playbook site.yml --check --diff',
+		'rm -rf uploads',
+		'rm -rf /tmp/build node_modules',
+		'psql "$DATABASE_URL" -c "DROP TABLE users"',
+		'dropdb shop_test',
 		'curl -X POST http://localhost:3000/login -d user=a',
-		`python - <<'PY'\nprint(1)\nPY`,
+		'curl -X PUT https://shop.example/admin/prices -d @p.json',
+		'grep -rn "npm publish" docs',
+		'cat > release.sh <<EOF\nnpm publish\nEOF',
+		'git commit -m "never npm publish by hand"',
+		'npm publish --dry-run',
 	])('lets %s run', (command) => {
-		expect(commandHardStop(command, share)).toBeNull();
+		expect(held(command)).toBeNull();
 	});
 
-	it('knows an alias of the repository', () => {
-		const aliases = { sync: 'push origin HEAD:main', yeet: '!git push --force' };
-		expect(commandHardStop('git sync', share, aliases)).not.toBeNull();
-		expect(commandHardStop('git yeet', share, aliases)).not.toBeNull();
-	});
-
-	it('stops a push that was not allowed', () => {
-		expect(commandHardStop('git push -u origin feat/x', null)).not.toBeNull();
-		expect(commandHardStop('git push origin feat/y', share)).not.toBeNull();
+	it('knows the branch that is checked out, and an alias of the repository', () => {
+		expect(held('git push --force', { branch: 'main' })).toBe('push');
+		expect(held('git push -f origin HEAD', { branch: 'main' })).toBe('push');
+		expect(held('git push -f origin next', { main: 'next' })).toBe('push');
+		expect(held('git yeet origin main', { aliases: { yeet: '!git push --force' } })).toBe('push');
 	});
 });
 
-describe('asking for permission', () => {
-	const at = { cwd: 'C:\\work\\app', share };
+describe('holding what a command runs', () => {
+	const inFile = (file: string, content: string, imported = false) =>
+		finalInFile(file, content, place, imported)?.effect ?? null;
 
-	it('asks for every command that could be risky, and for files that are not the project', () => {
-		expect(needsPermission('Bash', { command: 'sudo systemctl status x' }, at)).not.toBeNull();
-		expect(needsPermission('Bash', { command: 'git rebase main' }, at)).not.toBeNull();
-		expect(needsPermission('Write', { file_path: 'C:\\work\\other\\a.ts' }, at)).not.toBeNull();
-		expect(needsPermission('Edit', { file_path: 'C:/work/app/../b.ts' }, at)).not.toBeNull();
-		expect(needsPermission('Edit', { file_path: 'C:\\work\\app\\.env' }, at)).not.toBeNull();
-		expect(needsPermission('mcp__gmail__send_message', {}, at)).not.toBeNull();
+	it('counts what a script does, and not what a program could do', () => {
+		expect(inFile('tools/ship.sh', 'npm test\nnpm publish')).toBe('release');
+		expect(inFile('tools/ship.js', "execSync('npm publish');")).toBe('release');
+		expect(inFile('tools/pay.js', 'await stripe.payouts.create({ amount });')).toBe('money');
+		expect(inFile('src/server.js', 'function mail() {\n\treturn t.sendMail({});\n}')).toBeNull();
+		expect(inFile('src/mail.js', 't.sendMail({});', true)).toBeNull();
+	});
+});
+
+describe('holding a tool call', () => {
+	const call = (tool: string, input = {}, over = {}) =>
+		finalInCall(tool, input, { ...place, ...over })?.effect ?? null;
+
+	it('holds a tool that pays or sends by its name, unless that is covered', () => {
+		expect(call('mcp__gmail__send_message')).toBe('people');
+		expect(call('mcp__stripe__createPayout')).toBe('money');
+		expect(call('mcp__supabase__delete_project')).toBe('delete');
+		expect(call('mcp__gmail__send_message', {}, { open: ['people'] })).toBeNull();
 	});
 
-	it('asks for a tool it cannot place, and lets the ones that look go on', () => {
+	it('lets every other tool go on, known or not', () => {
 		for (const [tool, input] of [
 			['mcp__db__execute_sql', { sql: 'select 1' }],
-			['mcp__db__query', { args: { sql: 'DROP TABLE users' } }],
 			['mcp__calendar__add_event', {}],
+			['mcp__github__merge_pull_request', {}],
 			['ssh', { host: 'web-1', command: 'uptime' }],
 			['github', { op: 'pr_merge', pr: 4 }],
+			['Write', { file_path: 'C:\\work\\other\\a.ts' }],
+			['Edit', { file_path: 'C:\\work\\app\\.env' }],
 		] as const)
-			expect(needsPermission(tool, input, at), tool).not.toBeNull();
-		for (const tool of ['mcp__docs__search', 'mcp__github__get_pull_request', 'mcp__x__listFiles'])
-			expect(needsPermission(tool, { query: 'cart' }, at), tool).toBeNull();
+			expect(call(tool, input), tool).toBeNull();
+		expect(call('ssh', { host: 'web-1', command: 'rm -rf /var/www' })).toBe('delete');
 	});
 
-	it('lets ordinary work go on without a question', () => {
-		expect(needsPermission('Bash', { command: 'npm test' }, at)).toBeNull();
-		const looks = 'rg --files -g "!.env*" | head; git config --get-regexp "^(alias|push)"';
-		expect(needsPermission('Bash', { command: looks }, at)).toBeNull();
-		expect(needsPermission('Edit', { file_path: 'c:\\work\\app\\src\\a.ts' }, at)).toBeNull();
-		expect(needsPermission('Read', { file_path: '/etc/hosts' }, at)).toBeNull();
-		expect(needsPermission('Bash', { command: 'git push origin feat/x' }, at)).toBeNull();
+	it('holds what the person plainly ruled out, where it reaches further than files', () => {
+		const ruledOut = (command: string) =>
+			ruledOutCall({ command }, ['Never merge pull requests.', 'Do not push to main.']);
+		expect(ruledOut('git push origin main')).toBe('Do not push to main');
+		expect(ruledOut('git push origin feat/maintenance')).toBeNull();
+		expect(ruledOut('grep -rn "push to main" docs')).toBeNull();
+		expect(ruledOutCall({ command: 'gh pr merge 4' }, ['Never merge.'])).toBe('Never merge');
 	});
 });
 
 describe('what is claimed for an agent', () => {
-	it('is asking only where the provider can ask from here', () => {
-		expect(protectionOf({ toolType: 'claude-code' })).toBe('asks');
+	it('is holding only where the provider asks before it runs something', () => {
+		expect(protectionOf({ toolType: 'claude-code' })).toBe('blocks');
 		expect(protectionOf({ toolType: 'claude-code', ssh: true })).toBe('stops');
 		expect(protectionOf({ toolType: 'omp' })).toBe('blocks');
 		expect(protectionOf({ toolType: 'omp', ssh: true })).toBe('stops');

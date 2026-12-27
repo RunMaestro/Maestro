@@ -248,7 +248,8 @@ export function runsOf(
 			}
 			const alias = known[git[1] ?? ''];
 			if (alias)
-				more(alias.startsWith('!') ? alias.slice(1) : ['git', alias, ...git.slice(2)].join(' '));
+				// Git puts what follows an alias behind it, also behind one that is a command.
+				more([alias.startsWith('!') ? alias.slice(1) : `git ${alias}`, ...git.slice(2)].join(' '));
 			else runs.push(run);
 		} else runs.push(run);
 	}

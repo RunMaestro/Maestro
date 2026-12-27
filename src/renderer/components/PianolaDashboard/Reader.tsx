@@ -58,8 +58,7 @@ export function Reader({
 	return (
 		<Section title="Who reads the end of a turn">
 			<p className="pnl-soft mb-3">
-				A step that is certainly yours comes to you without a model. Every other ending is read by{' '}
-				{reader.name ?? 'nobody right now'}.{' '}
+				Every ending is read by {reader.name ?? 'nobody right now'}.{' '}
 				{turns === 0
 					? 'Nothing was read today.'
 					: `Today: ${read} of ${turns} turns read${

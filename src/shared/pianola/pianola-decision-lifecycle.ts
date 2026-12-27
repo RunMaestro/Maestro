@@ -28,6 +28,8 @@ export const PIANOLA_DISMISSED_ACTION = 'Dismissed by the human without a reply'
 const SETTLE_GRACE_MS = 15_000;
 /** How long a manager gets when the handoff never recorded its own deadline. */
 const HANDOFF_DEADLINE_MS = 60_000;
+/** Long enough for a queue of slow models. The claim of a turn that waits to be read lapses then. */
+export const DRIVEN_DEADLINE_MS = 10 * 60_000;
 
 /**
  * Whether a tracked decision needs the human now: an open question, or one whose
@@ -306,7 +308,10 @@ export function reconcilePianolaDecision(
 			life.phase === 'judgment' &&
 			life.delivery === 'accepted' &&
 			life.source.kind === 'unknown' &&
-			(life.deadlineAt === undefined || Date.parse(now) < life.deadlineAt);
+			(life.deadlineAt === undefined ||
+				Date.parse(now) < life.deadlineAt ||
+				// Nobody read it while Pianola was paused, however long that was. It is read now.
+				record.drive?.outcome === 'reading');
 		const awaitingRecipient = life.phase === 'answer' && life.delivery === 'accepted';
 		return updatePianolaDecision(
 			record,
@@ -329,6 +334,9 @@ export function reconcilePianolaDecision(
 				nextAction: awaitingRecipient
 					? 'Wait for recipient activity; do not resend'
 					: record.decision.reason,
+				...(awaitingManager && record.drive
+					? { deadlineAt: Date.parse(now) + DRIVEN_DEADLINE_MS }
+					: {}),
 			},
 			now
 		);

@@ -181,14 +181,15 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 	{
 		id: 'pianola-turn-limits',
 		filename: 'pianola-turn-limits.md',
-		description: 'What an agent is told with every turn Pianola starts, so that it stops by itself',
+		description:
+			'What an agent is told with every turn Pianola starts: what is allowed and what to leave',
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
 	{
-		id: 'pianola-sharing',
-		filename: 'pianola-sharing.md',
-		description: 'Reads once whether saved Pianola instructions allow pushing a branch',
+		id: 'pianola-allowed',
+		filename: 'pianola-allowed.md',
+		description: 'Reads once what saved Pianola instructions allow, to show it beside them',
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
@@ -529,7 +530,7 @@ export const PROMPT_IDS = {
 	PIANOLA_SYSTEM: 'pianola-system',
 	PIANOLA_TURN: 'pianola-turn',
 	PIANOLA_TURN_LIMITS: 'pianola-turn-limits',
-	PIANOLA_SHARING: 'pianola-sharing',
+	PIANOLA_ALLOWED: 'pianola-allowed',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	// Maestro Cue

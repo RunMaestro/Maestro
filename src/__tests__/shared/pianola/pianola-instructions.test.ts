@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	draftLines,
 	instructionsFor,
+	parseTextReading,
 	readPianolaInstructions,
+	readingOf,
 	STARTER_INSTRUCTIONS,
+	unreadTexts,
 } from '../../../shared/pianola/turn/instructions';
 
 describe('the words that apply to one agent', () => {
@@ -60,5 +63,40 @@ describe('lines drafted from the own answers', () => {
 		);
 		expect(lines).toEqual(['When asked "Which port?": 9000', 'When asked "Red or green?": Red']);
 		expect(draftLines([asked('Which port?', '9000', 'human')], lines[0])).toEqual([]);
+	});
+});
+
+describe('what a saved text allows, as it is shown beside it', () => {
+	const text = 'Merge when the checks pass.\nAsk me before you publish.';
+	const raw = {
+		allows: [
+			{ what: 'Merge', quote: 'merge when the  checks pass', condition: 'when the checks pass' },
+			{ what: 'Publish', quote: 'publish whenever you like', condition: '' },
+		],
+		asks: [{ what: 'Publish', quote: 'Ask me before you publish', condition: '' }],
+	};
+
+	it('shows nothing that it cannot quote from the text', () => {
+		expect(parseTextReading(`Here: ${JSON.stringify(raw)}`, text)).toEqual({
+			allows: [
+				{ what: 'Merge', quote: 'merge when the checks pass', condition: 'when the checks pass' },
+			],
+			asks: [{ what: 'Publish', quote: 'Ask me before you publish' }],
+		});
+		expect(parseTextReading('{"allows":[]}', text)).toBeNull();
+		expect(parseTextReading('no', text)).toBeNull();
+	});
+
+	it('is kept under the exact text, and the starter text needs no model', () => {
+		const saved = readPianolaInstructions({
+			everywhere: text,
+			agents: { a: 'Other.' },
+			readings: { [text]: raw },
+		});
+		expect(readingOf(saved, text)?.allows).toHaveLength(1);
+		expect(unreadTexts(saved)).toEqual(['Other.']);
+		const quotes = readingOf(saved, STARTER_INSTRUCTIONS)!;
+		for (const { quote } of [...quotes.allows, ...quotes.asks])
+			expect(STARTER_INSTRUCTIONS.split('\n')).toContain(quote);
 	});
 });

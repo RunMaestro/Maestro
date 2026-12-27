@@ -50,9 +50,10 @@ const says = (over: Partial<TurnReading> = {}): TurnReading => ({
 	open: '',
 	limits: '',
 	harm: '',
-	step: 'add the test',
-	outside: '',
-	effect: 'none',
+	repairable: false,
+	parts: [
+		{ does: 'add the test', effect: 'none', undo: true, words: '', condition: '', met: 'no' },
+	],
 	repeats: false,
 	reason: 'Because.',
 	outcome: 'send',
@@ -90,9 +91,8 @@ function setUp({
 			.map(({ role, content, timestamp }) => ({ role, content, timestamp })),
 		observedHigh: false,
 		instructions: '',
-		sharing: false,
+		fromCli: () => false,
 		cwd: null,
-		branchOwner: { since: 0 },
 		...context,
 	}));
 	const actions = {
@@ -129,20 +129,109 @@ describe('keeping an agent going', () => {
 		expect(actions.send).toHaveBeenCalledWith(
 			'd',
 			'Add the test you mentioned.',
-			expect.objectContaining({ outcome: 'send', kind: 'continue', read: true })
+			expect.objectContaining({ outcome: 'send', kind: 'continue', read: true }),
+			false
 		);
 		expect(actions.notify).not.toHaveBeenCalled();
 	});
 
-	it('leaves a hard stop to the person without asking a model, and tells them', async () => {
-		const actions = await drive({ reply: 'All green. Shall I deploy to production now?' });
-		expect(actions.read).not.toHaveBeenCalled();
+	it('lets a covered merge go on, and keeps for the guard what the words opened', async () => {
+		const words = 'Merge it and publish the package when it is done.';
+		const actions = await drive({
+			reply: 'All green. Shall I merge and publish?',
+			context: { instructions: words },
+			reading: says({
+				message: 'Merge it, then run npm publish.',
+				parts: [
+					{ does: 'merge #4', effect: 'merge', undo: true, words, condition: '', met: 'no' },
+					{ does: 'npm publish', effect: 'release', undo: false, words, condition: '', met: 'no' },
+				],
+			}),
+		});
+		expect(actions.notify).not.toHaveBeenCalled();
+		expect(actions.send).toHaveBeenCalledWith(
+			'd',
+			expect.any(String),
+			expect.objectContaining({
+				terms: expect.objectContaining({
+					open: ['release'],
+					allowed: [
+						{ does: 'merge #4', words },
+						{ does: 'npm publish', words },
+					],
+				}),
+			}),
+			false
+		);
+	});
+
+	it('leaves a step that cannot be undone and is not covered to the person, and tells them', async () => {
+		const actions = await drive({
+			reply: 'All green. Shall I publish it now?',
+			reading: says({ message: 'Yes, run npm publish.' }),
+		});
 		expect(actions.send).not.toHaveBeenCalled();
 		expect(actions.settle.mock.calls[0][0]).toMatchObject({
-			drive: { outcome: 'person' },
+			drive: { outcome: 'person', stop: 'npm publish' },
 			lifecycle: { status: 'waiting_human' },
 		});
 		expect(actions.notify).toHaveBeenCalledTimes(1);
+	});
+
+	it('takes nobody else for the person: not the command line, not a plan, not an open browser', async () => {
+		const words = 'Publish the package when it is done.';
+		const parts = [
+			{
+				does: 'publish',
+				effect: 'release' as const,
+				undo: false,
+				words,
+				condition: '',
+				met: 'no' as const,
+			},
+		];
+		const asked = (context: Partial<DriverContext>, log: PianolaDecisionRecord[] = []) =>
+			drive({
+				reply: 'Shall I publish it?',
+				reading: says({ message: 'Yes, publish it.', parts }),
+				context,
+				log,
+			});
+		const history = [{ role: 'user', content: words, timestamp: at(0) }];
+		const answered = (actorId: string) =>
+			({
+				...finished('before'),
+				tabId: 'other',
+				drive: undefined,
+				classification: { questionText: 'May I publish?', topic: '', kind: 'question' },
+				decision: { action: 'auto_answer', answer: words, matchedRuleId: null, reason: '' },
+				lifecycle: { source: { kind: 'human', actorId } },
+			}) as unknown as PianolaDecisionRecord;
+		for (const mine of [await asked({ history }), await asked({}, [answered('desktop')])])
+			expect(mine.send).toHaveBeenCalledTimes(1);
+		for (const others of [
+			await asked({ history, fromCli: (text) => text === words }),
+			await asked({ history: [{ ...history[0], byPianola: 'plan-1' }] }),
+			await asked({}, [answered('web-owner')]),
+		])
+			expect(others.send).not.toHaveBeenCalled();
+	});
+
+	it('says with the finished work what was put right on the way', async () => {
+		const repaired = {
+			...finished('1'),
+			timestamp: at(5),
+			drive: { version: 1, outcome: 'send', reason: '', harm: 'It stopped the ledger.' },
+		} as PianolaDecisionRecord;
+		const actions = await drive({
+			reply: 'All of it is in, and the ledger is up again.',
+			log: [repaired],
+			reading: says({ outcome: 'done', message: '' }),
+		});
+		expect(actions.settle.mock.calls[0][0].drive).toMatchObject({
+			outcome: 'done',
+			harm: 'It stopped the ledger.',
+		});
 	});
 
 	it('reports finished work once, with its proof, and a plain answer not at all', async () => {
@@ -222,39 +311,21 @@ describe('keeping an agent going', () => {
 		}
 	});
 
-	it('does not say it again because a hard stop was decided without a model', async () => {
-		vi.useFakeTimers();
-		try {
-			const { actions, driver } = setUp({ reply: 'The import broke off halfway.', reading: null });
-			const { record, messages } = actions.context()!;
-			driver.take('d');
-			await vi.advanceTimersByTimeAsync(10);
-			actions.context.mockReturnValueOnce({
-				...actions.context()!,
-				record: { ...record, id: 'hard' },
-				messages: [messages[0], { ...messages.at(-1)!, content: 'Shall I npm publish now?' }],
-			});
-			driver.take('hard');
-			await vi.advanceTimersByTimeAsync(3 * 60_000);
-			expect(actions.readerDown).toHaveBeenCalledTimes(1);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('takes up a turn nobody holds after a restart, and gives it to the person when it cannot', async () => {
-		const open = setUp({ reply: 'The first part is in.', context: { readOnly: true } });
+	it('answers a turn nobody holds after a restart, once, and gives it to the person when it cannot', async () => {
+		const open = setUp({ reply: 'The first part is in.' });
 		await open.driver.resume();
-		await vi.waitFor(() => expect(open.actions.notify).toHaveBeenCalledTimes(1));
-		// Read from the stored chat. Nothing can prove what a message would answer now.
-		expect(open.actions.send).not.toHaveBeenCalled();
-		expect(open.actions.notify.mock.calls[0][0].drive).toMatchObject({
-			outcome: 'person',
-			reason: expect.stringContaining('Add the test you mentioned.'),
-		});
+		await open.driver.resume();
+		await vi.waitFor(() => expect(open.actions.send).toHaveBeenCalled());
+		expect(open.actions.send).toHaveBeenCalledTimes(1);
+		expect(open.actions.send).toHaveBeenCalledWith(
+			'd',
+			'Add the test you mentioned.',
+			expect.anything(),
+			true
+		);
+		expect(open.actions.notify).not.toHaveBeenCalled();
 		const over = setUp({
 			reply: 'All of it is in.',
-			context: { readOnly: true },
 			reading: says({ outcome: 'done', message: '' }),
 		});
 		await over.driver.resume();
@@ -365,13 +436,17 @@ describe('keeping an agent going', () => {
 		});
 	});
 
-	it('hands over a turn that Pianola stopped, without reading it', async () => {
+	it('reads a turn that Pianola stopped, and sends the agent on without that step', async () => {
 		const actions = await drive({
-			reply: 'Pushing now.',
-			context: { stopped: 'git push --force' },
+			reply: 'Publishing now.',
+			context: { stopped: 'npm publish' },
+			reading: says({ message: 'Leave the publish and add the test.' }),
 		});
-		expect(actions.read).not.toHaveBeenCalled();
-		expect(actions.settle.mock.calls[0][0].drive?.outcome).toBe('person');
+		expect(actions.read).toHaveBeenCalledWith(
+			expect.objectContaining({ stopped: 'npm publish' }),
+			expect.anything()
+		);
+		expect(actions.send).toHaveBeenCalledTimes(1);
 	});
 
 	it('tells the model what the person changed, only within the same project', async () => {

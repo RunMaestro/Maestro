@@ -142,6 +142,14 @@ export function Finished({ chats: { finished }, onOpen }: { chats: DrivingData; 
 								, {formatRelativeTime(chat.at)}
 							</small>
 						</button>
+						{chat.repaired && (
+							<div className="pnl-decided">
+								<p>
+									<span className="pnl-meta">Repaired on the way: </span>
+									{chat.repaired}
+								</p>
+							</div>
+						)}
 						{chat.decided.length > 0 && (
 							<div className="pnl-decided" role="group" aria-label="Decided for you">
 								{chat.decided.map((choice) => (

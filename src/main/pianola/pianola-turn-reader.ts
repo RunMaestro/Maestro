@@ -34,7 +34,7 @@ import { runMemoryCli } from './memory-transport';
 const LOG_CONTEXT = '[PianolaDriver]';
 /** A cold local model needs a while to load. */
 const READ_TIMEOUT_MS = 2 * 60_000;
-const OUTPUT_TOKENS = 600;
+const OUTPUT_TOKENS = 900;
 
 /** Where Ollama listens on this device. */
 const LOCAL_ENDPOINT = 'http://127.0.0.1:11434';

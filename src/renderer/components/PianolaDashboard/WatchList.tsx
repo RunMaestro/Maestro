@@ -61,7 +61,7 @@ function AgentRow({
 	needs: NeedsData;
 	tasks: readonly StuckTaskRow[];
 	known: boolean;
-	/** Pianola starts turns here, so it matters what else keeps one from a hard stop. */
+	/** Pianola starts turns here, so it matters what holds a step that cannot be undone. */
 	driven: boolean;
 	onOpen: (agentId: string) => void;
 	/** Set while all of Maestro is covered and this one can be taken out. */

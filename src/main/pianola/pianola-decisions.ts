@@ -16,8 +16,10 @@ import {
 	validatePianolaScopeDelivery,
 	pianolaScopeSnapshotFromDesktop,
 	type PianolaScopeDeliveryResult,
+	type PianolaScopeSnapshot,
 } from '../../shared/pianola/pianola-scope-cycle';
 import {
+	DRIVEN_DEADLINE_MS,
 	isDismissible,
 	PIANOLA_DISMISSED_ACTION,
 	updatePianolaDecision,
@@ -28,6 +30,7 @@ import { enrichWithAwaitingInput } from '../../shared/pianola/pianola-awaiting-d
 import { maxRisk, rateRisk } from '../../shared/pianola/pianola-risk';
 import {
 	PIANOLA_DECISION_RECORD_MAX_BYTES,
+	type PianolaDecisionLifecycle,
 	type PianolaDecisionRecord,
 	type PianolaDriveRecord,
 } from '../../shared/pianola/storage';
@@ -40,7 +43,10 @@ import {
 } from '../../shared/currentTurn';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { stripMarkdown } from '../../shared/markdown';
-import { PERSON_WRITING_REASON } from '../../shared/sessionHistoryMessages';
+import {
+	LAST_MESSAGE_CHANGED_REASON,
+	PERSON_WRITING_REASON,
+} from '../../shared/sessionHistoryMessages';
 import { ASK_TOAST_TITLE } from '../../shared/pianola/ask-toast';
 import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
 import type { PianolaMessage } from '../../shared/pianola/types';
@@ -54,9 +60,6 @@ type NativeCallbacks = Partial<
 >;
 type DecisionStore = Parameters<typeof validatePianolaScopeDelivery>[2] &
 	Partial<Pick<typeof defaultStore, 'appendDecisionAsync' | 'withScopeCheckpointLockAsync'>>;
-
-/** Long enough for a queue of slow local models. The claim lapses after that. */
-const DRIVE_DEADLINE_MS = 10 * 60_000;
 
 /**
  * Reclassify the exact pending ask against its current transcript and native request. Throw
@@ -131,7 +134,9 @@ async function sendClaimedDecision(
 	record: PianolaDecisionRecord,
 	command: string,
 	destination: { agentId: string; tabId: string },
-	store: DecisionStore
+	store: DecisionStore,
+	/** The turn is only known from the stored chat, and this proves its ending instead. */
+	stored?: { lastMessageId: string; assertCovered: () => void }
 ): Promise<PianolaScopeDeliveryResult> {
 	const phase = record.lifecycle!.phase;
 	const driven = !!record.drive && record.lifecycle!.source.kind === 'manager';
@@ -212,6 +217,7 @@ async function sendClaimedDecision(
 							canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 						)
 							throw new Error('Decision authority changed during delivery');
+						if (stored) return stored.assertCovered();
 						const appended = nativeCurrentTurns.assertDelivery(
 							native,
 							guard.cursor.count,
@@ -266,7 +272,8 @@ async function sendClaimedDecision(
 				true,
 				undefined,
 				true,
-				...(native ? [record.id] : [])
+				...(native ? [record.id] : []),
+				...(stored ? [stored.lastMessageId] : [])
 			);
 			if (!accepted && native)
 				pianolaNewTabSpawns.cancelHold(destination.agentId, destination.tabId);
@@ -277,7 +284,9 @@ async function sendClaimedDecision(
 						error:
 							reason === PERSON_WRITING_REASON
 								? 'The person is writing in this chat'
-								: 'Renderer refused the decision message',
+								: reason === LAST_MESSAGE_CHANGED_REASON
+									? 'The chat moved on'
+									: 'Renderer refused the decision message',
 					};
 		}
 	} catch (error) {
@@ -395,7 +404,7 @@ export async function deliverPianolaScopeDecision(
 		await (store.appendDecisionAsync ?? store.appendDecision)(
 			updatePianolaDecision(
 				claimed,
-				{ delivery: 'accepted', deadlineAt: Date.now() + DRIVE_DEADLINE_MS },
+				{ delivery: 'accepted', deadlineAt: Date.now() + DRIVEN_DEADLINE_MS },
 				new Date().toISOString()
 			)
 		);
@@ -492,23 +501,16 @@ export function readDrivenTurn(
 	return {
 		messages,
 		observedHigh: classification.risk === 'high',
-		/** When the chat was opened. */
-		openedAt: snapshot.tabs.find((tab) => tab.tabId === record.tabId)?.createdAt ?? Infinity,
 		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
 	};
 }
 
-/**
- * The same after a restart or a pause, when the live record of the turn is gone. It comes
- * from the stored chat, and only while that still ends with the very row it was handed over
- * with. Good enough to read and to report, never to send: no live turn is there to prove
- * what a message would answer.
- */
-export function readStoredTurn(
+/** Throws unless Pianola drives this chat now and nothing runs in it. */
+function assertStoredTurnCovered(
 	callbacks: NativeCallbacks,
 	record: PianolaDecisionRecord,
-	store: DecisionStore = defaultStore
-): ReturnType<typeof readDrivenTurn> {
+	store: DecisionStore
+): PianolaScopeSnapshot {
 	const snapshot = pianolaScopeSnapshotFromDesktop({
 		success: true,
 		...callbacks.listDesktopSessions?.(),
@@ -533,14 +535,117 @@ export function readStoredTurn(
 	);
 	if (owned.kind !== 'scope' || owned.scopeId !== guard.scopeId)
 		throw new Error('Pianola does not cover this agent any more');
+	return snapshot;
+}
+
+/**
+ * The same after a restart or a pause, when the live record of the turn is gone. It comes
+ * from the stored chat, and only while that still ends with the very row it was handed over
+ * with.
+ */
+export function readStoredTurn(
+	callbacks: NativeCallbacks,
+	record: PianolaDecisionRecord,
+	store: DecisionStore = defaultStore
+): ReturnType<typeof readDrivenTurn> {
+	const snapshot = assertStoredTurnCovered(callbacks, record, store);
 	const rows = callbacks.getStoredSessionHistory?.(record.tabId)?.messages ?? [];
-	if (rows.at(-1)?.id !== guard.cursor.id) throw new Error('The chat moved on');
+	if (rows.at(-1)?.id !== record.lifecycle!.guard.cursor.id) throw new Error('The chat moved on');
 	return {
 		messages: rows.slice(rows.map(({ role }) => role).lastIndexOf('user')) as PianolaMessage[],
 		observedHigh: record.classification.risk === 'high',
-		openedAt: tab.createdAt,
 		owners: new Map(snapshot.owners.map((owner) => [owner.id, owner])),
 	};
+}
+
+/** Whether another decision answered, or may have answered, the message this one is about. */
+const answeredElsewhere = (record: PianolaDecisionRecord, store: DecisionStore): boolean =>
+	store
+		.readDecisions()
+		.some(
+			(candidate) =>
+				candidate.id !== record.id &&
+				candidate.agentId === record.agentId &&
+				candidate.tabId === record.tabId &&
+				candidate.classification.evidence.messageId === record.lifecycle!.guard.messageId &&
+				!candidate.dryRun &&
+				candidate.lifecycle?.delivery !== 'rejected' &&
+				(candidate.dispatched || candidate.deliveryStatus === 'admitted')
+		);
+
+/** The durable claim of an answer. It is written before anything is sent, and never twice. */
+const claimOf = (
+	record: PianolaDecisionRecord,
+	answer: string,
+	reason: string,
+	life: Partial<PianolaDecisionLifecycle>,
+	now: string
+): PianolaDecisionRecord =>
+	updatePianolaDecision(
+		{
+			...record,
+			decision: { action: 'auto_answer', answer, matchedRuleId: null, reason },
+			dispatched: false,
+			deliveryStatus: 'admitted',
+		},
+		{
+			phase: 'answer',
+			delivery: 'intent',
+			status: 'blocked',
+			nextActor: 'operator',
+			nextAction: 'Await the native answer receipt',
+			...life,
+		},
+		now
+	);
+
+/**
+ * Answer a turn that was handed over before a restart or a pause. The claim is durable
+ * before anything is sent, so a message whose fate is unknown is never sent again. That
+ * nobody wrote meanwhile is proved where the message is written: the chat takes it only
+ * while its last row is still the one that this answers.
+ */
+export async function answerStoredTurn(
+	callbacks: NativeCallbacks,
+	decisionId: string,
+	message: string,
+	drive: PianolaDriveRecord,
+	store: DecisionStore = defaultStore
+): Promise<PianolaScopeDeliveryResult> {
+	const record = store.readDecisions().find(({ id }) => id === decisionId);
+	const life = record?.lifecycle;
+	if (
+		!record ||
+		!life ||
+		record.drive?.outcome !== 'reading' ||
+		life.status !== 'mira_processing' ||
+		life.phase !== 'judgment'
+	)
+		throw new Error('Decision is no longer pending');
+	if (answeredElsewhere(record, store))
+		throw new Error('Another decision already claimed this ask');
+	readStoredTurn(callbacks, record, store);
+	const now = new Date().toISOString();
+	const intent = claimOf(
+		{ ...record, drive },
+		message,
+		drive.reason,
+		{ source: { kind: 'manager', actorId: life.managerAgentId, timestamp: now } },
+		now
+	);
+	// No await between the last look and the claim.
+	store.appendDecision(intent);
+	return sendClaimedDecision(
+		callbacks,
+		intent,
+		message,
+		{ agentId: record.agentId, tabId: record.tabId },
+		store,
+		{
+			lastMessageId: life.guard.cursor.id,
+			assertCovered: () => void assertStoredTurnCovered(callbacks, record, store),
+		}
+	);
 }
 
 /** The actor is supplied by the native transport, never by an answer's text. */
@@ -569,20 +674,7 @@ export async function resolvePianolaDecision(
 	const life = record?.lifecycle;
 	if (!record || !life || record.dryRun || life.status === 'done' || life.acknowledgedAt)
 		throw new Error('Decision is no longer pending');
-	if (
-		store
-			.readDecisions()
-			.some(
-				(candidate) =>
-					candidate.id !== record.id &&
-					candidate.agentId === record.agentId &&
-					candidate.tabId === record.tabId &&
-					candidate.classification.evidence.messageId === life.guard.messageId &&
-					!candidate.dryRun &&
-					candidate.lifecycle?.delivery !== 'rejected' &&
-					(candidate.dispatched || candidate.deliveryStatus === 'admitted')
-			)
-	)
+	if (answeredElsewhere(record, store))
 		throw new Error('Another decision already claimed this ask');
 	// An uncertain ANSWER can already be on the recipient. A judgment handoff
 	// may be reconciled by a reply from the exact manager/tab it was sent to.
@@ -702,34 +794,15 @@ export async function resolvePianolaDecision(
 					conditions: null,
 				}
 			: undefined;
-	const intent = updatePianolaDecision(
-		{
-			...record,
-			classification,
-			humanEvidence,
-			decision: {
-				action: 'auto_answer',
-				answer: text,
-				matchedRuleId: null,
-				reason: drive
-					? drive.reason
-					: actor.kind === 'manager'
-						? 'Controlled manager answer'
-						: 'Explicit human answer',
-			},
-			...(drive ? { drive } : {}),
-			dispatched: false,
-			deliveryStatus: 'admitted',
-		},
-		{
-			phase: 'answer',
-			delivery: 'intent',
-			status: 'blocked',
-			nextActor: 'operator',
-			nextAction: 'Await the native answer receipt',
-			source,
-			groupId,
-		},
+	const intent = claimOf(
+		{ ...record, classification, humanEvidence, ...(drive ? { drive } : {}) },
+		text,
+		drive
+			? drive.reason
+			: actor.kind === 'manager'
+				? 'Controlled manager answer'
+				: 'Explicit human answer',
+		{ source, groupId },
 		now
 	);
 	// Evidence must never make an otherwise valid answer exceed the audit budget.
