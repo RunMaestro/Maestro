@@ -292,14 +292,17 @@ export class WsRoute {
 
 			// Handle incoming messages
 			socket.on('message', (message) => {
+				let requestId: unknown;
 				try {
 					const data = JSON.parse(message.toString()) as WebClientMessage;
+					requestId = data?.requestId;
 					this.callbacks.handleMessage?.(clientId, data);
 				} catch {
 					socket.send(
 						JSON.stringify({
 							type: 'error',
 							message: 'Invalid message format',
+							requestId,
 						})
 					);
 				}

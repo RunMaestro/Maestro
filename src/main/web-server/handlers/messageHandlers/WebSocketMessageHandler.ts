@@ -262,23 +262,30 @@ export class WebSocketMessageHandler {
 		error: unknown,
 		handler: string,
 		extra: Record<string, unknown>,
-		userMessagePrefix: string
+		userMessagePrefix: string,
+		requestId?: string
 	): void {
 		const err = error instanceof Error ? error : new Error(String(error));
 		captureException(err, { extra: { area: 'web-server', handler, ...extra } });
-		this.sendError(client, `${userMessagePrefix}: ${err.message}`);
+		this.sendError(client, `${userMessagePrefix}: ${err.message}`, { requestId });
 	}
 
 	/**
 	 * Bundles callbacks and the response-sending helpers for domain handler
 	 * modules extracted out of this class (e.g. `./autoRun`).
+	 *
+	 * Built per message so every `error` reply carries the `requestId` of the
+	 * message that caused it. Without the id a client cannot match the refusal
+	 * to its request, and waits for its timeout instead.
 	 */
-	private get ctx(): MessageHandlerContext {
+	private contextFor(message: WebClientMessage): MessageHandlerContext {
+		const { requestId } = message;
 		return {
 			callbacks: this.callbacks,
 			send: this.send.bind(this),
-			sendError: this.sendError.bind(this),
-			reportHandlerError: this.reportHandlerError.bind(this),
+			sendError: (client, text, extra) => this.sendError(client, text, { requestId, ...extra }),
+			reportHandlerError: (client, error, handler, extra, userMessagePrefix) =>
+				this.reportHandlerError(client, error, handler, extra, userMessagePrefix, requestId),
 		};
 	}
 
@@ -295,6 +302,8 @@ export class WebSocketMessageHandler {
 			LOG_CONTEXT
 		);
 
+		const ctx = this.contextFor(message);
+
 		switch (message.type) {
 			case 'ping':
 				this.handlePing(client);
@@ -306,23 +315,23 @@ export class WebSocketMessageHandler {
 
 			case 'send_command':
 			case 'send_command_if_last_message':
-				handleSendCommand(this.ctx, client, message);
+				handleSendCommand(ctx, client, message);
 				break;
 
 			case 'cross_agent_ask':
-				handleCrossAgentAsk(this.ctx, client, message);
+				handleCrossAgentAsk(ctx, client, message);
 				break;
 
 			case 'switch_mode':
-				handleSwitchMode(this.ctx, client, message);
+				handleSwitchMode(ctx, client, message);
 				break;
 
 			case 'select_session':
-				handleSelectSession(this.ctx, client, message);
+				handleSelectSession(ctx, client, message);
 				break;
 
 			case 'get_sessions':
-				handleGetSessions(this.ctx, client);
+				handleGetSessions(ctx, client);
 				break;
 
 			case 'get_app_info':
@@ -330,595 +339,595 @@ export class WebSocketMessageHandler {
 				break;
 
 			case 'select_tab':
-				handleSelectTab(this.ctx, client, message);
+				handleSelectTab(ctx, client, message);
 				break;
 
 			case 'new_tab':
-				handleNewTab(this.ctx, client, message);
+				handleNewTab(ctx, client, message);
 				break;
 
 			case 'close_tab':
-				handleCloseTab(this.ctx, client, message);
+				handleCloseTab(ctx, client, message);
 				break;
 
 			case 'rename_tab':
-				handleRenameTab(this.ctx, client, message);
+				handleRenameTab(ctx, client, message);
 				break;
 
 			case 'star_tab':
-				handleStarTab(this.ctx, client, message);
+				handleStarTab(ctx, client, message);
 				break;
 
 			case 'reopen_closed_tab':
-				handleReopenClosedTab(this.ctx, client, message);
+				handleReopenClosedTab(ctx, client, message);
 				break;
 
 			case 'snooze_command':
-				handleSnoozeCommand(this.ctx, client, message);
+				handleSnoozeCommand(ctx, client, message);
 				break;
 
 			case 'draft_command':
-				handleDraftCommand(this.ctx, client, message);
+				handleDraftCommand(ctx, client, message);
 				break;
 
 			case 'account_command':
-				handleAccountCommand(this.ctx, client, message);
+				handleAccountCommand(ctx, client, message);
 				break;
 
 			case 'chat_shell_command':
-				handleChatShellCommand(this.ctx, client, message);
+				handleChatShellCommand(ctx, client, message);
 				break;
 
 			case 'auto_run_steering_command':
-				handleAutoRunSteeringCommand(this.ctx, client, message);
+				handleAutoRunSteeringCommand(ctx, client, message);
 				break;
 
 			case 'diff_review_command':
-				handleDiffReviewCommand(this.ctx, client, message);
+				handleDiffReviewCommand(ctx, client, message);
 				break;
 
 			case 'prompt_link_command':
-				void handlePromptLinkCommand(this.ctx, client, message);
+				void handlePromptLinkCommand(ctx, client, message);
 				break;
 
 			case 'window_command':
-				handleWindowCommand(this.ctx, client, message);
+				handleWindowCommand(ctx, client, message);
 				break;
 
 			case 'reorder_tab':
-				handleReorderTab(this.ctx, client, message);
+				handleReorderTab(ctx, client, message);
 				break;
 
 			case 'toggle_bookmark':
-				handleToggleBookmark(this.ctx, client, message);
+				handleToggleBookmark(ctx, client, message);
 				break;
 
 			case 'open_file_tab':
-				handleOpenFileTab(this.ctx, client, message);
+				handleOpenFileTab(ctx, client, message);
 				break;
 
 			case 'open_document_graph':
-				handleOpenDocumentGraph(this.ctx, client, message);
+				handleOpenDocumentGraph(ctx, client, message);
 				break;
 
 			case 'write_terminal_tab':
-				void handleWriteTerminalTab(this.ctx, client, message);
+				void handleWriteTerminalTab(ctx, client, message);
 				break;
 
 			case 'list_terminal_tabs':
-				void handleListTerminalTabs(this.ctx, client, message);
+				void handleListTerminalTabs(ctx, client, message);
 				break;
 
 			case 'read_terminal_tab':
-				void handleReadTerminalTab(this.ctx, client, message);
+				void handleReadTerminalTab(ctx, client, message);
 				break;
 
 			case 'open_modal':
-				handleOpenModal(this.ctx, client, message);
+				handleOpenModal(ctx, client, message);
 				break;
 
 			case 'open_browser_tab':
-				handleOpenBrowserTab(this.ctx, client, message);
+				handleOpenBrowserTab(ctx, client, message);
 				break;
 
 			case 'close_browser_tab':
-				handleCloseBrowserTab(this.ctx, client, message);
+				handleCloseBrowserTab(ctx, client, message);
 				break;
 
 			case 'pick_browser_element':
-				handlePickBrowserElement(this.ctx, client, message);
+				handlePickBrowserElement(ctx, client, message);
 				break;
 
 			case 'browser_viewport':
-				handleBrowserViewport(this.ctx, client, message);
+				handleBrowserViewport(ctx, client, message);
 				break;
 
 			case 'design_pick_command':
-				handleDesignPickCommand(this.ctx, client, message);
+				handleDesignPickCommand(ctx, client, message);
 				break;
 
 			case 'open_terminal_tab':
-				handleOpenTerminalTab(this.ctx, client, message);
+				handleOpenTerminalTab(ctx, client, message);
 				break;
 
 			case 'new_ai_tab_with_prompt':
-				handleNewAITabWithPrompt(this.ctx, client, message);
+				handleNewAITabWithPrompt(ctx, client, message);
 				break;
 
 			case 'enqueue_command':
-				handleEnqueueCommand(this.ctx, client, message);
+				handleEnqueueCommand(ctx, client, message);
 				break;
 
 			case 'list_queue':
-				handleListQueue(this.ctx, client, message);
+				handleListQueue(ctx, client, message);
 				break;
 
 			case 'remove_queue_item':
-				handleRemoveQueueItem(this.ctx, client, message);
+				handleRemoveQueueItem(ctx, client, message);
 				break;
 
 			case 'refresh_file_tree':
-				handleRefreshFileTree(this.ctx, client, message);
+				handleRefreshFileTree(ctx, client, message);
 				break;
 
 			case 'get_file_tree':
-				handleGetFileTree(this.ctx, client, message);
+				handleGetFileTree(ctx, client, message);
 				break;
 
 			case 'refresh_auto_run_docs':
-				handleRefreshAutoRunDocs(this.ctx, client, message);
+				handleRefreshAutoRunDocs(ctx, client, message);
 				break;
 
 			case 'configure_auto_run':
-				handleConfigureAutoRun(this.ctx, client, message);
+				handleConfigureAutoRun(ctx, client, message);
 				break;
 
 			case 'auto_run_queue':
-				handleAutoRunQueue(this.ctx, client, message);
+				handleAutoRunQueue(ctx, client, message);
 				break;
 
 			case 'launch_goal_run':
-				handleLaunchGoalRun(this.ctx, client, message);
+				handleLaunchGoalRun(ctx, client, message);
 				break;
 
 			case 'create_worktree_session':
-				handleCreateWorktreeSession(this.ctx, client, message);
+				handleCreateWorktreeSession(ctx, client, message);
 				break;
 
 			case 'set_auto_run_folder':
-				handleSetAutoRunFolder(this.ctx, client, message);
+				handleSetAutoRunFolder(ctx, client, message);
 				break;
 
 			case 'get_auto_run_docs':
-				handleGetAutoRunDocs(this.ctx, client, message);
+				handleGetAutoRunDocs(ctx, client, message);
 				break;
 
 			case 'get_auto_run_state':
-				handleGetAutoRunState(this.ctx, client, message);
+				handleGetAutoRunState(ctx, client, message);
 				break;
 
 			case 'get_auto_run_document':
-				handleGetAutoRunDocument(this.ctx, client, message);
+				handleGetAutoRunDocument(ctx, client, message);
 				break;
 
 			case 'save_auto_run_document':
-				handleSaveAutoRunDocument(this.ctx, client, message);
+				handleSaveAutoRunDocument(ctx, client, message);
 				break;
 
 			case 'stop_auto_run':
-				handleStopAutoRun(this.ctx, client, message);
+				handleStopAutoRun(ctx, client, message);
 				break;
 
 			case 'reset_auto_run_doc_tasks':
-				handleResetAutoRunDocTasks(this.ctx, client, message);
+				handleResetAutoRunDocTasks(ctx, client, message);
 				break;
 
 			case 'resume_auto_run_error':
-				handleResumeAutoRunError(this.ctx, client, message);
+				handleResumeAutoRunError(ctx, client, message);
 				break;
 
 			case 'skip_auto_run_document':
-				handleSkipAutoRunDocument(this.ctx, client, message);
+				handleSkipAutoRunDocument(ctx, client, message);
 				break;
 
 			case 'abort_auto_run_error':
-				handleAbortAutoRunError(this.ctx, client, message);
+				handleAbortAutoRunError(ctx, client, message);
 				break;
 
 			case 'list_playbooks':
-				handleListPlaybooks(this.ctx, client, message);
+				handleListPlaybooks(ctx, client, message);
 				break;
 
 			case 'create_playbook':
-				handleCreatePlaybook(this.ctx, client, message);
+				handleCreatePlaybook(ctx, client, message);
 				break;
 
 			case 'update_playbook':
-				handleUpdatePlaybook(this.ctx, client, message);
+				handleUpdatePlaybook(ctx, client, message);
 				break;
 
 			case 'delete_playbook':
-				handleDeletePlaybook(this.ctx, client, message);
+				handleDeletePlaybook(ctx, client, message);
 				break;
 
 			case 'get_settings':
-				handleGetSettings(this.ctx, client, message);
+				handleGetSettings(ctx, client, message);
 				break;
 
 			case 'set_setting':
-				handleSetSetting(this.ctx, client, message);
+				handleSetSetting(ctx, client, message);
 				break;
 
 			case 'create_session':
-				handleCreateSession(this.ctx, client, message);
+				handleCreateSession(ctx, client, message);
 				break;
 
 			case 'delete_session':
-				handleDeleteSession(this.ctx, client, message);
+				handleDeleteSession(ctx, client, message);
 				break;
 
 			case 'rename_session':
-				handleRenameSession(this.ctx, client, message);
+				handleRenameSession(ctx, client, message);
 				break;
 
 			case 'update_session_cwd':
-				handleUpdateSessionCwd(this.ctx, client, message);
+				handleUpdateSessionCwd(ctx, client, message);
 				break;
 
 			case 'update_session_ssh':
-				handleUpdateSessionSsh(this.ctx, client, message);
+				handleUpdateSessionSsh(ctx, client, message);
 				break;
 
 			case 'update_session_config':
-				handleUpdateSessionConfig(this.ctx, client, message);
+				handleUpdateSessionConfig(ctx, client, message);
 				break;
 
 			case 'get_groups':
-				handleGetGroups(this.ctx, client, message);
+				handleGetGroups(ctx, client, message);
 				break;
 
 			case 'create_group':
-				handleCreateGroup(this.ctx, client, message);
+				handleCreateGroup(ctx, client, message);
 				break;
 
 			case 'rename_group':
-				handleRenameGroup(this.ctx, client, message);
+				handleRenameGroup(ctx, client, message);
 				break;
 
 			case 'update_group':
-				handleUpdateGroup(this.ctx, client, message);
+				handleUpdateGroup(ctx, client, message);
 				break;
 
 			case 'delete_group':
-				handleDeleteGroup(this.ctx, client, message);
+				handleDeleteGroup(ctx, client, message);
 				break;
 
 			case 'move_session_to_group':
-				handleMoveSessionToGroup(this.ctx, client, message);
+				handleMoveSessionToGroup(ctx, client, message);
 				break;
 
 			case 'get_git_status':
-				handleGetGitStatus(this.ctx, client, message);
+				handleGetGitStatus(ctx, client, message);
 				break;
 
 			case 'get_git_diff':
-				handleGetGitDiff(this.ctx, client, message);
+				handleGetGitDiff(ctx, client, message);
 				break;
 
 			case 'get_git_branches':
-				handleGetGitBranches(this.ctx, client, message);
+				handleGetGitBranches(ctx, client, message);
 				break;
 
 			case 'list_worktrees':
-				handleListWorktrees(this.ctx, client, message);
+				handleListWorktrees(ctx, client, message);
 				break;
 
 			case 'get_group_chats':
-				handleGetGroupChats(this.ctx, client, message);
+				handleGetGroupChats(ctx, client, message);
 				break;
 
 			case 'start_group_chat':
-				handleStartGroupChat(this.ctx, client, message);
+				handleStartGroupChat(ctx, client, message);
 				break;
 
 			case 'get_group_chat_state':
-				handleGetGroupChatState(this.ctx, client, message);
+				handleGetGroupChatState(ctx, client, message);
 				break;
 
 			case 'send_group_chat_message':
-				handleSendGroupChatMessage(this.ctx, client, message);
+				handleSendGroupChatMessage(ctx, client, message);
 				break;
 
 			case 'stop_group_chat':
-				handleStopGroupChat(this.ctx, client, message);
+				handleStopGroupChat(ctx, client, message);
 				break;
 
 			case 'archive_group_chat':
-				handleArchiveGroupChat(this.ctx, client, message);
+				handleArchiveGroupChat(ctx, client, message);
 				break;
 
 			case 'set_group_chat_unread':
-				handleSetGroupChatUnread(this.ctx, client, message);
+				handleSetGroupChatUnread(ctx, client, message);
 				break;
 
 			case 'add_group_chat_participant':
-				handleAddGroupChatParticipant(this.ctx, client, message);
+				handleAddGroupChatParticipant(ctx, client, message);
 				break;
 
 			case 'merge_context':
-				handleMergeContext(this.ctx, client, message);
+				handleMergeContext(ctx, client, message);
 				break;
 
 			case 'transfer_context':
-				handleTransferContext(this.ctx, client, message);
+				handleTransferContext(ctx, client, message);
 				break;
 
 			case 'summarize_context':
-				handleSummarizeContext(this.ctx, client, message);
+				handleSummarizeContext(ctx, client, message);
 				break;
 
 			case 'create_gist':
-				handleCreateGist(this.ctx, client, message);
+				handleCreateGist(ctx, client, message);
 				break;
 
 			case 'get_cue_status':
-				handleGetCueStatus(this.ctx, client, message);
+				handleGetCueStatus(ctx, client, message);
 				break;
 
 			case 'get_cue_subscriptions':
-				handleGetCueSubscriptions(this.ctx, client, message);
+				handleGetCueSubscriptions(ctx, client, message);
 				break;
 
 			case 'toggle_cue_subscription':
-				handleToggleCueSubscription(this.ctx, client, message);
+				handleToggleCueSubscription(ctx, client, message);
 				break;
 
 			case 'get_cue_activity':
-				handleGetCueActivity(this.ctx, client, message);
+				handleGetCueActivity(ctx, client, message);
 				break;
 
 			case 'get_cue_fleet':
-				handleGetCueFleet(this.ctx, client, message);
+				handleGetCueFleet(ctx, client, message);
 				break;
 
 			case 'trigger_cue_subscription':
-				handleTriggerCueSubscription(this.ctx, client, message);
+				handleTriggerCueSubscription(ctx, client, message);
 				break;
 
 			case 'cue_pipeline_list':
-				handleCuePipelineList(this.ctx, client, message);
+				handleCuePipelineList(ctx, client, message);
 				break;
 
 			case 'cue_pipeline_get':
-				handleCuePipelineGet(this.ctx, client, message);
+				handleCuePipelineGet(ctx, client, message);
 				break;
 
 			case 'cue_pipeline_set':
-				handleCuePipelineSet(this.ctx, client, message);
+				handleCuePipelineSet(ctx, client, message);
 				break;
 
 			case 'cue_pipeline_remove':
-				handleCuePipelineRemove(this.ctx, client, message);
+				handleCuePipelineRemove(ctx, client, message);
 				break;
 
 			case 'get_achievements':
-				handleGetAchievements(this.ctx, client, message);
+				handleGetAchievements(ctx, client, message);
 				break;
 
 			case 'get_stats_aggregation':
-				handleGetStatsAggregation(this.ctx, client, message);
+				handleGetStatsAggregation(ctx, client, message);
 				break;
 
 			case 'get_token_usage':
-				handleGetTokenUsage(this.ctx, client, message);
+				handleGetTokenUsage(ctx, client, message);
 				break;
 
 			case 'get_stats_indexing':
-				handleGetStatsIndexing(this.ctx, client, message);
+				handleGetStatsIndexing(ctx, client, message);
 				break;
 
 			case 'stats_query':
-				handleStatsQuery(this.ctx, client, message);
+				handleStatsQuery(ctx, client, message);
 				break;
 
 			case 'get_delegation_stats':
-				handleGetDelegationStats(this.ctx, client, message);
+				handleGetDelegationStats(ctx, client, message);
 				break;
 
 			case 'get_cue_stats':
-				handleGetCueStats(this.ctx, client, message);
+				handleGetCueStats(ctx, client, message);
 				break;
 
 			case 'get_plan_usage':
-				handleGetPlanUsage(this.ctx, client, message);
+				handleGetPlanUsage(ctx, client, message);
 				break;
 
 			case 'get_agent_count_stats':
-				handleGetAgentCountStats(this.ctx, client, message);
+				handleGetAgentCountStats(ctx, client, message);
 				break;
 
 			case 'get_activity_stats':
-				handleGetActivityStats(this.ctx, client, message);
+				handleGetActivityStats(ctx, client, message);
 				break;
 
 			case 'stats_export':
-				handleStatsExport(this.ctx, client, message);
+				handleStatsExport(ctx, client, message);
 				break;
 
 			case 'generate_director_notes_synopsis':
-				handleGenerateDirectorNotesSynopsis(this.ctx, client, message);
+				handleGenerateDirectorNotesSynopsis(ctx, client, message);
 				break;
 
 			case 'terminal_write':
-				handleTerminalWrite(this.ctx, client, message);
+				handleTerminalWrite(ctx, client, message);
 				break;
 
 			case 'terminal_resize':
-				handleTerminalResize(this.ctx, client, message);
+				handleTerminalResize(ctx, client, message);
 				break;
 
 			case 'notification_inbox':
-				void handleNotificationInbox(this.ctx, client, message);
+				void handleNotificationInbox(ctx, client, message);
 				break;
 
 			case 'notify_toast':
-				handleNotifyToast(this.ctx, client, message);
+				handleNotifyToast(ctx, client, message);
 				break;
 
 			case 'movement':
-				handleMovement(this.ctx, client, message);
+				handleMovement(ctx, client, message);
 				break;
 			case 'get_movement_state':
-				handleGetMovementState(this.ctx, client, message);
+				handleGetMovementState(ctx, client, message);
 				break;
 			case 'get_movement_designer_inspection':
-				handleGetMovementDesignerInspection(this.ctx, client, message);
+				handleGetMovementDesignerInspection(ctx, client, message);
 				break;
 			case 'interact_movement_designer':
-				handleInteractMovementDesigner(this.ctx, client, message);
+				handleInteractMovementDesigner(ctx, client, message);
 				break;
 			case 'cadenza':
-				handleCadenza(this.ctx, client, message);
+				handleCadenza(ctx, client, message);
 				break;
 
 			case 'notify_center_flash':
-				handleNotifyCenterFlash(this.ctx, client, message);
+				handleNotifyCenterFlash(ctx, client, message);
 				break;
 
 			case 'profiling_start':
-				void handleProfilingStart(this.ctx, client, message);
+				void handleProfilingStart(ctx, client, message);
 				break;
 
 			case 'profiling_stop':
-				void handleProfilingStop(this.ctx, client, message);
+				void handleProfilingStop(ctx, client, message);
 				break;
 
 			case 'profiling_status':
-				handleProfilingStatus(this.ctx, client, message);
+				handleProfilingStatus(ctx, client, message);
 				break;
 
 			case 'ssh_reachability_status':
-				handleSshReachabilityStatus(this.ctx, client, message);
+				handleSshReachabilityStatus(ctx, client, message);
 				break;
 
 			case 'ssh_reachability_check':
-				void handleSshReachabilityCheck(this.ctx, client, message);
+				void handleSshReachabilityCheck(ctx, client, message);
 				break;
 
 			case 'live_status':
-				void handleLiveStatus(this.ctx, client, message);
+				void handleLiveStatus(ctx, client, message);
 				break;
 
 			case 'live_start':
-				handleLiveStart(this.ctx, client, message);
+				handleLiveStart(ctx, client, message);
 				break;
 
 			case 'live_stop':
-				handleLiveStop(this.ctx, client, message);
+				handleLiveStop(ctx, client, message);
 				break;
 
 			case 'live_tunnel_start':
-				void handleLiveTunnelStart(this.ctx, client, message);
+				void handleLiveTunnelStart(ctx, client, message);
 				break;
 
 			case 'live_tunnel_stop':
-				void handleLiveTunnelStop(this.ctx, client, message);
+				void handleLiveTunnelStop(ctx, client, message);
 				break;
 
 			case 'live_tunnel_config_get':
-				handleLiveTunnelConfigGet(this.ctx, client, message);
+				handleLiveTunnelConfigGet(ctx, client, message);
 				break;
 
 			case 'live_tunnel_config_set':
-				void handleLiveTunnelConfigSet(this.ctx, client, message);
+				void handleLiveTunnelConfigSet(ctx, client, message);
 				break;
 
 			case 'live_stable_link_get':
-				handleLiveStableLinkGet(this.ctx, client, message);
+				handleLiveStableLinkGet(ctx, client, message);
 				break;
 
 			case 'live_stable_link_set':
-				void handleLiveStableLinkSet(this.ctx, client, message);
+				void handleLiveStableLinkSet(ctx, client, message);
 				break;
 
 			case 'support_package_create':
-				void handleSupportPackageCreate(this.ctx, client, message);
+				void handleSupportPackageCreate(ctx, client, message);
 				break;
 
 			case 'codex_visualization_open':
-				void handleCodexVisualizationOpen(this.ctx, client, message);
+				void handleCodexVisualizationOpen(ctx, client, message);
 				break;
 
 			case 'feedback_check_auth':
-				void handleFeedbackCheckAuth(this.ctx, client, message);
+				void handleFeedbackCheckAuth(ctx, client, message);
 				break;
 
 			case 'feedback_search':
-				void handleFeedbackSearch(this.ctx, client, message);
+				void handleFeedbackSearch(ctx, client, message);
 				break;
 
 			case 'feedback_gh_login_command':
-				void handleFeedbackGhLoginCommand(this.ctx, client, message);
+				void handleFeedbackGhLoginCommand(ctx, client, message);
 				break;
 
 			case 'feedback_submit':
-				void handleFeedbackSubmit(this.ctx, client, message);
+				void handleFeedbackSubmit(ctx, client, message);
 				break;
 
 			case 'feedback_subscribe':
-				void handleFeedbackSubscribe(this.ctx, client, message);
+				void handleFeedbackSubscribe(ctx, client, message);
 				break;
 
 			case 'feedback_accounts':
-				void handleFeedbackAccounts(this.ctx, client, message);
+				void handleFeedbackAccounts(ctx, client, message);
 				break;
 
 			case 'feedback_diagnose':
-				void handleFeedbackDiagnose(this.ctx, client, message);
+				void handleFeedbackDiagnose(ctx, client, message);
 				break;
 
 			case 'list_agent_models':
-				void handleListAgentModels(this.ctx, client, message);
+				void handleListAgentModels(ctx, client, message);
 				break;
 
 			case 'list_rollback_targets':
-				void handleListRollbackTargets(this.ctx, client, message);
+				void handleListRollbackTargets(ctx, client, message);
 				break;
 
 			case 'rollback_update':
-				void handleRollbackUpdate(this.ctx, client, message);
+				void handleRollbackUpdate(ctx, client, message);
 				break;
 
 			case 'marketplace_get_manifest':
-				handleMarketplaceGetManifest(this.ctx, client, message);
+				handleMarketplaceGetManifest(ctx, client, message);
 				break;
 
 			case 'marketplace_get_document':
-				handleMarketplaceGetDocument(this.ctx, client, message);
+				handleMarketplaceGetDocument(ctx, client, message);
 				break;
 
 			case 'marketplace_get_readme':
-				handleMarketplaceGetReadme(this.ctx, client, message);
+				handleMarketplaceGetReadme(ctx, client, message);
 				break;
 
 			case 'marketplace_import_playbook':
-				handleMarketplaceImportPlaybook(this.ctx, client, message);
+				handleMarketplaceImportPlaybook(ctx, client, message);
 				break;
 
 			case 'list_desktop_sessions':
-				handleListDesktopSessions(this.ctx, client, message);
+				handleListDesktopSessions(ctx, client, message);
 				break;
 
 			case 'plugins_list_tools':
-				handlePluginsListTools(this.ctx, client, message);
+				handlePluginsListTools(ctx, client, message);
 				break;
 
 			case 'plugins_call_tool':
-				void handlePluginsCallTool(this.ctx, client, message);
+				void handlePluginsCallTool(ctx, client, message);
 				break;
 
 			case 'get_session_history':
-				handleGetSessionHistory(this.ctx, client, message);
+				handleGetSessionHistory(ctx, client, message);
 				break;
 
 			case 'bridge.invoke':

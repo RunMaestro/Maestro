@@ -18,6 +18,7 @@ import {
 	withMaestroClient,
 	UnsupportedCommandError,
 	CommandTimeoutError,
+	CommandRefusedError,
 } from '../services/maestro-client';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
 
@@ -191,6 +192,9 @@ async function runVisibleGoalRun(
 		}
 		if (error instanceof CommandTimeoutError) {
 			failVisibleLaunch(error.message, 'LAUNCH_TIMEOUT', useJson);
+		}
+		if (error instanceof CommandRefusedError) {
+			failVisibleLaunch(error.message, 'VISIBLE_LAUNCH_REJECTED', useJson);
 		}
 		const message = error instanceof Error ? error.message : String(error);
 		failVisibleLaunch(
