@@ -206,7 +206,7 @@ describe('ReauthModal for an agent only a Federation host knows', () => {
 		}),
 		onHost: 'Box',
 	};
-	const show = (session: typeof hostAgent & { customEnvVarsWithheld?: string[] } = hostAgent) =>
+	const show = (session: typeof hostAgent & { hostEnv?: Record<string, string> } = hostAgent) =>
 		render(
 			<ReauthModal
 				theme={mockTheme}
@@ -216,13 +216,15 @@ describe('ReauthModal for an agent only a Federation host knows', () => {
 			/>
 		);
 
-	it("runs the login on the host without this computer's provider settings", async () => {
+	it('runs the login on the host without the env configured on this computer', async () => {
+		useSettingsStore.setState({ shellEnvVars: { MY_TOKEN: 'local' } } as never);
 		mockGetCustomEnvVars.mockResolvedValue({ CLAUDE_CONFIG_DIR: '/Users/me/.claude-work' });
 		show();
 		await flushSpawn();
 		const spawn = mockSpawnTerminalTab.mock.calls[0][0];
 		expect(spawn.sessionSshRemoteConfig).toMatchObject({ enabled: true, remoteId: 'r1' });
-		expect(spawn.toolType).toBeUndefined();
+		expect(spawn.omitLocalEnv).toBe(true);
+		expect(spawn.shellEnvVars).toBeUndefined();
 		expect(mockGetCustomEnvVars).not.toHaveBeenCalled();
 	});
 
@@ -234,7 +236,7 @@ describe('ReauthModal for an agent only a Federation host knows', () => {
 	});
 
 	it('starts no login when the host says the agent uses an API key', async () => {
-		show({ ...hostAgent, customEnvVarsWithheld: ['ANTHROPIC_API_KEY'] });
+		show({ ...hostAgent, hostEnv: { ANTHROPIC_API_KEY: 'withheld' } });
 		await flushSpawn();
 		expect(screen.getByTestId('reauth-login-blocked')).toBeTruthy();
 		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();

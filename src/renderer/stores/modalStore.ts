@@ -257,8 +257,12 @@ export type ReauthHost = Pick<
 	 * name. The login runs there, and this computer's provider settings say nothing about it.
 	 */
 	onHost?: string;
-	/** Names of the secret env vars the host keeps to itself (`AgentRecord.customEnvVarsWithheld`). */
-	customEnvVarsWithheld?: string[];
+	/**
+	 * The env the host reported for that agent, a secret it keeps to itself as a placeholder. Read
+	 * only to tell whether a login can help. Never given to a shell: the ssh client runs here, and
+	 * a host must not choose its variables.
+	 */
+	hostEnv?: Record<string, string>;
 };
 
 /**

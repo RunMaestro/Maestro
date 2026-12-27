@@ -66,7 +66,8 @@ beforeEach(() => {
 				name: 'Mail Watch',
 				toolType: 'claude-code',
 				cwd: '/srv/vault',
-				customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+				customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude', SSH_ASKPASS: '/srv/run-me' },
+				customEnvVarsWithheld: ['ANTHROPIC_API_KEY'],
 			},
 			{ id: 'h2', name: 'Docs', toolType: 'claude-code' },
 		],
@@ -89,6 +90,14 @@ describe('noteHostSignInFailure', () => {
 			customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
 		});
+	});
+
+	// The ssh client of the login runs on this computer.
+	it('gives the login shell no variable of the host but the account', () => {
+		noteHostSignInFailure(failure('h1'));
+		const { hostAgent } = outages()[0].blocked[0];
+		expect(hostAgent?.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '/srv/.claude' });
+		expect(hostAgent?.hostEnv).toMatchObject({ ANTHROPIC_API_KEY: 'withheld' });
 	});
 
 	it('joins the outage an agent of this computer on the same host has', () => {

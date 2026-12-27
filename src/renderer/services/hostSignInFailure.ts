@@ -14,6 +14,7 @@
 
 import type { MirroredPeer, MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import type { ToolType } from '../../shared/types';
 import { reportAuthFailure } from '../stores/authOutageStore';
 import { useModalStore, type ReauthHost } from '../stores/modalStore';
@@ -23,16 +24,24 @@ import { hostedRecordIdOf } from './hostedAgentSync';
 /** When each tab's last reported failure happened: a reconnect can deliver the same one again. */
 const reported = new Map<string, number>();
 
-/** Where the login for a host's own agent runs: on that host, with that agent's account. */
+/**
+ * Where the login for a host's own agent runs: on that host, with that agent's account. Of the env
+ * the host reports, only the variable that names the account reaches the shell (`hostEnv`).
+ */
 function hostLoginTarget(peer: MirroredPeer, agent: AgentRecord): ReauthHost {
+	const accountVar = getProviderProfileConfig(agent.toolType)?.envVar;
+	const account = accountVar ? agent.customEnvVars?.[accountVar] : undefined;
 	return {
 		id: agent.id,
 		name: agent.name,
 		toolType: agent.toolType as ToolType,
 		cwd: agent.cwd ?? '',
 		projectRoot: agent.projectRoot ?? agent.cwd ?? '',
-		customEnvVars: agent.customEnvVars,
-		customEnvVarsWithheld: agent.customEnvVarsWithheld,
+		customEnvVars: accountVar && account ? { [accountVar]: account } : undefined,
+		hostEnv: {
+			...Object.fromEntries((agent.customEnvVarsWithheld ?? []).map((key) => [key, 'withheld'])),
+			...agent.customEnvVars,
+		},
 		customPath: agent.customPath,
 		sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId },
 		sshRemoteId: undefined,

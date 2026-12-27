@@ -93,11 +93,11 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 
 	const station = usePairedStation(session);
 	const onStation = station !== null;
-	// An agent only a host knows runs with that host's provider settings, not this computer's.
-	const hostOwnsProviderEnv = onStation || session.onHost !== undefined;
-	// This computer's variables say nothing about a paired station: a key set here would name the
-	// wrong account, or rule out a login the host needs. The agent's own vars are the host's too.
-	const shellEnvVars = onStation ? undefined : viewerShellEnvVars;
+	// This computer's variables say nothing about a paired station, or about an agent only a host
+	// knows: a key set here would name the wrong account, or rule out a login the host needs. The
+	// agent's own vars are the host's too.
+	const hostOwnsEnv = onStation || session.onHost !== undefined;
+	const shellEnvVars = hostOwnsEnv ? undefined : viewerShellEnvVars;
 
 	// One login shell per modal open. The `reauth-` prefix keeps the routing
 	// key from colliding with an agent's own terminal tabs (see LoginTerminal).
@@ -142,7 +142,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	// auth failure is exactly when it needs to be visible. Merged the same way
 	// the spawner merges it, so this is what the login shell below actually got.
 	useEffect(() => {
-		if (hostOwnsProviderEnv) {
+		if (hostOwnsEnv) {
 			setProviderEnv({});
 			return;
 		}
@@ -160,7 +160,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 		return () => {
 			cancelled = true;
 		};
-	}, [session.toolType, hostOwnsProviderEnv]);
+	}, [session.toolType, hostOwnsEnv]);
 
 	const effectiveEnv: ResolvedEnvVar[] = useMemo(
 		() =>
@@ -187,13 +187,12 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	 */
 	const loginBlockedReason = useMemo(() => {
 		if (providerEnv === null) return null;
-		// A key the host keeps to itself is still set there: its name is enough to rule out a login.
-		const env = Object.fromEntries([
-			...(session.customEnvVarsWithheld ?? []).map((key) => [key, 'withheld']),
-			...effectiveEnv.map((entry) => [entry.key, entry.value]),
-		]);
+		const env = {
+			...session.hostEnv,
+			...Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value])),
+		};
 		return credentialKindBlocksLogin(classifyCredentialKind(session.toolType, env), agentName);
-	}, [providerEnv, effectiveEnv, session.toolType, session.customEnvVarsWithheld, agentName]);
+	}, [providerEnv, effectiveEnv, session.toolType, session.hostEnv, agentName]);
 
 	// An agent that runs on a remote host must re-authenticate on that host, not on this laptop.
 	const sshConfig = useMemo(
@@ -661,9 +660,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 							shellEnvVars,
 							sshConfig,
 							cwd: session.cwd || session.projectRoot,
-							// Main adds this computer's provider env for a named provider.
-							toolType: hostOwnsProviderEnv ? undefined : session.toolType,
+							toolType: session.toolType,
 							customEnvVars: session.customEnvVars,
+							omitLocalEnv: hostOwnsEnv,
 						}}
 						onStatusChange={handleStatusChange}
 						testIdPrefix="reauth"
