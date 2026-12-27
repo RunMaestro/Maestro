@@ -142,6 +142,8 @@ export interface WebClientMessage {
 	mediaMode?: MediaOpenMode;
 	/** open_file_tab only: the markdown heading to land on, as text or slug. */
 	heading?: string;
+	/** open_file_tab only: open the preview's Document Chat panel too. */
+	documentChat?: boolean;
 	[key: string]: unknown;
 }
 

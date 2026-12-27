@@ -1968,10 +1968,12 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--no-switch`      | Don't switch to the target agent, but still activate the tab there                                        | -       |
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
 | `--heading <text>` | Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)          | -       |
+| `--chat`           | Open the preview's Document Chat panel too (a file with text; not with --background)                      | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
 
 ```bash
 maestro-cli open-file ./README.md --agent <agent-id> --background
+maestro-cli open-file ./README.md --chat
 ```
 
 ## `maestro-cli open-visualization <path>`
@@ -2023,15 +2025,15 @@ maestro-cli open-browser https://example.com --agent <agent-id> --background
 
 Open a Maestro modal or dashboard (use --list to see every surface)
 
-| Option                | Description                                                            | Default |
-| --------------------- | ---------------------------------------------------------------------- | ------- |
-| `-t, --tab <tab>`     | Deep-link to a tab within the surface                                  | -       |
-| `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                       | -       |
-| `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings) | -       |
-| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent, Sketch Books)     | -       |
-| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                     | -       |
-| `--list`              | List every openable surface, its tabs, and its shortcut                | -       |
-| `--json`              | Output as JSON (for scripting)                                         | -       |
+| Option                | Description                                                                                              | Default |
+| --------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab>`     | Deep-link to a tab within the surface                                                                    | -       |
+| `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                                                         | -       |
+| `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings)                                   | -       |
+| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent, Delegation Graph, Sketch Books, Continuity Preview) | -       |
+| `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                                                       | -       |
+| `--list`              | List every openable surface, its tabs, and its shortcut                                                  | -       |
+| `--json`              | Output as JSON (for scripting)                                                                           | -       |
 
 ```bash
 maestro-cli open --list
@@ -2039,6 +2041,7 @@ maestro-cli open settings --tab models --sub-tab library
 maestro-cli open delegation-graph --group <group-id>
 maestro-cli open agent-settings --agent <agent-id> --tab peers
 maestro-cli open sketch-books --agent <agent-id>
+maestro-cli open continuity-preview --agent <agent-id>
 maestro-cli open group-settings --group <group-id> --tab lifecycle
 ```
 
@@ -7246,6 +7249,18 @@ List the voices the Text-to-Speech provider offers and the one selected
 maestro-cli voice voices list
 ```
 
+## `maestro-cli voice voices studio`
+
+Check the local VoiceStudio source: whether it answers, and the voices it offers
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice voices studio --json
+```
+
 ## `maestro-cli voice voices set <voice-id>`
 
 Pick the voice replies are spoken in
@@ -8978,11 +8993,12 @@ maestro-cli sketch list --agent <agent-id> --json
 
 Show a sketch in a tab on the agent that owns it
 
-| Option         | Description                               | Default |
-| -------------- | ----------------------------------------- | ------- |
-| `--background` | Add the tab without moving the view       | -       |
-| `--focus`      | Switch to the agent and tab (the default) | -       |
-| `--json`       | Output as JSON (for scripting)            | -       |
+| Option          | Description                                           | Default |
+| --------------- | ----------------------------------------------------- | ------- |
+| `--background`  | Add the tab without moving the view                   | -       |
+| `--focus`       | Switch to the agent and tab (the default)             | -       |
+| `--collaborate` | Show its Collaborate panel (chat, room and share) too | -       |
+| `--json`        | Output as JSON (for scripting)                        | -       |
 
 ```bash
 maestro-cli sketch open <sketch-id> --background
@@ -9012,6 +9028,68 @@ Delete a sketch and close its tabs. Refused while it is shared. An agent caller 
 ```bash
 maestro-cli sketch delete <sketch-id>
 maestro-cli sketch delete <sketch-id> --yes --json
+```
+
+## `maestro-cli sketch close <sketchId>`
+
+Close a sketch's tab. The drawing stays; `sketch open` brings the tab back
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch close <sketch-id>
+```
+
+## `maestro-cli sketch rename-tab <sketchId> <name>`
+
+Relabel a sketch's open tab (the sketch keeps its own name)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch rename-tab <sketch-id> "Login flow"
+```
+
+## `maestro-cli sketch delete-elements <sketchId> <elementId...>`
+
+Delete elements from the drawing, with the text bound to them (`sketch audit --flagged` names the flagged ones). An agent caller gets a desktop confirmation
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch delete-elements <sketch-id> <element-id>
+```
+
+## `maestro-cli sketch clear <sketchId>`
+
+Remove everything drawn. An agent caller gets a desktop confirmation
+
+| Option   | Description                       | Default |
+| -------- | --------------------------------- | ------- |
+| `--yes`  | Clear without the terminal prompt | -       |
+| `--json` | Output as JSON (for scripting)    | -       |
+
+```bash
+maestro-cli sketch clear <sketch-id> --yes
+```
+
+## `maestro-cli sketch load <sketchId> <file>`
+
+Replace the drawing with a file: .excalidraw, or a PNG or SVG exported with its scene embedded. An agent caller gets a desktop confirmation
+
+| Option   | Description                         | Default |
+| -------- | ----------------------------------- | ------- |
+| `--yes`  | Replace without the terminal prompt | -       |
+| `--json` | Output as JSON (for scripting)      | -       |
+
+```bash
+maestro-cli sketch load <sketch-id> ./board.excalidraw --yes
 ```
 
 ## `maestro-cli sketch read <sketchId>`

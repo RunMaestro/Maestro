@@ -138,7 +138,8 @@ import { useRestartPendingStore } from '../../stores/restartPendingStore';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildSketchBookCommands } from './commands/sketchBookCommands';
-import { createSketchInSession } from '../../services/sketchTabs';
+import { createSketchInSession, toggleSketchCollaborate } from '../../services/sketchTabs';
+import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
@@ -1151,6 +1152,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setQuickActionOpen,
 				newSketchBookShortcut: shortcuts.newSketchBook,
 				showSketchBooksShortcut: shortcuts.showSketchBooks,
+				toggleCollaborate: toggleSketchCollaborate,
+				collaborateShortcut: FIXED_SHORTCUTS.sketchBookCollaborate,
 			}),
 			...buildSessionManagementCommands({
 				activeSession,

@@ -182,7 +182,11 @@ const sketchAudit = lazyFn('extra', 'sketchAudit');
 const sketchBotDecision = lazyFn('extra', 'sketchBotDecision');
 const sketchBotPolicy = lazyFn('extra', 'sketchBotPolicy');
 const sketchChat = lazyFn('extra', 'sketchChat');
+const sketchClear = lazyFn('extra', 'sketchClear');
+const sketchClose = lazyFn('extra', 'sketchClose');
 const sketchDelete = lazyFn('extra', 'sketchDelete');
+const sketchDeleteElements = lazyFn('extra', 'sketchDeleteElements');
+const sketchLoad = lazyFn('extra', 'sketchLoad');
 const sketchExport = lazyFn('extra', 'sketchExport');
 const sketchKick = lazyFn('extra', 'sketchKick');
 const sketchLink = lazyFn('extra', 'sketchLink');
@@ -192,6 +196,7 @@ const sketchOpen = lazyFn('extra', 'sketchOpen');
 const sketchOwner = lazyFn('extra', 'sketchOwner');
 const sketchRead = lazyFn('extra', 'sketchRead');
 const sketchRename = lazyFn('extra', 'sketchRename');
+const sketchRenameTab = lazyFn('extra', 'sketchRenameTab');
 const sketchRequests = lazyFn('extra', 'sketchRequests');
 const sketchResetLink = lazyFn('extra', 'sketchResetLink');
 const sketchRevokeLink = lazyFn('extra', 'sketchRevokeLink');
@@ -447,6 +452,7 @@ const voiceCredentialsTest = lazyFn('models', 'voiceCredentialsTest');
 const voiceProvidersList = lazyFn('models', 'voiceProvidersList');
 const voiceProvidersSet = lazyFn('models', 'voiceProvidersSet');
 const voiceVoicesList = lazyFn('models', 'voiceVoicesList');
+const voiceVoicesStudio = lazyFn('models', 'voiceVoicesStudio');
 const voiceVoicesPreview = lazyFn('models', 'voiceVoicesPreview');
 const voiceVoicesSet = lazyFn('models', 'voiceVoicesSet');
 const voiceDefaultAgentClear = lazyFn('models', 'voiceDefaultAgentClear');
@@ -1575,6 +1581,8 @@ registerSubcommands(
 					'Audio/video only: add to the media player queue and show the player without starting playback',
 				'--heading <text>':
 					'Markdown only: land on this heading, by its text or slug (fails if the file has no such heading)',
+				'--chat':
+					"Open the preview's Document Chat panel too (a file with text; not with --background)",
 			},
 			openFile,
 		],
@@ -1616,7 +1624,8 @@ registerSubcommands(
 				'--sub-tab <sub-tab>': 'Deep-link to a tab inside that tab (needs --tab)',
 				'-g, --group <id>':
 					'Open the surface on one agent group (Delegation Graph, Group Settings)',
-				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent, Sketch Books)",
+				'-a, --agent <id>':
+					"Open one agent's surface for this agent (Edit Agent, Delegation Graph, Sketch Books, Continuity Preview)",
 				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
@@ -5071,6 +5080,12 @@ voiceVoices
 	.action(voiceVoicesList);
 
 voiceVoices
+	.command('studio')
+	.description('Check the local VoiceStudio source: whether it answers, and the voices it offers')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVoicesStudio);
+
+voiceVoices
 	.command('set <voice-id>')
 	.description('Pick the voice replies are spoken in')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -6339,6 +6354,7 @@ sketchCmd
 	.description('Show a sketch in a tab on the agent that owns it')
 	.option('--background', 'Add the tab without moving the view')
 	.option('--focus', 'Switch to the agent and tab (the default)')
+	.option('--collaborate', 'Show its Collaborate panel (chat, room and share) too')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((sketchId, options) => sketchOpen(sketchId, options));
 
@@ -6356,6 +6372,42 @@ sketchCmd
 	.option('--yes', 'Delete without the terminal prompt')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((sketchId, options) => sketchDelete(sketchId, options));
+
+sketchCmd
+	.command('close <sketchId>')
+	.description("Close a sketch's tab. The drawing stays; `sketch open` brings the tab back")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchClose(sketchId, options));
+
+sketchCmd
+	.command('rename-tab <sketchId> <name>')
+	.description("Relabel a sketch's open tab (the sketch keeps its own name)")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, name, options) => sketchRenameTab(sketchId, name, options));
+
+sketchCmd
+	.command('delete-elements <sketchId> <elementId...>')
+	.description(
+		'Delete elements from the drawing, with the text bound to them (`sketch audit --flagged` names the flagged ones). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, elementIds, options) => sketchDeleteElements(sketchId, elementIds, options));
+
+sketchCmd
+	.command('clear <sketchId>')
+	.description('Remove everything drawn. An agent caller gets a desktop confirmation')
+	.option('--yes', 'Clear without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchClear(sketchId, options));
+
+sketchCmd
+	.command('load <sketchId> <file>')
+	.description(
+		'Replace the drawing with a file: .excalidraw, or a PNG or SVG exported with its scene embedded. An agent caller gets a desktop confirmation'
+	)
+	.option('--yes', 'Replace without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, file, options) => sketchLoad(sketchId, file, options));
 
 sketchCmd
 	.command('read <sketchId>')

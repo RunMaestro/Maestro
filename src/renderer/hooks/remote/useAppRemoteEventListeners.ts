@@ -597,7 +597,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			mediaMode?: MediaOpenMode;
 			line?: number;
 			/** Open the document's embedded chat after the preview is ready. */
-			documentChat?: 'voice';
+			documentChat?: 'text' | 'voice';
 			/** Heading to land on, as text or slug (`open-file --heading`). */
 			heading?: string;
 		}) => {
@@ -656,8 +656,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						},
 						{ targetSessionId: sessionId, activate: !background, mediaMode }
 					);
-					if (documentChat === 'voice' && !background) {
-						requestDocumentChatPanel({ path: filePath, sessionId, voice: true });
+					if (documentChat && !background) {
+						requestDocumentChatPanel({
+							path: filePath,
+							sessionId,
+							...(documentChat === 'voice' ? { voice: true } : {}),
+						});
 					}
 				}
 			} catch (error) {

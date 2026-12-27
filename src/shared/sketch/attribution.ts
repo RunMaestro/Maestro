@@ -141,6 +141,17 @@ function isEditor(value: unknown): value is SketchEditor {
 	);
 }
 
+/**
+ * An element without its display stamp, for one read from a file: a stamp in a
+ * file is a claim nobody checked. Other `customData` keys are kept.
+ */
+export function withoutElementStamp(element: SketchWireElement): SketchWireElement {
+	if (!isRecord(element.customData)) return element;
+	const customData = { ...element.customData };
+	for (const key of SKETCH_STAMP_KEYS) delete customData[key];
+	return { ...element, customData };
+}
+
 /** The display stamp on an element, or null when it has none (or a malformed one). */
 export function readElementStamp(element: SketchWireElement): SketchElementStamp | null {
 	const data = element.customData;

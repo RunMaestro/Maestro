@@ -617,7 +617,8 @@ the top-right corner of the preview.
 `Cmd+Shift+\` / `Ctrl+Shift+\` opens and closes the
 [document chat](./general-usage#chatting-with-a-document) panel, the Shift twin
 of the Table of Contents chord. It is offered on any file with text in it, and
-the command palette has it as **File: Chat with Document**. In the panel,
+the command palette has it as **File: Chat with Document**,
+and `maestro-cli open-file <path> --chat` opens a file with it showing. In the panel,
 `Enter` sends and `Shift+Enter` starts a new line. `Esc` closes the panel;
 clicking outside it does not, so you can scroll and select in the document with
 the chat open.

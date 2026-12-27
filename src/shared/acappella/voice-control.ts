@@ -25,6 +25,7 @@ import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
 import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provider-catalog';
 import type { VoiceProviderSubstitution } from './providers';
 import type { VoiceReadiness } from './readiness';
+import type { VoiceStudioStatus } from './voice-studio';
 
 /** The message type `maestro-cli voice` sends over the bridge. */
 export const VOICE_CONTROL_MESSAGE = 'voice_control';
@@ -58,6 +59,7 @@ export type VoiceControlRequest =
 	| { action: 'set-input'; deviceId: string }
 	| { action: 'apply-providers' }
 	| { action: 'voices' }
+	| { action: 'voice-studio' }
 	| { action: 'preview'; text?: string; voiceId?: string }
 	| { action: 'credentials' }
 	| { action: 'set-credential'; service: VoiceCredentialService; key: string }
@@ -241,6 +243,7 @@ export interface VoiceControlResults {
 	'set-input': { selectedId: string };
 	'apply-providers': { status: 'swapped' | 'unchanged' | 'refused'; reason?: string };
 	voices: { voices: Array<{ id: string; name: string }> };
+	'voice-studio': { baseUrl: string; status: VoiceStudioStatus };
 	/** `spoke` is false when a session is live or the provider produced no audio. */
 	preview: { spoke: boolean };
 	credentials: { credentials: VoiceCredentialView[] };
@@ -367,6 +370,7 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'inputs':
 		case 'apply-providers':
 		case 'voices':
+		case 'voice-studio':
 		case 'credentials':
 		case 'devices':
 		case 'revoke-all-devices':

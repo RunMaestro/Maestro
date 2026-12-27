@@ -2465,6 +2465,9 @@ maestro-cli open delegation-graph --group <group-id>
 # Open Group Settings for one group (the dialog behind group-settings)
 maestro-cli open group-settings --group <group-id>
 
+# What a continuation of an agent's open tab would have to keep
+maestro-cli open continuity-preview --agent <agent-id>
+
 # Open it on its Lifecycle tab (the Onboarding and Offboarding prompts)
 maestro-cli open group-settings --group <group-id> --tab lifecycle
 
@@ -2890,7 +2893,7 @@ Both commands support `--json` for scripting. Toasts respect the user's notifica
 | Open mic, wake word, or push-to-talk           | `voice listen-mode open\|wake-word\|push-to-talk`                                                                                                   |
 | Re-aim, change the pause, volume, mute         | `voice scope conductor\|agent\|tab [--agent <id>] [--tab <id>]`, `voice wait [<ms>\|default]`, `voice volume <0.1-1>`, `voice mute`, `voice unmute` |
 | Choose the microphone                          | `voice input list`, `voice input set <device-id>\|default`                                                                                          |
-| Choose providers and the voice                 | `voice providers list\|set <slot> <id>`, `voice voices list\|set <id>\|preview [<id>]`                                                              |
+| Choose providers and the voice                 | `voice providers list\|set <slot> <id>`, `voice voices list\|studio\|set <id>\|preview [<id>]`                                                      |
 | Store a cloud key                              | `voice credentials list\|set\|test\|clear <service>` (`openai`, `elevenlabs`, `anthropic`)                                                          |
 | Manage paired devices                          | `voice devices list\|rename\|revoke\|forget\|revoke-all\|disconnect\|discovery\|test-connection\|turn-credential`                                   |
 | Set the models local voice needs               | `voice setup [--download]`, or `open voice-setup` for the **Set up voice** dialog                                                                   |

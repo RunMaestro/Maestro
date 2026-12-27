@@ -261,6 +261,19 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 						: undefined
 			);
 			return { ok: true };
+		case 'continuity-preview': {
+			const { sessions, activeSessionId } = useSessionStore.getState();
+			const sessionId = target.agent ?? activeSessionId;
+			const session = sessions.find((s) => s.id === sessionId);
+			if (!session) return { ok: false, error: `Agent not found: ${sessionId}` };
+			const aiTab = session.aiTabs.find((t) => t.id === session.activeTabId);
+			// The palette and the tab menu offer it on the same condition.
+			if (!aiTab?.logs?.length) {
+				return { ok: false, error: `The open AI tab of ${session.name} has no messages yet` };
+			}
+			openModal('continuityPreview', { sessionId: session.id, tabId: aiTab.id });
+			return { ok: true };
+		}
 		case 'sketch-books':
 			// The Encore check above passes in the browser build too, but the
 			// `sketch:*` channels are desktop only, so the list would mount empty.

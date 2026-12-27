@@ -102,7 +102,7 @@ Hosted providers need an API key, entered in **Voice setup** beside the provider
 
 The **Voice** list in **Voice and Speed** shows the voices offered by the selected speech engine. When metadata is available, filter by **Gender**, **Language**, or **Region**. Missing metadata appears as **Unknown**. Filtering leaves your current voice selected, even when it is hidden from the list. **Clear filters** restores the full list. Each voice has a **Preview** button that speaks one fixed line, so two voices can be compared on the same words.
 
-From the command line: `maestro-cli voice voices list`, `maestro-cli voice voices set <voice-id>`, and `maestro-cli voice voices preview [voice-id] [--text <text>]`. A preview is refused while a session is live.
+From the command line: `maestro-cli voice voices list`, `maestro-cli voice voices studio` (does the local VoiceStudio answer), `maestro-cli voice voices set <voice-id>`, and `maestro-cli voice voices preview [voice-id] [--text <text>]`. A preview is refused while a session is live.
 
 ### VoiceStudio voices
 

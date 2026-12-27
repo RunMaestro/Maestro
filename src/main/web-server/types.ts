@@ -432,6 +432,8 @@ export interface WebClientMessage {
 	mediaMode?: MediaOpenMode;
 	/** open_file_tab only: the markdown heading to land on, as text or slug. */
 	heading?: string;
+	/** open_file_tab only: open the preview's Document Chat panel too. */
+	documentChat?: boolean;
 	[key: string]: unknown;
 }
 
@@ -719,13 +721,15 @@ export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
  * `background: true` changes nothing currently rendered anywhere, and wins when
  * both are given. `mediaMode: 'queue'` (`--queue`) adds audio/video to the
  * player's queue without starting playback. `heading` (`--heading`) lands the
- * preview on that heading of a markdown file.
+ * preview on that heading of a markdown file. `documentChat` (`--chat`) opens the
+ * preview's Document Chat panel.
  */
 export interface OpenFileTabOptions {
 	background: boolean;
 	switchToAgent: boolean;
 	mediaMode: MediaOpenMode;
 	heading?: string;
+	documentChat?: boolean;
 }
 export type OpenFileTabCallback = (
 	sessionId: string,

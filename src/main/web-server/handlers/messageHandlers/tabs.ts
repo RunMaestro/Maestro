@@ -443,7 +443,10 @@ export function handleOpenFileTab(
 	// field keeps today's open-and-play behaviour for every existing caller.
 	const mediaMode: MediaOpenMode = message.mediaMode === 'queue' ? 'queue' : 'play';
 	const heading = typeof message.heading === 'string' ? message.heading.trim() : '';
-	const headingField = heading ? { heading } : {};
+	const landingFields = {
+		...(heading ? { heading } : {}),
+		...(message.documentChat === true ? { documentChat: true } : {}),
+	};
 	logger.info(
 		`[Web] Received open_file_tab message: session=${sessionId}, filePath=${filePath}, background=${background}, switchToAgent=${switchToAgent}, mediaMode=${mediaMode}`,
 		LOG_CONTEXT
@@ -501,7 +504,7 @@ export function handleOpenFileTab(
 		notConfigured: 'File tab opening not configured',
 		replyType: 'open_file_tab_result',
 		invoke: (cb) =>
-			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...headingField }),
+			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...landingFields }),
 		formatReply: (success) => ({
 			success,
 			sessionId,
@@ -509,7 +512,7 @@ export function handleOpenFileTab(
 			background,
 			switchToAgent,
 			mediaMode,
-			...headingField,
+			...landingFields,
 		}),
 		errorMode: 'typed',
 		typedFailureExtra: { sessionId },

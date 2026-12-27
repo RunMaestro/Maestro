@@ -521,6 +521,7 @@ const IPC_EVENT_BRIDGES: Array<(proc: ProcessApi) => () => void> = [
 		switchToAgent: options.switchToAgent,
 		mediaMode: options.mediaMode,
 		heading: options.heading,
+		...(options.documentChat ? { documentChat: 'text' as const } : {}),
 	})),
 	ipcEventBridge(
 		'onRemoteOpenBrowserTab',

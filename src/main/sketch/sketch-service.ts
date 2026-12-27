@@ -54,16 +54,22 @@
  * connection handed to the room client in the owning window.
  */
 
+import { promises as fs } from 'fs';
+import path from 'path';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import {
 	isSketchExportFormat,
 	isSketchReadFormat,
+	SKETCH_LOAD_MIME_TYPES,
 	sketchSceneJsonFile,
 	summarizeSketchScene,
 	withholdGuestChat,
 	type SketchChatReading,
 	type ExportedSketch,
 	type OpenedSketch,
+	type SketchSceneEdit,
+	type SketchSceneEditResult,
+	type SketchTabCommandResult,
 	type SketchExportFormat,
 	type SketchReadFormat,
 	type SketchReading,
@@ -84,7 +90,7 @@ import {
 	type SketchBotDecisionOp,
 	type SketchBotRequestInfo,
 } from '../../shared/sketch/bot-requests';
-import { truncateAtWordBoundary } from '../../shared/formatters';
+import { formatCountNoun, formatSize, truncateAtWordBoundary } from '../../shared/formatters';
 import { FILE_MAX_BYTES, isSketchFileId } from '../../shared/sketch/protocol';
 import {
 	DEFAULT_LINK_EXPIRY_DAYS,
@@ -140,10 +146,15 @@ const LOG_CONTEXT = '[SketchBook][Share]';
 /** The longest link expiry a request may name; the server caps it lower by plan. */
 const MAX_LINK_EXPIRY_DAYS = 3650;
 
+/** The largest file `sketch load` reads: a board with its images embedded. */
+const MAX_LOAD_FILE_BYTES = 64 * 1024 * 1024;
+
 /** Who asked, when an agent asked through the CLI (A1). */
 export interface SketchCaller {
 	/** The asking agent's name, shown in the desktop confirmation. */
 	requestedBy?: string;
+	/** The asking agent's id, stamped on a change it makes to a drawing. */
+	agentId?: string;
 }
 
 /** The live agent a sketch may belong to, as the service sees it. */
@@ -203,7 +214,31 @@ export interface SketchService {
 		background?: boolean;
 	}): Promise<OpenedSketch>;
 	/** Open a sketch in a tab on the agent that owns it (`maestro-cli sketch open`). */
-	openSketch(sketchId: string, options?: { background?: boolean }): Promise<OpenedSketch>;
+	openSketch(
+		sketchId: string,
+		options?: { background?: boolean; collaborate?: boolean }
+	): Promise<OpenedSketch>;
+	/** Close the sketch's tab on its agent (`sketch close`). The drawing stays. */
+	closeSketchTab(sketchId: string): Promise<SketchTabCommandResult>;
+	/** Relabel the sketch's tab (`sketch rename-tab`). The sketch keeps its own name. */
+	renameSketchTab(sketchId: string, name: string): Promise<SketchTabCommandResult>;
+	/**
+	 * Change the drawing from outside the canvas (`sketch delete-elements`,
+	 * `clear`, `load`): on the live session in the owner's window, so an open
+	 * canvas takes the change instead of saving over it. An agent caller gets a
+	 * desktop confirmation, and the change is stamped as that agent's.
+	 */
+	deleteSketchElements(
+		sketchId: string,
+		elementIds: string[],
+		caller?: SketchCaller
+	): Promise<SketchSceneEditResult>;
+	clearSketch(sketchId: string, caller?: SketchCaller): Promise<SketchSceneEditResult>;
+	loadSketchFile(
+		sketchId: string,
+		filePath: string,
+		caller?: SketchCaller
+	): Promise<SketchSceneEditResult>;
 	/** The saved scene as a summary or as its live elements (`maestro-cli sketch read`). */
 	readSketch(sketchId: string, format?: SketchReadFormat): Promise<SketchReading>;
 	/** The saved scene as PNG, SVG or Excalidraw JSON (`maestro-cli sketch export`). */
@@ -368,8 +403,8 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 		return record;
 	}
 
-	/** Open a record's tab on its owner, which must still be a live local agent. */
-	async function openRecord(record: SketchRecord, background: boolean): Promise<OpenedSketch> {
+	/** The live local agent that owns a record: the window work happens on it. */
+	function requireLocalOwner(record: SketchRecord): SketchOwnerAgent {
 		const agent = findAgent(record.ownerAgentId);
 		if (!agent) {
 			throw new Error(
@@ -381,12 +416,78 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 				`Sketch Book runs on local agents only. "${agent.name}" runs over SSH, so it cannot show a sketch.`
 			);
 		}
+		return agent;
+	}
+
+	/** Read a file `sketch load` names, with what Excalidraw's loader needs to know of it. */
+	async function readLoadFile(filePath: string): Promise<Extract<SketchSceneEdit, { op: 'load' }>> {
+		const fileName = path.basename(filePath);
+		const mimeType = SKETCH_LOAD_MIME_TYPES[path.extname(fileName).slice(1).toLowerCase()];
+		if (!mimeType) {
+			throw new Error(
+				`Sketch Book: "${fileName}" is not a drawing. Load an .excalidraw file, or a PNG or SVG exported with its scene embedded.`
+			);
+		}
+		const stat = await fs.stat(filePath).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT') throw new Error(`Sketch Book: no file at ${filePath}.`);
+			throw error;
+		});
+		if (!stat.isFile()) throw new Error(`Sketch Book: ${filePath} is not a file.`);
+		if (stat.size > MAX_LOAD_FILE_BYTES) {
+			throw new Error(`Sketch Book: "${fileName}" is over ${formatSize(MAX_LOAD_FILE_BYTES)}.`);
+		}
+		const data = await fs.readFile(filePath, { encoding: 'base64' });
+		return { op: 'load', fileName, mimeType, data };
+	}
+
+	/** Run one scene edit in the owner's window, after an agent caller's confirmation. */
+	async function editScene(
+		record: SketchRecord,
+		edit: SketchSceneEdit,
+		caller: SketchCaller | undefined,
+		prompt: Pick<SketchDesktopConfirmPrompt, 'title' | 'message'>
+	): Promise<SketchSceneEditResult> {
+		requireLocalOwner(record);
+		await confirmForAgent(caller, {
+			...prompt,
+			detail: record.share
+				? 'The sketch is shared, so everyone in its room sees the change.'
+				: 'The change is saved to the drawing on this computer.',
+		});
+		const agent =
+			caller?.agentId && caller.requestedBy
+				? { id: caller.agentId, name: caller.requestedBy }
+				: undefined;
+		const result = await renderer(record.ownerAgentId, {
+			action: 'editScene',
+			sketchId: record.sketchId,
+			edit,
+			...(agent ? { agent } : {}),
+		});
+		if (!result.success) throw new Error(`Sketch Book: ${result.error}`);
+		if (!result.write) throw new Error('Sketch Book: the window did not say what it changed.');
+		logger.info('Sketch changed from the command line', LOG_CONTEXT, {
+			sketchId: record.sketchId,
+			op: edit.op,
+			elements: result.write.elements.length,
+		});
+		return { record, elements: result.write.elements, missing: result.write.missing };
+	}
+
+	/** Open a record's tab on its owner. */
+	async function openRecord(
+		record: SketchRecord,
+		background: boolean,
+		collaborate = false
+	): Promise<OpenedSketch> {
+		const agent = requireLocalOwner(record);
 		const result = await renderer(agent.id, {
 			action: 'open',
 			sessionId: agent.id,
 			sketchId: record.sketchId,
 			name: record.name,
 			background,
+			...(collaborate ? { collaborate } : {}),
 		});
 		if (!result.success) throw new Error(`Sketch Book: ${result.error}`);
 		return { record, tabId: result.tabId ?? null };
@@ -859,7 +960,62 @@ export function createSketchService(deps: SketchServiceDeps = {}): SketchService
 
 		async openSketch(sketchId, options) {
 			const record = await requireSketch(open(), sketchId);
-			return openRecord(record, isObject(options) && options.background === true);
+			const raw: Record<string, unknown> = isObject(options) ? options : {};
+			return openRecord(record, raw.background === true, raw.collaborate === true);
+		},
+
+		async closeSketchTab(sketchId) {
+			const record = await requireSketch(open(), sketchId);
+			const owner = requireLocalOwner(record);
+			const result = await renderer(owner.id, {
+				action: 'closeTab',
+				sessionId: owner.id,
+				sketchId: record.sketchId,
+			});
+			if (!result.success) throw new Error(`Sketch Book: ${result.error}`);
+			return { record, tabId: result.tabId ?? null };
+		},
+
+		async renameSketchTab(sketchId, name) {
+			const record = await requireSketch(open(), sketchId);
+			const owner = requireLocalOwner(record);
+			const result = await renderer(owner.id, {
+				action: 'renameTab',
+				sessionId: owner.id,
+				sketchId: record.sketchId,
+				name: requireString(name, 'name'),
+			});
+			if (!result.success) throw new Error(`Sketch Book: ${result.error}`);
+			return { record, tabId: result.tabId ?? null };
+		},
+
+		async deleteSketchElements(sketchId, elementIds, caller) {
+			const record = await requireSketch(open(), sketchId);
+			if (!Array.isArray(elementIds) || elementIds.length === 0) {
+				throw new Error('Sketch Book: name at least one element id.');
+			}
+			const ids = elementIds.map((id) => requireString(id, 'elementId'));
+			return editScene(record, { op: 'delete', elementIds: ids }, caller, {
+				title: 'Delete sketch elements?',
+				message: `Delete ${formatCountNoun(ids.length, 'element')} from "${record.name}"?`,
+			});
+		},
+
+		async clearSketch(sketchId, caller) {
+			const record = await requireSketch(open(), sketchId);
+			return editScene(record, { op: 'clear' }, caller, {
+				title: 'Clear a sketch?',
+				message: `Remove everything drawn in "${record.name}"?`,
+			});
+		},
+
+		async loadSketchFile(sketchId, filePath, caller) {
+			const record = await requireSketch(open(), sketchId);
+			const file = await readLoadFile(requireString(filePath, 'filePath'));
+			return editScene(record, file, caller, {
+				title: 'Load a file into a sketch?',
+				message: `Replace the drawing in "${record.name}" with ${file.fileName}?`,
+			});
 		},
 
 		async readSketch(sketchId, format = 'summary') {

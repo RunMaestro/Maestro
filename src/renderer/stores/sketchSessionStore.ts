@@ -261,6 +261,8 @@ export interface SketchSession {
 	saveError: string | null;
 	/** Bumped by every change a view did not make, so mounted views pull it in. */
 	externalRevision: number;
+	/** The Collaborate panel is showing. Here so the palette and `maestro-cli` reach it too. */
+	collaborateOpen: boolean;
 	/** The newest `sketch_focus` no view has handled yet. */
 	focusRequest: SketchFocusRequest | null;
 	/** The chat pane, oldest first. */
@@ -348,18 +350,23 @@ interface SketchSessionState {
 	applyAgentChange: (
 		sketchId: string,
 		elements: readonly SketchWireElement[],
-		agent: SketchAgentIdentity
+		agent: SketchAgentIdentity,
+		files?: Record<string, unknown>
 	) => SketchWireElement[];
 	/**
 	 * Fold a change the conductor made outside the canvas (the Collaborate panel's
-	 * delete of a flagged element): `elements` is the whole next scene,
-	 * stamped as the conductor, saved, and pushed to mounted views the way an
-	 * agent's change is. Returns the stamped copies.
+	 * delete of a flagged element, `maestro-cli sketch load`): `elements` is the
+	 * whole next scene, stamped as the conductor, saved, and pushed to mounted
+	 * views the way an agent's change is. `files` replaces the scene's image
+	 * files; without it they stay. Returns the stamped copies.
 	 */
 	applyConductorChange: (
 		sketchId: string,
-		elements: readonly SketchWireElement[]
+		elements: readonly SketchWireElement[],
+		files?: Record<string, unknown>
 	) => SketchWireElement[];
+	/** Show or hide the sketch's Collaborate panel. */
+	setSketchCollaborateOpen: (sketchId: string, open: boolean) => void;
 	/** Ask the views to scroll to these elements. Returns the request. */
 	requestSketchFocus: (sketchId: string, elementIds: string[]) => SketchFocusRequest | null;
 	/** A view handled this focus request. A newer one is left alone. */
@@ -431,6 +438,7 @@ function newSession(sketchId: string): SketchSession {
 		revision: 0,
 		saveError: null,
 		externalRevision: 0,
+		collaborateOpen: false,
 		focusRequest: null,
 		chat: [],
 		botRequests: [],
@@ -488,14 +496,15 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 		sketchId: string,
 		elements: readonly SketchWireElement[],
 		editor?: SketchEditor,
-		actor?: SketchActor
+		actor?: SketchActor,
+		files?: Record<string, unknown>
 	): SketchWireElement[] {
 		const session = get().sessions[sketchId];
 		if (!session?.scene) return [];
 		const { scene } = session;
 		const result = get().applyLocalChange(
 			sketchId,
-			{ elements, appState: scene.appState, files: scene.files },
+			{ elements, appState: scene.appState, files: files ?? scene.files },
 			editor,
 			actor
 		);
@@ -583,15 +592,22 @@ export const useSketchSessionStore = create<SketchSessionState>((set, get) => {
 			return { changed: true, stamped };
 		},
 
-		applyAgentChange: (sketchId, elements, agent) =>
+		applyAgentChange: (sketchId, elements, agent, files) =>
 			applyPushedChange(
 				sketchId,
 				elements,
 				botEditor(agent.id, agent.name),
-				botActor(agent.id, agent.name)
+				botActor(agent.id, agent.name),
+				files
 			),
 
-		applyConductorChange: (sketchId, elements) => applyPushedChange(sketchId, elements),
+		applyConductorChange: (sketchId, elements, files) =>
+			applyPushedChange(sketchId, elements, undefined, undefined, files),
+
+		setSketchCollaborateOpen: (sketchId, open) =>
+			patchSession(sketchId, (session) =>
+				session.collaborateOpen === open ? session : { ...session, collaborateOpen: open }
+			),
 
 		requestSketchFocus: (sketchId, elementIds) => {
 			if (!get().sessions[sketchId]) return null;

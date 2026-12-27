@@ -18,6 +18,12 @@
 //   the desktop confirmation (A1).
 // - `read <sketchId>` prints a summary of the saved board, or with
 //   `--format elements` its live Excalidraw elements as JSON.
+// - `close <sketchId>` closes its tab and `rename-tab <sketchId> <name>` relabels
+//   it. The drawing and its own name stay.
+// - `delete-elements <sketchId> <elementId...>`, `clear <sketchId>` and
+//   `load <sketchId> <file>` change the drawing in the desktop window, so an
+//   open canvas takes the change. From an agent caller each raises the desktop
+//   confirmation and is stamped as that agent's (A1).
 // - `export <sketchId> --format png|svg|json --output <path>` writes the saved
 //   board to a file. PNG and SVG are drawn by the desktop window, JSON is the
 //   `.excalidraw` file itself.
@@ -94,7 +100,7 @@ import {
 	type SketchCloudEngine,
 	type SketchScreeningConsentStatus,
 } from '../../shared/sketch/cloud-consent';
-import { formatRelativeTime, formatSize } from '../../shared/formatters';
+import { formatCountNoun, formatRelativeTime, formatSize } from '../../shared/formatters';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
 	isSketchExportFormat,
@@ -107,6 +113,8 @@ import {
 	type SketchExportFile,
 	type SketchExportFormat,
 	type SketchReading,
+	type SketchSceneEditResult,
+	type SketchTabCommandResult,
 	type SketchOwnerCommandResult,
 	type SketchSceneSummary,
 	type SketchMintedLink,
@@ -178,6 +186,8 @@ export interface SketchListOptions {
 
 export interface SketchOpenOptions {
 	background?: boolean;
+	/** Show the tab's Collaborate panel too. */
+	collaborate?: boolean;
 	focus?: boolean;
 	json?: boolean;
 }
@@ -352,7 +362,7 @@ export async function sketchOpen(sketchId: string, options: SketchOpenOptions): 
 	const background = resolveBackgroundFlag(options, 'sketch-open');
 	const opened = await request<OpenedSketch>(
 		'open',
-		{ sketchId: id, background },
+		{ sketchId: id, background, ...(options.collaborate ? { collaborate: true } : {}) },
 		options.json,
 		OPEN_TIMEOUT_MS
 	);
@@ -379,22 +389,139 @@ export async function sketchRename(
 	console.log(`Renamed sketch ${record.sketchId} to "${record.name}"`);
 }
 
+/**
+ * Ask a person at the terminal before a change that loses a drawing. An agent
+ * caller is not asked here: the desktop confirmation answers for it (A1).
+ */
+async function confirmAsPerson(
+	question: string,
+	options: { yes?: boolean; json?: boolean }
+): Promise<ReturnType<typeof readCallerIdentity>> {
+	const caller = readCallerIdentity(process.env);
+	if (caller || options.yes) return caller;
+	if (!canPrompt()) {
+		failCommand(
+			'This needs a confirmation. Run it in a terminal, or pass --yes.',
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	if (!(await confirmOnTerminal(question))) failCommand('Nothing was changed.', options.json);
+	return caller;
+}
+
+export async function sketchClose(sketchId: string, options: { json?: boolean }): Promise<void> {
+	const id = requireSketchId(sketchId, options.json);
+	const { record, tabId } = await request<SketchTabCommandResult>(
+		'close',
+		{ sketchId: id },
+		options.json
+	);
+	if (options.json) {
+		printJson({ success: true, record, tabId });
+		return;
+	}
+	console.log(
+		tabId ? `Closed the tab of sketch "${record.name}"` : `Sketch "${record.name}" has no open tab`
+	);
+}
+
+export async function sketchRenameTab(
+	sketchId: string,
+	name: string,
+	options: SketchRenameOptions
+): Promise<void> {
+	const id = requireSketchId(sketchId, options.json);
+	if (!name.trim()) failCommand('A new name is required.', options.json, ExitCode.InvalidUsage);
+	const { record, tabId } = await request<SketchTabCommandResult>(
+		'rename-tab',
+		{ sketchId: id, name },
+		options.json
+	);
+	if (!tabId) {
+		failCommand(`Sketch "${record.name}" has no open tab. Open it first.`, options.json);
+	}
+	if (options.json) {
+		printJson({ success: true, record, tabId, name: name.trim() });
+		return;
+	}
+	console.log(`Renamed the tab of sketch "${record.name}" to "${name.trim()}"`);
+}
+
+/** Send one scene edit and report what it did. */
+async function editScene(
+	action: 'delete-elements' | 'clear' | 'load',
+	fields: Record<string, unknown>,
+	caller: ReturnType<typeof readCallerIdentity>,
+	json: boolean | undefined,
+	describe: (result: SketchSceneEditResult) => string
+): Promise<void> {
+	const result = await request<SketchSceneEditResult>(
+		action,
+		{ ...fields, ...callerMessageFields(caller) },
+		json,
+		caller ? CONSENT_CONFIRM_TIMEOUT_MS + EXPORT_TIMEOUT_MS : EXPORT_TIMEOUT_MS
+	);
+	if (json) {
+		printJson({ success: true, ...result });
+		return;
+	}
+	console.log(describe(result));
+	if (result.missing.length > 0) console.log(`  Not in the drawing: ${result.missing.join(', ')}`);
+}
+
+export async function sketchDeleteElements(
+	sketchId: string,
+	elementIds: string[],
+	options: { json?: boolean }
+): Promise<void> {
+	await editScene(
+		'delete-elements',
+		{ sketchId: requireSketchId(sketchId, options.json), elementIds },
+		readCallerIdentity(process.env),
+		options.json,
+		({ record, elements }) =>
+			`Deleted ${formatCountNoun(elements.length, 'element')} from sketch "${record.name}"`
+	);
+}
+
+export async function sketchClear(sketchId: string, options: SketchDeleteOptions): Promise<void> {
+	const id = requireSketchId(sketchId, options.json);
+	const caller = await confirmAsPerson(`Remove everything drawn in sketch ${id}?`, options);
+	await editScene(
+		'clear',
+		{ sketchId: id },
+		caller,
+		options.json,
+		({ record, elements }) =>
+			`Cleared sketch "${record.name}" (${formatCountNoun(elements.length, 'element')})`
+	);
+}
+
+export async function sketchLoad(
+	sketchId: string,
+	file: string,
+	options: SketchDeleteOptions
+): Promise<void> {
+	const id = requireSketchId(sketchId, options.json);
+	const filePath = resolveCliPath(file);
+	const caller = await confirmAsPerson(
+		`Replace the drawing in sketch ${id} with ${filePath}?`,
+		options
+	);
+	await editScene(
+		'load',
+		{ sketchId: id, filePath },
+		caller,
+		options.json,
+		({ record, elements }) =>
+			`Loaded ${formatCountNoun(elements.length, 'element')} into sketch "${record.name}"`
+	);
+}
+
 export async function sketchDelete(sketchId: string, options: SketchDeleteOptions): Promise<void> {
 	const id = requireSketchId(sketchId, options.json);
-	const caller = readCallerIdentity(process.env);
-	if (!caller && !options.yes) {
-		// A person deletes at the terminal; an agent caller gets the desktop confirmation (A1).
-		if (!canPrompt()) {
-			failCommand(
-				'Deleting a sketch needs a confirmation. Run it in a terminal, or pass --yes.',
-				options.json,
-				ExitCode.InvalidUsage
-			);
-		}
-		if (!(await confirmOnTerminal(`Delete sketch ${id}? This cannot be undone.`))) {
-			failCommand('Nothing was changed.', options.json);
-		}
-	}
+	const caller = await confirmAsPerson(`Delete sketch ${id}? This cannot be undone.`, options);
 	await request<void>(
 		'delete',
 		{ sketchId: id, ...callerMessageFields(caller) },

@@ -11,6 +11,8 @@ import { VoiceStudioClient } from '../../../acappella/providers/local/voice-stud
 import {
 	readVoiceStudioConfig,
 	voiceStudioConfigProblem,
+	type VoiceStudioConfig,
+	type VoiceStudioStatus,
 } from '../../../../shared/acappella/voice-studio';
 import { withIpcErrorLogging } from '../../../utils/ipcHandler';
 import { getSessionsStore } from '../../../stores/getters';
@@ -543,6 +545,13 @@ interface VoiceListingProvider {
 	listVoices?: () => Promise<TtsVoice[]> | TtsVoice[];
 }
 
+/** Whether the local VoiceStudio answers at `config`, and the voices it offers. */
+export async function readVoiceStudioStatus(config: VoiceStudioConfig): Promise<VoiceStudioStatus> {
+	const problem = voiceStudioConfigProblem(config);
+	if (problem) return { connected: false, message: problem };
+	return new VoiceStudioClient(config).status();
+}
+
 /**
  * The voices the current TTS provider offers.
  *
@@ -645,12 +654,7 @@ export function createProviderHandlers(
 	);
 	const wrappedVoiceStudioStatus = withIpcErrorLogging(
 		handlerOpts('voiceStudioStatus'),
-		async (value: unknown) => {
-			const config = readVoiceStudioConfig(value);
-			const problem = voiceStudioConfigProblem(config);
-			if (problem) return { connected: false, message: problem };
-			return new VoiceStudioClient(config).status();
-		}
+		async (value: unknown) => readVoiceStudioStatus(readVoiceStudioConfig(value))
 	);
 
 	const wrappedPreviewVoice = withIpcErrorLogging(

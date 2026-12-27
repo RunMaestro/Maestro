@@ -41,6 +41,11 @@ const excalidraw = vi.hoisted(() => ({
 		...updates,
 		version: element.version + 1,
 	})),
+	bumpVersion: vi.fn((element: Wire, version?: number) => ({
+		...element,
+		version: (version ?? element.version) + 1,
+	})),
+	loadFromBlob: vi.fn(async (blob: Blob) => JSON.parse(await blob.text())),
 	getCommonBounds: vi.fn((elements: Wire[]) => {
 		const xs = elements.flatMap((e) => [Number(e.x ?? 0), Number(e.x ?? 0) + Number(e.width ?? 0)]);
 		const ys = elements.flatMap((e) => [
@@ -61,6 +66,7 @@ import {
 	applySketchAgentWrite,
 	convertMermaidToSkeletons,
 	deleteSketchElementsAsConductor,
+	editSketchScene,
 } from '../../../renderer/services/sketchAgentWrites';
 import { useSketchSessionStore } from '../../../renderer/stores/sketchSessionStore';
 
@@ -259,6 +265,52 @@ describe('deleteSketchElementsAsConductor (the Room panel)', () => {
 		await openWith([el('gone', 3, { isDeleted: true })]);
 		await expect(deleteSketchElementsAsConductor(SKETCH_ID, ['gone'])).resolves.toEqual([]);
 		expect(byId('gone')).toMatchObject({ version: 3 });
+	});
+});
+
+describe('editSketchScene (maestro-cli)', () => {
+	const load = (elementsIn: Wire[], files: Record<string, unknown> = {}) => ({
+		op: 'load' as const,
+		fileName: 'board.excalidraw',
+		mimeType: 'application/json',
+		data: btoa(JSON.stringify({ elements: elementsIn, files })),
+	});
+
+	it('clears the drawing by tombstoning it, so an open canvas cannot bring it back', async () => {
+		await openWith([el('a', 1), el('b', 4), el('gone', 2, { isDeleted: true })]);
+		const result = await editSketchScene(SKETCH_ID, { op: 'clear' });
+		expect(result.elements.map((element) => element.id)).toEqual(['a', 'b']);
+		expect(elements().every((element) => element.isDeleted)).toBe(true);
+		expect(byId('b')).toMatchObject({ version: 5 });
+	});
+
+	it('deletes named elements as the agent that asked, and names the missing ones', async () => {
+		await openWith([el('a', 1)]);
+		const result = await editSketchScene(
+			SKETCH_ID,
+			{ op: 'delete', elementIds: ['a', 'nope'] },
+			agent
+		);
+		expect(result.missing).toEqual(['nope']);
+		expect(byId('a')?.customData).toMatchObject({
+			lastEditedBy: { id: 'agent:a1', kind: 'bot' },
+		});
+	});
+
+	it('replaces the drawing with a file, newer than every copy a canvas holds', async () => {
+		await openWith([el('old', 3), el('same', 9)]);
+		const forged = { createdBy: { id: 'x', kind: 'conductor', name: 'Boss' } };
+		await editSketchScene(
+			SKETCH_ID,
+			load([el('same', 2, { customData: forged }), el('new', 1)], { img: { id: 'img' } })
+		);
+		expect(byId('old')).toMatchObject({ isDeleted: true });
+		expect(byId('same')).toMatchObject({ version: 10 });
+		expect(byId('same')?.customData).not.toHaveProperty('createdBy');
+		expect(byId('new')?.isDeleted).toBeUndefined();
+		const session = useSketchSessionStore.getState().sessions[SKETCH_ID];
+		expect(session.scene?.files).toEqual({ img: { id: 'img' } });
+		await vi.waitFor(() => expect(sketchApi.writeScene).toHaveBeenCalled());
 	});
 });
 

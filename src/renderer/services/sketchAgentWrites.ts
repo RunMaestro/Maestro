@@ -20,9 +20,14 @@ import type {
 	SketchAgentWriteResult,
 	SketchElementPatch,
 	SketchElementSkeleton,
+	SketchSceneEdit,
 } from '../../shared/sketch/commands';
 import { sketchSceneVersion } from '../../shared/sketch/agent-view';
-import { botActor, type ElementAuthorship } from '../../shared/sketch/attribution';
+import {
+	botActor,
+	withoutElementStamp,
+	type ElementAuthorship,
+} from '../../shared/sketch/attribution';
 import type { SketchWireElement } from '../../shared/sketch/payloads';
 import {
 	openReadySketchSession,
@@ -239,6 +244,13 @@ async function updateElements(
 	);
 }
 
+function tombstoneOf(module: ExcalidrawModule, element: SketchWireElement): SketchWireElement {
+	type Element = Parameters<ExcalidrawModule['newElementWith']>[0];
+	return module.newElementWith(element as unknown as Element, {
+		isDeleted: true,
+	}) as unknown as SketchWireElement;
+}
+
 /**
  * Tombstone elements, with the text bound to them, as Excalidraw's own delete
  * does, and fold the scene in through `apply`. Returns what was deleted and
@@ -263,16 +275,9 @@ async function tombstoneElements(
 			targets.add(element.id);
 		}
 	}
-	type Element = Parameters<ExcalidrawModule['newElementWith']>[0];
 	const deleted = new Map<string, SketchWireElement>();
 	for (const id of targets) {
-		const element = byId.get(id) as SketchWireElement;
-		deleted.set(
-			id,
-			module.newElementWith(element as unknown as Element, {
-				isDeleted: true,
-			}) as unknown as SketchWireElement
-		);
+		deleted.set(id, tombstoneOf(module, byId.get(id) as SketchWireElement));
 	}
 	if (deleted.size > 0) apply(replaceById(current, deleted));
 	return { deleted: [...deleted.values()], missing };
@@ -307,6 +312,92 @@ export async function deleteSketchElementsAsConductor(
 		useSketchSessionStore.getState().applyConductorChange(sketchId, next)
 	);
 	return deleted.map((element) => element.id);
+}
+
+/** Fold a next scene in as the agent that asked, or as the conductor. */
+function applyEdit(
+	sketchId: string,
+	next: SketchWireElement[],
+	agent: SketchAgentIdentity | undefined,
+	files?: Record<string, unknown>
+): void {
+	const store = useSketchSessionStore.getState();
+	if (agent) store.applyAgentChange(sketchId, next, agent, files);
+	else store.applyConductorChange(sketchId, next, files);
+}
+
+/**
+ * Replace the drawing with a file's, read by Excalidraw's own loader as the
+ * canvas menu's Open does. What was drawn is tombstoned, not dropped, so an
+ * open canvas and a shared room take the change instead of restoring it. An
+ * element the drawing already knows by id is bumped past the copy it holds,
+ * and the file's own "created by" stamps are not believed.
+ */
+async function loadFile(
+	sketchId: string,
+	file: Extract<SketchSceneEdit, { op: 'load' }>,
+	agent: SketchAgentIdentity | undefined
+): Promise<SketchAgentWriteResult> {
+	const module = await excalidraw();
+	const bytes = Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0));
+	const loaded = await module.loadFromBlob(
+		new File([bytes], file.fileName, { type: file.mimeType }),
+		null,
+		null
+	);
+	const { scene } = await openReadySketchSession(sketchId);
+	const known = new Map(scene.elements.map((element) => [element.id, element]));
+	const incoming = (loaded.elements as unknown as SketchWireElement[])
+		.filter((element) => element.isDeleted !== true)
+		.map((element) => {
+			const next = withoutElementStamp(element);
+			const held = known.get(element.id);
+			if (!held) return next;
+			type Element = Parameters<ExcalidrawModule['bumpVersion']>[0];
+			return module.bumpVersion(
+				next as unknown as Element,
+				Math.max(held.version, next.version)
+			) as unknown as SketchWireElement;
+		});
+	const replaced = new Set(incoming.map((element) => element.id));
+	const kept = scene.elements
+		.filter((element) => !replaced.has(element.id))
+		.map((element) => (element.isDeleted === true ? element : tombstoneOf(module, element)));
+	applyEdit(
+		sketchId,
+		[...kept, ...withAppendedIndices(module.restoreElements, kept, incoming)],
+		agent,
+		{ ...scene.files, ...(loaded.files as unknown as Record<string, unknown>) }
+	);
+	return writeResult(
+		sketchId,
+		incoming.map((element) => ({ id: element.id, type: typeOf(element) }))
+	);
+}
+
+/**
+ * `maestro-cli sketch delete-elements`, `clear` and `load`: the Collaborate
+ * panel's delete and the canvas menu's Clear canvas and Open, on the live
+ * session, so an open canvas takes the change rather than saving over it.
+ */
+export async function editSketchScene(
+	sketchId: string,
+	edit: SketchSceneEdit,
+	agent?: SketchAgentIdentity
+): Promise<SketchAgentWriteResult> {
+	if (edit.op === 'load') return loadFile(sketchId, edit, agent);
+	const ids =
+		edit.op === 'delete'
+			? edit.elementIds
+			: [...liveById((await openReadySketchSession(sketchId)).scene.elements).keys()];
+	const { deleted, missing } = await tombstoneElements(sketchId, ids, (next) =>
+		applyEdit(sketchId, next, agent)
+	);
+	return writeResult(
+		sketchId,
+		deleted.map((element) => ({ id: element.id, type: typeOf(element) })),
+		missing
+	);
 }
 
 /** T11: ask the views to show these elements. A view scrolls when it is mounted. */

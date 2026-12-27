@@ -17,6 +17,7 @@ import * as path from 'path';
 vi.mock('fs', () => ({
 	existsSync: vi.fn(),
 	readFileSync: vi.fn(),
+	statSync: vi.fn(() => ({ isDirectory: () => false })),
 }));
 
 // Mock maestro-client
@@ -349,6 +350,19 @@ describe('open-file command', () => {
 			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining('No heading "Nope"')
 			);
+		});
+
+		it('asks for the Document Chat panel with --chat, on a file with text in the foreground', async () => {
+			await openFile(note, { agent: 'agent-1', chat: true });
+			expect(sent[0]).toMatchObject({ documentChat: true });
+
+			await expect(
+				openFile('/home/user/a.png', { agent: 'agent-1', chat: true })
+			).rejects.toThrow();
+			await expect(
+				openFile(note, { agent: 'agent-1', chat: true, background: true })
+			).rejects.toThrow();
+			expect(sent).toHaveLength(1);
 		});
 
 		it('refuses a file that is not markdown', async () => {

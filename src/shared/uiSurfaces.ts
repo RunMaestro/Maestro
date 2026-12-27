@@ -371,6 +371,17 @@ export const UI_SURFACES: UiSurface[] = [
 		agentOptional: true,
 	},
 	{
+		id: 'continuity-preview',
+		label: 'Continuity Preview',
+		aliases: ['continuity', 'preview-continuity'],
+		modal: 'continuityPreview',
+		description:
+			"What a continuation of the agent's open AI tab would have to keep. Read only. --agent opens it for another agent; `tab continuity` prints the same text.",
+		commandPalette: 'Context: Preview Continuity',
+		agentClick: 'hover an AI tab of the agent > Preview Continuity',
+		agentOptional: true,
+	},
+	{
 		id: 'group-settings',
 		label: 'Group Settings',
 		aliases: ['group-defaults'],

@@ -108,6 +108,7 @@ export {
 	voiceProvidersList,
 	voiceProvidersSet,
 	voiceVoicesList,
+	voiceVoicesStudio,
 	voiceVoicesPreview,
 	voiceVoicesSet,
 	voiceDefaultAgentClear,

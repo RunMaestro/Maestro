@@ -7,6 +7,10 @@
  * - `open`: show a sketch in a tab on its agent, through the same
  *   `openSketchInSession()` the four UI ways in use. `background` leaves the
  *   active agent and tab alone.
+ *   `collaborate` shows the tab's Collaborate panel too.
+ * - `closeTab` and `renameTab`: the chip's close and rename (`sketchTabs.ts`).
+ * - `editScene`: delete elements, Clear canvas, or Open file, from outside the
+ *   canvas (`editSketchScene()` in `sketchAgentWrites.ts`).
  * - `forget`: the sketch was deleted; close its tabs and drop its session
  *   (`forgetSketchInWindow()`).
  * - `export`: draw a saved scene as SVG or PNG with Excalidraw's own exporters,
@@ -47,8 +51,17 @@ import {
 import type { SketchScene } from '../../shared/sketch/types';
 import { openReadySketchSession, useSketchSessionStore } from '../stores/sketchSessionStore';
 import { readBlobAsDataUrl } from '../utils/imageData';
-import { applySketchAgentWrite, convertMermaidToSkeletons } from './sketchAgentWrites';
-import { forgetSketchInWindow, openSketchInSession } from './sketchTabs';
+import {
+	applySketchAgentWrite,
+	convertMermaidToSkeletons,
+	editSketchScene,
+} from './sketchAgentWrites';
+import {
+	closeTabOfSketch,
+	forgetSketchInWindow,
+	openSketchInSession,
+	renameTabOfSketch,
+} from './sketchTabs';
 
 /** Space around the drawing in an export, in scene pixels. */
 const EXPORT_PADDING = 16;
@@ -161,9 +174,28 @@ export async function runRemoteSketchCommand(
 				{ sketchId: request.sketchId, name: request.name },
 				{ background: request.background }
 			);
-			return tabId
-				? { success: true, tabId }
-				: { success: false, error: 'The agent that owns this sketch is not in this window.' };
+			if (!tabId) {
+				return { success: false, error: 'The agent that owns this sketch is not in this window.' };
+			}
+			if (request.collaborate) {
+				await openReadySketchSession(request.sketchId);
+				useSketchSessionStore.getState().setSketchCollaborateOpen(request.sketchId, true);
+			}
+			return { success: true, tabId };
+		}
+		if (request.action === 'closeTab') {
+			const tabId = closeTabOfSketch(request.sessionId, request.sketchId);
+			return { success: true, ...(tabId ? { tabId } : {}) };
+		}
+		if (request.action === 'renameTab') {
+			const tabId = renameTabOfSketch(request.sessionId, request.sketchId, request.name);
+			return { success: true, ...(tabId ? { tabId } : {}) };
+		}
+		if (request.action === 'editScene') {
+			return {
+				success: true,
+				write: await editSketchScene(request.sketchId, request.edit, request.agent),
+			};
 		}
 		if (request.action === 'forget') {
 			forgetSketchInWindow(request.sketchId);

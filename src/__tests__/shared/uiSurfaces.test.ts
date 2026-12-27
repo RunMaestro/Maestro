@@ -498,6 +498,7 @@ describe("a surface that is one agent's", () => {
 		expect(DEFAULT_SHORTCUTS[editAgent.shortcutId!].keys.length).toBeGreaterThan(0);
 		expect(UI_SURFACES.filter((entry) => entry.agentClick).map((entry) => entry.id)).toEqual([
 			'delegation-graph',
+			'continuity-preview',
 			'agent-settings',
 			'sketch-books',
 		]);

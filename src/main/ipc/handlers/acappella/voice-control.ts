@@ -16,6 +16,7 @@ import {
 	type VoiceSessionView,
 	type VoiceWakeHit,
 } from '../../../../shared/acappella/voice-control';
+import { readVoiceStudioConfig } from '../../../../shared/acappella/voice-studio';
 import type { VoiceCredentialService } from '../../../../shared/acappella/provider-catalog';
 import { ACAPPELLA_WEBRTC_COMMAND_CHANNEL } from '../../../../shared/acappella/webrtc-host';
 import {
@@ -64,6 +65,7 @@ import {
 	applyACappellaProvidersWithCallbacks,
 	listVoiceOptions,
 	previewVoiceLine,
+	readVoiceStudioStatus,
 	sayVoiceLine,
 } from './providers';
 import { cancelPendingVoiceStart, readSendWait } from './session';
@@ -282,6 +284,11 @@ export function registerVoiceControl(
 		},
 		'apply-providers': async () => applyACappellaProvidersWithCallbacks(deps, callbacks),
 		voices: async () => ({ voices: await listVoiceOptions(deps) }),
+		'voice-studio': async () => {
+			const { voiceStudio } = readVoiceProviderSettings(deps.settingsStore);
+			const config = readVoiceStudioConfig(voiceStudio);
+			return { baseUrl: config.baseUrl, status: await readVoiceStudioStatus(config) };
+		},
 		preview: async ({ text, voiceId }) => ({
 			spoke: await previewVoiceLine(deps, callbacks, text ?? VOICE_PREVIEW_LINE, voiceId),
 		}),

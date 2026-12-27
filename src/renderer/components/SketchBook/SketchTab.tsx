@@ -235,7 +235,13 @@ function SketchCanvasTab({ sketchId, theme }: SketchTabViewProps) {
 	const [api, setApi] = React.useState<ExcalidrawImperativeAPI | null>(null);
 	const [canvas, setCanvas] = React.useState<HTMLDivElement | null>(null);
 	useSketchKeyboard(canvas);
-	const [collaborateOpen, setCollaborateOpen] = React.useState(false);
+	const collaborateOpen = useSketchSessionStore(
+		(state) => state.sessions[sketchId]?.collaborateOpen ?? false
+	);
+	const setCollaborateOpen = React.useCallback(
+		(open: boolean) => useSketchSessionStore.getState().setSketchCollaborateOpen(sketchId, open),
+		[sketchId]
+	);
 	const [collaborateTab, setCollaborateTab] = React.useState<CollaborateTab>('chat');
 	const rowRef = React.useRef<HTMLDivElement>(null);
 	// The row mounts once the sketch is ready; measure from then on.
@@ -261,9 +267,12 @@ function SketchCanvasTab({ sketchId, theme }: SketchTabViewProps) {
 			setCollaborateOpen(true);
 			setCollaborateTab('chat');
 		}
-	}, [chatOffered, waitingOnConductor]);
+	}, [chatOffered, waitingOnConductor, setCollaborateOpen]);
 
-	const toggleCollaborate = React.useCallback(() => setCollaborateOpen((open) => !open), []);
+	const toggleCollaborate = React.useCallback(
+		() => setCollaborateOpen(!collaborateOpen),
+		[collaborateOpen, setCollaborateOpen]
+	);
 	const chrome = React.useMemo<SketchCanvasChrome>(
 		() => ({
 			collaborate: {
@@ -346,6 +355,12 @@ function SketchCanvasTab({ sketchId, theme }: SketchTabViewProps) {
 			if (cancelled) return;
 			const scene = useSketchSessionStore.getState().sessions[sketchId]?.scene;
 			if (!scene) return;
+			// Images a change from outside brought in (`maestro-cli sketch load`).
+			const viewFiles = api.getFiles();
+			const newFiles = Object.entries(scene.files)
+				.filter(([id]) => !(id in viewFiles))
+				.map(([, file]) => file as BinaryFiles[string]);
+			if (newFiles.length > 0) api.addFiles(newFiles);
 			const viewElements = api.getSceneElementsIncludingDeleted() as unknown as SketchWireElement[];
 			const merged = mergeNewerSketchElements(viewElements, scene.elements);
 			const changed =

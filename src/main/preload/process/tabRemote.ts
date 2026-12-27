@@ -392,6 +392,7 @@ export function createTabRemoteApi() {
 					switchToAgent: boolean;
 					mediaMode: MediaOpenMode;
 					heading?: string;
+					documentChat?: boolean;
 				}
 			) => void
 		): (() => void) =>
@@ -405,6 +406,7 @@ export function createTabRemoteApi() {
 						switchToAgent?: boolean;
 						mediaMode?: MediaOpenMode;
 						heading?: string;
+						documentChat?: boolean;
 					}
 				) =>
 					callback(sessionId, filePath, {
@@ -412,6 +414,7 @@ export function createTabRemoteApi() {
 						switchToAgent: options?.switchToAgent !== false,
 						mediaMode: options?.mediaMode === 'queue' ? 'queue' : 'play',
 						...(options?.heading ? { heading: options.heading } : {}),
+						...(options?.documentChat === true ? { documentChat: true } : {}),
 					})
 			),
 

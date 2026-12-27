@@ -25,6 +25,7 @@ import {
 	forgetSketchInSession,
 	navigateToUnifiedTabById,
 	openSketchTab,
+	renameSketchTab,
 } from '../utils/tabHelpers';
 
 function findSketchTab(sessionId: string, tabId: string) {
@@ -47,6 +48,38 @@ export function closeSketchTabInSession(sessionId: string, tabId: string): boole
 	if (!findSketchTab(sessionId, tabId)) return false;
 	updateSessionWith(sessionId, (s) => closeSketchTab(s, tabId)?.session ?? s);
 	return true;
+}
+
+/** Show or hide a sketch's Collaborate panel (the command palette). */
+export function toggleSketchCollaborate(sketchId: string): void {
+	const { sessions, setSketchCollaborateOpen } = useSketchSessionStore.getState();
+	setSketchCollaborateOpen(sketchId, !sessions[sketchId]?.collaborateOpen);
+}
+
+/** The tab showing a sketch on an agent, or undefined. An agent holds one per sketch. */
+function findTabOfSketch(sessionId: string, sketchId: string) {
+	return useSessionStore
+		.getState()
+		.sessions.find((s) => s.id === sessionId)
+		?.sketchTabs?.find((tab) => tab.sketchId === sketchId);
+}
+
+/** `maestro-cli sketch close`: close a sketch's tab. Null when it has none open. */
+export function closeTabOfSketch(sessionId: string, sketchId: string): string | null {
+	const tab = findTabOfSketch(sessionId, sketchId);
+	return tab && closeSketchTabInSession(sessionId, tab.id) ? tab.id : null;
+}
+
+/** `maestro-cli sketch rename-tab`: relabel a sketch's tab. Null when it has none open. */
+export function renameTabOfSketch(
+	sessionId: string,
+	sketchId: string,
+	name: string
+): string | null {
+	const tab = findTabOfSketch(sessionId, sketchId);
+	if (!tab) return null;
+	updateSessionWith(sessionId, (s) => renameSketchTab(s, tab.id, name));
+	return tab.id;
 }
 
 /**

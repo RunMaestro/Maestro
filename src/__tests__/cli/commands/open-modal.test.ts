@@ -291,7 +291,7 @@ describe('open command: Edit Agent', () => {
 			agent_scoped: boolean;
 		}>;
 		expect(surfaces.filter((surface) => surface.agent_scoped).map((surface) => surface.id)).toEqual(
-			['delegation-graph', 'agent-settings']
+			['delegation-graph', 'continuity-preview', 'agent-settings']
 		);
 	});
 });

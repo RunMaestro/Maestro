@@ -1,6 +1,7 @@
 /**
  * Sketch Book WebSocket handler: `sketch_command`, the CLI half of Sketch Book
- * (`maestro-cli sketch new|list|open|rename|delete|read|export|screening-consent|share|
+ * (`maestro-cli sketch new|list|open|rename|delete|close|rename-tab|
+ * delete-elements|clear|load|read|export|screening-consent|share|
  * unshare|revoke-link|link|reset-link|rotate|owner|requests|approve|deny|escalate|publish|
  * discard|bot-policy|stats|kick|unlock|unsuspend|audit|chat`, spec section 9).
  *
@@ -20,7 +21,7 @@
  */
 
 import { logger } from '../../../utils/logger';
-import { getSketchService } from '../../../sketch/sketch-service';
+import { getSketchService, type SketchCaller } from '../../../sketch/sketch-service';
 import { getSketchCloudConsent } from '../../../sketch/sketch-cloud-consent';
 import { getSketchBotPolicy } from '../../../sketch/sketch-bot-policy';
 import { getSketchRoomAdmin } from '../../../sketch/sketch-room-admin';
@@ -52,11 +53,28 @@ function run(action: SketchCommandAction, message: WebClientMessage): Promise<un
 			return service.listSketches(agentId ? { ownerAgentId: agentId } : undefined);
 		}
 		case 'open':
-			return service.openSketch(sketchId, { background: message.background === true });
+			return service.openSketch(sketchId, {
+				background: message.background === true,
+				...(message.collaborate === true ? { collaborate: true } : {}),
+			});
 		case 'rename':
 			return service.renameSketch(sketchId, message.name as string);
 		case 'delete':
 			return service.deleteSketch(sketchId, callerOf(message));
+		case 'close':
+			return service.closeSketchTab(sketchId);
+		case 'rename-tab':
+			return service.renameSketchTab(sketchId, message.name as string);
+		case 'delete-elements':
+			return service.deleteSketchElements(
+				sketchId,
+				message.elementIds as string[],
+				callerOf(message)
+			);
+		case 'clear':
+			return service.clearSketch(sketchId, callerOf(message));
+		case 'load':
+			return service.loadSketchFile(sketchId, message.filePath as string, callerOf(message));
 		case 'read':
 			return service.readSketch(sketchId, (message.format as 'summary' | undefined) ?? 'summary');
 		case 'export':
@@ -133,9 +151,10 @@ function requestedBy(message: WebClientMessage): string | undefined {
 	return getLiveSessions().find((s) => s.id === caller.fromSessionId)?.name ?? caller.fromSessionId;
 }
 
-function callerOf(message: WebClientMessage): { requestedBy?: string } {
+function callerOf(message: WebClientMessage): SketchCaller {
 	const name = requestedBy(message);
-	return name ? { requestedBy: name } : {};
+	const agentId = readCallerMessageFields(message)?.fromSessionId;
+	return name ? { requestedBy: name, ...(agentId ? { agentId } : {}) } : {};
 }
 
 /** `maestro-cli sketch owner status|register|sign-out` (spec section 6, M1). */
