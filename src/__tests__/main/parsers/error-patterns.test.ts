@@ -1581,6 +1581,48 @@ describe('Grok canonical error boundary', () => {
 		);
 	});
 
+	// Wording from agy 1.6.4. Unmatched, a used-up quota read as a crash.
+	it.each([
+		['Individual quota reached.', 'rate_limited'],
+		['third-party quota reached', 'rate_limited'],
+		['Model quota reached', 'rate_limited'],
+		['You are not logged into Antigravity.', 'auth_expired'],
+		['failed to generate: individual quota reached', 'rate_limited'],
+		['Error: You are not logged into Antigravity.', 'auth_expired'],
+		['Fixed the Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached.', undefined],
+		['Fixed: You are not logged into Antigravity shown after sign-in', undefined],
+		['Fixed a bug for users who are not logged into Antigravity', undefined],
+	])('classifies the agy message "%s" as %s', (message, type) => {
+		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
+	});
+
+	it('looks for an agy notice only a short way past the error that wraps it', () => {
+		const type = (gap: number) =>
+			matchErrorPattern(
+				getErrorPatterns('antigravity'),
+				`failed ${'x'.repeat(gap)}: individual quota reached`
+			)?.type;
+
+		expect(type(150)).toBe('rate_limited');
+		expect(type(300)).toBeUndefined();
+	});
+
+	it('keeps the reset time agy names, which the automatic retry waits for', () => {
+		const message = (text: string) =>
+			matchErrorPattern(getErrorPatterns('antigravity'), text)?.message;
+
+		expect(
+			message(
+				'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h51m1s. (response may be truncated)'
+			)
+		).toBe('Antigravity quota reached. Resets in 2h51m1s.');
+		expect(message('Individual quota reached.')).toBe(
+			'Antigravity quota reached. Wait for the quota to reset and try again.'
+		);
+	});
+
 	it.each(['claude-code', 'codex', 'antigravity'])(
 		'preserves %s auth and throttle classification',
 		(agentId) => {
