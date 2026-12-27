@@ -5,7 +5,7 @@
  * preview, the time strip, and a query handed in by Cmd+K.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
 
 vi.mock('../../../../renderer/services/recall', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../../renderer/services/recall')>();
@@ -230,6 +230,33 @@ describe('RecallModal', () => {
 		expect(localStorage.getItem(RECALL_PREVIEW_WIDTH_KEY)).toBeNull();
 	});
 
+	it('remembers how to match between searches, but not the scope or the filters', () => {
+		const pressed = (name: RegExp) =>
+			screen.getByRole('button', { name }).getAttribute('aria-pressed');
+		const facetState = () =>
+			within(screen.getByTestId('recall-facet-agent'))
+				.getByText('Alpha Agent')
+				.closest('button')
+				?.getAttribute('data-state');
+
+		renderModal();
+		typeQuery('needle');
+		const input = screen.getByTestId('recall-input');
+		fireEvent.keyDown(input, { code: 'KeyR', key: 'r', metaKey: true, altKey: true });
+		fireEvent.click(screen.getByRole('button', { name: /Match case/ }));
+		fireEvent.keyDown(input, { key: 'Tab' });
+		fireEvent.click(within(screen.getByTestId('recall-facet-agent')).getByText('Alpha Agent'));
+		expect(facetState()).toBe('include');
+
+		cleanup();
+		renderModal();
+		typeQuery('needle');
+		expect(pressed(/Regular expression/)).toBe('true');
+		expect(pressed(/Match case/)).toBe('true');
+		expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
+		expect(facetState()).toBe('clear');
+	});
+
 	it('a clicked row leaves the caret in the search box, so Enter still jumps', () => {
 		const { onClose } = renderModal();
 		typeQuery('needle');
@@ -319,14 +346,20 @@ describe('RecallModal', () => {
 			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
 		});
 
-		it('leaves Tab to move focus, so the scope chips and filters can be reached', () => {
+		it('Tab steps through the scope chips from the search box, and Shift+Tab still moves focus', () => {
 			seedTabs(1);
 			renderModal();
 			typeQuery('needle');
-			// `true` means nothing prevented the default, which is to move focus.
-			expect(fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Tab' })).toBe(true);
-			expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
-			expect(screen.getByTestId('recall-scope-tabs').tabIndex).toBe(0);
+			const input = screen.getByTestId('recall-input');
+			const selected = (scope: string) =>
+				screen.getByTestId(`recall-scope-${scope}`).getAttribute('aria-selected');
+			for (const scope of ['messages', 'tabs', 'all']) {
+				// `false` means the default, which is to move focus, was prevented.
+				expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(false);
+				expect(selected(scope)).toBe('true');
+			}
+			expect(fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })).toBe(true);
+			expect(selected('all')).toBe('true');
 		});
 
 		it('previews a tab as its first and last turns with a gap that expands, and Enter opens it', () => {

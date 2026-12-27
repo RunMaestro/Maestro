@@ -5,9 +5,11 @@
  * A time strip spans the top: when the matches happened, with a brush that
  * narrows everything below to a window. Under it, the O3 Facet rail layout:
  * filters on the left (each row cycles include, exclude, clear), results in the
- * middle (scope chips All / Messages / Tabs, cycled with Cmd+Shift+[ / ]; in All the tab
- * hits are capped at three above the messages), and the selection on the
- * right. A message renders as the chat renders it, every hit marked and ticked
+ * middle (scope chips All / Messages / Tabs, cycled with Tab from the search box
+ * or Cmd+Shift+[ / ]; in All the tab hits are capped at three above the
+ * messages), and the selection on the right. How to match (case, regex) is
+ * remembered between searches; what to show (scope, filters, time window)
+ * starts fresh each time. A message renders as the chat renders it, every hit marked and ticked
  * on its scrollbar the way the chat's Find bar marks them; a tab shows its
  * first and last turns. Enter opens the selection; Cmd+Enter or a right-click
  * opens the actions menu. The facet rail and the preview are resized by their
@@ -36,6 +38,7 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
+import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import {
 	outputSearchHighlightCss,
@@ -45,7 +48,7 @@ import {
 import { formatRelativeTime } from '../../utils/formatters';
 import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
+import { cycleValue, useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -107,6 +110,14 @@ type RecallRow =
 	| { kind: 'message'; key: string; hit: RecallHit };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** localStorage keys for how a search matches, remembered between searches. */
+const REGEX_MODE_KEY = 'maestro:recall:regex';
+const CASE_SENSITIVE_KEY = 'maestro:recall:caseSensitive';
+/**
+ * The search box drives the modal: a click on a control acts but leaves the
+ * caret in the box, so typing, Tab, Enter and the arrows keep working.
+ */
+const keepCaretInSearchBox = (e: React.MouseEvent) => e.preventDefault();
 /** Matches marked in the preview pane; past this the text still shows, unmarked. */
 const PREVIEW_MAX_MARKS = 200;
 /**
@@ -155,6 +166,7 @@ function FacetRow({
 	return (
 		<button
 			type="button"
+			onMouseDown={keepCaretInSearchBox}
 			onClick={onToggle}
 			title={title}
 			aria-pressed={included || excluded}
@@ -333,8 +345,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [scope, setScope] = useState<RecallScope>('all');
 	const [timeWindow, setTimeWindow] = useState<RecallTimeWindow | null>(null);
 	const [historyTabs, setHistoryTabs] = useState<RecallHistoryTabs | null>(null);
-	const [regexMode, setRegexMode] = useState(false);
-	const [caseSensitive, setCaseSensitive] = useState(false);
+	const { value: regexMode, toggle: toggleRegexMode } = usePersistedToggle(REGEX_MODE_KEY);
+	const { value: caseSensitive, toggle: toggleCaseSensitive } =
+		usePersistedToggle(CASE_SENSITIVE_KEY);
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
@@ -533,7 +546,6 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		else onClose();
 	}, [query, onClose]);
 
-	// Not Tab: that is how the keyboard reaches the chips, filters and buttons.
 	useBracketTabCycle({ enabled: true, values: RECALL_SCOPES, active: scope, onChange: setScope });
 
 	const onInputKeyDown = useCallback(
@@ -543,18 +555,25 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			// Opt+Cmd+R toggles regex and Opt+Cmd+C toggles case, mirroring the chips.
 			if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyR') {
 				e.preventDefault();
-				setRegexMode((prev) => !prev);
+				toggleRegexMode();
 				return;
 			}
 			if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyC') {
 				e.preventDefault();
-				setCaseSensitive((prev) => !prev);
+				toggleCaseSensitive();
+				return;
+			}
+			// Tab steps to the next scope chip. Shift+Tab keeps moving focus, back to
+			// the filters, so the keyboard can still leave the search box.
+			if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+				e.preventDefault();
+				setScope((prev) => cycleValue(RECALL_SCOPES, prev, 1) ?? prev);
 				return;
 			}
 			if (e.key === 'Enter') e.stopPropagation();
 			handleKeyDown(e);
 		},
-		[handleKeyDown]
+		[handleKeyDown, toggleRegexMode, toggleCaseSensitive]
 	);
 
 	const toggleFacet = useCallback((dimension: RecallFacetDimension, value: string) => {
@@ -720,7 +739,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 						/>
 						<button
 							type="button"
-							onClick={() => setCaseSensitive((v) => !v)}
+							onMouseDown={keepCaretInSearchBox}
+							onClick={toggleCaseSensitive}
 							title="Match case (Opt+Cmd+C)"
 							aria-pressed={caseSensitive}
 							className="p-1 rounded hover:bg-white/10"
@@ -733,7 +753,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 						</button>
 						<button
 							type="button"
-							onClick={() => setRegexMode((v) => !v)}
+							onMouseDown={keepCaretInSearchBox}
+							onClick={toggleRegexMode}
 							title="Regular expression (Opt+Cmd+R)"
 							aria-pressed={regexMode}
 							className="p-1 rounded hover:bg-white/10"
@@ -758,9 +779,9 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 										type="button"
 										role="tab"
 										aria-selected={active}
-										onMouseDown={(e) => e.preventDefault()}
+										onMouseDown={keepCaretInSearchBox}
 										onClick={() => setScope(value)}
-										title={`${formatShortcutKeys(['Meta', 'Shift', '['])} / ${formatShortcutKeys(['Meta', 'Shift', ']'])}`}
+										title={`Tab, or ${formatShortcutKeys(['Meta', 'Shift', '['])} / ${formatShortcutKeys(['Meta', 'Shift', ']'])}`}
 										className="px-2 py-0.5 rounded-full border"
 										style={{
 											borderColor: active ? theme.colors.accent : theme.colors.border,
@@ -801,10 +822,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								type: 'button' as const,
 								role: 'option',
 								'aria-selected': isSelected,
-								// The search box drives the list: a click selects the row but leaves
-								// the caret in the box, so Enter, Cmd+Enter and the arrows keep working.
 								tabIndex: -1,
-								onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+								onMouseDown: keepCaretInSearchBox,
 								onClick: () => setSelectedIndex(index),
 								style: {
 									borderColor: theme.colors.border,
