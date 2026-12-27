@@ -182,6 +182,14 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	 */
 	'steer-auto-run': false,
 	/**
+	 * maestro-cli auto-run - moves no view, but a `--worktree` launch says when it
+	 * opened an existing worktree and when the setup script finished.
+	 *
+	 * `--background` suppresses those two notices and nothing else. A refused
+	 * launch still raises its toast, as every error does.
+	 */
+	'auto-run': false,
+	/**
 	 * maestro-cli diff-review send - NEW verb, so it has no "today" to keep.
 	 *
 	 * The Send Review button jumps to the agent and flashes "Review sent", because
@@ -269,9 +277,6 @@ export const ALREADY_QUIET_VERBS = [
 	'refresh-files',
 	// Switching which directory the Files panel lists changes that panel only.
 	'files-root',
-	// Starting, queueing or saving an Auto Run leaves the user where they are. A
-	// refused launch still raises its toast, as every error does.
-	'auto-run',
 	// The four snooze verbs that render nothing and select nothing. `wake`
 	// restores a tab WITHOUT focusing it (unlike the Snoozed Tabs list, which
 	// jumps to it), so it belongs here rather than in the table above.

@@ -122,7 +122,8 @@ Maestro's own system prompt tells agents to **pass `--background` by default** a
 | `create-worktree`           | selects the new agent                                  |
 | `switch-mode`               | switches the mode                                      |
 | `refresh-auto-run`          | **background** (`--focus` to switch)                   |
-| `refresh-files`, `auto-run` | **already quiet**; flag accepted, no effect            |
+| `auto-run`                  | moves no view; shows worktree setup notices            |
+| `refresh-files`             | **already quiet**; flag accepted, no effect            |
 
 `focus-agent`, `send --tab`, `open`, and `open-graph` exist _to_ move the view - you named that intent - so they take no placement flag. The graph in particular is a full-window overlay whose only effect is being looked at, so a background one would do nothing at all.
 
@@ -2401,6 +2402,7 @@ maestro-cli auto-run doc1.md --agent <agent-id> --launch --model opus --effort h
 | `--no-auto-resume`              | Stay paused after an agent error, instead of resuming the run on its own                                  |
 | `--auto-resume-after <minutes>` | Minutes between auto-resume attempts (default 5)                                                          |
 | `--max-auto-resumes <n>`        | Most auto-resume attempts before the run stays paused (default 5)                                         |
+| `--background`                  | Skip the notices a `--worktree` launch shows while it sets up (errors still show)                         |
 
 `--model` and `--effort` are **run-scoped**: they apply to every task spawn in
 this auto-run and are never written back to the agent. The agent's interactive

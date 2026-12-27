@@ -898,6 +898,8 @@ export interface WorktreeRunTarget {
 	baseBranch?: string;
 	newBranchName?: string;
 	createPROnCompletion: boolean;
+	/** Set the worktree up without its info and success notices. Errors still show. */
+	quiet?: boolean;
 }
 
 // Configuration for starting a batch run

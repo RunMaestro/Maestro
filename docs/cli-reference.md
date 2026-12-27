@@ -1406,7 +1406,8 @@ Configure and optionally launch an auto-run with documents
 | `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                                             | -       |
 | `--ignore-model-hints`          | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)               | -       |
 | `--queue`                       | Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue) | -       |
-| `--background`                  | Accepted and ignored: an auto-run never moves the view                                                                    | -       |
+| `--background`                  | Do not show the notices a --worktree launch raises while it sets up (errors still show)                                   | -       |
+| `--focus`                       | Show those notices (default)                                                                                              | -       |
 
 ## `maestro-cli auto-run-queue`
 

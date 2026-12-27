@@ -1076,6 +1076,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							newBranchName: config.worktree.branchName,
 							baseBranch: config.worktree.baseBranch || config.worktree.prTargetBranch || 'main',
 							createPROnCompletion: Boolean(config.worktree.createPROnCompletion),
+							...(config.background === true && { quiet: true }),
 						};
 					}
 
@@ -1231,6 +1232,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						newBranchName: config.branchName,
 						baseBranch: config.baseBranch || undefined,
 						createPROnCompletion: false,
+						...(background && { quiet: true }),
 					},
 				});
 				if (!newSessionId) {

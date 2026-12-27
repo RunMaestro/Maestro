@@ -98,10 +98,6 @@ describe('verbs that accept the flag and ignore it', () => {
 		expect(isAlreadyQuietVerb('refresh-files')).toBe(true);
 	});
 
-	it('recognises auto-run, which starts a run without leaving the agent on screen', () => {
-		expect(isAlreadyQuietVerb('auto-run')).toBe(true);
-	});
-
 	it('recognises the four silent snooze verbs as already quiet', () => {
 		// `wake` restores a tab WITHOUT focusing it - unlike the Snoozed Tabs list,
 		// which jumps to the tab it brought back - so there is nothing for the flag
