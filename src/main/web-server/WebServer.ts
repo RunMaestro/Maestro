@@ -50,6 +50,7 @@ import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
+import { REMOTE_DESKTOP_PATHS } from '../lite/pairing/protocol';
 
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
@@ -94,7 +95,12 @@ import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
 import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
-import { plainClientError, tokenlessFrameworkErrors, tokenlessPathHook } from './tokenless';
+import {
+	isUnderPathPrefix,
+	plainClientError,
+	tokenlessFrameworkErrors,
+	tokenlessPathHook,
+} from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 
 // Import shared types from canonical location
@@ -651,10 +657,20 @@ export class WebServer {
 		// First, ahead of every hook that can answer: a request outside these
 		// prefixes is redirected to the website whatever it asked for, WebSocket
 		// upgrades included. A route outside them is unreachable until its prefix
-		// is added.
+		// is added. The remote desktop paths are readable, so they exist only while
+		// the user has that access on.
 		this.server.addHook(
 			'onRequest',
-			tokenlessPathHook([`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH])
+			tokenlessPathHook(
+				[`/${this.securityToken}`, `/${this.concertoToken}`, TUNNEL_PROBE_PATH],
+				(path, request) =>
+					REMOTE_DESKTOP_PATHS.some((prefix) => isUnderPathPrefix(path, prefix)) &&
+					this.litePairing.servesConnection(
+						request.headers.host,
+						request.ip,
+						request.raw.socket.localAddress
+					)
+			)
 		);
 
 		// No CORS plugin on purpose: every legitimate client is same-origin (the

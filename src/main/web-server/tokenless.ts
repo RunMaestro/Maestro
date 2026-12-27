@@ -47,17 +47,26 @@ export function redirectToWebsite(reply: FastifyReply): FastifyReply {
 		.redirect(TOKENLESS_REDIRECT_URL, 302);
 }
 
+/** Whether an answer is {@link redirectToWebsite}: the host serves nothing at that path. */
+export function isTokenlessRedirect(status: number | undefined, location?: string): boolean {
+	return status === 302 && location === TOKENLESS_REDIRECT_URL;
+}
+
 /**
  * Build the global `onRequest` hook. `prefixes` are the only paths the server
- * serves, each one unguessable. Register it BEFORE any other hook that
- * can answer a request.
+ * always serves, each one unguessable. `isOpen` is for the few readable paths
+ * that exist only while the user has a feature on: it is asked per request, and
+ * a "no" gets the same redirect as a path that does not exist. Register the hook
+ * BEFORE any other hook that can answer a request.
  */
 export function tokenlessPathHook(
-	prefixes: readonly string[]
+	prefixes: readonly string[],
+	isOpen: (path: string, request: FastifyRequest) => boolean = () => false
 ): (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | void> {
 	return async (request, reply) => {
 		const path = pathOfUrl(request.url);
 		if (prefixes.some((prefix) => isUnderPathPrefix(path, prefix))) return;
+		if (isOpen(path, request)) return;
 		return redirectToWebsite(reply);
 	};
 }

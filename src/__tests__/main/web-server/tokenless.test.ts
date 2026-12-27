@@ -6,10 +6,18 @@
  * and the whole answer is compared, so nothing from the request can slip into it.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'fs';
+import http from 'http';
 import net from 'net';
+import path from 'path';
 import { tmpdir } from 'os';
 import { WebServer } from '../../../main/web-server/WebServer';
+import { DISCOVERY_PATH } from '../../../main/lite/discovery/types';
+import { PairingHost } from '../../../main/lite/pairing/host';
+import { HostPairingWindow } from '../../../main/lite/pairing/host-window';
+import { PairedDevices } from '../../../main/lite/pairing/paired-devices';
+import { CONNECT_PATH, PAIR_PATH } from '../../../main/lite/pairing/protocol';
 import { TUNNEL_PROBE_PATH } from '../../../main/tunnel-health';
 import { isUnderPathPrefix, pathOfUrl } from '../../../main/web-server/tokenless';
 
@@ -152,6 +160,149 @@ describe('requests without a token', () => {
 	it('answers the tunnel monitor on its own path only', async () => {
 		expect(await send('GET', TUNNEL_PROBE_PATH)).toMatch(/^HTTP\/1\.1 204 /);
 		expect(await send('GET', `${TUNNEL_PROBE_PATH}x`)).toBe(REDIRECT);
+	});
+});
+
+describe('remote desktop paths', () => {
+	const PUBLISHED = 'host.example.test';
+	let server: WebServer;
+	let port: number;
+	let host: PairingHost;
+	let directory: string;
+
+	beforeAll(async () => {
+		directory = mkdtempSync(path.join(tmpdir(), 'maestro-remote-desktop-paths-'));
+		host = await PairingHost.create(
+			'Synthetic host',
+			'synthetic-host',
+			[`https://${PUBLISHED}`],
+			Date.now,
+			false,
+			new PairedDevices(directory)
+		);
+		server = new WebServer(0);
+		await (server as any).setupMiddleware();
+		(server as any).setupRoutes();
+		await server.getServer().listen({ port: 0, host: '127.0.0.1' });
+		port = (server.getServer().server.address() as net.AddressInfo).port;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	afterAll(async () => {
+		await server.getServer().close();
+		rmSync(directory, { recursive: true, force: true });
+	});
+
+	const access = (value: PairingHost | undefined) =>
+		vi.spyOn(HostPairingWindow.prototype, 'host', 'get').mockReturnValue(value);
+
+	function get(
+		requestPath: string,
+		headers: Record<string, string> = {},
+		method = 'GET'
+	): Promise<{ status?: number; location?: string; body: string }> {
+		return new Promise((resolve, reject) => {
+			const req = http.request(
+				{
+					port,
+					host: '127.0.0.1',
+					agent: false,
+					path: requestPath,
+					method,
+					headers: { host: PUBLISHED, ...headers },
+				},
+				(res) => {
+					let body = '';
+					res.on('data', (chunk) => (body += chunk));
+					res.on('end', () =>
+						resolve({ status: res.statusCode, location: res.headers.location, body })
+					);
+				}
+			);
+			req.on('error', reject);
+			req.end();
+		});
+	}
+	const redirect = { status: 302, location: 'https://runmaestro.ai', body: '' };
+	const PATHS = [DISCOVERY_PATH, `${PAIR_PATH}/describe`, CONNECT_PATH, `${CONNECT_PATH}/ws`];
+
+	it.each(PATHS)('redirects %s while access is off', async (requestPath) => {
+		access(undefined);
+		expect(await get(requestPath)).toEqual(redirect);
+	});
+
+	it('redirects a WebSocket upgrade to the paired-device socket while access is off', async () => {
+		access(undefined);
+		const upgrade = { connection: 'Upgrade', upgrade: 'websocket' };
+		expect(await get(`${CONNECT_PATH}/ws`, upgrade)).toEqual(redirect);
+	});
+
+	it('answers on the published connection while access is on', async () => {
+		access(host);
+		const pairing = await get(`${PAIR_PATH}/describe`, {}, 'POST');
+		expect(pairing.location).toBeUndefined();
+		expect(JSON.parse(pairing.body)).toHaveProperty('error');
+		expect((await get(DISCOVERY_PATH)).location).toBeUndefined();
+		// Reachable is not admitted: a device still needs its paired credential.
+		const connect = await get(CONNECT_PATH);
+		expect(connect.status).toBe(403);
+		expect(JSON.parse(connect.body).error).toBe('device-pairing-required');
+	});
+
+	it.each(PATHS)('redirects %s on any other connection while access is on', async (requestPath) => {
+		access(host);
+		expect(await get(requestPath, { host: `127.0.0.1:${port}` })).toEqual(redirect);
+	});
+
+	it('opens the listed paths only', async () => {
+		access(host);
+		expect(await get('/.well-known/maestro')).toEqual(redirect);
+		expect(await get('/.well-known/maestro/other')).toEqual(redirect);
+		expect(await get(`${DISCOVERY_PATH}x`)).toEqual(redirect);
+	});
+
+	it('refuses an unpaired WebSocket and closes its socket while access is on', async () => {
+		access(host);
+		const answer = await new Promise<string>((resolve, reject) => {
+			let received = '';
+			const socket = net.connect(port, '127.0.0.1', () =>
+				socket.write(
+					[
+						`GET ${CONNECT_PATH}/ws HTTP/1.1`,
+						`Host: ${PUBLISHED}`,
+						'Connection: Upgrade',
+						'Upgrade: websocket',
+						'Sec-WebSocket-Version: 13',
+						'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+						'',
+						'',
+					].join('\r\n')
+				)
+			);
+			socket.setTimeout(5000, () => socket.destroy(new Error('the server kept the socket open')));
+			socket.on('data', (chunk) => (received += chunk.toString()));
+			socket.on('error', reject);
+			socket.on('close', () => resolve(received));
+		});
+		expect(answer).toMatch(/^HTTP\/1\.1 403 /);
+	});
+
+	it('closes again as soon as access is turned off', async () => {
+		access(host);
+		expect((await get(CONNECT_PATH)).status).toBe(403);
+		access(undefined);
+		expect(await get(CONNECT_PATH)).toEqual(redirect);
+	});
+
+	it('tells a paired device to retry, not to go away, during a transport outage', async () => {
+		access(undefined);
+		vi.spyOn(HostPairingWindow.prototype, 'isTemporarilyUnavailable').mockReturnValue(true);
+		const answer = await get(CONNECT_PATH);
+		expect(answer.status).toBe(503);
+		expect(JSON.parse(answer.body).error).toBe('host-transport-unavailable');
 	});
 });
 
