@@ -501,20 +501,41 @@ export async function encodeSandboxSnapshot(
 	pause?: () => Promise<void>
 ): Promise<SandboxSnapshotPayload> {
 	const { pages, ...rest } = snapshot;
+	return encodeSandboxSnapshotPages(
+		rest,
+		pages.length,
+		(i) => JSON.stringify(pages[i], dataviewJsonReplacer),
+		pause
+	);
+}
+
+/**
+ * {@link encodeSandboxSnapshot} for pages already kept as JSON text: `pageText(i)` returns page `i` as
+ * `{ path, data }` text, or null to leave it out. Nothing is parsed, and one batch is in hand at a time.
+ */
+export async function encodeSandboxSnapshotPages(
+	rest: Omit<SandboxIndexSnapshot, 'pages'>,
+	pageCount: number,
+	pageText: (index: number) => string | null,
+	pause?: () => Promise<void>
+): Promise<SandboxSnapshotPayload> {
 	// `rest` always holds `revision`, so its text ends in a field and `}`: the pages go in before the brace.
 	const parts = [`${JSON.stringify(rest, dataviewJsonReplacer).slice(0, -1)},"pages":[`];
-	for (let start = 0; start < pages.length; start += SNAPSHOT_ENCODE_BATCH_PAGES) {
-		const batch = pages.slice(start, start + SNAPSHOT_ENCODE_BATCH_PAGES);
-		const text = batch.map((page) => JSON.stringify(page, dataviewJsonReplacer)).join(',');
-		parts.push(start > 0 ? `,${text}` : text);
-		if (pause && start + SNAPSHOT_ENCODE_BATCH_PAGES < pages.length) await pause();
+	let separator = '';
+	for (let start = 0; start < pageCount; start += SNAPSHOT_ENCODE_BATCH_PAGES) {
+		const end = Math.min(start + SNAPSHOT_ENCODE_BATCH_PAGES, pageCount);
+		for (let i = start; i < end; i++) {
+			const text = pageText(i);
+			if (text === null) continue;
+			parts.push(separator, text);
+			separator = ',';
+		}
+		if (pause && end < pageCount) await pause();
 	}
 	parts.push(']}');
 	return {
-		revision: snapshot.revision,
-		...(snapshot.omittedListPages === undefined
-			? {}
-			: { omittedListPages: snapshot.omittedListPages }),
+		revision: rest.revision,
+		...(rest.omittedListPages === undefined ? {} : { omittedListPages: rest.omittedListPages }),
 		json: parts.join(''),
 	};
 }

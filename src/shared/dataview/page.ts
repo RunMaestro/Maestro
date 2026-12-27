@@ -9,7 +9,7 @@
  */
 
 import { parsePage as parseVendoredPage } from './vendor/data-import/markdown-file';
-import { PageMetadata } from './vendor/data-model/markdown';
+import { PageMetadata, type ListItem } from './vendor/data-model/markdown';
 import type { Link } from './vendor/data-model/value';
 import { extractMetadata } from './metadata';
 import type { LinkResolver } from './resolve';
@@ -71,15 +71,46 @@ export function parseRawPage(input: PageInput, options: ParsePageOptions = {}): 
 	);
 }
 
+/** List items a page loads each time they are read, instead of holding them. */
+export interface PageListSource {
+	listCount: number;
+	taskCount: number;
+	/** The page's items with their links resolved ({@link finishLists}). */
+	load: () => ListItem[];
+}
+
 /**
  * The second half of {@link parsePage}: resolve every link of a raw page through M3, as upstream's `finish`
  * does through `getFirstLinkpathDest`. `PageMetadata.canonicalize` MUTATES `raw`, so pass a fresh copy (a
  * decoded cache entry, or a page nothing else holds).
+ *
+ * With `lists`, the page keeps no list items: `page.lists` loads them on every read. The items are most of a
+ * vault's data, so an index that can read them back from disk stays small.
  */
-export function finishPage(raw: Partial<PageMetadata>, resolver: LinkResolver): PageMetadata {
+export function finishPage(
+	raw: Partial<PageMetadata>,
+	resolver: LinkResolver,
+	lists?: PageListSource
+): PageMetadata {
 	const path = raw.path ?? '';
-	return PageMetadata.canonicalize(raw, (link: Link) => {
+	const page = PageMetadata.canonicalize(raw, (link: Link) => {
 		const target = resolver.resolve(link.path, path);
 		return target ? link.withPath(target) : link;
 	});
+	if (lists) {
+		page.taskCount = lists.taskCount;
+		if (lists.listCount > 0) {
+			Object.defineProperty(page, 'lists', {
+				configurable: true,
+				enumerable: true,
+				get: lists.load,
+			});
+		}
+	}
+	return page;
+}
+
+/** The list items of the page at `path`, from their decoded raw form, with every link resolved. */
+export function finishLists(path: string, lists: ListItem[], resolver: LinkResolver): ListItem[] {
+	return finishPage({ path, lists }, resolver).lists;
 }

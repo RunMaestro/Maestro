@@ -11,6 +11,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
+
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
+
 import { executeDql, executeInlineDql } from '../../../shared/dataview';
 import { createLocalVaultFs } from '../../../main/dataview/vault-fs';
 import { VaultIndex } from '../../../main/dataview/vault-index';
@@ -122,6 +126,29 @@ afterAll(async () => {
 });
 
 describe('DataviewQueryRunner with a worker', () => {
+	it('sends a cached vault as page names, which the worker reads from the store file', async () => {
+		const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataview-query-store-'));
+		const stored = new VaultIndex(withFixtureCreatedTimes(createLocalVaultFs(tempDir)), {
+			cacheDir,
+			onWarning: () => {},
+			watch: false,
+		});
+		await stored.open();
+		const { workers, spawn } = recordingSpawn();
+		const runner = new DataviewQueryRunner(stored, { spawn });
+		const tasks = 'TASK SORT path, line';
+		expect(await runner.dql(tasks, THIS_PATH)).toEqual(await executeDql(tasks, THIS_PATH, index));
+		expect(workers[0].sent('begin')).toEqual([
+			expect.objectContaining({ store: stored.cachePath }),
+		]);
+		const sent = workers[0].sent('pages') as { pages: { page?: unknown }[] }[];
+		expect(sent.flatMap((message) => message.pages).filter((page) => page.page)).toEqual([]);
+
+		await runner.dispose();
+		await stored.dispose();
+		fs.rmSync(cacheDir, { recursive: true, force: true });
+	});
+
 	it('answers a block and an inline expression exactly as the main-process index does', async () => {
 		const { workers, spawn } = recordingSpawn();
 		const runner = new DataviewQueryRunner(index, { spawn });
