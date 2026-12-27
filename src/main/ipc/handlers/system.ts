@@ -871,7 +871,7 @@ const LOGGER_FORWARD_FLUSH_SIZE = 100;
 
 let activeLoggerForwarder: {
 	listener: (entry: unknown) => void;
-	clearTimer: () => void;
+	drainPending: () => unknown[];
 } | null = null;
 
 /**
@@ -883,14 +883,15 @@ let activeLoggerForwarder: {
  * out to per-entry consumers so the public API stays single-entry.
  */
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
+	let pendingEntries: unknown[] = [];
 	if (activeLoggerForwarder) {
 		logger.off('newLog', activeLoggerForwarder.listener);
-		activeLoggerForwarder.clearTimer();
+		pendingEntries = activeLoggerForwarder.drainPending();
 		activeLoggerForwarder = null;
 	}
 
 	const safeSend = createSafeSend(getMainWindow);
-	let buffer: unknown[] = [];
+	let buffer: unknown[] = pendingEntries;
 	let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const flush = () => {
@@ -923,14 +924,22 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 
 	activeLoggerForwarder = {
 		listener,
-		clearTimer: () => {
+		drainPending: () => {
 			if (flushTimer) {
 				clearTimeout(flushTimer);
 				flushTimer = null;
 			}
+			const pending = buffer;
 			buffer = [];
+			return pending;
 		},
 	};
 
 	logger.on('newLog', listener);
+
+	if (buffer.length >= LOGGER_FORWARD_FLUSH_SIZE) {
+		flush();
+	} else if (buffer.length > 0) {
+		flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
+	}
 }

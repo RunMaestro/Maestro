@@ -27,7 +27,7 @@ import { existsSync, createWriteStream } from 'fs';
 import archiver from 'archiver';
 
 import { logger } from '../../utils/logger';
-import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
+import { fetchWithBodyTimeout } from '../../utils/fetchWithTimeout';
 import {
 	shouldIgnore,
 	parseGitignoreContent,
@@ -1160,40 +1160,70 @@ export function registerFilesystemHandlers(): void {
 				return parsed;
 			};
 
-			let currentUrl = validateImageUrl(url).toString();
-			let response: Response | undefined;
-			for (let redirects = 0; redirects <= MAX_IMAGE_REDIRECTS; redirects++) {
-				response = await fetchWithTimeout(
-					currentUrl,
-					{ redirect: 'manual' },
-					IMAGE_FETCH_TIMEOUT_MS
-				);
-				if (response.status >= 300 && response.status < 400) {
-					const location = response.headers?.get('location');
-					if (!location) throw new Error(`HTTP ${response.status}`);
-					if (redirects === MAX_IMAGE_REDIRECTS) {
-						throw new Error('Too many redirects while fetching image');
-					}
-					currentUrl = validateImageUrl(new URL(location, currentUrl).toString()).toString();
-					continue;
+			const cancelResponseBody = (res: Response | undefined): void => {
+				try {
+					void Promise.resolve(res?.body?.cancel?.()).catch(() => {});
+				} catch {
+					// Ignore synchronous cancel errors on already-closed or mocked streams
 				}
-				break;
-			}
-			if (!response || !response.ok) {
-				throw new Error(`HTTP ${response?.status ?? 'unknown'}`);
-			}
+			};
 
-			// Validate and normalize response content-type so raw header params cannot inject into data URLs
-			const rawContentType = response.headers.get('content-type') || '';
-			const mimeType = rawContentType.split(';')[0].trim().toLowerCase();
-			if (!SAFE_IMAGE_MIME_RE.test(mimeType)) {
-				throw new Error(`Response is not an image: ${rawContentType}`);
-			}
+			let currentUrl = validateImageUrl(url).toString();
+			const deadline = Date.now() + IMAGE_FETCH_TIMEOUT_MS;
 
-			const arrayBuffer = await response.arrayBuffer();
-			const buffer = Buffer.from(arrayBuffer);
-			const base64 = buffer.toString('base64');
-			return `data:${mimeType};base64,${base64}`;
+			for (let redirects = 0; redirects <= MAX_IMAGE_REDIRECTS; redirects++) {
+				const remainingMs = deadline - Date.now();
+				if (remainingMs <= 0) {
+					throw new DOMException(
+						`Request to ${currentUrl} timed out after ${IMAGE_FETCH_TIMEOUT_MS}ms`,
+						'TimeoutError'
+					);
+				}
+
+				const hopResult = await fetchWithBodyTimeout<
+					{ kind: 'redirect'; nextUrl: string } | { kind: 'image'; dataUrl: string }
+				>(
+					currentUrl,
+					async (response) => {
+						if (response.status >= 300 && response.status < 400) {
+							cancelResponseBody(response);
+							const location = response.headers?.get('location');
+							if (!location) throw new Error(`HTTP ${response.status}`);
+							if (redirects === MAX_IMAGE_REDIRECTS) {
+								throw new Error('Too many redirects while fetching image');
+							}
+							const nextUrl = validateImageUrl(new URL(location, currentUrl).toString()).toString();
+							return { kind: 'redirect', nextUrl };
+						}
+
+						if (!response.ok) {
+							cancelResponseBody(response);
+							throw new Error(`HTTP ${response.status ?? 'unknown'}`);
+						}
+
+						// Validate and normalize response content-type so raw header params cannot inject into data URLs
+						const rawContentType = response.headers.get('content-type') || '';
+						const mimeType = rawContentType.split(';')[0].trim().toLowerCase();
+						if (!SAFE_IMAGE_MIME_RE.test(mimeType)) {
+							cancelResponseBody(response);
+							throw new Error(`Response is not an image: ${rawContentType}`);
+						}
+
+						const arrayBuffer = await response.arrayBuffer();
+						const buffer = Buffer.from(arrayBuffer);
+						const base64 = buffer.toString('base64');
+						return { kind: 'image', dataUrl: `data:${mimeType};base64,${base64}` };
+					},
+					{ redirect: 'manual' },
+					remainingMs
+				);
+
+				if (hopResult.kind === 'image') {
+					return hopResult.dataUrl;
+				}
+				currentUrl = hopResult.nextUrl;
+			}
+			throw new Error('Too many redirects while fetching image');
 		} catch (error) {
 			void captureException(error);
 			// Return null on failure - let caller handle gracefully
