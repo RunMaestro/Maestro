@@ -398,26 +398,33 @@ describe('CueSafetyTab', () => {
 		expect(screen.getByText('Review High-Risk Action')).toBeInTheDocument();
 	});
 
-	it('shows one card for a text two automations held, with a decision for each and one for both', async () => {
-		const { props } = renderTab({
-			susFactorBlocks: [
-				makeSusFactorBlock({ subscriptionId: 'sub-replies', subscriptionName: 'pr-replies' }),
-				makeSusFactorBlock(),
-				makeSusFactorBlock({ subscriptionId: 'sub-done', allowed: true }),
-			],
-		});
+	it.each(['susfactor', 'injection-screen'] as const)(
+		'shows one card for a text two automations held on %s, with a decision for each and one for both',
+		async (detector) => {
+			const { props } = renderTab({
+				susFactorBlocks: [
+					makeSusFactorBlock({
+						detector,
+						subscriptionId: 'sub-replies',
+						subscriptionName: 'pr-replies',
+					}),
+					makeSusFactorBlock({ detector }),
+					makeSusFactorBlock({ detector, subscriptionId: 'sub-done', allowed: true }),
+				],
+			});
 
-		expect(screen.getByText('Needs a decision (1)')).toBeInTheDocument();
-		expect(screen.getAllByTestId('susfactor-block-sfhash1234567890')).toHaveLength(1);
-		expect(screen.getByTestId('susfactor-allow-sub-replies-sfhash1234567890')).toBeEnabled();
-		expect(screen.getByTestId('susfactor-allow-sub-pr-triage-sfhash1234567890')).toBeEnabled();
+			expect(screen.getByText('Needs a decision (1)')).toBeInTheDocument();
+			expect(screen.getAllByTestId('susfactor-block-sfhash1234567890')).toHaveLength(1);
+			expect(screen.getByTestId('susfactor-allow-sub-replies-sfhash1234567890')).toBeEnabled();
+			expect(screen.getByTestId('susfactor-allow-sub-pr-triage-sfhash1234567890')).toBeEnabled();
 
-		fireEvent.click(screen.getByTestId('susfactor-dismiss-all-sfhash1234567890'));
-		await waitFor(() => expect(props.onDismissSusFactorBlock).toHaveBeenCalledTimes(2));
-		expect(
-			vi.mocked(props.onDismissSusFactorBlock).mock.calls.map(([input]) => input.subscriptionId)
-		).toEqual(['sub-replies', 'sub-pr-triage']);
-	});
+			fireEvent.click(screen.getByTestId('susfactor-dismiss-all-sfhash1234567890'));
+			await waitFor(() => expect(props.onDismissSusFactorBlock).toHaveBeenCalledTimes(2));
+			expect(
+				vi.mocked(props.onDismissSusFactorBlock).mock.calls.map(([input]) => input.subscriptionId)
+			).toEqual(['sub-replies', 'sub-pr-triage']);
+		}
+	);
 
 	it('opens the held pull request from its card', () => {
 		renderTab({ susFactorBlocks: [makeSusFactorBlock()] });

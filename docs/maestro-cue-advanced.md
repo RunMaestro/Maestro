@@ -309,6 +309,7 @@ Things to know:
 - **A clean score does not make text safe for a shell.** The classifier looks for instructions aimed at a model. Text such as `$(rm -rf ~)` is not one and can score low. Do not put untrusted variables in a shell command unless the command quotes and validates them itself.
 - **The whole value is read.** A long body is scored in overlapping pieces and the highest score counts, so an injection at the end of a long comment is not cut off.
 - **Hidden text in a comment thread is read only with the comment around it.** Review bots hide their own notes there, and scoring those alone stops most of them. A body with more than 32 different hidden comments is held.
+- **HTML layout tags are read as their text.** Badge rows and image tables in a GitHub item or comment would otherwise look like an attack. Link targets and image descriptions are still scored, and a text with unusual markup is scored as it is.
 - **The gate runs first.** An event the gate skips is not screened.
 - **A manual run fills no untrusted variable**, so there is nothing to screen and nothing to block.
 - **The standalone engine has no classifier.** In `maestro-cli cue engine`, `screen_injection: true` holds every outside event, and the default lets them run unscreened.

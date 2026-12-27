@@ -924,6 +924,20 @@ describe('createCueDispatchService', () => {
 			expect(executeRun).not.toHaveBeenCalled();
 		});
 
+		it('scores a GitHub item with its layout markup unwrapped, and runs on the raw one', async () => {
+			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.01 });
+			const body = '<img alt="dark tab" src="/a.png">';
+
+			svc.dispatchSubscription('owner', promptSub(), issue({ body }), 'src');
+			await settle();
+
+			const [request] = scoreInjection!.mock.calls[0];
+			expect(request.text).toContain('dark tab');
+			expect(request.text).not.toContain('<img');
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(JSON.stringify(executeRun.mock.calls[0])).toContain('<img alt=');
+		});
+
 		it('does not consult the scorer for a local prompt that never asked to be screened', () => {
 			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.99 });
 

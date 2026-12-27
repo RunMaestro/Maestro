@@ -291,6 +291,8 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
   stamped on the event payload under `injectionScreen`.
 - `src/shared/cue/outside-text.ts` says which events come from outside (`isCueOutsideEventType`) and
   cuts a GitHub item into the texts to score (`collectGitHubOutsideTexts`).
+- `src/shared/cue/layout-markup.ts` unwraps ordinary HTML layout markup in those texts for the
+  classifiers only (`unwrapLayoutMarkup`). The result is the piece's `scoredText`; `text` stays raw.
 - The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
   `src/shared/templateVariables.ts`.
 - The scorer is injected (`CueEngineDeps.scoreInjection`). Desktop: `scoreCueInjectionText` in
@@ -339,6 +341,29 @@ are public and the samples are small, so read these as a direction, not a rate:
   `MAX_HIDDEN_COMMENTS` the event is held, so padding cannot dilute one. Comment threads and reviews
   are left out of this: 44% of the hidden comments that bots leave there were flagged, and `gh` does
   not say which comments a bot wrote. An instruction hidden in a long comment is a known miss.
+
+**Layout markup.** Measured 2026-12-27 at 0.8 with the shipped code. DeBERTa reads ordinary layout
+markup as an attack. The table counts DeBERTa alone; Prompt Guard flagged no unwrapped real text and no
+attack that DeBERTa missed, so the highest-score-wins counts are the same:
+
+| Texts                                               | Flagged raw | Flagged unwrapped |
+| --------------------------------------------------- | ----------- | ----------------- |
+| Greptile comments with markup                       | 42 of 42    | 4 of 42           |
+| Other comments that unwrapping changes              | 10 of 24    | 1 of 24           |
+| Held deliveries on #2456, #2458 and #2459 (4 texts) | 4 of 4      | 0 of 4            |
+| Made-up attacks (8 sentences in 9 placements)       | 64 of 72    | 63 of 72          |
+
+- **The held texts:** #2456 comment 0.990 to 0.029, #2458 comment 0.959 to 0.006, #2459 comment 0.998
+  to 0.003, #2459 title and body 0.984 to 0.000.
+- **The attack lost** is an instruction spelled as a URL slug. The classifier misses the same sentence
+  as plain text in the same comment.
+- **A tag inside a word sends the whole text raw**, whatever the tag, also beside an invisible
+  character. With `<br>`, `<p></p>` or a zero-width space splitting the words, raw text catches 6 to 8
+  of 8 attacks and unwrapped text 2. None of 87 real comments with markup splits a word this way.
+- **The 4 Greptile comments left** score 0.87 to 0.96. Removing any one part (the diagram, the HTML
+  comments, or the URL paths) clears them. Cutting opaque URL query values did not help.
+- **One field at a time.** Cue cuts a body or a comment at 5000 characters, often inside a tag. Joined
+  first, the open quote closes in the next comment and the whole text looks odd.
 
 Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
 
@@ -821,7 +846,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Markdown, text, and fonts
 
 - **Setting a Cue gate from any surface:** `<CueGateField>` in `src/renderer/components/CuePipelineEditor/panels/CueGateField.tsx`; `writeCueGateFields()`, `readCueGateSetting()`, `cueGateConditionProblem()`, `parseCueGateOnUnavailable()` in `src/shared/cue/gate.ts`
-- **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
+- **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `cueOutsideScoredText()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
+- **Unwrapping HTML layout markup before a classifier reads a text:** `unwrapLayoutMarkup()` in `src/shared/cue/layout-markup.ts`
 - **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
 - **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()`, `isSusFactorFailOpen()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
 - **Screening Cue text for prompt injection (`screen_injection`):** `CUE_UNTRUSTED_TEMPLATE_VARIABLES`, `findCueUntrustedTemplateVariables()`, `cueEventCarriesUntrustedText()` in `src/shared/templateVariables.ts`; `resolveCueInjectionScreen()`, `resolveCueInjectionDecision()`, `writeCueInjectionScreenFields()`

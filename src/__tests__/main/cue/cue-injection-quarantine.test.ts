@@ -61,6 +61,13 @@ describe('hashInjectionTargets', () => {
 		].map(hashInjectionTargets);
 		expect(new Set(hashes).size).toBe(4);
 	});
+
+	it('is bound to the raw text, not to the copy a classifier reads', () => {
+		const raw = target('<b>Crash</b>');
+		expect(hashInjectionTargets([{ ...raw, scoredText: ' Crash ' }])).toBe(
+			hashInjectionTargets([raw])
+		);
+	});
 });
 
 describe('createCueInjectionQuarantine', () => {
