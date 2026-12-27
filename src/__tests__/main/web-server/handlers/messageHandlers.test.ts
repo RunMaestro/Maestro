@@ -1097,6 +1097,31 @@ describe('WebSocketMessageHandler', () => {
 			expect(response).toMatchObject({ type: 'command_result', success: false });
 		});
 
+		it('answers a failed send_command with one frame carrying its requestId', async () => {
+			(callbacks.executeCommand as any).mockRejectedValue(new Error('Execution failed'));
+
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'test',
+				requestId: 'req-1',
+			});
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			// The CLI client matches by requestId first. A second frame with the same id
+			// would reject the wrong pending request, so exactly one may carry it.
+			const frames = (client.socket.send as any).mock.calls.map((c: any[]) => JSON.parse(c[0]));
+			expect(frames.filter((f: any) => f.requestId === 'req-1')).toHaveLength(1);
+			expect(frames.find((f: any) => f.requestId === 'req-1')).toMatchObject({
+				type: 'command_result',
+				success: false,
+			});
+		});
+
 		it('should handle command execution failure', async () => {
 			(callbacks.executeCommand as any).mockRejectedValue(new Error('Execution failed'));
 
