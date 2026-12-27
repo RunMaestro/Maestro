@@ -44,7 +44,8 @@ export function setupForwardingListeners(
 	>
 ): void {
 	const { safeSend, getWebServer, patterns, emitPluginEvent } = deps;
-	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID } = patterns;
+	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID, REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } =
+		patterns;
 
 	/** The web server when a typed (non-bridge) client may be listening, else null. */
 	const getTypedClientServer = () => {
@@ -95,7 +96,11 @@ export function setupForwardingListeners(
 			else safeSend('process:thinking-chunk', sessionId, content);
 
 			// Typed clients are not sent the `bridge.event` mirror of the IPC event above.
-			const webServer = getTypedClientServer();
+			// An Auto Run or synopsis id names no agent a client can subscribe to, so its chunks would
+			// only push deliverable frames out of the replay.
+			const background =
+				REGEX_BATCH_SESSION.test(sessionId) || REGEX_SYNOPSIS_SESSION.test(sessionId);
+			const webServer = background ? null : getTypedClientServer();
 			if (webServer) {
 				const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 				webServer.broadcastThinkingChunk(baseSessionId, tabId, content, entry.answer);
