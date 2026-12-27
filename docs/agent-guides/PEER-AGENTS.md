@@ -1,6 +1,6 @@
 # Peer Agents, Consults, and the Delegation Graph
 
-Guide to the code an agent touches when it works on peer grants (who may consult or delegate to whom), the consult budget, Group Leads, or the Delegation Graph. The Delegation Graph's feature notes live in [CLAUDE-FEATURES.md](../../CLAUDE-FEATURES.md); cross-agent `@mention` consults are indexed in `CLAUDE.md` under "Cross-agent consults".
+Guide to the code an agent touches when it works on peer grants (who may consult or delegate to whom), the consult budget, Group Leads, or the Delegation Graph. The Delegation Graph's feature notes live in [CLAUDE-FEATURES.md](../../CLAUDE-FEATURES.md); cross-agent `@mention` consults are indexed in [GROUP-CHAT.md](GROUP-CHAT.md).
 
 ## Commonly-reimplemented functions: peer agents, consults, and the Delegation Graph
 

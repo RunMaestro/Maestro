@@ -18,7 +18,7 @@ An **SSH remote agent** runs its provider on a remote over SSH, driven turn by t
 | Hosted agent UI          | A hosted agent's Left Bar row (a local record with `liftedTo`), drawn by the normal Main Window and Right Bar; the host sync and the routes to the host; New Agent's host list (a host as "Runs on"); the Federation badges on Edit Agent | `src/renderer/services/hostedAgents.ts`, `src/renderer/services/hostedAgentSync.ts`, `src/renderer/services/hostedTurns.ts`, `src/renderer/components/NewInstanceModal/HostAgentPicker.tsx`, `src/renderer/components/HostedAgentSettings/` |
 | CLI `peer:agent` targets | Routes a verb to a host instead of a local agent                                                                                                                                                                                          | `src/cli/services/peer-resolver.ts`                                                                                                                                                                                                         |
 
-The canonical utilities for each are indexed in CLAUDE.md under "Spawning and stopping agents"; read the full entries in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) before you extend one.
+The canonical utilities for each are indexed in [PROCESS-SYSTEM.md](PROCESS-SYSTEM.md) under "Spawning and stopping agents"; read the full entries in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) before you extend one.
 
 ## Who owns a hosted agent's settings
 

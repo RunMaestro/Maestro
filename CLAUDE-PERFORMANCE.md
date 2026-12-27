@@ -361,7 +361,7 @@ return <Context.Provider value={contextValue}>{children}</Context.Provider>;
 Use `useEventListener()` from `src/renderer/hooks/utils/useEventListener.ts`
 instead of pairing raw `addEventListener` / `removeEventListener` inside a
 `useEffect`. The hook handles cleanup, ref-stable handlers, and SSR safety.
-See the canonical-utilities table in [[CLAUDE.md]] for the full rule.
+Its full entry: `npm run -s utils:find -- --full event listeners`.
 
 ## Looping CSS Animations Must Be Compositable
 
