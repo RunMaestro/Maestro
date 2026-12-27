@@ -43,6 +43,11 @@ import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
 import { ipcErrorMessage } from '../../../../../shared/serializeError';
 import { gatewayEnvVarsFor } from '../../../../../shared/local-models/gateway';
 import {
+	describeProxyConflict,
+	PROXY_CONFLICT_CHOICE,
+	PROXY_CONFLICT_TITLE,
+} from '../../../../../shared/local-models/proxy-conflicts';
+import {
 	followsTokenProxyDefault,
 	resolveTokenProxyMode,
 	TOKEN_PROXY_MODE_LABELS,
@@ -76,7 +81,7 @@ import { TokenProxyModeField, tokenProxyModeBlocker } from '../../../shared/Toke
 import { EnvVarList } from '../../../ui/EnvVarList';
 import { GhostIconButton } from '../../../ui/GhostIconButton';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
-import { CardDisclosure, CardRowTitle } from './CardParts';
+import { CardDisclosure, CardRowTitle, CardWarning } from './CardParts';
 import { LocalModelsProxyUsage } from './LocalModelsProxyUsage';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 
@@ -106,6 +111,7 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 	const remoteNames = useSshRemoteNames(agents.some((s) => agentRemoteId(s) !== undefined));
 	const proxy = useTokenProxyReport();
 	const proxyPort = proxy.report?.status.port ?? null;
+	const conflicts = proxy.report?.conflicts ?? [];
 	const agentNames = useMemo(
 		() => Object.fromEntries(sessions.map((s) => [s.id, s.name])),
 		[sessions]
@@ -166,6 +172,20 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 	return (
 		<div className="space-y-5" data-testid="local-models-gateway-section">
 			<SectionCard theme={theme} divided>
+				{conflicts.length > 0 && (
+					<div className="space-y-1" role="status" data-testid="gateway-proxy-conflicts">
+						<CardWarning theme={theme}>{PROXY_CONFLICT_TITLE}</CardWarning>
+						{conflicts.map((conflict) => (
+							<p
+								key={`${conflict.file}:${conflict.setting}:${conflict.url}`}
+								className="text-xs select-text break-words"
+							>
+								{describeProxyConflict(conflict)}
+							</p>
+						))}
+						<p className="text-xs opacity-70 select-text">{PROXY_CONFLICT_CHOICE}</p>
+					</div>
+				)}
 				<div className="space-y-1">
 					<p className="text-xs opacity-70 select-text">
 						An agent on a subscription login (Claude or Codex) saves quota, not dollars. Sending its

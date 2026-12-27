@@ -103,6 +103,7 @@ import {
 	type CompressionCachePruneResult,
 	type CompressionCacheUsage,
 } from './compression-cache';
+import { findProxyConflicts } from './conflicts';
 import { createOpportunityObserver } from './opportunity-observer';
 import { readTokenProxyUsage, recordTokenProxyRequest } from './request-stats';
 import {
@@ -909,16 +910,19 @@ export async function getTokenProxyStatus(): Promise<TokenProxyStatus> {
  * The proxy's whole picture, for the Gateway section and `maestro-cli models
  * proxy status`: the listener, the agents on it with their mode, what it
  * carried lately, the blocks it last shortened, the read opportunities it
- * observed and the originals read back since the app started. The opportunities
+ * observed, the originals read back since the app started, and the settings that
+ * send an agent's traffic past it. The opportunities
  * are potential only, and the reads are a process-lifetime count that belongs to
  * no range; both are separate from the others. Reads only.
  */
 export async function getTokenProxyReport(): Promise<TokenProxyReport> {
 	const status = await getTokenProxyStatus();
 	const agents: TokenProxyAgentRow[] = [];
+	const records: Array<Record<string, unknown>> = [];
 	for (const id of status.agentIds) {
 		const record = agentRecord(id);
 		if (!record) continue;
+		records.push(record);
 		agents.push({
 			id,
 			name: typeof record.name === 'string' ? record.name : id,
@@ -933,6 +937,7 @@ export async function getTokenProxyReport(): Promise<TokenProxyReport> {
 		...readTokenProxyUsage(),
 		readOpportunities: opportunityObserver.snapshot(),
 		recovery: getTokenProxyRecoveryObservations(),
+		conflicts: status.port === null ? [] : await findProxyConflicts(records, status.port),
 	};
 }
 

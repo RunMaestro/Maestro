@@ -118,6 +118,31 @@ beforeEach(() => {
 });
 
 describe('LocalModelsGatewaySection', () => {
+	it('warns that another address takes the traffic, and says nothing without a conflict', async () => {
+		const conflict = {
+			file: '/home/u/.claude/settings.json',
+			setting: 'env.ANTHROPIC_BASE_URL',
+			url: 'http://127.0.0.1:8080',
+			agents: [{ id: 'agent-1', name: 'Alpha' }],
+		};
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue({
+			...runningProxy(['agent-1']),
+			conflicts: [conflict],
+		});
+		const { unmount } = render(<LocalModelsGatewaySection theme={theme} />);
+		const warning = await screen.findByTestId('gateway-proxy-conflicts');
+		expect(warning).toHaveTextContent('Two proxies want this traffic. Pick one.');
+		expect(warning).toHaveTextContent('Alpha: env.ANTHROPIC_BASE_URL');
+		unmount();
+
+		const report = vi.mocked(window.maestro.localModels.proxy.report);
+		const calls = report.mock.calls.length;
+		report.mockResolvedValue(runningProxy([]));
+		render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() => expect(report.mock.calls.length).toBeGreaterThan(calls));
+		expect(screen.queryByTestId('gateway-proxy-conflicts')).not.toBeInTheDocument();
+	});
+
 	it('includes an explicit Provider target in the default', async () => {
 		seed(agent({ id: 'a', name: 'Alpha', runOn: { type: 'provider' } }));
 		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));

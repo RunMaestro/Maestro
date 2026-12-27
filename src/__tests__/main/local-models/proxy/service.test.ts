@@ -1295,6 +1295,28 @@ describe('getTokenProxyReport', () => {
 		expect(report.recentCompressions).toBe(recentCompressions);
 	});
 
+	it('names the setting that sends an agent past the proxy', async () => {
+		configure();
+		const port = await ensureTokenProxyPort();
+		const account = path.join(tempRoot.dir, 'claude-account');
+		const file = path.join(account, 'settings.json');
+		await fs.mkdir(account, { recursive: true });
+		await fs.writeFile(file, '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8080"}}');
+		agents = [
+			{
+				id: 'a',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				gatewayUrl: `http://127.0.0.1:${port}/anthropic`,
+				customEnvVars: { CLAUDE_CONFIG_DIR: account },
+			},
+		];
+
+		const report = await getTokenProxyReport();
+
+		expect(report.conflicts).toMatchObject([{ file, agents: [{ id: 'a', name: 'Alpha' }] }]);
+	});
+
 	it('answers before a port exists, without choosing one', async () => {
 		configure();
 

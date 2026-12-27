@@ -2889,6 +2889,11 @@ The rules, and why each is a rule:
    Maestro does not probe a proxy it does not own: when Headroom or LiteLLM is down, the agent's
    own connection error to the gateway URL is the failure the user sees. The Maestro token proxy is
    the exception, because Maestro can start it: see the next section.
+   A gateway that a provider setting outranks is the one failure a launch cannot refuse, because the
+   agent works. `findProxyConflicts()` reads the Claude settings files and the Codex `config.toml` of
+   the agents on the Maestro proxy, and the proxy report carries what it found as `conflicts`. It
+   reports and changes nothing; the precedence it encodes was measured, and is written in
+   `src/shared/local-models/proxy-conflicts.ts`.
 4. **The gateway is not the agent's credential.** It is injected at launch and never written into
    `customEnvVars`, so `classifyCredentialKind()`, `resolveAgentBillingCredential()` and the
    account attribution built on them still see the agent's login. A proxy that passes auth headers

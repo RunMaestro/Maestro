@@ -36,6 +36,7 @@ import type {
 	ProxyUnknownReason,
 } from '../stats-types';
 import { agentGatewaySupport, isLoopbackGatewayUrl } from './gateway';
+import type { ProxyConflict } from './proxy-conflicts';
 
 /** The only interface the proxy listens on. Never a wildcard address. */
 export const TOKEN_PROXY_HOST = '127.0.0.1';
@@ -636,6 +637,8 @@ export interface TokenProxyReport {
 	 * it or subtracted from a saving there. Absent from an older desktop.
 	 */
 	recovery?: TokenProxyRecoveryObservations;
+	/** Settings that send an agent's traffic past the proxy. Absent from an older desktop. */
+	conflicts?: ProxyConflict[];
 }
 
 /** Inclusive, 1-based original lines. LF ends a line; a trailing LF adds no empty line. */

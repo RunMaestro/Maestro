@@ -199,6 +199,25 @@ describe('models proxy status command', () => {
 		expect(exitSpy).not.toHaveBeenCalled();
 	});
 
+	it('says which setting sends an agent past the proxy', async () => {
+		const conflict = {
+			file: '/home/u/.claude/settings.json',
+			setting: 'env.ANTHROPIC_BASE_URL',
+			url: 'http://127.0.0.1:8080',
+			agents: [{ id: 'agent-1', name: 'Alpha' }],
+		};
+		mockSend({ success: true, report: { ...RUNNING, conflicts: [conflict] } });
+
+		await modelsProxyStatus({});
+
+		const output = logSpy.mock.calls[0][0] as string;
+		expect(output).toContain('Two proxies want this traffic. Pick one.');
+		expect(output).toContain(
+			'Alpha: env.ANTHROPIC_BASE_URL in /home/u/.claude/settings.json sends the requests to http://127.0.0.1:8080'
+		);
+		expect(exitSpy).not.toHaveBeenCalled();
+	});
+
 	it('says how to turn it on when it has never been set up, and exits 0', async () => {
 		mockSend({ success: true, report: NOT_SET_UP });
 

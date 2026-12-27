@@ -86,6 +86,11 @@ import {
 	type TokenProxyReport,
 } from '../../shared/local-models/token-proxy';
 import {
+	describeProxyConflict,
+	PROXY_CONFLICT_CHOICE,
+	PROXY_CONFLICT_TITLE,
+} from '../../shared/local-models/proxy-conflicts';
+import {
 	describeOpportunityIdentity,
 	describeProviderUsage,
 	describeProviderUsageNote,
@@ -1636,6 +1641,11 @@ export function formatTokenProxyReport(report: TokenProxyReport): string {
 	const names = new Map(report.agents.map((agent) => [agent.id, agent.name]));
 	for (const agent of report.agents) {
 		lines.push(`  ${c('white', agent.name)}  ${agent.mode}  ${dim(agent.gatewayUrl)}`);
+	}
+	if (report.conflicts?.length) {
+		lines.push('', c('yellow', PROXY_CONFLICT_TITLE));
+		for (const conflict of report.conflicts) lines.push(`  ${describeProxyConflict(conflict)}`);
+		lines.push(dim(`  ${PROXY_CONFLICT_CHOICE}`));
 	}
 
 	lines.push('', bold('Last 30 days'));

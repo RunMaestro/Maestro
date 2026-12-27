@@ -62,7 +62,7 @@ function readStoredSessions(): Array<Record<string, unknown>> {
 }
 
 /** Provider-level `customEnvVars`, or none before `initializeStores()` has run. */
-function readAgentLevelEnvVars(toolType: string): Record<string, string> {
+export function readAgentLevelEnvVars(toolType: string): Record<string, string> {
 	if (!isInitialized()) return {};
 	const configs = getAgentConfigsStore().get('configs', {});
 	const envVars = configs[toolType]?.customEnvVars;
