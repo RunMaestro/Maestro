@@ -64,6 +64,8 @@ The other states are `awaiting-host`, `awaiting-confirmation`, `paired`, `cancel
 
 After that, `cancel` cannot remove the device. It can return success and leave the credential valid, or fail because the host restarted or stopped pairing and no longer knows the request. Do not tell the user that access is gone. Tell them to remove the device on the desktop, under **Paired devices** in **Manage access**. If the response to `claim` was lost, the device can still be in that list.
 
+An error from `cancel` after `claim` can also mean that the desktop could not save the change. The desktop refuses the credential at once, but the device and its access can come back when the desktop restarts. Do not take a later success as proof: a second `cancel` does not save the change again. Tell the user to restart the desktop, look under **Paired devices**, and remove the device if it is there.
+
 ### Limits
 
 | Limit                                       | Value      |
