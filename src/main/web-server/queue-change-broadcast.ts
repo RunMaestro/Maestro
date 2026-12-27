@@ -19,6 +19,7 @@
 import { canonicalJson } from '../../shared/canonicalJson';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import type { QueueExit } from '../../shared/maestro-lib/client/types';
+import type { PushFrame } from '../../shared/typedProtocol';
 import {
 	desktopQueueChanges,
 	type QueueChangesFrame,
@@ -41,7 +42,7 @@ export type CliAudience = 'queue-changes' | 'whole-queue';
 /** The part of the web server the broadcast uses. */
 export interface QueueChangeBroadcaster {
 	/** To the clients admitted by the CLI secret only (no browser reads it), or one audience of them. */
-	broadcastToCliClients(message: object, audience?: CliAudience): void;
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void;
 	getWebClientCount(): number;
 	/** How many open clients the CLI secret admitted are in each audience. */
 	getCliClientCounts?(): Record<CliAudience, number>;
@@ -145,7 +146,7 @@ export function broadcastDesktopQueueChanges(
 					: [];
 				frames.forEach((frame, index) => {
 					const named = {
-						type: 'queue_changed',
+						type: 'queue_changed' as const,
 						sessionId: change.agentId,
 						...(frame.namesExits ? { namesExits: true } : {}),
 						...(frame.exit ? { exit: frame.exit } : {}),

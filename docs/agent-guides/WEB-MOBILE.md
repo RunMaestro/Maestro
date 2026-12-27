@@ -785,6 +785,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`

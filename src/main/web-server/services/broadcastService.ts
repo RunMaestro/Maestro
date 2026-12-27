@@ -24,6 +24,11 @@ import { randomUUID } from 'crypto';
 import { WebSocket } from 'ws';
 import { logger } from '../../utils/logger';
 import { isSparseRow, isSparseRowArray } from '../../../shared/sessionPersistenceMerge';
+import {
+	PUSH_FRAME_TYPES,
+	type PushFrame,
+	type PushFrameType,
+} from '../../../shared/typedProtocol';
 import { sendBounded } from './socket-send';
 import type { WebLoginPolicyContext } from '../auth/web-login-policy';
 import type { CliAudience } from '../queue-change-broadcast';
@@ -261,6 +266,28 @@ function shouldDeliverFrameToClient(
 	frame: FrameDeliveryMeta
 ): boolean {
 	return evaluateFrameDelivery(target, frame) === 'deliver';
+}
+
+/** Push frames sent with the `cli` scope only. */
+const CLI_SCOPED_TYPES: ReadonlySet<PushFrameType> = new Set<PushFrameType>(['queue_changed']);
+
+/**
+ * The push frames this client is sent, for its `host_capabilities` reply. Asked
+ * of the live delivery policy, so a rule that stops sending a client a frame
+ * drops it from that client's list too.
+ */
+export function pushFramesFor(client: FrameDeliveryTarget): PushFrameType[] {
+	return PUSH_FRAME_TYPES.filter(
+		(type) =>
+			// Sent straight to every socket when it opens, not broadcast.
+			type === 'connected' ||
+			shouldDeliverFrameToClient(client, {
+				scope: { kind: CLI_SCOPED_TYPES.has(type) ? 'cli' : 'all' },
+				bridgeConsumed: BRIDGE_CONSUMED_TYPES.has(type),
+				isBridgeEvent: type === 'bridge.event',
+				bytes: 0,
+			})
+	);
 }
 
 /**
@@ -594,9 +621,9 @@ export class BroadcastService {
 	 * are active or resumable so callers skip serialization and buffering.
 	 */
 	private stampForBridge(
-		message: object,
+		message: PushFrame,
 		scope: BridgeScope,
-		sparseMessage?: object
+		sparseMessage?: PushFrame
 	): ReplayFrame | null {
 		const activity = this.refreshClientActivity();
 		const bridgeConsumed = isBridgeConsumedMessage(message);
@@ -768,12 +795,12 @@ export class BroadcastService {
 	/**
 	 * Broadcast a message to all connected web clients
 	 */
-	broadcastToAll(message: object, sparseBridgeMessage?: object): void {
+	broadcastToAll(message: PushFrame, sparseBridgeMessage?: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'all' }, sparseBridgeMessage));
 	}
 
-	broadcastToBrowsers(message: object, sparseBridgeMessage?: object): void {
+	broadcastToBrowsers(message: PushFrame, sparseBridgeMessage?: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'browser' }, sparseBridgeMessage));
 	}
@@ -782,7 +809,7 @@ export class BroadcastService {
 	 * Broadcast a message to the clients admitted by the CLI secret only (see the `cli` scope), or
 	 * to one audience of them: those that read queue changes, or the rest.
 	 */
-	broadcastToCliClients(message: object, audience?: CliAudience): void {
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void {
 		if (!this.getWebClients) return;
 		this.deliver(
 			this.stampForBridge(message, audience ? { kind: 'cli', audience } : { kind: 'cli' })
@@ -808,13 +835,13 @@ export class BroadcastService {
 	/**
 	 * Broadcast a message to clients subscribed to a specific session
 	 */
-	broadcastToSession(sessionId: string, message: object): void {
+	broadcastToSession(sessionId: string, message: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'session', sessionId }));
 	}
 
 	/** Deliver private session traffic only to authorized subscribers of that session. */
-	broadcastToSubscribers(sessionId: string, message: object): boolean {
+	broadcastToSubscribers(sessionId: string, message: PushFrame): boolean {
 		if (!this.getWebClients) return false;
 		return this.deliver(this.stampForBridge(message, { kind: 'subscribers', sessionId }));
 	}

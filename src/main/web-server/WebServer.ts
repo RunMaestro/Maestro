@@ -93,6 +93,7 @@ import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/aut
 import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
+import type { PushFrame } from '../../shared/typedProtocol';
 import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
 import {
@@ -1181,20 +1182,20 @@ export class WebServer {
 
 	// ============ Broadcast Methods (Delegated to BroadcastService) ============
 
-	broadcastToWebClients(message: object): void {
+	broadcastToWebClients(message: PushFrame): void {
 		this.broadcastService.broadcastToAll(message);
 	}
 
-	broadcastToSessionClients(sessionId: string, message: object): void {
+	broadcastToSessionClients(sessionId: string, message: PushFrame): void {
 		this.broadcastService.broadcastToSession(sessionId, message);
 	}
 
-	broadcastToAll(message: object): void {
+	broadcastToAll(message: PushFrame): void {
 		this.broadcastService.broadcastToAll(message);
 	}
 
 	/** To the clients admitted by the CLI secret only (`BroadcastService.broadcastToCliClients`). */
-	broadcastToCliClients(message: object, audience?: CliAudience): void {
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void {
 		this.broadcastService.broadcastToCliClients(message, audience);
 	}
 
