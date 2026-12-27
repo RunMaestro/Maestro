@@ -32,6 +32,8 @@ import { resolveCliAgentAccountDir } from '../../../cli/services/agent-account-d
 import { prepareMaestroSystemPromptCli } from '../../../cli/services/system-prompt';
 import { getGitCommonDir } from '../../../cli/services/git-utils';
 import { resolveClaudeMemoryPath } from '../../../shared/maestro-lib/translation/memory';
+import { encodeClaudeProjectPath } from '../../../shared/pathUtils';
+import { freshSession } from '../../helpers/startContextTranscript';
 
 let root: string;
 let project: string;
@@ -280,6 +282,27 @@ describe('agent footprint command', () => {
 			);
 			expect(exitSpy).toHaveBeenCalledWith(1);
 			expect(logSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('the measured start context', () => {
+		it('adds what the sessions of the project loaded, as text and as JSON', async () => {
+			const folder = `projects/${encodeClaudeProjectPath(project)}`;
+			seed(account, { [`${folder}/s1.jsonl`]: freshSession({ at: Date.now() }).join('\n') });
+			await agentFootprint('agent-1', {});
+			expect(printed()).toContain('Median start: 10,000 tokens over 1 session');
+			logSpy.mockClear();
+			await agentFootprint('agent-1', { json: true, days: '30' });
+			expect(json().startContext).toMatchObject({ state: 'measured', sessions: 1, days: 30 });
+		});
+
+		it.each(['0', '91', '1.5', 'week'])('refuses --days %s', async (days) => {
+			await agentFootprint('agent-1', { json: true, days });
+			expect(json()).toEqual({
+				success: false,
+				error: '--days must be a whole number from 1 to 90',
+			});
+			expect(exitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 

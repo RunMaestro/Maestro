@@ -9,6 +9,7 @@
 import { ipcRenderer } from 'electron';
 import type { ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import type { ContextFootprintAudit } from '../../shared/contextFootprint';
+import type { StartContextReport } from '../../shared/startContext';
 
 /**
  * Message structure from stored sessions
@@ -38,6 +39,10 @@ export function createContextApi() {
 	return {
 		getFootprint: (agentId: string): Promise<ContextFootprintAudit> =>
 			ipcRenderer.invoke('context:getFootprint', agentId),
+
+		/** What the agent's recent Claude Code sessions carried before any work. */
+		getStartContext: (agentId: string): Promise<StartContextReport> =>
+			ipcRenderer.invoke('context:getStartContext', agentId),
 
 		// Get context from a stored agent session
 		getStoredSession: (

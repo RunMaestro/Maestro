@@ -1,5 +1,5 @@
 /** Explicit inspection, separate from the dashboard's range and realized counters. */
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useState } from 'react';
 import { FileSearch, RefreshCw, ScrollText } from 'lucide-react';
 import {
 	formatContextFootprint,
@@ -7,13 +7,14 @@ import {
 } from '../../../../shared/contextFootprint';
 import { formatTimestamp } from '../../../../shared/formatters';
 import { useTokenProxyReport } from '../../../hooks/localModels/useTokenProxyReport';
+import { useOnDemandRead } from '../../../hooks/utils/useOnDemandRead';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import { useModalStore } from '../../../stores/modalStore';
-import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
 import { isAiTabHidden } from '../../../utils/unifiedTabOrderUtils';
 import type { Theme } from '../../../types';
 import { HeaderActionButton } from '../../ui/HeaderActionButton';
 import { TokenProxyObservations } from '../../shared/TokenProxyObservations';
+import { StartContextSection } from './StartContextSection';
 
 interface InspectionAgent {
 	id: string;
@@ -21,35 +22,11 @@ interface InspectionAgent {
 }
 
 function AgentAudit({ theme, agent }: { theme: Theme; agent: InspectionAgent }) {
-	const [snapshot, setSnapshot] = useState<{
-		audit: ContextFootprintAudit;
-		loadedAt: number;
-	} | null>(null);
-	const [loading, setLoading] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const request = useRef(0);
-	useEffect(
-		() => () => {
-			request.current++;
-		},
-		[]
-	);
-	const read = async () => {
-		const current = ++request.current;
-		setLoading(true);
-		try {
-			const next = await window.maestro.context.getFootprint(agent.id);
-			if (current !== request.current) return;
-			if (next.subject.agentId !== agent.id)
-				throw new Error('The audit returned a different agent');
-			setSnapshot({ audit: next, loadedAt: Date.now() });
-			setError(null);
-		} catch (error) {
-			if (current === request.current) setError(ipcErrorMessage(error));
-		} finally {
-			if (current === request.current) setLoading(false);
-		}
-	};
+	const { snapshot, loading, error, read } = useOnDemandRead(async () => {
+		const audit: ContextFootprintAudit = await window.maestro.context.getFootprint(agent.id);
+		if (audit.subject.agentId !== agent.id) throw new Error('The audit returned a different agent');
+		return audit;
+	});
 	return (
 		<section className="space-y-2" aria-label="Selected agent context inventory">
 			<div className="flex flex-wrap items-center gap-2">
@@ -87,7 +64,7 @@ function AgentAudit({ theme, agent }: { theme: Theme; agent: InspectionAgent }) 
 						className="font-mono text-xs whitespace-pre-wrap break-words max-h-80 overflow-auto select-text"
 						style={{ color: theme.colors.textMain }}
 					>
-						{formatContextFootprint(snapshot.audit)}
+						{formatContextFootprint(snapshot.value)}
 					</pre>
 				</>
 			)}
@@ -140,7 +117,10 @@ function InspectionBody({ theme, agent }: { theme: Theme; agent: InspectionAgent
 				)}
 			</section>
 			{agent ? (
-				<AgentAudit key={agent.id} theme={theme} agent={agent} />
+				<>
+					<StartContextSection key={`start:${agent.id}`} theme={theme} agent={agent} />
+					<AgentAudit key={`audit:${agent.id}`} theme={theme} agent={agent} />
+				</>
 			) : (
 				<p className="text-xs" style={{ color: theme.colors.textDim }}>
 					Select an AI agent to audit its inventory or preview an AI tab.
@@ -188,7 +168,7 @@ export const ProxyInspectionDetails = memo(function ProxyInspectionDetails({
 			onToggle={(event) => setOpen(event.currentTarget.open)}
 		>
 			<summary className="text-xs cursor-pointer" style={{ color: theme.colors.accentText }}>
-				Inspect opportunities, context inventory and continuity
+				Inspect start context, opportunities, inventory and continuity
 			</summary>
 			{open && <InspectionBody theme={theme} agent={agent} />}
 		</details>

@@ -7,12 +7,23 @@
 // delivery, so that stays unknown. It needs no running app, writes nothing, and
 // its figures are never counted as compression savings. The rules are in
 // `src/shared/contextFootprint.ts`; the bounded read is `collectContextFootprint()`.
+//
+// For a local Claude Code agent it adds the measured half: what the sessions of
+// the last days carried at their start, read from Claude Code's own transcripts
+// (`src/shared/startContext.ts`).
 
 import { readCallerIdentity } from '../../shared/agentDelegation';
 import { formatContextFootprint, type ContextFootprintAudit } from '../../shared/contextFootprint';
+import {
+	formatStartContext,
+	START_CONTEXT_DEFAULT_DAYS,
+	type StartContextReport,
+} from '../../shared/startContext';
 import type { SessionInfo } from '../../shared/types';
 import { collectContextFootprint, type FootprintTarget } from '../../main/context-footprint';
 import { resolveProviderMemoryLayout } from '../../main/memory-manager';
+import { collectStartContext } from '../../main/start-context';
+import { runTranscriptParseTask } from '../../main/transcript-parse/transcript-parse-tasks';
 import { resolveCliAgentAccountDir } from '../services/agent-account-dir';
 import { getGitCommonDir } from '../services/git-utils';
 import { failCommand, failFromError } from '../services/session-command';
@@ -21,7 +32,11 @@ import { getSessionById, resolveAgentId } from '../services/storage';
 
 interface AgentFootprintOptions {
 	json?: boolean;
+	/** The window of the measured part, in days. */
+	days?: string;
 }
+
+const MAX_DAYS = 90;
 
 const SYSTEM_ONE_CAVEAT =
 	'The Maestro system prompt was built without asking the desktop app, so the System One section, whose presence depends on desktop state, is not counted.';
@@ -44,11 +59,25 @@ async function resolveMemory(
 	}
 }
 
-async function auditAgent(agent: SessionInfo): Promise<ContextFootprintAudit> {
-	const remote = !!(
-		agent.sessionSshRemoteConfig?.enabled ||
-		('sshRemoteId' in agent && agent.sshRemoteId)
+function runsRemotely(agent: SessionInfo): boolean {
+	return !!(agent.sessionSshRemoteConfig?.enabled || ('sshRemoteId' in agent && agent.sshRemoteId));
+}
+
+async function measureAgent(agent: SessionInfo, days: number): Promise<StartContextReport> {
+	const remote = runsRemotely(agent);
+	return collectStartContext(
+		{
+			toolType: agent.toolType,
+			cwd: agent.cwd || agent.projectRoot || '',
+			accountDir: remote ? undefined : resolveCliAgentAccountDir(agent),
+			remote,
+		},
+		{ parse: runTranscriptParseTask, days }
 	);
+}
+
+async function auditAgent(agent: SessionInfo): Promise<ContextFootprintAudit> {
+	const remote = runsRemotely(agent);
 	const projectRoot = agent.projectRoot || agent.cwd;
 	const accountDir = remote ? undefined : resolveCliAgentAccountDir(agent);
 	const memory =
@@ -82,6 +111,10 @@ export async function agentFootprint(
 	if (!reference) {
 		return failCommand('Name an agent: maestro-cli agent footprint <agent-id>', options.json);
 	}
+	const days = options.days === undefined ? START_CONTEXT_DEFAULT_DAYS : Number(options.days);
+	if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
+		return failCommand(`--days must be a whole number from 1 to ${MAX_DAYS}`, options.json);
+	}
 	let agent: SessionInfo | undefined;
 	try {
 		agent = getSessionById(resolveAgentId(reference));
@@ -91,14 +124,16 @@ export async function agentFootprint(
 	if (!agent) return failCommand(`Agent not found: ${reference}`, options.json);
 
 	let audit: ContextFootprintAudit;
+	let startContext: StartContextReport;
 	try {
 		audit = await auditAgent(agent);
+		startContext = await measureAgent(agent, days);
 	} catch (error) {
 		return failFromError(error, options.json);
 	}
 	if (options.json) {
-		console.log(JSON.stringify({ success: true, ...audit }, null, 2));
+		console.log(JSON.stringify({ success: true, ...audit, startContext }, null, 2));
 		return;
 	}
-	console.log(formatContextFootprint(audit));
+	console.log([formatContextFootprint(audit), '', ...formatStartContext(startContext)].join('\n'));
 }

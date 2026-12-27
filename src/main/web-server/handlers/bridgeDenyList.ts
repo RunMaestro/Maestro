@@ -37,7 +37,7 @@ const METHODS: Record<string, string> = {
 	// the browser loads it from the web server's Concerto route.
 	codexVisualization: 'load',
 	'concerto-html': 'release restore',
-	context: 'cancelGrooming getFootprint getStoredSession groomContext',
+	context: 'cancelGrooming getFootprint getStartContext getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
 	// Safe Crew read/write channels for web-desktop. `set-visibility` stays desktop-only

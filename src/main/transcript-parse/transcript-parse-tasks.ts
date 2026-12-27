@@ -38,6 +38,7 @@ import {
 	TokenSpeedBucketer,
 	type ClaudeSpeedSampler,
 } from '../../shared/tokenSpeed';
+import { createStartContextFold, type StartContextParse } from '../../shared/startContext';
 import type { CachedSessionStats } from '../utils/statsCache';
 import type { AgentSessionInfo } from '../agents/session-storage';
 import { codexSessionInfoFold } from './codex-session-info';
@@ -78,7 +79,8 @@ export type TranscriptParseTask =
 			sessionId: string;
 			sizeBytes: number;
 			mtimeMs: number;
-	  };
+	  }
+	| { kind: 'claude-start-context'; filePath: string };
 
 interface TranscriptParseResults {
 	'claude-usage-stats': UsageStatsParse;
@@ -86,6 +88,7 @@ interface TranscriptParseResults {
 	'claude-project-stats': ProjectSessionStatsParse;
 	'claude-session-info': AgentSessionInfo;
 	'codex-session-info': AgentSessionInfo | null;
+	'claude-start-context': StartContextParse;
 }
 
 export type TranscriptParseResult<T extends TranscriptParseTask> =
@@ -126,6 +129,15 @@ export async function runTranscriptParseTask<T extends TranscriptParseTask>(
 			});
 			await forEachJsonlLine(task.filePath, fold.line);
 			return fold.finish() as TranscriptParseResult<T>;
+		}
+		case 'claude-start-context': {
+			const fold = createStartContextFold();
+			return (await foldClaudeSessionFiles(task.filePath, {
+				parentLine: fold.line,
+				beginSubagent: () => {},
+				subagentLine: fold.subagentLine,
+				finish: fold.finish,
+			})) as TranscriptParseResult<T>;
 		}
 	}
 }

@@ -4882,14 +4882,16 @@ maestro-cli agent test-run-on <agent-id> --json
 
 ## `maestro-cli agent footprint [agent-id]`
 
-Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). Read only; counts nothing as savings. Defaults to the agent this runs under
+Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). For a local Claude Code agent, also measures what its recent sessions loaded at their start and what went unused. Read only; counts nothing as savings. Defaults to the agent this runs under
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option       | Description                                                     | Default |
+| ------------ | --------------------------------------------------------------- | ------- |
+| `--days <n>` | Days of sessions the measured part covers, 1 to 90 (default: 7) | -       |
+| `--json`     | Output as JSON (for scripting)                                  | -       |
 
 ```bash
 maestro-cli agent footprint <agent-id>
+maestro-cli agent footprint <agent-id> --days 30
 maestro-cli agent footprint --json
 ```
 

@@ -30,6 +30,7 @@ import {
 describe('context audit bridge availability', () => {
 	it('allows the same read-only audit method on web desktop without opening arbitrary context methods', () => {
 		expect(isRemoteMethodAllowed('context:getFootprint')).toBe(true);
+		expect(isRemoteMethodAllowed('context:getStartContext')).toBe(true);
 		expect(isRemoteMethodAllowed('context:writeFootprint')).toBe(false);
 	});
 });

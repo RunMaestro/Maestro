@@ -617,6 +617,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'agent test-run-on': ['maestro-cli agent test-run-on <agent-id> --json'],
 	'agent footprint': [
 		'maestro-cli agent footprint <agent-id>',
+		'maestro-cli agent footprint <agent-id> --days 30',
 		'maestro-cli agent footprint --json',
 	],
 	'rename-agent': ['maestro-cli rename-agent <agent-id> "API Worker"'],

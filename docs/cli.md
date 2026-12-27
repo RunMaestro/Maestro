@@ -781,7 +781,7 @@ maestro-cli update-agent <agent-id> --gateway-url none
 # Or use Maestro's own proxy: off | passthrough | compress | compress-early (it sets the gateway URL for you)
 maestro-cli update-agent <agent-id> --proxy-mode compress
 maestro-cli update-agent <agent-id> --proxy-retrieval off # do not let the model read back a shortened block (on by default)
-maestro-cli models proxy status              # what it carried, saved, and shortened
+maestro-cli models proxy status              # what it carried, saved, and shortened, and what goes past it
 maestro-cli models proxy block <hash>        # a diff of one block it shortened
 maestro-cli models proxy cache prune         # prune the compression cache now
 
@@ -1247,20 +1247,26 @@ maestro-cli agent footprint <agent-id>
 # The agent this command runs under
 maestro-cli agent footprint
 
+# Measure the sessions of the last 30 days instead of 7
+maestro-cli agent footprint <agent-id> --days 30
+
 # Every component with its path and size, for a script
 maestro-cli agent footprint <agent-id> --json
 ```
 
-| Flag     | Description                    |
-| -------- | ------------------------------ |
-| `--json` | Output as JSON (for scripting) |
+| Flag         | Description                                                     |
+| ------------ | --------------------------------------------------------------- |
+| `--days <n>` | Days of sessions the measured part covers, 1 to 90 (default: 7) |
+| `--json`     | Output as JSON (for scripting)                                  |
 
-The report has four parts:
+The report has five parts:
 
 - **Maestro-added text.** Maestro's system prompt, the agent's New Session Message and its Nudge Message, each sized as configured now and on its own, with how often it is added (each spawn, the first message of a new session, every message). Delivery and window are `unknown` on every line. A prompt rebuilt today or a setting saved today is not a record of what an earlier launch carried: the setting may have changed since, a resumed session does not get the first-message text again, and Maestro keeps no record of what it sent. The three are never added together, because they arrive at different times.
 - **Inventory on disk.** The instruction files (`CLAUDE.md`, `AGENTS.md`, `.claude/CLAUDE.md`), skills, memory and MCP servers it found, totalled by kind. A size is what the file would cost if a provider loaded all of it, estimated from the file size at about 4 bytes a token. Whether a provider loads it is `unknown`. An MCP server's tool definitions are not in `.mcp.json`, so a server has no size.
 - **Candidate overhead.** The largest inventory components (1,000 estimated tokens or more, at most ten), each with its path, where it was found and its activation. A candidate is a place to look, not a finding.
 - **Unknown.** What the report could not establish, in plain sentences: components with no record of being loaded, files it could not read, limits it hit, and the parts of the provider's own prompt it never measures.
+
+- **Measured start context.** For a local Claude Code agent, what its recent sessions really loaded, read from the transcripts Claude Code keeps. It gives the median start size (the provider's count), the share of the cost that sending and re-reading it took at list prices, the average size of each source, and the skills, subagent types and MCP servers that were offered and never called. Part sizes are estimates, at the characters a token those same sessions show. **Not itemised** is what the parts do not explain: built-in tool definitions, which a transcript does not record, and estimate error. Forks and continued conversations are left out, because their first request holds the earlier conversation. An item is called unused only when at least five sessions were offered it. It reads at most the 60 newest transcripts, and other providers and SSH agents answer with the reason they are not measured. In `--json` this is `startContext`.
 
 Nothing in the report is counted as compression savings. `--json` carries `accounting.countsAsSavings: false`, and the figures never reach the token proxy counters or the Models tab. The JSON has `subject`, `configured.contributions`, `inventory` (`components`, `byKind`, `estimatedTokens`), `candidates`, `unknowns` and `accounting`. A record that something was loaded or delivered would carry `boundTo`, the launch or session it is about; the verb finds none today, so none is shown.
 

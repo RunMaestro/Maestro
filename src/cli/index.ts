@@ -3623,7 +3623,8 @@ registerGroup(
 			(agentId, options) => agentTestRunOn(agentId, options),
 		],
 		'footprint [agent-id]': [
-			"Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). Read only; counts nothing as savings. Defaults to the agent this runs under",
+			"Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). For a local Claude Code agent, also measures what its recent sessions loaded at their start and what went unused. Read only; counts nothing as savings. Defaults to the agent this runs under",
+			{ '--days <n>': 'Days of sessions the measured part covers, 1 to 90 (default: 7)' },
 			(agentId, options) => agentFootprint(agentId, options),
 		],
 	},

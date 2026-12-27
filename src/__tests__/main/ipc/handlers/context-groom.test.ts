@@ -23,6 +23,9 @@ vi.mock('../../../../main/agents', () => ({ getSessionStorage: vi.fn() }));
 vi.mock('../../../../main/context-footprint-service', () => ({
 	auditStoredAgentContextFootprint: vi.fn(),
 }));
+vi.mock('../../../../main/start-context-service', () => ({
+	readStoredAgentStartContext: vi.fn(),
+}));
 // A summary asks the `tab-summary` Local Models task first; `use-provider`
 // hands it back to the agent spawn these tests inspect.
 vi.mock('../../../../main/local-models/task-router', () => ({
@@ -33,6 +36,7 @@ vi.mock('../../../../main/local-models/task-router', () => ({
 import { registerContextHandlers } from '../../../../main/ipc/handlers/context';
 import { getSessionStorage } from '../../../../main/agents';
 import { auditStoredAgentContextFootprint } from '../../../../main/context-footprint-service';
+import { readStoredAgentStartContext } from '../../../../main/start-context-service';
 import { auditContextFootprint } from '../../../../shared/contextFootprint';
 import { installHostedLaunchGuard } from '../../../../main/utils/hosted-launch-guard';
 import { agentModeFields } from '../../../helpers/mockSession';
@@ -86,6 +90,16 @@ describe('context:getFootprint', () => {
 		);
 		const handler = register({}, 'context:getFootprint');
 		await expect(handler({}, 'missing')).rejects.toThrow('agent unavailable');
+	});
+});
+
+describe('context:getStartContext', () => {
+	it('forwards only the stored identity and returns the report', async () => {
+		const report = { state: 'unavailable' as const, reason: 'Runs elsewhere.' };
+		vi.mocked(readStoredAgentStartContext).mockResolvedValueOnce(report);
+		const handler = register({}, 'context:getStartContext');
+		await expect(handler({}, 'selected', { cwd: '/elsewhere' })).resolves.toBe(report);
+		expect(readStoredAgentStartContext).toHaveBeenLastCalledWith('selected');
 	});
 });
 

@@ -96,6 +96,14 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 		})
 	);
 
+	ipcMain.handle(
+		'context:getStartContext',
+		withIpcErrorLogging(handlerOpts('getStartContext'), async (agentId: string) => {
+			const { readStoredAgentStartContext } = await import('../../start-context-service');
+			return readStoredAgentStartContext(agentId);
+		})
+	);
+
 	// Get context from a stored agent session
 	ipcMain.handle(
 		'context:getStoredSession',
