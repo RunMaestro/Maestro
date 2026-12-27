@@ -24,10 +24,11 @@ import { create } from 'zustand';
 
 import { providerAuthKey, type ProviderAuthKey } from '../../shared/providerAuthIdentity';
 import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
+import { resolveAgentAccountKey } from '../../shared/providerProfiles';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
-import { replayAfterAuth } from './retryStore';
+import { replayAfterAuth, retryStartupOutagesNow } from './retryStore';
 import type { ReauthHost } from './modalStore';
 import type { Session } from '../types';
 
@@ -143,6 +144,19 @@ export function providerKeyForSession(
 	session: Pick<Session, 'toolType'> & CredentialHostFields
 ): ProviderAuthKey {
 	return providerAuthKey(session.toolType, credentialRemoteId(session));
+}
+
+/**
+ * Whether two agents sign in with the same account: the same credential host and the same account
+ * directory. An agent that names no directory uses the default one, which this cannot match to an
+ * agent that names that directory in full; such a pair reads as two accounts.
+ */
+export function sharesProviderAccount(a: Session, b: Session): boolean {
+	return (
+		providerKeyForSession(a) === providerKeyForSession(b) &&
+		resolveAgentAccountKey(a.toolType, a.customEnvVars, undefined) ===
+			resolveAgentAccountKey(b.toolType, b.customEnvVars, undefined)
+	);
 }
 
 // ============================================================================
@@ -432,4 +446,18 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 		if (index === 0) start();
 		else setTimeout(start, index * RESUME_STAGGER_MS);
 	});
+
+	// Agents on this login whose turns failed as a startup timeout are on no roster: they wait on
+	// a retry backoff, and the login they were waiting for just happened.
+	const blockedIds = new Set(outage.blocked.map((agent) => agent.sessionId));
+	retryStartupOutagesNow(
+		new Set(
+			useSessionStore
+				.getState()
+				.sessions.filter(
+					(session) => !blockedIds.has(session.id) && providerKeyForSession(session) === key
+				)
+				.map((session) => session.id)
+		)
+	);
 }

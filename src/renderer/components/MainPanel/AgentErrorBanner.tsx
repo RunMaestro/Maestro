@@ -3,7 +3,7 @@ import { AlertCircle, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import type { AgentError, Theme } from '../../types';
 import { getStatusForeground } from '../../../shared/colorContrast';
-import { inlineErrorText, withoutResendAdvice } from '../../../shared/failureScreen';
+import { inlineErrorText, retryingErrorText } from '../../../shared/failureScreen';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { agentErrorCause } from '../../utils/agentErrorReport';
 
@@ -33,9 +33,7 @@ export const AgentErrorBanner = React.memo(function AgentErrorBanner({
 	const message = studio ? agentErrorCause(error) : error.message;
 	// A banner is two lines at most. The full message and the agent's last
 	// screen live behind View Details (the agent error modal).
-	const text = inlineErrorText(
-		retrying ? `${withoutResendAdvice(message)} Maestro is retrying it for you.` : message
-	);
+	const text = inlineErrorText(retrying ? retryingErrorText(message) : message);
 	// The one action that gets the thread going again leads; details stay beside it.
 	const fix = onSignIn
 		? { label: 'Sign in', onClick: onSignIn }

@@ -256,14 +256,16 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 		[config, snapshots, helpers]
 	);
 
-	// Totals for the tab's footer. The peak is the tightest window across every account: one
+	// Totals for the tab's strip and footer. The peak is the tightest window across every account: one
 	// account pinned at 96% is the fact worth surfacing, and any average would
 	// bury it under three idle ones. A window whose reset has passed counts at 0.
 	const totals = useMemo<QuotaTotals>(() => {
 		let peak: number | null = null;
 		let needsLogin = 0;
+		let agents = 0;
 		const now = Date.now();
 		for (const key of configuredAccountKeys) {
+			agents += agentCountsByAccount[key] ?? 0;
 			const snap = snapshots[key];
 			if (!snap) continue;
 			if (config.loginFixes(snap)) needsLogin++;
@@ -275,11 +277,12 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 		}
 		return {
 			accounts: configuredAccountKeys.length,
+			agents,
 			needsLogin,
 			peakPercent: peak,
 			sampledAtMs: lastSampledAtMs,
 		};
-	}, [configuredAccountKeys, snapshots, config, theme, lastSampledAtMs]);
+	}, [configuredAccountKeys, agentCountsByAccount, snapshots, config, theme, lastSampledAtMs]);
 	useEffect(() => onTotalsChange?.(providerId, totals), [onTotalsChange, providerId, totals]);
 
 	// Hidden accounts persist per provider in uiStore.

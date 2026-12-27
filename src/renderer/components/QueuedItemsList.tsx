@@ -713,7 +713,8 @@ function QueuedItemRow({
 	const sender = item.originHost !== thisComputer ? item.originHost : undefined;
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
-	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const isHeldLocally = useIsHeldRetryItem(item.id);
+	const isHeldForRetry = isHeldLocally || !!item.hostHeldForRetry;
 	// Studio offers the one early send that works now. Into the running turn first, since nothing
 	// is lost; stopping the turn only where the agent cannot take a message mid-turn.
 	const studioSend: StudioQueuedSend | undefined = canSteer
