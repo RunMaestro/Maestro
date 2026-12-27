@@ -10,7 +10,7 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sharing = vi.hoisted(() => ({
@@ -154,9 +154,13 @@ describe('SketchSharePanel', () => {
 		sketchApi.waitForOwner = vi.fn(
 			() => new Promise<SketchOwnerStatus>((done) => (resolve = done))
 		);
-		renderPanel();
+		// The wait starts in an effect, which React runs in a later task than the
+		// commit that shows the text. `act` returns once both are done.
+		await act(async () => {
+			renderPanel();
+		});
 
-		expect(await screen.findByText(/A confirmation email went to owner@example.com/)).toBeTruthy();
+		expect(screen.getByText(/A confirmation email went to owner@example.com/)).toBeTruthy();
 		expect(sketchApi.waitForOwner).toHaveBeenCalledTimes(1);
 
 		resolve(confirmed);
