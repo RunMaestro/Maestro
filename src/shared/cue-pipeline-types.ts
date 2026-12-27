@@ -17,6 +17,7 @@ import type {
 	CueGraphSession as SharedCueGraphSession,
 } from './cue';
 export type { CueCommand, CueCommandMode, CueEventType, CueNotifyConfig } from './cue';
+import type { CueOnBattery } from './cue/battery-hold';
 import type { CueCarriedFields } from './cue/editor-carried-fields';
 import type { EffortLevel, ModelTier } from './modelTiers';
 
@@ -90,6 +91,9 @@ export interface TriggerNodeData {
 		 *  default (shell commands that use it are screened). See
 		 *  `CueSubscription.screen_injection`. */
 		screen_injection?: boolean;
+		/** Whether the trigger waits for power on battery. Absent follows the
+		 *  Save battery setting. See `CueSubscription.on_battery`. */
+		on_battery?: CueOnBattery;
 		/** The score at or above which a screened value blocks the run. See
 		 *  `CueSubscription.injection_threshold`. */
 		injection_threshold?: number;

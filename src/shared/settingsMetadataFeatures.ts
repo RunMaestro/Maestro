@@ -8,6 +8,7 @@
 
 import type { SettingMetadata } from './settingsMetadata';
 import { ENCORE_FEATURE_DEFAULTS } from './encoreFeatureDefaults';
+import { DEFAULT_CUE_SAVE_BATTERY } from './cue/battery-hold';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from './cue/retention';
 import { DEFAULT_DOWNLOAD_BASE } from './local-models/download-base';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from './quickChat';
@@ -208,6 +209,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'How many days of individual Maestro Cue runs to keep in the Cue database. Older runs are pruned when the Cue engine starts; their daily totals stay in the Usage Dashboard. Raise it to keep a longer Activity Log, lower it to keep the database small.',
 		type: 'number',
 		default: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
+		category: 'advanced',
+	},
+	cueSaveBattery: {
+		description:
+			"Hold Maestro Cue agent work that starts by itself while this computer runs on battery: heartbeat, scheduled and GitHub subscriptions wait for power, then each runs once, spread out. Shell commands, notices, one-time tasks, file and webhook triggers, chains, and anything you start by hand always run. Off by default. A subscription's `on_battery: run | hold` in cue.yaml overrides it.",
+		type: 'boolean',
+		default: DEFAULT_CUE_SAVE_BATTERY,
 		category: 'advanced',
 	},
 	groupCueEntries: {

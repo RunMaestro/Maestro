@@ -727,6 +727,29 @@ describe('cue schedule (create)', () => {
 		expect(sub.fire_at as string).toMatch(TZ_SUFFIX_REGEX);
 	});
 
+	it('--on-battery writes the choice on a repeating task and reports it', async () => {
+		mockReadSessions.mockReturnValue([session({ id: 'agent-alpha', name: 'Alpha', projectRoot })]);
+
+		await cueSchedule({
+			every: '30m',
+			agent: 'Alpha',
+			prompt: 'check the deadline',
+			name: 'deadline',
+			onBattery: 'run',
+			json: true,
+		});
+
+		expect(processExitSpy).not.toHaveBeenCalled();
+		const sub = (
+			readCueYaml(projectRoot).parsed.subscriptions as Array<Record<string, unknown>>
+		)[0];
+		expect(sub.on_battery).toBe('run');
+		expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toMatchObject({
+			ok: true,
+			on_battery: 'run',
+		});
+	});
+
 	it('--gate writes the condition on the task and reports it', async () => {
 		mockReadSessions.mockReturnValue([session({ id: 'agent-alpha', name: 'Alpha', projectRoot })]);
 

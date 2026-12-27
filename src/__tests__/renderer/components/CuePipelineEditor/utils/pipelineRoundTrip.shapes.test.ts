@@ -416,6 +416,10 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		expect(data.config.settle_minutes).toBeUndefined();
 	});
 
+	it.each(['power.battery', 'power.ac'] as const)('%s keeps its event', (eventType) => {
+		expect(getReconstructedTriggerConfig(eventType, {}).eventType).toBe(eventType);
+	});
+
 	it('github.pull_request preserves repo and poll_minutes', () => {
 		const data = getReconstructedTriggerConfig('github.pull_request', {
 			repo: 'org/repo',
@@ -554,6 +558,17 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		const triggerNodes = reconstructed.nodes.filter((n) => n.type === 'trigger');
 		expect(triggerNodes).toHaveLength(1);
 		expect((triggerNodes[0].data as TriggerNodeData).config.gate).toBe('the comment reports a bug');
+	});
+
+	it('preserves on_battery, and leaves it out when the trigger follows the setting', () => {
+		const held = getReconstructedTriggerConfig('time.heartbeat', {
+			interval_minutes: 30,
+			on_battery: 'hold',
+		});
+		expect(held.config.on_battery).toBe('hold');
+		const plain = getReconstructedTriggerConfig('time.heartbeat', { interval_minutes: 30 });
+		expect(plain.config).not.toHaveProperty('on_battery', 'hold');
+		expect(plain.config.on_battery).toBeUndefined();
 	});
 
 	it('preserves screen_injection and injection_threshold', () => {

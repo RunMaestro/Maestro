@@ -1,7 +1,7 @@
 /**
- * `maestro-cli cue enable|disable|gate|screen|activity` - the Cue dashboard's
- * per-subscription toggle, the pipeline editor's Gate and injection screen
- * fields, and the activity log, for an agent.
+ * `maestro-cli cue enable|disable|gate|screen|battery|activity` - the Cue dashboard's
+ * per-subscription toggle, the pipeline editor's Gate, injection
+ * screen and On battery fields, and the activity log, for an agent.
  *
  * `cue schedule --pause/--resume` only reaches clock-driven subscriptions;
  * these reach every event type. The toggle writes the subscription's
@@ -40,6 +40,14 @@ import {
 	readCueInjectionScreenSetting,
 	type CueInjectionScreenMode,
 } from '../../shared/cue/injection-screen';
+import {
+	CUE_ON_BATTERY,
+	cueEventCanHoldOnBattery,
+	describeCueBatteryWaiting,
+	parseCueOnBattery,
+	type CueBatteryWaitingSubscription,
+	type CueOnBattery,
+} from '../../shared/cue/battery-hold';
 import { isCueOutsideEventType } from '../../shared/cue/outside-text';
 import { describeCueScreenGap, type CueScreenStatus } from '../../shared/cue/screen-status';
 import type { LocalModelTaskId } from '../../shared/local-models/tasks';
@@ -54,6 +62,7 @@ import {
 } from '../../main/cue/cue-activity-entries';
 import type { CueActivityEntry } from '../../main/web-server/types';
 import { readCueEngineLock } from '../../main/cue/cue-engine-lock';
+import { printCueBatteryList } from './cue-battery-list';
 import { readCueSubscriptionsFromDisk } from './cue-list';
 
 interface CueSubscriptionSummary {
@@ -67,6 +76,11 @@ interface CueSubscriptionSummary {
 	gateOnUnavailable?: CueGateOnUnavailable;
 	screenInjection?: boolean;
 	injectionThreshold?: number;
+	onBattery?: CueOnBattery;
+	batteryWaiting?: Pick<
+		CueBatteryWaitingSubscription,
+		'waitingSince' | 'fires' | 'runs' | 'reason'
+	>;
 }
 
 interface ToggleOptions {
@@ -87,6 +101,12 @@ interface GateOptions {
 interface ScreenOptions {
 	mode?: string;
 	threshold?: string;
+	agent?: string;
+	json?: boolean;
+}
+
+interface BatteryOptions {
+	mode?: string;
 	agent?: string;
 	json?: boolean;
 }
@@ -394,6 +414,111 @@ export async function cueGate(target: string, options: GateOptions): Promise<voi
 	console.log(`Gate set on ${names} (${sub.sessionName}): ${write.condition}`);
 	console.log(`  if no model can answer: ${describeGatePolicy(write.policy)}`);
 	if (write.note) console.log(`Note: ${write.note}`);
+}
+
+/** The `--mode` that removes the key, beside the values cue.yaml stores. */
+const ON_BATTERY_AUTO = 'auto';
+
+/** What a battery choice does, in the words the trigger panel uses. */
+function describeOnBattery(value: CueOnBattery | null): string {
+	if (value === 'run') return 'run (never waits for power)';
+	if (value === 'hold') return 'hold (always waits for power)';
+	return 'auto (follows the Save battery setting; see `cue settings get`)';
+}
+
+/**
+ * `cue battery [subscription]` - what waits for power while the computer is on
+ * battery. Bare, it lists every subscription with the reason (the Battery tab);
+ * with a name it shows or sets that one's choice. The CLI half of the On battery
+ * field on a trigger in the pipeline editor.
+ *
+ *   cue battery                        list what every subscription does, and why
+ *   cue battery <sub>                  show the choice, and any waiting work
+ *   cue battery <sub> --mode run       run on battery
+ *   cue battery <sub> --mode hold      wait for power
+ *   cue battery <sub> --mode auto      follow the Save battery setting
+ *
+ * Like `cue gate`, a write lands on every subscription of the named trigger
+ * and reports each name it changed.
+ */
+export async function cueBattery(
+	target: string | undefined,
+	options: BatteryOptions
+): Promise<void> {
+	const json = options.json;
+	const writing = options.mode !== undefined;
+	const choice = parseCueOnBattery(options.mode);
+	if (writing && !choice && options.mode !== ON_BATTERY_AUTO) {
+		failCommand(`--mode must be one of: ${[...CUE_ON_BATTERY, ON_BATTERY_AUTO].join(', ')}`, json);
+	}
+	if (target === undefined && writing) {
+		failCommand('Name the subscription to change: cue battery "<name>" --mode <mode>', json);
+	}
+	const agentId = options.agent ? resolveAgentOrFail(options.agent, json) : undefined;
+	if (target === undefined) return printCueBatteryList({ agentId, json });
+
+	let outcome: { sub: CueSubscriptionSummary; reply?: Record<string, unknown> };
+	try {
+		outcome = await withMaestroClient(async (client) => {
+			const list = await client.sendCommand<{ subscriptions?: CueSubscriptionSummary[] }>(
+				{ type: 'get_cue_subscriptions' },
+				'cue_subscriptions'
+			);
+			const sub = resolveSubscription(list.subscriptions ?? [], target, agentId);
+			if (!writing) return { sub };
+			const reply = await client.sendCommand<Record<string, unknown>>(
+				{ type: 'set_cue_subscription_on_battery', subscriptionId: sub.id, onBattery: choice },
+				'set_cue_subscription_on_battery_result'
+			);
+			return { sub, reply };
+		});
+	} catch (error) {
+		failFromError(error, json);
+	}
+
+	const { sub, reply } = outcome;
+	if (!reply) {
+		const canWait = cueEventCanHoldOnBattery(sub.eventType);
+		if (json) {
+			console.log(
+				JSON.stringify({
+					subscriptionId: sub.id,
+					name: sub.name,
+					onBattery: sub.onBattery ?? null,
+					canWait,
+					waiting: sub.batteryWaiting ?? null,
+				})
+			);
+			return;
+		}
+		console.log(`${sub.name} (${sub.sessionName})`);
+		console.log(
+			`  on battery: ${canWait ? describeOnBattery(sub.onBattery ?? null) : `runs (${sub.eventType} never waits for power)`}`
+		);
+		if (sub.batteryWaiting) {
+			console.log(
+				`  waiting: ${describeCueBatteryWaiting(sub.batteryWaiting)}. ${sub.batteryWaiting.reason}`
+			);
+		}
+		return;
+	}
+
+	const frameError = errorFrameMessage(reply);
+	if (frameError) failCommand(frameError, json);
+	const result = reply as { success?: boolean; updated?: string[]; error?: string };
+	if (result.success !== true) {
+		failCommand(result.error || `Could not change the battery choice on "${sub.name}"`, json);
+	}
+	const updated = result.updated ?? [sub.name];
+	if (json) {
+		console.log(
+			JSON.stringify({ success: true, subscriptionId: sub.id, updated, onBattery: choice })
+		);
+		return;
+	}
+	console.log(
+		`On battery set for ${updated.join(', ')} (${sub.sessionName}): ${describeOnBattery(choice)}`
+	);
 }
 
 /** What a screen mode does, in the words the trigger panel uses. */

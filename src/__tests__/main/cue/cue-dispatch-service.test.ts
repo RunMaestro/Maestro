@@ -55,6 +55,90 @@ function makeSub(overrides: Partial<CueSubscription> = {}): CueSubscription {
 }
 
 describe('createCueDispatchService', () => {
+	describe('battery hold', () => {
+		it('starts nothing for a held event, and loads no gate model for it', () => {
+			const { deps, executeRun } = makeDeps();
+			const evaluateGate = vi.fn<CueGateEvaluator>();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, evaluateGate, holdOnBattery });
+			const sub = makeSub({ gate: 'there is new mail' });
+			const event = createCueEvent('time.heartbeat', 'my-sub');
+
+			expect(svc.dispatchSubscription('owner', sub, event, 'src')).toBe(1);
+
+			expect(holdOnBattery).toHaveBeenCalledWith(
+				expect.objectContaining({ sessionId: 'owner', subscription: sub, event })
+			);
+			expect(executeRun).not.toHaveBeenCalled();
+			expect(evaluateGate).not.toHaveBeenCalled();
+		});
+
+		it('does not hold a released event again, and says when its gate has answered', async () => {
+			const { deps, executeRun } = makeDeps();
+			let answer: (check: CueGateCheck) => void = () => {};
+			const evaluateGate = vi.fn<CueGateEvaluator>(
+				() => new Promise((resolve) => (answer = resolve))
+			);
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, evaluateGate, holdOnBattery });
+			const waitFor = vi.fn<(checks: Promise<void>) => void>();
+			const event = createCueEvent('time.heartbeat', 'my-sub');
+			const release = { waitFor };
+			const send = (sub: CueSubscription) =>
+				svc.dispatchSubscription(
+					'owner',
+					sub,
+					event,
+					'src',
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					release
+				);
+
+			send(makeSub());
+			expect(waitFor).not.toHaveBeenCalled();
+			expect(executeRun).toHaveBeenCalledTimes(1);
+
+			send(makeSub({ gate: 'there is new mail' }));
+			expect(waitFor).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(evaluateGate).toHaveBeenCalled(), { interval: 5 });
+			answer({ status: 'pass', reason: 'yes' });
+			await waitFor.mock.calls[0][0];
+			expect(executeRun).toHaveBeenCalledTimes(2);
+			expect(holdOnBattery).not.toHaveBeenCalled();
+		});
+
+		it('asks about a run that another Cue run fired by name', () => {
+			const { deps, executeRun } = makeDeps();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, holdOnBattery });
+			const event = createCueEvent('cli.trigger', 'my-sub', {
+				manual: true,
+				startedByCue: { runId: 'run-1' },
+			});
+
+			expect(svc.dispatchSubscription('owner', makeSub(), event, 'src')).toBe(1);
+
+			expect(holdOnBattery).toHaveBeenCalledTimes(1);
+			expect(executeRun).not.toHaveBeenCalled();
+		});
+
+		it('never holds a run a person asked for', () => {
+			const { deps, executeRun } = makeDeps();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, holdOnBattery });
+			const event = createCueEvent('time.heartbeat', 'my-sub', { manual: true });
+
+			svc.dispatchSubscription('owner', makeSub(), event, 'src');
+
+			expect(holdOnBattery).not.toHaveBeenCalled();
+			expect(executeRun).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('single-target', () => {
 		it('returns 1 and dispatches when sub has a prompt', () => {
 			const { deps, executeRun } = makeDeps();

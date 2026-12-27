@@ -51,6 +51,7 @@ const FIELD_HOME: Record<keyof CueSubscription, FieldHome> = {
 	gate_on_unavailable: 'trigger',
 	screen_injection: 'trigger',
 	injection_threshold: 'trigger',
+	on_battery: 'trigger',
 	source_session: 'graph',
 	source_session_ids: 'graph',
 	source_sub: 'graph',

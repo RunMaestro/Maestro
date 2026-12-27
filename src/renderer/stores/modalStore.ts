@@ -382,6 +382,7 @@ export interface CueModalData {
 		| 'pipeline'
 		| 'pipeline-list'
 		| 'activity'
+		| 'battery'
 		| 'backup'
 		| 'safety';
 	/**

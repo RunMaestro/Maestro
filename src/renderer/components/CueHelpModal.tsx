@@ -598,6 +598,42 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 					</div>
 					<div>
 						<p>
+							<strong style={{ color: theme.colors.textMain }}>On Battery / Plugged In</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								power.battery
+							</code>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								power.ac
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires when this computer switches to battery, or is back on mains power. Each fires
+							once per change, after the new source has lasted two minutes, so a bumped cable does
+							nothing. Starting Maestro on battery is not a change. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_POWER_SOURCE}}'}
+							</code>{' '}
+							and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_POWER_CHANGED_AT}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
 							<strong style={{ color: theme.colors.textMain }}>Webhook</strong>{' '}
 							<code
 								className="px-1 rounded text-xs"
@@ -869,7 +905,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TYPE}}'}</code> - Event
 							type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed,
 							github.pull_request, github.issue, github.label, task.pending, cli.trigger,
-							presence.return, presence.leave, webhook.received)
+							presence.return, presence.leave, power.battery, power.ac, webhook.received)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TIMESTAMP}}'}</code> -
@@ -1064,6 +1100,14 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_PRESENCE_REASON}}'}</code> - What
 							marked it: unlock, input, lock, idle, suspend (presence.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_POWER_SOURCE}}'}</code> - The new
+							power source: battery or ac (power.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_POWER_CHANGED_AT}}'}</code> -
+							When the power source changed (power.*)
 						</div>
 					</div>
 					<div

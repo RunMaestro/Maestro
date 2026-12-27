@@ -670,6 +670,31 @@ describe('validateSubscription - gate', () => {
 	});
 });
 
+describe('validateSubscription - on_battery', () => {
+	const beat = { name: 'beat', event: 'time.heartbeat', prompt: 'x', interval_minutes: 30 };
+
+	it('accepts run and hold, and names the choices for anything else', () => {
+		expect(errs({ ...beat, on_battery: 'run' })).toEqual([]);
+		expect(errs({ ...beat, on_battery: 'hold' })).toEqual([]);
+		expect(errs({ ...beat, on_battery: 'auto' }).join('\n')).toMatch(
+			/"on_battery" must be one of: run, hold/
+		);
+	});
+
+	it('refuses it on an event that never waits, where it would do nothing', () => {
+		for (const event of ['time.once', 'power.battery']) {
+			expect(errs({ name: 'x', event, prompt: 'x', on_battery: 'hold' }).join('\n')).toContain(
+				`"on_battery" is not supported on "${event}"`
+			);
+		}
+	});
+
+	it('accepts the power events with no fields of their own', () => {
+		expect(errs({ name: 'unplugged', event: 'power.battery', prompt: 'x' })).toEqual([]);
+		expect(errs({ name: 'plugged', event: 'power.ac', prompt: 'x' })).toEqual([]);
+	});
+});
+
 describe('validateSubscription - injection screen', () => {
 	const base = {
 		name: 'triage',

@@ -163,6 +163,8 @@ function createMockEngine() {
 		getActiveRuns: vi.fn().mockReturnValue([]),
 		getActivityLog: vi.fn().mockReturnValue([]),
 		getFleetSummary: vi.fn().mockReturnValue(null),
+		getBatteryList: vi.fn().mockReturnValue(null),
+		setSubscriptionOnBattery: vi.fn().mockResolvedValue({ ok: true, updated: ['beat'] }),
 		getFleetHourRuns: vi.fn().mockReturnValue([]),
 		start: vi.fn(),
 		stop: vi.fn(),
@@ -231,6 +233,8 @@ describe('Cue IPC Handlers', () => {
 				'cue:getActiveRuns',
 				'cue:getActivityLog',
 				'cue:getFleetSummary',
+				'cue:getBatteryList',
+				'cue:setSubscriptionOnBattery',
 				'cue:getFleetHourRuns',
 				'cue:enable',
 				'cue:disable',
@@ -318,6 +322,22 @@ describe('Cue IPC Handlers', () => {
 			const handler = registerAndGetHandler('cue:getActivityLog');
 			await handler(null, {});
 			expect(mockEngine.getActivityLog).toHaveBeenCalledWith(undefined);
+		});
+	});
+
+	describe('cue:setSubscriptionOnBattery', () => {
+		it('writes a known choice or its removal, and refuses anything else', async () => {
+			const handler = registerAndGetHandler('cue:setSubscriptionOnBattery');
+			await handler(null, { subscriptionId: 'a1::p::beat', onBattery: 'hold' });
+			await handler(null, { subscriptionId: 'a1::p::beat', onBattery: null });
+			expect(mockEngine.setSubscriptionOnBattery.mock.calls).toEqual([
+				['a1::p::beat', 'hold'],
+				['a1::p::beat', null],
+			]);
+			expect(
+				await handler(null, { subscriptionId: 'a1::p::beat', onBattery: 'auto' })
+			).toMatchObject({ ok: false });
+			expect(mockEngine.setSubscriptionOnBattery).toHaveBeenCalledTimes(2);
 		});
 	});
 

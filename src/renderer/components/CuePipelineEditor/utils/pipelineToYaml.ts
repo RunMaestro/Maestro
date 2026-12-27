@@ -186,6 +186,7 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 	if (typeof triggerData.config.injection_threshold === 'number') {
 		sub.injection_threshold = triggerData.config.injection_threshold;
 	}
+	if (triggerData.config.on_battery) sub.on_battery = triggerData.config.on_battery;
 	if (triggerData.config.filter) sub.filter = triggerData.config.filter;
 	switch (triggerData.eventType) {
 		case 'plugin.event':
@@ -1135,6 +1136,7 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.gate_on_unavailable != null) record.gate_on_unavailable = sub.gate_on_unavailable;
 			if (sub.screen_injection != null) record.screen_injection = sub.screen_injection;
 			if (sub.injection_threshold != null) record.injection_threshold = sub.injection_threshold;
+			if (sub.on_battery != null) record.on_battery = sub.on_battery;
 			if (sub.fan_in_timeout_minutes != null)
 				record.fan_in_timeout_minutes = sub.fan_in_timeout_minutes;
 			if (sub.fan_in_timeout_on_fail != null)

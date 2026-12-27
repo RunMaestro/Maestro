@@ -30,6 +30,14 @@ export function installPowerSource(source: PowerSourceMonitorLike): void {
 	source.on('on-battery', notify);
 }
 
+/**
+ * Whether this process can tell battery from mains at all. A caller that would
+ * act on "plugged in" asks first: without a monitor that is only a default.
+ */
+export function hasPowerSource(): boolean {
+	return monitor !== null;
+}
+
 /** Read live, so a caller never acts on a state from before a sleep. */
 export function isOnBattery(): boolean {
 	return monitor?.isOnBatteryPower() ?? false;

@@ -20,6 +20,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
 import type { CueRunStatus } from '../../shared/cue/contracts';
+import type { CueObservedTrigger } from '../../shared/cue/battery-list';
 import type {
 	CuePendingEscalationStatus,
 	CuePolicyChokePoint,
@@ -337,6 +338,27 @@ const CREATE_CUE_FAN_IN_STATE_SQL = `
   )
 `;
 
+// Work waiting for power (`cue-battery-hold.ts`). One row per subscription and
+// item: a later fire of the same work replaces the event and adds to `fires`.
+// Deleted when the run is handed back to the dispatcher, so a quit, a crash or
+// Cue being switched off keeps what is waiting. Additive table.
+const CREATE_CUE_BATTERY_HOLDS_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_battery_holds (
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    event_json TEXT NOT NULL,
+    source_session_name TEXT NOT NULL,
+    prompt_override TEXT,
+    chain_depth INTEGER,
+    chain_root_id TEXT,
+    parent_event_id TEXT,
+    held_since INTEGER NOT NULL,
+    fires INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (session_id, subscription_name, item_key)
+  )
+`;
+
 const CUE_FAN_IN_STATE_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 	{ name: 'status', definition: 'TEXT' },
 	{ name: 'chain_root_id', definition: 'TEXT' },
@@ -639,6 +661,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	}
 	database.prepare(CREATE_CUE_FAN_IN_STATE_SQL).run();
 	ensureSqliteColumns(database, 'cue_fan_in_state', CUE_FAN_IN_STATE_ADDITIVE_COLUMNS);
+	database.prepare(CREATE_CUE_BATTERY_HOLDS_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
@@ -2119,6 +2142,44 @@ export function getCueObservedChainEdges(sinceMs: number): Array<{
 }
 
 /**
+ * Every subscription a Cue run started with `cue trigger` since `sinceMs`, with
+ * the subscription that fired it. The engine writes `startedByCue` on the event,
+ * so a trigger fired from inside a script is seen too. `instr` keeps the JSON
+ * parse to the few rows that carry it.
+ */
+export function getCueObservedTriggers(sinceMs: number): CueObservedTrigger[] {
+	const reader = historyDb();
+	if (!reader) return [];
+	const caller = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.startedByCue.sessionId') END`;
+	const callerSub = `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.startedByCue.subscriptionName') END`;
+	const rows = reader
+		.prepare(
+			`SELECT DISTINCT ${caller} AS caller_session, ${callerSub} AS caller_sub,
+				session_id, subscription_name
+			FROM cue_events
+			WHERE created_at >= ? AND instr(payload, '"startedByCue":') > 0`
+		)
+		.all(sinceMs) as Array<{
+		caller_session: string | null;
+		caller_sub: string | null;
+		session_id: string;
+		subscription_name: string;
+	}>;
+	return rows.flatMap((row) =>
+		row.caller_session && row.caller_sub
+			? [
+					{
+						callerSessionId: row.caller_session,
+						callerSubscription: row.caller_sub,
+						startedSessionId: row.session_id,
+						startedSubscription: row.subscription_name,
+					},
+				]
+			: []
+	);
+}
+
+/**
  * Cheap change-detector for Cue history, used as the Cue half of the
  * activity-graph cache fingerprint. `sessionId` scopes to one agent; omit it
  * for the fleet-wide graph Director's Notes draws.
@@ -3252,6 +3313,115 @@ export function safeRemoveFanInState(ownerSessionId: string, subscriptionName: s
 		{ ownerSessionId, subscriptionName },
 		() => removeFanInState(ownerSessionId, subscriptionName)
 	);
+}
+
+/** One piece of work waiting for power (`cue_battery_holds`). */
+export interface CueBatteryHoldRecord {
+	sessionId: string;
+	subscriptionName: string;
+	/** What the work is about; see `cueBatteryHoldItemKey`. */
+	itemKey: string;
+	/** The newest event of this work, serialized. */
+	eventJson: string;
+	sourceSessionName: string;
+	promptOverride?: string;
+	chainDepth?: number;
+	chainRootId?: string;
+	parentEventId?: string;
+	/** When the first of its fires was held, epoch ms. */
+	heldSince: number;
+	/** How many fires it stands for. */
+	fires: number;
+}
+
+/** Upsert one held piece of work; non-throwing, so a failure degrades to in-memory only. */
+export function safePersistBatteryHold(record: CueBatteryHoldRecord): void {
+	// Ids and sizes only: the event may carry user content.
+	runSafeCueDbWrite(
+		'safePersistBatteryHold',
+		`Failed to persist work held on battery (${record.subscriptionName})`,
+		{
+			record: {
+				sessionId: record.sessionId,
+				subscriptionName: record.subscriptionName,
+				eventJsonLen: record.eventJson.length,
+			},
+		},
+		() => {
+			getDb()
+				.prepare(
+					`INSERT OR REPLACE INTO cue_battery_holds
+					 (session_id, subscription_name, item_key, event_json, source_session_name,
+					  prompt_override, chain_depth, chain_root_id, parent_event_id, held_since, fires)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run(
+					record.sessionId,
+					record.subscriptionName,
+					record.itemKey,
+					record.eventJson,
+					record.sourceSessionName,
+					record.promptOverride ?? null,
+					record.chainDepth ?? null,
+					record.chainRootId ?? null,
+					record.parentEventId ?? null,
+					record.heldSince,
+					record.fires
+				);
+		}
+	);
+}
+
+/** Delete one held piece of work; non-throwing. */
+export function safeRemoveBatteryHold(
+	record: Pick<CueBatteryHoldRecord, 'sessionId' | 'subscriptionName' | 'itemKey'>
+): void {
+	const { sessionId, subscriptionName, itemKey } = record;
+	runSafeCueDbWrite(
+		'safeRemoveBatteryHold',
+		`Failed to remove work held on battery (${subscriptionName})`,
+		{ sessionId, subscriptionName },
+		() => {
+			getDb()
+				.prepare(
+					`DELETE FROM cue_battery_holds
+					 WHERE session_id = ? AND subscription_name = ? AND item_key = ?`
+				)
+				.run(sessionId, subscriptionName, itemKey);
+		}
+	);
+}
+
+/** Everything held, oldest first. Throws on a read failure. */
+export function getBatteryHolds(): CueBatteryHoldRecord[] {
+	const rows = getDb()
+		.prepare(`SELECT * FROM cue_battery_holds ORDER BY held_since ASC, rowid ASC`)
+		.all() as Array<{
+		session_id: string;
+		subscription_name: string;
+		item_key: string;
+		event_json: string;
+		source_session_name: string;
+		prompt_override: string | null;
+		chain_depth: number | null;
+		chain_root_id: string | null;
+		parent_event_id: string | null;
+		held_since: number;
+		fires: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		itemKey: row.item_key,
+		eventJson: row.event_json,
+		sourceSessionName: row.source_session_name,
+		...(row.prompt_override !== null ? { promptOverride: row.prompt_override } : {}),
+		...(row.chain_depth !== null ? { chainDepth: row.chain_depth } : {}),
+		...(row.chain_root_id !== null ? { chainRootId: row.chain_root_id } : {}),
+		...(row.parent_event_id !== null ? { parentEventId: row.parent_event_id } : {}),
+		heldSince: row.held_since,
+		fires: row.fires,
+	}));
 }
 
 /** Safe wrapper: remove a persisted queued event by id; non-throwing. */

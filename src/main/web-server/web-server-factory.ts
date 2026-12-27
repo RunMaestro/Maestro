@@ -4,6 +4,8 @@ import type { ConfirmQueueItem, ReleaseQueueItem } from '../stores/queue-item-re
  * Extracted from main/index.ts for better modularity.
  */
 
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../shared/cue/trigger-origin';
 import { randomUUID } from 'crypto';
 import { BrowserWindow } from 'electron';
 import { WebServer, type WebServerOptions } from './WebServer';
@@ -17,6 +19,11 @@ import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
 import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
 import type { CueGateSetting, CueGateWriteResult } from '../../shared/cue/gate';
+import type {
+	CueBatteryStatus,
+	CueOnBattery,
+	CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
 import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
@@ -98,10 +105,17 @@ export interface WebServerFactoryDependencies {
 	triggerCueSubscription?: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => boolean;
-	/** Direct CUE engine status (enabled + leaseBlockedReason) - bypasses renderer IPC round-trip. */
-	getCueStatus?: () => { enabled: boolean; leaseBlockedReason: string | null };
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => CueTriggerOutcome;
+	/** What every subscription does on battery, for `maestro-cli cue battery`. Null when the engine is off. */
+	getCueBattery?: () => CueBatteryList | null;
+	/** Direct CUE engine status (enabled, leaseBlockedReason, battery hold) - bypasses renderer IPC round-trip. */
+	getCueStatus?: () => {
+		enabled: boolean;
+		leaseBlockedReason: string | null;
+		battery: CueBatteryStatus | null;
+	};
 	/** Direct CUE graph-data snapshot - bypasses renderer IPC round-trip.
 	 *  Required by `setGetCueSubscriptionsCallback` to answer the CLI's
 	 *  `get_cue_subscriptions` message in-process instead of forwarding it
@@ -127,6 +141,11 @@ export interface WebServerFactoryDependencies {
 		subscriptionId: string,
 		setting: CueInjectionScreenSetting
 	) => Promise<CueInjectionScreenWriteResult>;
+	/** Set or remove whether a Cue subscription waits for power. */
+	setCueSubscriptionOnBattery?: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	/** Direct CUE activity-log snapshot - bypasses renderer IPC round-trip.
 	 *  Used by `setGetCueActivityCallback` (web UI's activity dashboard).
 	 *  Same dead-bridge fix as `getCueGraphData`. */

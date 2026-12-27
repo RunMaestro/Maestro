@@ -207,6 +207,31 @@ describe('maestro-cli cue settings get|set', () => {
 		expect(allowed.settings.max_concurrent).toBe(8);
 	});
 
+	it('saves --save-battery for this computer and leaves cue.yaml alone', async () => {
+		await seedTwoProjectSessions();
+		const content = `# a comment to keep\nsettings:\n  max_concurrent: 2\nsubscriptions:\n  - name: sub-a\n    event: app.startup\n    prompt: hi\n`;
+		const file = writeProjectCueYaml(projectA, content);
+
+		await cueSettingsGet({ dataDir, json: true });
+		expect(stdoutJson<{ saveBattery: boolean }>().saveBattery).toBe(false);
+
+		clearOutput();
+		await cueSettingsSet({ dataDir, saveBattery: 'true', json: true });
+		expect(stdoutJson()).toEqual({ ok: true, saveBattery: true });
+		expect(fs.readFileSync(file, 'utf-8')).toBe(content);
+
+		clearOutput();
+		await cueSettingsGet({ dataDir, json: true });
+		expect(stdoutJson<{ saveBattery: boolean }>().saveBattery).toBe(true);
+
+		// Two stores: a blocked cue.yaml write must not leave the switch moved.
+		clearOutput();
+		await expectExitCode(
+			() => cueSettingsSet({ dataDir, saveBattery: 'false', maxConcurrent: '3', json: true }),
+			ExitCode.InvalidUsage
+		);
+	});
+
 	it('exits with InvalidUsage when no setting flags are passed', async () => {
 		await expectExitCode(() => cueSettingsSet({ dataDir, json: true }), ExitCode.InvalidUsage);
 		expect(stdoutJson<{ code: string }>().code).toBe('INVALID_USAGE');

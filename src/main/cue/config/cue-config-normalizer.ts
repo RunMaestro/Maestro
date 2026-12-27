@@ -23,6 +23,7 @@ import {
 	type CueSusFactorFailMode,
 	type CueWebhookConfig,
 	CUE_GATE_ON_UNAVAILABLE,
+	parseCueOnBattery,
 	CUE_BOUNDARY_PRESETS,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
@@ -533,6 +534,7 @@ function normalizeSubscription(
 			cueInjectionThresholdProblem(sub.injection_threshold) === null
 				? (sub.injection_threshold as number)
 				: undefined,
+		on_battery: parseCueOnBattery(sub.on_battery) ?? undefined,
 		repo: typeof sub.repo === 'string' ? sub.repo : undefined,
 		poll_minutes: typeof sub.poll_minutes === 'number' ? sub.poll_minutes : undefined,
 		gh_state:

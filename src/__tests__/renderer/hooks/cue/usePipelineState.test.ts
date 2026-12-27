@@ -132,9 +132,9 @@ const makeAgentNode = (
 // ─── DEFAULT_TRIGGER_LABELS ──────────────────────────────────────────────────
 
 describe('DEFAULT_TRIGGER_LABELS', () => {
-	it('has entries for all sixteen event types', () => {
+	it('has entries for all eighteen event types', () => {
 		const keys = Object.keys(DEFAULT_TRIGGER_LABELS);
-		expect(keys).toHaveLength(16);
+		expect(keys).toHaveLength(18);
 		expect(keys).toContain('autorun.completed');
 		expect(keys).toContain('app.startup');
 		expect(keys).toContain('time.heartbeat');
@@ -150,7 +150,8 @@ describe('DEFAULT_TRIGGER_LABELS', () => {
 		expect(keys).toContain('plugin.event');
 		expect(keys).toContain('presence.return');
 		expect(keys).toContain('presence.leave');
-
+		expect(keys).toContain('power.battery');
+		expect(keys).toContain('power.ac');
 		expect(keys).toContain('webhook.received');
 	});
 });

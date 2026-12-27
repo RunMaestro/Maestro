@@ -290,6 +290,28 @@ subscriptions:
 `,
 	},
 	{
+		id: 'power-source',
+		name: 'Battery and Mains',
+		description: 'Act when this computer is unplugged or plugged in',
+		explanation:
+			'`power.battery` fires when this computer switches to battery, `power.ac` when it is back on mains power. Each fires once per change, after the new source has lasted two minutes, so a bumped cable does nothing. Starting Maestro on battery is not a change. `power.battery` never waits for power, so Save battery does not stop it.',
+		yaml: `subscriptions:
+  - name: "unplugged"
+    event: power.battery
+    prompt: "This computer switched to battery at {{CUE_POWER_CHANGED_AT}}. Stop the dev server and any background build you started."
+    enabled: true
+
+  - name: "plugged in"
+    event: power.ac
+    prompt: "This computer is on mains power again. Run the full test suite and report what fails."
+    enabled: true
+
+# Template variables available in your prompt:
+#   {{CUE_POWER_SOURCE}}     - battery or ac
+#   {{CUE_POWER_CHANGED_AT}} - When the power source changed
+`,
+	},
+	{
 		id: 'webhook-received',
 		name: 'Webhook',
 		description: 'Trigger from any external service over HTTP',

@@ -9,6 +9,7 @@ import { submitCueTrigger } from '../services/cue-trigger-inbox';
 import { isCueEngineLockOwnedBy, readCueEngineLock } from '../../main/cue/cue-engine-lock';
 import { readCliServerInfo } from '../../shared/cli-server-discovery';
 import { DEFAULT_CUE_SETTINGS, type CueSettings } from '../../shared/cue/contracts';
+import { cueTriggerOriginFromEnv } from '../../shared/cue/trigger-origin';
 import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
 import {
 	computeOwnershipWarning,
@@ -246,6 +247,8 @@ export async function cueTrigger(
 				return client.sendCommand<{
 					type: string;
 					success: boolean;
+					/** The run waits until this computer is back on power. */
+					waitingForPower?: boolean;
 					subscriptionName: string;
 					error?: string;
 				}>(
@@ -254,6 +257,9 @@ export async function cueTrigger(
 						subscriptionName: targetSubscriptionName,
 						prompt: options.prompt,
 						sourceAgentId: options.sourceAgentId,
+						// A trigger from inside a Cue run follows the Save battery setting.
+						// Only this path carries it: the standalone engine never waits.
+						startedByCue: cueTriggerOriginFromEnv(process.env),
 					},
 					'trigger_cue_subscription_result'
 				);
@@ -290,11 +296,13 @@ export async function cueTrigger(
 		const frameError = errorFrameMessage(result);
 		if (frameError) failCommand(frameError, options.json);
 
+		const waitingForPower = 'waitingForPower' in result && result.waitingForPower === true;
 		if (options.json) {
 			console.log(
 				JSON.stringify({
 					type: 'trigger_result',
 					success: result.success,
+					...(waitingForPower ? { waitingForPower } : {}),
 					subscriptionName,
 					...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
 					...(options.sourceAgentId !== undefined ? { sourceAgentId: options.sourceAgentId } : {}),
@@ -306,7 +314,11 @@ export async function cueTrigger(
 			}
 		} else if (result.success) {
 			console.log(
-				`Triggered Cue subscription "${subscriptionName}"${options.prompt ? ' with custom prompt' : ''}`
+				`Triggered Cue subscription "${subscriptionName}"${options.prompt ? ' with custom prompt' : ''}${
+					waitingForPower
+						? '. It waits for power: this computer is on battery, and a Cue run started it'
+						: ''
+				}`
 			);
 		} else {
 			console.error(

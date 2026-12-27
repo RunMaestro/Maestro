@@ -46,6 +46,8 @@ export interface CueDashboardProps {
 	onOpenPipeline: (pipelineName: string) => void;
 	/** Show one agent on the Pipeline List tab, grouped by agent. */
 	onOpenAgent: (sessionId: string) => void;
+	/** Open the Battery tab on what waits. */
+	onOpenBattery: () => void;
 	/** Fire-and-forget - matches ActiveRunsList's onClick invocation. Any returned
 	 *  promise is discarded; errors should be surfaced via toasts in the caller. */
 	onStopRun: (runId: string) => void;
@@ -67,6 +69,7 @@ export function CueDashboard({
 	fleetError,
 	onOpenPipeline,
 	onOpenAgent,
+	onOpenBattery,
 	onStopRun,
 	onStopAll,
 }: CueDashboardProps) {
@@ -137,6 +140,10 @@ export function CueDashboard({
 				lastRunFailed={
 					fleet?.attention.find((g) => g.kind === 'failed-last-run')?.items.length ?? 0
 				}
+				waitingOnBattery={
+					fleet?.battery.saveBattery && fleet.battery.onBattery ? fleet.battery.subscriptions : 0
+				}
+				onOpenBattery={onOpenBattery}
 			/>
 
 			{fleet ? (

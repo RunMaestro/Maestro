@@ -33,6 +33,7 @@ All 16 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`
 | `webhook.received`                   | Inbound authenticated HTTP delivery on local webhook listener                 | `triggers/cue-webhook-trigger-source.ts`                                 |
 | `plugin.event`                       | Durable plugin event emitted through the plugin runtime                       | `triggers/cue-plugin-trigger-source.ts`                                  |
 | `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts` |
+| `power.battery` / `power.ac`         | This computer switched to battery / back to mains, and it lasted              | `triggers/cue-power-trigger-source.ts` over `cue-power-monitor.ts`       |
 
 ### Execution Patterns
 
@@ -123,6 +124,7 @@ Template variables populated for events:
 - `autorun.completed`: `cue.sourceSession`, `cue.sourceAgentId`, `cue.autoRunStatus`, `cue.autoRunDocs`, `cue.autoRunCompletedTasks`, `cue.autoRunTotalTasks`, `cue.sourceDuration`
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `presence.*`: `cue.presenceReason`, `cue.awaySince`, `cue.awayMinutes`
+- `power.*`: `cue.powerSource`, `cue.powerChangedAt`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
 
 ### cue-yaml-loader.ts (~119 lines)
@@ -153,6 +155,7 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-webhook-trigger-source.ts`       | `webhook.received` inbound HTTP listener adapter                                   |
 | `cue-plugin-trigger-source.ts`        | `plugin.event` durable plugin event trigger source                                 |
 | `cue-presence-trigger-source.ts`      | `presence.return` / `presence.leave` thresholds (`away_minutes`, `settle_minutes`) |
+| `cue-power-trigger-source.ts`         | `power.battery` / `power.ac`, once per change that lasted                          |
 
 ### cue-run-manager.ts (~452 lines)
 
@@ -851,3 +854,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
 - **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()`, `isSusFactorFailOpen()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
 - **Screening Cue text for prompt injection (`screen_injection`):** `CUE_UNTRUSTED_TEMPLATE_VARIABLES`, `findCueUntrustedTemplateVariables()`, `cueEventCarriesUntrustedText()` in `src/shared/templateVariables.ts`; `resolveCueInjectionScreen()`, `resolveCueInjectionDecision()`, `writeCueInjectionScreenFields()`
+- **Whether Cue work waits for power on battery (`on_battery`, Save battery):** `cueWaitsForPower()`, `cueEventCanHoldOnBattery()`, `cueBatteryHoldItemKey()`, `writeCueOnBatteryField()` in `src/shared/cue/battery-hold.ts`; `createCueBatteryHold()` in `src/main/cue/cue-battery-hold.ts`
+- **When Cue counts a change between battery and mains (the 2-minute settle):** `watchCuePower()`, `countsAsOnBattery()`, `CUE_BATTERY_SETTLE_MS` in `src/main/cue/cue-power-monitor.ts`
+- **What every Cue subscription does on battery, and why (Battery tab, `cue battery`):** `buildCueBatteryList()`, `groupCueBatteryRows()` in `src/shared/cue/battery-list.ts`; `getCueBatteryList()` in `src/main/cue/cue-fleet-summary.ts`
+- **Whether a `cue trigger` came from a Cue run or a person:** `cueTriggerOriginFromEnv()`, `parseCueTriggerOrigin()` in `src/shared/cue/trigger-origin.ts`

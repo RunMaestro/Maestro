@@ -40,6 +40,7 @@ import {
 import type { Group, Theme } from '../../types';
 import { FilterInput } from '../ui/FilterInput';
 import { useExpandableSet } from './shared';
+import { describeCueBatteryWaiting } from '../../../shared/cue/battery-hold';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
 import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
 import {
@@ -949,10 +950,11 @@ function PipelineSectionBlock({
 	);
 }
 
-/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth. */
+/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth and what waits for power. */
 function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: Theme }) {
 	const state = agentCueState(agent.status);
 	const failing = state === 'failing' ? (agent.status.failingSubscriptions ?? []) : [];
+	const waiting = agent.status.batteryWaiting ?? [];
 	return (
 		<span
 			className="flex items-center gap-1.5 text-xs min-w-0"
@@ -977,6 +979,19 @@ function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: The
 			{agent.queued > 0 && (
 				<span className="flex-shrink-0" style={{ color: theme.colors.textDim }}>
 					· {agent.queued} queued
+				</span>
+			)}
+			{waiting.length > 0 && (
+				<span
+					className="flex-shrink-0"
+					style={{ color: theme.colors.accent }}
+					title={[
+						waiting[0].reason,
+						...waiting.map((h) => `${h.subscriptionName}: ${describeCueBatteryWaiting(h)}`),
+					].join('\n')}
+					data-testid="pipeline-section-battery-waiting"
+				>
+					· {waiting.length} waiting for power
 				</span>
 			)}
 		</span>

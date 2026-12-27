@@ -86,6 +86,9 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		// on the branch that asked for it.
 		screen_injection: sub.screen_injection ?? null,
 		injection_threshold: sub.injection_threshold ?? null,
+		// One branch that waits for power and one that does not are two triggers:
+		// collapsing them would let the next save hold a job with a deadline.
+		on_battery: sub.on_battery ?? null,
 	});
 }
 

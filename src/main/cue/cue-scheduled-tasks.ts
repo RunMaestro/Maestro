@@ -31,6 +31,7 @@ import {
 	type ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
 import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
+import { writeCueOnBatteryField } from '../../shared/cue/battery-hold';
 import { readCueGateSetting, writeCueGateFields, type CueGateSetting } from '../../shared/cue/gate';
 import type { CueAction, CueSubscription } from '../../shared/cue/contracts';
 import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/turn-settings';
@@ -315,6 +316,7 @@ function toScheduledTask(sub: CueSubscription, agent: ScheduledTaskAgent): Sched
 		autoRun: sub.auto_run,
 		...(gate ? { gate: gate.condition } : {}),
 		...(gate?.onUnavailable ? { gateOnUnavailable: gate.onUnavailable } : {}),
+		...(sub.on_battery ? { onBattery: sub.on_battery } : {}),
 		...cueTurnSettingsOf(sub),
 		nextFireAtMs: projectNextFire(sub),
 	};
@@ -389,6 +391,9 @@ export function buildScheduledTaskSubscriptions(
 	const gate: CueGateSetting | null = input.gate?.trim()
 		? { condition: input.gate, onUnavailable: input.gateOnUnavailable }
 		: null;
+	if (input.onBattery && input.kind === 'once') {
+		throw new Error('a one-shot task runs at its set time and never waits for power');
+	}
 	const turnSettings = cueTurnSettingsOf(input);
 	if (turnSettings?.tier && turnSettings.model) {
 		throw new Error('set a model tier or an exact model, not both');
@@ -551,6 +556,9 @@ export function buildScheduledTaskSubscriptions(
 	if (gate) {
 		for (const sub of subs) writeCueGateFields(sub, gate);
 	}
+	if (input.onBattery) {
+		for (const sub of subs) writeCueOnBatteryField(sub, input.onBattery);
+	}
 
 	return subs;
 }
@@ -658,6 +666,12 @@ export async function updateScheduledTask(
 			} catch (err) {
 				return errText(err);
 			}
+		}
+		if (patch.onBattery !== undefined) {
+			if (patch.onBattery !== null && kind === 'once') {
+				return 'a one-shot task runs at its set time and never waits for power';
+			}
+			writeCueOnBatteryField(target, patch.onBattery);
 		}
 		if (patch.turnSettings !== undefined) {
 			const refusal = applyCueTurnSettingsPatch(target, patch.turnSettings);

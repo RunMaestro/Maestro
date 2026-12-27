@@ -123,6 +123,8 @@ export interface CueSessionRuntimeServiceDeps {
 	 * guard lift) must go here, not after the load: a source can fire on start.
 	 */
 	onSessionConfigRegistered?: (sessionId: string) => void;
+	/** The session's project has no cue.yaml, whether or not it had one before. */
+	onConfigMissing?: (sessionId: string, projectRoot: string) => void;
 	/**
 	 * Remove a subscription from cue.yaml on behalf of a trigger source's
 	 * `requestSelfDestruct` (missed-grace / filtered `time.once`). The engine
@@ -368,6 +370,7 @@ export function createCueSessionRuntimeService(
 		if (settings) lastConfigSettings.set(session.projectRoot, settings);
 		if (!loadResult.ok && loadResult.reason === 'missing') {
 			lastConfigSettings.delete(session.projectRoot);
+			deps.onConfigMissing?.(session.id, session.projectRoot);
 		}
 
 		// Use the execution ownership rules even when this save cannot be loaded.

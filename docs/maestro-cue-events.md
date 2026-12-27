@@ -1,10 +1,10 @@
 ---
 title: Cue Event Types
-description: Detailed reference for all fifteen Maestro Cue event types with configuration, payloads, and examples.
+description: Detailed reference for all seventeen Maestro Cue event types with configuration, payloads, and examples.
 icon: calendar-check
 ---
 
-Cue supports fifteen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
+Cue supports seventeen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
 
 ## app.startup
 
@@ -836,6 +836,45 @@ subscriptions:
     event: presence.leave
     away_minutes: 15
     prompt: I stepped away. Leave a status note on anything waiting for my review.
+```
+
+---
+
+## power.battery and power.ac
+
+Fire on **this computer's power source**: `power.battery` when it switches to battery, `power.ac` when it is back on mains power. Use them to stop a dev server when you unplug, or to start a heavy job when you plug in.
+
+To make work you already have wait for power, use [Save battery](./maestro-cue-advanced#saving-battery) instead: it keeps what was missed and starts it on its own.
+
+**Fields:** None beyond the universal ones.
+
+**Behavior:**
+
+- **A change must last 2 minutes**, so a bumped cable fires nothing. A change that happened while the computer slept counts when it wakes.
+- **Each change fires once.** The power source that Maestro starts with is not a change, and neither is saving `cue.yaml`.
+- **`power.battery` never waits for power**, also with Save battery on. `on_battery` on it is refused: a run that waited for power could never run on battery.
+- **`power.ac` follows the usual battery rules.** They matter only when another Cue run starts the subscription by name while on battery.
+- The power source is always that of the computer running Maestro, even for agents that run on an SSH remote.
+- Linux reports no power change, so Maestro looks once a minute there and the event can come up to a minute later.
+- `maestro-cli cue engine` cannot read the power source. There these subscriptions log a warning and never fire.
+
+**Payload fields:**
+
+| Variable                   | Description                                                                  | Example                    |
+| -------------------------- | ---------------------------------------------------------------------------- | -------------------------- |
+| `{{CUE_POWER_SOURCE}}`     | The new power source: `battery` or `ac`                                      | `battery`                  |
+| `{{CUE_POWER_CHANGED_AT}}` | When it changed, ISO-8601. For a change during sleep, when the computer woke | `2026-12-27T15:04:05.000Z` |
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: unplugged
+    event: power.battery
+    prompt: This computer is on battery since {{CUE_POWER_CHANGED_AT}}. Stop the dev server.
+  - name: plugged-in
+    event: power.ac
+    prompt: Run the full test suite and report what fails.
 ```
 
 ---

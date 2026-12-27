@@ -16,6 +16,7 @@
 
 import type { CueAction, CueAutoRunConfig, CueScheduleDay } from './contracts';
 import { CUE_SCHEDULE_DAYS } from './contracts';
+import type { CueOnBattery } from './battery-hold';
 import type { CueGateOnUnavailable } from './gate';
 import { getBasename } from '../formatters';
 import type { CueTurnSettings, CueTurnSettingsPatch } from './turn-settings';
@@ -79,6 +80,8 @@ export interface ScheduledTask extends CueTurnSettings {
 	/** What the gate does when its model cannot answer. Present only beside a
 	 *  `gate`, and only when the task spells it out (absent = run). */
 	gateOnUnavailable?: CueGateOnUnavailable;
+	/** The task's own battery choice. Absent follows the Save battery setting. */
+	onBattery?: CueOnBattery;
 	/**
 	 * AI tab the prompt is delivered into, when the task was scheduled into an
 	 * existing conversation (`cue schedule --tab`). Such a task is stored as an
@@ -125,6 +128,8 @@ export interface ScheduledTaskCreateInput extends CueTurnSettings {
 	gate?: string;
 	/** What the gate does when its model cannot answer. Needs a `gate`. */
 	gateOnUnavailable?: CueGateOnUnavailable;
+	/** Run on battery, or wait for power. Refused on a one-shot, which never waits. */
+	onBattery?: CueOnBattery;
 	/**
 	 * Deliver the prompt into this existing AI tab of `agentId` instead of
 	 * running it as a detached Cue turn. It waits behind a busy turn, never
@@ -154,6 +159,8 @@ export interface ScheduledTaskUpdateInput {
 	gate?: string | null;
 	/** Changes the policy of the gate the task has (or the one `gate` sets). */
 	gateOnUnavailable?: CueGateOnUnavailable;
+	/** The battery choice; `null` goes back to the Save battery setting. */
+	onBattery?: CueOnBattery | null;
 	/** Change the prompt run's model choice. The one field here that CAN be
 	 *  cleared: a `null` axis falls back to the agent's own model or effort. */
 	turnSettings?: CueTurnSettingsPatch;

@@ -67,6 +67,11 @@ import {
 	parseCueGateOnUnavailable,
 	type CueGateOnUnavailable,
 } from '../../shared/cue/gate';
+import {
+	CUE_ON_BATTERY,
+	parseCueOnBattery,
+	type CueOnBattery,
+} from '../../shared/cue/battery-hold';
 import { formatCueTurnSettings, parseCueTurnSettingsInput } from '../../shared/cue/turn-settings';
 import type { SessionInfo } from '../../shared/types';
 import { ExitCode, exitWith } from '../exit-codes';
@@ -122,6 +127,7 @@ export interface CueScheduleOptions extends InlineCuePolicyOptions {
 	createPr?: boolean;
 	gate?: string;
 	gateOnUnavailable?: string;
+	onBattery?: string;
 	tier?: string;
 	/** Deliver the prompt into this existing AI tab of `--agent`. */
 	tab?: string;
@@ -233,6 +239,8 @@ interface ScheduledTaskRow {
 	gate?: string;
 	/** Present only when the task spells the policy out (absent = run). */
 	gate_on_unavailable?: CueGateOnUnavailable;
+	/** Present only when the task spells it out (absent = follow the Save battery setting). */
+	on_battery?: CueOnBattery;
 	tier: string;
 	model: string;
 	effort: string;
@@ -257,6 +265,7 @@ function toRow(task: ScheduledTask, now: number): ScheduledTaskRow {
 		...(task.autoRun ? { auto_run: task.autoRun } : {}),
 		...(task.gate ? { gate: task.gate } : {}),
 		...(task.gateOnUnavailable ? { gate_on_unavailable: task.gateOnUnavailable } : {}),
+		...(task.onBattery ? { on_battery: task.onBattery } : {}),
 		tier: task.tier ?? '',
 		model: task.model ?? '',
 		effort: task.effort ?? '',
@@ -283,6 +292,9 @@ function renderTable(rows: ScheduledTaskRow[]): string {
 	// always-empty trailing column would be noise on every one of them.
 	if (rows.some((row) => row.gate)) {
 		columns.push({ header: 'GATE', get: (r) => r.gate ?? '' });
+	}
+	if (rows.some((row) => row.on_battery)) {
+		columns.push({ header: 'ON BATTERY', get: (r) => r.on_battery ?? '' });
 	}
 	return formatTextTable(
 		columns.map((col) => col.header),
@@ -942,6 +954,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 	}
 
 	const gate = parseGateFlags(options);
+	const onBattery = parseOnBatteryFlag(options, timing.kind);
 
 	const notifyMessage =
 		(options.message && options.message.length > 0 ? options.message : undefined) ??
@@ -982,6 +995,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		// left nothing behind to say why.
 		keepOnFailure: options.keepOnFailure === true || autoRun !== undefined,
 		...(gate ? { gate: gate.condition, gateOnUnavailable: gate.onUnavailable } : {}),
+		...(onBattery ? { onBattery } : {}),
 		tier,
 		model,
 		effort,
@@ -1038,6 +1052,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 				pipeline_name: pipelineName,
 				...(gate ? { gate: gate.condition } : {}),
 				...(gate?.onUnavailable ? { gate_on_unavailable: gate.onUnavailable } : {}),
+				...(onBattery ? { on_battery: onBattery } : {}),
 				tier: tier ?? '',
 				model: model ?? '',
 				effort: effort ?? '',
@@ -1096,4 +1111,28 @@ function parseGateFlags(
 		onUnavailable = parsed;
 	}
 	return { condition: options.gate.trim(), onUnavailable };
+}
+
+/** Read `--on-battery`, or `undefined` when the task follows the Save battery setting. */
+function parseOnBatteryFlag(
+	options: CueScheduleOptions,
+	kind: ScheduledTaskCreateInput['kind']
+): CueOnBattery | undefined {
+	if (options.onBattery === undefined) return undefined;
+	const parsed = parseCueOnBattery(options.onBattery);
+	if (!parsed) {
+		errorOut(
+			`--on-battery must be one of: ${CUE_ON_BATTERY.join(', ')}`,
+			options,
+			'BAD_ON_BATTERY'
+		);
+	}
+	if (kind === 'once') {
+		errorOut(
+			'--on-battery only applies to repeating tasks: a one-shot runs at its set time and never waits for power',
+			options,
+			'ON_BATTERY_ON_ONE_SHOT'
+		);
+	}
+	return parsed;
 }

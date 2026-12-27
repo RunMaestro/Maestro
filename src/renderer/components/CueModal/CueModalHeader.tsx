@@ -14,6 +14,7 @@ import {
 	GitFork,
 	Activity,
 	Archive,
+	BatteryCharging,
 	AlarmClock,
 	ListChecks,
 	Shield,
@@ -42,6 +43,7 @@ export type CueModalTab =
 	| 'pipeline'
 	| 'pipeline-list'
 	| 'activity'
+	| 'battery'
 	| 'backup'
 	| 'safety';
 
@@ -55,6 +57,7 @@ const TABS: ReadonlyArray<{
 	{ id: 'pipeline', label: 'Pipeline Graph', icon: GitFork },
 	{ id: 'pipeline-list', label: 'Pipeline List', icon: ListChecks },
 	{ id: 'activity', label: 'Activity Log', icon: Activity },
+	{ id: 'battery', label: 'Battery', icon: BatteryCharging },
 	{ id: 'backup', label: 'Backup', icon: Archive },
 	{ id: 'safety', label: 'Safety', icon: Shield },
 ];

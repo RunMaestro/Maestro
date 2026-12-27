@@ -92,6 +92,7 @@ export function makeEmptyFleet(overrides: Partial<CueFleetSummary> = {}): CueFle
 		chains: { chains: [], chainingPipelines: 0, totalPipelines: 0 },
 		flows: { flows: [], totalPipelines: 0, chainPipelines: 0 },
 		attention: [],
+		battery: { saveBattery: false, onBattery: false, subscriptions: 0, waiting: [] },
 		...overrides,
 	};
 }

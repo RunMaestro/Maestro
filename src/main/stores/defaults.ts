@@ -9,6 +9,7 @@ import path from 'path';
 import { isWindows } from '../../shared/platformDetection';
 import { MAESTRO_FONT_STACK } from '../../shared/fontStack';
 import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
+import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
 import { DEFAULT_DOWNLOAD_BASE } from '../../shared/local-models/download-base';
 import { DEFAULT_SPOKEN_NOTICE_MODE } from '../../shared/spokenNotices';
@@ -203,6 +204,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// it must match the renderer's defaults. See shared/encoreFeatureDefaults.ts.
 	encoreFeatures: { ...ENCORE_FEATURE_DEFAULTS },
 	cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
+	cueSaveBattery: DEFAULT_CUE_SAVE_BATTERY,
 	groupCueEntries: true,
 	// Local Models endpoints the user runs (Ollama, LM Studio, OpenAI-compatible).
 	// See shared/local-models/endpoints.ts.

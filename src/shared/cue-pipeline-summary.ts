@@ -79,6 +79,10 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 		}
 		case 'presence.leave':
 			return `away ${config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES}m`;
+		case 'power.battery':
+			return 'on battery';
+		case 'power.ac':
+			return 'plugged in';
 		case 'webhook.received':
 			// Mirror TriggerConfig: an unset path defaults to a slug of the
 			// trigger's label, so the node should show the URL that will

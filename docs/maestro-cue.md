@@ -62,7 +62,7 @@ Open the Cue modal to monitor and manage all automation activity.
 
 - Press `Cmd+K` / `Ctrl+K` and search for "Maestro Cue"
 
-The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button, a safety pill, and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
+The modal has eight tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Battery**, **Backup**, and **Safety** - plus a **Help** button, a safety pill, and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
 
 **From an agent:** ask any Maestro agent to open it and it will run `maestro-cli open cue`, optionally on a tab (`maestro-cli open cue --tab scheduled`, `--tab safety`). See [Opening a surface from the CLI](./cli-reference#maestro-cli-open).
 
@@ -314,6 +314,10 @@ Click any row - or use **Expand all** - to reveal the full event data: payload f
 
 For `file.changed` events the payload includes the path, filename, directory, extension, and change type. For GitHub triggers it includes the PR/issue number, title, author, URL, and body.
 
+## Battery
+
+What each subscription does while this computer is on battery, grouped by pipeline and agent, with the reason and its run time over the last 7 days. The list is the same plugged in, so you can check it before you turn on **Save battery**, which is at the top of the tab. Filter it to what waits, what keeps running, or the commands that still start agents, and change a subscription's **On battery** choice in place. See [Save battery](./maestro-cue-advanced#saving-battery).
+
 ## YAML Editor
 
 Click **Edit YAML** on any Dashboard row to open the inline editor. The left column offers **pattern templates** (Startup, Heartbeat, Scheduled, Reactive, Sequential Chain, PR Review, Issue Triage, Task Queue, and more) - click one to insert a pre-configured subscription block. An **AI Assist** panel below lets you describe what you want in plain English and have the agent edit the config for you.
@@ -340,7 +344,7 @@ Cue is configured via a `.maestro/cue.yaml` file placed inside the `.maestro/` d
 
 ## Event Types
 
-Cue supports fifteen event types that trigger subscriptions:
+Cue supports seventeen event types that trigger subscriptions:
 
 | Event Type            | Trigger                                  | Key Fields                               |
 | --------------------- | ---------------------------------------- | ---------------------------------------- |
@@ -358,6 +362,8 @@ Cue supports fifteen event types that trigger subscriptions:
 | `cli.trigger`         | Manual trigger via `maestro-cli`         | -                                        |
 | `presence.return`     | You come back to the machine             | `away_minutes`, `settle_minutes`         |
 | `presence.leave`      | You step away from the machine           | `away_minutes`                           |
+| `power.battery`       | This computer switches to battery        | -                                        |
+| `power.ac`            | This computer is back on mains power     | -                                        |
 | `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                                |
 
 See [Event Types](./maestro-cue-events) for detailed documentation and examples for each type.
