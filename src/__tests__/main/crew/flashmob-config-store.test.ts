@@ -1,4 +1,5 @@
-import * as fs from 'fs';
+import fs from 'fs';
+import { syncBuiltinESMExports } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -522,6 +523,49 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		).toThrow();
 		expect(fs.readFileSync(turnCapPath, 'utf8')).toBe(beforeTurnCapRaw);
 		expect(fs.readdirSync(configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+	});
+
+	it('waits out a lock Windows is still deleting, and still fails on a refusal that lasts', async () => {
+		const { withFileLock } = await import('../../../main/crew/lockfile');
+		const realDir = fs.realpathSync(configDir);
+		const lockPath = path.join(realDir, '.busy-test.lock');
+		const lock = (platform: NodeJS.Platform, timeoutMs: number) =>
+			withFileLock(
+				{ realDir, lockFilename: '.busy-test.lock', label: 'busy-test', platform, timeoutMs },
+				() => 'done'
+			);
+
+		// Windows refuses to open a file that is unlinked but still open elsewhere.
+		const realOpen = fs.openSync;
+		let refusals = 0;
+		let opens = 0;
+		const openSpy = vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+			if (args[0] !== lockPath) return realOpen(...args);
+			opens += 1;
+			if (opens > refusals) return realOpen(...args);
+			throw Object.assign(new Error('EPERM: operation not permitted, open'), { code: 'EPERM' });
+		});
+		// lockfile.ts reads `fs` as a namespace, which a spy reaches only after a sync.
+		syncBuiltinESMExports();
+		try {
+			refusals = 3;
+			expect(lock('win32', 5_000)).toBe('done');
+			expect(opens).toBe(4);
+			expect(fs.existsSync(lockPath)).toBe(false);
+
+			refusals = Infinity;
+			opens = 0;
+			expect(() => lock('win32', 60)).toThrow(/EPERM/);
+			expect(opens).toBeGreaterThan(1);
+
+			// Elsewhere the same code is a permission problem: no wait.
+			opens = 0;
+			expect(() => lock('linux', 5_000)).toThrow(/EPERM/);
+			expect(opens).toBe(1);
+		} finally {
+			openSpy.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it('recovers from failed lock release via bounded retries and self-orphan token tracking without relaxing live-PID protection (CodeRabbit I23)', async () => {

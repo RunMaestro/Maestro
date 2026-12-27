@@ -15,11 +15,14 @@
  *   fails transiently, and tracks in-process released-but-unlinked orphan tokens so this
  *   process can deterministically reclaim a lock it ALREADY released without ever relaxing
  *   live-PID protection for active holders.
+ * - Windows delete-pending is contention: a lock its holder just unlinked refuses a new open
+ *   with `EPERM` until every reader closes it, so acquisition waits for it like a held lock.
  */
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isTransientFsError } from '../../shared/crossProcessLock';
 import { assertPathContainedInRoot } from './path-safety';
 
 // ---------------------------------------------------------------------------
@@ -438,6 +441,9 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 	const token = crypto.randomBytes(12).toString('hex');
 	const flags = buildExclusiveNoFollowFlags();
 
+	// Elsewhere these codes are a real permission problem, which must fail at once.
+	const isBusyRefusal = (err: unknown): boolean => platform === 'win32' && isTransientFsError(err);
+
 	const deadline = Date.now() + timeoutMs;
 	let backoffMs = 5;
 	let reclaimAttempts = 0;
@@ -468,6 +474,8 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 			markLockActive(lockPath, token);
 			acquired = true;
 		} catch (err) {
+			// Only a refused open is contention; a lock we created and could not write is not.
+			let busyRefusal = fd === null && isBusyRefusal(err) ? err : null;
 			if (fd !== null) {
 				try {
 					fs.closeSync(fd);
@@ -481,7 +489,7 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 				}
 			}
 			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'EEXIST') {
+			if (code !== 'EEXIST' && busyRefusal === null) {
 				throw err;
 			}
 
@@ -518,13 +526,17 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 				}
 			} catch (statErr) {
 				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode !== 'ENOENT') {
+				if (isBusyRefusal(statErr)) {
+					busyRefusal = statErr;
+				} else if (statCode !== 'ENOENT') {
 					throw statErr;
 				}
 			}
 
 			const remainingMs = deadline - Date.now();
 			if (remainingMs <= 0) {
+				// Still refused at the deadline: a permission problem, so say that, not "timed out".
+				if (busyRefusal !== null) throw busyRefusal;
 				throw new Error(`Timed out acquiring ${options.label} lock`);
 			}
 			if (!reclaimedStale || reclaimAttempts > 1) {
