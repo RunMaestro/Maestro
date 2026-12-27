@@ -33,6 +33,7 @@ import {
 import { useContextTimelineStore } from './contextTimelineStore';
 import { isBridgeTransportError } from '../../shared/bridgeError';
 import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
+import { mapAgentAiTabs } from '../../shared/maestro-lib/translation/session';
 import { forgetContextTimelineCaptures } from '../services/contextTimelineHydration';
 
 // ============================================================================
@@ -648,6 +649,21 @@ export function updateBrowserTab(
 }
 
 /**
+ * Update an AI tab wherever its agent keeps it: the open tab, or every kept copy
+ * of one that was closed or snoozed, so none of them comes back out of date.
+ */
+function updateKeptAiTab(sessionId: string, tabId: string, update: (tab: AITab) => AITab): void {
+	if (getSessionAiTab(sessionId, tabId)) {
+		updateAiTab(sessionId, tabId, update);
+		return;
+	}
+	updateSessionWith(sessionId, (session) => ({
+		...session,
+		...mapAgentAiTabs(session, (tab: AITab) => (tab.id === tabId ? update(tab) : tab)),
+	}));
+}
+
+/**
  * Prepend a tab's `pendingMergedContext` (set by merge, Send to Agent, and
  * session-not-found recovery) to the prompt about to be spawned, and clear it
  * so it is sent exactly once.
@@ -657,6 +673,10 @@ export function updateBrowserTab(
  * `processQueuedItem`, which never read the context: the prompt went out bare
  * and the context sat on the tab until some later, unrelated message.
  *
+ * A tab closed with a message still queued sends it from `orphanedThinkingTabs`,
+ * so its context is taken from there. `mergedContext` is what a spawn that fails hands
+ * to `restorePendingMergedContext`.
+ *
  * Reads the live store, so it is safe to call from async spawn code.
  */
 export function takePendingMergedContext(
@@ -664,14 +684,19 @@ export function takePendingMergedContext(
 	tabId: string,
 	prompt: string
 ): { prompt: string; mergedContext?: string } {
-	const context = getSessionAiTab(sessionId, tabId)?.pendingMergedContext;
+	const tab =
+		getSessionAiTab(sessionId, tabId) ??
+		getSessionById(sessionId)?.orphanedThinkingTabs?.find((orphan) => orphan.id === tabId);
+	const context = tab?.pendingMergedContext;
 	if (!context) return { prompt };
-	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingMergedContext: undefined }));
+	updateKeptAiTab(sessionId, tabId, (kept) => ({ ...kept, pendingMergedContext: undefined }));
 	return { prompt: prependMergedContext(prompt, context), mergedContext: context };
 }
 
 /**
  * Put a taken merged context back when its turn did not start. A newer one on the tab stays.
+ * The tab may have been closed or snoozed while the spawn was pending; then its kept copies get
+ * the context, so it is there when the tab comes back.
  * Pass the failure as `error`: when the host may have run the turn all the same, the context stays
  * spent, or the next message would send it a second time.
  */
@@ -682,7 +707,7 @@ export function restorePendingMergedContext(
 	error?: unknown
 ): void {
 	if (!context || (isBridgeTransportError(error) && error.submission === 'unknown')) return;
-	updateAiTab(sessionId, tabId, (tab) =>
+	updateKeptAiTab(sessionId, tabId, (tab) =>
 		tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: context }
 	);
 }

@@ -1509,7 +1509,7 @@ describe('useMergeTransferHandlers', () => {
 			);
 		});
 
-		it('clears merge tab state after delay when activeTab exists', () => {
+		it("clears the source tab's merge state after a delay, not the tab on screen", () => {
 			vi.useFakeTimers();
 			// Ensure activeSession has an activeTabId
 			const session = createMockSession({
@@ -1535,6 +1535,7 @@ describe('useMergeTransferHandlers', () => {
 
 			act(() => {
 				capturedMergeCallbacks.onSessionCreated({
+					sourceTabId: 'source-tab',
 					sessionId: 'new-session',
 					sessionName: 'Merged',
 					estimatedTokens: 0,
@@ -1548,7 +1549,7 @@ describe('useMergeTransferHandlers', () => {
 				vi.advanceTimersByTime(1000);
 			});
 
-			expect(mockClearMergeTabState).toHaveBeenCalledWith('tab-1');
+			expect(mockClearMergeTabState.mock.calls).toEqual([['source-tab']]);
 			vi.useRealTimers();
 		});
 

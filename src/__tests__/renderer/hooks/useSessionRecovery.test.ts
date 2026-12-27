@@ -78,7 +78,9 @@ describe('useSessionRecovery', () => {
 				sessionId: 'agent-1',
 				tabId: 'tab-1',
 			});
-			const context = useSessionStore.getState().sessions[0].aiTabs[0].pendingMergedContext;
+			const [tab] = useSessionStore.getState().sessions[0].aiTabs;
+			const context = tab.pendingMergedContext;
+			expect(tab.pendingContextInLogs).toBe(true);
 			expect(context).toContain('# Prior Conversation (Session Recovered)');
 			expect(context).toContain('User: earlier question');
 			expect(mockNotifyToast).not.toHaveBeenCalled();

@@ -254,6 +254,7 @@ describe('handleSummarizeAndContinue (Tier 3E)', () => {
 				expect(compacted.pendingMergedContext).toBe(
 					'Summary of the earlier conversation this tab continues:\n\nUser: compacted'
 				);
+				expect(compacted.pendingContextInLogs).toBe(true);
 				expect(updated.aiTabs[0].logs.at(-1)?.text).toContain(
 					'Context summarized and continued in new tab "Tab 1 Compacted"'
 				);
