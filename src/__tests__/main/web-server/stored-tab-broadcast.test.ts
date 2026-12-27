@@ -44,6 +44,13 @@ describe('broadcastStoredTabChanges', () => {
 		expect(sentIds()).toEqual([['a1']]);
 	});
 
+	it('compares a stored tab that has no id, which a bridge client can write', () => {
+		const noId = (name: string) =>
+			agent('a1', { aiTabs: [{ name }] as unknown as StoredTabAgent['aiTabs'] });
+		broadcastStoredTabChanges(server(), [noId('One')], [noId('Two')]);
+		expect(sentIds()).toEqual([['a1']]);
+	});
+
 	it('stays silent on a change the tab list does not draw', () => {
 		const typed = { aiTabs: [{ id: 't1', name: 'One', starred: false, inputValue: 'draft' }] };
 		broadcastStoredTabChanges(server(), [agent('a1')], [agent('a1', typed)]);

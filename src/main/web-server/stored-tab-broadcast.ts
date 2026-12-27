@@ -35,7 +35,8 @@ function tabInventoryKey(agent: StoredTabAgent): string {
 	return canonicalJson([
 		agent.activeTabId ?? '',
 		(agent.aiTabs ?? []).map((tab) => [
-			tab.id,
+			// `canonicalJson` throws on undefined, and a bridge client can store a tab with no id.
+			tab.id ?? '',
 			tab.name ?? '',
 			tab.starred === true,
 			tab.hasUnread === true,

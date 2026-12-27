@@ -23,7 +23,7 @@ vi.mock('../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { WebServer } from '../../main/web-server';
+import { WebServer } from '../../main/web-server/WebServer';
 import { WebUserStore, setWebUserStoreForTests } from '../../main/web-server/auth/web-user-store';
 import { broadcastDesktopQueueChanges } from '../../main/web-server/queue-change-broadcast';
 import { broadcastStoredTabChanges } from '../../main/web-server/stored-tab-broadcast';
