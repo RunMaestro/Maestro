@@ -145,3 +145,13 @@ export async function fetchWithBodyTimeout<T>(
 export function isFetchTimeoutError(error: unknown): boolean {
 	return error instanceof DOMException && error.name === 'TimeoutError';
 }
+
+/**
+ * True when the request got no answer at all: it timed out, or `fetch()` could not connect (the
+ * machine is offline, DNS failed, the connection was refused). A fact about the network, not a bug.
+ */
+export function isFetchUnreachableError(error: unknown): boolean {
+	return (
+		isFetchTimeoutError(error) || (error instanceof TypeError && error.message === 'fetch failed')
+	);
+}

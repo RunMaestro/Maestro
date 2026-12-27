@@ -16,7 +16,9 @@ import { ipcMain, App, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
+import { isFetchUnreachableError } from '../../utils/fetchWithTimeout';
 import { getSshRemoteById } from '../../stores';
+import { MarketplaceFetchError, MarketplaceImportError } from '../../../shared/marketplace-types';
 import {
 	getMarketplaceManifest,
 	refreshMarketplaceManifest,
@@ -36,7 +38,22 @@ export interface MarketplaceHandlerDependencies {
 
 let manifestWatcher: { stop: () => void } | undefined;
 
-const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+/**
+ * The marketplace service words its failures for the user (offline, a missing document, an
+ * incompatible playbook), and has already reported the ones it caught on the way.
+ */
+function isExpectedMarketplaceError(error: unknown): boolean {
+	return (
+		error instanceof MarketplaceFetchError ||
+		error instanceof MarketplaceImportError ||
+		isFetchUnreachableError(error) ||
+		(error instanceof Error && error.message.startsWith('SSH remote not found or disabled: '))
+	);
+}
+
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedMarketplaceError,
+});
 
 /**
  * Register all Marketplace-related IPC handlers.

@@ -29,7 +29,12 @@ const LOG_CONTEXT = '[SshRemote]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	// A form the user filled in wrong, or a remote deleted in another window.
+	isExpectedError: (error) =>
+		error instanceof Error &&
+		/^(?:Invalid configuration|SSH remote not found): /.test(error.message),
+});
 
 /**
  * Dependencies required for SSH remote handler registration

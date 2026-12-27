@@ -3,6 +3,7 @@ import {
 	fetchWithBodyTimeout,
 	fetchWithTimeout,
 	isFetchTimeoutError,
+	isFetchUnreachableError,
 	DEFAULT_FETCH_TIMEOUT_MS,
 } from '../../../main/utils/fetchWithTimeout';
 
@@ -184,5 +185,14 @@ describe('isFetchTimeoutError', () => {
 	it('is true only for the DOMException this helper raises', () => {
 		expect(isFetchTimeoutError(new DOMException('too slow', 'TimeoutError'))).toBe(true);
 		expect(isFetchTimeoutError(new DOMException('cancelled', 'AbortError'))).toBe(false);
+	});
+});
+
+describe('isFetchUnreachableError', () => {
+	it('is true for a request that got no answer, and false for any other failure', () => {
+		expect(isFetchUnreachableError(new TypeError('fetch failed'))).toBe(true);
+		expect(isFetchUnreachableError(new DOMException('too slow', 'TimeoutError'))).toBe(true);
+		expect(isFetchUnreachableError(new TypeError('x is not a function'))).toBe(false);
+		expect(isFetchUnreachableError(new SyntaxError('Unexpected token <'))).toBe(false);
 	});
 });
