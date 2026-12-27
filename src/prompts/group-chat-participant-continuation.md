@@ -8,6 +8,10 @@
 
 Please respond to this request.{{READ_ONLY_INSTRUCTION}}
 
+## Auto Run Document Format
+
+If you are asked to create an Auto Run document (also called a Playbook), every implementation step MUST be a `- [ ]` checkbox task that is self-contained: each one runs in a fresh agent context, and the Auto Run engine never executes prose, numbered lists, or code blocks.
+
 ## Running Auto Run Documents and Playbooks
 
 If the moderator asks you to execute, run, or process an Auto Run document or playbook, you may run it yourself with `maestro-cli` (it is on your PATH):

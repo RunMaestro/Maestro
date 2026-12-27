@@ -51,7 +51,7 @@ export function RulesView({
 					className="flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md shrink-0 transition-colors"
 					style={{
 						backgroundColor: malformed ? theme.colors.border : theme.colors.accent,
-						color: malformed ? theme.colors.textDim : theme.colors.bgMain,
+						color: malformed ? theme.colors.textDim : theme.colors.accentForeground,
 						cursor: malformed ? 'not-allowed' : 'pointer',
 					}}
 				>

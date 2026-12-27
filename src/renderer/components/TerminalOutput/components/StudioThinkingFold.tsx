@@ -14,8 +14,8 @@ interface StudioThinkingFoldProps {
 	/** Optional elapsed thinking time in ms (shown as "Thought for 14s"). */
 	durationMs?: number;
 	inline?: boolean;
-	/** The full thinking block, used untouched when Studio is off. */
-	children: ReactNode;
+	/** The full thinking block (or lazy factory), used untouched when Studio is off. */
+	children: ReactNode | (() => ReactNode);
 }
 
 const THINKING_CLAMP_BLOCKS = 6;
@@ -96,7 +96,7 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 
 	const blocks = useMemo(() => (studio ? parseThinkingBlocks(text) : []), [studio, text]);
 
-	if (!studio) return <>{children}</>;
+	if (!studio) return <>{typeof children === 'function' ? children() : children}</>;
 
 	const visibleBlocks =
 		showAll || blocks.length <= THINKING_CLAMP_BLOCKS

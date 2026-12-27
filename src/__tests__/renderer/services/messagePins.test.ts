@@ -71,7 +71,8 @@ describe('messagePins service', () => {
 		);
 
 		expect(toggleMessagePin('agent-1', 'tab-1', reply)).toBe('unpinned');
-		expect(tab().pinnedMessages).toBeUndefined();
+		// Kept as an empty list, so a Federation client drops the pin too.
+		expect(tab().pinnedMessages).toEqual([]);
 		expect(setSessionPins()).toHaveBeenLastCalledWith('claude-code', '/project', 'prov-1', []);
 	});
 
@@ -96,7 +97,7 @@ describe('messagePins service', () => {
 		expect(summarizeTabPins(tab())[0]).toMatchObject({ label: 'Kickoff', renamed: true });
 
 		unpinMessage('agent-1', 'tab-1', pinId);
-		expect(tab().pinnedMessages).toBeUndefined();
+		expect(tab().pinnedMessages).toEqual([]);
 		expect(useUIStore.getState().messagePinsTabId).toBeNull();
 	});
 

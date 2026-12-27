@@ -28,6 +28,8 @@ import {
 	flushHostedAutoRunActivity,
 	startHostedAgentSync,
 } from '../../services/hostedAgentSync';
+import { noteHostSignInFailure } from '../../services/hostSignInFailure';
+import { startHostedShellFollowing } from '../../services/hostedShellCommand';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import {
 	followFederationStationLinks,
@@ -55,12 +57,17 @@ export function usePeerMirrorBridge(): void {
 
 		let disposed = false;
 		let pending: Array<MirrorPush | null> | null = [];
+		const applyMirrorPush = (push: MirrorPush) => {
+			usePeerMirrorStore.getState().applyPush(push);
+			// One window asks for the sign-in, the one that owns app-wide effects.
+			if (isLifecycleOwner) noteHostSignInFailure(push);
+		};
 		const offEvent = api.onEvent((push) => {
 			if (disposed) return;
 			// A hosted run's reasoning and tool calls are fed as they come; the store holds none.
 			if (feedHostedAutoRunActivity(push)) return;
 			if (pending) pending.push(push);
-			else usePeerMirrorStore.getState().applyPush(push);
+			else applyMirrorPush(push);
 		});
 		const offReset = api.onReset(() => {
 			if (disposed) return;
@@ -87,15 +94,16 @@ export function usePeerMirrorBridge(): void {
 			announcesRunEnds: isLifecycleOwner,
 			readOnlyProjection: !isLifecycleOwner,
 		});
+		const stopShellFollowing = startHostedShellFollowing();
 
 		let loadSeq = 0;
 		let activeAuthoritativeSeq = 0;
 		const replay = () => {
 			const queued = pending ?? [];
 			pending = null;
-			const { applyPush, reset } = usePeerMirrorStore.getState();
+			const { reset } = usePeerMirrorStore.getState();
 			for (const push of queued) {
-				if (push) applyPush(push);
+				if (push) applyMirrorPush(push);
 				else reset();
 			}
 		};
@@ -185,6 +193,7 @@ export function usePeerMirrorBridge(): void {
 			offStationLinks();
 			stopStationSync?.();
 			stopHostedSync();
+			stopShellFollowing();
 			clearHostReportRequests();
 			flushHostedAutoRunActivity();
 			useFederationAutoStore.getState().reset();

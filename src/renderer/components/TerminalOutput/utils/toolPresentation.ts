@@ -1170,6 +1170,24 @@ export function formatCompactDuration(ms: number): string {
 	});
 }
 
+type ToolState = NonNullable<NonNullable<LogEntry['metadata']>['toolState']>;
+
+/**
+ * Finished work of {@link describeToolRow}, by the tool state it was read from. A step gets a new
+ * state object when it changes, so a long turn describes only the step that did, and not every
+ * diff and file read before it. The descriptor holds counts and labels, never the diff itself.
+ */
+const describedToolStates = new WeakMap<ToolState, { text: string; row: ToolRowDescriptor }>();
+
+function describeToolLog(log: LogEntry): ToolRowDescriptor {
+	const state = log.metadata?.toolState;
+	const known = state && describedToolStates.get(state);
+	if (known && known.text === log.text) return known.row;
+	const row = describeToolRow(log.text, state?.input, state?.output, state?.status);
+	if (state) describedToolStates.set(state, { text: log.text, row });
+	return row;
+}
+
 /** Summarize an entire turn's activity (thinking + tool calls) for `StudioTurnActivityFold`. */
 export function summarizeTurnActivity(
 	logs: LogEntry[],
@@ -1198,12 +1216,7 @@ export function summarizeTurnActivity(
 		if (log.source !== 'tool') continue;
 		toolCount++;
 		const status = log.metadata?.toolState?.status;
-		const desc = describeToolRow(
-			log.text,
-			log.metadata?.toolState?.input,
-			log.metadata?.toolState?.output,
-			status
-		);
+		const desc = describeToolLog(log);
 		if (status === 'running') {
 			hasRunning = true;
 			runningLabel = desc.target ? `${desc.verb} ${desc.target}` : `${desc.verb}...`;

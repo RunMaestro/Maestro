@@ -90,6 +90,9 @@ export type { FontScaleControlProps } from './FontScaleControl';
 export { ScaleControl } from './ScaleControl';
 export type { ScaleControlProps } from './ScaleControl';
 
+export { CornerCountBadge } from './CornerCountBadge';
+export type { CornerCountBadgeProps } from './CornerCountBadge';
+
 export { GitChangeCounts } from './GitChangeCounts';
 export type { GitChangeCountsProps } from './GitChangeCounts';
 

@@ -24,6 +24,8 @@ import {
 	type TimelineEvent,
 	type TimelineSource,
 } from '../../timeline';
+import { mergeEntriesById } from '../../history';
+import type { HistoryEntry } from '../../types';
 import { execFileNoThrow } from '../launch/exec-file';
 import type { MaestroPaths } from '../paths/resolve';
 import { readRecentHistory } from './read-history';
@@ -59,6 +61,11 @@ export interface ReadTimelineInput extends SelectTimelineOptions {
 	 * is on, and never for the system prompt snapshot.
 	 */
 	computerHistory?: boolean;
+	/**
+	 * History the caller read elsewhere, by agent id: a hosted agent's, from its host. Merged with
+	 * the entries on this machine, which holds the ones from before the agent moved.
+	 */
+	hostHistory?: ReadonlyMap<string, readonly HistoryEntry[]>;
 	/** Defaults to a local `git` with a short timeout. */
 	runGit?: TimelineGitRunner;
 	now?: number;
@@ -111,6 +118,20 @@ function readCap(input: ReadTimelineInput): number {
 	return Math.max(READ_CAP_PER_SOURCE, input.tail ?? 0, input.perSourceTail ?? 0);
 }
 
+/** `local` plus the entries of `host` in the window that it does not hold, oldest first. */
+function withHostHistory(
+	local: HistoryEntry[],
+	host: readonly HistoryEntry[] | undefined,
+	sinceMs: number,
+	untilMs: number | undefined
+): HistoryEntry[] {
+	if (!host) return local;
+	const inWindow = host.filter(
+		(entry) => entry.timestamp >= sinceMs && (untilMs === undefined || entry.timestamp <= untilMs)
+	);
+	return mergeEntriesById(local, inWindow).sort((a, b) => a.timestamp - b.timestamp);
+}
+
 export async function readTimeline(input: ReadTimelineInput): Promise<ReadTimelineResult> {
 	const { paths, agents, sources, sinceMs, untilMs, grep } = input;
 	const now = input.now ?? Date.now();
@@ -130,7 +151,9 @@ export async function readTimeline(input: ReadTimelineInput): Promise<ReadTimeli
 					limit: grep ? undefined : cap,
 				}).then((entries) =>
 					newestMatching(
-						entries.map((entry) => historyEntryToTimelineEvent(entry, agent.id)),
+						withHostHistory(entries, input.hostHistory?.get(agent.id), sinceMs, untilMs).map(
+							(entry) => historyEntryToTimelineEvent(entry, agent.id)
+						),
 						grep,
 						cap
 					)

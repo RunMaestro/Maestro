@@ -48,6 +48,7 @@ export function RenameFileModal({
 			title={title}
 			priority={MODAL_PRIORITIES.RENAME_INSTANCE}
 			onClose={onClose}
+			portal
 			initialFocusRef={inputRef}
 			footer={
 				<ModalFooter

@@ -1273,9 +1273,9 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		};
 
 		// A hosted agent's tabs live on its host, so the wizard's tab is a host tab, as the tab
-		// `/wizard` runs in is: the wizard runs here over the record's SSH remote and hands its
-		// name and session to that host tab when it ends (`settleHostedWizardTab()`). A host that
-		// refuses the tab says so in a toast, and no wizard starts.
+		// `/wizard` runs in is: the conversation is kept in this window, each of its turns runs on
+		// the host (`hostedUnattendedTurn.ts`), and the wizard hands its name and session to that
+		// host tab when it ends (`settleHostedWizardTab()`). A host that refuses the tab says so in a toast, and no wizard starts.
 		if (hostedTargetOf(currentSession)) {
 			void startHostedConversation(currentSession, {
 				name: WIZARD_TAB_PLACEHOLDER_NAME,

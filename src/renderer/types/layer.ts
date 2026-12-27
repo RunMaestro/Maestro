@@ -13,7 +13,8 @@ export type LayerType = 'modal' | 'overlay';
 
 /**
  * Focus trap behavior modes
- * - strict: Focus must stay within the layer (Tab cycles back to first element)
+ * - strict: Focus must stay within the layer (Tab cycles back to first element).
+ *   The stack does this through the layer's `containerRef`
  * - lenient: Focus can escape but layer still captures keyboard events
  * - none: No focus trapping
  */
@@ -56,6 +57,9 @@ export interface BaseLayer {
 
 	/** Focus trapping behavior */
 	focusTrap: FocusTrapMode;
+
+	/** The element Tab stays inside while this is the top layer and the trap is 'strict' */
+	containerRef?: { readonly current: HTMLElement | null };
 
 	/** Optional ARIA label for accessibility */
 	ariaLabel?: string;

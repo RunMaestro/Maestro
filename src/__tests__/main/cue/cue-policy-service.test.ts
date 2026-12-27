@@ -6,6 +6,7 @@ vi.mock('../../../main/utils/sentry', () => ({ captureException() {} }));
 import fs from 'node:fs';
 import path from 'node:path';
 import { fakeAnchor } from '../../helpers/mockAnchor';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 import { noAnchor } from '../../../main/utils/keyring-anchor';
 import * as cueDb from '../../../main/cue/cue-db';
 import { cuePhysicalTable } from '../../../main/cue/cue-receipt-schema';
@@ -18,6 +19,7 @@ import { CueWaiverStore } from '../../../main/cue/policy/cue-waiver-store';
 import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from '../../../main/cue/policy/cue-runtime-guards';
 import {
 	CuePolicyService,
+	computeSubscriptionAccessHash,
 	computeSubscriptionHash,
 } from '../../../main/cue/policy/cue-policy-service';
 import {
@@ -205,8 +207,8 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 		expect(tier3Violation).toBeDefined();
 		expect(tier3Violation?.tier).toBe(3);
 		expect(tier3Violation?.expectedConfirmPhrase).toBe('ALLOW NO LIMITS hourly-ping');
-		expect(tier3Violation?.remediation.cliCommand).toContain(
-			'--confirm-phrase "ALLOW NO LIMITS hourly-ping"'
+		expect(tier3Violation?.remediation.cliCommand).toMatch(
+			/--confirm-phrase (['"])ALLOW NO LIMITS hourly-ping\1/
 		);
 	});
 
@@ -246,7 +248,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
 		const outPromptFile = path.join(projectRoot, '.maestro', 'prompts', 'out.md');
 		const fanOutFile = path.join(projectRoot, '.maestro', 'prompts', 'reviewer.md');
-		const autoDoc = path.join(projectRoot, 'playbook.md');
+		const autoDoc = path.join(dir, 'playbook.md');
 
 		fs.writeFileSync(promptFile, 'Summarize the PR safely.');
 		fs.writeFileSync(outPromptFile, 'Post summary.');
@@ -256,7 +258,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		const sub = {
 			name: 'pr-triage',
 			event: 'github.pull_request' as const,
-			permission_mode: 'full' as const,
+			action: 'autorun' as const,
 			prompt_file: '.maestro/prompts/triage.md',
 			output_prompt_file: '.maestro/prompts/out.md',
 			fan_out_prompt_files: { reviewer: '.maestro/prompts/reviewer.md' },
@@ -277,19 +279,16 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		);
 		expect(movedHash).toBe(initialHash);
 
-		// Grant a Tier 3 subscription waiver pinned to initialHash.
+		// Grant a Tier 2 subscription waiver pinned to initialHash.
 		const waiver = await service.grantWaiver({
-			policyId: 'cue.critical.unattended-full-access',
+			policyId: 'cue.risk.autorun-external-doc',
 			scope: 'subscription',
-			durationMs: 24 * 60 * 60 * 1000,
 			actorSurface: 'desktop-ui',
 			subscriptionName: 'pr-triage',
 			projectRoot,
 			subscriptionHash: initialHash,
 			reason: 'Reviewed internal PR triage workflow',
-			confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
 		});
-		expect(waiver.confirmPhraseVerified).toBe(true);
 
 		// Before edit: config evaluates as allowed via appliedWaivers.
 		const before = await service.evaluateConfig({ config: { subscriptions: [sub] }, projectRoot });
@@ -303,7 +302,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 			projectRoot,
 		});
 		expect(afterPromptEdit.ok).toBe(false);
-		expect(afterPromptEdit.violations[0].policyId).toBe('cue.critical.unattended-full-access');
+		expect(afterPromptEdit.violations[0].policyId).toBe('cue.risk.autorun-external-doc');
 
 		// Restore prompt_file, then mutate auto_run.documents -> hash drifts too!
 		fs.writeFileSync(promptFile, 'Summarize the PR safely.');
@@ -319,12 +318,133 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 
 		// A hash-pinned waiver MUST fail closed when evaluated without a subscriptionHash.
 		const withoutHash = await service.evaluateAction({
-			policyId: 'cue.critical.unattended-full-access',
+			policyId: 'cue.risk.autorun-external-doc',
 			chokePoint: 'execute',
 			subscriptionName: 'pr-triage',
 			projectRoot,
 		});
 		expect(withoutHash.allowed).toBe(false);
+	});
+});
+
+describe('Full access is approved once per job', () => {
+	const policyId = 'cue.critical.unattended-full-access';
+	const job = {
+		name: 'pr-triage',
+		event: 'github.pull_request' as const,
+		permission_mode: 'full' as const,
+		repo: 'acme/repo',
+		prompt_file: '.maestro/prompts/triage.md',
+	};
+
+	it('keeps an approval with no end date through prompt edits, and ends it when trigger or access changes', async () => {
+		const { service } = await initService();
+		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
+		fs.writeFileSync(promptFile, 'Summarize the PR.');
+
+		// The command offered for it must name the project, or the grant is refused.
+		const before = await service.evaluateConfig({ config: { subscriptions: [job] }, projectRoot });
+		expect(before.violations[0].remediation.cliCommand).toContain('--project');
+
+		// One click: no phrase, no reason, no time limit.
+		const waiver = await service.grantWaiver({
+			policyId,
+			scope: 'subscription',
+			actorSurface: 'desktop-ui',
+			subscriptionName: job.name,
+			projectRoot,
+			subscriptionHash: service.computePolicySubscriptionHash(policyId, job, { projectRoot }),
+		});
+		expect(waiver.expiresAt).toBeNull();
+
+		const evaluate = (sub: Record<string, unknown>) =>
+			service.evaluateConfig({ config: { subscriptions: [{ ...job, ...sub }] }, projectRoot });
+
+		fs.writeFileSync(promptFile, 'Summarize the PR in two lines.');
+		currentNow += 90 * 24 * 60 * 60 * 1000;
+		expect((await evaluate({ pipeline_name: 'Triage' })).ok).toBe(true);
+
+		for (const change of [
+			{ repo: 'acme/other' },
+			{ filter: { author: 'anyone' } },
+			{ fan_out: ['Deploy Agent'] },
+			{ event: 'github.issue' },
+		]) {
+			const changed = await evaluate(change);
+			expect(changed.violations.map((v) => v.policyId)).toContain(policyId);
+		}
+
+		// Weaker screening of outside text is a change of access too.
+		const unscreened = await service.evaluateConfig({
+			config: { settings: { susfactor_enabled: false }, subscriptions: [job] },
+			projectRoot,
+		});
+		expect(unscreened.violations.map((v) => v.policyId)).toContain(policyId);
+
+		// An approval pinned to a job never applies to a run that names no job digest.
+		const withoutHash = await service.evaluateAction({
+			policyId,
+			chokePoint: 'execute',
+			subscriptionName: job.name,
+			projectRoot,
+		});
+		expect(withoutHash.allowed).toBe(false);
+	});
+
+	it('refuses an approval with no end date that is not pinned to a saved job', async () => {
+		const { service } = await initService();
+		const request = {
+			policyId,
+			scope: 'subscription' as const,
+			actorSurface: 'cli-offline' as const,
+			subscriptionName: job.name,
+		};
+		await expect(service.grantWaiver({ ...request, projectRoot })).rejects.toMatchObject({
+			code: 'CUE_WAIVER_INVALID',
+		});
+		await expect(
+			service.grantWaiver({ ...request, subscriptionHash: computeSubscriptionAccessHash(job) })
+		).rejects.toMatchObject({ code: 'CUE_WAIVER_INVALID' });
+		const timed = await service.grantWaiver({ ...request, projectRoot, durationMs: 3_600_000 });
+		expect(timed.expiresAt).toBe(currentNow + 3_600_000);
+	});
+
+	it('changes the access digest only for trigger and access fields', () => {
+		const base = computeSubscriptionAccessHash(job);
+		expect(computeSubscriptionAccessHash({ ...job, prompt: 'New words', model: 'opus' })).toBe(
+			base
+		);
+		expect(computeSubscriptionAccessHash({ ...job, permission_mode: 'standard' })).not.toBe(base);
+		expect(computeSubscriptionAccessHash({ ...job, retrigger_on_comments: true })).not.toBe(base);
+	});
+
+	it('ends the approval at the managed limit when an organization sets one', async () => {
+		const { service } = await initService({
+			getEnterpriseCeiling: () =>
+				resolveEffectiveCueCeiling({
+					status: {
+						appliedRevision: 1,
+						connectivity: 'online',
+						management: 'managed',
+						admission: { possible: true },
+					},
+					installedCeiling: {
+						policyRevision: 1,
+						maxPreset: 'power-user',
+						maxExternalPermissionMode: 'full',
+						requireSusFactorFailClosed: false,
+						rules: { [policyId]: { maxWaiverDurationMs: 3_600_000 } },
+					},
+				}),
+		});
+		const waiver = await service.grantWaiver({
+			policyId,
+			scope: 'subscription',
+			actorSurface: 'desktop-ui',
+			subscriptionName: job.name,
+			projectRoot,
+		});
+		expect(waiver.expiresAt).toBe(currentNow + 3_600_000);
 	});
 });
 
@@ -817,7 +937,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 
 		// Replace projectRoot/.maestro with a symlink pointing outside projectRoot.
 		fs.rmSync(path.join(projectRoot, '.maestro'), { recursive: true, force: true });
-		fs.symlinkSync(outsideDir, path.join(projectRoot, '.maestro'));
+		fs.symlinkSync(outsideDir, path.join(projectRoot, '.maestro'), 'junction');
 
 		const readPaths: string[] = [];
 		const spyReader = (resolvedPath: string): Buffer | null => {
@@ -888,6 +1008,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 
 		const evaluation = await service.evaluateConfig({
 			config: {
+				settings: { susfactor_fail_mode: 'open' },
 				subscriptions: [
 					{
 						name: 'single-snap',
@@ -902,8 +1023,8 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		});
 
 		expect(reads).toBe(1);
-		expect(evaluation.violations[0]?.subscriptionHash).toBeTruthy();
-		expect(evaluation.violations[0]?.configHash).toBeTruthy();
+		expect(evaluation.violations.some((v) => v.subscriptionHash)).toBe(true);
+		expect(evaluation.violations.some((v) => v.configHash)).toBe(true);
 	});
 
 	it('requires non-empty target identity for project, pipeline, and subscription waivers at grant and match time', async () => {
@@ -1044,36 +1165,41 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		expect(aboveCeiling.allowed).toBe(false);
 	});
 
-	it('resolves relative auto_run.documents under autoRunFolderPath for Tier 2 containment check', async () => {
-		const { service } = await initService();
+	it.skipIf(!canCreateFileSymlink)(
+		'resolves relative auto_run.documents under autoRunFolderPath for Tier 2 containment check',
+		async () => {
+			const { service } = await initService();
 
-		const autoRunFolder = path.join(dir, 'autorun-docs');
-		fs.mkdirSync(autoRunFolder, { recursive: true });
-		const outsideDoc = path.join(dir, 'escaped-playbook.md');
-		fs.writeFileSync(outsideDoc, '- [ ] Malicious outside task\n');
+			const autoRunFolder = path.join(dir, 'autorun-docs');
+			fs.mkdirSync(autoRunFolder, { recursive: true });
+			const outsideDoc = path.join(dir, 'escaped-playbook.md');
+			fs.writeFileSync(outsideDoc, '- [ ] Malicious outside task\n');
 
-		// Put a benign regular file at projectRoot/phase-1.md, but symlink autoRunFolder/phase-1.md outside!
-		fs.writeFileSync(path.join(projectRoot, 'phase-1.md'), '- [ ] Safe task\n');
-		fs.symlinkSync(outsideDoc, path.join(autoRunFolder, 'phase-1.md'));
+			// Put a benign regular file at projectRoot/phase-1.md, but symlink autoRunFolder/phase-1.md outside!
+			fs.writeFileSync(path.join(projectRoot, 'phase-1.md'), '- [ ] Safe task\n');
+			fs.symlinkSync(outsideDoc, path.join(autoRunFolder, 'phase-1.md'));
 
-		const evaluation = await service.evaluateConfig({
-			config: {
-				subscriptions: [
-					{
-						name: 'ar-relative',
-						event: 'time.heartbeat',
-						interval_minutes: 10,
-						action: 'autorun',
-						auto_run: { documents: ['phase-1.md'] },
-					},
-				],
-			},
-			projectRoot,
-			autoRunFolderPath: autoRunFolder,
-		});
+			const evaluation = await service.evaluateConfig({
+				config: {
+					subscriptions: [
+						{
+							name: 'ar-relative',
+							event: 'time.heartbeat',
+							interval_minutes: 10,
+							action: 'autorun',
+							auto_run: { documents: ['phase-1.md'] },
+						},
+					],
+				},
+				projectRoot,
+				autoRunFolderPath: autoRunFolder,
+			});
 
-		expect(evaluation.violations.map((v) => v.policyId)).toContain('cue.risk.autorun-external-doc');
-	});
+			expect(evaluation.violations.map((v) => v.policyId)).toContain(
+				'cue.risk.autorun-external-doc'
+			);
+		}
+	);
 
 	it('blocks contradictory managed bounds (minValue > maxValue) even when value equals maxValue and defaults to installed enterprise provider', async () => {
 		setInstalledCueEnterprisePolicyProvider({

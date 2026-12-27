@@ -41,7 +41,9 @@ import {
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
 	dataviewGuestPartition,
+	dataviewJsGuestFailureText,
 	fromWireValue,
+	type DataviewJsGuestFailure,
 	type Literal,
 	type SandboxEvalOutcome,
 	type SandboxGuestMessage,
@@ -51,11 +53,9 @@ import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { logger } from '../../../utils/logger';
 import type { DataviewDocumentScope } from './DataviewDocumentContext';
 import {
-	dataviewJsGuestFailureText,
 	pushToGuest,
 	useDataviewJsGuestEvents,
 	useDataviewJsGuestLifecycle,
-	type DataviewJsGuestFailure,
 	type GuestRunBase,
 	type GuestWebviewElement,
 } from './dataviewJsGuestBridge';

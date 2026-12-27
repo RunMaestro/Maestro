@@ -68,6 +68,7 @@ import {
  */
 
 import { trackHeadlessAgentActivity } from '../../../../main/utils/headless-agent-activity';
+import { holdShellRunEnv } from '../../../../main/utils/shell-run-env';
 import * as os from 'os';
 import * as fsp from 'fs/promises';
 import { observePathRemote, type RemoteGrokLaunchIdentity } from '../../../../main/utils/remote-fs';
@@ -96,6 +97,7 @@ import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prob
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
 import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
 import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
+import { sampleProcessUsage } from '../../../../main/process-manager/utils/processUsage';
 import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
@@ -306,6 +308,10 @@ vi.mock('../../../../main/process-manager/utils/childProcessInfo', () => ({
 
 vi.mock('../../../../main/utils/remote-process-info', () => ({
 	getRemoteChildProcesses: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('../../../../main/process-manager/utils/processUsage', () => ({
+	sampleProcessUsage: vi.fn().mockResolvedValue(new Map()),
 }));
 
 // Mock the omp model catalog so the spawn handler's catalog prime can be
@@ -3120,6 +3126,30 @@ describe('process IPC handlers', () => {
 			expect(getChildProcesses).not.toHaveBeenCalled();
 		});
 
+		it('should add usage only when requested, and never for an SSH process', async () => {
+			const base = { toolType: 'claude-code', cwd: '/p', isTerminal: false, args: [] };
+			mockProcessManager.getAll.mockReturnValue([
+				{ ...base, sessionId: 'local', pid: 1 },
+				{ ...base, sessionId: 'remote', pid: 2, sshRemoteId: 'pve' },
+			]);
+			vi.mocked(sampleProcessUsage).mockResolvedValue(
+				new Map([[1, { cpuPercent: 5, memoryBytes: 10 }]])
+			);
+			const handler = handlers.get('process:getActiveProcesses');
+
+			await handler!({} as any);
+			expect(sampleProcessUsage).not.toHaveBeenCalled();
+
+			const result = await handler!({} as any, { includeUsage: true });
+			expect(sampleProcessUsage).toHaveBeenCalledWith([1]);
+			expect(result[0]).toMatchObject({ cpuPercent: 5, memoryBytes: 10 });
+			expect(result[1]).not.toHaveProperty('cpuPercent');
+
+			// The figures stay off the cached list that other callers share.
+			const plain = await handler!({} as any);
+			expect(plain[0]).not.toHaveProperty('cpuPercent');
+		});
+
 		it('should strip non-serializable properties from process objects', async () => {
 			const mockProcesses = [
 				{
@@ -3320,6 +3350,20 @@ describe('process IPC handlers', () => {
 			expect(mockProcessManager.runCommand).toHaveBeenCalledWith(...expectedArgs);
 			expect(result).toEqual(resolved);
 		});
+
+		it("adds the variables another computer sent for this run, over this computer's own", async () => {
+			setSettings({ shellEnvVars: { A: 'settings', B: 'settings' } });
+			mockProcessManager.runCommand.mockResolvedValue({ exitCode: 0 });
+			holdShellRunEnv('r1', { B: 'sender' });
+			const payload = { sessionId: 'session-1', command: 'env', cwd: '/test' };
+			for (const runId of ['r1', 'r2']) {
+				await handlers.get('process:runCommand')!({} as any, { ...payload, runId });
+			}
+			expect(mockProcessManager.runCommand.mock.calls.map((call) => call[4])).toEqual([
+				{ A: 'settings', B: 'sender' },
+				{ A: 'settings', B: 'settings' },
+			]);
+		});
 	});
 
 	describe('error handling', () => {
@@ -3347,6 +3391,7 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:spawnTerminalTab', () => {
+		const thisComputer = os.hostname().replace(/\.local$/i, '');
 		const mockSshRemoteForTerminal = {
 			id: 'remote-1',
 			name: 'Dev Server',
@@ -3403,6 +3448,26 @@ describe('process IPC handlers', () => {
 					await expect(start()).rejects.toThrow('unavailable');
 					expect(events.listenerCount('exit')).toBe(0);
 					expect(mockNoteSshExit).not.toHaveBeenCalled();
+				}
+			);
+			it.each([true, undefined])(
+				'keeps the env configured on this computer out of the shell when asked (%s)',
+				async (omitLocalEnv) => {
+					const settings = mockSettingsStore.get.getMockImplementation()!;
+					mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) =>
+						key === 'shellEnvVars' ? { MY_TOKEN: 'local' } : settings(key, fallback)
+					);
+					await handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId,
+						cwd: '',
+						sessionCustomEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						omitLocalEnv,
+					});
+					expect(mockProcessManager.spawn.mock.calls[0][0].shellEnvVars).toEqual({
+						...(omitLocalEnv ? {} : { MY_TOKEN: 'local' }),
+						CLAUDE_CONFIG_DIR: '/srv/.claude',
+					});
 				}
 			);
 			it('detaches after an unsuccessful PTY spawn without an exit event', async () => {
@@ -3465,6 +3530,28 @@ describe('process IPC handlers', () => {
 			});
 		});
 
+		// The login and install dialogs put a word before the agent id in their process ids.
+		it.each(['reauth-', 'install-', ''])(
+			'refuses the "%s" shell of an agent on a paired station',
+			async (prefix) => {
+				const session = (id: string, liftedTo?: unknown) => ({ id, name: id, liftedTo });
+				setSessions([
+					session('hosted-1', { peer: 'st', agentId: 'h1', at: 1, hostRemoteId: 'paired:st1' }),
+					session('local-1'),
+				]);
+				mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5000, success: true });
+				const spawnTab = (id: string) =>
+					handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId: `${prefix}${id}-terminal-x`,
+						cwd: '/local/project',
+					});
+
+				await expect(spawnTab('hosted-1')).rejects.toThrow('paired Zero-SSH');
+				expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+				await expect(spawnTab('local-1')).resolves.toMatchObject({ success: true });
+			}
+		);
+
 		it('should spawn local terminal when no SSH config is provided', async () => {
 			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5000, success: true });
 
@@ -3481,7 +3568,7 @@ describe('process IPC handlers', () => {
 				})
 			);
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
-			expect(result).toEqual({ pid: 5000, success: true });
+			expect(result).toEqual({ pid: 5000, success: true, computer: thisComputer });
 		});
 
 		// node-pty on Windows reports pid 0 until ConPTY connects. Returning that 0
@@ -3501,7 +3588,7 @@ describe('process IPC handlers', () => {
 				const handler = handlers.get('process:spawnTerminalTab');
 				const result = await handler!({} as any, spawnArgs);
 
-				expect(result).toEqual({ pid: 4321, success: true });
+				expect(result).toEqual({ pid: 4321, success: true, computer: thisComputer });
 				expect(proc.pid).toBe(4321);
 				expect(mockProcessManager.kill).not.toHaveBeenCalled();
 			});
@@ -3602,6 +3689,32 @@ describe('process IPC handlers', () => {
 			);
 		});
 
+		it('names the computer the shell is on: the remote, or this machine', async () => {
+			const { result } = await spawnSshTerminal();
+			expect(result.computer).toBe('Dev Server');
+
+			// Attached: the live terminal says where it is, not the agent's present config.
+			mockProcessManager.get.mockReturnValue({
+				terminalSshRemote: { ...mockSshRemoteForTerminal, name: 'Old Server' },
+			});
+			mockProcessManager.spawnTerminalTab.mockReturnValue({
+				pid: 5002,
+				success: true,
+				attached: true,
+			});
+			const local = {
+				sessionId: 'session-1-terminal-tab-2',
+				cwd: '/local/project',
+			};
+			const attached = await handlers.get('process:spawnTerminalTab')!({} as any, local);
+			expect(attached.computer).toBe('Old Server');
+
+			mockProcessManager.get.mockReturnValue(undefined);
+			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5003, success: true });
+			const here = await handlers.get('process:spawnTerminalTab')!({} as any, local);
+			expect(here.computer).toBe(thisComputer);
+		});
+
 		it('should spawn SSH session when sessionSshRemoteConfig is enabled', async () => {
 			const { result, spawnCall } = await spawnSshTerminal();
 			expect(spawnCall.command).toBe('ssh');
@@ -3626,7 +3739,7 @@ describe('process IPC handlers', () => {
 			expect(tIndex).toBeGreaterThanOrEqual(0);
 			expect(tIndex).toBeLessThan(hostIndex);
 			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
-			expect(result).toEqual({ pid: 5001, success: true });
+			expect(result).toEqual({ pid: 5001, success: true, computer: 'Dev Server' });
 		});
 
 		it.each([

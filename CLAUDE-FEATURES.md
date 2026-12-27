@@ -12,7 +12,7 @@ The Usage Dashboard (`src/renderer/components/UsageDashboard/`) provides analyti
 src/renderer/components/UsageDashboard/
 ├── UsageDashboardModal/         # Main modal folder: UsageDashboardModal.tsx, views/ (one per tab), hooks/, components/, constants.ts, sections.ts, types.ts
 │                                # Tabs in order: Overview, Agent Overview, Agents, Groups, Tokens, Activity, Auto Run (+ Cue when both Encore flags are on), Shortcuts;
-│                                # "Anthropic Usage" / "OpenAI Usage" appended when that provider has quota data (constants.ts, hooks/useUsageDashboardTabs.ts)
+│                                # "Provider Usage" appended when any provider has quota data (availableTabs.ts, quota/quotaSources.ts)
 ├── SummaryCards.tsx             # 14 metric cards (agents, open tabs, queries, queries/session, tokens, cost, time, peak hour, top agent, streak, best day, active days, image annotations) + conditional "Interactive vs Auto"
 ├── AgentOverviewCards.tsx       # Per-agent overview cards (Agents tab) + the fuzzy agent filter
 ├── AgentDetailModal.tsx         # Per-agent stats sub-modal, opened by clicking an agent card
@@ -37,7 +37,7 @@ src/renderer/components/UsageDashboard/
 ├── TokenStats.tsx               # Tokens tab; with TokenSpeedStats, TokenSpeedCards, TokenSeriesContext, useTokenUsage.ts
 ├── DelegationScoreCard.tsx      # Delegation analytics; with DelegationSplitBar, DelegationTrendChart
 ├── KeyboardStats.tsx            # Shortcuts tab; siblings WizardStats, ResilienceStats, PromptCadenceStats, PercentilesCard, ProviderTrendsChart
-├── ClaudePlanUsage.tsx          # Provider quota tabs (CodexPlanUsage.tsx); shared pieces in quota/
+├── ClaudePlanUsage.tsx          # One Provider Usage group (CodexPlanUsage.tsx, AntigravityPlanUsage.tsx); shared pieces in quota/
 ├── UsageDashboardFooter.tsx     # Footer summary (useFooterSummary.ts)
 ├── useDashboardResource.ts      # useCachedResource + debounced, per-table stats:updated refresh for dashboard panels
 ├── DashboardPanelState.tsx      # Shared loading / error / empty wrapper: a failed fetch shows an error, never "no data"

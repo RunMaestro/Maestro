@@ -156,6 +156,8 @@ const ACTION_FAILURE_TITLES: Record<PeerAgentActionKind, string> = {
 	'star-tab': 'Could not change the star',
 	'close-tab': 'Could not close the tab',
 	'delete-message': 'Message was not deleted',
+	// A `run` that fails says so on its card; only a Stop raises this.
+	'chat-shell': 'Could not stop the command',
 	'remove-queued': 'Could not remove the queued message',
 	'pause-queued': 'Could not hold or resume the queued message',
 	'merge-queued': 'Could not merge the queued message',
@@ -166,6 +168,7 @@ const ACTION_FAILURE_TITLES: Record<PeerAgentActionKind, string> = {
 	'side-question': 'Could not ask the side question',
 	consult: 'Could not consult the agent',
 	'consult-cancel': 'Could not stop the consult',
+	'agent-run': 'The host did not run the turn',
 	'closed-tabs': 'Could not read the closed tabs',
 	'reopen-tab': 'Could not reopen the tab',
 	'update-agent': 'Could not change the agent on its host',
@@ -300,13 +303,15 @@ export async function sendToMirroredTab(
 	overrides?: TurnOverrides,
 	images?: readonly string[],
 	held?: boolean,
-	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId'> = {},
+	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId' | 'originHost'> = {},
 	/**
 	 * Takes a refusal that sent nothing because the peer is not connected
 	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
 	 * retry. Answers null, as any refusal does.
 	 */
-	onHostUnavailable?: (message: string) => void
+	onHostUnavailable?: (message: string) => void,
+	/** Told why, beside the toast, for a caller that answers someone else (`maestro-cli dispatch`). */
+	onRefused?: (message: string) => void
 ): Promise<TurnSendReceipt | null> {
 	const clean = normalizeTurnOverrides(overrides);
 	const action: PeerAgentAction = {
@@ -319,12 +324,14 @@ export async function sendToMirroredTab(
 		...(agentText.agentContext ? { agentContext: agentText.agentContext } : {}),
 		...(agentText.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
+		...(agentText.originHost ? { originHost: agentText.originHost } : {}),
 	};
 	const answer = await callMirroredAgentAction(peerId, agentId, action);
 	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {
 		onHostUnavailable(answer.error);
 		return null;
 	}
+	if (!answer?.ok) onRefused?.(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON);
 	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'send' ? result.receipt : null;
 }

@@ -446,7 +446,7 @@ function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): 
 const INITIAL_VISIBLE_LOG_COUNT = 10;
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
-import { steerJoinsRunningTurn } from '../../utils/logEntries';
+import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntries';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
@@ -471,6 +471,7 @@ import {
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { useThisComputerName } from '../../services/thisComputer';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -788,6 +789,13 @@ export const TerminalOutput = memo(
 			for (const row of resolvePinnedRows(pinnedMessages, collapsedAll).values()) ids.add(row.id);
 			return ids;
 		}, [pinnedMessages, collapsedAll]);
+		// A conversation only this computer writes to names no one; once another computer sent a
+		// message, every message says where it came from.
+		const thisComputer = useThisComputerName();
+		const showSender = useMemo(
+			() => isSharedConversation(effectiveLogs, thisComputer),
+			[effectiveLogs, thisComputer]
+		);
 		const activeTabIdForPins = activeTab?.id;
 		const handleTogglePin = useCallback(
 			(log: LogEntry) => {
@@ -1707,6 +1715,7 @@ export const TerminalOutput = memo(
 											bionifyAlgorithm={globalBionifyAlgorithm}
 											userMessageAlignment={userMessageAlignment}
 											responseDurationMs={responseDurationByLogId.get(log.id)}
+											showSender={showSender}
 											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
 											// Codex's assistant directives are Codex's own emitting
 											// convention, so the same string from another provider is a

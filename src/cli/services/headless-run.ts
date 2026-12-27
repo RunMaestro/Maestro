@@ -3,11 +3,14 @@
 
 import type { ToolType } from '../../shared/types';
 import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
+import { hostedAgentsEnabled, hostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { buildShellCommand } from '../../shared/maestro-lib/launch/shell-escape';
 import { ExitCode } from '../exit-codes';
 import { formatError, formatInfo, formatRunEvent, type RunEvent } from '../output/formatter';
 import { emitError, type CompleteEvent } from '../output/jsonl';
 import { checkAgentBusy, waitForAgentAvailable } from './agent-busy';
 import { detectAgent } from './agent-spawner';
+import { readSettings } from './storage';
 import { installInterruptHandler } from '../utils/interrupt';
 
 /**
@@ -34,17 +37,59 @@ export interface RequireRunnableAgentOptions {
 	useJson?: boolean;
 	/** Include the "Use --wait to wait for availability." hint when busy. */
 	busyWaitHint?: boolean;
+	/** The command that runs the same thing on a hosted agent's host, named in the refusal. */
+	hostCommand?: string;
 }
 
 /**
- * Verify that the agent's provider is supported in CLI batch mode, its CLI
+ * Why a headless run of this agent cannot start here, or undefined when it can. A hosted agent's
+ * turns run on its host, and this command would run them from this process.
+ */
+export function hostedRunRefusal(
+	agent: { name: string; liftedTo?: unknown },
+	hostCommand?: string
+): string | undefined {
+	const pointer = hostedPointer(agent, () => hostedAgentsEnabled(readSettings()));
+	if (!pointer) return undefined;
+	return (
+		`Agent "${agent.name}" runs on its Federation host "${pointer.peer}", so this command does not run it from here.` +
+		(hostCommand ? ` Run it on the host, through the Maestro app: ${hostCommand}` : '')
+	);
+}
+
+/** The `auto-run --launch` command that runs these documents where the agent runs. */
+export function autoRunLaunchCommand(
+	agentId: string,
+	docs: string[],
+	options: {
+		loop?: boolean;
+		maxLoops?: number | string | null;
+		resetOnCompletion?: boolean;
+		prompt?: string;
+	} = {}
+): string {
+	return [
+		buildShellCommand('maestro-cli auto-run', docs),
+		`--agent ${agentId}`,
+		'--launch',
+		...(options.maxLoops ? [`--max-loops ${options.maxLoops}`] : options.loop ? ['--loop'] : []),
+		...(options.resetOnCompletion ? ['--reset-on-completion'] : []),
+		...(options.prompt?.trim() ? ['--prompt <your prompt>'] : []),
+	].join(' ');
+}
+
+/**
+ * Verify that the agent runs from this machine, its provider is supported in CLI batch mode, its CLI
  * binary is installed, and the agent is not currently busy (waiting if asked).
  */
 export async function requireRunnableAgent(
-	agent: { id: string; name: string; toolType: ToolType },
+	agent: { id: string; name: string; toolType: ToolType; liftedTo?: unknown },
 	options: RequireRunnableAgentOptions = {}
 ): Promise<void> {
 	const { useJson, wait, busyWaitHint } = options;
+
+	const hosted = hostedRunRefusal(agent, options.hostCommand);
+	if (hosted) failJsonl(hosted, 'AGENT_HOSTED', useJson);
 
 	const def = getAgentDefinition(agent.toolType);
 	if (!def) {

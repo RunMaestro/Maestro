@@ -220,7 +220,7 @@ describe('openUiSurface - usage dashboard tabs', () => {
 		const result = openUiSurface('usage-dashboard', 'cue');
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('The Cue tab of Usage Dashboard is turned off');
-		expect(openUiSurface('usage-dashboard', 'anthropic-usage').ok).toBe(false);
+		expect(openUiSurface('usage-dashboard', 'provider-usage').ok).toBe(false);
 		expect(selectModalOpen('usageDashboard')(useModalStore.getState())).toBe(false);
 	});
 
@@ -230,10 +230,10 @@ describe('openUiSurface - usage dashboard tabs', () => {
 		expect(useUIStore.getState().usageDashboardViewMode).toBe('cue');
 	});
 
-	it('loads the saved plan readings before it decides a quota tab is missing', async () => {
+	it('loads the saved plan readings before it decides the Provider Usage tab is missing', async () => {
 		const load = vi.fn(async () => {});
 		useClaudeUsageStore.setState({ refresh: load });
-		const result = await openUiSurfaceAndConfirm('usage-dashboard', 'anthropic-usage');
+		const result = await openUiSurfaceAndConfirm('usage-dashboard', 'provider-usage');
 		expect(load).toHaveBeenCalledOnce();
 		expect(result.error).toContain('no plan usage');
 	});

@@ -3,7 +3,8 @@ import { act, render, waitFor, cleanup } from '@testing-library/react';
 import { forwardRef, useEffect, useImperativeHandle } from 'react';
 import type { PaneRect, TerminalTab } from '../../../renderer/types';
 import { THEMES } from '../../../renderer/constants/themes';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
+import { isPairedStationSession } from '../../../shared/executionTarget';
 
 const { spawnPtyMock, xtermMountMock, writeTerminal, notifyToast } = vi.hoisted(() => ({
 	spawnPtyMock: vi.fn(async () => {}),
@@ -51,6 +52,7 @@ import {
 	TerminalView,
 	pickTerminalViewSessionSlice,
 } from '../../../renderer/components/TerminalView';
+import { useTabStore } from '../../../renderer/stores/tabStore';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 
 function makeTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
@@ -226,6 +228,90 @@ describe('TerminalView desktop AI-mode XTerminal & PTY deferral', () => {
 				expect.stringContaining('process exited (code 0)')
 			);
 			expect(notifyToast).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keeps the station pointer, so the spawn guard sees a paired agent', () => {
+		const session = createMockSession({ id: 'sess-1', ...pairedStationFields() });
+		expect(isPairedStationSession(pickTerminalViewSessionSlice(session))).toBe(true);
+	});
+
+	it.each([
+		// A slow dial, then a folder that is not on the host: old enough to miss the
+		// "exited immediately" window, so the tab used to close with no message at all.
+		['an SSH terminal whose shell never started', 30_000, 1, true],
+		['a shell that failed at once', 0, 127, undefined],
+	])('keeps %s, with the reason on screen', (_name, ageMs, exitCode, neverStarted) => {
+		vi.useFakeTimers();
+		const closeTerminalTab = vi.spyOn(useTabStore.getState(), 'closeTerminalTab');
+		let emitExit: ((...args: unknown[]) => void) | undefined;
+		vi.spyOn(window.maestro.process, 'onExit').mockImplementation(((callback: never) => {
+			emitExit = callback;
+			return () => {};
+		}) as never);
+		try {
+			writeTerminal.mockClear();
+			const tab = makeTab({ ptyInitialized: true, pid: 7, createdAt: Date.now() - ageMs });
+			const view = (value: TerminalTab) => (
+				<LayerStackProvider>
+					<TerminalView
+						theme={theme}
+						fontFamily="monospace"
+						isVisible
+						onTabStateChange={vi.fn()}
+						onTabPidChange={vi.fn()}
+						session={makeSlice([value])}
+					/>
+				</LayerStackProvider>
+			);
+			const { rerender } = render(view(tab));
+			emitExit!('sess-1-terminal-tab-1', exitCode, undefined, neverStarted);
+			rerender(view({ ...tab, state: 'exited', exitCode }));
+			act(() => vi.advanceTimersByTime(250));
+
+			expect(writeTerminal).toHaveBeenCalledWith(expect.stringContaining('did not start'));
+			expect(closeTerminalTab).not.toHaveBeenCalled();
+		} finally {
+			vi.restoreAllMocks();
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows why a shell could not start in the tab, and starts again after a deferred spawn', async () => {
+		type SpawnOptions = {
+			onSpawnFailure: (tabId: string, message: string) => void;
+			onSpawnDeferred: (tabId: string) => void;
+		};
+		const { findByTestId } = render(
+			<LayerStackProvider>
+				<TerminalView
+					session={makeSlice([makeTab()])}
+					theme={theme}
+					fontFamily="monospace"
+					isVisible
+					onTabStateChange={vi.fn()}
+					onTabPidChange={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+		await findByTestId('mock-xterm-sess-1-terminal-tab-1');
+		await waitFor(() => expect(spawnPtyMock).toHaveBeenCalled());
+		const options = (spawnPtyMock.mock.calls as unknown as [SpawnOptions][])[0][0];
+
+		vi.useFakeTimers();
+		try {
+			spawnPtyMock.mockClear();
+			act(() => options.onSpawnDeferred('tab-1'));
+			expect(writeTerminal).toHaveBeenCalledWith(expect.stringContaining('Waiting for'));
+			act(() => vi.advanceTimersByTime(1500));
+			expect(spawnPtyMock).toHaveBeenCalled();
+
+			act(() => options.onSpawnFailure('tab-1', 'Studio has no terminal.'));
+			expect(writeTerminal).toHaveBeenCalledWith(
+				expect.stringContaining('Studio has no terminal.')
+			);
 		} finally {
 			vi.useRealTimers();
 		}

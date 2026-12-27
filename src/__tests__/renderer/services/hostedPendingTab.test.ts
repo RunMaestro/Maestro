@@ -658,6 +658,29 @@ describe('New Tab while the link is down (R15)', () => {
 		const at = nextPendingHostTabRetryAt(useSessionStore.getState().sessions);
 		expect(at).toBeGreaterThanOrEqual(before + PENDING_HOST_TAB_RETRY_MS);
 		expect(at).toBeLessThanOrEqual(Date.now() + PENDING_HOST_TAB_RETRY_MS);
+
+		// While a retry is already in flight, do not return a past deadline that would spin a 1ms timer.
+		const pendingRetry = Promise.withResolvers<unknown>();
+		act$.mockReturnValueOnce(pendingRetry.promise);
+		const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(at! + 1);
+		try {
+			createPendingHostTabs(current());
+			expect(nextPendingHostTabRetryAt(useSessionStore.getState().sessions)).toBeUndefined();
+		} finally {
+			nowSpy.mockRestore();
+		}
+
+		// Its failure wakes the sync with the next deadline: a quiet host sends nothing that would.
+		const deadlines: Array<number | undefined> = [];
+		const off = usePeerMirrorStore.subscribe(() =>
+			deadlines.push(nextPendingHostTabRetryAt(useSessionStore.getState().sessions))
+		);
+		const failedFrom = Date.now();
+		pendingRetry.resolve({ ok: false, error: 'still busy' });
+		await flush();
+		off();
+		expect(deadlines.at(-1)).toBeGreaterThanOrEqual(failedFrom + PENDING_HOST_TAB_RETRY_MS);
+
 		hydrateHost(['t1'], 'lost');
 		expect(nextPendingHostTabRetryAt(useSessionStore.getState().sessions)).toBeUndefined();
 	});

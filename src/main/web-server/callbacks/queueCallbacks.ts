@@ -75,7 +75,8 @@ export function registerQueueCallbacks(
 			control?: PianolaQueueControl,
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
-			entryId?: string
+			entryId?: string,
+			originHost?: string
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
 				'enqueueCommand',
@@ -115,12 +116,13 @@ export function registerQueueCallbacks(
 							mentionRouting,
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
-							// overrides, and entry id follows agent-only text; a slot before a
-							// sent one is sent as undefined.
-							...(control || turnOverrides || agentText || entryId ? [control] : []),
-							...(turnOverrides || agentText || entryId ? [turnOverrides] : []),
-							...(agentText || entryId ? [agentText] : []),
-							...(entryId ? [entryId] : [])
+							// overrides, entry id follows agent-only text, and the sender's
+							// computer is last; a slot before a sent one is sent as undefined.
+							...(control || turnOverrides || agentText || entryId || originHost ? [control] : []),
+							...(turnOverrides || agentText || entryId || originHost ? [turnOverrides] : []),
+							...(agentText || entryId || originHost ? [agentText] : []),
+							...(entryId || originHost ? [entryId] : []),
+							...(originHost ? [originHost] : [])
 						),
 				}
 			),

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+	closestSupportedEffort,
 	describeEffortRejection,
 	getEffortRejection,
 	noteEffortRejection,
@@ -233,6 +234,18 @@ describe('noteEffortRejection', () => {
 		expect(getEffortRejection('codex', 'HIGH')).toEqual(original);
 		resetEffortRejections();
 		expect(getEffortRejection('grok', 'high')).toBeUndefined();
+	});
+});
+
+describe('closestSupportedEffort', () => {
+	it.each([
+		['xhigh', ['low', 'medium', 'high'], 'high'],
+		['minimal', ['low', 'medium', 'high'], 'low'],
+		['low', ['medium'], 'medium'],
+		['high', [], undefined],
+		['ultra', ['high', 'xhigh', 'max'], 'max'],
+	])('takes %s to the nearest of %j', (value, supported, expected) => {
+		expect(closestSupportedEffort({ value, supported })).toBe(expected);
 	});
 });
 

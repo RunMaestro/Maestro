@@ -234,6 +234,24 @@ describe('useMainKeyboardHandler', () => {
 		(window as any).maestro = originalMaestro;
 	});
 
+	it.each([
+		['goToHistory', 'history'],
+		['goToAutoRun', 'autorun'],
+	])('%s asks its view for the focus even when its tab is already active', (id, view) => {
+		const focusView = vi.fn();
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		result.current.keyboardHandlerRef.current = createMockContext({
+			isShortcut: (_e: KeyboardEvent, shortcutId: string) => shortcutId === id,
+			activeRightTab: view,
+			setRightPanelOpen: vi.fn(),
+			handleSetActiveRightTab: vi.fn(),
+			setActiveFocus: vi.fn(),
+			rightPanelRef: { current: { focusView } },
+		}) as never;
+		dispatchKey({ key: 'F8', cancelable: true });
+		expect(focusView).toHaveBeenCalledExactlyOnceWith(view);
+	});
+
 	describe('hook initialization', () => {
 		it('should return keyboardHandlerRef and showSessionJumpNumbers', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());

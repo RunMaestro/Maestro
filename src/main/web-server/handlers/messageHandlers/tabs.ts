@@ -34,6 +34,8 @@ import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTy
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
+import { bridgeGuardViolation } from '../bridgePathGuard';
+import { savedAgentRemoteId } from '../remoteSpawnEnv';
 import {
 	validateCallbackRequest,
 	armDispatchCallback,
@@ -423,6 +425,8 @@ export function handleOpenFileTab(
 	// Opt-in like `background`: only a literal 'queue' counts, so an absent
 	// field keeps today's open-and-play behaviour for every existing caller.
 	const mediaMode: MediaOpenMode = message.mediaMode === 'queue' ? 'queue' : 'play';
+	const heading = typeof message.heading === 'string' ? message.heading.trim() : '';
+	const headingField = heading ? { heading } : {};
 	logger.info(
 		`[Web] Received open_file_tab message: session=${sessionId}, filePath=${filePath}, background=${background}, switchToAgent=${switchToAgent}, mediaMode=${mediaMode}`,
 		LOG_CONTEXT
@@ -461,6 +465,16 @@ export function handleOpenFileTab(
 	// through path.resolve would glue it onto the agent's cwd.
 	const remoteMedia = isRemoteMediaUrl(filePath);
 	const resolved = remoteMedia ? filePath : path.resolve(path.resolve(session.cwd), filePath);
+	// The stores that hold credentials are the exception: the tab's content is
+	// readable over the bridge, so a browser may not open one here either.
+	const refusal =
+		client.cli === true || remoteMedia
+			? null
+			: bridgeGuardViolation('open_file_tab', [resolved, filePath, savedAgentRemoteId(sessionId)]);
+	if (refusal) {
+		sendErrorResult(refusal);
+		return;
+	}
 
 	invokeCallbackReply({
 		ctx,
@@ -469,7 +483,8 @@ export function handleOpenFileTab(
 		callbackKey: 'openFileTab',
 		notConfigured: 'File tab opening not configured',
 		replyType: 'open_file_tab_result',
-		invoke: (cb) => cb(sessionId, resolved, { background, switchToAgent, mediaMode }),
+		invoke: (cb) =>
+			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...headingField }),
 		formatReply: (success) => ({
 			success,
 			sessionId,
@@ -477,6 +492,7 @@ export function handleOpenFileTab(
 			background,
 			switchToAgent,
 			mediaMode,
+			...headingField,
 		}),
 		errorMode: 'typed',
 		typedFailureExtra: { sessionId },
@@ -876,6 +892,7 @@ export async function handleOpenTerminalTab(
 		formatReply: (result) => ({
 			success: result.success,
 			tabId: result.tabId,
+			...(result.error && { error: result.error }),
 			sessionId,
 			background,
 		}),

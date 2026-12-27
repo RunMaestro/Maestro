@@ -16,6 +16,7 @@ import {
 } from '../../../shared/plugins/mcp-agent-config';
 import * as pathProber from '../../../main/agents/path-prober';
 import * as runIdentity from '../../../main/plugins/plugin-tool-run-identity';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 import { isAgentBusy } from '../../../main/utils/agent-busy';
 import { captureException } from '../../../main/utils/sentry';
 
@@ -775,6 +776,45 @@ describe('plugin headless agent runner', () => {
 });
 
 describe('headless activity is live process evidence', () => {
+	it('runs a hosted agent on its host and starts no provider here', async () => {
+		const runTurn = vi
+			.fn()
+			.mockResolvedValueOnce({ status: 'completed', answer: 'done', agentSessionId: 's1' })
+			.mockResolvedValueOnce({ status: 'failed', error: 'box is offline', started: false });
+		installHostedLaunchGuard({
+			sessions: () => [{ id: agent.id, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }],
+			hostedEnabled: () => true,
+			runTurn,
+		});
+		const spawn = vi.fn<PluginHeadlessRunnerDeps['spawn']>();
+		const run = createPluginHeadlessAgentRunner({
+			getAgent: () => ({ ...agent, sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }),
+			detectAgent: async () => ({ available: true }),
+			hasPluginTools: () => false,
+			spawn,
+			prepareSystemPrompt: async () => undefined,
+			issueRunToken: vi.fn(),
+			revokeRunToken: vi.fn(),
+			cliScriptPath: () => '/cli.js',
+			audit: vi.fn(),
+		});
+		try {
+			await expect(run(agent.id, 'hello')).resolves.toMatchObject({
+				success: true,
+				response: 'done',
+				sessionId: 's1',
+			});
+			await expect(run(agent.id, 'hello')).resolves.toMatchObject({
+				success: false,
+				executionStarted: false,
+				error: 'box is offline',
+			});
+			expect(spawn).not.toHaveBeenCalled();
+		} finally {
+			installHostedLaunchGuard(null);
+		}
+	});
+
 	it('counts parallel Relay turns independently without touching desktop tabs', async () => {
 		const liveDesktop = new Set<string>();
 		const probe = { get: (id: string) => (liveDesktop.has(id) ? {} : undefined) };

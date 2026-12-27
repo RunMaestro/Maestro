@@ -78,9 +78,15 @@
 			}
 			ul.contains-task-list {
 				padding-left: 1.2em;
+			}
+			/* On the item, not the list: a plain item beside a task in markdown keeps its marker. */
+			li.task-list-item,
+			li.task-list-basic-item {
 				list-style: none;
 			}
-			li.task-list-item > input[type='checkbox'] {
+			/* A loose markdown list puts the box in the item's first paragraph. */
+			li.task-list-item > input[type='checkbox'],
+			li.task-list-item > p > input[type='checkbox'] {
 				margin: 0 0.4em 0 -1.2em;
 				vertical-align: middle;
 			}

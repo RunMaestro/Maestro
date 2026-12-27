@@ -74,6 +74,7 @@ import {
 	findGroupPaneForTab,
 	findGroupPaneForAiTab,
 } from './groupFocus';
+import { sentFromFields } from '../../services/thisComputer';
 
 // Both live in unifiedTabOrderUtils so terminalTabHelpers can reach them without a
 // circular import; re-exported here because tabHelpers is where callers look for
@@ -765,6 +766,20 @@ export function aiTabPassesUnreadFilter(
 }
 
 /**
+ * The one state a tab LIST row shows for an AI tab. Running wins over unread
+ * (the reply is still arriving, the same rule the tab strip follows), and unread
+ * wins over active, so a tab the user marked unread shows it even while open.
+ */
+export function aiTabRowStatus(
+	tab: Pick<AITab, 'state' | 'hasUnread'>,
+	isActive: boolean
+): 'busy' | 'unread' | 'active' | null {
+	if (tab.state === 'busy') return 'busy';
+	if (tab.hasUnread) return 'unread';
+	return isActive ? 'active' : null;
+}
+
+/**
  * True when any AI tab tiled into `group` passes the unread filter. Walks the
  * group's layout leaves and applies {@link aiTabPassesUnreadFilter} to each AI
  * member (non-AI panes have no unread state and never keep the group visible). Used
@@ -1068,6 +1083,7 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			source: 'user',
 			text: item.text ?? '',
 			images: item.images,
+			...sentFromFields(item.originHost),
 			// Stamped so a dispatch that throws before spawning can take this card
 			// back out again - the prompt never reached a model, and leaving the
 			// card behind makes the re-dispatch look like the user sent it twice.

@@ -10,8 +10,7 @@ interface UseUsageDashboardTabsOptions extends UsageDashboardTabAvailability {
 
 export function useUsageDashboardTabs({
 	cueTabEnabled,
-	hasAnthropicUsageDetails,
-	hasCodexUsageDetails,
+	hasProviderUsage,
 	contentRef,
 	onViewModeChanged,
 }: UseUsageDashboardTabsOptions) {
@@ -23,9 +22,8 @@ export function useUsageDashboardTabs({
 	viewModeRef.current = viewMode;
 
 	const viewModeTabs = useMemo(
-		() =>
-			buildUsageDashboardTabs({ cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails }),
-		[cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails]
+		() => buildUsageDashboardTabs({ cueTabEnabled, hasProviderUsage }),
+		[cueTabEnabled, hasProviderUsage]
 	);
 
 	const switchViewMode = useCallback(

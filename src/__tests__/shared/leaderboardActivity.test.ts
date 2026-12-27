@@ -4,6 +4,7 @@ import {
 	LEADERBOARD_TOKEN_ACCOUNTING_VERSION,
 	LEADERBOARD_WEEK_MS,
 	leaderboardActivityWeeks,
+	leaderboardPeaks,
 	leaderboardTokenUsage,
 	type AgentTypeTokenTotals,
 } from '../../shared/leaderboardActivity';
@@ -128,6 +129,43 @@ describe('leaderboardActivityWeeks', () => {
 				week(HOUR, 2 * HOUR, 2),
 			])
 		).toEqual([week(HOUR, 2 * HOUR, 2)]);
+	});
+});
+
+describe('leaderboardPeaks', () => {
+	const noTokens = { maxOutputTokensPerHour: 0, maxTokensPerHour: 0 };
+	const noDelegation = { maxDelegatedMsPerDay: 0, maxDelegationsPerDay: 0 };
+
+	it('sends whole numbers and every stored high-water mark', () => {
+		expect(
+			leaderboardPeaks(
+				{ maxOutputTokensPerHour: 10.6, maxTokensPerHour: 99.2 },
+				{ maxDelegatedMsPerDay: 5_000, maxDelegationsPerDay: 3 },
+				{ maxSimultaneousQueries: 7 }
+			)
+		).toEqual({
+			maxOutputTokensPerHour: 11,
+			maxTokensPerHour: 99,
+			maxDelegatedMsPerDay: 5_000,
+			maxDelegationsPerDay: 3,
+			maxAgents: 0,
+			maxDefinedAgents: 0,
+			maxSimultaneousAutoRuns: 0,
+			maxSimultaneousQueries: 7,
+			maxQueueDepth: 0,
+		});
+	});
+
+	it('reads a bad figure as zero, keeping the rest', () => {
+		expect(
+			leaderboardPeaks({ maxOutputTokensPerHour: Number.NaN, maxTokensPerHour: 50 }, noDelegation, {
+				maxQueueDepth: -4,
+			})
+		).toMatchObject({ maxOutputTokensPerHour: 0, maxTokensPerHour: 50, maxQueueDepth: 0 });
+	});
+
+	it('returns null when no record was ever set', () => {
+		expect(leaderboardPeaks(noTokens, noDelegation, undefined)).toBeNull();
 	});
 });
 

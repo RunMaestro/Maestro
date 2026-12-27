@@ -124,6 +124,8 @@ export interface WebClientMessage {
 	switchToAgent?: boolean;
 	/** open_file_tab only: `'queue'` adds audio/video to the player paused. */
 	mediaMode?: MediaOpenMode;
+	/** open_file_tab only: the markdown heading to land on, as text or slug. */
+	heading?: string;
 	[key: string]: unknown;
 }
 
@@ -268,7 +270,7 @@ export interface MessageHandlerCallbacks {
 			inputRequired?: boolean;
 		},
 		options?: { background?: boolean }
-	) => Promise<{ success: boolean; tabId?: string }>;
+	) => Promise<{ success: boolean; tabId?: string; error?: string }>;
 	writeTerminalTab: (
 		sessionId: string,
 		payload: { tabRef?: string; data: string }
@@ -307,7 +309,9 @@ export interface MessageHandlerCallbacks {
 		turnOverrides?: import('../../../../shared/maestro-lib/client/types').TurnOverrides,
 		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
-		entryId?: string
+		entryId?: string,
+		/** The computer the person sent it from (`TurnInput.originHost`). */
+		originHost?: string
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
 	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;
@@ -482,7 +486,8 @@ export interface MessageHandlerCallbacks {
 	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 	groupChatWorkflow?: (
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	) => Promise<GroupChatWorkflowActionResult>;
 	tabContextOp: TabContextOpCallback;
 	createGist: (

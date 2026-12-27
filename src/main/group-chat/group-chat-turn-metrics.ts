@@ -21,6 +21,7 @@ import {
 	type GroupChatTurnMeasurement,
 } from '../../shared/maestro-lib/groupchat/turn-metrics';
 import type { UsageStats } from '../../shared/types';
+import type { AgentModelRef } from '../../shared/usageStats';
 import { recordActivityCounter } from '../stats/record-activity';
 
 export { resolveGroupChatTurnKey, GROUP_CHAT_MODERATOR_NAME };
@@ -34,8 +35,13 @@ export const desktopTurnMetrics = createGroupChatTurnMetrics({
 });
 
 /** Start measuring a turn. Called from the single spawn choke point. */
-export function beginGroupChatTurn(sessionId: string): void {
-	desktopTurnMetrics.begin(sessionId);
+export function beginGroupChatTurn(sessionId: string, agent?: AgentModelRef): void {
+	desktopTurnMetrics.begin(sessionId, agent);
+}
+
+/** Provider running this session's turn, for reading its usage events. */
+export function getGroupChatTurnAgentType(sessionId: string): string | undefined {
+	return desktopTurnMetrics.agentTypeOf(sessionId);
 }
 
 /** Fold one usage event into the turn's running total. */

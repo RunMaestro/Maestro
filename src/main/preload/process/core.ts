@@ -53,6 +53,8 @@ export interface RunCommandConfig {
 	cwd: string;
 	shell?: string;
 	sessionSshRemoteConfig?: SessionSshRemoteConfig;
+	/** The run's card id: main adds the variables another computer sent for that run, if any. */
+	runId?: string;
 }
 
 /**
@@ -87,6 +89,10 @@ export interface ActiveProcess {
 	unsentAnswer?: string;
 	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
 	outlivesQuit?: boolean;
+	/** CPU of the process and its descendants; 100 is one core. Needs `includeUsage`. */
+	cpuPercent?: number;
+	/** Resident memory of the process and its descendants. Needs `includeUsage`. */
+	memoryBytes?: number;
 }
 
 /**
@@ -260,6 +266,8 @@ export function createProcessCoreApi() {
 			shellEnvVars?: Record<string, string>;
 			toolType?: string;
 			sessionCustomEnvVars?: Record<string, string>;
+			/** Leave out the env configured on this computer (global and per provider). */
+			omitLocalEnv?: boolean;
 			cols?: number;
 			rows?: number;
 			sessionSshRemoteConfig?: {
@@ -267,8 +275,14 @@ export function createProcessCoreApi() {
 				remoteId: string | null;
 				workingDirOverride?: string;
 			};
-		}): Promise<{ pid: number; success: boolean; attached?: boolean; error?: string }> =>
-			ipcRenderer.invoke('process:spawnTerminalTab', config),
+		}): Promise<{
+			pid: number;
+			success: boolean;
+			attached?: boolean;
+			error?: string;
+			/** The computer the shell is on, by name. */
+			computer?: string;
+		}> => ipcRenderer.invoke('process:spawnTerminalTab', config),
 
 		/**
 		 * Write data to a process stdin
@@ -345,6 +359,7 @@ export function createProcessCoreApi() {
 			bypassCache?: boolean;
 			/** For SSH terminals, ask the remote what the shell runs (fresh, one ssh call each). */
 			includeRemoteTerminalWork?: boolean;
+			includeUsage?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')
@@ -371,9 +386,11 @@ export function createProcessCoreApi() {
 		/**
 		 * Subscribe to process exit events.
 		 * `signal` is present only when the process was killed by a signal.
+		 * `neverStarted` is true only for an SSH terminal whose remote shell never started.
 		 */
-		onExit: (callback: (sessionId: string, code: number, signal?: number) => void): (() => void) =>
-			subscribeIpc('process:exit', callback),
+		onExit: (
+			callback: (sessionId: string, code: number, signal?: number, neverStarted?: boolean) => void
+		): (() => void) => subscribeIpc('process:exit', callback),
 
 		/**
 		 * Subscribe to Claude Code permission-relay requests (standard mode).

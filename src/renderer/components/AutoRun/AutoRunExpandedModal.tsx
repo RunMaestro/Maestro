@@ -39,6 +39,7 @@ import {
 	AutoRunOverallProgress,
 } from './AutoRunRunProgress';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
+import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
 
 interface AutoRunExpandedModalProps {
 	theme: Theme;
@@ -58,7 +59,7 @@ interface AutoRunExpandedModalProps {
 	// Project context for markdown file links (see AutoRunProps).
 	projectFileTree?: FileNode[];
 	projectRoot?: string;
-	onOpenProjectFile?: (path: string, options?: { openInNewTab?: boolean }) => void;
+	onOpenProjectFile?: (path: string, options?: FileLinkClickOptions) => void;
 	content: string;
 	onContentChange: (content: string) => void;
 	contentVersion?: number;
@@ -206,10 +207,10 @@ export function AutoRunExpandedModal({
 
 	// Save handler
 	const handleSave = useCallback(async () => {
-		if (autoRunRef.current) {
-			await autoRunRef.current.save();
-			setIsDirty(false);
-		}
+		if (!autoRunRef.current) return false;
+		const saved = await autoRunRef.current.save();
+		if (saved) setIsDirty(false);
+		return saved;
 	}, []);
 
 	// Revert handler
@@ -240,9 +241,15 @@ export function AutoRunExpandedModal({
 		onClose();
 	}, [handleRevert, onClose]);
 
-	useModalLayer(MODAL_PRIORITIES.AUTORUN_EXPANDED, undefined, () => {
-		handleCloseRef.current();
-	});
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(
+		MODAL_PRIORITIES.AUTORUN_EXPANDED,
+		undefined,
+		() => {
+			handleCloseRef.current();
+		},
+		{ containerRef: cardRef }
+	);
 
 	// Focus the AutoRun component on mount
 	useEffect(() => {
@@ -339,6 +346,7 @@ export function AutoRunExpandedModal({
 		resizeKey: 'auto-run-expanded',
 		defaultSize: { width: 960, height: 720 },
 		minSize: { width: 680, height: 460 },
+		externalRef: cardRef,
 	});
 
 	return createPortal(
@@ -499,11 +507,10 @@ export function AutoRunExpandedModal({
 							</button>
 						) : (
 							<button
-								onClick={() => {
-									// Save before opening batch runner if dirty
-									if (isDirty) {
-										handleSave();
-									}
+								onClick={async () => {
+									// The run reads the file, so text that did not reach it must not
+									// start one. Ask the editor itself: `isDirty` here is polled.
+									if (autoRunRef.current?.isDirty() && !(await handleSave())) return;
 									onOpenBatchRunner?.();
 								}}
 								disabled={isAgentBusy}

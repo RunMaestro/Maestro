@@ -15,6 +15,7 @@ import {
 	createSymphonyStats,
 	execFail,
 	execOk,
+	fileMissingError,
 	makeGitHubRawIssue,
 	mockGitHubJson,
 	readWrittenState,
@@ -32,15 +33,18 @@ vi.mock('electron', async () =>
 );
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', () => {
+	const mocked = {
 		readFile: vi.fn(),
 		writeFile: vi.fn(),
+		rename: vi.fn(),
+		unlink: vi.fn(),
 		mkdir: vi.fn(),
 		rm: vi.fn(),
 		access: vi.fn(),
-	},
-}));
+	};
+	return { ...mocked, default: mocked };
+});
 
 // Mock execFileNoThrow
 vi.mock('../../../../main/utils/execFile', () => ({
@@ -96,6 +100,8 @@ describe('Symphony IPC handlers', () => {
 		// Default mock for fs operations
 		vi.mocked(fs.mkdir).mockResolvedValue(undefined);
 		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+		vi.mocked(fs.unlink).mockResolvedValue(undefined);
 
 		// Default: no fork needed (user has push access)
 		vi.mocked(ensureForkSetup).mockResolvedValue({ isFork: false });
@@ -166,7 +172,7 @@ describe('Symphony IPC handlers', () => {
 
 		it('should accept valid repository names through handlers', async () => {
 			// Test via the startContribution handler which sanitizes repo names
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 			vi.mocked(execFileNoThrow).mockResolvedValue(execOk());
 
 			const handler = handlers.get('symphony:startContribution');
@@ -175,6 +181,44 @@ describe('Symphony IPC handlers', () => {
 	});
 
 	describe('validateGitHubUrl', () => {
+		it.each([
+			['a www address', 'https://www.github.com/owner/repo'],
+			['a trailing slash', 'https://github.com/owner/repo/'],
+			['an upper-case host', 'HTTPS://GitHub.com/owner/repo'],
+		])('gives git the address it checked, for %s', async (_label, repoUrl) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue(execOk());
+
+			const result = await ipc.invoke('symphony:cloneRepo', { repoUrl, localPath: '/tmp/repo' });
+
+			expect(result.success).toBe(true);
+			expect(execFileNoThrow).toHaveBeenCalledWith('git', [
+				'clone',
+				'--depth=1',
+				'https://github.com/owner/repo',
+				'/tmp/repo',
+			]);
+		});
+
+		it.each([
+			['a backslash', 'https://github.com\\@example.com/repo'],
+			['a user name', 'https://user@github.com/owner/repo'],
+			['a password', 'https://user:secret@github.com/owner/repo'],
+			['a port', 'https://github.com:8443/owner/repo'],
+			['a line break', 'https://github.com/owner/re\npo'],
+			['a space around it', ' https://github.com/owner/repo'],
+			['a query', 'https://github.com/owner/repo?x=1'],
+			['a fragment', 'https://github.com/owner/repo#x'],
+			['more than owner and repository', 'https://github.com/owner/repo/tree/main'],
+			['an owner GitHub does not allow', 'https://github.com/-owner/repo'],
+		])('never clones an address with %s', async (_label, repoUrl) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue(execOk());
+
+			const result = await ipc.invoke('symphony:cloneRepo', { repoUrl, localPath: '/tmp/repo' });
+
+			expect(result.success).toBe(false);
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
 		it.each<[string, string, boolean, string?]>([
 			['accepts valid HTTPS github.com URLs', 'https://github.com/owner/repo', true],
 			['rejects HTTP protocol', 'http://github.com/owner/repo', false, 'HTTPS'],
@@ -186,6 +230,19 @@ describe('Symphony IPC handlers', () => {
 				'Invalid repository path',
 			],
 			['rejects invalid URL formats', 'not-a-valid-url', false, 'Invalid URL'],
+			[
+				'rejects a path that climbs with ..',
+				'https://github.com/../../../etc/passwd',
+				false,
+				'Invalid repository path',
+			],
+			[
+				'rejects an encoded .. in the path',
+				'https://github.com/owner/repo/%2E%2e/other',
+				false,
+				'Invalid repository path',
+			],
+			['accepts dots inside a name', 'https://github.com/owner/repo..name', true],
 			['accepts www.github.com URLs', 'https://www.github.com/owner/repo', true],
 		])('%s', async (_label, repoUrl, expectedSuccess, expectedErr) => {
 			if (expectedSuccess) {
@@ -319,7 +376,7 @@ describe('Symphony IPC handlers', () => {
 
 	describe('parseDocumentPaths (via symphony:getIssues)', () => {
 		beforeEach(() => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 		});
 
 		const fetchParsedDocs = async (body: string) => {
@@ -432,7 +489,7 @@ describe('Symphony IPC handlers', () => {
 	describe('generateContributionId', () => {
 		it('should return string starting with contrib_', async () => {
 			// We test this indirectly through the registerActive handler
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			const result = await ipc.invoke('symphony:registerActive', {
 				contributionId: 'contrib_abc123_xyz',
@@ -646,7 +703,7 @@ describe('Symphony IPC handlers', () => {
 		});
 
 		it('should update cache after fresh fetch', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			const freshRegistry = { repositories: [{ slug: 'new/repo' }] };
 			mockFetch.mockResolvedValue(mockGitHubJson(freshRegistry));
@@ -662,7 +719,7 @@ describe('Symphony IPC handlers', () => {
 		});
 
 		it('should handle network errors gracefully', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			mockFetch.mockRejectedValue(new Error('Network error'));
 
@@ -764,8 +821,72 @@ describe('Symphony IPC handlers', () => {
 			expect(result.fromCache).toBe(false);
 		});
 
+		it('leaves out the pull requests GitHub lists among the issues', async () => {
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
+			const listed = (number: number, extra = {}) => ({
+				number,
+				title: `Item ${number}`,
+				body: '',
+				url: `https://api.github.com/repos/owner/repo/issues/${number}`,
+				html_url: `https://github.com/owner/repo/issues/${number}`,
+				user: { login: 'user' },
+				created_at: '2024-01-01',
+				updated_at: '2024-01-01',
+				...extra,
+			});
+			mockFetch
+				.mockResolvedValueOnce(
+					mockGitHubJson([listed(1), listed(2, { pull_request: { url: 'x' } })])
+				)
+				.mockResolvedValueOnce(mockGitHubJson([]));
+
+			const result = await ipc.invoke('symphony:getIssues', 'owner/repo', false);
+			expect(result.issues.map((issue: { number: number }) => issue.number)).toEqual([1]);
+		});
+
+		it('reads every page of the issue list', async () => {
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
+			const listed = (number: number) => ({
+				number,
+				title: `Item ${number}`,
+				body: '',
+				url: `https://api.github.com/repos/owner/repo/issues/${number}`,
+				html_url: `https://github.com/owner/repo/issues/${number}`,
+				user: { login: 'user' },
+				created_at: '2024-01-01',
+				updated_at: '2024-01-01',
+			});
+			mockFetch
+				.mockResolvedValueOnce(
+					mockGitHubJson(Array.from({ length: 100 }, (_unused, i) => listed(i + 1)))
+				)
+				// An issue opened meanwhile, so the last one of page 1 comes back on page 2.
+				.mockResolvedValueOnce(mockGitHubJson([listed(100), listed(101)]))
+				.mockResolvedValueOnce(
+					mockGitHubJson([
+						{
+							number: 500,
+							title: 'Fix two issues',
+							body: 'fixes #2, fixes #101',
+							html_url: 'https://github.com/owner/repo/pull/500',
+							user: { login: 'dev' },
+							draft: false,
+						},
+					])
+				);
+
+			const result = await ipc.invoke('symphony:getIssues', 'owner/repo', false);
+			expect(result.issues).toHaveLength(101);
+			expect(result.issues[100].number).toBe(101);
+			// A PR that refers to several issues claims each of them, on any page.
+			const claimed = result.issues.filter(
+				(issue: { status: string }) => issue.status === 'in_progress'
+			);
+			expect(claimed.map((issue: { number: number }) => issue.number)).toEqual([2, 101]);
+		});
+
 		it('should update cache after fresh fetch', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			const freshIssues = [
 				{
@@ -792,7 +913,7 @@ describe('Symphony IPC handlers', () => {
 		});
 
 		it('should handle GitHub API errors gracefully', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			mockFetch.mockResolvedValue({ ok: false, status: 403 });
 
@@ -823,7 +944,7 @@ describe('Symphony IPC handlers', () => {
 
 	describe('symphony:getState', () => {
 		it('should return default state when no state file exists', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			const result = await ipc.invoke('symphony:getState');
 
@@ -1080,7 +1201,7 @@ describe('Symphony IPC handlers', () => {
 
 	describe('symphony:getStats', () => {
 		it('should return default stats for new users', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 			const result = await ipc.invoke('symphony:getStats');
 
@@ -1386,7 +1507,7 @@ describe('Symphony IPC handlers', () => {
 		describe('repository operations', () => {
 			it('should clone repository to sanitized local path', async () => {
 				// Reset fs.readFile to reject (no existing state)
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') {
 						return execOk('Logged in');
@@ -1427,7 +1548,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should create branch with generated name', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone') return execOk();
@@ -1456,7 +1577,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should fail on clone failure', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone')
@@ -1475,7 +1596,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should clean up on branch creation failure', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(fs.rm).mockResolvedValue(undefined);
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1497,7 +1618,7 @@ describe('Symphony IPC handlers', () => {
 
 		describe('draft PR creation', () => {
 			it('should create draft PR after branch setup', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone') return execOk();
@@ -1528,7 +1649,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should clean up on PR creation failure', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(fs.rm).mockResolvedValue(undefined);
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1557,7 +1678,7 @@ describe('Symphony IPC handlers', () => {
 
 		describe('state management', () => {
 			it('should save active contribution to state', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone') return execOk();
@@ -1583,7 +1704,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should broadcast update via symphony:updated', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone') return execOk();
@@ -1604,7 +1725,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should return contributionId, draftPrUrl, draftPrNumber on success', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
 					if (cmd === 'git' && args?.[0] === 'clone') return execOk();
@@ -1629,7 +1750,7 @@ describe('Symphony IPC handlers', () => {
 
 		describe('fork setup', () => {
 			it('should call ensureForkSetup after branch creation', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(ensureForkSetup).mockResolvedValue({ isFork: false });
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1662,7 +1783,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should return error when fork setup fails', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(ensureForkSetup).mockResolvedValue({ isFork: false, error: 'permission denied' });
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1679,7 +1800,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should persist fork info in contribution when fork is needed', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(ensureForkSetup).mockResolvedValue({ isFork: true, forkSlug: 'chris/repo' });
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1711,7 +1832,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should pass fork info to createDraftPR for cross-fork PRs', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 				vi.mocked(ensureForkSetup).mockResolvedValue({ isFork: true, forkSlug: 'chris/repo' });
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -1769,7 +1890,7 @@ describe('Symphony IPC handlers', () => {
 		describe('creation', () => {
 			it('should create new active contribution entry', async () => {
 				// Start with empty state
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 				const result = await ipc.invoke('symphony:registerActive', validRegisterParams);
 
@@ -1829,7 +1950,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should initialize progress and token usage to zero', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 				await ipc.invoke('symphony:registerActive', validRegisterParams);
 
@@ -1857,7 +1978,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should broadcast update after registration', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 				await ipc.invoke('symphony:registerActive', validRegisterParams);
 
@@ -3348,6 +3469,25 @@ describe('Symphony IPC handlers', () => {
 				expect(result.error).toContain(expectedErr);
 			});
 
+			it.each(['github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com'])(
+				'should start with a document on %s, as the preview does',
+				async (host) => {
+					vi.mocked(execFileNoThrow).mockImplementation(createGitExecImpl());
+					mockFetch.mockResolvedValue({
+						ok: true,
+						arrayBuffer: () => Promise.resolve(new ArrayBuffer(10)),
+					});
+					vi.mocked(fs.readFile).mockResolvedValue('{}');
+
+					const result = await ipc.invoke('symphony:startContribution', {
+						...validStartContributionParams,
+						documentPaths: [{ name: 'doc.md', path: `https://${host}/a/doc.md`, isExternal: true }],
+					});
+
+					expect(result).toMatchObject({ success: true });
+				}
+			);
+
 			it('should skip validation for external document URLs', async () => {
 				vi.mocked(execFileNoThrow).mockImplementation(createGitExecImpl());
 				mockFetch.mockResolvedValue({
@@ -3771,7 +3911,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('metadata.json')) {
 						return JSON.stringify(metadata);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -3791,7 +3931,7 @@ describe('Symphony IPC handlers', () => {
 			});
 
 			it('should return error if metadata not found', async () => {
-				vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
 				const result = await ipc.invoke('symphony:createDraftPR', {
 					contributionId: 'nonexistent_contrib',
@@ -3813,7 +3953,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('metadata.json')) {
 						return JSON.stringify(metadataWithPR);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 
 				const result = await ipc.invoke('symphony:createDraftPR', {
@@ -3835,7 +3975,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('metadata.json')) {
 						return JSON.stringify(metadata);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execFail('not logged in');
@@ -3880,7 +4020,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -3915,7 +4055,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('metadata.json')) {
 						return JSON.stringify(metadata);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -3946,7 +4086,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('metadata.json')) {
 						return JSON.stringify(metadata);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -3993,7 +4133,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4057,7 +4197,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4106,7 +4246,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4158,7 +4298,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4209,7 +4349,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4261,7 +4401,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4324,7 +4464,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4382,7 +4522,7 @@ describe('Symphony IPC handlers', () => {
 					if ((filePath as string).includes('state.json')) {
 						return JSON.stringify(stateWithActiveContrib);
 					}
-					throw new Error('ENOENT');
+					throw fileMissingError();
 				});
 				vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 					if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4542,7 +4682,7 @@ This is a Symphony task document.
 	describe('checkGhAuthentication (via symphony:startContribution)', () => {
 		it('should return authenticated:true when gh auth status succeeds', async () => {
 			// Setup mocks for a successful flow - gh auth check passes
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
 			vi.mocked(execFileNoThrow).mockImplementation(
 				createGitExecImpl({
@@ -4575,7 +4715,7 @@ This is a Symphony task document.
 		});
 
 		it('should return authenticated:false with proper message when not logged in', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 			vi.mocked(execFileNoThrow).mockImplementation(
 				createGitExecImpl({ ghAuth: execFail('not logged in') })
 			);
@@ -4595,7 +4735,7 @@ This is a Symphony task document.
 		});
 
 		it('should return error when gh CLI is not installed', async () => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 			vi.mocked(execFileNoThrow).mockImplementation(
 				createGitExecImpl({ ghAuth: execFail('command not found', 127) })
 			);
@@ -4660,7 +4800,7 @@ This is a Symphony task document.
 			};
 			vi.mocked(fs.readFile).mockImplementation(async (filePath) => {
 				if ((filePath as string).includes('metadata.json')) return JSON.stringify(metadata);
-				throw new Error('ENOENT');
+				throw fileMissingError();
 			});
 			vi.mocked(execFileNoThrow).mockImplementation(async (cmd, args) => {
 				if (cmd === 'gh' && args?.[0] === 'auth') return execOk('Logged in');
@@ -4694,7 +4834,7 @@ This is a Symphony task document.
 	describe('symphony:manualCredit', () => {
 		beforeEach(() => {
 			// Reset state to empty
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
 			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
 		});
@@ -4899,7 +5039,7 @@ This is a Symphony task document.
 
 	describe('GitHub label capture (via symphony:getIssues)', () => {
 		beforeEach(() => {
-			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 		});
 
 		const fetchIssuesWithLabels = (issues: Record<string, unknown>[]) => {
@@ -4964,6 +5104,98 @@ This is a Symphony task document.
 				color: 'e4e669',
 			});
 			expect(result.issues.find((i: any) => i.number === 2).labels).toHaveLength(0);
+		});
+	});
+
+	describe('getSymphonyGitHubHeaders', () => {
+		it('includes Bearer authorization when GH_TOKEN is set and falls back when absent', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			const prevGh = process.env.GH_TOKEN;
+			const prevGithub = process.env.GITHUB_TOKEN;
+			try {
+				resetSymphonyGhTokenCache();
+				process.env.GH_TOKEN = 'gho_test_token_123';
+				const authed = await getSymphonyGitHubHeaders();
+				expect(authed.Authorization).toBe('Bearer gho_test_token_123');
+				expect(authed['User-Agent']).toBe('Maestro-Symphony');
+
+				delete process.env.GH_TOKEN;
+				delete process.env.GITHUB_TOKEN;
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const unauthed = await getSymphonyGitHubHeaders();
+				expect(unauthed.Authorization).toBeUndefined();
+			} finally {
+				if (prevGh === undefined) delete process.env.GH_TOKEN;
+				else process.env.GH_TOKEN = prevGh;
+				if (prevGithub === undefined) delete process.env.GITHUB_TOKEN;
+				else process.env.GITHUB_TOKEN = prevGithub;
+				resetSymphonyGhTokenCache();
+			}
+		});
+
+		it('asks gh for the github.com token, whatever host GH_HOST names', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', '');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockClear();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: 'gho_public\n',
+					stderr: '',
+					exitCode: 0,
+				});
+				expect((await getSymphonyGitHubHeaders()).Authorization).toBe('Bearer gho_public');
+				expect(vi.mocked(execFileNoThrow).mock.calls[0][1]).toEqual([
+					'auth',
+					'token',
+					'--hostname',
+					'github.com',
+				]);
+			} finally {
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
+		});
+	});
+
+	describe('fetchSymphonyGitHubApi', () => {
+		it('repeats a public read without a token GitHub rejects, then leaves that token out', async () => {
+			const { fetchSymphonyGitHubApi, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', 'gho_expired');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const sent: Array<string | undefined> = [];
+				mockFetch.mockReset();
+				mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+					const auth = (init.headers as Record<string, string>).Authorization;
+					sent.push(auth);
+					return { ok: !auth, status: auth ? 401 : 200 };
+				});
+
+				const url = 'https://api.github.com/repos/owner/repo';
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect(sent).toEqual(['Bearer gho_expired', undefined, undefined]);
+			} finally {
+				mockFetch.mockReset();
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
 		});
 	});
 });

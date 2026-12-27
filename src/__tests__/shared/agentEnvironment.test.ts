@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	conductorEnvReport,
 	envSourceLabel,
 	isEnvRecord,
 	isSecretEnvKey,
@@ -15,6 +16,7 @@ import {
 	isBlankEnvValue,
 	isBlankEnvKey,
 	stripBlankEnvVars,
+	withKeptEnvVars,
 } from '../../shared/agentEnvironment';
 
 describe('resolveAgentEnvironment', () => {
@@ -491,5 +493,44 @@ describe('isBlankEnvKey', () => {
 	it('treats any real name as named', () => {
 		expect(isBlankEnvKey('A')).toBe(false);
 		expect(isBlankEnvKey('CLAUDE_CONFIG_DIR')).toBe(false);
+	});
+});
+
+describe('conductorEnvReport', () => {
+	it('gives the values of plain names and only the names of secret ones', () => {
+		const report = conductorEnvReport({ CLAUDE_CONFIG_DIR: '~/.work', API_TOKEN: 'sk-1', N: 3 });
+		expect(report).toEqual({
+			customEnvVars: { CLAUDE_CONFIG_DIR: '~/.work' },
+			customEnvVarsWithheld: ['API_TOKEN', 'N'],
+		});
+		expect(JSON.stringify(report)).not.toContain('sk-1');
+	});
+
+	it('says the env was read even when the agent has none', () => {
+		expect(conductorEnvReport(undefined)).toEqual({ customEnvVarsWithheld: [] });
+	});
+});
+
+describe('withKeptEnvVars', () => {
+	const current = { A: '1', GONE: 'x', HIDDEN: 'h', API_TOKEN: 'sk-1' };
+
+	it('keeps the named vars and every secret one the writer did not mention', () => {
+		// API_TOKEN is not in the list: it was added after the writer read the record.
+		expect(withKeptEnvVars({ A: '2' }, current, ['HIDDEN'])).toEqual({
+			A: '2',
+			HIDDEN: 'h',
+			API_TOKEN: 'sk-1',
+		});
+	});
+
+	it('lets the writer replace a var it names', () => {
+		expect(withKeptEnvVars({ API_TOKEN: 'sk-2' }, current, ['API_TOKEN'])).toEqual({
+			API_TOKEN: 'sk-2',
+		});
+	});
+
+	it('clears the record only when nothing is kept', () => {
+		expect(withKeptEnvVars(null, { A: '1' }, [])).toBeNull();
+		expect(withKeptEnvVars(null, current, [])).toEqual({ API_TOKEN: 'sk-1' });
 	});
 });

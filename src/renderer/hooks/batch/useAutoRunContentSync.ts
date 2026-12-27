@@ -1,5 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { logger } from '../../utils/logger';
+import {
+	reportAutoRunSaveFailure,
+	writeAutoRunDocument,
+} from '../../services/autoRunDocumentWrite';
 import { reconcileDiskContent } from '../../utils/autoRunDraft';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
@@ -30,7 +33,8 @@ export interface UseAutoRunContentSyncReturn {
 	savedContent: string;
 	setSavedContent: (content: string) => void;
 	isDirty: boolean;
-	handleSave: () => Promise<void>;
+	/** Resolves to whether the text is on disk. A failure has already been shown to the user. */
+	handleSave: () => Promise<boolean>;
 	handleRevert: () => void;
 }
 
@@ -175,28 +179,26 @@ export function useAutoRunContentSync({
 	// change and update the correct session's content.
 	const handleSave = useCallback(async () => {
 		const session = selectSessionById(sessionId)(useSessionStore.getState());
+		if (!isDirty) return true;
 		if (
-			!folderPath ||
-			!selectedFile ||
-			!isDirty ||
 			isPairedStation ||
 			isPairedStationRemoteId(sshRemoteId) ||
 			isPairedStationSession(session)
 		) {
-			return;
+			reportAutoRunSaveFailure(
+				selectedFile ?? 'Document',
+				'This agent runs on a paired computer. Edit the document there.'
+			);
+			return false;
+		}
+		if (!folderPath || !selectedFile) {
+			reportAutoRunSaveFailure(selectedFile ?? 'Document', 'No Auto Run document is open.');
+			return false;
 		}
 
-		try {
-			await (window as any).maestro.autorun.writeDoc(
-				folderPath,
-				selectedFile + '.md',
-				localContent,
-				sshRemoteId
-			);
-			setSavedContent(localContent);
-		} catch (err) {
-			logger.error('Failed to save:', undefined, err);
-		}
+		const saved = await writeAutoRunDocument(folderPath, selectedFile, localContent, sshRemoteId);
+		if (saved) setSavedContent(localContent);
+		return saved;
 	}, [
 		sessionId,
 		folderPath,

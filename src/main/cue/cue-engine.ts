@@ -150,6 +150,7 @@ import {
 import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
+import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { normalizeSettings } from './config/cue-config-normalizer';
 import { validateSettings } from './config/cue-config-validator';
@@ -271,6 +272,8 @@ export interface CueEngineDeps {
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
+	resolveRunAttribution?: ResolveCueRunAttribution;
 	/**
 	 * Which kind of process this engine instance runs in - `'desktop'`
 	 * (default, every existing caller) or `'standalone'` (the headless
@@ -566,7 +569,7 @@ export class CueEngine {
 			},
 		});
 
-		const parkRuntimeGuardHit = deps.escalationGate
+		const recordRuntimeGuardHit = deps.escalationGate
 			? (hit: CueRuntimeGuardHit) => {
 					const gate = deps.escalationGate;
 					if (!gate) return;
@@ -585,8 +588,8 @@ export class CueEngine {
 						sessionName: session?.name ?? hit.sessionId,
 						triggerSource: hit.event.type,
 					});
-					const parkHit = () =>
-						gate.parkOrBlock({
+					const recordBlock = () =>
+						gate.recordBlock({
 							policyId,
 							tier,
 							chokePoint: 'execute',
@@ -618,7 +621,7 @@ export class CueEngine {
 						});
 					const replayEpoch = this.guardReplayEpoch;
 					// A waiver the user already granted for this policy lifts the guard
-					// for its TTL; re-run the trigger instead of parking an escalation.
+					// for its TTL; re-run the trigger instead of refusing it.
 					const liftThenRun = async (): Promise<boolean> => {
 						if (!(await this.liftGuardByWaiver(hit, policyId, effectiveProjectRoot))) return false;
 						// Stop All or an engine stop/start since the hit: drop the replay.
@@ -650,11 +653,11 @@ export class CueEngine {
 						return true;
 					};
 					void liftThenRun()
-						.then((lifted) => (lifted ? undefined : parkHit()))
+						.then((lifted) => (lifted ? undefined : recordBlock()))
 						.catch((err) => {
 							meteredOnLog(
 								'error',
-								`[CUE] Failed to record policy escalation for "${hit.subscriptionName}": ${errorText(err)}`
+								`[CUE] Failed to record the blocked run for "${hit.subscriptionName}": ${errorText(err)}`
 							);
 						});
 				}
@@ -817,10 +820,10 @@ export class CueEngine {
 			getUsageStatsEnabled: deps.getUsageStatsEnabled,
 			cueCliRouteSupport: deps.cueCliRouteSupport,
 			isServerMode: deps.isServerMode,
-			...(parkRuntimeGuardHit
+			failClosedOnTimedGuards: deps.runnerMode === 'standalone',
+			...(recordRuntimeGuardHit
 				? {
-						onRuntimeGuardHit: parkRuntimeGuardHit,
-						parkQueuedGuardHit: parkRuntimeGuardHit,
+						onRuntimeGuardHit: recordRuntimeGuardHit,
 						onQueuedGuardHold: (hit: CueRuntimeGuardHit) => this.liftQueuedGuardHold(hit),
 					}
 				: {}),
@@ -1032,6 +1035,7 @@ export class CueEngine {
 			},
 			firedRecord: this.registry,
 			getCueHistoryRetentionDays: deps.getCueHistoryRetentionDays,
+			resolveRunAttribution: deps.resolveRunAttribution,
 		});
 	}
 
@@ -1096,7 +1100,7 @@ export class CueEngine {
 
 		// Rehydrate the activity log from sqlite so the Cue Modal shows recent
 		// runs after an app restart instead of starting blank. Must run after
-		// recoveryService.init() (which opens the DB and prunes 7-day-old rows)
+		// recoveryService.init() (which opens the DB and starts the history prune)
 		// and before live runs start pushing to the in-memory log.
 		this.hydrateActivityLogFromDb();
 		// Reload rolling 24h spending and 1h rate windows from persisted
@@ -2267,7 +2271,7 @@ export class CueEngine {
 		} catch (err) {
 			this.meteredOnLog(
 				'warn',
-				`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; parking an escalation instead: ${errorText(err)}`
+				`[CUE] Waiver lookup failed for "${hit.subscriptionName}"; the limit stays in force: ${errorText(err)}`
 			);
 			return false;
 		}

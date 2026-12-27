@@ -38,6 +38,7 @@ import type {
 import { groupChatEmitters } from './emitters';
 import * as storage from './group-chat-storage';
 import { desktopTurnMetrics } from './group-chat-turn-metrics';
+import { startHostedParticipantTurn, stopHostedParticipantTurn } from './hosted-participant-turns';
 import { spawnGroupChatAgent } from './spawnGroupChatAgent';
 import { toSpawnGroupChatAgentConfig } from './spawn-config';
 import type { IProcessManager } from './group-chat-moderator';
@@ -182,7 +183,7 @@ export function createDesktopTurnStopper(
 ): Pick<GroupChatTurnRunner, 'stop'> {
 	return {
 		stop: (processId) => {
-			processManager.kill(processId);
+			if (!stopHostedParticipantTurn(processId)) processManager.kill(processId);
 		},
 	};
 }
@@ -191,16 +192,21 @@ export function createDesktopTurnStopper(
  * How the desktop starts a group chat turn: `spawnGroupChatAgent` (SSH wrap, Claude
  * spawn mode, Windows shell) over the process manager, with agents resolved by the
  * detector. Both are required: with either missing there is no launcher, and the
- * engine logs the message and starts nothing.
+ * engine logs the message and starts nothing. A hosted participant's turn starts on its host.
  */
 export function createDesktopGroupChatLauncher(
 	processManager: IProcessManager,
 	agentDetector: Pick<AgentDetector, 'getAgent'>
 ): GroupChatLauncher {
-	return {
+	const launcher: GroupChatLauncher = {
 		runner: {
 			...createDesktopTurnStopper(processManager),
 			start: async (spawn) =>
+				startHostedParticipantTurn(
+					spawn,
+					() => desktopGroupChatEngine,
+					() => launcher
+				) ??
 				spawnGroupChatAgent(
 					toSpawnGroupChatAgentConfig(spawn, {
 						processManager,
@@ -210,6 +216,7 @@ export function createDesktopGroupChatLauncher(
 		},
 		resolveAgent: (providerId) => agentDetector.getAgent(providerId),
 	};
+	return launcher;
 }
 
 /** The launcher for a call that holds both halves, or undefined when either is missing. */

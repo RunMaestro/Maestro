@@ -26,6 +26,7 @@ import {
 	type ClaudeSpawnCoreDeps,
 	type ClaudeSpawnDecision,
 } from '../../../main/agents/claudeSpawnCore';
+import { withPermissionBypass } from '../../../maestro-p/open-tool-calls';
 import {
 	HARNESS_RULES_FILE_ENV,
 	HARNESS_RULES_PACK_ENV,
@@ -372,6 +373,32 @@ describe('workspace trust: every maestro-p spawn says yes', () => {
 		expect(buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env).toEqual({
 			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
 		});
+	});
+
+	it('names a permission mode for a standard turn, which maestro-p would otherwise bypass', () => {
+		const args = ['--print', '--', 'hi'];
+		const local = (permissionMode?: 'full' | 'standard' | 'readonly') =>
+			applyClaudeSpawnDecision({
+				decision: localDecision,
+				command: 'claude',
+				args,
+				execPath: '/usr/bin/node',
+				resourcesPath: '',
+				permissionMode,
+			}).args;
+		expect(withPermissionBypass(local('standard'))).toEqual([
+			'/app/maestro-p.js',
+			'--permission-mode',
+			'default',
+			...args,
+		]);
+		expect(
+			buildRemoteInteractiveSpawn({ decision: remoteDecision, permissionMode: 'standard' })
+				?.prependArgs
+		).toEqual(['--permission-mode', 'default']);
+		for (const mode of [undefined, 'full', 'readonly'] as const) {
+			expect(local(mode)).toEqual(['/app/maestro-p.js', ...args]);
+		}
 	});
 
 	it('an API spawn is left alone', () => {

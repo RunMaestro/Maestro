@@ -178,6 +178,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		blocksLowerLayers: !passive,
 		capturesFocus: !passive,
 		focusTrap: passive ? 'none' : 'strict',
+		containerRef: cardRef,
 		blocksAppShortcuts: !passive,
 	});
 
@@ -196,24 +197,6 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		'keydown',
 		(event) => {
 			const e = event as KeyboardEvent;
-			if (!passive && e.key === 'Tab' && !e.defaultPrevented) {
-				const controls = Array.from(
-					cardRef.current?.querySelectorAll<HTMLElement>(
-						'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
-					) ?? []
-				).filter((element) => !element.closest('[aria-hidden="true"], [inert]'));
-				const first = controls[0];
-				const last = controls.at(-1);
-				if (
-					!first ||
-					(e.shiftKey ? document.activeElement === first : document.activeElement === last) ||
-					document.activeElement === cardRef.current
-				) {
-					e.preventDefault();
-					(e.shiftKey ? last : first)?.focus();
-				}
-				return;
-			}
 			if (
 				(passive && (!(e.target instanceof Node) || !cardRef.current?.contains(e.target))) ||
 				e.defaultPrevented ||

@@ -7,7 +7,7 @@
  * - Batched multi-policy save support (`cuePolicy:batchGrantWaivers`)
  * - Per-policy override scope selection when batch violations have disjoint allowed scopes
  * - `isWebDesktop()` read-only banner promoting `[Copy CLI]`
- * - Tier 3 mandatory reason + dynamic typed confirmation phrases
+ * - Mandatory reason and typed confirmation phrases, for the rules that ask for them
  */
 
 import { useId, useMemo, useRef, useState } from 'react';
@@ -151,6 +151,7 @@ export function CuePolicyConsentModal({
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const isTouch = isCoarsePointer();
 	const primary = selectPrimaryViolation(violations, tier);
+	const needsReason = violations.some((v) => v.requireReason);
 
 	const commonScopeChoices = useMemo(
 		() =>
@@ -227,7 +228,7 @@ export function CuePolicyConsentModal({
 		...violations.map((v) => v.minReasonLength ?? 0)
 	);
 	const trimmedReason = reason.trim();
-	const reasonValid = !isCritical || trimmedReason.length >= minReasonLength;
+	const reasonValid = !needsReason || trimmedReason.length >= minReasonLength;
 
 	const missingExpectedPhrase =
 		isCritical &&
@@ -284,7 +285,7 @@ export function CuePolicyConsentModal({
 				policyId: v.policyId,
 				scope: effectiveScope,
 				durationMs: effectiveDurationMs,
-				reason: isCritical ? trimmedReason : trimmedReason.length > 0 ? trimmedReason : undefined,
+				reason: needsReason ? trimmedReason : trimmedReason.length > 0 ? trimmedReason : undefined,
 				projectRoot: context?.projectRoot,
 				sessionId: context?.sessionId,
 				subscriptionName: context?.subscriptionName ?? v.blastRadius.affectedSubscriptions[0],
@@ -426,7 +427,7 @@ export function CuePolicyConsentModal({
 
 			<div className="flex items-center gap-2">
 				<button
-					ref={isCritical ? undefined : cancelButtonRef}
+					ref={cancelButtonRef}
 					type="button"
 					onClick={handleUserClose}
 					disabled={isPending}
@@ -502,7 +503,7 @@ export function CuePolicyConsentModal({
 			headerIcon={<TierIcon className="w-4 h-4 shrink-0" style={{ color: accentColor }} />}
 			headerActions={headerActions}
 			showCloseButton={false}
-			initialFocusRef={isCritical ? reasonInputRef : cancelButtonRef}
+			initialFocusRef={needsReason ? reasonInputRef : cancelButtonRef}
 			layerOptions={{ focusTrap: 'strict' }}
 			resizeKey={resizeKey}
 			defaultSize={defaultSize}
@@ -937,9 +938,9 @@ export function CuePolicyConsentModal({
 						)}
 					</div>
 
-					{/* Reason Field (Optional for Tier 2, Mandatory >= minReasonLength for Tier 3) */}
+					{/* Reason Field (mandatory only when a rule asks for it) */}
 					<div className="space-y-1">
-						{isCritical ? (
+						{needsReason ? (
 							<div className="flex items-center justify-between gap-2">
 								<label
 									htmlFor={reasonInputId}
@@ -970,7 +971,7 @@ export function CuePolicyConsentModal({
 							</label>
 						)}
 						<input
-							ref={isCritical ? reasonInputRef : undefined}
+							ref={reasonInputRef}
 							id={reasonInputId}
 							type="text"
 							value={reason}
@@ -982,7 +983,7 @@ export function CuePolicyConsentModal({
 								}
 							}}
 							placeholder={
-								isCritical
+								needsReason
 									? `Required (min ${minReasonLength} chars): recorded in tamper-evident policy receipt`
 									: "Optional: why is this needed? (defaults to 'desktop-ui' in audit log)"
 							}
@@ -990,7 +991,7 @@ export function CuePolicyConsentModal({
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor:
-									isCritical && reason.length > 0 && !reasonValid
+									needsReason && reason.length > 0 && !reasonValid
 										? theme.colors.error
 										: theme.colors.border,
 								color: theme.colors.textMain,

@@ -23,9 +23,10 @@ import {
 	useSessionStore,
 	updateAiTab,
 	updateSessionWith,
-	takePendingProviderHandoff,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
+import { takeTurnPrompt } from '../../services/turnPrompt';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -41,7 +42,6 @@ import { getGrokCommandScope, getGrokSlashCommandRefusal } from '../../slashComm
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
-import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import { DEFAULT_IMAGE_ONLY_PROMPT, loadInputProcessingPrompts } from '../input/useInputProcessing';
@@ -52,7 +52,11 @@ import {
 	withMentionTurnNotes,
 } from '../../services/crossAgentMentions';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
-import { HOST_CANNOT_GUARD_REASON } from '../../../shared/federationCommands';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	HOST_DID_NOT_TAKE_IT,
+	hostRefusedReason,
+} from '../../../shared/federationCommands';
 import {
 	LAST_MESSAGE_CHANGED_REASON,
 	lastSessionMessageId,
@@ -60,12 +64,14 @@ import {
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { dispatchShellCommand } from '../../services/shellCommand';
 import {
 	runMaestroBuiltinCommand,
 	runsOutsideComposer,
 } from '../../services/maestroBuiltinCommands';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { logger } from '../../utils/logger';
+import { sentFromFields } from '../../services/thisComputer';
 
 // ============================================================================
 // Dependencies interface
@@ -307,6 +313,23 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 			// Handle terminal mode commands
 			if (effectiveInputMode === 'terminal') {
+				// A hosted agent's folder is on its host, so the command runs there, as the chat's
+				// `!command` does. Its card is where the output goes: this path has no other view of it.
+				if (hostedTargetOf(session)) {
+					const tab = requestedTabId
+						? session.aiTabs?.find((t) => t.id === requestedTabId)
+						: getActiveTab(session);
+					if (!tab) {
+						reportDelivery(
+							false,
+							requestedTabId ? `tab-not-found:${requestedTabId}` : 'no-target-tab'
+						);
+						return;
+					}
+					void dispatchShellCommand({ session, tabId: tab.id, command, reveal: false });
+					reportDelivery(true);
+					return;
+				}
 				logger.info('[Remote] Terminal mode - using runCommand for clean output');
 
 				// Add user message to shell logs and set state to busy
@@ -458,18 +481,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 
 			const sendToHost = async (namesTab = false) => {
-				const receipt = await sendHostedTurn(
-					session,
-					writeTabId,
-					command,
-					images ?? [],
-					namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}
-				);
+				let refusal: string | undefined;
+				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
+					onRefused: (message) => {
+						refusal = message;
+					},
+				});
 				// A host has no `--force`: a message for a busy host tab waits in its queue, and the
 				// CLI says queued, never delivered.
 				reportDelivery(
 					!!receipt,
-					receipt ? undefined : 'host-refused',
+					receipt ? undefined : hostRefusedReason(refusal ?? HOST_DID_NOT_TAKE_IT),
 					receipt?.status === 'queued'
 						? { itemId: receipt.itemId, position: receipt.position }
 						: undefined
@@ -696,6 +719,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							text: command,
 							images,
 							mentionRouting,
+							automated: true,
 						})
 					: null;
 				if (!queued) {
@@ -765,6 +789,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					timestamp: Date.now(),
 					source: 'user',
 					text: command,
+					...sentFromFields(),
 					...(images && images.length > 0 && { images }),
 				};
 				updateAiTab(sessionId, writeTabId, (tab) => ({
@@ -792,6 +817,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let claimedProviderHandoff:
 				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
 				| undefined;
+			let claimedMergedContext: string | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -835,21 +861,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				const remoteImages = images && images.length > 0 ? images : undefined;
 
-				// A dispatch that opens the tab's first turn starts a new provider
-				// session, so it carries the New Session Message like a typed message
-				// does. Agent-only: the user bubble below keeps the plain `promptToSend`.
-				let agentPrompt = prependNewSessionMessageOnFirstTurn(
-					promptToSend,
-					session.newSessionMessage,
-					tabAgentSessionId
-				);
-
 				// Add user message to target tab's logs and set state to busy
 				const userLogEntry: LogEntry = {
 					id: generateId(),
 					timestamp: Date.now(),
 					source: 'user',
 					text: promptToSend,
+					...sentFromFields(),
 					...(remoteImages && { images: remoteImages }),
 				};
 
@@ -936,14 +954,20 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
-				const handoffResult = takePendingProviderHandoff(
+				// A typed message's layers, less the nudge: a dispatch is not typed. Agent-only: the
+				// user bubble keeps the plain `promptToSend`. Taken only now that the tab is ours.
+				const turnPrompt = takeTurnPrompt({
 					sessionId,
-					dispatchTabId,
-					session.toolType,
-					agentPrompt
-				);
-				agentPrompt = handoffResult.prompt;
-				claimedProviderHandoff = handoffResult.claimed;
+					tabId: dispatchTabId,
+					toolType: session.toolType,
+					text: promptToSend,
+					newSessionMessage: session.newSessionMessage,
+					agentSessionId: tabAgentSessionId,
+					readOnly: isReadOnly,
+				});
+				const agentPrompt = turnPrompt.prompt;
+				claimedProviderHandoff = turnPrompt.claimed;
+				claimedMergedContext = turnPrompt.mergedContext;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
@@ -991,6 +1015,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						tabId: targetTab.id,
 						type: 'message',
 						text: promptToSend,
+						automated: true,
 					});
 				}
 
@@ -1024,6 +1049,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				// The native process now owns the busy interval and settles it on exit.
 				busyOwner = undefined;
+				claimedMergedContext = undefined;
 				reportDelivery(true);
 				logger.info(`[Remote] ${session.toolType} spawn initiated successfully`);
 				// Trailing mention: this agent answers AND the mentioned agent is
@@ -1033,6 +1059,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				}
 			} catch (error: unknown) {
 				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
+				restorePendingMergedContext(sessionId, dispatchTabId, claimedMergedContext, error);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

@@ -55,6 +55,7 @@ The Settings tab is called **Plugins** in v0.18.x and later. On **v0.17.4** and 
 - 🎼 **[Concerto](./concerto)** - Let agents compose live native views instead of walls of text: Movement panels on a resizable Concerto stage, plus always-on-top Cadenza HUD cards. Access via `Opt+Cmd+C` / `Alt+Ctrl+C`. _(Encore Feature - enable in Settings > Plugins)_
 - 🏆 **[Achievements](./achievements)** - Level up from Apprentice to Titan of the Baton based on cumulative Auto Run time. 11 conductor-themed ranks to unlock, each with its own conductor portrait.
 - 🎭 **[Curtains](./configuration#curtains)** - Bring a theatre curtain across every Maestro window while agents keep working behind it. Press `Enter` or `Escape`, or click the curtain, to raise it.
+- 🪟 **[Agent Modals](./agent-modals)** - Agents build a report or a form for the moment and put it on your screen, in a frame that always says an agent made it. Your answer goes back to the agent.
 - ⬆️ **[Automatic Updates](./configuration#installing-updates-automatically)** - Opt in and Maestro installs a new version on its own when no work would be lost. Long Auto Runs resume after the restart with their clock and stats intact.
 - 💬 **[Conversational Feedback](./feedback)** - Submit bug reports and feature requests through an AI-guided conversation. The agent asks clarifying questions, runs read-only diagnostics on your machine so you do not have to gather them yourself, checks for duplicate issues, and creates a well-structured GitHub issue - no forms to fill out.
 

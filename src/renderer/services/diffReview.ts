@@ -12,6 +12,7 @@
 
 import type { Session } from '../types';
 import { getSessionById } from '../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
 import {
 	deliverPendingReview,
@@ -23,6 +24,7 @@ import { gitService } from './git';
 import { resolveGitCwd, resolveGitSshRemoteId } from '../hooks/git/useGitAgentActions';
 import { parseGitDiff, type ParsedFileDiff } from '../utils/gitDiffParser';
 import { generateId } from '../utils/ids';
+import { NEW_AI_TAB } from '../../shared/aiTabTarget';
 import { isSameDirectory } from '../../shared/sameDirectory';
 import {
 	anchorForLines,
@@ -56,6 +58,7 @@ export function deliverDiffReview({
 	files,
 	mode,
 	background,
+	targetTab = NEW_AI_TAB,
 }: {
 	sessionId: string;
 	key: string;
@@ -64,6 +67,8 @@ export function deliverDiffReview({
 	files: readonly ParsedFileDiff[];
 	mode: DiffReviewDeliveryMode;
 	background?: boolean;
+	/** The AI tab that takes the review. Default: a new one. */
+	targetTab?: string;
 }): Promise<DiffReviewDeliveryResult> {
 	const comments = useDiffReviewStore.getState().commentsByKey[key] ?? [];
 	// The diff is taken where the agent's git view points (its terminal's cwd in
@@ -79,6 +84,7 @@ export function deliverDiffReview({
 		forget: (ids) => useDiffReviewStore.getState().removeComments(key, ids),
 		mode,
 		background,
+		targetTab,
 	});
 }
 
@@ -123,12 +129,17 @@ export async function runRemoteDiffReviewCommand(
 			key: repo.key,
 			resultMeta: { cwd: repo.cwd },
 			getStore: () => useDiffReviewStore.getState(),
-			loadSnapshot: async () => ({
-				ok: true,
-				snapshot: parseGitDiff(
-					(await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId)).diff
-				),
-			}),
+			loadSnapshot: async () => {
+				const studio =
+					selectStudioEnabled(useSettingsStore.getState()) &&
+					typeof gitService.getReviewDiff === 'function';
+				const { diff } = studio
+					? await gitService.getReviewDiff(repo.cwd, repo.sshRemoteId)
+					: await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId);
+				// Read the paths the way the viewer that draws this diff does, or a
+				// quoted name (`é.ts`) is not found and its comments read as outdated.
+				return { ok: true, snapshot: parseGitDiff(diff, studio) };
+			},
 			createComment: (files) => {
 				const resolved = anchorForLines(
 					files,
@@ -146,7 +157,7 @@ export async function runRemoteDiffReviewCommand(
 			findOutdated: findOutdatedComments,
 			formatLocation: formatCommentLocation,
 			summarize,
-			deliver: (files, mode, { background }) =>
+			deliver: (files, mode, { background, targetTab }) =>
 				deliverDiffReview({
 					sessionId: session.id,
 					key: repo.key,
@@ -154,6 +165,7 @@ export async function runRemoteDiffReviewCommand(
 					files,
 					mode,
 					background,
+					targetTab,
 				}),
 		};
 	});

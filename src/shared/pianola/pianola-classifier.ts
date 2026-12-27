@@ -110,6 +110,11 @@ function userHasRepliedSince(
 	return messages.slice(idx + 1).some((m) => m.role === 'user');
 }
 
+/** Risk of a message together with the payload that came with it. */
+function messageRisk({ content, structured }: PianolaMessage): PianolaRisk {
+	return maxRisk(rateRisk(content ?? ''), rateRisk(structured ?? ''));
+}
+
 function classifyFromStructured(
 	message: PianolaMessage,
 	signal: AwaitingInputSignal
@@ -124,7 +129,7 @@ function classifyFromStructured(
 	// past decide()'s high-risk guard and harvest an auto-answer approval. Rate
 	// the whole message and the prompt, then keep the most severe, so a truncated
 	// prompt can only ever raise the rating, never lower it.
-	let risk = maxRisk(rateRisk(message.content ?? ''), rateRisk(promptText));
+	let risk = maxRisk(messageRisk(message), rateRisk(promptText));
 	if (signal.kind === 'permission' || signal.kind === 'plan_review') {
 		risk = maxRisk(risk, 'medium');
 	}
@@ -171,7 +176,7 @@ function classifyHeuristic(message: PianolaMessage): PianolaClassification {
 
 	return {
 		kind,
-		risk: kind === 'none' ? 'low' : rateRisk(content),
+		risk: kind === 'none' ? 'low' : messageRisk(message),
 		topic: kind === 'none' ? '' : summarizeTopic(content),
 		confidence,
 		evidence: { messageId: kind === 'none' ? null : message.id, reason, structured: false },
@@ -195,7 +200,7 @@ function currentTurnMaxRisk(messages: readonly PianolaMessage[]): PianolaRisk {
 		const m = messages[i];
 		if (m.role === 'user') break;
 		if (isAssistant(m) || m.role === 'tool' || m.role === 'system')
-			risk = maxRisk(risk, rateRisk(m.content ?? ''));
+			risk = maxRisk(risk, messageRisk(m));
 	}
 	return risk;
 }

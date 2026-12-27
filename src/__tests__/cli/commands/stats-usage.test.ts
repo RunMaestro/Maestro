@@ -22,8 +22,11 @@ import {
 	statsDelegation,
 	statsExport,
 	statsPlanUsage,
+	statsTokens,
 } from '../../../cli/commands/stats';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { emptyTokenSpeedSummary } from '../../../shared/tokenSpeed';
+import { measureThroughput } from '../../../shared/throughputLevels';
 
 /** Answer every bridge message with `reply`. */
 function replyWith(reply: Record<string, unknown>) {
@@ -40,6 +43,41 @@ describe('stats usage verbs', () => {
 	const spies = useCliProcessSpies({ exitBehavior: 'exit' });
 
 	const output = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
+
+	describe('stats-tokens', () => {
+		it('prints the all-time throughput level beside the best hour in the range', async () => {
+			const hour = new Date(2026, 11, 15, 18).getTime();
+			replyWith({
+				data: {
+					totals: {
+						costUsd: 0,
+						costEstimated: false,
+						inputTokens: 0,
+						outputTokens: 0,
+						cacheReadTokens: 0,
+						cacheCreationTokens: 0,
+						sessionCount: 0,
+					},
+					byAgent: [],
+					byModel: [],
+					byProject: [],
+					byAccount: [],
+					speed: {
+						...emptyTokenSpeedSummary(),
+						allTimeThroughput: measureThroughput(new Map([[hour, 660 * 3600]])),
+						throughput: measureThroughput(new Map([[hour + 86_400_000, 100 * 3600]])),
+					},
+				},
+			});
+
+			await statsTokens({ range: 'week' });
+
+			expect(output()).toMatch(/Level: +Octet/);
+			expect(output()).toMatch(/All time: +best hour 660 tok\/s Octet/);
+			expect(output()).toMatch(/This week: +best hour 100 tok\/s Solo/);
+			expect(output()).toMatch(/Next: +Chamber Orchestra at 2,000 tok\/s/);
+		});
+	});
 
 	describe('stats', () => {
 		it('labels distinct agents as active agents and prints the window and streak', async () => {
@@ -155,6 +193,8 @@ describe('stats usage verbs', () => {
 					byTriggerType: [],
 					excludedTriggerTypes: ['time.heartbeat'],
 					coverageWarnings: ['Codex sessions report partial token coverage'],
+					windowStartMs: new Date(2026, 10, 25).getTime(),
+					statsSince: '2026-12-10',
 				},
 			});
 			await statsCue({ range: 'month', excludeTrigger: ['time.heartbeat'] });
@@ -169,6 +209,7 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Nightly: 5 runs');
 			expect(text).toContain('Excluded:        time.heartbeat');
 			expect(text).toContain('Note: Codex sessions report partial token coverage');
+			expect(text).toContain('Note: Cue stats start Dec 10, 2026');
 		});
 	});
 
@@ -186,7 +227,10 @@ describe('stats usage verbs', () => {
 		};
 
 		it('prints each account with its windows, filtered by --provider', async () => {
-			const send = replyWith({ type: 'plan_usage', data: { claude: [], codex: [account] } });
+			const send = replyWith({
+				type: 'plan_usage',
+				data: { claude: [], codex: [account], antigravity: [] },
+			});
 			await statsPlanUsage({ provider: 'codex' });
 			expect(send).toHaveBeenCalledWith({ type: 'get_plan_usage' }, 'plan_usage', undefined);
 			const text = output();
@@ -197,10 +241,28 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Reset credits: 2 available');
 		});
 
-		it('emits both providers as JSON', async () => {
-			replyWith({ type: 'plan_usage', data: { claude: [], codex: [account] } });
+		it('emits every provider as JSON', async () => {
+			replyWith({ type: 'plan_usage', data: { claude: [], codex: [account], antigravity: [] } });
 			await statsPlanUsage({ json: true });
-			expect(JSON.parse(output())).toEqual({ claude: [], codex: [account] });
+			expect(JSON.parse(output())).toEqual({ claude: [], codex: [account], antigravity: [] });
+		});
+
+		it('prints only the Antigravity account for --provider antigravity', async () => {
+			const antigravity = {
+				...account,
+				provider: 'antigravity',
+				accountKey: '/home/me/.gemini/antigravity-cli',
+				windows: [{ name: 'Gemini (weekly)', percent: 26.1 }],
+			};
+			replyWith({
+				type: 'plan_usage',
+				data: { claude: [], codex: [account], antigravity: [antigravity] },
+			});
+			await statsPlanUsage({ provider: 'antigravity' });
+			const text = output();
+			expect(text).toContain('Antigravity Usage');
+			expect(text).toContain('Gemini (weekly): 26.1% used');
+			expect(text).not.toContain('OpenAI Usage');
 		});
 
 		it('rejects an unknown provider', async () => {

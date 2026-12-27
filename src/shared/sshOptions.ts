@@ -57,6 +57,24 @@ export const DEFAULT_SSH_OPTIONS: Readonly<Record<string, string>> = Object.free
 const INTERACTIVE_OMITTED_KEYS: readonly string[] = ['BatchMode', 'RequestTTY', 'LogLevel'];
 
 /**
+ * Options added in an interactive terminal tab.
+ *
+ * - `ServerAlive*`: an idle shell keeps its path (a NAT entry, a Tailscale route)
+ *   open, and a host that is gone ends the tab instead of freezing it. The two
+ *   minutes before that are deliberate: a shorter limit would end shells that
+ *   today survive a brief sleep or network change.
+ * - `ConnectionAttempts`: a sleeping peer or a cold route can miss the first
+ *   `ConnectTimeout` and answer the next. ssh makes the second attempt itself,
+ *   while it opens the TCP connection, so it can never repeat a sign-in or a
+ *   shell. It does not cover a `ProxyCommand` or a name that does not resolve.
+ */
+const INTERACTIVE_SSH_OPTIONS: Readonly<Record<string, string>> = Object.freeze({
+	ServerAliveInterval: '15',
+	ServerAliveCountMax: '8',
+	ConnectionAttempts: '2',
+});
+
+/**
  * Options a remote may NOT override.
  *
  * `RequestTTY` is decided per invocation, not per host: `buildSshCommand`
@@ -72,6 +90,11 @@ const SSH_OPTION_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
 /** Lowercase key -> the spelling we emit, for every option we ship a default for. */
 const CANONICAL_KEYS: ReadonlyMap<string, string> = new Map(
 	Object.keys(DEFAULT_SSH_OPTIONS).map((key) => [key.toLowerCase(), key])
+);
+
+/** The same for the options only an interactive terminal adds. */
+const INTERACTIVE_CANONICAL_KEYS: ReadonlyMap<string, string> = new Map(
+	Object.keys(INTERACTIVE_SSH_OPTIONS).map((key) => [key.toLowerCase(), key])
 );
 
 /**
@@ -200,12 +223,17 @@ export function resolveSshOptions(
 		if (context === 'interactive' && INTERACTIVE_OMITTED_KEYS.includes(key)) continue;
 		resolved[key] = key === 'RequestTTY' && forceTty ? 'force' : value;
 	}
+	if (context === 'interactive') Object.assign(resolved, INTERACTIVE_SSH_OPTIONS);
 
 	const normalized = normalizeSshOptions(overrides);
 	for (const [rawKey, value] of Object.entries(normalized ?? {})) {
 		// Reuse the baseline's spelling when the override names one of ours, so
 		// the emitted list can never carry the same keyword twice.
-		const canonical = CANONICAL_KEYS.get(rawKey.toLowerCase());
+		const canonical =
+			CANONICAL_KEYS.get(rawKey.toLowerCase()) ??
+			(context === 'interactive'
+				? INTERACTIVE_CANONICAL_KEYS.get(rawKey.toLowerCase())
+				: undefined);
 		if (canonical) {
 			// An option this context deliberately dropped stays dropped: adding it
 			// back would re-break the terminal it was dropped for.

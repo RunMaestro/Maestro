@@ -104,7 +104,7 @@ export function PaneDropHighlightBox({
 			{label && (
 				<span
 					className="px-2 py-0.5 rounded text-xs font-semibold select-none"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					{label}
 				</span>

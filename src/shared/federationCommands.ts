@@ -47,6 +47,23 @@ export const FEDERATION_NOT_RUNNING_MESSAGE =
  */
 export const HOST_CANNOT_GUARD_REASON = 'host-cannot-guard';
 
+/** Said when a host did not take a prompt and gave no reason. */
+export const HOST_DID_NOT_TAKE_IT = 'The host did not take the prompt.';
+
+const HOST_REFUSED_PREFIX = 'host-refused:';
+
+/** Receipt reason when a hosted agent's host did not take the prompt, with why in its own words. */
+export function hostRefusedReason(message: string): string {
+	return `${HOST_REFUSED_PREFIX}${message}`;
+}
+
+/** The words `hostRefusedReason()` carries, or undefined for any other receipt reason. */
+export function hostRefusalMessage(reason: string | undefined): string | undefined {
+	return reason?.startsWith(HOST_REFUSED_PREFIX)
+		? reason.slice(HOST_REFUSED_PREFIX.length)
+		: undefined;
+}
+
 /**
  * The code a lift (Move to Host, `maestro-cli lift`) fails with when the host's Maestro predates
  * `import_agent`: the remote needs a newer Maestro, which only the person there can install.

@@ -91,6 +91,7 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 							targetAgent: session.toolType,
 							targetProjectRoot: session.projectRoot,
 							groomingPrompt: transferPrompt,
+							ownerAgentId: session.id,
 						},
 						() => {
 							/* progress not surfaced in the inline card */

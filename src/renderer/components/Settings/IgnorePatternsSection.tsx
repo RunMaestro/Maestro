@@ -152,7 +152,7 @@ export function IgnorePatternsSection({
 								}}
 							>
 								{honorGitignore && (
-									<Check className="w-3 h-3" style={{ color: theme.colors.bgMain }} />
+									<Check className="w-3 h-3" style={{ color: theme.colors.accentForeground }} />
 								)}
 							</button>
 							<div className="flex items-center gap-1.5">
@@ -249,7 +249,7 @@ export function IgnorePatternsSection({
 						className="flex items-center gap-1.5 px-3 py-2 rounded text-sm font-medium transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						<Plus className="w-4 h-4" />

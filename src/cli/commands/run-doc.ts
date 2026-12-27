@@ -10,6 +10,7 @@ import { getSessionById, resolveAgentId } from '../services/storage';
 import { runPlaybook as executePlaybook } from '../services/batch-processor';
 import { formatInfo } from '../output/formatter';
 import {
+	autoRunLaunchCommand,
 	failJsonl,
 	printRunOverrideInfo,
 	requireRunnableAgent,
@@ -119,7 +120,12 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 		}
 
 		const agent = getSessionById(agentId)!;
-		await requireRunnableAgent(agent, { wait: options.wait, useJson, busyWaitHint: true });
+		await requireRunnableAgent(agent, {
+			wait: options.wait,
+			useJson,
+			busyWaitHint: true,
+			hostCommand: autoRunLaunchCommand(agent.id, docs, options),
+		});
 
 		// Resolve the documents into a folder + relative filenames
 		let folderPath: string;

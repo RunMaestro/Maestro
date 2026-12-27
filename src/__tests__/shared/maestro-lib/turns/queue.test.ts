@@ -13,6 +13,7 @@ import {
 	createExecutionQueue,
 	decideSubmit,
 	findQueueMergeTarget,
+	handOverItem,
 	joinMergedQueueText,
 	moveQueueEntry,
 	type QueueEvent,
@@ -178,6 +179,35 @@ describe('an Auto Run holding the working tree', () => {
 	it('still dispatches a read-only head', () => {
 		const head = item('a', 't1', { readOnly: true });
 		expect(chooseNext(held([], [head]))).toEqual({ action: 'dispatch', item: head });
+	});
+});
+
+describe("a failed turn's automatic retry (retryScope)", () => {
+	const view = (queued: Item[], holds: Record<string, 'tab' | 'agent'>, busy: string[] = []) => ({
+		busy: busy.map((tabId) => ({ tabId })),
+		queued,
+		retryScope: (tabId: string) => holds[tabId],
+	});
+	const queued = [item('failed', 't1'), item('behind', 't1'), item('other', 't2')];
+
+	it('holds every tab at a provider wall', () => {
+		const wall = { t1: 'agent', t2: 'agent' } as const;
+		expect(chooseNext(view(queued, wall), 't1').action).toBe('wait');
+		expect(chooseNext(view(queued, wall)).action).toBe('wait');
+		expect(decideSubmit(item('new', 't2'), view([], wall))).toBe('queue');
+	});
+
+	it('lets the other tabs go on when the turn never reached the provider', () => {
+		const own = { t1: 'tab' } as const;
+		expect(chooseNext(view(queued, own), 't1')).toEqual({ action: 'dispatch', item: queued[2] });
+		expect(decideSubmit(item('new', 't2'), view(queued.slice(0, 2), own))).toBe('run');
+		expect(decideSubmit(item('new', 't1'), view([], own))).toBe('queue');
+		expect(chooseNext(view(queued.slice(0, 2), own))).toEqual({ action: 'none' });
+	});
+
+	it('never reads the held message as a hand-over', () => {
+		expect(handOverItem(view(queued.slice(0, 1), { t1: 'agent' }))).toBeUndefined();
+		expect(handOverItem(view(queued.slice(0, 1), { t1: 'tab' }))).toBeUndefined();
 	});
 });
 

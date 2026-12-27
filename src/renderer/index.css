@@ -488,7 +488,7 @@ textarea::placeholder {
    Wider than the button so the gradient enters from offscreen on the left,
    passes through, and exits offscreen on the right - reads as a recurring
    light sweep rather than a strobing flash. */
-@keyframes claude-plan-refresh-sweep {
+@keyframes quota-refresh-sweep {
 	0% {
 		transform: translateX(-100%);
 	}
@@ -497,9 +497,8 @@ textarea::placeholder {
 	}
 }
 
-.claude-plan-refresh-sweep,
-.codex-plan-refresh-sweep {
-	animation: claude-plan-refresh-sweep 1.2s ease-in-out infinite;
+.quota-refresh-sweep {
+	animation: quota-refresh-sweep 1.2s ease-in-out infinite;
 }
 
 /* Usage Dashboard - Skeleton loading animation */
@@ -1660,8 +1659,7 @@ html.motion-paused
 		.animate-spin,
 		.animate-bounce,
 		.animate-status-pulse,
-		.claude-plan-refresh-sweep,
-		.codex-plan-refresh-sweep,
+		.quota-refresh-sweep,
 		svg.wand-sparkle-active,
 		svg.wand-profiling-active,
 		.wand-glint,
@@ -1872,7 +1870,7 @@ html.motion-paused .progress-bar-animated::after {
 :root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
 html[data-phone='true'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
 	position: fixed !important;
-	top: 0;
+	top: var(--title-strip-height, 0px);
 	bottom: 0;
 	left: 0;
 	width: min(85vw, 320px) !important;
@@ -1899,7 +1897,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 :root[data-bp='md'] [data-panel='right'],
 :root[data-right-drawer='true'] [data-panel='right'] {
 	position: fixed !important;
-	top: 0;
+	top: var(--title-strip-height, 0px);
 	bottom: 0;
 	right: 0;
 	width: min(85vw, 340px) !important;
@@ -2820,6 +2818,30 @@ html[data-theme-mode='light'] .chrome-raised-active {
    run, and what paints for a custom theme whose `textMain` is not a hex colour.
    ============================================================================ */
 
+/* The same two fallbacks for `hover:bg-[var(--bg-hover-wash)]`, which cannot
+   carry one per theme mode. `useThemeStyles` sets the inline value on <html>,
+   so these paint only when it has none to give. */
+:root {
+	--bg-hover-wash: rgb(255 255 255 / 0.06);
+}
+
+:root[data-theme-mode='light'] {
+	--bg-hover-wash: rgb(0 0 0 / 0.05);
+}
+
+/* `hover:bg-white/5` and `/10` predate the wash and paint nothing on a white
+   page, so a light theme swaps them for it here. `hover:bg-white/20` is left
+   alone: it is used only on the lightboxes, which are dark in every theme.
+   Tailwind emits its variants last, so the bare `html` is what outranks the
+   utility, and `:where()` keeps `disabled:hover:` ahead of this.
+   New code writes `hover:bg-[var(--bg-hover-wash)]`. */
+html:where([data-theme-mode='light']) .hover\:bg-white\/5:hover,
+html:where([data-theme-mode='light']) .hover\:bg-white\/10:hover,
+html:where([data-theme-mode='light']) .enabled\:hover\:bg-white\/5:hover:enabled,
+html:where([data-theme-mode='light']) .group:hover .group-hover\:bg-white\/5 {
+	background-color: var(--bg-hover-wash);
+}
+
 .row-hover {
 	--row-hover-wash: var(--bg-hover-wash, rgb(255 255 255 / 0.06));
 }
@@ -2830,4 +2852,39 @@ html[data-theme-mode='light'] .row-hover {
 
 .row-hover:hover {
 	background-image: linear-gradient(var(--row-hover-wash), var(--row-hover-wash));
+}
+
+/* <Markdown> insets chat prose inline. In a modal it lines up with the other blocks. */
+.agent-modal-blocks .prose {
+	padding-left: 0 !important;
+}
+
+/* Agent modals: the blocks of a report or form arrive one after another. */
+.agent-modal-blocks > div > * {
+	animation: agent-modal-block-in 0.36s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.agent-modal-blocks > div > :nth-child(2) {
+	animation-delay: 50ms;
+}
+
+.agent-modal-blocks > div > :nth-child(3) {
+	animation-delay: 100ms;
+}
+
+.agent-modal-blocks > div > :nth-child(n + 4) {
+	animation-delay: 150ms;
+}
+
+@keyframes agent-modal-block-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.agent-modal-blocks > div > * {
+		animation: none;
+	}
 }

@@ -5,14 +5,14 @@
  *
  * - failing: a failure streak at or past its alert threshold.
  * - last run failed: an open failure streak still under that threshold. The
- *   same streaks mark a step failed in Flows, so a step Flows shows red is
- *   always here or under failing.
+ *   same streaks mark a step failed in the flows (`fleet-flows.ts`), so a step
+ *   `cue fleet` prints as FAIL is always here or under failing.
  * - overdue: a time trigger that has fired before but missed its last slot.
  * - never fired: a heartbeat or scheduled trigger, enabled and live, with no
  *   run in the history the database keeps. Its clock has come round, so the
  *   silence is a fault. A one-shot is never in this group: a future one is not
  *   due yet, and a past one is spent.
- * - no trigger reaches it: an enabled step in one of Flows' orphan rows. Read
+ * - no trigger reaches it: an enabled step in one of the flows' orphan rows. Read
  *   from those rows, never worked out again here.
  * - waiting for an event: the same silence on an event trigger (file, webhook,
  *   GitHub, task, chain, CLI). Not a fault: the event may simply not have
@@ -132,10 +132,10 @@ export interface CueAttentionInput {
 	/**
 	 * Open failure streaks (the newest run failed) on enabled subscriptions the
 	 * agents still run. At or past the threshold (`failing`) they are failing;
-	 * under it, last run failed. Flows reads the same list for its red steps.
+	 * under it, last run failed. The flows read the same list for their failed steps.
 	 */
 	streaks: readonly CueFailureStreak[];
-	/** Flows' rows. The enabled steps of its `orphan` rows are unreachable. */
+	/** The flows. The enabled steps of its `orphan` rows are unreachable. */
 	flows?: readonly CueFlow[];
 	retentionDays: number;
 }
@@ -196,7 +196,7 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 		});
 	}
 
-	// Whatever Flows could not reach from a trigger. A step that is off is
+	// Whatever the flows could not reach from a trigger. A step that is off is
 	// left to "switched off" below, so nothing is counted twice.
 	const byKey = new Map(input.fleetSubs.map((fs) => [fs.key, fs]));
 	const unreachable = new Set<string>();

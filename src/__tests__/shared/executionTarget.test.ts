@@ -224,6 +224,9 @@ describe('wrong-machine execution guards for paired station sessions', () => {
 
 		expect(spawnTerminalTab).not.toHaveBeenCalled();
 		expect(onPid).not.toHaveBeenCalled();
-		expect(onSpawnFailure).toHaveBeenCalledWith('term-1', PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		expect(onSpawnFailure).toHaveBeenCalledWith(
+			'term-1',
+			expect.stringMatching(/paired with this computer without SSH.*cannot open a terminal/)
+		);
 	});
 });

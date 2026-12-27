@@ -30,29 +30,21 @@
  *     closed app should not silently burn quota/hours in the background.
  */
 
-import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
-	classifyRetryableError,
-	availabilityDelayMs,
-	tokenExhaustionDelayMs,
-	tokenExhaustionResetAt,
 	isLocalStartupFailure,
 	isSessionCollision,
-	sessionCollisionDelayMs,
+	nextRetryAt as computeNextRetryAt,
+	retryStrategyFor,
+	type RetryHoldScope,
 	type RetryStrategy,
 	type ClassifiableError,
 } from '../../shared/retryClassification';
-import { resilienceEnabled } from '../../shared/agentConstants';
 import { parseQuotaLimitDetail, type QuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { generateId } from '../utils/ids';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
-import {
-	agentRetryWallTabId,
-	type QueueRetryHolds,
-	type RetryHoldScope,
-} from '../utils/queueHolds';
+import { agentRetryWallTabId, type QueueRetryHolds } from '../utils/queueHolds';
 import {
 	applyReplayDispatch,
 	recoverQueuedItem,
@@ -79,9 +71,12 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from './sessionStore';
+import { noteBlockedTabDispatched, sharesProviderAccount } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, LogEntry, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
+import { failedHostedTurnItem } from '../services/hostedLinkLoss';
+import { hostedTargetOf } from '../services/hostedTurns';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
@@ -161,14 +156,6 @@ export interface RetryEntry {
 	 */
 	continueAfterSleep?: boolean;
 }
-
-/**
- * A turn the wake-stall guard ended has already waited out its grace period,
- * and the network is back by then, so the first resend goes almost at once
- * rather than after the availability strategy's 30s opening delay. A resend
- * that fails again falls back to the normal backoff.
- */
-const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
 
 /**
  * Agent-only text sent ahead of a resent turn that machine sleep cut off. The
@@ -758,6 +745,7 @@ export function noteDispatch(
 ): void {
 	const key = keyFor(sessionId, item.tabId);
 	snapshots.set(key, { item, deps });
+	noteBlockedTabDispatched(sessionId, item.tabId);
 
 	const active = getRetry(key);
 	if (active && active.status === 'scheduled') {
@@ -820,38 +808,12 @@ export function isHeldByRecovery(itemId: string | null | undefined): boolean {
 }
 
 /**
- * A reactive form of hasPendingRetry: a predicate over tab ids that changes
- * identity whenever a retry is scheduled or settles, so a queue view re-renders.
- * It answers for ANY tab, because a retry on another tab can hold an item too
- * (the queue head's retry freezes the whole queue). Tab ids are unique across
- * agents, so no session is needed.
- */
-export function useRetryPendingTabPredicate(): (tabId: string) => boolean {
-	const retries = useRetryStore((s) => s.retries);
-	return useMemo(() => {
-		const tabIds = new Set(Object.values(retries).map((entry) => entry.tabId));
-		return (tabId: string) => tabIds.has(tabId);
-	}, [retries]);
-}
-
-/**
  * Whether the given agent+error should be auto-retried, honoring the per-agent
  * resilience toggles. Returns the strategy, or null to fall back to the modal.
  */
 function resolveStrategy(sessionId: string, error: ClassifiableError): RetryStrategy | null {
-	const strategy = classifyRetryableError(error);
-	if (!strategy) return null;
-
 	const session = getSessionById(sessionId);
-	if (!session) return null;
-
-	if (strategy === 'availability' && !resilienceEnabled(session.retryOnAvailabilityErrors)) {
-		return null;
-	}
-	if (strategy === 'token-exhaustion' && !resilienceEnabled(session.retryOnTokenExhaustion)) {
-		return null;
-	}
-	return strategy;
+	return session ? retryStrategyFor(error, session) : null;
 }
 
 /** Whether `error` on this agent would be taken over by an automatic retry, without scheduling. */
@@ -897,20 +859,6 @@ export function scheduleRetryForError(
 	return armRetry(sessionId, tabId, error, strategy, opts);
 }
 
-function computeNextRetryAt(
-	strategy: RetryStrategy,
-	error: AgentError,
-	attempt: number,
-	now: number,
-	delayMsOverride?: number
-): number {
-	if (delayMsOverride !== undefined) return now + delayMsOverride;
-	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
-	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
-	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
-	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
-}
-
 /**
  * Hold the failed turn and arm its retry under `strategy`: shared by
  * `scheduleRetryForError()` and `scheduleHarnessRulesRetry()`.
@@ -944,7 +892,10 @@ function armRetry(
 	const outageId = existing?.outageId ?? generateId();
 	const startedAt = existing?.startedAt ?? now;
 	const continueAfterSleep = existing?.continueAfterSleep || error.interruption === 'system-sleep';
-	const nextRetryAt = computeNextRetryAt(strategy, error, attempt, now, opts?.delayMs);
+	const nextRetryAt =
+		opts?.delayMs !== undefined
+			? now + opts.delayMs
+			: computeNextRetryAt(strategy, error, attempt, now);
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
@@ -1464,18 +1415,69 @@ export function retryConnectionOutagesNow(
 	sessionIds: ReadonlySet<string>,
 	except?: (sessionId: string, tabId: string) => boolean
 ): number {
-	if (sessionIds.size === 0) return 0;
+	const fired = fireScheduledRetries(
+		'connection',
+		(entry) => sessionIds.has(entry.sessionId) && !except?.(entry.sessionId, entry.tabId)
+	);
+	if (fired > 0) logger.info('[retry] Link is back; retrying now', undefined, { fired });
+	return fired;
+}
+
+/** Fire every `'scheduled'` retry whose outage has `cause` and that `matches`. Returns how many. */
+function fireScheduledRetries(cause: OutageCause, matches: (entry: RetryEntry) => boolean): number {
 	const { retries, outages } = useRetryStore.getState();
 	let fired = 0;
 	for (const entry of Object.values(retries)) {
-		if (!sessionIds.has(entry.sessionId) || entry.status !== 'scheduled') continue;
-		if (outages[entry.outageId]?.cause !== 'connection') continue;
-		if (except?.(entry.sessionId, entry.tabId)) continue;
+		if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
+		if (!matches(entry)) continue;
 		retryNow(entry.sessionId, entry.tabId);
 		fired += 1;
 	}
-	if (fired > 0) logger.info('[retry] Link is back; retrying now', undefined, { fired });
 	return fired;
+}
+
+/**
+ * Fire every `'scheduled'` startup-failure retry on `sessionIds` now that their account signed in.
+ * An ended login that maestro-p cannot name fails as a startup timeout, so its message would
+ * otherwise wait out a backoff of up to 30 minutes after the login that fixed it.
+ */
+export function retryStartupOutagesNow(sessionIds: ReadonlySet<string>): number {
+	const fired = fireScheduledRetries('startup', (entry) => sessionIds.has(entry.sessionId));
+	if (fired > 0) logger.info('[retry] Signed in; retrying now', undefined, { fired });
+	return fired;
+}
+
+/** Outages a working turn already fired early: one that fails again keeps to its backoff. */
+const firedByWorkingTurn = new Set<string>();
+
+/**
+ * A turn on `sessionId` is producing output, so its account can start turns again: fire the
+ * startup-failure retries that wait on the same account. This is how a sign-in made outside
+ * Maestro's dialog (a terminal, another computer) reaches them. The turn must have begun after the
+ * outage did, because one already running when the login ended proves nothing.
+ */
+function retryStartupOutagesProvenOver(sessionId: string, tabId: string): void {
+	const { retries, outages } = useRetryStore.getState();
+	const waiting = Object.values(retries).some(
+		(entry) =>
+			entry.status === 'scheduled' &&
+			outages[entry.outageId]?.cause === 'startup' &&
+			!firedByWorkingTurn.has(entry.outageId)
+	);
+	if (!waiting) return;
+	const working = getSessionById(sessionId);
+	const turnStartedAt = getSessionAiTab(sessionId, tabId)?.thinkingStartTime;
+	if (!working || !turnStartedAt) return;
+	const fired = fireScheduledRetries('startup', (entry) => {
+		if (firedByWorkingTurn.has(entry.outageId) || turnStartedAt <= entry.startedAt) return false;
+		const blocked = getSessionById(entry.sessionId);
+		if (!blocked || !sharesProviderAccount(working, blocked)) return false;
+		firedByWorkingTurn.add(entry.outageId);
+		return true;
+	});
+	if (fired > 0) {
+		logger.info('[retry] Another turn on the account works; retrying now', undefined, { fired });
+	}
 }
 
 /** Tab's most recent user message text, used only to tell the user what could not be replayed. */
@@ -1602,6 +1604,11 @@ async function replayPersistedSnapshot(
 	logger.info(`[retry] No dispatch snapshot to replay ${REPLAY_REASON_LABELS[reason]}`, undefined, {
 		key,
 	});
+	notifyNothingToResend(sessionId, tabId);
+}
+
+/** Say that a turn could not be sent again, naming the message when the tab still shows it. */
+function notifyNothingToResend(sessionId: string, tabId: string): void {
 	const lastPrompt = lastUserPromptFor(sessionId, tabId);
 	notifyToast({
 		color: 'yellow',
@@ -1614,17 +1621,48 @@ async function replayPersistedSnapshot(
 }
 
 /**
+ * Replay a hosted agent's failed turn on its host. The message comes from the host's transcript: a
+ * snapshot found here is of an older turn (a message kept while the host was away, or one from
+ * before the agent moved), so it is dropped, never sent.
+ */
+async function replayOnHost(session: Session, tabId: string, reason: ReplayReason): Promise<void> {
+	const key = keyFor(session.id, tabId);
+	snapshots.delete(key);
+	void forgetPersistedSnapshot(key);
+	const item = await failedHostedTurnItem(session, tabId);
+	if (!item) {
+		logger.info(
+			`[retry] No failed turn on the host to replay ${REPLAY_REASON_LABELS[reason]}`,
+			undefined,
+			{
+				key,
+			}
+		);
+		notifyNothingToResend(session.id, tabId);
+		return;
+	}
+	dispatchReplay(session.id, item, getDispatchDeps() ?? EMPTY_DISPATCH_DEPS, key, reason);
+}
+
+/**
  * Replay the failed turns for `tabIds` after re-authentication or provider CLI install.
  * In-memory snapshots dispatch synchronously; missing ones fall back to persisted snapshots.
+ * A hosted agent's turns run on its host, from the host's own record of them.
  */
 export function replayAfterAuth(
 	sessionId: string,
 	tabIds: string[],
 	reason: ReplayReason = 'auth'
 ): void {
+	const session = getSessionById(sessionId);
+	const hosted = session && hostedTargetOf(session) ? session : undefined;
 	for (const tabId of tabIds) {
 		const key = keyFor(sessionId, tabId);
 		removeEntry(key);
+		if (hosted) {
+			void replayOnHost(hosted, tabId, reason);
+			continue;
+		}
 
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
@@ -1752,9 +1790,13 @@ export function clearRetryIfSettled(sessionId: string, tabId: string): void {
 	recoverInFlightRetry(sessionId, tabId, 'Resend settled; clearing retry');
 }
 
-/** Mark an `'in-flight'` retry recovered immediately when model output or tool calls arrive. */
+/**
+ * Model output or a tool call arrived on this tab: mark its `'in-flight'` retry recovered, and let
+ * the retries that wait on the same account go.
+ */
 export function noteRetryProgress(sessionId: string, tabId: string): void {
 	recoverInFlightRetry(sessionId, tabId, 'Resend is producing output; outage recovered');
+	retryStartupOutagesProvenOver(sessionId, tabId);
 }
 
 /**

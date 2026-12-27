@@ -29,8 +29,11 @@ export function PlaygroundPanel({ theme, themeMode, onClose }: PlaygroundPanelPr
 		(badge) => badge.level === achievements.ovationBadgeLevel
 	);
 
-	useModalLayer(MODAL_PRIORITIES.STANDING_OVATION - 1, 'Developer Playground', () =>
-		onCloseRef.current()
+	useModalLayer(
+		MODAL_PRIORITIES.STANDING_OVATION - 1,
+		'Developer Playground',
+		() => onCloseRef.current(),
+		{ containerRef }
 	);
 
 	useFocusAfterRender(containerRef, shouldFocusRef.current);

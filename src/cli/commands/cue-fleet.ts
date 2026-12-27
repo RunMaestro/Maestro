@@ -1,6 +1,6 @@
 // Cue fleet command - the Cue Dashboard tab for the terminal: runs per hour over
-// the last day, the next fires, every pipeline from its trigger down (Flows), and
-// what needs attention.
+// the last day, the next fires, and what needs attention, plus every pipeline from
+// its trigger down (Flows), which the Dashboard leaves to the Pipeline Graph tab.
 // `--hour` lists what ran in one hour, which is what clicking a bar shows.
 
 import { withMaestroClient } from '../services/maestro-client';
@@ -124,7 +124,7 @@ function printStep(step: CueFlowStep, depth: number): void {
 	for (const child of step.children) printStep(child, depth + 1);
 }
 
-/** The Dashboard's Flows panel: every pipeline from its trigger down, nothing folded. */
+/** Flows: every pipeline from its trigger down, nothing folded. */
 function printFlows(summary: CueFleetSummary): void {
 	const { flows } = summary;
 	console.log(`\nFlows: ${flows.totalPipelines} pipelines · ${flows.chainPipelines} chain`);

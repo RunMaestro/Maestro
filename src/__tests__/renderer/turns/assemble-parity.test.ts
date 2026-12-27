@@ -182,7 +182,7 @@ const FIXTURES: Fixture[] = [
 			nudgeMessage: 'Keep it short.',
 			newSessionMessage: 'House rules apply.',
 			customArgs: '--add-dir-note "two words"',
-			additionalDirectories: [{ path: '/extra/dir', read: true, write: true }],
+			additionalDirectories: [{ path: os.tmpdir(), read: true, write: true }],
 			isGitRepo: true,
 		},
 		tab: { customModel: 'opus' },

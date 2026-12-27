@@ -51,7 +51,7 @@ export function AgentsLoadingView({ theme, readFailed = false }: AgentsLoadingVi
 					<button
 						type="button"
 						className="rounded-lg px-4 py-2 text-sm"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 						onClick={requestWebBridgeReconcile}
 					>
 						Retry

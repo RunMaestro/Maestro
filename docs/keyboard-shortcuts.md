@@ -76,7 +76,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
 | Maestro Cue Safety            | `Opt+Cmd+Shift+S`       | `Alt+Ctrl+Shift+S`        |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
-| Tasks (Dataview)              | `Opt+Cmd+K`             | `Alt+Ctrl+K`              |
+| Tasks (Dataview)              | `Opt+Cmd+X`             | `Alt+Ctrl+X`              |
 | Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |
@@ -88,8 +88,11 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Cycle Focus Areas             | `Tab`                   | `Tab`                     |
 | Cycle Focus Backwards         | `Shift+Tab`             | `Shift+Tab`               |
 | Curtains                      | unassigned by default   | unassigned by default     |
+| Open Waiting Agent Modal      | unassigned by default   | unassigned by default     |
 
 **Curtains** brings a theatre curtain across every Maestro window, with "Intermission" and a count of agents still working. Agents, Auto Run, and Cue keep running behind it. While it is closed it takes every key, so nothing you type reaches the app; press `Enter`, `Escape`, or the Curtains shortcut, or click or tap the curtain, to raise it. It is a screen, not a lock: anyone at the keyboard can raise it. Bind a chord in **Settings** -> **Shortcuts**, or run it from Quick Actions (`Cmd+K`, then "Curtains").
+
+**Open Waiting Agent Modal** brings up the oldest [agent modal](./agent-modals) that is waiting or that you set aside.
 
 The full-window surfaces in that table (Settings, Usage Dashboard, Director's
 Notes, Symphony, Cue, Process Monitor, System Logs, Agent Sessions, Memory)
@@ -324,8 +327,8 @@ Bar opens if it was closed.
 Any window with its own row of tabs takes `Cmd+Shift+[` / `Cmd+Shift+]` for those tabs
 while it is open: Settings, Maestro Cue, the Usage Dashboard, Director's Notes, Symphony,
 the Playbook Exchange, Auto Run (Spec or Goal), the Execution Queue and Draft Messages
-(Current Agent or All Agents), the Tab Switcher, Git Log (List or Graph), Git Diff (one
-file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
+(Current Agent or All Agents), Search (All, Messages or Tabs), the Tab Switcher, Git Log
+(List or Graph), Git Diff (one file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
 pills), and the wizard's document review. When one of these opens on top of another,
 the one on top takes the keys.
 
@@ -372,6 +375,7 @@ The Tab Switcher provides fuzzy search across all open tabs with quick navigatio
 - **Quick select** - Press `1-9` to jump directly to a numbered tab
 - **Navigate** - Use `Up/Down Arrow` to move through results
 - **Select** - Press `Enter` to switch to the highlighted tab
+- **Status dot** - Yellow for a tab that is working, red for unread messages, green for the active tab
 - **Context info** - Each tab shows token count, cost, and context usage
 
 The bulk close operations (Close All, Close Others, Close Left, Close Right) are also available via the [Tab Menu](./context-management#tab-close-operations) hover overlay and Quick Actions (`Cmd+K`).
@@ -821,22 +825,23 @@ you are half-way through typing.
 
 ## Document Graph
 
-| Action                             | Key          |
-| ---------------------------------- | ------------ |
-| Navigate to connected nodes        | `Arrow Keys` |
-| Preview document in-graph          | `Enter`      |
-| Open URL (external link)           | `Enter`      |
-| Re-center the graph on a node      | `Space`      |
-| Open document in File Preview      | `O`          |
-| Focus the search box               | `Cmd+F`      |
-| Cycle layout                       | `L`          |
-| Widen neighbor depth               | `D`          |
-| Cycle preview length               | `P`          |
-| Fit the whole graph on screen      | `F`          |
-| Switch scroll between zoom and pan | `S`          |
-| Snapshot the graph                 | `C`          |
-| Increase / decrease node spacing   | `+` / `-`    |
-| Close the preview, then the graph  | `Esc`        |
+| Action                             | Key                      |
+| ---------------------------------- | ------------------------ |
+| Navigate to connected nodes        | `Arrow Keys`             |
+| Preview document in-graph          | `Enter`                  |
+| Back / forward in the preview      | `Cmd+Left` / `Cmd+Right` |
+| Open URL (external link)           | `Enter`                  |
+| Re-center the graph on a node      | `Space`                  |
+| Open document in File Preview      | `O`                      |
+| Focus the search box               | `Cmd+F`                  |
+| Cycle layout                       | `L`                      |
+| Widen neighbor depth               | `D`                      |
+| Cycle preview length               | `P`                      |
+| Fit the whole graph on screen      | `F`                      |
+| Switch scroll between zoom and pan | `S`                      |
+| Snapshot the graph                 | `C`                      |
+| Increase / decrease node spacing   | `+` / `-`                |
+| Close the preview, then the graph  | `Esc`                    |
 
 `P` walks the node preview length through Off, 50, 100, 200, 350, and 500
 characters. At **Off** each document is drawn as a filename pill with no body

@@ -22,6 +22,7 @@ vi.mock('os', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	resolveAgentId: vi.fn(),
+	readSettings: vi.fn(() => ({ federationHostedAgents: true })),
 }));
 
 vi.mock('../../../cli/services/batch-processor', () => ({
@@ -134,6 +135,26 @@ describe('run-doc command', () => {
 			expect.objectContaining({ writeHistory: true, skipSynopsis: false })
 		);
 		expect(formatInfo).toHaveBeenCalledWith('Agent: Frontend');
+	});
+
+	it('refuses a hosted agent before anything starts, naming the command its host runs', async () => {
+		vi.mocked(getSessionById).mockReturnValue({
+			...mockSession(),
+			liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+		} as SessionInfo);
+
+		await expect(
+			runDoc(["it's a plan.md"], { agent: 'Frontend', maxLoops: '3', json: true })
+		).rejects.toThrow('process.exit(1)');
+
+		expect(emitError).toHaveBeenCalledWith(
+			expect.stringContaining(
+				`maestro-cli auto-run 'it'\\''s a plan.md' --agent agent-1 --launch --max-loops 3`
+			),
+			'AGENT_HOSTED'
+		);
+		expect(detectAgent).not.toHaveBeenCalled();
+		expect(executePlaybook).not.toHaveBeenCalled();
 	});
 
 	it('forwards --ignore-model-hints to the engine', async () => {

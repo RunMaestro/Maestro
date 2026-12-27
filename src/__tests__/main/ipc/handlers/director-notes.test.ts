@@ -21,6 +21,13 @@ import type { HistoryManager } from '../../../../main/history-manager';
 import type { HistoryEntry } from '../../../../shared/types';
 import { MAX_ENTRIES_PER_SESSION } from '../../../../shared/history';
 import {
+	HOSTED_HISTORY_BUDGET_MS,
+	resetHostedHistoryCache,
+} from '../../../../main/utils/director-notes-hosted-history';
+import { setPeerMirrorService } from '../../../../main/federation/auto-state';
+import type { PeerMirrorService } from '../../../../main/federation/peer-mirror-service';
+import {
+	prepareSharedHistoryForSynopsis,
 	resetSharedHistoryScopeCache,
 	SSH_SCOPE_BUDGET_MS,
 	SSH_SCOPE_FRESH_MS,
@@ -117,6 +124,7 @@ describe('director-notes IPC handlers', () => {
 		// SSH scope reads are cached for SSH_SCOPE_FRESH_MS; without a reset one
 		// case's remote entries leak into the next.
 		resetSharedHistoryScopeCache();
+		resetHostedHistoryCache();
 
 		// Create mock process manager and agent detector
 		mockProcessManager = {
@@ -162,6 +170,7 @@ describe('director-notes IPC handlers', () => {
 
 	afterEach(() => {
 		handlers.clear();
+		setPeerMirrorService(null);
 	});
 
 	describe('registration', () => {
@@ -1405,6 +1414,115 @@ describe('director-notes IPC handlers', () => {
 				expect(mockReadRemoteEntriesSsh).toHaveBeenCalledTimes(2);
 				expect(result.totalEntries).toBe(1);
 			});
+		});
+	});
+
+	describe('hosted agents', () => {
+		const hostRead = vi.fn<(peer: unknown, agentId: string) => Promise<HistoryEntry[]>>();
+
+		beforeEach(() => {
+			hostRead.mockReset();
+			mockGetSessionsStore.mockReturnValue({
+				get: vi.fn().mockReturnValue([
+					{
+						id: 'session-1',
+						name: 'Moved Agent',
+						cwd: '/p',
+						liftedTo: { peer: 'station', agentId: 'host-agent', at: 1 },
+					},
+				]),
+			});
+			setPeerMirrorService({ history: hostRead } as unknown as PeerMirrorService);
+			vi.mocked(mockHistoryManager.listSessionsWithHistory!).mockResolvedValue(['session-1']);
+			vi.mocked(mockHistoryManager.getEntries!).mockResolvedValue([
+				createMockEntry({ id: 'before-move', timestamp: Date.now() - 5000 }),
+				createMockEntry({ id: 'on-both', timestamp: Date.now() - 4000 }),
+			]);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		const list = () =>
+			handlers.get('director-notes:getUnifiedHistory')!({} as any, { lookbackDays: 7 });
+		const hostEntry = (id: string, overrides: Partial<HistoryEntry> = {}) =>
+			createMockEntry({
+				id,
+				sessionId: 'host-agent',
+				timestamp: Date.now() - 1000,
+				...overrides,
+			});
+
+		it('adds what the host recorded to the local agent, each entry once', async () => {
+			hostRead.mockResolvedValue([hostEntry('after-move'), hostEntry('on-both')]);
+
+			const result = await list();
+
+			expect(hostRead).toHaveBeenCalledWith('station', 'host-agent');
+			expect(result.entries.map((e: HistoryEntry) => e.id).sort()).toEqual([
+				'after-move',
+				'before-move',
+				'on-both',
+			]);
+			expect(
+				new Set(result.entries.map((e: any) => `${e.sourceSessionId}/${e.sessionId}`))
+			).toEqual(new Set(['session-1/session-1']));
+			expect(result.stats).toMatchObject({ agentCount: 1, totalCount: 3 });
+		});
+
+		it('lists a hosted agent with no History file on this machine', async () => {
+			vi.mocked(mockHistoryManager.listSessionsWithHistory!).mockResolvedValue([]);
+			hostRead.mockResolvedValue([hostEntry('after-move')]);
+
+			const result = await list();
+
+			expect(result.entries).toEqual([
+				expect.objectContaining({ id: 'after-move', agentName: 'Moved Agent' }),
+			]);
+		});
+
+		it('never waits past the budget for a dead host, and keeps its last good read', async () => {
+			vi.useFakeTimers();
+			hostRead.mockReturnValueOnce(new Promise(() => {}));
+			const first = list();
+			await vi.advanceTimersByTimeAsync(HOSTED_HISTORY_BUDGET_MS);
+			expect((await first).entries).toHaveLength(2);
+
+			hostRead.mockResolvedValueOnce([hostEntry('after-move')]);
+			expect((await list()).entries).toHaveLength(3);
+
+			hostRead.mockRejectedValueOnce(new Error('not connected'));
+			expect((await list()).entries).toHaveLength(3);
+		});
+
+		it('never serves or stores a cached graph, whose fingerprint cannot see the host', async () => {
+			const cache = { get: vi.fn(), set: vi.fn() };
+			setHistoryBucketCacheForTest(cache as unknown as HistoryBucketCache);
+			try {
+				hostRead.mockResolvedValue([hostEntry('after-move')]);
+				const graph = await handlers.get('director-notes:getGraphData')!({} as any, 10, null);
+				expect(graph.totalCount).toBe(3);
+				expect(cache.get).not.toHaveBeenCalled();
+				expect(cache.set).not.toHaveBeenCalled();
+			} finally {
+				setHistoryBucketCacheForTest(null);
+			}
+		});
+
+		it('hands the synopsis only what the host recorded, with the agent named', async () => {
+			hostRead.mockResolvedValue([hostEntry('after-move'), hostEntry('on-both')]);
+
+			await prepareSharedHistoryForSynopsis(0);
+
+			const written = JSON.parse(mockWriteFile.mock.calls[0][1]);
+			expect(written.entries).toEqual([
+				expect.objectContaining({
+					id: 'after-move',
+					sessionId: 'session-1',
+					agentName: 'Moved Agent',
+				}),
+			]);
 		});
 	});
 

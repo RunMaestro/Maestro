@@ -18,7 +18,8 @@
  * - Once a run's index is built, the runtime sends `index.ready`, which starts the script's time budget on the
  *   host. The index build has its own, larger one.
  * - `dv.query`, `dv.io.load`, and the calls built on them are requests the host answers by request id.
- * - A link click sends `open.link`; a task checkbox sends `toggle.task`.
+ * - A link click sends `open.link`; a task checkbox sends `toggle.task`; a control in painted output sends
+ *   `run.live`.
  * - Everything the host sends goes through `parseSandboxMessage(raw, 'host')`; anything it refuses is
  *   dropped.
  */
@@ -92,6 +93,13 @@ export const INLINE_ELEMENT_MESSAGE =
 
 /** How deep an inline value may nest before it is refused (a cycle would nest forever). */
 const MAX_INLINE_VALUE_DEPTH = 64;
+
+/** A control in painted output that only its script can answer. Task boxes work without one (see the click listener). */
+const PAINTED_CONTROL_SELECTOR = ['button', 'select', 'textarea', 'canvas', 'input']
+	.map(
+		(control) => `[${PAINTED_ATTRIBUTE}] ${control}:not(.task-list-item-checkbox):not(:disabled)`
+	)
+	.join(', ');
 
 /**
  * An inline value with its data arrays turned into arrays, so the wire codec sees plain lists. Throws for a
@@ -222,8 +230,9 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 			runId: block.runId,
 			height,
 		};
-		if (withHtml) {
-			// Output over the bridge's cap is simply not cached: the next open runs the script again.
+		// A canvas is empty in its HTML: such output, like output over the bridge's cap, goes without, and the
+		// block runs the script itself whenever it is on screen.
+		if (withHtml && !block.element.querySelector('canvas')) {
 			const withOutput = { ...message, html: block.element.innerHTML };
 			const size = serializedJsonByteLength(withOutput);
 			if (size !== null && size <= SANDBOX_MAX_GUEST_MESSAGE_BYTES) {
@@ -411,8 +420,11 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 	// Links never navigate the guest: their targets go to the host, which opens them the way the preview does.
 	doc.addEventListener('click', (event) => {
 		const target = event.target as Element | null;
-		// A painted task has no listener of its own: toggle it from the source its `li` records.
-		const checkbox = target?.closest?.(`[${PAINTED_ATTRIBUTE}] input.task-list-item-checkbox`);
+		// A painted task has no listener of its own: toggle it from the source its `li` records. A disabled
+		// box is markdown text with no source, and must not reach the task it may be nested in.
+		const checkbox = target?.closest?.(
+			`[${PAINTED_ATTRIBUTE}] input.task-list-item-checkbox:not(:disabled)`
+		);
 		if (checkbox) {
 			const entry = checkbox.closest(`li[${TASK_LINE_ATTRIBUTE}]`);
 			const path = normalizeRootRelativePath(entry?.getAttribute(TASK_PATH_ATTRIBUTE) ?? '');
@@ -430,7 +442,11 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 			return;
 		}
 		const anchor = target?.closest?.('a');
-		if (!anchor) return;
+		if (!anchor) {
+			// Painted output has no script behind it, so a control the script made does nothing: ask for a real run.
+			if (target?.closest?.(PAINTED_CONTROL_SELECTOR)) send({ type: 'run.live' });
+			return;
+		}
 		const newTab = event.metaKey || event.ctrlKey;
 		const path = anchor.getAttribute(LINK_PATH_ATTRIBUTE);
 		if (path !== null) {

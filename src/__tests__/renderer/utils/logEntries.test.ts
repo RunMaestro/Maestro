@@ -13,6 +13,7 @@ import {
 	canAppendToLogEntry,
 	dropRecoveredOutageNotices,
 	isSelfContainedCard,
+	isSharedConversation,
 	steerJoinsRunningTurn,
 } from '../../../renderer/utils/logEntries';
 import type { LogEntry } from '../../../renderer/types';
@@ -224,5 +225,19 @@ describe('dropRecoveredOutageNotices', () => {
 	it('returns the same array when the outage card is not in this transcript', () => {
 		const logs = [user, entry({ id: 'b', text: BANNER, timestamp: 21 })];
 		expect(dropRecoveredOutageNotices(logs, scope)).toBe(logs);
+	});
+});
+
+describe('isSharedConversation', () => {
+	const from = (sentFrom?: string) => entry({ source: 'user', sentFrom });
+
+	it('is true only once another computer sent a message', () => {
+		expect(isSharedConversation([from('desk'), from('laptop')], 'desk')).toBe(true);
+		expect(isSharedConversation([from('desk'), from()], 'desk')).toBe(false);
+		expect(isSharedConversation([entry({ sentFrom: 'laptop' })], 'desk')).toBe(false);
+	});
+
+	it('names nobody while this computer does not know its own name', () => {
+		expect(isSharedConversation([from('laptop')], undefined)).toBe(false);
 	});
 });

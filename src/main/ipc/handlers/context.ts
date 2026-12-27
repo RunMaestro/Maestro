@@ -30,6 +30,7 @@ import { cheapTurnSettings, helperTurnChatModel } from '../../../shared/modelTie
 import type { ToolType } from '../../../shared/types';
 import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
 import type { SessionSshRemoteConfig } from '../../../shared/processConfigTypes';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 
 const LOG_CONTEXT = '[ContextMerge]';
 
@@ -161,14 +162,32 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 					timeoutMs?: number;
 					/** The session agent's Claude token source (see GroomContextOptions). */
 					claudeTokenSource?: ClaudeTokenSourceFields;
+					/**
+					 * The agent record this turn belongs to. A hosted agent's turn runs on
+					 * its host, with its own provider and read-only.
+					 */
+					ownerAgentId?: string;
+					/**
+					 * Quick Chat's tab routing: a stateless helper, which runs from here for
+					 * a hosted agent too (`HOSTED_STATELESS_HELPERS`).
+					 */
+					quickChatRoute?: boolean;
 				}
 			): Promise<string> => {
 				const processManager = requireDependency(getProcessManager, 'Process manager');
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
+				const ownerAgentId = options?.ownerAgentId;
+				const quickChatRoute = options?.quickChatRoute === true;
+				// The host runs the hosted agent's own provider, so a utility agent chosen
+				// for this machine does not apply to that turn.
+				const runsOnHost = !!ownerAgentId && !quickChatRoute && !!hostedTurnRunner(ownerAgentId);
+
 				// Resolve the agent: use the utility agent if configured, otherwise the
 				// requested agent. Null/empty leaves behavior unchanged (session agent).
-				const utilityAgentId = settingsStore.get('utilityAgentId', null) as string | null;
+				const utilityAgentId = runsOnHost
+					? null
+					: (settingsStore.get('utilityAgentId', null) as string | null);
 				const utilityModelId = settingsStore.get('utilityModelId', null) as string | null;
 				const effectiveAgentType = utilityAgentId || agentType;
 
@@ -241,6 +260,8 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						readOnlyMode: options?.readOnly,
 						disableTools: options?.disableTools,
 						timeoutMs: options?.timeoutMs,
+						ownerAgentId,
+						launchFeature: quickChatRoute ? 'quick-chat-route' : 'groom-context',
 					},
 					processManager,
 					agentDetector

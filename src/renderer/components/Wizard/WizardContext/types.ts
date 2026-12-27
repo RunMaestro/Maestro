@@ -3,6 +3,7 @@ import type { AdditionalDirectory, ToolType, AgentConfig } from '../../../types'
 import type { CodexTransport } from '../../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../../shared/maestro-lib/providers/native-control';
 import type { PromptAttachment } from '../../../utils/promptAttachments';
+import type { WizardError } from '../services/wizardErrorDetection';
 
 export type WizardStep =
 	| 'agent-selection'
@@ -82,6 +83,8 @@ export interface WizardState {
 	isReadyToProceed: boolean;
 	isConversationLoading: boolean;
 	conversationError: string | null;
+	/** What `conversationError` is, when it was recognized: whether a retry can help. */
+	conversationErrorDetails: WizardError | null;
 	generatedDocuments: GeneratedDocument[];
 	currentDocumentIndex: number;
 	isGeneratingDocuments: boolean;
@@ -131,6 +134,7 @@ export type WizardAction =
 	| { type: 'SET_IS_READY_TO_PROCEED'; ready: boolean }
 	| { type: 'SET_CONVERSATION_LOADING'; loading: boolean }
 	| { type: 'SET_CONVERSATION_ERROR'; error: string | null }
+	| { type: 'SET_CONVERSATION_ERROR_DETAILS'; details: WizardError | null }
 	| { type: 'SET_GENERATED_DOCUMENTS'; documents: GeneratedDocument[] }
 	| { type: 'SET_CURRENT_DOCUMENT_INDEX'; index: number }
 	| { type: 'SET_GENERATING_DOCUMENTS'; generating: boolean }
@@ -202,6 +206,7 @@ export interface WizardContextAPI {
 	setIsReadyToProceed: (ready: boolean) => void;
 	setConversationLoading: (loading: boolean) => void;
 	setConversationError: (error: string | null) => void;
+	setConversationErrorDetails: (details: WizardError | null) => void;
 	setGeneratedDocuments: (documents: GeneratedDocument[]) => void;
 	setCurrentDocumentIndex: (index: number) => void;
 	setGeneratingDocuments: (generating: boolean) => void;

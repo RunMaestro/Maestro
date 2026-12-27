@@ -8,6 +8,7 @@ import type { Session, LogEntry, UsageStats, ThinkingMode, HistoryEntryType } fr
 import { useSessionStore, selectSessionById, selectActiveSession } from '../../stores/sessionStore';
 import { focusAiTabInSession, createTab, getActiveTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
+import { resumesOnHost } from '../../services/hostedTurns';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { resolveSessionProjectPath } from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import type { RightPanelHandle } from '../../components/RightPanel';
@@ -66,6 +67,8 @@ export interface HistoryEntryInput {
 	 * consulted it).
 	 */
 	sourceAgentName?: string;
+	/** The computer the turn was sent from, when that is not this one. */
+	hostname?: string;
 }
 
 /**
@@ -262,6 +265,7 @@ export function useAgentSessionManagement(
 					elapsedTimeMs: entry.elapsedTimeMs,
 					// Cross-agent attribution: which agent consulted this one (if any)
 					...(entry.sourceAgentName ? { sourceAgentName: entry.sourceAgentName } : {}),
+					...(entry.hostname ? { hostname: entry.hostname } : {}),
 				},
 				// Keyed on the entry's OWN agent. Building this from the active
 				// session mirrored every background agent's entries into the SSH
@@ -361,8 +365,14 @@ export function useAgentSessionManagement(
 				return false;
 			}
 
-			// Check if a tab with this agentSessionId already exists
-			const existingTab = targetSession.aiTabs?.find((tab) => matchesTab(tab));
+			// Check if a tab with this agentSessionId already exists. A closed tab that
+			// is still parked (mid-turn, or holding queued messages) counts: opening a
+			// second tab with a new id would strand its queued messages.
+			const findHeldTab = (s: Session, binding = opts?.nativeSessionBinding) =>
+				[...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find((tab) =>
+					matchesTab(tab, binding)
+				);
+			const existingTab = findHeldTab(targetSession);
 
 			try {
 				if (!selectionIsCurrent(targetSession)) return false;
@@ -416,7 +426,9 @@ export function useAgentSessionManagement(
 						// Closing or rebinding a tab during the read invalidates that selection.
 						if (
 							existingTab &&
-							!s.aiTabs.some((tab) => tab.id === existingTab.id && matchesTab(tab))
+							![...s.aiTabs, ...(s.orphanedThinkingTabs ?? [])].some(
+								(tab) => tab.id === existingTab.id && matchesTab(tab)
+							)
 						) {
 							return s;
 						}
@@ -428,12 +440,14 @@ export function useAgentSessionManagement(
 						// the pre-await dedup with no tab present. Re-checking here means the
 						// second update sees the first's committed tab and focuses it instead
 						// of creating a duplicate. There must never be two tabs for one session.
-						const freshExistingTab = s.aiTabs?.find((tab) => matchesTab(tab, nativeSessionBinding));
+						const freshExistingTab = findHeldTab(s, nativeSessionBinding);
 
 						// If a tab already exists for this session, repopulate (if needed) and
 						// focus it instead of creating a duplicate.
 						if (freshExistingTab) {
-							const updatedTabs = s.aiTabs.map((tab) => {
+							// Focus first: it moves a parked tab back into aiTabs, id intact.
+							const focused = focusAiTabInSession(s, freshExistingTab.id);
+							const updatedTabs = focused.aiTabs.map((tab) => {
 								if (tab.id !== freshExistingTab.id) return tab;
 								// Already-loaded tabs own newer metadata than History's snapshot.
 								if (tab.logs?.length) return { ...tab, origin: origin ?? tab.origin };
@@ -449,10 +463,7 @@ export function useAgentSessionManagement(
 										: {}),
 								};
 							});
-							const nextSession = focusAiTabInSession(
-								{ ...s, aiTabs: updatedTabs },
-								freshExistingTab.id
-							);
+							const nextSession = { ...focused, aiTabs: updatedTabs };
 							if (!selectionIsCurrent(s, nextSession)) return s;
 							resumed = true;
 							return nextSession;
@@ -475,9 +486,14 @@ export function useAgentSessionManagement(
 						const nextSession = {
 							...result.session,
 							aiTabs: result.session.aiTabs.map((tab) =>
-								tab.id === result.tab.id && nativeSessionBinding
-									? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
-									: tab
+								tab.id !== result.tab.id
+									? tab
+									: {
+											...(nativeSessionBinding
+												? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
+												: tab),
+											...resumesOnHost(s),
+										}
 							),
 						};
 						if (!selectionIsCurrent(s, nextSession)) return s;

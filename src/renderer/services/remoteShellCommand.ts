@@ -20,6 +20,8 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { getActiveTab, hasActiveWizard } from '../utils/tabHelpers';
 import { jumpToAgent } from './agentNavigation';
+import { followHostedShellCommand } from './hostedShellCommand';
+import { hostTabForInput, hostedTargetOf } from './hostedTurns';
 import { cancelShellCommand, dispatchShellCommand, isShellCommandRunning } from './shellCommand';
 
 type ShellEntry = LogEntry & { shellCommand: NonNullable<LogEntry['shellCommand']> };
@@ -48,6 +50,21 @@ function readOutput(entry: ShellEntry, tail: number): { output: string; totalLin
 	if (text === '') return { output: '', totalLines: 0 };
 	const { content, totalLines } = tailLines(text, tail);
 	return { output: content, totalLines };
+}
+
+function readRun(
+	tab: AITab,
+	entry: ShellEntry,
+	request: ChatShellCommandRequest
+): ChatShellCommandResult {
+	const run = describeRun(tab, entry);
+	return {
+		success: true,
+		run:
+			request.rawFrom !== undefined
+				? { ...run, raw: entry.text.slice(request.rawFrom) }
+				: { ...run, ...readOutput(entry, request.tail ?? DEFAULT_CHAT_SHELL_TAIL_LINES) },
+	};
 }
 
 /** The tab a request names, else the agent's active AI tab. Never a substitute for a bad id. */
@@ -93,10 +110,37 @@ function tabNotFound(tabId: string | undefined): ChatShellCommandResult {
 	};
 }
 
-function startRun(session: Session, request: ChatShellCommandRequest): ChatShellCommandResult {
+/** Named runs on their way to a card (a hosted agent's tab may be opened first), by run id. */
+const starting = new Map<string, Promise<ChatShellCommandResult>>();
+
+/** Start a run, or join the one its caller already asked for under the same id. */
+function startRunOnce(
+	session: Session,
+	request: ChatShellCommandRequest
+): Promise<ChatShellCommandResult> {
+	const { runId } = request;
+	if (!runId) return startRun(session, request);
+	const running = starting.get(runId);
+	if (running) return running;
+	const started = startRun(session, request).finally(() => starting.delete(runId));
+	starting.set(runId, started);
+	return started;
+}
+
+async function startRun(
+	session: Session,
+	request: ChatShellCommandRequest
+): Promise<ChatShellCommandResult> {
 	const tab = resolveTab(session, request.tabId);
 	if (!tab) return tabNotFound(request.tabId);
 	if (!request.command) return { success: false, error: 'shell run requires a command' };
+	// A caller that names its run may ask twice (its first answer was lost): the run it has is the
+	// answer, never a second one.
+	if (request.runId) {
+		// In any tab: a hosted agent's host may have run it in another than the one asked for.
+		const known = findRun(session, { ...request, action: 'read', tabId: undefined });
+		if (!('error' in known)) return { success: true, run: describeRun(known.tab, known.entry) };
+	}
 	// The wizard's conversation replaces the transcript, so the card would be
 	// invisible. The composer has no command mode there either.
 	if (hasActiveWizard(tab)) {
@@ -107,16 +151,26 @@ function startRun(session: Session, request: ChatShellCommandRequest): ChatShell
 		};
 	}
 
+	// A hosted agent runs it in one of its host's tabs, which may have to be opened first.
+	const host = hostedTargetOf(session);
+	const placed = host ? await hostTabForInput(session, host, tab.id) : undefined;
+	if (placed === null) {
+		return { success: false, error: 'The agent’s host could not open the tab' };
+	}
+	const tabId = placed?.hostTabId ?? tab.id;
+
 	const background = request.background === true;
-	if (!background) jumpToAgent(session.id, { tabId: tab.id });
+	if (!background) jumpToAgent(session.id, { tabId });
 
 	// The card is appended synchronously, so the id is readable the moment this
 	// returns. The run itself is not awaited: it can outlive any reply window.
-	const runId = generateId();
+	const runId = request.runId ?? generateId();
 	dispatchShellCommand({
-		session,
-		tabId: tab.id,
+		session: currentSession(session.id) ?? session,
+		tabId,
 		command: request.command,
+		request: request.request,
+		originHost: request.originHost,
 		logId: runId,
 		reveal: !background,
 	}).catch((error) => {
@@ -126,7 +180,7 @@ function startRun(session: Session, request: ChatShellCommandRequest): ChatShell
 	const started = findRun(currentSession(session.id) ?? session, {
 		action: 'read',
 		sessionId: session.id,
-		tabId: tab.id,
+		tabId,
 		runId,
 	});
 	return 'error' in started
@@ -151,24 +205,29 @@ export async function runRemoteChatShellCommand(
 		};
 	}
 
-	if (request.action === 'run') return startRun(session, request);
+	if (request.action === 'run') return startRunOnce(session, request);
 
 	const found = findRun(session, request);
 	if ('error' in found) return found.error;
 	const { tab, entry } = found;
 
 	if (request.action === 'read') {
-		return {
-			success: true,
-			run: {
-				...describeRun(tab, entry),
-				...readOutput(entry, request.tail ?? DEFAULT_CHAT_SHELL_TAIL_LINES),
-			},
-		};
+		// The card of a command on the agent's host says what was last read of it: read on.
+		if (entry.shellCommand.status === 'running') await followHostedShellCommand(entry.id);
+		const current = findRun(currentSession(session.id) ?? session, { ...request, runId: entry.id });
+		if ('error' in current) return current.error;
+		return readRun(current.tab, current.entry, request);
 	}
 
 	if (!(await cancelShellCommand(entry.id))) {
-		return { success: false, error: `Shell command ${entry.id} is not running` };
+		return {
+			success: false,
+			error:
+				hostedTargetOf(session) && entry.shellCommand.status === 'running'
+					? `Shell command ${entry.id} could not be stopped on its host`
+					: `Shell command ${entry.id} is not running`,
+			code: 'DISPATCH_REFUSED',
+		};
 	}
 	return { success: true, run: describeRun(tab, entry) };
 }

@@ -93,6 +93,7 @@ export function MoveConflictModal({
 			title={title}
 			priority={MODAL_PRIORITIES.CONFIRM}
 			onClose={isMoving ? () => {} : onCancel}
+			portal
 			headerIcon={<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.warning }} />}
 			initialFocusRef={cancelButtonRef}
 		>

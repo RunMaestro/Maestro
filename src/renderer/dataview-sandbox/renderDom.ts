@@ -27,7 +27,7 @@ import {
 	type SListItem,
 } from '../../shared/dataview';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
-import { renderCompactMarkdown, type MarkdownLinks } from './markdownDom';
+import { createTaskCheckbox, renderCompactMarkdown, type MarkdownLinks } from './markdownDom';
 
 /** The vault path a link opens, on its anchor. */
 export const LINK_PATH_ATTRIBUTE = 'data-dataview-path';
@@ -304,15 +304,10 @@ function renderTaskItem(ctx: GuestRenderContext, item: SListItem): HTMLLIElement
 	const doc = ctx.document;
 	const entry = element(doc, 'li');
 	if (item.task) {
-		const checked = item.status !== ' ';
-		entry.className = checked ? 'dataview task-list-item is-checked' : 'dataview task-list-item';
-		entry.setAttribute('data-task', item.status);
+		const checkbox = createTaskCheckbox(entry, item.status);
 		entry.setAttribute(TASK_PATH_ATTRIBUTE, item.path);
 		entry.setAttribute(TASK_LINE_ATTRIBUTE, String(item.line + 1));
 		entry.setAttribute(TASK_TEXT_ATTRIBUTE, item.text);
-		const checkbox = element(doc, 'input', 'dataview task-list-item-checkbox');
-		checkbox.type = 'checkbox';
-		checkbox.checked = checked;
 		checkbox.addEventListener('click', () => {
 			const status = checkbox.checked ? 'x' : ' ';
 			entry.setAttribute('data-task', status);

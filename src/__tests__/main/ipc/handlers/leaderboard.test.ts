@@ -15,9 +15,11 @@ vi.mock('electron', async () =>
 // conductor activity from
 const mockGetDelegationTotals = vi.fn();
 const mockGetAgentActivityWeeks = vi.fn();
+const mockGetDelegationByDay = vi.fn();
 vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getDelegationTotals: (...args: unknown[]) => mockGetDelegationTotals(...args),
 	getAgentActivityWeeks: (...args: unknown[]) => mockGetAgentActivityWeeks(...args),
+	getDelegationByDay: (...args: unknown[]) => mockGetDelegationByDay(...args),
 }));
 const mockStatsDb = {
 	getTokenTotalsByAgentType: vi.fn(),
@@ -25,6 +27,10 @@ const mockStatsDb = {
 };
 vi.mock('../../../../main/stats/singleton', () => ({
 	getStatsDB: () => mockStatsDb,
+}));
+const mockReadTokenHourPeaks = vi.fn();
+vi.mock('../../../../main/stats/token-hour-peaks', () => ({
+	readTokenHourPeaks: (...args: unknown[]) => mockReadTokenHourPeaks(...args),
 }));
 
 // Mock global fetch
@@ -319,6 +325,9 @@ describe('Leaderboard IPC Handlers', () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReset();
 				mockStatsDb.getActivityCounts.mockReset();
 				mockGetAgentActivityWeeks.mockReset();
+				mockReadTokenHourPeaks.mockReset();
+				mockGetDelegationByDay.mockReset();
+				mockSettingsStore.get.mockReset();
 			});
 
 			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
@@ -370,13 +379,49 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body.delegationCounts).toEqual(counts);
 			});
 
+			it('sends the all-time peaks from the stats DB and the stored high-water marks', async () => {
+				mockReadTokenHourPeaks.mockReturnValue({
+					maxOutputTokensPerHour: 400,
+					maxTokensPerHour: 2_500,
+				});
+				mockGetDelegationByDay.mockReturnValue([
+					{
+						date: '2026-12-16',
+						interactive: { count: 9, durationMs: 9_000 },
+						autoRun: { count: 2, durationMs: 50_000 },
+						cue: { count: 3, durationMs: 10_000 },
+					},
+				]);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'usageStats' ? { maxSimultaneousAutoRuns: 4, maxQueueDepth: 12 } : undefined
+				);
+
+				const { body } = await submitAndReadBody();
+
+				expect(mockGetDelegationByDay).toHaveBeenCalledWith('all');
+				expect(body.peaks).toEqual({
+					maxOutputTokensPerHour: 400,
+					maxTokensPerHour: 2_500,
+					maxDelegatedMsPerDay: 60_000,
+					maxDelegationsPerDay: 5,
+					maxAgents: 0,
+					maxDefinedAgents: 0,
+					maxSimultaneousAutoRuns: 4,
+					maxSimultaneousQueries: 0,
+					maxQueueDepth: 12,
+				});
+			});
+
 			it('omits a group that holds nothing and keeps the rest', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
 				mockGetAgentActivityWeeks.mockReturnValue([]);
 				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 0, maxTokensPerHour: 0 });
+				mockGetDelegationByDay.mockReturnValue([]);
 
 				const { body } = await submitAndReadBody();
 
+				expect(body).not.toHaveProperty('peaks');
 				expect(body).not.toHaveProperty('tokenUsage');
 				expect(body).not.toHaveProperty('activityWeeks');
 				expect(body.delegationCounts).toEqual(counts);
@@ -412,6 +457,7 @@ describe('Leaderboard IPC Handlers', () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockImplementation(fail);
 				mockGetAgentActivityWeeks.mockImplementation(fail);
 				mockStatsDb.getActivityCounts.mockImplementation(fail);
+				mockReadTokenHourPeaks.mockImplementation(fail);
 
 				const { result, body } = await submitAndReadBody();
 
@@ -419,6 +465,7 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body).not.toHaveProperty('tokenUsage');
 				expect(body).not.toHaveProperty('activityWeeks');
 				expect(body).not.toHaveProperty('delegationCounts');
+				expect(body).not.toHaveProperty('peaks');
 				expect(body.email).toBe('test@example.com');
 			});
 
@@ -434,11 +481,13 @@ describe('Leaderboard IPC Handlers', () => {
 					tokenUsage: { inputTokens: 1 },
 					activityWeeks: [{ week: '2026-W01', busyMs: 1 }],
 					delegationCounts: { consults: 999 },
+					peaks: { maxTokensPerHour: 999 },
 				});
 
 				expect(body).not.toHaveProperty('tokenUsage');
 				expect(body).not.toHaveProperty('activityWeeks');
 				expect(body).not.toHaveProperty('delegationCounts');
+				expect(body).not.toHaveProperty('peaks');
 			});
 		});
 	});

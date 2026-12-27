@@ -599,6 +599,7 @@ describe('maestro-cli host', () => {
 				port: 4321,
 				token: 't',
 				cliSecret: 's',
+				hostKind: 'headless',
 				pid: process.pid,
 			});
 			expect(process.exitCode).toBeUndefined();

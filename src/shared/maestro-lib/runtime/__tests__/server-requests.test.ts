@@ -111,6 +111,11 @@ describe('update_session_config', () => {
 		harnessControlMode: 'native',
 		bookmarked: true,
 		sessionKind: 'conversation',
+		additionalDirectories: [{ path: '/srv/extra', access: 'read' }],
+		retryOnAvailabilityErrors: false,
+		retryOnTokenExhaustion: false,
+		codexAutoResetOnExhaustion: true,
+		cyberAccessProgram: 'daybreak_blue',
 	};
 
 	it('applies every allowlisted key it is sent on its own, or says why not', async () => {
@@ -137,6 +142,16 @@ describe('update_session_config', () => {
 		);
 		const tabs = (await stored()).aiTabs as Array<{ id: string; pendingMergedContext?: string }>;
 		expect(tabs.find((tab) => tab.id === 't1')?.pendingMergedContext).toBe('Additional context');
+	});
+
+	it('keeps the env vars a conductor could not read, and replaces the map without a keep list', async () => {
+		await update({ customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' } });
+		expect(
+			await update({ customEnvVars: { A: '2' }, customEnvVarsKeep: ['HIDDEN'] })
+		).toMatchObject({ success: true });
+		expect((await stored()).customEnvVars).toEqual({ A: '2', HIDDEN: 'h', API_TOKEN: 'sk-1' });
+		await update({ customEnvVars: { A: '3' } });
+		expect((await stored()).customEnvVars).toEqual({ A: '3' });
 	});
 
 	it('clears every allowlisted key on null', async () => {
@@ -407,7 +422,12 @@ describe('import_agent queued messages', () => {
 			agents: {
 				import: async (input: unknown) => {
 					received = input;
-					return ok({ agentId: 'host-1', queued: 1, notices: ['one was not queued'] });
+					return ok({
+						agentId: 'host-1',
+						queued: 1,
+						notices: ['one was not queued'],
+						refusedQueue: [1],
+					});
 				},
 			},
 		} as unknown as MaestroClient;
@@ -426,6 +446,7 @@ describe('import_agent queued messages', () => {
 			sessionId: 'host-1',
 			queued: 1,
 			notices: ['one was not queued'],
+			refusedQueue: [1],
 		});
 		expect(received).toMatchObject({
 			agent: { name: 'A', provider: 'codex', cwd: '/w' },
@@ -959,6 +980,24 @@ describe('cross_agent_ask', () => {
 			expect.not.objectContaining({ sideQuestion: true }),
 		]);
 	});
+
+	it('hands an agent run over whole, and refuses one it cannot read instead of consulting', async () => {
+		const host = recordingClient();
+		const agentRun = { permissionMode: 'standard', querySource: 'cue', resumeSessionId: 's1' };
+		await host.handle({ type: 'cross_agent_ask', sessionId: 'a1', question: 'go', agentRun });
+		expect(host.named('consults.ask').map((call) => call.args[0])).toEqual([
+			expect.objectContaining({ question: 'go', agentRun }),
+		]);
+
+		const refused = await host.handle({
+			type: 'cross_agent_ask',
+			sessionId: 'a1',
+			question: 'go',
+			agentRun: { permissionMode: 'everything' },
+		});
+		expect(refused).toMatchObject({ success: false });
+		expect(host.named('consults.ask')).toHaveLength(1);
+	});
 });
 
 describe("a sender's turn overrides on a send", () => {
@@ -1048,7 +1087,17 @@ describe('host_capabilities (M16)', () => {
 		expect(await host.handle({ type: 'host_capabilities' })).toEqual({
 			type: 'host_capabilities_result',
 			success: true,
-			capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+			capabilities: [
+				'turn-agent-text',
+				'import-held',
+				'import-durable',
+				'scoped-tab-reopen',
+				'agent-run',
+				'agent-run-images',
+				'shell-command',
+				'message-pins',
+				'agent-run-settings',
+			],
 		});
 	});
 });

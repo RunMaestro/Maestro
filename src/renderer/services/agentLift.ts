@@ -28,6 +28,7 @@ import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands'
 import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
 import { openConfirmModal, useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { ipcCache } from './ipcWrapper';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -274,8 +275,12 @@ export function requestMoveBackFromHost(
 	agentName: string,
 	peerName: string
 ): void {
+	const pointer = selectSessionById(sessionId)(useSessionStore.getState())?.liftedTo;
+	const others = pointer?.added
+		? ` This computer only added it: other computers that use "${agentName}" on ${peerName} lose it.`
+		: '';
 	openConfirmModal(
-		`Move "${agentName}" back from ${peerName}? It becomes an SSH agent again: its conversations on ${peerName} come back as tabs here, its copy on ${peerName} is removed, and automatic moves leave it here.`,
+		`Move "${agentName}" back from ${peerName}? It becomes an SSH agent again: its conversations on ${peerName} come back as tabs here, its copy on ${peerName} is removed, and automatic moves leave it here.${others}`,
 		() => {
 			void (async () => {
 				const answer = await callUnlift(sessionId, { offline: false });

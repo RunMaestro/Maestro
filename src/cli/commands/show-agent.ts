@@ -2,18 +2,23 @@
 // Displays detailed information about a specific agent including history and usage stats.
 // A `peer:agent` target (Federation) reads the agent from that peer's host instead, in the same
 // shape: its History is the host's (with the project's shared History), the same entries the
-// desktop's mirrored History column shows.
+// desktop's mirrored History column shows. The local id of an agent that moved to a host keeps its
+// settings from here and reads its History from that host too, where its turns are recorded.
 
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { HistoryEntry, SessionInfo } from '../../shared/types';
+import { withLocalHistoryOfHosted } from '../../shared/history';
 import { agentGroupLookup } from '../../shared/groupHierarchy';
 import { getSessionById, readHistory, readGroups, readPrimaryAgentId } from '../services/storage';
-import { formatAgentDetail, formatError } from '../output/formatter';
+import { formatAgentDetail, formatError, formatWarning } from '../output/formatter';
 import { readAgentSessionSettings } from '../services/agent-settings';
 import {
 	PeerResolveError,
+	hostCallError,
 	peerErrorCode,
+	readFromHost,
 	routeAgentTarget,
+	type HostedRead,
 	withPeerAgent,
 	type PeerTarget,
 } from '../services/peer-resolver';
@@ -86,6 +91,29 @@ function recentHistoryRows(history: readonly StatsEntry[]) {
 export function showAgent(agentId: string, options: ShowAgentOptions): void | Promise<void> {
 	const route = routeAgentTarget(agentId);
 	if (route.kind === 'peer') return showPeerAgent(route.target, options);
+	let agent: SessionInfo | undefined;
+	try {
+		agent = getSessionById(agentId);
+	} catch {
+		// Reported by the read below.
+	}
+	const hosted =
+		agent &&
+		readFromHost(agent, async ({ client, agent: hostAgent, peer }) => {
+			const listed = await client.history.list(hostAgent.id);
+			if (!listed.ok) throw hostCallError(peer, listed.error);
+			return { hostAgentId: hostAgent.id, entries: listed.value };
+		});
+	if (hosted) return hosted.then((host) => showLocalAgent(agentId, options, host));
+	showLocalAgent(agentId, options);
+}
+
+/** `host` is what the host of an agent that moved answered; its History joins the one here. */
+function showLocalAgent(
+	agentId: string,
+	options: ShowAgentOptions,
+	host?: HostedRead<{ hostAgentId: string; entries: HistoryEntry[] }>
+): void {
 	try {
 		const agent = getSessionById(agentId);
 
@@ -97,7 +125,11 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 		const { groupName, groupHidden } = agentGroupLookup(readGroups())(agent.groupId);
 
 		// Get history entries for this agent
-		const history = readHistory(undefined, agent.id);
+		const localHistory = readHistory(undefined, agent.id);
+		const history =
+			host && 'value' in host
+				? withLocalHistoryOfHosted(host.value.entries, localHistory, host.value.hostAgentId)
+				: localHistory;
 		const codexAccess = readAgentCodexAccess(agent);
 
 		const output = {
@@ -127,6 +159,15 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			// Every model this agent's account offers, with its Daybreak support:
 			// `{ model, daybreak, programs }[]`. Null when it cannot be read (SSH).
 			codexModels: listCodexModelDaybreakSupport(codexAccess),
+			// Where a hosted agent runs, and whether `stats` and `recentHistory` have its host's
+			// turns ('host') or only what this machine recorded ('local', with why).
+			...(host
+				? {
+						hostedOn: host.peer,
+						historySource: 'value' in host ? 'host' : 'local',
+						...('error' in host ? { hostError: host.error } : {}),
+					}
+				: {}),
 			stats: historyStats(history),
 			recentHistory: recentHistoryRows(history),
 		};
@@ -135,6 +176,13 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			console.log(JSON.stringify(output, null, 2));
 		} else {
 			console.log(formatAgentDetail(output));
+			if (host && 'error' in host) {
+				console.error(
+					formatWarning(
+						`This agent runs on "${host.peer}", which could not be read: ${host.error} The stats and history above are only what this machine recorded.`
+					)
+				);
+			}
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';

@@ -75,7 +75,7 @@ export function setupExitListener(
 		getSshRemoteByName,
 		getAgentContextWindow,
 	} = deps;
-	const { REGEX_MODERATOR_SESSION } = patterns;
+	const { REGEX_MODERATOR_SESSION, REGEX_AI_TAB_ID } = patterns;
 
 	async function refreshCopilotUsageAfterExit(
 		groupChatId: string,
@@ -157,7 +157,8 @@ export function setupExitListener(
 			});
 	}
 
-	processManager.on('exit', (...[sessionId, code, signal, settlement]: ExitEventArgs) => {
+	processManager.on('exit', (...exitArgs: ExitEventArgs) => {
+		const [sessionId, code, signal, settlement, neverStarted] = exitArgs;
 		// Remove power block reason for this session
 		// This allows system sleep when no AI sessions are active
 		powerManager.removeBlockReason(`session:${sessionId}`);
@@ -246,17 +247,27 @@ export function setupExitListener(
 			});
 		}
 
-		safeSend('process:exit', sessionId, code, signal);
+		if (neverStarted) safeSend('process:exit', sessionId, code, signal, true);
+		else safeSend('process:exit', sessionId, code, signal);
 
 		// Broadcast exit to web clients
 		const webServer = getWebServer();
 		if (webServer) {
 			// Extract base session ID from formats: {id}-ai-{tabId}, {id}-terminal, {id}-batch-{timestamp}, {id}-synopsis-{timestamp}
 			const baseSessionId = sessionId.replace(/-ai-.+$|-terminal$|-batch-\d+$|-synopsis-\d+$/, '');
+			// Only a chat tab's turn names a tab: a batch or synopsis run ends under the same
+			// agent id, and a client must not read its outcome as the chat turn's. An exit
+			// with no settlement (a terminal) claims no outcome. Send these two fields only,
+			// never the settlement itself, which can carry answer text.
+			const tabId = sessionId.match(REGEX_AI_TAB_ID)?.[1];
 			webServer.broadcastToSessionClients(baseSessionId, {
 				type: 'session_exit',
 				sessionId: baseSessionId,
+				...(tabId ? { tabId } : {}),
 				exitCode: code,
+				...(settlement
+					? { outcome: settlement.outcome, answerCaptured: settlement.answerCaptured }
+					: {}),
 				timestamp: Date.now(),
 			});
 		}

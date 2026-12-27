@@ -290,12 +290,49 @@ describe('PtySpawner', () => {
 			onPtyData('Last login: today\r\n\x1b]7737;maestro-shell-');
 			onPtyData('pid=4242\x07dev@host:~$ ');
 
-			expect(onData.mock.calls.map((call) => call[1]).join('')).toBe(
-				'Last login: today\r\ndev@host:~$ '
-			);
+			// The first line names the computer being dialed, before ssh prints anything.
+			expect(onData.mock.calls[0][1]).toContain('Connecting to Dev...');
+			expect(
+				onData.mock.calls
+					.slice(1)
+					.map((call) => call[1])
+					.join('')
+			).toBe('Last login: today\r\ndev@host:~$ ');
 			const managed = processes.get('sess-1-terminal-ssh');
 			expect(managed?.terminalSshRemote?.id).toBe('remote-1');
 			expect(managed?.remoteShellPid).toBe(4242);
+		});
+
+		it.each([
+			['before its shell started', '', true],
+			['after its shell started', '\x1b]7737;maestro-shell-pid=4242\x07', undefined],
+		])('says whether an SSH terminal ended %s', (_when, output, neverStarted) => {
+			const { emitter, spawner } = createTestContext();
+			const onExit = vi.fn();
+			emitter.on('exit', onExit);
+			spawner.spawn(
+				createBaseConfig({
+					sessionId: 'sess-1-terminal-ssh',
+					shell: undefined,
+					command: 'ssh',
+					args: ['-t', 'dev@host', 'cd /gone && exec "$SHELL" -l'],
+					terminalSshRemote: {
+						id: 'remote-1',
+						name: '',
+						host: 'host',
+						port: 22,
+						username: 'dev',
+						privateKeyPath: '',
+						enabled: true,
+					},
+				})
+			);
+			mockPtyProcess.onData.mock.calls.at(-1)![0](output);
+			mockPtyProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 1, signal: undefined });
+
+			expect(onExit).toHaveBeenCalledTimes(1);
+			expect(onExit.mock.calls[0].slice(0, 2)).toEqual(['sess-1-terminal-ssh', 1]);
+			expect(onExit.mock.calls[0][4]).toBe(neverStarted);
 		});
 
 		it('passes a pid-report-shaped sequence through untouched for a terminal with no remote', () => {

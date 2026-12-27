@@ -261,6 +261,8 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 			if (summary.reportedSinceLink) next.reportedSinceLink = true;
 			else delete next.reportedSinceLink;
 			if (summary.hostKind) next.hostKind = summary.hostKind;
+			if (summary.takesRunSettings) next.takesRunSettings = true;
+			else delete next.takesRunSettings;
 			if (summary.transport) next.transport = summary.transport;
 			if (summary.transportKind) next.transportKind = summary.transportKind;
 			else delete next.transportKind;

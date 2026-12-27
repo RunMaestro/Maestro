@@ -15,7 +15,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSettingValue: vi.fn(),
 }));
 
-import { runDispatch, type DispatchOptions } from '../../../cli/commands/dispatch';
+import { dispatch, runDispatch, type DispatchOptions } from '../../../cli/commands/dispatch';
 import { shellRead, shellStop } from '../../../cli/commands/shell';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -65,6 +65,7 @@ describe('dispatch --shell', () => {
 				action: 'run',
 				sessionId: 'a1-full',
 				command: 'ls',
+				runId: expect.any(String),
 				tabId: 't1',
 				background: true,
 			},
@@ -100,6 +101,18 @@ describe('dispatch --shell', () => {
 		expect(sendCommand).not.toHaveBeenCalled();
 	});
 
+	it('names the run itself, prints the name when the answer is lost, and takes it on a retry', async () => {
+		sendCommand.mockRejectedValue(new Error('Timed out'));
+		const lost = await runDispatch('a1', 'ls', { shell: true });
+		const { runId } = sendCommand.mock.calls[0][0];
+		expect(lost).toMatchObject({ success: false, runId });
+		await expect(dispatch('a1', 'ls', { shell: true, runId })).rejects.toThrow('exit 1');
+		expect(sendCommand.mock.calls[1][0].runId).toBe(runId);
+		expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ success: false, runId });
+
+		expect((await runDispatch('a1', 'ls', { runId })).code).toBe('INVALID_OPTIONS');
+	});
+
 	it("passes the desktop's refusal through", async () => {
 		sendCommand.mockResolvedValue({
 			success: false,
@@ -110,6 +123,7 @@ describe('dispatch --shell', () => {
 			success: false,
 			error: 'Tab not found: t9',
 			code: 'TAB_NOT_FOUND',
+			runId: expect.any(String),
 		});
 	});
 });

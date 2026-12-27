@@ -33,6 +33,9 @@ import { logger } from '../utils/logger';
 import { isSshConnectionFailure } from '../../shared/sshConnection';
 import { isBridgeTransportReady, WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 
+/** How soon a tab whose spawn the web-desktop bridge refused asks again. */
+const DEFERRED_SPAWN_RETRY_MS = 1000;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -75,6 +78,7 @@ export type TerminalViewSessionSlice = Pick<
 	| 'activeTerminalTabId'
 	| 'sshRemoteId'
 	| 'sessionSshRemoteConfig'
+	| 'liftedTo'
 	| 'customEnvVars'
 >;
 
@@ -92,6 +96,8 @@ export function pickTerminalViewSessionSlice(session: Session): TerminalViewSess
 		activeTerminalTabId: session.activeTerminalTabId,
 		sshRemoteId: session.sshRemoteId,
 		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+		// Names the paired station of an agent that has no SSH config at all.
+		liftedTo: session.liftedTo,
 		customEnvVars: session.customEnvVars,
 	};
 }
@@ -109,7 +115,7 @@ interface TerminalViewProps {
 	fontFamily: string;
 	fontSize?: number;
 	onTabStateChange: (tabId: string, state: TerminalTab['state'], exitCode?: number) => void;
-	onTabPidChange: (tabId: string, pid: number) => void;
+	onTabPidChange: (tabId: string, pid: number, computer?: string) => void;
 	searchOpen?: boolean;
 	onSearchClose?: () => void;
 	/** Whether the terminal panel is currently visible (inputMode === 'terminal'). Used to trigger repaint when returning from AI mode. */
@@ -202,8 +208,12 @@ export const TerminalView = memo(
 		// ref rather than on the tab so it stays out of the persisted session snapshot;
 		// it is only needed for the keep-or-close decision on the very next render.
 		const exitSignalsRef = useRef<Map<string, number | undefined>>(new Map());
+		// SSH tabs whose remote shell never started, captured the same way.
+		const neverStartedRef = useRef<Set<string>>(new Set());
 		// Track which tabs have already had the loading message written to avoid duplicates
 		const loadingWrittenRef = useRef<Set<string>>(new Set());
+		// The same, for the "waiting for the connection" message.
+		const waitingWrittenRef = useRef<Set<string>>(new Set());
 		// Dedup spawn-failure toasts: batch rapid failures into a single notification
 		const spawnFailureCountRef = useRef(0);
 		const spawnFailureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -278,12 +288,38 @@ export const TerminalView = memo(
 					decision: 'keep-for-restart',
 				});
 				onTabStateChangeRef.current(tabId, 'exited');
-				terminalRefs.current
-					.get(tabId)
-					?.write('\r\n\x1b[2m[failed to start] - restart from the tab menu\x1b[0m\r\n');
+				terminalRefs.current.get(tabId)?.write(
+					// The reason goes in the tab too: the toast may be switched off.
+					`\r\n\x1b[2m[failed to start] ${message}\r\nRestart from the tab menu.\x1b[0m\r\n`
+				);
 				notifySpawnFailure(message);
 			},
 			[session.id, notifySpawnFailure]
+		);
+
+		// The web-desktop bridge was down when a tab asked for its shell. The tab stays idle, so
+		// raising the generation spawns it again. The bridge's own "ready" event does that too, but
+		// it can fire while the refused request is still unwinding, and it does not fire twice.
+		const [bridgeReconnectGen, setBridgeReconnectGen] = useState(0);
+		const deferredRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+		const handleSpawnDeferred = useCallback((tabId: string) => {
+			if (!waitingWrittenRef.current.has(tabId)) {
+				waitingWrittenRef.current.add(tabId);
+				terminalRefs.current
+					.get(tabId)
+					?.write('\r\n\x1b[2mWaiting for the connection to the Maestro host...\x1b[0m\r\n');
+			}
+			if (deferredRetryRef.current) clearTimeout(deferredRetryRef.current);
+			deferredRetryRef.current = setTimeout(() => {
+				deferredRetryRef.current = null;
+				setBridgeReconnectGen((gen) => gen + 1);
+			}, DEFERRED_SPAWN_RETRY_MS);
+		}, []);
+		useEffect(
+			() => () => {
+				if (deferredRetryRef.current) clearTimeout(deferredRetryRef.current);
+			},
+			[]
 		);
 
 		const activeTab = findActiveTerminalTab(session);
@@ -371,8 +407,8 @@ export const TerminalView = memo(
 					tab,
 					cols: size?.cols,
 					rows: size?.rows,
-					onPid: (id, pid) => {
-						onTabPidChangeRef.current(id, pid);
+					onPid: (id, pid, computer) => {
+						onTabPidChangeRef.current(id, pid, computer);
 						// Re-assert now that the PTY exists. Two cases need it: a tab spawned
 						// into the background had no rendered terminal to measure above, and a
 						// resize that raced the spawn was dropped (process:resize resolves
@@ -380,9 +416,10 @@ export const TerminalView = memo(
 						terminalRefs.current.get(id)?.syncSize();
 					},
 					onSpawnFailure: handleSpawnFailure,
+					onSpawnDeferred: handleSpawnDeferred,
 				});
 			},
-			[session, handleSpawnFailure]
+			[session, handleSpawnFailure, handleSpawnDeferred]
 		);
 
 		// Spawn a PTY for every terminal that needs one. Three kinds qualify:
@@ -399,7 +436,6 @@ export const TerminalView = memo(
 		//
 		// Initialization is independent of PID availability (ConPTY can report 0).
 		// The host also deduplicates attachments across renderer clients.
-		const [bridgeReconnectGen, setBridgeReconnectGen] = useState(0);
 		useEffect(() => {
 			if (!isWebDesktop()) return;
 			const onBridgeState = () => {
@@ -509,10 +545,11 @@ export const TerminalView = memo(
 		// Subscribe to PTY exit events for terminal tabs in this session
 		useEffect(() => {
 			const cleanup = window.maestro.process.onExit(
-				(exitSessionId: string, code: number, signal?: number) => {
+				(exitSessionId: string, code: number, signal?: number, neverStarted?: boolean) => {
 					const parsed = parseTerminalSessionId(exitSessionId);
 					if (!parsed || parsed.sessionId !== session.id) return;
 					exitSignalsRef.current.set(parsed.tabId, signal);
+					if (neverStarted) neverStartedRef.current.add(parsed.tabId);
 					onTabStateChange(parsed.tabId, 'exited', code);
 				}
 			);
@@ -528,6 +565,9 @@ export const TerminalView = memo(
 		//     crashing parent) - the user never asked for this and losing the tab
 		//     silently discards their scrollback,
 		//   - the tab carries a startup command or shows a completed one-shot command, or
+		//   - the shell never started: ssh ended before the remote shell did (no answer, a
+		//     refused sign-in, a folder that is not on the host), or a shell failed at
+		//     once. Closing that tab makes a new terminal look like it never opened, or
 		//   - the SSH connection under a remote tab dropped for reasons unrelated to
 		//     the user (sleep, network blip, server timeout). A remote tab's PTY runs
 		//     `ssh` itself, which exits 255 when the connection fails and with the
@@ -539,7 +579,8 @@ export const TerminalView = memo(
 		// signal number, which is indistinguishable from a clean `exit` on the code
 		// alone. Conversely we must NOT treat a non-zero code as abnormal - `exit` with
 		// no argument returns the *last command's* status, so `false; exit` legitimately
-		// yields code 1 and should still close the tab.
+		// yields code 1 and should still close the tab (once the shell is old enough for
+		// a person to have typed that).
 		//
 		// A tab that never initialized exited at the spawn-failure site; skip its
 		// duplicate notice. PID 0 alone is not evidence of a failed ConPTY spawn.
@@ -564,7 +605,10 @@ export const TerminalView = memo(
 					// with the same code is treated the same.
 					const transportDropped = tab.exitCode != null && isSshConnectionFailure(tab.exitCode);
 					const isPersistent = !!tab.startupCommand || tab.keepOpenOnExit === true;
-					const keepTab = isPersistent || wasKilled || transportDropped;
+					const neverStarted =
+						neverStartedRef.current.delete(tabId) ||
+						(age < 2000 && !wasKilled && !tab.keepOpenOnExit && !!tab.exitCode);
+					const keepTab = isPersistent || wasKilled || transportDropped || neverStarted;
 					// Diagnostic: every PTY exit logs why the tab was kept or closed. This
 					// is the signal for the "terminal tabs vanish" reports - e.g. an SSH
 					// transport dropping logs exitCode 255 here with transportDropped / kept.
@@ -577,6 +621,7 @@ export const TerminalView = memo(
 						hasStartupCommand: !!tab.startupCommand,
 						transportDropped,
 						wasKilled,
+						neverStarted,
 						decision: keepTab ? 'keep-for-restart' : 'close',
 					});
 					if (age < 2000 && !wasKilled && !tab.keepOpenOnExit) {
@@ -587,9 +632,12 @@ export const TerminalView = memo(
 					}
 					if (keepTab) {
 						// Keep the tab; show a visible notice instead of a silent dead husk.
+						const code = tab.exitCode != null ? ` (code ${tab.exitCode})` : '';
 						const reason = wasKilled
 							? `process killed (signal ${signal})`
-							: `process exited${tab.exitCode != null ? ` (code ${tab.exitCode})` : ''}`;
+							: neverStarted
+								? `the shell did not start${code}`
+								: `process exited${code}`;
 						terminalRefs.current
 							.get(tabId)
 							?.write(`\r\n\x1b[2m[${reason}] - restart from the tab menu\x1b[0m\r\n`);
@@ -824,11 +872,11 @@ export function createTabStateChangeHandler(sessionId: string) {
  * Called when a PTY is spawned and the PID is known.
  */
 export function createTabPidChangeHandler(sessionId: string) {
-	return (tabId: string, pid: number) => {
+	return (tabId: string, pid: number, computer?: string) => {
 		useSessionStore
 			.getState()
 			.setSessions((prev) =>
-				prev.map((s) => (s.id === sessionId ? updateTerminalTabPid(s, tabId, pid) : s))
+				prev.map((s) => (s.id === sessionId ? updateTerminalTabPid(s, tabId, pid, computer) : s))
 			);
 	};
 }

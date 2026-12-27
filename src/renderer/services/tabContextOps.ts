@@ -180,7 +180,7 @@ export async function runRemoteTabContextOp(
 		subject.sessionId,
 		subject.tabId,
 		targetSessionId,
-		{ groomContext: false, targetSessionId },
+		{ targetSessionId },
 		{ background }
 	);
 	if (!result.success) {

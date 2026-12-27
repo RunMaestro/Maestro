@@ -122,6 +122,14 @@ export function agentModeFields(mode: AgentMode): Partial<Session> {
 }
 
 /**
+ * The fields of an agent hosted on a paired (Zero-SSH) station: the pointer names the station and
+ * no SSH config is attached (`buildHostedAgentSession()`).
+ */
+export function pairedStationFields(remoteId = 'paired:st1', peer = 'station'): Partial<Session> {
+	return { liftedTo: { peer, agentId: 'h1', at: 1, hostRemoteId: remoteId } };
+}
+
+/**
  * Shared test factory for the simplified `SessionInfo` interface (CLI / Cue / main-process).
  */
 export function createMockSessionInfo(overrides: Partial<SessionInfo> = {}): SessionInfo {

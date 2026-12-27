@@ -27,37 +27,44 @@ import { useCommandKeyShortcut } from '../../../hooks/keyboard/useCommandKeyShor
 /** Minimum spinner dwell so a fast IPC round-trip still animates a full beat. */
 const MIN_VISIBLE_MS = 900;
 
-export interface UseQuotaRefreshOptions {
-	/**
-	 * Provider id this panel refreshes ('claude-code' | 'codex'). Keys the
-	 * persisted auto-refresh interval so each provider has its own cadence.
-	 */
-	providerId: string;
+export interface UseQuotaRefreshActionOptions {
 	/** Whether the provider store reports an in-flight pull or sample. */
 	refreshing: boolean;
 	/** Provider refresh: trigger the main sampler, then re-pull the store. */
 	doRefresh: () => Promise<void>;
 	/**
-	 * Claim Cmd/Ctrl+R for this panel's Refresh while it is mounted.
+	 * Claim Cmd/Ctrl+R for this Refresh while it is mounted.
 	 *
-	 * Off by default: the chord belongs to whichever surface the user is
-	 * looking at, so only a panel that IS the visible surface may take it. The
-	 * Usage Dashboard's Anthropic Usage / OpenAI Usage tabs mount exactly one
-	 * of these panels at a time, which is what makes the claim unambiguous
-	 * there.
+	 * Off by default: only one mounted Refresh may answer the chord. The
+	 * Provider Usage tab gives it to "Refresh all", or to the one group's own
+	 * button when there is only one group.
 	 */
 	refreshHotkey?: boolean;
 }
 
-export interface UseQuotaRefreshResult {
+export interface UseQuotaRefreshActionResult {
 	isBusy: boolean;
-	refreshIntervalMs: number;
-	setRefreshIntervalMs: (ms: number) => void;
 	handleRefresh: () => Promise<void>;
 }
 
-export function useQuotaRefresh(opts: UseQuotaRefreshOptions): UseQuotaRefreshResult {
-	const { providerId, refreshing, refreshHotkey = false } = opts;
+export interface UseQuotaRefreshOptions extends UseQuotaRefreshActionOptions {
+	/**
+	 * Provider id this panel refreshes (`claude-code`, `codex`, ...). Keys the
+	 * persisted auto-refresh interval so each provider has its own cadence.
+	 */
+	providerId: string;
+}
+
+export interface UseQuotaRefreshResult extends UseQuotaRefreshActionResult {
+	refreshIntervalMs: number;
+	setRefreshIntervalMs: (ms: number) => void;
+}
+
+/** The manual Refresh alone: busy dwell, in-flight guard, and the optional chord. */
+export function useQuotaRefreshAction(
+	opts: UseQuotaRefreshActionOptions
+): UseQuotaRefreshActionResult {
+	const { refreshing, refreshHotkey = false } = opts;
 
 	// Visual gate kept independent of `refreshing` so a fast sample still
 	// animates the button for a full beat instead of flashing.
@@ -70,16 +77,6 @@ export function useQuotaRefresh(opts: UseQuotaRefreshOptions): UseQuotaRefreshRe
 			mountedRef.current = false;
 		};
 	}, []);
-
-	// Interval is persisted per provider in uiStore (alongside the hidden-account
-	// map) so the dropdown survives closing the dashboard / switching tabs. The
-	// main-process scheduler reads the same persisted value and is the sole driver
-	// of background sampling - this hook never arms its own timer.
-	const refreshIntervalMs = useUIStore((s) => s.usageRefreshIntervals[providerId] ?? 0);
-	const setRefreshIntervalMs = useCallback(
-		(ms: number) => useUIStore.getState().setUsageRefreshInterval(providerId, ms),
-		[providerId]
-	);
 
 	const doRefreshRef = useRef(opts.doRefresh);
 	useEffect(() => {
@@ -105,16 +102,28 @@ export function useQuotaRefresh(opts: UseQuotaRefreshOptions): UseQuotaRefreshRe
 		setVisualBusy(false);
 	}, [refreshing, visualBusy]);
 
-	// Cmd/Ctrl+R re-samples this panel, same path as the Refresh button - so the
+	// Cmd/Ctrl+R re-samples, same path as the Refresh button - so the
 	// busy guard inside handleRefresh covers a held-down key too. Nothing else
 	// owns the chord while a true modal is up: the app-level handler blocks its
 	// own Cmd+R (read-only toggle) behind `hasOpenModal()`.
 	useCommandKeyShortcut('r', handleRefresh, refreshHotkey);
 
-	return {
-		isBusy: refreshing || visualBusy,
-		refreshIntervalMs,
-		setRefreshIntervalMs,
-		handleRefresh,
-	};
+	return { isBusy: refreshing || visualBusy, handleRefresh };
+}
+
+export function useQuotaRefresh(opts: UseQuotaRefreshOptions): UseQuotaRefreshResult {
+	const { providerId } = opts;
+	const action = useQuotaRefreshAction(opts);
+
+	// Interval is persisted per provider in uiStore (alongside the hidden-account
+	// map) so the dropdown survives closing the dashboard / switching tabs. The
+	// main-process scheduler reads the same persisted value and is the sole driver
+	// of background sampling - this hook never arms its own timer.
+	const refreshIntervalMs = useUIStore((s) => s.usageRefreshIntervals[providerId] ?? 0);
+	const setRefreshIntervalMs = useCallback(
+		(ms: number) => useUIStore.getState().setUsageRefreshInterval(providerId, ms),
+		[providerId]
+	);
+
+	return { ...action, refreshIntervalMs, setRefreshIntervalMs };
 }

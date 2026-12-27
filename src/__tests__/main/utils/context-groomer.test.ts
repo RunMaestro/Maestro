@@ -13,6 +13,7 @@ import {
 	GroomingAgentError,
 	cancelAllGroomingSessions,
 	getActiveGroomingSessionCount,
+	type GroomContextOptions,
 	type GroomingProcessManager,
 } from '../../../main/utils/context-groomer';
 import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
@@ -22,6 +23,8 @@ import {
 	embedSystemPromptInPrompt,
 	hasEmbeddedSystemPrompt,
 } from '../../../shared/embeddedSystemPrompt';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
+import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers/mockSession';
 import type { AgentDetector } from '../../../main/agents';
 import type { AgentConfig } from '../../../main/agents';
 import type { SshRemoteSettingsStore } from '../../../main/utils/ssh-remote-resolver';
@@ -204,6 +207,93 @@ describe('groomContext', () => {
 			)
 		).rejects.toThrow('cannot fork a session');
 		expect(buildAgentArgs).not.toHaveBeenCalled();
+	});
+
+	describe('an agent of each mode', () => {
+		const runTurn = vi.fn();
+		const install = (mode: AgentMode) =>
+			installHostedLaunchGuard({
+				sessions: () => [{ id: 'agent-1', ...agentModeFields(mode) }],
+				hostedEnabled: () => true,
+				runTurn,
+			});
+		const groom = (over: Partial<GroomContextOptions> = {}) =>
+			groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					ownerAgentId: 'agent-1',
+					sessionCustomModel: 'haiku',
+					...over,
+				},
+				mockPM,
+				createMockAgentDetector(agent)
+			);
+
+		beforeEach(() => {
+			runTurn.mockReset().mockResolvedValue({ status: 'completed', answer: 'from the host' });
+		});
+		afterEach(() => installHostedLaunchGuard(null));
+
+		it.each(AGENT_MODES)(
+			'runs the turn of a %s agent on its host only when hosted',
+			async (mode) => {
+				install(mode);
+				const { response } = await groom();
+				if (mode !== 'hosted') {
+					expect(response).toBe('groomed response');
+					expect(runTurn).not.toHaveBeenCalled();
+					return;
+				}
+				expect(response).toBe('from the host');
+				expect(mockPM._lastSpawnConfig).toBeNull();
+				expect(runTurn).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						agentId: 'agent-1',
+						prompt: 'summarize',
+						permissionMode: 'readonly',
+						model: 'haiku',
+					})
+				);
+			}
+		);
+
+		it('keeps a stateless helper of a hosted agent here', async () => {
+			install('hosted');
+			expect((await groom({ launchFeature: 'quick-chat-route' })).response).toBe(
+				'groomed response'
+			);
+			expect(runTurn).not.toHaveBeenCalled();
+		});
+
+		it('refuses a tool-less turn the host cannot promise, and runs it nowhere', async () => {
+			install('hosted');
+			await expect(groom({ disableTools: true })).rejects.toThrow('without tools');
+			expect(runTurn).not.toHaveBeenCalled();
+			expect(mockPM._lastSpawnConfig).toBeNull();
+		});
+
+		it("fails with the host's reason instead of running here", async () => {
+			install('hosted');
+			runTurn.mockResolvedValue({ status: 'failed', started: false, error: 'box is offline' });
+			await expect(groom()).rejects.toThrow('box is offline');
+			expect(mockPM._lastSpawnConfig).toBeNull();
+			expect(getActiveGroomingSessionCount()).toBe(0);
+		});
+
+		it('stops the turn on the host when grooming is cancelled', async () => {
+			install('hosted');
+			runTurn.mockImplementation(
+				({ signal }: { signal: AbortSignal }) =>
+					new Promise((resolve) =>
+						signal.addEventListener('abort', () => resolve({ status: 'stopped', started: true }))
+					)
+			);
+			const pending = groom();
+			cancelAllGroomingSessions();
+			await expect(pending).rejects.toThrow('cancelled');
+		});
 	});
 
 	// A one-shot turn that belongs to an agent (AI command mode, summarization,

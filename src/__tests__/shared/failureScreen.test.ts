@@ -12,6 +12,7 @@ import {
 	formatFailureScreen,
 	inlineErrorText,
 	withoutFailureScreen,
+	withoutResendAdvice,
 } from '../../shared/failureScreen';
 
 const LEGACY_MESSAGE = 'Failed.\n\nWhat Claude Code last showed:\n\n```\n│ row │\n❯ No, exit\n```';
@@ -74,5 +75,23 @@ describe('inlineErrorText()', () => {
 		const text = inlineErrorText('word '.repeat(200));
 		expect(text.length).toBeLessThanOrEqual(INLINE_ERROR_MAX_CHARS);
 		expect(text.endsWith('word…')).toBe(true);
+	});
+});
+
+describe('withoutResendAdvice()', () => {
+	it('drops the closing advice to send again, and only that', () => {
+		expect(withoutResendAdvice('It never started. Send the message again.')).toBe(
+			'It never started.'
+		);
+		expect(
+			withoutResendAdvice('Stopped. Send the message again once the other turn finishes.')
+		).toBe('Stopped.');
+		expect(withoutResendAdvice('It ended early. Send a message to continue.')).toBe(
+			'It ended early.'
+		);
+	});
+
+	it('leaves a message with no such advice alone', () => {
+		expect(withoutResendAdvice('Failed to send the message.')).toBe('Failed to send the message.');
 	});
 });

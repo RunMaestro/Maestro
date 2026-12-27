@@ -50,7 +50,13 @@ export function forEachMarkdownLine(
 				openFenceLength = fenceMatch[1].length;
 				continue;
 			}
-			if (fenceChar === currentFenceChar && fenceMatch[1].length >= openFenceLength) {
+			// CommonMark: a closing fence carries nothing but trailing whitespace.
+			// `~~~text` inside a `~~~` block is content, not the end of the block.
+			const closesFence =
+				fenceChar === currentFenceChar &&
+				fenceMatch[1].length >= openFenceLength &&
+				line.trim() === fenceMatch[1];
+			if (closesFence) {
 				inFencedCode = false;
 				fenceChar = null;
 				openFenceLength = 0;

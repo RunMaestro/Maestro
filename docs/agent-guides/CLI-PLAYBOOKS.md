@@ -155,6 +155,8 @@ Options:
 - `--skip <count>` - Pagination offset (default: 0)
 - `--search <keyword>` - Filter by name or first message content
 
+For a hosted agent the rows are its host's open tabs (`readFromHost()`), with `hostedOn`, `source`, and `hostError` in the JSON. A conversation closed on the host is not listed.
+
 ### `image list` / `image save`
 
 Reach the images a user pasted into a chat. An agent sees a pasted screenshot as pixels in its context and has no path to it, so writing one into the repo used to be a right-click only the human could perform (`ImageContextMenu` -> Save to Project).
@@ -187,6 +189,8 @@ Show detailed agent information including history and usage stats.
 ```bash
 maestro-cli show agent <id> [--json]
 ```
+
+For a hosted agent, `stats` and `recentHistory` come from its host (`historySource: "host"`), and the settings from the local record. When the host does not answer they are this computer's (`historySource: "local"`, with `hostError`).
 
 ### `show playbook <id>`
 
@@ -816,3 +820,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Composer, queue, and transcript
 
 - **A tab's transcript as CLI messages, and the id of its last one (`session show`, `dispatch --if-last-message`):** `toSessionHistoryMessages()`, `lastSessionMessageId()` in `src/shared/sessionHistoryMessages.ts`.
+
+#### Notifications, modals, and surfaces
+
+- **A report or form an agent puts on screen (`maestro-cli modal`):** `createAgentModalController()` in `src/main/agent-modals/controller.ts`, `respondToAgentModal()` in `src/renderer/services/agentModals.ts`, wire in `src/shared/agentModal.ts`
+- **Asking for values with JSON blocks (fields, `when`, validation):** `collectFields()`, `validateForm()`, `lintBlockSpec()` in `src/shared/blockSpec.ts`, `BlockFormContext` in `src/renderer/components/BlockView/blockForm.ts`

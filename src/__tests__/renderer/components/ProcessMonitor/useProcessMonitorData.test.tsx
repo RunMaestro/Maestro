@@ -33,7 +33,7 @@ describe('useProcessMonitorData', () => {
 			await Promise.resolve();
 		});
 		expect(getActiveProcesses).toHaveBeenCalledTimes(1);
-		expect(getActiveProcesses).toHaveBeenNthCalledWith(1);
+		expect(getActiveProcesses).toHaveBeenNthCalledWith(1, { includeUsage: true });
 
 		// Automatic 2s poll stays cached (no bypassCache option).
 		await act(async () => {
@@ -41,14 +41,17 @@ describe('useProcessMonitorData', () => {
 			await Promise.resolve();
 		});
 		expect(getActiveProcesses).toHaveBeenCalledTimes(2);
-		expect(getActiveProcesses).toHaveBeenNthCalledWith(2);
+		expect(getActiveProcesses).toHaveBeenNthCalledWith(2, { includeUsage: true });
 
 		// Manual Refresh explicitly bypasses the 1s TTL cache.
 		await act(async () => {
 			await result.current.refresh();
 		});
 		expect(getActiveProcesses).toHaveBeenCalledTimes(3);
-		expect(getActiveProcesses).toHaveBeenNthCalledWith(3, { bypassCache: true });
+		expect(getActiveProcesses).toHaveBeenNthCalledWith(3, {
+			includeUsage: true,
+			bypassCache: true,
+		});
 
 		// Subsequent automatic poll returns to cached reads.
 		await act(async () => {
@@ -56,7 +59,7 @@ describe('useProcessMonitorData', () => {
 			await Promise.resolve();
 		});
 		expect(getActiveProcesses).toHaveBeenCalledTimes(4);
-		expect(getActiveProcesses).toHaveBeenNthCalledWith(4);
+		expect(getActiveProcesses).toHaveBeenNthCalledWith(4, { includeUsage: true });
 
 		unmount();
 	});

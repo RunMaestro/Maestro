@@ -28,6 +28,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useWizard } from '../../components/Wizard/WizardContext';
 import { useTabStore } from '../../stores/tabStore';
+import { loadThisComputerName } from '../../services/thisComputer';
 import { useNotificationStore, notifyToast } from '../../stores/notificationStore';
 import { getSpeckitCommands } from '../../services/speckit';
 import { getOpenSpecCommands } from '../../services/openspec';
@@ -235,6 +236,11 @@ export function useAppInitialization(): AppInitializationReturn {
 	}, [settingsLoaded, sessionsLoaded]);
 
 	// --- GitHub CLI availability check (deferred off critical cold-start path) ---
+	// Every message sent from here carries this computer's name.
+	useEffect(() => {
+		void loadThisComputerName();
+	}, []);
+
 	useEffect(() => {
 		const timer = setTimeout(() => {
 			window.maestro.git

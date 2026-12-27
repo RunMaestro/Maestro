@@ -42,7 +42,9 @@ Results behave like the rest of the preview:
 - **Errors** show inside the block with Dataview's own message. A broken query never breaks the rest of the preview.
 - **Large results.** A block shows at most 1,000 rows (or tasks) and says how many the query found. Add a `LIMIT` to choose which ones.
 - **Slow queries.** Queries run in the background, so a slow one never freezes Maestro. A query that runs longer than 5 seconds is stopped and shows an error. It runs again after a minute, or as soon as you edit it.
-- **Opens at once.** Maestro keeps each block's last result with the note. Open a note you have not changed and its blocks show that result right away, with no query and no script run. Editing the note runs its blocks again, and so does a change Maestro sees in the vault while the note is open. A result that depends on other notes can be out of date the first time you open the note after those notes changed; **Rebuild Index** clears the kept results of a whole vault.
+- **Opens at once.** Maestro keeps each block's last result with the note. Open a note you have not changed and its blocks show that result right away, with no query and no script run. Editing the note runs its blocks again. So does any change to a note in the vault, also one made while the note was closed or Maestro was not running: the last result stays on screen until the new one is ready. **Rebuild Index** clears the kept results of a whole vault.
+- **Finishes without you.** Open a note and go somewhere else: its blocks finish in the background, and the result is there when you come back.
+- **Dataview time.** The row under the file name shows when the note's blocks were last rendered, after **Created**. The button beside it renders them all again. Use it when a result depends on something other than your notes, such as today's date or a CSV file a script reads.
 - **While it computes.** A block with no result yet shows placeholder rows and a **Calculating** pill. A refresh keeps the last result on screen, dimmed, with a **Recalculating** pill. Inline values dim the same way, without a pill. An answer that comes back within 300 ms shows no indicator.
 - **Source stays readable.** Wherever a `dataview` or `dataviewjs` fence shows as code (the feature is off, the **Source** view of a result in chat, the DataviewJS trust prompt, or the markdown editor), it is syntax-highlighted: DQL keywords, functions, links, and tags for `dataview`, JavaScript for `dataviewjs`.
 
@@ -149,6 +151,10 @@ maestro-cli dataview tasks --search invoice --print-query   # print the tasks bl
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'
 maestro-cli dataview eval notes/today.md '= this.file.name'
 
+# Show when a note's blocks were last rendered, or render them all again in the app
+maestro-cli dataview rendered "People/Ada Lovelace.md"
+maestro-cli dataview refresh "People/Ada Lovelace.md"
+
 # Show the state of each open vault index, or rebuild one from scratch
 maestro-cli dataview index status
 maestro-cli dataview index rebuild ~/Vault
@@ -159,4 +165,4 @@ maestro-cli dataview untrust ~/Vault
 maestro-cli dataview trusted
 ```
 
-The CLI never runs DataviewJS. `dataview query` on a `dataviewjs` block prints "DataviewJS renders in the desktop app only" and exits with code `2`.
+The CLI never runs DataviewJS itself; `dataview refresh` has the app do it, in the same sandbox and only where the note's scripts may run. `dataview query` on a `dataviewjs` block prints "DataviewJS renders in the desktop app only" and exits with code `2`.

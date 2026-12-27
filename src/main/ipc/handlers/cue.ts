@@ -262,11 +262,9 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		})
 	);
 
-	// Visibility-aware pause: the renderer flips this on visibilitychange so
-	// scanners (file-watcher / task-scanner / github-poller) stop doing
-	// expensive background work while the app is hidden. Different from
-	// enable/disable, which fully starts/stops the engine - setActive only
-	// gates the per-tick work and does not tear down state.
+	// The renderer flips this on visibilitychange. No trigger source reads it:
+	// a trigger skipped while the window is hidden is lost. Different from
+	// enable/disable, which fully starts/stops the engine.
 	ipcMain.handle(
 		'cue:setActive',
 		withIpcErrorLogging(handlerOpts('setActive'), async (active: boolean): Promise<void> => {

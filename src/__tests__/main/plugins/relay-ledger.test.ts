@@ -7,6 +7,7 @@ import os from 'node:os';
 import Database from 'better-sqlite3';
 import { RelayLedger } from '../../../main/plugins/relay-ledger';
 import { fakeAnchor } from '../../helpers/mockAnchor';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 const dirs: string[] = [];
 afterEach(() => {
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -115,13 +116,15 @@ describe('indexed durable Relay receipts', () => {
 		expect(f.reopen().get('second')).toBeNull();
 		expect(f.reopen().get('pending')).not.toBeNull();
 	});
-	it.each([
-		'receipts.sqlite',
-		'receipts.sqlite-journal',
-		'receipt-checkpoint-lock.sqlite',
-		'receipt-checkpoint-lock.sqlite-wal',
-		'receipt-checkpoint-lock.sqlite-shm',
-	])(
+	it
+		.skipIf(!canCreateFileSymlink)
+		.each([
+			'receipts.sqlite',
+			'receipts.sqlite-journal',
+			'receipt-checkpoint-lock.sqlite',
+			'receipt-checkpoint-lock.sqlite-wal',
+			'receipt-checkpoint-lock.sqlite-shm',
+		])(
 		'rejects dangling %s symlinks before creating a checkpoint or following the target',
 		(file) => {
 			const f = fixture();

@@ -826,6 +826,38 @@ describe('useDebouncedPersistence', () => {
 		});
 
 		describe('session runtime fields removal', () => {
+			it('should keep a closed tab only while the queue still points at it', () => {
+				const queuedTab = makeTab({
+					id: 'closed-queued',
+					agentSessionId: 'provider-1',
+					state: 'busy',
+					logs: [makeLog('1')],
+				});
+				const session = makeSession({
+					orphanedThinkingTabs: [queuedTab, makeTab({ id: 'closed-done' })],
+					executionQueue: [
+						{ id: 'q1', timestamp: 1, tabId: 'closed-queued', type: 'message', paused: true },
+					],
+				});
+
+				const initialLoadRef = makeInitialLoadRef(true);
+				seedSessions([session]);
+				const { result } = renderPersistence(initialLoadRef);
+
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
+
+				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
+				expect(persisted[0].orphanedThinkingTabs).toHaveLength(1);
+				expect(persisted[0].orphanedThinkingTabs?.[0]).toMatchObject({
+					id: 'closed-queued',
+					agentSessionId: 'provider-1',
+					state: 'idle',
+					logs: [{ id: '1' }],
+				});
+			});
+
 			it.each<[string, Partial<Session>, Array<[keyof Session, unknown]>]>([
 				[
 					'should remove closedTabHistory',

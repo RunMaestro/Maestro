@@ -20,8 +20,13 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 	queuedMentionFields: () => ({}),
 }));
 const mockGetDiff = vi.fn(async (..._args: unknown[]) => ({ diff: '' }));
+const mockGetReviewDiff = vi.fn<(...args: unknown[]) => Promise<{ diff: string }>>();
 vi.mock('../../../renderer/services/git', () => ({
-	gitService: { getDiff: (...args: unknown[]) => mockGetDiff(...args) },
+	gitService: {
+		getDiff: (...args: unknown[]) => mockGetDiff(...args),
+		getReviewDiff: (...args: unknown[]) =>
+			mockGetReviewDiff.getMockImplementation() ? mockGetReviewDiff(...args) : mockGetDiff(...args),
+	},
 }));
 
 import {
@@ -249,11 +254,41 @@ describe('deliverDiffReview', () => {
 		});
 
 		expect(result.ok).toBe(true);
+		// No tab named: the review opened one of its own.
+		expect(target().aiTabs).toHaveLength(2);
+		expect(target().executionQueue[0].tabId).toBe(result.ok && result.tabId);
+		expect(target().executionQueue[0].tabId).not.toBe('tab-a');
 		expect(target().executionQueue[0].text).toContain('Rename.');
 		expect(target().executionQueue[0].text).not.toContain('Old thought.');
 		expect(useDiffReviewStore.getState().commentsByKey['/repo'].map((c) => c.id)).toEqual([
 			'stale',
 		]);
+	});
+
+	it('goes to the tab the reviewer chose, and keeps the comments when that tab is gone', async () => {
+		const send = (targetTab: string) =>
+			deliverDiffReview({
+				sessionId: 'agent-1',
+				key: '/repo',
+				cwd: target().cwd,
+				files,
+				mode: 'send',
+				targetTab,
+			});
+		useDiffReviewStore.getState().addComment('/repo', {
+			...base,
+			id: 'c',
+			changeKeys: ['I2'],
+			lineContents: ['const fresh = 3;'],
+			body: 'Rename.',
+		});
+
+		expect(await send('closed')).toMatchObject({ ok: false });
+		expect(useDiffReviewStore.getState().commentsByKey['/repo']).toHaveLength(1);
+		expect(target().executionQueue).toHaveLength(0);
+
+		expect(await send('tab-a')).toMatchObject({ ok: true, tabId: 'tab-a' });
+		expect(target().aiTabs).toHaveLength(1);
 	});
 
 	it("names the reviewed repo when it is not the agent's working directory", async () => {
@@ -467,5 +502,69 @@ describe('runRemoteDiffReviewCommand (maestro-cli diff-review)', () => {
 		expect((await runRemoteDiffReviewCommand({ action: 'list', sessionId: 'gone' })).success).toBe(
 			false
 		);
+	});
+
+	it('reads full working-tree review diff (including untracked/staged files) via getReviewDiff when Studio is on', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const untrackedDiff = [
+			'diff --git a/src/new-file.ts b/src/new-file.ts',
+			'new file mode 100644',
+			'--- /dev/null',
+			'+++ b/src/new-file.ts',
+			'@@ -0,0 +1,2 @@',
+			'+export const added = true;',
+			'+export const count = 2;',
+		].join('\n');
+		mockGetReviewDiff.mockImplementation(async () => ({ diff: untrackedDiff }));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'src/new-file.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review untracked file',
+			});
+			expect(result.success).toBe(true);
+			expect(mockGetReviewDiff).toHaveBeenCalledWith(target().cwd, undefined);
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
+	});
+
+	it('finds a file whose name git quotes, as the Studio viewer does', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const quoted = '\\303\\251.ts';
+		mockGetReviewDiff.mockImplementation(async () => ({
+			diff: [
+				`diff --git "a/${quoted}" "b/${quoted}"`,
+				'new file mode 100644',
+				'--- /dev/null',
+				`+++ "b/${quoted}"`,
+				'@@ -0,0 +1 @@',
+				'+export const added = true;',
+			].join('\n'),
+		}));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'é.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review it',
+			});
+			expect(result).toMatchObject({ success: true });
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
 	});
 });

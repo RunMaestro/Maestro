@@ -12,6 +12,7 @@ import {
 	localHourStart,
 	summarizeTokenSpeed,
 	tokenGranularityFor,
+	tokenHourPeaks,
 	tokenSliceEnd,
 	tokenSliceStart,
 	tokenSliceStarts,
@@ -399,6 +400,59 @@ describe('summarizeTokenSpeed', () => {
 		});
 	});
 
+	it('picks the best throughput hour by output, not by total tokens', () => {
+		const summary = summarizeTokenSpeed(
+			[
+				{
+					agentType: 'claude-code',
+					buckets: [
+						bucket({ inputTokens: 9_000_000, outputTokens: 3_600 }),
+						bucket({ startMs: BASE + 3_600_000, inputTokens: 0, outputTokens: 180_000 }),
+					],
+				},
+				{
+					agentType: 'codex',
+					buckets: [
+						bucket({ startMs: BASE + 3_600_000, inputTokens: 0, outputTokens: 180_000 }),
+						// Outside the window, so only the all-time record may see it.
+						bucket({ startMs: BASE - 72 * 3_600_000, outputTokens: 7_200_000 }),
+					],
+				},
+			],
+			{ ...OPTIONS, sinceMs: BASE - 3_600_000 }
+		);
+
+		expect(summary.busiestHour?.startMs).toBe(BASE);
+		expect(summary.throughput.bestHour).toEqual({
+			startMs: BASE + 3_600_000,
+			outputTokens: 360_000,
+			outputTps: 100,
+			level: 'Solo',
+		});
+		expect(summary.allTimeThroughput.bestHour).toMatchObject({
+			startMs: BASE - 72 * 3_600_000,
+			outputTps: 2_000,
+			level: 'Chamber Orchestra',
+		});
+	});
+
+	it("leaves hours before Maestro's first use out of the all-time record", () => {
+		const buckets = [
+			bucket({ startMs: BASE - 3_600_000, outputTokens: 7_200_000 }),
+			bucket({ outputTokens: 3_600 }),
+		];
+		const summary = summarizeTokenSpeed([{ agentType: 'claude-code', buckets }], {
+			...OPTIONS,
+			// Mid-hour: the hour that holds the first use counts.
+			recordSinceMs: BASE + 60_000,
+		});
+
+		expect(summary.allTimeThroughput.bestHour).toMatchObject({
+			startMs: BASE,
+			outputTokens: 3_600,
+		});
+	});
+
 	it('keeps only buckets inside the window and aligns timelines by slice', () => {
 		const day = 24 * 3_600_000;
 		const summary = summarizeTokenSpeed(
@@ -553,5 +607,33 @@ describe('StreamCallTimer', () => {
 		const t = new StreamCallTimer('fallback-model');
 		t.signal({ kind: 'start' }, T0);
 		expect(t.signal(end(1, 1), T0 + 2_000)[0].model).toBe('fallback-model');
+	});
+});
+
+describe('tokenHourPeaks', () => {
+	const HOUR = 60 * 60 * 1000;
+	const hour = (startMs: number, inputTokens: number, outputTokens: number): TokenSpeedBucket => ({
+		startMs,
+		model: 'm',
+		calls: 1,
+		inputTokens,
+		outputTokens,
+		durationMs: 1_000,
+	});
+
+	it('adds every agent in an hour and takes each record from its own hour', () => {
+		expect(
+			tokenHourPeaks([
+				{ agentType: 'claude-code', buckets: [hour(BASE, 10, 300), hour(BASE + HOUR, 9_000, 50)] },
+				{ agentType: 'codex', buckets: [hour(BASE, 0, 200)] },
+			])
+		).toEqual({ maxOutputTokensPerHour: 500, maxTokensPerHour: 9_050 });
+	});
+
+	it('leaves out hours before the start, keeping the hour that holds it', () => {
+		const sources = [
+			{ agentType: 'codex', buckets: [hour(BASE - HOUR, 0, 900), hour(BASE, 0, 100)] },
+		];
+		expect(tokenHourPeaks(sources, BASE + 5 * 60_000).maxOutputTokensPerHour).toBe(100);
 	});
 });

@@ -134,7 +134,8 @@ function parseAutoRun(
 	};
 }
 
-function parseStage(
+/** Validate one stage without throwing. `index` is its place in the plan, for the messages. */
+export function parseWorkflowStage(
 	value: unknown,
 	index: number
 ): { stage: GroupChatWorkflowStage } | { error: string } {
@@ -215,7 +216,7 @@ export function parseWorkflowPlan(body: string, runId: string): ParseWorkflowPla
 	const stages: GroupChatWorkflowStage[] = [];
 	const stageIds = new Set<string>();
 	for (let index = 0; index < value.stages.length; index++) {
-		const parsedStage = parseStage(value.stages[index], index);
+		const parsedStage = parseWorkflowStage(value.stages[index], index);
 		if ('error' in parsedStage) return parsedStage;
 		if (stageIds.has(parsedStage.stage.id)) {
 			return { error: `Workflow plan contains duplicate stage ID "${parsedStage.stage.id}".` };

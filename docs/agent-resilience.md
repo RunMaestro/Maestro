@@ -112,6 +112,7 @@ A [hosted agent](./federation) runs its turns on its Maestro host, so a few rule
 - **A send while the host is not connected** is kept on this machine under the status card. Maestro sends it when the host is back. With **Retry on availability errors** off, the send fails with an error and your draft stays in the composer.
 - **A turn cut off by a lost link to the host.** The tab does not show **Thinking** with no end: the turn ends here with an error, and its message is kept under the status card. When the host is back, Maestro reads the host's transcript before it sends anything. If the turn is still running there, the tab shows it as busy again and nothing is sent. If the turn finished, its answer appears. If the turn stopped with the host, Maestro sends the message once. Maestro never sends the message again while it cannot read the host's transcript.
 - **A turn that fails on a host that runs the Maestro desktop app** is retried by that app's own Agent Resilience. This machine shows the host's status card and does not send the message again.
+- **A turn that fails on a headless host** (`maestro-cli host`) is retried by the host in the same way: same errors, same schedule, same two switches of the agent's record on the host. The host saves the wait, so a restart of the host goes on with it. The card is a line of text with the error and the time of the next attempt.
 - **The retry switches you set here are not sent to the host.** A host uses its own settings.
 
 ## Turning it on and off

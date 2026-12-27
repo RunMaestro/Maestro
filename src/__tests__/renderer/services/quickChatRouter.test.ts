@@ -458,6 +458,8 @@ describe('routeQuickChatMessage', () => {
 				readOnly: true,
 				disableTools: true,
 				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				ownerAgentId: session.id,
+				quickChatRoute: true,
 			});
 		});
 

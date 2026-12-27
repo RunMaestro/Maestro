@@ -252,6 +252,18 @@ The Inline Wizard creates Auto Run Playbook documents from within an existing ag
   when the host tab has no non-`system` log entries. Otherwise a wizard started
   in a tab with a real conversation would throw that conversation away.
 
+### A hosted agent's wizard: the conversation here, the turns on the host
+
+Wizard state is renderer memory for every agent. For a hosted (Federation) agent,
+`sendWizardMessage()` and `generateInlineDocuments()` run each turn on the agent's
+host through `runHostedUnattendedTurn()` (`src/renderer/services/hostedUnattendedTurn.ts`),
+discovery read-only and generation with full permission. So `ownerAgentId` must be
+set on every `startInlineWizardConversation()` call. Nothing streams: `onChunk`,
+`onThinkingChunk` and `onToolExecution` do not fire, and generation arms no
+inactivity timer. The documents are written on the host and read back over the
+record's SSH remote. Stop, exit, and cancel call `stopHostedUnattendedTurn()`.
+A failure never falls back to a process on this machine.
+
 ### Leaving wizard mode never destroys the conversation
 
 The wizard conversation lives ONLY in `wizardState.conversationHistory`, rendered

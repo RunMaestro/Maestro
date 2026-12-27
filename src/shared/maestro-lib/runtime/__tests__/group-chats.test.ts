@@ -554,7 +554,7 @@ describe('runtime group chats', () => {
 				// 1000 input + 200 cache read + 100 cache creation, of the agent's default window.
 				expect(participant).toMatchObject({ totalCost: 0.01, tokenCount: 1300, contextUsage: 1 });
 			}
-			// Idle precedes the synthesis history append; wait for the entry and its usage together.
+			// History lines are appended as the round runs; wait for the entries and their usage together.
 			await vi.waitFor(
 				() => {
 					const history = fs

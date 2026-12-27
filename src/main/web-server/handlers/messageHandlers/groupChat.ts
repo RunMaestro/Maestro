@@ -7,7 +7,10 @@
  * add_group_chat_participant, group_chat_workflow.
  */
 
-import { isGroupChatWorkflowAction } from '../../../../shared/group-chat-workflow-types';
+import {
+	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
+	isGroupChatWorkflowAction,
+} from '../../../../shared/group-chat-workflow-types';
 import type { StartGroupChatOptions } from '../../types';
 import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
@@ -233,7 +236,7 @@ export function handleGroupChatWorkflow(
 		return;
 	}
 	if (!isGroupChatWorkflowAction(action)) {
-		ctx.sendError(client, 'action must be show, approve, cancel, or dismiss', reply);
+		ctx.sendError(client, GROUP_CHAT_WORKFLOW_ACTION_ERROR, reply);
 		return;
 	}
 
@@ -244,7 +247,7 @@ export function handleGroupChatWorkflow(
 		callbackKey: 'groupChatWorkflow',
 		notConfigured: 'Group chat workflows not configured',
 		replyType: 'group_chat_workflow_result',
-		invoke: (cb) => cb(chatId, action),
+		invoke: (cb) => cb(chatId, action, message.edit),
 		formatReply: (result) => ({
 			success: result.ok,
 			chatId,

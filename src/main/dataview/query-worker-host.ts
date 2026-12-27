@@ -1,22 +1,20 @@
 /**
  * The query worker's side of `query-worker-protocol.ts`: a mirror of one root's `VaultIndex`, kept in step
- * by the runner's updates, and the DQL it runs against that mirror. The mirror is a `PageIndex`, finished
- * from the same cached raw parse with the same link resolution as `VaultIndex.commit`, so a query answers
- * here exactly as it would in main.
+ * by the runner's updates, and the DQL it runs against that mirror. An update names pages; the mirror reads
+ * them from the page store main writes, and is the same `StoredPageIndex` with the same link resolution as
+ * `VaultIndex`, so a query answers here exactly as it would in main.
  *
  * Kept apart from the worker entry so tests can drive it in-process. Nothing here, or reachable from here,
  * may import `electron`.
  */
 
 import {
-	PageIndex,
-	Transferable,
 	VaultPaths,
 	executeDql,
 	executeInlineDql,
-	finishPage,
 	type DataviewInlineResult,
 	type DataviewResult,
+	type VaultTextReader,
 } from '../../shared/dataview';
 import type {
 	QueryMirrorPage,
@@ -24,11 +22,24 @@ import type {
 	QueryWorkerRequest,
 	QueryWorkerResponse,
 } from './query-worker-protocol';
+import { StoredPageIndex } from './stored-page-index';
+import { VaultPageReader } from './vault-cache';
 
 /** The worker's copy of a root's index. Changes only through {@link applyBegin}, {@link applyPages}, {@link applyEnd}. */
-export class QueryMirrorIndex extends PageIndex {
+export class QueryMirrorIndex extends StoredPageIndex {
+	protected readonly store: VaultPageReader;
+
+	constructor(readText: VaultTextReader, storeFile: string | null) {
+		super(readText);
+		this.store = new VaultPageReader(storeFile);
+	}
+
+	close(): void {
+		this.store.close();
+	}
+
 	applyBegin(request: Extract<QueryWorkerRequest, { type: 'begin' }>): void {
-		for (const path of request.removed) this.unindexPage(path);
+		for (const path of request.removed) this.dropPage(path);
 		if (request.paths) {
 			this.prefix = new VaultPaths(request.paths.files, request.paths.folders);
 			// Rebuilt lazily from the new file set, as `VaultIndex` resolves an update's pages.
@@ -40,10 +51,18 @@ export class QueryMirrorIndex extends PageIndex {
 
 	applyPages(pages: QueryMirrorPage[]): void {
 		const resolver = this.linkResolver();
-		for (const { path, data } of pages) {
-			// `finishPage` mutates its input; `Transferable.value` decodes a fresh copy.
-			this.indexPage(path, finishPage(Transferable.value(data), resolver));
+		for (const { path, page } of pages) {
+			this.store.hold(path, page ?? null);
+			const stored = this.store.head(path);
+			// Gone from the store already: the update that removes it is on its way.
+			if (stored) this.indexPage(path, this.finishStoredPage(path, stored, resolver));
+			else this.dropPage(path);
 		}
+	}
+
+	private dropPage(path: string): void {
+		this.store.hold(path, null);
+		this.unindexPage(path);
 	}
 
 	applyEnd(): void {
@@ -68,7 +87,7 @@ export function createQueryWorkerHost(
 			reads.set(id, { resolve, reject });
 			post({ type: 'read', id, path });
 		});
-	let index = new QueryMirrorIndex(readText);
+	let index = new QueryMirrorIndex(readText, null);
 	let seq = -1;
 
 	const run = (query: QueryWorkerQuery): Promise<DataviewResult | DataviewInlineResult> =>
@@ -79,7 +98,10 @@ export function createQueryWorkerHost(
 	return (request) => {
 		switch (request.type) {
 			case 'begin':
-				if (request.reset) index = new QueryMirrorIndex(readText);
+				if (request.reset) {
+					index.close();
+					index = new QueryMirrorIndex(readText, request.store);
+				}
 				index.applyBegin(request);
 				seq = request.seq;
 				return;

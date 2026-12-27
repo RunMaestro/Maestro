@@ -28,7 +28,7 @@ import type { UseInputModeDeps } from '../../../renderer/hooks/input/useInputMod
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session, AITab, FilePreviewTab } from '../../../renderer/types';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
 import { createMockAITab, createMockFileTab } from '../../helpers/mockTab';
 
 // ============================================================================
@@ -120,6 +120,18 @@ describe('useInputMode', () => {
 
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.inputMode).toBe('terminal');
+	});
+
+	it('stays in ai mode for an agent on a paired station, which can have no terminal', () => {
+		const session = makeSession({ id: 'sess-1', inputMode: 'ai', ...pairedStationFields() });
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
+		const { result } = renderHook(() => useInputMode(makeDeps()));
+
+		act(() => result.current.toggleInputMode());
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.inputMode).toBe('ai');
+		expect(updated.terminalTabs ?? []).toEqual([]);
 	});
 
 	it('toggles from terminal to ai mode', () => {

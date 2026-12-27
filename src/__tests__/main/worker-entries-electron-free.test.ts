@@ -6,8 +6,8 @@
  * Pianola's memory worker shipped broken this way (it reached `electron` through
  * the session storage readers it shares with main).
  *
- * This walks each worker entry the way `tsc` emits it (CommonJS, imports used
- * only as types dropped) and follows every top-level `require` of a relative
+ * This walks each worker entry as the CommonJS build emits it (imports used only
+ * as types dropped) and follows every top-level `require` of a relative
  * module. A `require` inside a function body is lazy and does not run at load,
  * so it is allowed; that is how main-only code such as `getAppUserDataDir()`
  * reaches Electron without loading it in a worker.
@@ -15,7 +15,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import ts from 'typescript';
+import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 
 const SRC = path.resolve(__dirname, '../..');
@@ -36,19 +36,30 @@ const WORKER_ENTRIES = [
 /** Packages that load `electron` the moment they are required. */
 const ELECTRON_BOUND = /^(electron|electron-store|electron-updater|@sentry\/electron)(\/|$)/;
 
-/** Module specifiers a file requires at load time, as the CommonJS build emits it. */
+/** The worker graphs overlap, so each file is transpiled once for the whole suite. */
+const requiresByFile = new Map<string, string[]>();
+
+/**
+ * Module specifiers a file requires at load time, as the CommonJS build emits it.
+ * esbuild, not `ts.transpileModule`: that one builds a whole program per file,
+ * which took 7 to 10 s for the largest graph on Windows CI.
+ */
 function loadTimeRequires(file: string): string[] {
-	const output = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-		fileName: file,
-		compilerOptions: {
-			module: ts.ModuleKind.CommonJS,
-			target: ts.ScriptTarget.ES2020,
-			esModuleInterop: true,
-		},
-	}).outputText;
+	const known = requiresByFile.get(file);
+	if (known) return known;
+	const { code } = transformSync(fs.readFileSync(file, 'utf8'), {
+		sourcefile: file,
+		loader: file.endsWith('x') ? 'tsx' : 'ts',
+		format: 'cjs',
+		target: 'es2020',
+		// Emit `import()` as a `require`, as tsc does, so one at the top level counts.
+		supported: { 'dynamic-import': false },
+	});
 	// A load-time require sits in a statement at column 0; a lazy one is
 	// indented inside a function body.
-	return [...output.matchAll(/^\S.*?\brequire\("([^"]+)"\)/gm)].map((match) => match[1]);
+	const requires = [...code.matchAll(/^\S.*?\brequire\("([^"]+)"\)/gm)].map((match) => match[1]);
+	requiresByFile.set(file, requires);
+	return requires;
 }
 
 /** A file the walker transpiles. A data module (`.json`) requires nothing, so it is a leaf. */

@@ -15,10 +15,18 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import {
+	getSessionMetadata,
+	hostRequestRefusal,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
-import { HOST_CANNOT_GUARD_REASON } from '../../../../shared/federationCommands';
+import {
+	HOST_CANNOT_GUARD_REASON,
+	hostRefusalMessage,
+} from '../../../../shared/federationCommands';
 import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import {
 	parseWireAgentName,
@@ -27,6 +35,7 @@ import {
 	parseWireTranscript,
 	remoteAskerConsultKey,
 } from '../../../../shared/crossAgentTypes';
+import { isAgentRunAskerKey } from '../../../../shared/maestro-lib/client/agent-run';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 import { getSettingsStore } from '../../../stores';
@@ -178,6 +187,8 @@ function dispatchRefusal(
 			code: 'UNSUPPORTED',
 		};
 	}
+	const hostSaid = hostRefusalMessage(reason);
+	if (hostSaid) return { error: `Nothing was sent: ${hostSaid}`, code: 'DISPATCH_REFUSED' };
 	return {
 		error:
 			'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
@@ -780,6 +791,27 @@ export function handleCrossAgentAsk(
 		reply({ success: false, error: 'Agent not found' });
 		return;
 	}
+	// One unattended turn for another machine, not a consult: no tab, and its own permission.
+	if (message.agentRun !== undefined && message.agentRun !== null) {
+		const refusal = hostRequestRefusal(client);
+		if (refusal) {
+			reply({ success: false, error: refusal });
+			return;
+		}
+		void import('../../../federation/host-agent-runs')
+			.then(({ answerAgentRunAsk }) => answerAgentRunAsk(message))
+			.then(reply)
+			.catch((error) => {
+				ctx.reportHandlerError(
+					client,
+					error,
+					'cross_agent_ask',
+					{ sessionId: targetSessionId, requestId: message.requestId },
+					'Failed to run the agent'
+				);
+			});
+		return;
+	}
 	if (!ctx.callbacks.consultAgent) {
 		reply({ success: false, error: 'Cross-agent consults are not configured' });
 		return;
@@ -843,6 +875,11 @@ export async function handleCrossAgentCancel(
 		return;
 	}
 	try {
+		if (isAgentRunAskerKey(askerKey)) {
+			const { cancelAgentRunAsk } = await import('../../../federation/host-agent-runs');
+			reply({ success: true, canceled: cancelAgentRunAsk(askerKey) });
+			return;
+		}
 		const { cancelCrossAgentRequestsForSource } =
 			await import('../../../cross-agent/cross-agent-router');
 		const canceled = cancelCrossAgentRequestsForSource(

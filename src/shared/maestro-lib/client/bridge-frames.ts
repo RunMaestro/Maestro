@@ -8,6 +8,7 @@
  * `Plans/maestro-tui-client-api.md`).
  */
 
+import { isEnvKeepList, type ConductorEnvReport } from '../../agentEnvironment';
 import type { AgentError, UsageStats } from '../../types';
 import { createOutputParser } from '../parsers/parser-factory';
 import { resolveTurnOutcome, type TurnOutcome } from '../streaming/turn-outcome';
@@ -101,6 +102,30 @@ export function parseTranscriptChangedFrame(args: unknown[]): ProcessTarget | nu
 		return { kind: 'tab', agentId, tabId };
 	}
 	return typeof processId === 'string' ? parseProcessId(processId) : null;
+}
+
+/**
+ * `bridge.event` channel a desktop host sends to its conductors alone (the `cli` scope) beside a
+ * `sessions:lifecycleSync` frame, which every client gets with env stripped: the env of the agents
+ * it changed, as `{ agents: [{ id, ...ConductorEnvReport }] }`. It is not on the browser bridge's
+ * event allowlist, so nothing else can send it there.
+ */
+export const AGENT_ENV_CHANNEL = 'sessions:agentEnv';
+
+/** The env reports of an `AGENT_ENV_CHANNEL` frame. A malformed entry is dropped. */
+export function parseAgentEnvFrame(args: unknown[]): ({ id: string } & ConductorEnvReport)[] {
+	const agents = isObject(args[0]) ? args[0].agents : undefined;
+	if (!Array.isArray(agents)) return [];
+	return (agents as unknown[]).flatMap((entry) => {
+		if (!isObject(entry) || typeof entry.id !== 'string') return [];
+		const { id, customEnvVars: env, customEnvVarsWithheld: withheld } = entry;
+		if (!isEnvKeepList(withheld)) return [];
+		if (env === undefined) return [{ id, customEnvVarsWithheld: withheld }];
+		if (!isObject(env) || !Object.values(env).every((value) => typeof value === 'string')) {
+			return [];
+		}
+		return [{ id, customEnvVars: env as Record<string, string>, customEnvVarsWithheld: withheld }];
+	});
 }
 
 /** `failed` is the error spelling some providers use; a missing status is a call still running. */

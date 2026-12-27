@@ -6,10 +6,11 @@
  * the real `runAgentTurn`; only the command is swapped for the fake agent. The runtime, its
  * repository, its queue, and its records are real and write to a temp data directory.
  */
+import { once } from 'events';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 
 import {
 	CAPTURED_RECORDINGS,
@@ -57,6 +58,15 @@ vi.mock('../../client/live-turn', async (importOriginal) => {
 const T0 = Date.parse('2026-10-04T12:00:00Z');
 const BUNDLED_PROMPTS = path.resolve(__dirname, '../../../../prompts');
 
+/**
+ * Every turn here is a real process. On an idle 32-core Windows machine the slowest test takes 2 to
+ * 8 s; with every core busy one process takes 1 to 3 s to start and 1 to 3 s to stop, and the
+ * slowest test took 30 s. Nothing below has a shorter limit of its own.
+ */
+const PROCESS_TEST_TIMEOUT_MS = 60_000;
+/** For state that announces no change: look until the test itself runs out of time. */
+const POLL = { interval: 10, timeout: PROCESS_TEST_TIMEOUT_MS };
+
 function value<T>(result: ClientResult<T>): T {
 	if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
 	return result.value;
@@ -66,7 +76,7 @@ function errorOf(result: ClientResult<unknown>) {
 	return result.error;
 }
 
-describe('runtime turns', () => {
+describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 	let dir: string;
 	let work: string;
 	let open: MaestroRuntime[];
@@ -84,6 +94,8 @@ describe('runtime turns', () => {
 		  ) => Promise<{ type: 'steering'; id: string; verdict: 'delivered' }>)
 		| undefined;
 	let argvFiles: string[];
+	/** One per provider process, settled once it has ended. */
+	let ended: Array<Promise<unknown>>;
 	/** The options each turn was started with. */
 	let turnOptions: RunAgentTurnOptions[];
 	/** The assembled turns, in launch order: what each turn ran under. */
@@ -119,9 +131,11 @@ describe('runtime turns', () => {
 		);
 		if (!started.ok) live.now -= 1;
 		else
-			void started.run.result.finally(() => {
-				live.now -= 1;
-			});
+			ended.push(
+				started.run.result.finally(() => {
+					live.now -= 1;
+				})
+			);
 		// A maestro-p TUI turn opens the socket it was given; the fake agent stands in for it.
 		if (tui && started.ok && options.steeringSocketPath) {
 			return { ...started, run: { ...started.run, steeringSocket: options.steeringSocketPath } };
@@ -143,7 +157,13 @@ describe('runtime turns', () => {
 			bootTime: () => T0 - 3_600_000,
 			isPidAlive: (pid) => pid === 100,
 			hostname: () => 'testhost',
-			rules: { newId: () => `id-${++id}`, now: () => ++now, random: () => 0 },
+			// The pid keeps two runs of this file apart: a steering socket is named after an id, and
+			// Windows has one pipe namespace for the whole machine.
+			rules: {
+				newId: () => `id-${process.pid}-${++id}`,
+				now: () => ++now,
+				random: () => 0,
+			},
 			checkCwd: () => null,
 			readTabDefaults: async () => DEFAULT_TAB_DEFAULTS,
 			watchDirectory,
@@ -186,14 +206,11 @@ describe('runtime turns', () => {
 	/** The agent's History once `count` entries are written (a turn's comes after its synopsis). */
 	async function historyWritten(runtime: MaestroRuntime, count = 1): Promise<HistoryEntry[]> {
 		let entries: HistoryEntry[] = [];
-		await vi.waitFor(
-			() => {
-				const history = readHistory(runtime.paths, 'a1');
-				entries = history.status === 'ok' ? history.entries : [];
-				expect(entries).toHaveLength(count);
-			},
-			{ timeout: 8_000 }
-		);
+		await vi.waitFor(() => {
+			const history = readHistory(runtime.paths, 'a1');
+			entries = history.status === 'ok' ? history.entries : [];
+			expect(entries).toHaveLength(count);
+		}, POLL);
 		return entries;
 	}
 
@@ -217,46 +234,30 @@ describe('runtime turns', () => {
 		return started.runtime;
 	}
 
-	/** Collect a tab's turn events, and let a test wait for the n-th `outcome`. */
+	/** Collect a tab's turn events, and let a test wait for the n-th one of a kind. */
 	function watch(runtime: MaestroRuntime, tabId = 't1') {
 		const events: TurnEvent[] = [];
-		const waiting: Array<{ count: number; resolve: () => void }> = [];
+		const waiting: Array<{ kind: TurnEvent['kind']; count: number; resolve: () => void }> = [];
+		const has = (kind: TurnEvent['kind'], count: number) =>
+			events.filter((event) => event.kind === kind).length >= count;
 		runtime.turns.subscribe('a1', tabId, (event) => {
 			events.push(event);
-			if (event.kind !== 'outcome') return;
-			const outcomes = events.filter((e) => e.kind === 'outcome').length;
-			for (const waiter of waiting.filter((w) => w.count <= outcomes)) waiter.resolve();
+			for (const waiter of waiting) if (has(waiter.kind, waiter.count)) waiter.resolve();
 		});
+		const saw = (kind: TurnEvent['kind'], count = 1): Promise<void> => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			if (has(kind, count)) resolve();
+			else waiting.push({ kind, count, resolve });
+			return promise;
+		};
+		onTestFailed(() => console.error(`${tabId} saw ${events.map((event) => event.kind)}`));
 		return {
 			events,
 			kinds: () => events.map((event) => event.kind),
 			outcomes: () => events.flatMap((event) => (event.kind === 'outcome' ? [event.outcome] : [])),
-			outcome: (count = 1) =>
-				new Promise<void>((resolve, reject) => {
-					if (events.filter((e) => e.kind === 'outcome').length >= count) return resolve();
-					const timer = setTimeout(
-						() => reject(new Error(`no outcome ${count}; saw ${events.map((e) => e.kind)}`)),
-						8_000
-					);
-					waiting.push({
-						count,
-						resolve: () => {
-							clearTimeout(timer);
-							resolve();
-						},
-					});
-				}),
-			started: () =>
-				new Promise<void>((resolve, reject) => {
-					const timer = setTimeout(() => reject(new Error('no turn started')), 8_000);
-					const poll = setInterval(() => {
-						if (events.some((event) => event.kind === 'started')) {
-							clearInterval(poll);
-							clearTimeout(timer);
-							resolve();
-						}
-					}, 10);
-				}),
+			saw,
+			outcome: (count = 1) => saw('outcome', count),
+			started: () => saw('started'),
 		};
 	}
 
@@ -277,6 +278,7 @@ describe('runtime turns', () => {
 		tui = false;
 		directSteer = undefined;
 		argvFiles = [];
+		ended = [];
 		live.now = 0;
 		live.max = 0;
 		turnOptions = [];
@@ -300,13 +302,16 @@ describe('runtime turns', () => {
 				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-opencode-normal'])
 			),
 		};
-	});
+	}, PROCESS_TEST_TIMEOUT_MS);
 	afterEach(async () => {
 		vi.restoreAllMocks();
-		for (const runtime of open) await runtime.connection.close();
-		fs.rmSync(dir, { recursive: true, force: true });
-		fs.rmSync(work, { recursive: true, force: true });
-	});
+		// This test's own, taken now: a cleanup that outlives its time limit goes on beside the next
+		// test, and must not delete that one's data directory.
+		const [runtimes, processes, directories] = [open, ended, [dir, work]];
+		for (const runtime of runtimes) await runtime.connection.close();
+		await Promise.all(processes);
+		for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
+	}, PROCESS_TEST_TIMEOUT_MS);
 
 	describe('send', () => {
 		it('runs a turn on an idle agent, streams it to the tab, and ends on the outcome', async () => {
@@ -496,17 +501,14 @@ describe('runtime turns', () => {
 			const sharedFile = () => path.join(sharedHistoryDir(work), sharedHistoryFilename('box.host'));
 			const readShared = async (count = 1) => {
 				let entries: HistoryEntry[] = [];
-				await vi.waitFor(
-					() => {
-						entries = fs
-							.readFileSync(sharedFile(), 'utf-8')
-							.split('\n')
-							.filter(Boolean)
-							.map((line) => JSON.parse(line));
-						expect(entries).toHaveLength(count);
-					},
-					{ timeout: 8_000 }
-				);
+				await vi.waitFor(() => {
+					entries = fs
+						.readFileSync(sharedFile(), 'utf-8')
+						.split('\n')
+						.filter(Boolean)
+						.map((line) => JSON.parse(line));
+					expect(entries).toHaveLength(count);
+				}, POLL);
 				return entries;
 			};
 			const ownEntries = (runtime: MaestroRuntime) => historyWritten(runtime);
@@ -845,9 +847,7 @@ describe('runtime turns', () => {
 			const transcriptLines = async (runtime: MaestroRuntime) =>
 				(await transcript(runtime)).map((entry) => [entry.source, entry.text]);
 			const settle = (runtime: MaestroRuntime, lines: number) =>
-				vi.waitFor(async () => expect((await transcript(runtime)).length).toBe(lines), {
-					timeout: 8_000,
-				});
+				vi.waitFor(async () => expect((await transcript(runtime)).length).toBe(lines), POLL);
 
 			it('lists the project and user skills on the tab, as the desktop does', async () => {
 				const skill = (root: string, name: string, description: string) => {
@@ -890,10 +890,7 @@ describe('runtime turns', () => {
 				expect(value(await runtime.turns.send('a1', 't1', { text: '/skills' }))).toEqual({
 					status: 'ran',
 				});
-				await vi.waitFor(
-					() => expect(turn.kinds().filter((kind) => kind === 'user')).toHaveLength(3),
-					{ timeout: 8_000 }
-				);
+				await turn.saw('user', 3);
 				const live = turn.events.flatMap((event) => (event.kind === 'user' ? [event.entry] : []));
 				expect(live.slice(1).map((entry) => [entry.source, entry.text.split('\n')[0]])).toEqual([
 					['user', '/skills'],
@@ -926,7 +923,7 @@ describe('runtime turns', () => {
 				});
 				await vi.waitFor(
 					async () => expect((await transcript(runtime)).at(-1)?.text).toMatch(/^Synopsis saved/),
-					{ timeout: 8_000 }
+					POLL
 				);
 
 				// One line per run, as on the desktop: the outcome replaced the progress line (M22).
@@ -974,7 +971,7 @@ describe('runtime turns', () => {
 								entry.text.startsWith('Synopsis saved to history: ')
 							)
 						).toHaveLength(2),
-					{ timeout: 8_000 }
+					POLL
 				);
 				expect(argvFiles).toHaveLength(3);
 				expect(live.max).toBe(1);
@@ -1003,7 +1000,7 @@ describe('runtime turns', () => {
 				);
 				const turn = watch(runtime);
 				value(await runtime.turns.send('a1', 't1', { text: '/history' }));
-				await vi.waitFor(() => expect(argvFiles).toHaveLength(1), { timeout: 8_000 });
+				await vi.waitFor(() => expect(argvFiles).toHaveLength(1), POLL);
 
 				expect(value(await runtime.turns.send('a1', 't1', { text: 'hello' }))).toMatchObject({
 					status: 'queued',
@@ -1027,19 +1024,19 @@ describe('runtime turns', () => {
 				const turn = watch(runtime);
 				value(await runtime.turns.send('a1', 't1', { text: 'hello' }));
 				// The turn has moved the tab to the provider's new session before /history is typed.
-				await vi.waitFor(() => expect(turn.kinds()).toContain('session'), { timeout: 8_000 });
+				await turn.saw('session');
 				value(await runtime.turns.send('a1', 't1', { text: '/history' }));
 				hold = false;
 				value(await runtime.turns.interrupt('a1', 't1'));
 				await turn.outcome();
-				await vi.waitFor(() => expect(argvFiles).toHaveLength(2), { timeout: 8_000 });
+				await vi.waitFor(() => expect(argvFiles).toHaveLength(2), POLL);
 				// The outcome takes the progress line's place, where /history was typed (M22).
 				await vi.waitFor(
 					async () =>
 						expect(
 							(await transcript(runtime)).some((entry) => /^Synopsis saved/.test(entry.text))
 						).toBe(true),
-					{ timeout: 8_000 }
+					POLL
 				);
 				expect((await transcript(runtime)).map((entry) => entry.text)).not.toContain(
 					HISTORY_COMMAND_TEXT.pending
@@ -1065,7 +1062,7 @@ describe('runtime turns', () => {
 						expect((await transcript(runtime)).map((entry) => entry.text)).toEqual([
 							HISTORY_COMMAND_TEXT.failed,
 						]),
-					{ timeout: 8_000 }
+					POLL
 				);
 			});
 
@@ -1080,14 +1077,14 @@ describe('runtime turns', () => {
 				hold = true;
 				const runtime = await start([seeded()]);
 				value(await runtime.turns.send('a1', 't2', { text: '/history' }));
-				await vi.waitFor(() => expect(live.now).toBe(1), { timeout: 8_000 });
+				await vi.waitFor(() => expect(live.now).toBe(1), POLL);
 				value(await runtime.tabs.close('a1', 't2'));
-				await vi.waitFor(() => expect(live.now).toBe(0), { timeout: 8_000 });
+				await vi.waitFor(() => expect(live.now).toBe(0), POLL);
 
 				value(await runtime.turns.send('a1', 't1', { text: '/history' }));
-				await vi.waitFor(() => expect(live.now).toBe(1), { timeout: 8_000 });
+				await vi.waitFor(() => expect(live.now).toBe(1), POLL);
 				await runtime.connection.close();
-				await vi.waitFor(() => expect(live.now).toBe(0), { timeout: 8_000 });
+				await vi.waitFor(() => expect(live.now).toBe(0), POLL);
 			});
 
 			it('queues a held /history as a message, as Queue Held does on a desktop', async () => {
@@ -1414,12 +1411,18 @@ describe('runtime turns', () => {
 
 			hold = false;
 			value(await runtime.turns.send('a1', 't1', { text: 'second', originHost: 'laptop.local' }));
+			expect(value(await runtime.turns.queue.list('a1'))[0].originHost).toBe('laptop.local');
 			expect(value(await runtime.turns.interrupt('a1', 't1'))).toEqual({ stopped: true });
 			await turn.outcome(2);
 
 			// The interrupted first turn writes no entry; the queued one is stamped with its sender.
 			const [entry] = await historyWritten(runtime);
 			expect(entry.hostname).toBe('laptop.local');
+			// So does the message itself, for every computer that shows the tab.
+			const sent = (await transcript(runtime))
+				.filter((log) => log.source === 'user')
+				.map((log) => log.sentFrom);
+			expect(sent).toEqual([undefined, 'laptop.local']);
 		});
 
 		it('holds a write on another tab while one runs, since the tabs share a working directory', async () => {
@@ -1738,11 +1741,12 @@ describe('runtime turns', () => {
 				hold = false;
 				value(await runtime.turns.interrupt('a1', 't1'));
 				await turn.outcome(2);
-				// Long enough for the second resend to have started a third run, were it to run.
-				await new Promise((resolve) => setTimeout(resolve, 250));
+				// A message behind both resends: once it ran, the second resend had its turn.
+				value(await runtime.turns.send('a1', 't1', { text: 'And then this' }));
+				await turn.outcome(3);
 				expect(value(await runtime.turns.queue.list('a1'))).toEqual([]);
-				// One run for the other message, one for this one: never a second for this one.
-				expect(turn.outcomes()).toHaveLength(2);
+				// One run for each other message, one for this one: never a second for this one.
+				expect(turn.outcomes()).toHaveLength(3);
 				expect(runsOf('Summarize the docs')).toBe(1);
 			});
 
@@ -1798,11 +1802,13 @@ describe('runtime turns', () => {
 				hold = false;
 				value(await runtime.turns.interrupt('a1', 't1'));
 				await turn.outcome(3);
-				await new Promise((resolve) => setTimeout(resolve, 250));
+				// A message behind every copy: once it ran, the last copy had its turn.
+				value(await runtime.turns.send('a1', 't1', { text: 'And then this' }));
+				await turn.outcome(4);
 				expect(value(await runtime.turns.queue.list('a1'))).toEqual([]);
 				expect(runsOf('Summarize the docs')).toBe(1);
 				expect(runsOf('Summarize the docs, briefly')).toBe(1);
-				expect(turn.outcomes()).toHaveLength(3);
+				expect(turn.outcomes()).toHaveLength(4);
 			});
 
 			// CodeRabbit on #2167: a held copy keeps the record of the copy that ran, through other
@@ -1823,9 +1829,11 @@ describe('runtime turns', () => {
 				expect(runsOf('Summarize the docs')).toBe(1);
 				const heldId = (held as { itemId?: string }).itemId as string;
 				value(await runtime.turns.queue.setPaused('a1', heldId, false));
-				await new Promise((resolve) => setTimeout(resolve, 250));
+				// A message behind the held one: once it ran, the held one had its turn.
+				value(await runtime.turns.send('a1', 't1', { text: 'And last this' }));
+				await turn.outcome(4);
 				expect(value(await runtime.turns.queue.list('a1'))).toEqual([]);
-				expect(turn.outcomes()).toHaveLength(3);
+				expect(turn.outcomes()).toHaveLength(4);
 				expect(runsOf('Summarize the docs')).toBe(1);
 			});
 
@@ -2114,7 +2122,8 @@ describe('runtime turns', () => {
 					);
 				});
 			});
-			await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+			server.listen(socketPath);
+			await once(server, 'listening');
 			try {
 				expect(value(await runtime.turns.queue.steer('a1', queued.itemId))).toEqual({
 					outcome: 'delivered',
@@ -2209,7 +2218,7 @@ describe('runtime turns', () => {
 						steerState: 'absorbed',
 					})
 				);
-			});
+			}, POLL);
 
 			value(await runtime.turns.interrupt('a1', 't1'));
 			await turn.outcome();
@@ -2482,6 +2491,256 @@ describe('runtime turns', () => {
 		});
 	});
 
+	describe('what waits survives the host, and a provider wall is waited out', () => {
+		/** The timers the runtime armed, to fire by hand. */
+		let timers: Array<{ run: () => void; ms: number }>;
+		const QUEUE_FILE = 'maestro-host-queue.json';
+
+		beforeEach(() => {
+			timers = [];
+			// A wait is counted from now, so now stands still: a slow restart must not shorten it.
+			vi.spyOn(Date, 'now').mockReturnValue(T0);
+		});
+
+		const timedDeps = (): Partial<RuntimeDeps> => {
+			const base = deps();
+			return {
+				...base,
+				turns: {
+					...base.turns!,
+					schedule: (run, ms) => {
+						const timer = { run, ms };
+						timers.push(timer);
+						return () => {
+							timers = timers.filter((armed) => armed !== timer);
+						};
+					},
+				},
+			};
+		};
+		const near = (ms: number) => timers.filter((timer) => timer.ms === ms);
+		/** Fire the one timer waiting `ms`. */
+		const fire = (ms: number) => {
+			const due = near(ms);
+			expect(due, `timers: ${timers.map((timer) => timer.ms)}`).toHaveLength(1);
+			timers = timers.filter((timer) => timer !== due[0]);
+			due[0].run();
+		};
+
+		/** Stop the host and start another on the same data directory. */
+		async function restart(runtime: MaestroRuntime): Promise<MaestroRuntime> {
+			await runtime.connection.close();
+			open = open.filter((opened) => opened !== runtime);
+			timers = [];
+			const started = await createMaestroRuntime({
+				dataDir: dir,
+				mode: 'tui',
+				deps: timedDeps(),
+				turns: { bundledPromptsDir: BUNDLED_PROMPTS },
+			});
+			if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
+			open.push(started.runtime);
+			return started.runtime;
+		}
+
+		const queued = async (runtime: MaestroRuntime) =>
+			value(await runtime.turns.queue.list('a1')).map(({ tabId, text, paused }) => ({
+				tabId,
+				text,
+				paused,
+			}));
+		const sentTexts = async (runtime: MaestroRuntime, tabId = 't1') =>
+			(await transcript(runtime, tabId))
+				.filter((entry) => entry.source === 'user')
+				.map((entry) => entry.text);
+		const cards = async (runtime: MaestroRuntime, tabId = 't1') =>
+			(await transcript(runtime, tabId)).filter((entry) => entry.retryOutageId);
+
+		/** Make the provider refuse as Claude does, until `answers()`. */
+		const refuse = (text: string) => {
+			recordings['claude-code'] = writeFakeTurn(work, {
+				chunks: [
+					`${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: text, session_id: 's-1' })}\n`,
+				],
+				close: { code: 1, signal: null },
+			});
+		};
+		const answers = () => {
+			recordings['claude-code'] = writeFakeTurn(
+				work,
+				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-claude-code-normal'])
+			);
+		};
+		const OVERLOADED = 'API Error: 529 Overloaded. Please try again later.';
+
+		it('runs a waiting message after a restart, and never the turn that had started', async () => {
+			hold = true;
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			value(await first.turns.send('a1', 't1', { text: 'running' }));
+			await turn.started();
+			value(await first.turns.send('a1', 't1', { text: 'waiting' }));
+			value(await first.turns.send('a1', 't2', { text: 'held', held: true }));
+
+			hold = false;
+			const second = await restart(first);
+			await vi.waitFor(
+				async () => expect(await sentTexts(second)).toEqual(['running', 'waiting']),
+				POLL
+			);
+
+			expect(launched).toHaveLength(2);
+			expect(await queued(second)).toEqual([{ tabId: 't2', text: 'held', paused: true }]);
+		});
+
+		it('holds a message whose start the last host did not live to record, and drops one it did', async () => {
+			const item = (id: string, tabId: string, text: string) => ({
+				id,
+				tabId,
+				text,
+				queuedAt: T0,
+				turnSettings: {},
+				settingsProvider: 'claude-code',
+				readOnly: false,
+			});
+			fs.writeFileSync(
+				path.join(dir, QUEUE_FILE),
+				JSON.stringify({
+					version: 1,
+					agents: {
+						a1: [
+							{ item: item('q1', 't1', 'was starting'), starting: true },
+							{ item: item('q2', 't2', 'already ran') },
+							{ item: item('q3', 'gone', 'its tab is closed') },
+						],
+					},
+				})
+			);
+			const agent = seedAgent();
+			Object.assign(agent.aiTabs[1], {
+				logs: [
+					{ id: 'u2', timestamp: T0, source: 'user', text: 'already ran', queuedItemId: 'q2' },
+				],
+			});
+			const runtime = await start([agent], { deps: timedDeps() });
+
+			expect(await queued(runtime)).toEqual([{ tabId: 't1', text: 'was starting', paused: true }]);
+			expect(launched).toEqual([]);
+		});
+
+		it('sends an overloaded turn again into the same message, with the queue behind it', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(runtime);
+			const other = watch(runtime, 't2');
+			value(await runtime.turns.send('a1', 't1', { text: 'first', entryId: 'sent-1' }));
+			await turn.outcome();
+
+			expect([...runtime.retryingTabs('a1')]).toEqual(['t1']);
+			expect((await cards(runtime))[0].text).toContain('overloaded');
+			expect((await transcript(runtime)).some((entry) => entry.source === 'error')).toBe(false);
+			// The next message would hit the same wall, on any tab.
+			expect(value(await runtime.turns.send('a1', 't2', { text: 'behind' }))).toMatchObject({
+				status: 'queued',
+			});
+			// The sender asks again after a lost link: the host has it.
+			expect(
+				value(await runtime.turns.send('a1', 't1', { text: 'first', entryId: 'sent-1' }))
+			).toEqual({ status: 'retrying' });
+			expect(launched).toHaveLength(1);
+
+			// It fails again: the same card, and a longer wait.
+			fire(30_000);
+			await turn.outcome(2);
+			expect(launched).toHaveLength(2);
+			expect(await cards(runtime)).toHaveLength(1);
+
+			answers();
+			fire(60_000);
+			await turn.outcome(3);
+			await other.outcome();
+
+			expect(turn.outcomes()).toEqual(['crashed', 'crashed', 'completed']);
+			expect(await sentTexts(runtime)).toEqual(['first']);
+			expect(await sentTexts(runtime, 't2')).toEqual(['behind']);
+			expect(launched).toHaveLength(4);
+			expect([...runtime.retryingTabs('a1')]).toEqual([]);
+			const [card] = await cards(runtime);
+			expect(card.text).toContain('2 retries');
+			expect(card).not.toHaveProperty('retryStopped');
+		});
+
+		it('takes the wait up again after a restart', async () => {
+			refuse(OVERLOADED);
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			value(await first.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			answers();
+			const second = await restart(first);
+			expect([...second.retryingTabs('a1')]).toEqual(['t1']);
+			expect(launched).toHaveLength(1);
+			const resend = watch(second);
+			fire(30_000);
+			await resend.outcome();
+
+			expect(resend.outcomes()).toEqual(['completed']);
+			expect(await sentTexts(second)).toEqual(['first']);
+			expect(await queued(second)).toEqual([]);
+		});
+
+		it('stops waiting on Stop: the message is held, also after a restart, and the rest goes on', async () => {
+			refuse(OVERLOADED);
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			const other = watch(first, 't2');
+			value(await first.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+			value(await first.turns.send('a1', 't2', { text: 'behind' }));
+
+			answers();
+			expect(value(await first.turns.interrupt('a1', 't1'))).toEqual({ stopped: true });
+			await other.outcome();
+			expect([...first.retryingTabs('a1')]).toEqual([]);
+			expect(near(30_000)).toEqual([]);
+			await vi.waitFor(async () => expect((await cards(first))[0].retryStopped).toBe(true), POLL);
+
+			const second = await restart(first);
+			expect(await queued(second)).toEqual([{ tabId: 't1', text: 'first', paused: true }]);
+			expect(launched).toHaveLength(2);
+		});
+
+		it('leaves the error standing when the agent has the retry switched off', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent({ retryOnAvailabilityErrors: false })], {
+				deps: timedDeps(),
+			});
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			expect([...runtime.retryingTabs('a1')]).toEqual([]);
+			expect(await queued(runtime)).toEqual([]);
+			expect((await transcript(runtime)).map((entry) => entry.source)).toContain('error');
+		});
+
+		it('tries at once when the agent is moved to another model during the wait', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			answers();
+			value(await runtime.agents.update('a1', { model: 'claude-haiku-5-5' }));
+			await turn.outcome(2);
+
+			expect(turn.outcomes()).toEqual(['crashed', 'completed']);
+			expect(launched[1].settings.model).toBe('claude-haiku-5-5');
+		});
+	});
+
 	describe('swap and back', () => {
 		it('resumes each provider on the conversation it left, with every tab and transcript intact', async () => {
 			const runtime = await start();
@@ -2550,19 +2809,6 @@ describe('runtime turns', () => {
 			open.push(started.runtime);
 			return started.runtime;
 		}
-
-		/** Wait until the tab has emitted an event of this kind. */
-		const saw = (turn: ReturnType<typeof watch>, kind: TurnEvent['kind']) =>
-			new Promise<void>((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error(`no ${kind}`)), 8_000);
-				const poll = setInterval(() => {
-					if (turn.events.some((event) => event.kind === kind)) {
-						clearInterval(poll);
-						clearTimeout(timer);
-						resolve();
-					}
-				}, 10);
-			});
 
 		it.each([
 			{ name: 'new allocation', early: ['native-new'], end: 'native-new' },
@@ -2802,10 +3048,10 @@ describe('runtime turns', () => {
 				const turn = watch(runtime);
 				value(await runtime.turns.send('a1', 't1', { text: 'identity recording' }));
 				if (cancel) {
-					await saw(turn, late ? 'started' : 'session');
+					await turn.saw(late ? 'started' : 'session');
 					if (late) expect((await tabOf(runtime)).agentSessionId).toBeNull();
 					value(await runtime.turns.interrupt('a1', 't1'));
-					await saw(turn, 'session');
+					await turn.saw('session');
 					// A genuine allocation survives Stop, including one observed during drainage.
 					expect(sessions().sessions[0].aiTabs[0]).toMatchObject({
 						agentSessionId: 'native-new',

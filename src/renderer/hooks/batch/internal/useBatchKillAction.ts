@@ -54,6 +54,8 @@ export interface UseBatchKillActionDeps {
 
 export interface UseBatchKillActionReturn {
 	killBatchRun: (sessionId: string) => Promise<void>;
+	/** End a run whose loop threw: the same steps as a kill, reported as a failure with its reason. */
+	endFailedRun: (sessionId: string, error: unknown) => Promise<void>;
 }
 
 /**
@@ -95,8 +97,8 @@ export function useBatchKillAction({
 	onAddHistoryEntry,
 	onComplete,
 }: UseBatchKillActionDeps): UseBatchKillActionReturn {
-	const killBatchRun = useCallback(
-		async (sessionId: string) => {
+	const forceEndRun = useCallback(
+		async (sessionId: string, failure?: string) => {
 			// A mirrored run's process was spawned by another Maestro client and is
 			// tracked in that client's refs, so there is nothing here to kill and the
 			// history entry this would write would be a fabrication.
@@ -154,7 +156,7 @@ export function useBatchKillAction({
 				// end, and the loop's own cleanup can run during the awaits below: it
 				// reports nothing (the claim is taken) and so must not be the one to
 				// consume how the run ended.
-				const failed = takeAutoRunEndedOnAgentError(sessionId);
+				const failed = takeAutoRunEndedOnAgentError(sessionId) || failure !== undefined;
 				// Only this path reports the run, so only it needs to know when the
 				// run's processes are gone. Both start here, in the same synchronous
 				// step: the listener has to be in place before any of them can exit,
@@ -219,11 +221,11 @@ export function useBatchKillAction({
 						...(programmeEntryId ? { id: programmeEntryId, autoRunProgramme } : {}),
 						type: 'AUTO',
 						timestamp: Date.now(),
-						summary: `Auto Run killed: ${finalTotals.totalCompletedTasks} task${finalTotals.totalCompletedTasks !== 1 ? 's' : ''} in ${formatElapsedTime(finalTotals.totalElapsedMs)}`,
+						summary: `Auto Run ${failure === undefined ? 'killed' : 'failed'}: ${finalTotals.totalCompletedTasks} task${finalTotals.totalCompletedTasks !== 1 ? 's' : ''} in ${formatElapsedTime(finalTotals.totalElapsedMs)}`,
 						fullResponse: [
 							'**Auto Run Summary**',
 							'',
-							'- **Status:** Killed by user',
+							`- **Status:** ${failure === undefined ? 'Killed by user' : `Stopped on an error: ${failure}`}`,
 							`- **Tasks Completed:** ${finalTotals.totalCompletedTasks}`,
 							`- **Total Duration:** ${formatElapsedTime(finalTotals.totalElapsedMs)}`,
 							finalTotals.totalInputTokens > 0 || finalTotals.totalOutputTokens > 0
@@ -285,7 +287,7 @@ export function useBatchKillAction({
 					// handler counts a missing kind as spec-driven.
 					kind: flushState.kind,
 					...(flushState.cueRunId ? { cueRunId: flushState.cueRunId } : {}),
-					result: `Auto Run stopped: completed ${finalTotals.totalCompletedTasks} of ${Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks)} tasks across ${flushState.getDocumentsProcessed()} document(s).`,
+					result: `Auto Run stopped: completed ${finalTotals.totalCompletedTasks} of ${Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks)} tasks across ${flushState.getDocumentsProcessed()} document(s).${failure === undefined ? '' : `. It stopped on an error: ${failure}`}`,
 					...(programmeEntryId ? { programmeEntryId } : {}),
 				};
 			}
@@ -396,5 +398,12 @@ export function useBatchKillAction({
 		]
 	);
 
-	return { killBatchRun };
+	const killBatchRun = useCallback((sessionId: string) => forceEndRun(sessionId), [forceEndRun]);
+	const endFailedRun = useCallback(
+		(sessionId: string, error: unknown) =>
+			forceEndRun(sessionId, error instanceof Error ? error.message : String(error)),
+		[forceEndRun]
+	);
+
+	return { killBatchRun, endFailedRun };
 }

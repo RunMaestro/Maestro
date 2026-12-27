@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
-import { resolveCueHistoryRetentionDays } from '../../../../../shared/cue/retention';
+import { cueStatsStartNote } from '../../../../../shared/cue/stats-since';
 import { withLifetimeCueTime } from '../../../../../shared/delegation';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import { AgentComparisonChart } from '../../AgentComparisonChart';
@@ -35,10 +35,11 @@ export function OverviewView({
 	// the source of truth for it.
 	const delegationMilestone = useSettingsStore((s) => s.delegationMilestone);
 	const unlockDelegationMilestone = useSettingsStore((s) => s.unlockDelegationMilestone);
-	// `cue_events` is pruned to the Cue retention window, `query_events` never
-	// is, so the merged lifetime totals would weigh a few days of Cue against the
-	// whole install. This is the same Cue time the About card shows, accumulated
-	// in settings and never pruned - see `withLifetimeCueTime`.
+	// Cue statistics start later than `query_events` on an install that pruned
+	// Cue runs before the daily rollup existed, so the merged lifetime totals
+	// would weigh part of Cue against the whole install. This is the same Cue
+	// time the About card shows, accumulated in settings and never pruned - see
+	// `withLifetimeCueTime`.
 	const lifetimeCueMs = useSettingsStore((s) => s.autoRunStats.cueTimeMs);
 	const lifetimeTotals = useMemo(
 		() => (lifetimeDelegation ? withLifetimeCueTime(lifetimeDelegation, lifetimeCueMs) : null),
@@ -46,13 +47,13 @@ export function OverviewView({
 	);
 
 	// Cue is an Encore Feature: with it off, the Query Source donut draws no Cue
-	// slice at all. With it on, a range longer than Cue's run-history retention
-	// can only count the retained days, and the surfaces that put Cue into a
-	// ratio say so. `byDay` is gap-filled, so its length is the range in days.
+	// slice at all. With it on, a range that starts before Cue statistics do has
+	// no Cue figure for its first days, and the surfaces that put Cue into a
+	// ratio say so.
 	const cueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
-	const cueRetentionSetting = useSettingsStore((s) => s.cueHistoryRetentionDays);
-	const retentionDays = resolveCueHistoryRetentionDays(cueRetentionSetting);
-	const cueRetentionDays = cueEnabled && data.byDay.length > retentionDays ? retentionDays : null;
+	const cueStatsNote = cueEnabled
+		? cueStatsStartNote(data.window?.startYmd, cueSourceTotals?.statsSince)
+		: null;
 
 	const percentileBreakdown = useMemo(
 		() =>
@@ -76,7 +77,7 @@ export function OverviewView({
 			delegation={delegationTotals}
 			includeCue={cueEnabled}
 			cueTokens={cueSourceTotals?.tokens ?? null}
-			cueRetentionDays={cueRetentionDays}
+			cueStatsNote={cueStatsNote}
 		/>
 	);
 
@@ -107,7 +108,7 @@ export function OverviewView({
 					sessions={sessions}
 					groups={groups}
 					delegation={delegationTotals}
-					cueRetentionDays={cueRetentionDays}
+					cueStatsNote={cueStatsNote}
 					colorBlindMode={colorBlindMode}
 				/>
 			</DashboardSection>

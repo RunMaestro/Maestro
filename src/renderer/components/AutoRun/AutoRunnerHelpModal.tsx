@@ -34,14 +34,14 @@ interface AutoRunnerHelpModalProps {
 	theme: Theme;
 	onClose: () => void;
 	/**
-	 * Visual stacking z-index. Defaults to 50 for the standalone Auto Run panel.
-	 * When opened on top of another modal (e.g. the Maestro Auto Run config
-	 * modal at z-9999), pass a higher value so the guide renders above it.
+	 * Visual stacking z-index. Defaults to 9999 so the portaled guide renders
+	 * above drawers and panels. When opened on top of another modal (e.g. the
+	 * Maestro Auto Run config modal at z-9999), pass a higher value.
 	 */
 	zIndex?: number;
 }
 
-export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerHelpModalProps) {
+export function AutoRunnerHelpModal({ theme, onClose, zIndex = 9999 }: AutoRunnerHelpModalProps) {
 	return (
 		<Modal
 			theme={theme}
@@ -52,6 +52,7 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 			defaultSize={{ width: 880, height: 760 }}
 			minSize={{ width: 520, height: 400 }}
 			closeOnBackdropClick
+			portal
 			zIndex={zIndex}
 			footer={
 				<button
@@ -309,8 +310,8 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 					</div>
 					<div className="text-sm space-y-2 pl-7" style={{ color: theme.colors.textDim }}>
 						<p>
-							Paste images directly into your documents or click the camera button to attach files.
-							Images are saved to an <code>images/</code> subfolder and linked with relative paths.
+							Paste images directly into your documents. Images are saved to an <code>images/</code>{' '}
+							subfolder and linked with relative paths.
 						</p>
 						<p>
 							Use images to provide visual context - screenshots of bugs, UI mockups, diagrams, or

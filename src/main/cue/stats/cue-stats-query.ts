@@ -10,7 +10,13 @@
  * provider session it produced (`cue_events.provider_session_id`), resolved via
  * `getSessionTokenSummaries`. Grok uses only each event's stream usage: a native
  * session can be resumed, so its lifetime ledger cannot stand in for a turn.
- * Missing native scope or stream accounting remains partial/unknown.
+ * Missing native scope or stream accounting remains partial/unknown. The rules
+ * are in `cue-run-totals.ts`, shared with the daily rollup.
+ *
+ * Days past the history retention have no `cue_events` rows left. Their runs
+ * come from the daily rollup (`cue-daily-rollup.ts`) and are added to the same
+ * totals, groups, hours, percentiles and slowest runs. The chain forest needs
+ * the runs themselves, so it covers the retained days only.
  *
  * Also the read side of the Cue/History split: `getCueHistoryEntries()` serves
  * Cue runs to the History panel straight from this table, so a chatty fleet no
@@ -20,28 +26,37 @@
  */
 
 import {
+	getCueDailyProfiles,
+	getCueDailyStats,
 	getCueEventBucketCounts,
 	getCueEventGroupCounts,
 	getCueEventHistoryStamp,
 	getCueEventsForHistory,
 	getCueEventsForStats,
+	getCueStatsSince,
 } from '../cue-db';
 import type { CueEventRecord, CueStatsEventRecord } from '../cue-db';
 import { ORPHANED_RUN_MESSAGE } from '../cue-recovery-service';
 import { getTimeRangeStart } from '../../stats/utils';
 import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../../shared/localDay';
-import { computePercentiles } from '../../../shared/percentiles';
+import { computeWeightedPercentiles } from '../../../shared/percentiles';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { buildCueRunSummary, parseSubscriptionName } from '../../../shared/cue/cue-summary';
 import type { CueEventType } from '../../../shared/cue/contracts';
-import type { CueHistoryGroup, HistoryEntry, UsageStats } from '../../../shared/types';
-import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
+import type { CueHistoryGroup, HistoryEntry } from '../../../shared/types';
+import { getAgentTypesForSessions, type SessionTokenSummary } from './cue-token-accessor';
+import { resolveCueEventAttribution } from './cue-run-attribution';
+import { localHourStart, type CueDailyProfile, type CueDailyStats } from './cue-daily-rollup';
 import {
-	getAgentTypesForSessions,
-	getSessionTokenSummaries,
-	sessionTokenLookupKey,
-	type SessionTokenSummary,
-} from './cue-token-accessor';
+	addRunTotals,
+	classifyStatus,
+	computeDuration,
+	emptyRunTotals,
+	eventRunTotals,
+	freezeRunTotals,
+	rankSlowestRuns,
+	type CueRunTotals,
+} from './cue-run-totals';
 import {
 	CUE_SLOWEST_RUNS_LIMIT,
 	type CueChain,
@@ -52,7 +67,6 @@ import {
 	type CueStatsByGroup,
 	type CueStatsSourceTotals,
 	type CueStatsTimeRange,
-	type CueStatsTotals,
 	type CueTimeBucket,
 	type CueTriggerTypeOption,
 } from '../../../shared/cue-stats-types';
@@ -66,210 +80,10 @@ const UNKNOWN_AGENT_KEY = '__unknown__';
 const UNKNOWN_AGENT_LABEL = 'Unknown';
 const PARTIAL_CHAIN_LABEL = '<partial chain>';
 
-/**
- * Statuses that mean the run reached a terminal failure mode. `running` is
- * intentionally excluded - in-flight events count as occurrences only.
- */
-const FAILURE_STATUSES = new Set(['failed', 'timeout', 'stopped']);
-const SUCCESS_STATUSES = new Set(['completed']);
+/** A rolled-up day's profile, tagged with the local day it describes. */
+type CueDayProfile = CueDailyProfile & { day: string };
 
-interface MutableTotals {
-	occurrences: number;
-	successCount: number;
-	failureCount: number;
-	totalDurationMs: number;
-	timedRunCount: number;
-	totalInputTokens: number;
-	totalOutputTokens: number;
-	totalCacheReadTokens: number;
-	totalCacheCreationTokens: number;
-	costSum: number;
-	costObserved: boolean;
-	costUnknown: boolean;
-}
-
-function emptyMutableTotals(): MutableTotals {
-	return {
-		occurrences: 0,
-		successCount: 0,
-		failureCount: 0,
-		totalDurationMs: 0,
-		timedRunCount: 0,
-		totalInputTokens: 0,
-		totalOutputTokens: 0,
-		totalCacheReadTokens: 0,
-		totalCacheCreationTokens: 0,
-		costSum: 0,
-		costObserved: false,
-		costUnknown: false,
-	};
-}
-
-function freezeTotals(t: MutableTotals): CueStatsTotals {
-	return {
-		occurrences: t.occurrences,
-		successCount: t.successCount,
-		failureCount: t.failureCount,
-		totalDurationMs: t.totalDurationMs,
-		timedRunCount: t.timedRunCount,
-		totalInputTokens: t.totalInputTokens,
-		totalOutputTokens: t.totalOutputTokens,
-		totalCacheReadTokens: t.totalCacheReadTokens,
-		totalCacheCreationTokens: t.totalCacheCreationTokens,
-		totalCostUsd: t.costObserved && !t.costUnknown ? t.costSum : null,
-	};
-}
-
-interface EventContribution {
-	durationMs: number | null;
-	tokens: SessionTokenSummary | null;
-	isSuccess: boolean;
-	isFailure: boolean;
-}
-
-function classifyStatus(status: string): { isSuccess: boolean; isFailure: boolean } {
-	return {
-		isSuccess: SUCCESS_STATUSES.has(status),
-		isFailure: FAILURE_STATUSES.has(status),
-	};
-}
-
-/**
- * Project the event's own delta-normalized stream usage. This is the only Grok
- * event source and the legacy fallback for remote/missing native histories.
- * Preserve accounting detail, while the numeric cost admits only exact facts
- * (or legacy figures from an identified non-Grok provider).
- */
-function streamUsageFallback(
-	event: CueStatsEventRecord,
-	usage: Partial<UsageStats>,
-	agentType = 'unknown'
-): SessionTokenSummary | null {
-	if (!event.streamUsageJson || Array.isArray(usage)) return null;
-	const accounting = usage.accounting;
-	// Persisted native lifetime/child snapshots are never event deltas. The
-	// producer normally supplies normalized turn or fresh-process totals.
-	if (accounting?.scope === 'native-session' || accounting?.scope === 'child') return null;
-	const counts = [
-		usage.inputTokens,
-		usage.outputTokens,
-		usage.cacheReadInputTokens,
-		usage.cacheCreationInputTokens,
-	];
-	if (counts.some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return null;
-	// Legacy Cue conversion used `costUsd || 0` and discarded accounting.
-	// No legacy zero proves measured free usage. Grok and unidentified legacy
-	// figures cannot prove a complete cost at all.
-	//
-	// `parsedUsageToStats` stamps a default accounting (cost `partial` when the
-	// provider reported one) on EVERY provider's usage, not just Grok's. So a
-	// non-Grok `partial` cost is the same reported figure the legacy row carried
-	// and is admitted on the same terms; dropping it would blank the spend of
-	// every Claude Code, OpenCode or Factory run that falls back to stream usage.
-	const costStatus = accounting?.cost?.status;
-	const legacyCost =
-		agentType === 'grok' || agentType === 'unknown' || usage.totalCostUsd === 0
-			? undefined
-			: usage.totalCostUsd;
-	const cost =
-		costStatus === 'exact'
-			? usageCostUsd(accounting!.cost!)
-			: costStatus === undefined || costStatus === 'partial'
-				? legacyCost
-				: undefined;
-	return {
-		sessionId: event.providerSessionId ?? event.id,
-		agentType,
-		inputTokens: usage.inputTokens ?? 0,
-		outputTokens: usage.outputTokens ?? 0,
-		cacheReadTokens: usage.cacheReadInputTokens ?? 0,
-		cacheCreationTokens: usage.cacheCreationInputTokens ?? 0,
-		costUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
-		...(accounting ? { accounting } : {}),
-		windowStartMs: event.createdAt,
-		windowEndMs: event.completedAt ?? event.createdAt,
-		coverage: 'partial',
-	};
-}
-
-/** Use event usage for Grok, never a native lifetime snapshot or another owner. */
-function tokensForEvent(
-	event: CueStatsEventRecord,
-	tokensByProvider: Map<string, SessionTokenSummary>,
-	agentType: string | null,
-	usage: Partial<UsageStats>,
-	allowNative: boolean
-): SessionTokenSummary {
-	const provider = agentType ?? 'unknown';
-	const candidate =
-		allowNative && provider !== 'grok' && event.providerSessionId
-			? (tokensByProvider.get(sessionTokenLookupKey(event.sessionId, event.providerSessionId)) ??
-				null)
-			: null;
-	const onDisk = candidate?.agentType === provider ? candidate : null;
-	if (onDisk && (onDisk.inputTokens > 0 || onDisk.outputTokens > 0)) return onDisk;
-	return (
-		streamUsageFallback(event, usage, provider) ??
-		onDisk ?? {
-			sessionId: event.providerSessionId ?? event.id,
-			agentType: provider,
-			inputTokens: 0,
-			outputTokens: 0,
-			cacheReadTokens: 0,
-			cacheCreationTokens: 0,
-			costUsd: null,
-			windowStartMs: event.createdAt,
-			windowEndMs: event.completedAt ?? event.createdAt,
-			coverage: 'partial',
-		}
-	);
-}
-
-/**
- * Wall time from creation to completion, or null when unknown. Used as-is for
- * the Slowest Runs ranking, which shows every terminal status.
- */
-function finishedSpan(event: CueStatsEventRecord): number | null {
-	if (event.completedAt == null || event.orphaned) return null;
-	const dur = event.completedAt - event.createdAt;
-	return dur >= 0 ? dur : null;
-}
-
-/**
- * Run time that counts toward duration totals, averages and percentiles:
- * COMPLETED runs only. A failed or stopped run's span is real but is not the
- * time the job takes, and a run the engine-start sweep settled ends when the
- * next engine started (hours of downtime), so neither belongs in "how long do
- * runs take".
- */
-function computeDuration(event: CueStatsEventRecord): number | null {
-	if (!SUCCESS_STATUSES.has(event.status)) return null;
-	return finishedSpan(event);
-}
-
-function applyEvent(target: MutableTotals, contrib: EventContribution): void {
-	target.occurrences += 1;
-	if (contrib.isSuccess) target.successCount += 1;
-	if (contrib.isFailure) target.failureCount += 1;
-	if (contrib.durationMs != null) {
-		target.totalDurationMs += contrib.durationMs;
-		target.timedRunCount += 1;
-	}
-	if (contrib.tokens) {
-		target.totalInputTokens += contrib.tokens.inputTokens;
-		target.totalOutputTokens += contrib.tokens.outputTokens;
-		target.totalCacheReadTokens += contrib.tokens.cacheReadTokens;
-		target.totalCacheCreationTokens += contrib.tokens.cacheCreationTokens;
-		if (contrib.tokens.costUsd != null) {
-			target.costSum += contrib.tokens.costUsd;
-			target.costObserved = true;
-		} else {
-			target.costUnknown = true;
-		}
-	} else {
-		target.costUnknown = true;
-	}
-}
+type ResolvedCueEvents = Awaited<ReturnType<typeof resolveCueEventAttribution>>;
 
 /**
  * Align `ms` to the start of its hour (1h buckets) or day (1d buckets) in the
@@ -303,7 +117,7 @@ function bucketSizeFor(timeRange: CueStatsTimeRange): number {
  *   3. The synthetic "Unattributed" bucket as a last resort.
  */
 function pipelineGroupKey(
-	event: CueStatsEventRecord,
+	event: Pick<CueStatsEventRecord, 'pipelineId' | 'subscriptionName'>,
 	subscriptionToPipeline?: Map<string, string>
 ): { key: string; label: string } {
 	if (event.pipelineId) return { key: event.pipelineId, label: event.pipelineId };
@@ -329,7 +143,6 @@ const TRIGGER_TYPE_LABELS: Record<string, string> = {
 	'time.scheduled': 'Scheduled',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Completion',
-	'autorun.completed': 'Auto Run Completion',
 	'github.pull_request': 'GitHub PR',
 	'github.issue': 'GitHub Issue',
 	'task.pending': 'Task Pending',
@@ -352,10 +165,16 @@ function triggerTypeGroupKey(eventType: string): { key: string; label: string } 
  * been filtered out still needs a chip, and a count on that chip, or the user
  * has no way to bring it back.
  */
-function buildTriggerTypeOptions(events: CueStatsEventRecord[]): CueTriggerTypeOption[] {
+function buildTriggerTypeOptions(
+	events: CueStatsEventRecord[],
+	rolledUp: CueDailyStats[]
+): CueTriggerTypeOption[] {
 	const counts = new Map<string, number>();
 	for (const event of events) {
 		counts.set(event.type, (counts.get(event.type) ?? 0) + 1);
+	}
+	for (const { type, totals } of rolledUp) {
+		counts.set(type, (counts.get(type) ?? 0) + totals.occurrences);
 	}
 	const options: CueTriggerTypeOption[] = Array.from(counts.entries()).map(
 		([key, occurrences]) => ({
@@ -373,7 +192,7 @@ function buildTriggerTypeOptions(events: CueStatsEventRecord[]): CueTriggerTypeO
 interface GroupAccumulator {
 	key: string;
 	label: string;
-	totals: MutableTotals;
+	totals: CueRunTotals;
 	/**
 	 * Sort hint for the "Unattributed"/"Unknown" buckets - they sort last
 	 * regardless of label.
@@ -394,7 +213,7 @@ function freezeGroups(groups: Map<string, GroupAccumulator>): CueStatsByGroup[] 
 	return arr.map((g) => ({
 		key: g.key,
 		label: g.label,
-		totals: freezeTotals(g.totals),
+		totals: freezeRunTotals(g.totals),
 	}));
 }
 
@@ -406,7 +225,7 @@ function ensureGroup(
 ): GroupAccumulator {
 	let g = groups.get(key);
 	if (!g) {
-		g = { key, label, totals: emptyMutableTotals(), sortLast };
+		g = { key, label, totals: emptyRunTotals(), sortLast };
 		groups.set(key, g);
 	}
 	return g;
@@ -426,10 +245,10 @@ function nextBucketStart(bucketStartMs: number, bucketSizeMs: number): number {
  * Every bucket from the first to the last, zero-filled, so idle hours and
  * days take their place on the time axis instead of being squeezed out.
  * `windowStartMs` is 0 for `all`, in which case the series starts at the
- * first run's bucket (and is empty when there are no runs).
+ * first run's bucket, `firstRunMs` (and is empty when there are no runs).
  */
 function emptyBuckets(
-	events: CueStatsEventRecord[],
+	firstRunMs: number | null,
 	windowStartMs: number,
 	windowEndMs: number,
 	bucketSizeMs: number
@@ -437,8 +256,8 @@ function emptyBuckets(
 	const buckets = new Map<number, CueTimeBucket>();
 	let firstMs = windowStartMs;
 	if (firstMs <= 0) {
-		if (events.length === 0) return buckets;
-		firstMs = Math.min(...events.map((e) => e.createdAt));
+		if (firstRunMs == null) return buckets;
+		firstMs = firstRunMs;
 	}
 	const last = bucketStartFor(windowEndMs, bucketSizeMs);
 	for (
@@ -446,49 +265,79 @@ function emptyBuckets(
 		start <= last;
 		start = nextBucketStart(start, bucketSizeMs)
 	) {
-		buckets.set(start, {
-			bucketStartMs: start,
-			occurrences: 0,
-			successCount: 0,
-			failureCount: 0,
-			inputTokens: 0,
-			outputTokens: 0,
-		});
+		buckets.set(start, emptyBucket(start));
 	}
 	return buckets;
 }
 
+function emptyBucket(bucketStartMs: number): CueTimeBucket {
+	return {
+		bucketStartMs,
+		occurrences: 0,
+		successCount: 0,
+		failureCount: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+	};
+}
+
+/**
+ * When the first run started, retained or rolled up; null with no runs. A loop
+ * rather than `Math.min(...)`, which overflows the stack on a busy history.
+ */
+function firstRunStart(events: CueStatsEventRecord[], profiles: CueDayProfile[]): number | null {
+	let first = Infinity;
+	for (const event of events) first = Math.min(first, event.createdAt);
+	for (const { day, hours } of profiles) {
+		for (const hour of hours.keys()) first = Math.min(first, localHourStart(day, hour));
+	}
+	return Number.isFinite(first) ? first : null;
+}
+
 function buildTimeSeries(
 	events: CueStatsEventRecord[],
+	profiles: CueDayProfile[],
 	tokensByEvent: Map<string, SessionTokenSummary>,
 	bucketSizeMs: number,
 	windowStartMs: number,
 	windowEndMs: number
 ): CueTimeBucket[] {
-	const buckets = emptyBuckets(events, windowStartMs, windowEndMs, bucketSizeMs);
-	for (const event of events) {
-		const bucketStartMs = bucketStartFor(event.createdAt, bucketSizeMs);
+	const buckets = emptyBuckets(
+		firstRunStart(events, profiles),
+		windowStartMs,
+		windowEndMs,
+		bucketSizeMs
+	);
+	const bucketAt = (ms: number): CueTimeBucket => {
+		const bucketStartMs = bucketStartFor(ms, bucketSizeMs);
 		let bucket = buckets.get(bucketStartMs);
 		if (!bucket) {
 			// A run outside the filled window (a clock change) still counts.
-			bucket = {
-				bucketStartMs,
-				occurrences: 0,
-				successCount: 0,
-				failureCount: 0,
-				inputTokens: 0,
-				outputTokens: 0,
-			};
+			bucket = emptyBucket(bucketStartMs);
 			buckets.set(bucketStartMs, bucket);
 		}
+		return bucket;
+	};
+	for (const event of events) {
+		const bucket = bucketAt(event.createdAt);
 		bucket.occurrences += 1;
 		const { isSuccess, isFailure } = classifyStatus(event.status);
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
-		const tokens = tokensByEvent.get(event.id);
+		const tokens = tokensByEvent.get(event.id) ?? null;
 		if (tokens) {
 			bucket.inputTokens += tokens.inputTokens;
 			bucket.outputTokens += tokens.outputTokens;
+		}
+	}
+	for (const { day, hours } of profiles) {
+		for (const [hour, stats] of hours) {
+			const bucket = bucketAt(localHourStart(day, hour));
+			bucket.occurrences += stats.occurrences;
+			bucket.successCount += stats.successCount;
+			bucket.failureCount += stats.failureCount;
+			bucket.inputTokens += stats.inputTokens;
+			bucket.outputTokens += stats.outputTokens;
 		}
 	}
 	return Array.from(buckets.values()).sort((a, b) => a.bucketStartMs - b.bucketStartMs);
@@ -516,7 +365,7 @@ function buildChains(
 		const rootEvent = sorted.find((e) => e.id === rootId) ?? null;
 
 		const nodes: CueChainNode[] = [];
-		const totals = emptyMutableTotals();
+		const totals = emptyRunTotals();
 
 		if (!rootEvent) {
 			// Synthetic placeholder so consumers always have a root anchor.
@@ -538,8 +387,6 @@ function buildChains(
 		for (const event of sorted) {
 			const tokens = tokensByEvent.get(event.id) ?? null;
 			const agentType = agentTypeByEvent.get(event.id) ?? null;
-			const { isSuccess, isFailure } = classifyStatus(event.status);
-			const durationMs = computeDuration(event);
 
 			nodes.push({
 				eventId: event.id,
@@ -549,20 +396,20 @@ function buildChains(
 				agentType,
 				status: event.status,
 				startedAtMs: event.createdAt,
-				durationMs,
+				durationMs: computeDuration(event),
 				inputTokens: tokens?.inputTokens ?? 0,
 				outputTokens: tokens?.outputTokens ?? 0,
 				costUsd: tokens?.costUsd ?? null,
 			});
 
-			applyEvent(totals, { durationMs, tokens, isSuccess, isFailure });
+			addRunTotals(totals, eventRunTotals(event, tokens));
 		}
 
 		chains.push({
 			rootId,
 			rootSubscriptionName: rootEvent ? rootEvent.subscriptionName : PARTIAL_CHAIN_LABEL,
 			nodes,
-			totals: freezeTotals(totals),
+			totals: freezeRunTotals(totals),
 		});
 	}
 
@@ -580,7 +427,7 @@ function buildChains(
  * boundaries). Always returns 24 entries - hours with zero occurrences
  * keep their slot so the renderer can draw a continuous 24-bar strip.
  */
-function buildHourOfDay(events: CueStatsEventRecord[]): CueHourBucket[] {
+function buildHourOfDay(events: CueStatsEventRecord[], profiles: CueDayProfile[]): CueHourBucket[] {
 	const buckets: CueHourBucket[] = Array.from({ length: 24 }, (_, hour) => ({
 		hour,
 		occurrences: 0,
@@ -596,30 +443,31 @@ function buildHourOfDay(events: CueStatsEventRecord[]): CueHourBucket[] {
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
 	}
+	for (const { hours } of profiles) {
+		for (const [hour, stats] of hours) {
+			const bucket = buckets[hour];
+			if (!bucket) continue;
+			bucket.occurrences += stats.occurrences;
+			bucket.successCount += stats.successCount;
+			bucket.failureCount += stats.failureCount;
+		}
+	}
 	return buckets;
 }
 
 /**
- * The slowest finished runs, slowest first. Every terminal status is ranked
- * (a run that timed out after 20 minutes IS slow); runs the engine-start sweep
- * settled are not, because their span is downtime.
+ * The slowest finished runs, slowest first (see {@link rankSlowestRuns}). A
+ * rolled-up day only kept its own slowest few per trigger type, so a day with
+ * many slow runs can be missing some of them once it is past the retention.
  */
 function buildSlowestRuns(
 	events: CueStatsEventRecord[],
-	tokensByEvent: Map<string, SessionTokenSummary>,
-	agentTypeByEvent: Map<string, string | null>,
+	profiles: CueDayProfile[],
+	{ tokensByEvent, agentTypeByEvent, agentTypeBySession }: ResolvedCueEvents,
 	limit: number
 ): CueSlowRun[] {
-	const ranked: Array<{ event: CueStatsEventRecord; durationMs: number }> = [];
-	for (const event of events) {
-		if (event.status === 'running') continue;
-		const durationMs = finishedSpan(event);
-		if (durationMs == null) continue;
-		ranked.push({ event, durationMs });
-	}
-	ranked.sort((a, b) => b.durationMs - a.durationMs);
-	return ranked.slice(0, limit).map(({ event, durationMs }) => {
-		const tokens = tokensByEvent.get(event.id);
+	const runs: CueSlowRun[] = rankSlowestRuns(events, limit).map(({ event, durationMs }) => {
+		const tokens = tokensByEvent.get(event.id) ?? null;
 		return {
 			eventId: event.id,
 			subscriptionName: event.subscriptionName,
@@ -631,6 +479,33 @@ function buildSlowestRuns(
 			tokens: tokens ? tokens.inputTokens + tokens.outputTokens : 0,
 		};
 	});
+	for (const { slowest } of profiles) {
+		for (const { sessionId, ...run } of slowest) {
+			runs.push({ ...run, agentType: run.agentType ?? agentTypeBySession.get(sessionId) ?? null });
+		}
+	}
+	return runs.sort((a, b) => b.durationMs - a.durationMs).slice(0, limit);
+}
+
+/**
+ * Completed-run durations with how many runs took each: exact for retained
+ * runs, histogram buckets for rolled-up days.
+ */
+function collectDurations(
+	events: CueStatsEventRecord[],
+	profiles: CueDayProfile[]
+): Map<number, number> {
+	const durations = new Map<number, number>();
+	const add = (durationMs: number, runs: number) =>
+		durations.set(durationMs, (durations.get(durationMs) ?? 0) + runs);
+	for (const event of events) {
+		const durationMs = computeDuration(event);
+		if (durationMs != null) add(durationMs, 1);
+	}
+	for (const profile of profiles) {
+		for (const [durationMs, runs] of profile.durations) add(durationMs, runs);
+	}
+	return durations;
 }
 
 function buildCoverageWarnings(summaries: Map<string, SessionTokenSummary>): string[] {
@@ -668,64 +543,9 @@ export interface CueStatsAggregationOptions {
 }
 
 /**
- * Each run's agent type and token totals. A provider the run's own stream
- * usage names wins over the lifecycle table; Grok and every run that carries
- * that identity are credited from its own stream usage only, and the native
- * transcript lookup stays the fallback for identified non-Grok runs.
- */
-async function resolveEventTokens(
-	events: CueStatsEventRecord[],
-	windowStartMs: number
-): Promise<{
-	tokensByEvent: Map<string, SessionTokenSummary>;
-	agentTypeByEvent: Map<string, string | null>;
-}> {
-	const uniqueSessionIds = Array.from(new Set(events.map((e) => e.sessionId)));
-	const agentTypeByLifecycle = getAgentTypesForSessions(uniqueSessionIds);
-	const agentTypeByEvent = new Map<string, string | null>();
-	const streamUsageByEvent = new Map<string, Partial<UsageStats>>();
-	const nativeFallbackEvents = new Set<string>();
-	for (const event of events) {
-		const usage = parseEventPayload(event.streamUsageJson) as Partial<UsageStats>;
-		streamUsageByEvent.set(event.id, usage);
-		// Retain observed identity even if the usage itself is malformed. A bad
-		// count or missing native ID must not re-enable a different provider's pool.
-		const observed = usage.accounting?.providerId;
-		const provider = typeof observed === 'string' && observed.trim() ? observed.trim() : null;
-		const agentType = provider ?? agentTypeByLifecycle.get(event.sessionId) ?? null;
-		agentTypeByEvent.set(event.id, agentType);
-		// New receipts are event-scoped. They carry no historical account/host
-		// witness for a native read, even when usage is absent. Preserve only the
-		// old identified non-Grok lookup path; never infer scope from settings.
-		if (!provider && agentType && agentType !== 'grok') nativeFallbackEvents.add(event.id);
-	}
-	const tokenLookups = events
-		.filter((e) => e.providerSessionId && nativeFallbackEvents.has(e.id))
-		.map((e) => ({ maestroSessionId: e.sessionId, providerSessionId: e.providerSessionId! }));
-	const tokensByProvider = await getSessionTokenSummaries(tokenLookups, {
-		sinceMs: windowStartMs,
-	});
-
-	const tokensByEvent = new Map<string, SessionTokenSummary>();
-	for (const event of events) {
-		tokensByEvent.set(
-			event.id,
-			tokensForEvent(
-				event,
-				tokensByProvider,
-				agentTypeByEvent.get(event.id) ?? null,
-				streamUsageByEvent.get(event.id)!,
-				nativeFallbackEvents.has(event.id)
-			)
-		);
-	}
-	return { tokensByEvent, agentTypeByEvent };
-}
-
-/**
  * Compute the full Cue stats payload for the given time range.
  *
- * Reads `cue_events` for the window, resolves token summaries per unique
+ * Reads `cue_events` and the daily rollup for the window, resolves token summaries per unique
  * session via the Phase 02 accessor, then assembles totals + per-pipeline +
  * per-agent + per-subscription rollups, the chain forest, and the time
  * series. Caller (the IPC handler) is responsible for gating on Encore flags.
@@ -738,59 +558,95 @@ export async function getCueStatsAggregation(
 	const windowStartMs = getTimeRangeStart(timeRange);
 	const bucketSizeMs = bucketSizeFor(timeRange);
 
+	// All reads happen before the first await: the prune moves whole days from
+	// one source to the other, and must not do so between them.
 	const allEvents = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
+	const allRolledUp = getCueDailyStats(windowStartMs);
+	const allProfiles = getCueDailyProfiles(windowStartMs);
+	const statsSince = getCueStatsSince();
 	const excluded = new Set(options.excludeTriggerTypes ?? []);
 	// Options are counted from the unfiltered set - see buildTriggerTypeOptions.
-	const triggerTypeOptions = buildTriggerTypeOptions(allEvents);
-	const events =
-		excluded.size === 0 ? allEvents : allEvents.filter((event) => !excluded.has(event.type));
+	const triggerTypeOptions = buildTriggerTypeOptions(allEvents, allRolledUp);
+	const included = <T extends { type: string }>(items: T[]): T[] =>
+		excluded.size === 0 ? items : items.filter((item) => !excluded.has(item.type));
+	const events = included(allEvents);
+	const rolledUp = included(allRolledUp);
+	const profiles = included(allProfiles);
 
-	const { tokensByEvent, agentTypeByEvent } = await resolveEventTokens(events, windowStartMs);
+	// Token attribution joins on the provider session id each run produced
+	// (the key the on-disk session files use); agent-type labelling joins on
+	// the Maestro agent id (what `session_lifecycle` stores, available even for
+	// runs that never recorded a provider session id).
+	const { tokensByEvent, agentTypeByEvent, agentTypeBySession } = await resolveCueEventAttribution(
+		events,
+		{ sinceMs: windowStartMs }
+	);
+	// Rolled-up runs carry the provider found when their day was pruned. Only the
+	// ones that had none are worth another look.
+	const unresolved = rolledUp.filter((row) => !row.agentType).map((row) => row.sessionId);
+	if (unresolved.length > 0) {
+		const missing = Array.from(new Set(unresolved)).filter((id) => !agentTypeBySession.has(id));
+		for (const [id, agentType] of getAgentTypesForSessions(missing)) {
+			agentTypeBySession.set(id, agentType);
+		}
+	}
 
-	const totals = emptyMutableTotals();
+	const totals = emptyRunTotals();
 	const byPipeline = new Map<string, GroupAccumulator>();
 	const byAgent = new Map<string, GroupAccumulator>();
 	const bySubscription = new Map<string, GroupAccumulator>();
 	const byTriggerType = new Map<string, GroupAccumulator>();
 
-	// Per-run durations for the percentile distribution. Only completed runs have
-	// a duration; in-flight events contribute nothing here.
-	const runDurations: number[] = [];
+	/** Count one run, or one rolled-up set of runs, in the totals and in every group. */
+	const count = (
+		source: Pick<CueStatsEventRecord, 'type' | 'sessionId' | 'subscriptionName' | 'pipelineId'>,
+		agentType: string | null,
+		contribution: CueRunTotals
+	): void => {
+		addRunTotals(totals, contribution);
 
-	for (const event of events) {
-		const { isSuccess, isFailure } = classifyStatus(event.status);
-		const durationMs = computeDuration(event);
-		if (durationMs != null) runDurations.push(durationMs);
-		const tokens = tokensByEvent.get(event.id) ?? null;
-		const contrib: EventContribution = { durationMs, tokens, isSuccess, isFailure };
-
-		applyEvent(totals, contrib);
-
-		const pipeline = pipelineGroupKey(event, options.subscriptionToPipeline);
+		const pipeline = pipelineGroupKey(source, options.subscriptionToPipeline);
 		// `sortLast` flags the synthetic "Unattributed" bucket so it always
 		// renders below real pipelines, regardless of resolution path.
 		const isUnattributed = pipeline.key === UNATTRIBUTED_PIPELINE_KEY;
-		applyEvent(
+		addRunTotals(
 			ensureGroup(byPipeline, pipeline.key, pipeline.label, isUnattributed).totals,
-			contrib
+			contribution
 		);
 
-		const agentType = agentTypeByEvent.get(event.id) ?? null;
 		const agentGroup = agentGroupKey(agentType);
-		applyEvent(ensureGroup(byAgent, agentGroup.key, agentGroup.label, !agentType).totals, contrib);
-
-		applyEvent(
-			ensureGroup(bySubscription, event.subscriptionName, event.subscriptionName, false).totals,
-			contrib
+		addRunTotals(
+			ensureGroup(byAgent, agentGroup.key, agentGroup.label, !agentType).totals,
+			contribution
 		);
 
-		const trigger = triggerTypeGroupKey(event.type);
-		applyEvent(ensureGroup(byTriggerType, trigger.key, trigger.label, false).totals, contrib);
+		addRunTotals(
+			ensureGroup(bySubscription, source.subscriptionName, source.subscriptionName, false).totals,
+			contribution
+		);
+
+		const trigger = triggerTypeGroupKey(source.type);
+		addRunTotals(
+			ensureGroup(byTriggerType, trigger.key, trigger.label, false).totals,
+			contribution
+		);
+	};
+
+	for (const event of events) {
+		count(
+			event,
+			agentTypeByEvent.get(event.id) ?? null,
+			eventRunTotals(event, tokensByEvent.get(event.id) ?? null)
+		);
+	}
+	for (const row of rolledUp) {
+		count(row, row.agentType || (agentTypeBySession.get(row.sessionId) ?? null), row.totals);
 	}
 
 	const chains = buildChains(events, tokensByEvent, agentTypeByEvent);
 	const timeSeries = buildTimeSeries(
 		events,
+		profiles,
 		tokensByEvent,
 		bucketSizeMs,
 		windowStartMs,
@@ -798,19 +654,20 @@ export async function getCueStatsAggregation(
 	);
 	const slowestRuns = buildSlowestRuns(
 		events,
-		tokensByEvent,
-		agentTypeByEvent,
+		profiles,
+		{ tokensByEvent, agentTypeByEvent, agentTypeBySession },
 		CUE_SLOWEST_RUNS_LIMIT
 	);
-	const byHourOfDay = buildHourOfDay(events);
+	const byHourOfDay = buildHourOfDay(events, profiles);
 	const coverageWarnings = buildCoverageWarnings(tokensByEvent);
 
 	return {
 		timeRange,
 		windowStartMs,
 		windowEndMs,
-		totals: freezeTotals(totals),
-		durationPercentiles: computePercentiles(runDurations),
+		statsSince,
+		totals: freezeRunTotals(totals),
+		durationPercentiles: computeWeightedPercentiles(collectDurations(events, profiles)),
 		slowestRuns,
 		byPipeline: freezeGroups(byPipeline),
 		byAgent: freezeGroups(byAgent),
@@ -828,23 +685,29 @@ export async function getCueStatsAggregation(
 
 /**
  * Just the three figures the Overview's source chart shows for Cue: runs, run
- * time (completed runs, as in the full aggregation) and tokens, credited the
- * same way as the full aggregation. Skips every rollup and the chain forest.
+ * time (completed runs, as in the full aggregation) and tokens. Skips every
+ * rollup, the chain forest and the agent-type lookup the full payload builds.
  */
 export async function getCueStatsSourceTotals(
 	timeRange: CueStatsTimeRange
 ): Promise<CueStatsSourceTotals> {
 	const windowStartMs = getTimeRangeStart(timeRange);
 	const events = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
-	const { tokensByEvent } = await resolveEventTokens(events, windowStartMs);
-	let totalDurationMs = 0;
-	let tokens = 0;
+	const rolledUp = getCueDailyStats(windowStartMs);
+	const statsSince = getCueStatsSince();
+	const { tokensByEvent } = await resolveCueEventAttribution(events, { sinceMs: windowStartMs });
+
+	const totals = emptyRunTotals();
 	for (const event of events) {
-		totalDurationMs += computeDuration(event) ?? 0;
-		const summary = tokensByEvent.get(event.id);
-		if (summary) tokens += summary.inputTokens + summary.outputTokens;
+		addRunTotals(totals, eventRunTotals(event, tokensByEvent.get(event.id) ?? null));
 	}
-	return { occurrences: events.length, totalDurationMs, tokens };
+	for (const row of rolledUp) addRunTotals(totals, row.totals);
+	return {
+		occurrences: totals.occurrences,
+		totalDurationMs: totals.totalDurationMs,
+		tokens: totals.totalInputTokens + totals.totalOutputTokens,
+		statsSince,
+	};
 }
 
 /**

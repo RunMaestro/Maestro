@@ -17,7 +17,12 @@ import type {
 	CommandNodeData,
 } from '../../../../shared/cue-pipeline-types';
 import { commandNodeDataToCueCommand } from '../../../../shared/cue-pipeline-types';
+import { canonicalJson } from '../../../../shared/canonicalJson';
 import type { CueSubscription, CueSettings } from '../../../../shared/cue';
+import {
+	carriedFieldsOf,
+	type CueCarriedFields,
+} from '../../../../shared/cue/editor-carried-fields';
 import { cueTurnSettingsOf, sameCueTurnSettings } from '../../../../shared/cue/turn-settings';
 import { cuePromptFilePath } from '../../../../shared/maestro-paths';
 import { hasWebhookTriggerConfig, webhookFromTriggerConfig } from './webhookTriggerConfig';
@@ -86,16 +91,23 @@ export function ensureSourceOutputVariable(prompt: string): string {
 	return `${SOURCE_OUTPUT_VAR}\n\n${prompt}`;
 }
 
+/** Every top-level key of one cue.yaml except its subscriptions. */
+export interface CueRootFields {
+	settings?: Record<string, unknown>;
+	[key: string]: unknown;
+}
+
 /**
- * Extract the per-root `owner_agent_id` from an existing cue.yaml string, or
- * undefined when absent. Used by the save path to preserve a shared root's
- * ownership across a full-overwrite write (the editor doesn't manage it).
+ * What an existing cue.yaml says outside its subscriptions, or undefined when
+ * it cannot be read. The editor has no control for any of it, and a save
+ * replaces the whole file, so the save path hands it back to be written again.
  */
-export function readOwnerAgentIdFromYaml(yamlContent: string): string | undefined {
+export function readRootFieldsFromYaml(yamlContent: string): CueRootFields | undefined {
 	try {
-		const parsed = yaml.load(yamlContent) as { settings?: { owner_agent_id?: unknown } } | null;
-		const owner = parsed?.settings?.owner_agent_id;
-		return typeof owner === 'string' && owner.trim() !== '' ? owner.trim() : undefined;
+		const parsed = yaml.load(yamlContent);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+		const { subscriptions: _subscriptions, ...fields } = parsed as Record<string, unknown>;
+		return fields as CueRootFields;
 	} catch {
 		return undefined;
 	}
@@ -154,6 +166,7 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 	if (triggerData.customLabel) {
 		sub.label = triggerData.customLabel;
 	}
+	if (triggerData.config.filter) sub.filter = triggerData.config.filter;
 	switch (triggerData.eventType) {
 		case 'plugin.event':
 			sub.plugin = triggerData.config.plugin;
@@ -186,13 +199,11 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			break;
 		case 'file.changed':
 			sub.watch = triggerData.config.watch ?? '**/*';
-			if (triggerData.config.filter) {
-				sub.filter = triggerData.config.filter;
-			}
 			break;
 		case 'github.pull_request':
 		case 'github.issue':
 			if (triggerData.config.repo) sub.repo = triggerData.config.repo;
+			if (triggerData.config.gh_state) sub.gh_state = triggerData.config.gh_state;
 			if (triggerData.config.poll_minutes) sub.poll_minutes = triggerData.config.poll_minutes;
 			if (triggerData.config.retrigger_on_comments === true) {
 				sub.retrigger_on_comments = true;
@@ -212,6 +223,7 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			break;
 		case 'github.label':
 			if (triggerData.config.repo) sub.repo = triggerData.config.repo;
+			if (triggerData.config.gh_state) sub.gh_state = triggerData.config.gh_state;
 			if (triggerData.config.poll_minutes) sub.poll_minutes = triggerData.config.poll_minutes;
 			// 'both' is the runtime default, so only narrower choices reach YAML.
 			if (triggerData.config.gh_label_target && triggerData.config.gh_label_target !== 'both') {
@@ -226,6 +238,7 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			break;
 		case 'task.pending':
 			sub.watch = triggerData.config.watch ?? '**/*.md';
+			if (triggerData.config.poll_minutes) sub.poll_minutes = triggerData.config.poll_minutes;
 			break;
 		case 'presence.return':
 		case 'presence.leave':
@@ -241,9 +254,6 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			) {
 				sub.settle_minutes = triggerData.config.settle_minutes;
 			}
-			if (triggerData.config.filter) {
-				sub.filter = triggerData.config.filter;
-			}
 			break;
 		case 'autorun.completed':
 			// Unlike `agent.completed`, the source here is the trigger's own config:
@@ -254,15 +264,9 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			if (triggerData.config.source_session_ids != null) {
 				sub.source_session_ids = triggerData.config.source_session_ids;
 			}
-			if (triggerData.config.filter) {
-				sub.filter = triggerData.config.filter;
-			}
 			break;
 		case 'webhook.received': {
 			sub.webhook = webhookFromTriggerConfig(triggerData.config);
-			if (triggerData.config.filter) {
-				sub.filter = triggerData.config.filter;
-			}
 			break;
 		}
 		case 'agent.completed':
@@ -300,6 +304,17 @@ function populateTargetWork(
 		if (notifyKey) sub.target_node_key = notifyKey;
 		return;
 	}
+	if (edge?.autoRun) {
+		// Auto Run action: the documents are the work, so there is no prompt.
+		sub.action = 'autorun';
+		sub.auto_run = edge.autoRun;
+		sub.prompt = '';
+		const { permissionMode } = target.data as AgentNodeData;
+		if (permissionMode) sub.permission_mode = permissionMode;
+		const autoRunKey = getNodeKey(target);
+		if (autoRunKey) sub.target_node_key = autoRunKey;
+		return;
+	}
 	if (target.type === 'command') {
 		const cmdData = target.data as CommandNodeData;
 		const cmd = commandNodeDataToCueCommand(cmdData);
@@ -320,6 +335,31 @@ function populateTargetWork(
 	}
 	const targetKey = getNodeKey(target);
 	if (targetKey) sub.target_node_key = targetKey;
+}
+
+/**
+ * Writes back what the loaded subscription said that the graph does not show.
+ * A branch drawn since the load has nothing of its own and takes what all of
+ * its loaded siblings agree on, so a target added to a paused trigger does not
+ * start running.
+ */
+function applyCarriedFields(
+	sub: CueSubscription,
+	edge: PipelineEdge | undefined,
+	siblings: PipelineEdge[] = []
+): void {
+	let carried: CueCarriedFields | undefined = edge?.carried;
+	if (edge && !edge.subscriptionName) {
+		const loaded = siblings.filter((sibling) => sibling.subscriptionName);
+		const agreed = loaded.every(
+			(sibling) => canonicalJson(sibling.carried ?? {}) === canonicalJson(loaded[0].carried ?? {})
+		);
+		carried = agreed ? loaded[0]?.carried : undefined;
+	}
+	if (!carried) return;
+	const { shell_arg_mode: shellArgMode, ...fields } = carried;
+	Object.assign(sub, fields);
+	if (shellArgMode && sub.action === 'command') sub.shell_arg_mode = shellArgMode;
 }
 
 /**
@@ -361,8 +401,11 @@ export function pipelineToYamlSubscriptions(
 			ownerOut.set(sub, { id: getOwningSessionId(node), name: getChainSessionName(node) });
 	};
 
-	// Track visited nodes to avoid duplicates.
+	// Nodes whose downstream chain has been walked, so it is walked once.
 	const visited = new Set<string>();
+	// Nodes whose incoming chain link has been written. Apart from `visited`: an
+	// agent a trigger starts can also be the target of a link, and needs both.
+	const linked = new Set<string>();
 	// Track ALL subscription names that run each work node. A Set per node
 	// because multiple triggers can target the same agent (e.g. app.startup +
 	// scheduled + PR triggers all pointing at Agent A). Each trigger generates
@@ -442,12 +485,15 @@ export function pipelineToYamlSubscriptions(
 		const workTargets = branches.map((b) => b.node);
 		const allAgents = workTargets.every((n) => n.type === 'agent');
 		// `fan_out` addresses targets by session name, so it cannot express
-		// either of these and both must fall through to per-branch emission:
-		//   - a notify branch (the engine rejects `fan_out` + `action: notify`)
+		// any of these and all must fall through to per-branch emission:
+		//   - a notify or Auto Run branch (the engine rejects `fan_out` with either)
+		//   - branches loaded from different subscriptions, which one `fan_out` sub
+		//     would merge into the first (a paused one included)
 		//   - two branches landing on the SAME node, which would emit a
 		//     `fan_out` array with a duplicated session name and, on reload,
 		//     read back as the user having dragged one agent in twice.
-		const hasNotifyBranch = branches.some((b) => !!b.edge.notify);
+		const hasActionBranch = branches.some((b) => b.edge.notify || b.edge.autoRun);
+		const loadedNames = new Set(branches.flatMap((b) => b.edge.subscriptionName ?? []));
 		const hasDuplicateTarget = new Set(workTargets.map((n) => n.id)).size < workTargets.length;
 		// One `fan_out` sub carries ONE tier / model / effort / permission_mode for
 		// every target. Agents that disagree fall through to per-branch emission,
@@ -476,6 +522,7 @@ export function pipelineToYamlSubscriptions(
 
 			const target = workTargets[0];
 			populateTargetWork(sub, target, subName, branches[0].edge);
+			applyCarriedFields(sub, branches[0].edge);
 
 			subscriptions.push(sub);
 			recordOwner(sub, target);
@@ -490,19 +537,27 @@ export function pipelineToYamlSubscriptions(
 				incoming,
 				nodeMap,
 				visited,
+				linked,
 				subNamesForNode,
 				usedSubNames,
 				ownerOut
 			);
-		} else if (allAgents && !hasNotifyBranch && !hasDuplicateTarget && sharesTurnSettings) {
+		} else if (
+			allAgents &&
+			!hasActionBranch &&
+			!hasDuplicateTarget &&
+			sharesTurnSettings &&
+			loadedNames.size <= 1
+		) {
 			// === Fan-out to agents only - canonical `fan_out` shape ===
 			// The engine's fan_out array addresses sessions by name, which
 			// only makes sense for agent targets (commands have no session
 			// identity of their own). One sub handles N agents at runtime.
-			// Every edge in a fan-out came from that one sub, so any edge's
-			// remembered name is the same name.
+			// Every loaded edge in a fan-out came from that one sub, so any
+			// loaded edge speaks for it.
+			const loadedBranch = branches.find((b) => b.edge.subscriptionName);
 			const subName = claimSubName(
-				branches[0].edge.subscriptionName ?? triggerData.subscriptionName
+				loadedBranch?.edge.subscriptionName ?? triggerData.subscriptionName
 			);
 
 			const sub: CueSubscription = {
@@ -512,10 +567,12 @@ export function pipelineToYamlSubscriptions(
 				prompt: '',
 			};
 			applyTriggerEventConfig(sub, triggerData);
+			applyCarriedFields(sub, loadedBranch?.edge);
 
 			const fanOutAgents = workTargets;
 			sub.fan_out = fanOutAgents.map((a) => (a.data as AgentNodeData).sessionName);
 			const fanOutFirstData = fanOutAgents[0].data as AgentNodeData;
+			if (fanOutFirstData.outputPrompt) sub.output_prompt = fanOutFirstData.outputPrompt;
 			if (fanOutFirstData.permissionMode) sub.permission_mode = fanOutFirstData.permissionMode;
 			Object.assign(sub, cueTurnSettingsOf(fanOutFirstData));
 			// Stable-id mirror so the dispatcher can resolve a target after
@@ -605,6 +662,7 @@ export function pipelineToYamlSubscriptions(
 					incoming,
 					nodeMap,
 					visited,
+					linked,
 					subNamesForNode,
 					usedSubNames,
 					ownerOut
@@ -641,6 +699,11 @@ export function pipelineToYamlSubscriptions(
 				};
 				applyTriggerEventConfig(branchSub, triggerData);
 				populateTargetWork(branchSub, target, branchName, edge);
+				applyCarriedFields(
+					branchSub,
+					edge,
+					branches.map((b) => b.edge)
+				);
 
 				subscriptions.push(branchSub);
 				recordOwner(branchSub, target);
@@ -660,6 +723,7 @@ export function pipelineToYamlSubscriptions(
 					incoming,
 					nodeMap,
 					visited,
+					linked,
 					subNamesForNode,
 					usedSubNames,
 					ownerOut
@@ -728,6 +792,7 @@ function buildChain(
 	incoming: Map<string, PipelineEdge[]>,
 	nodeMap: Map<string, PipelineNode>,
 	visited: Set<string>,
+	linked: Set<string>,
 	subNamesForNode: Map<string, Set<string>>,
 	usedSubNames: Set<string>,
 	ownerOut?: Map<CueSubscription, SubscriptionOwner>
@@ -768,8 +833,8 @@ function buildChain(
 	const fromChainName = getChainSessionName(fromNode);
 
 	for (const target of targets) {
-		if (visited.has(target.id)) continue;
-		visited.add(target.id);
+		if (linked.has(target.id)) continue;
+		linked.add(target.id);
 
 		// Incoming work edges (agent-or-command sources). Used for fan-in
 		// detection and source_session emission.
@@ -779,9 +844,17 @@ function buildChain(
 			return sourceNode?.type === 'agent' || sourceNode?.type === 'command';
 		});
 
+		// The subscription this link was loaded from, and the action on its edge.
+		const loadedEdge = incomingWorkEdges.find((e) => e.subscriptionName);
+		const actionEdge = incomingWorkEdges.find((e) => e.notify || e.autoRun);
+
 		let sub: CueSubscription;
 
-		if (target.type === 'command') {
+		if (actionEdge && target.type === 'agent') {
+			const name = claimChainName(loadedEdge?.subscriptionName);
+			sub = { name, event: 'agent.completed', enabled: true, prompt: '' };
+			populateTargetWork(sub, target, name, actionEdge);
+		} else if (target.type === 'command') {
 			const cmdData = target.data as CommandNodeData;
 			const cmd = commandNodeDataToCueCommand(cmdData);
 			sub = {
@@ -808,7 +881,7 @@ function buildChain(
 			const shouldInjectSource = includedEdges.length > 0;
 
 			sub = {
-				name: claimChainName(),
+				name: claimChainName(loadedEdge?.subscriptionName),
 				event: 'agent.completed',
 				enabled: true,
 				prompt: shouldInjectSource
@@ -888,6 +961,7 @@ function buildChain(
 
 		const targetKey = getNodeKey(target);
 		if (targetKey) sub.target_node_key = targetKey;
+		applyCarriedFields(sub, loadedEdge);
 
 		subscriptions.push(sub);
 		if (ownerOut)
@@ -906,6 +980,8 @@ function buildChain(
 		}
 
 		// Continue the chain
+		if (visited.has(target.id)) continue;
+		visited.add(target.id);
 		buildChain(
 			target,
 			pipelineName,
@@ -914,6 +990,7 @@ function buildChain(
 			incoming,
 			nodeMap,
 			visited,
+			linked,
 			subNamesForNode,
 			usedSubNames,
 			ownerOut
@@ -1044,6 +1121,8 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.fan_out_node_keys != null) record.fan_out_node_keys = sub.fan_out_node_keys;
 			if (sub.permission_mode != null) record.permission_mode = sub.permission_mode;
 			Object.assign(record, cueTurnSettingsOf(sub));
+			if (sub.gh_state != null) record.gh_state = sub.gh_state;
+			Object.assign(record, carriedFieldsOf(sub));
 
 			// Command action: emit `action: command` + the structured `command`
 			// object inline. Skip prompt_file emission - the dispatcher uses
@@ -1063,6 +1142,14 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.action === 'notify') {
 				record.action = 'notify';
 				if (sub.notify != null) record.notify = sub.notify;
+				allSubscriptions.push(record);
+				continue;
+			}
+
+			// Auto Run action: `auto_run` holds the work, so no prompt either.
+			if (sub.action === 'autorun') {
+				record.action = 'autorun';
+				if (sub.auto_run != null) record.auto_run = sub.auto_run;
 				allSubscriptions.push(record);
 				continue;
 			}
@@ -1147,10 +1234,12 @@ export function pipelinesToSubscriptionRecords(
  */
 export function recordsToYaml(
 	records: Array<Record<string, unknown>>,
-	settings?: Partial<CueSettings>,
-	comments: string[] = []
+	settings?: Partial<CueSettings> | Record<string, unknown>,
+	comments: string[] = [],
+	otherFields: Record<string, unknown> = {}
 ): string {
 	const config: Record<string, unknown> = {
+		...otherFields,
 		subscriptions: records,
 	};
 
@@ -1228,13 +1317,12 @@ export function pipelinesToYamlByOwnerCwd(
 	sessionsById: ReadonlyMap<string, SessionRootRef>,
 	resolveOwnerId?: OwnerIdResolver,
 	/**
-	 * Per-cwd `owner_agent_id` to preserve. The editor does NOT manage
-	 * ownership (it's a per-root field, set via Edit YAML for shared roots), but
-	 * the save fully overwrites each cue.yaml - so the existing owner must be
-	 * re-injected into that root's settings here, or it would be silently
-	 * dropped, reverting a shared root to fragile "first agent wins" ownership.
+	 * What each existing cue.yaml says outside its subscriptions. Those files
+	 * keep their own settings: `settings` came from ONE project, and stamping it
+	 * on the others replaced their limits, budgets and owner. Only a file that
+	 * does not exist yet starts from `settings`.
 	 */
-	ownerAgentIdByCwd?: ReadonlyMap<string, string>
+	rootFieldsByCwd?: ReadonlyMap<string, CueRootFields>
 ): { byCwd: Map<string, CwdYamlEntry>; unresolved: Array<{ subName: string; agentId: string }> } {
 	const { records, promptFiles } = pipelinesToSubscriptionRecords(pipelines, resolveOwnerId);
 
@@ -1290,14 +1378,10 @@ export function pipelinesToYamlByOwnerCwd(
 		// engine ignores them) and including the full set in every cwd's
 		// yaml would be misleading. Drop them in per-cwd output; the editor
 		// is the canonical view for cross-agent topology.
-		// Re-attach this root's preserved owner_agent_id (per-root field the
-		// editor doesn't manage) so a full-overwrite save doesn't drop it.
-		const ownerForCwd = ownerAgentIdByCwd?.get(cwd);
-		const cwdSettings =
-			ownerForCwd && settings ? { ...settings, owner_agent_id: ownerForCwd } : settings;
+		const { settings: ownSettings, ...otherFields } = rootFieldsByCwd?.get(cwd) ?? { settings };
 
 		byCwd.set(cwd, {
-			yaml: recordsToYaml(cwdRecords, cwdSettings, []),
+			yaml: recordsToYaml(cwdRecords, ownSettings, [], otherFields),
 			promptFiles: cwdPromptFiles,
 		});
 	}

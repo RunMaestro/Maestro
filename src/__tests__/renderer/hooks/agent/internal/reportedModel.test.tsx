@@ -8,7 +8,10 @@ import {
 	codifyTurnSettings,
 	switchTabProvider,
 } from '../../../../../renderer/utils/providerTabSessions';
-import { resolveModelEffort } from '../../../../../renderer/hooks/agent/useAgentModelEffortOptions';
+import {
+	resolveModelEffort,
+	shownModelEffort,
+} from '../../../../../renderer/hooks/agent/useAgentModelEffortOptions';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { resetStore } from '../../../../helpers/resetStores';
@@ -133,5 +136,23 @@ describe('reported model tab lifecycle', () => {
 			model: 'provider-model',
 			effort: 'medium',
 		});
+	});
+
+	it('shows an effort stored inside an Antigravity model id as the effort', () => {
+		const stored = { model: 'gemini-4-neon-high', effort: '' };
+		expect(shownModelEffort('antigravity', stored)).toEqual({
+			model: 'gemini-4-neon',
+			effort: 'high',
+		});
+		expect(shownModelEffort('antigravity', { ...stored, effort: 'low' })).toEqual({
+			model: 'gemini-4-neon',
+			effort: 'low',
+		});
+		expect(shownModelEffort('antigravity', { model: '', effort: '' })).toEqual({
+			model: '',
+			effort: '',
+		});
+		// Another provider's id may end in an effort word that is part of its name.
+		expect(shownModelEffort('opencode', stored)).toBe(stored);
 	});
 });

@@ -614,6 +614,7 @@ export async function hostEndpoint(
 		token: info.token,
 		...(info.cliSecret !== undefined ? { cliSecret: info.cliSecret } : {}),
 		...(info.version !== undefined ? { version: info.version } : {}),
+		...(info.hostKind !== undefined ? { hostKind: info.hostKind } : {}),
 		pid: info.pid,
 		...(linger ?? {}),
 	};

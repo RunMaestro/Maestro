@@ -30,6 +30,44 @@ describe('quickActionSorting', () => {
 		]);
 	});
 
+	it('finds an action by words with others between them, and by its subtext', () => {
+		const actions = [
+			action({ id: 'zoom', label: 'Zoom In' }),
+			action({ id: 'newAgent', label: 'Create New Agent' }),
+			action({ id: 'import', label: 'Import Agents', subtext: 'Add agents from a bundle' }),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'create agent', 'main').map((a) => a.id)).toEqual([
+			'newAgent',
+		]);
+		expect(filterAndSortQuickActions(actions, 'bundle', 'main').map((a) => a.id)).toEqual([
+			'import',
+		]);
+	});
+
+	it('puts labels that contain the query ahead of looser matches, best match first', () => {
+		const actions = [
+			action({ id: 'scattered', label: 'Show Every Thread' }),
+			action({ id: 'subtext', label: 'Appearance', subtext: 'set' }),
+			action({ id: 'inside', label: 'Reset Layout' }),
+			action({ id: 'prefix', label: 'Settings' }),
+		];
+
+		const ids = filterAndSortQuickActions(actions, 'set', 'main').map((a) => a.id);
+		expect(ids.slice(0, 2)).toEqual(['prefix', 'inside']);
+		expect(ids.slice(2).sort()).toEqual(['scattered', 'subtext']);
+	});
+
+	it('does not let a loose match on a live agent outrank the idle agent that was named', () => {
+		const actions = [
+			action({ id: 'live', label: 'Maestro Cue', isRunningAgent: true }),
+			action({ id: 'named', label: 'rc', isRunningAgent: false }),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'rc', 'agents').map((a) => a.id)).toEqual(['named']);
+		expect(filterAndSortQuickActions(actions, 'mcue', 'agents').map((a) => a.id)).toEqual(['live']);
+	});
+
 	it('prefers bookmarked jump actions when two entries share the same agent sort key', () => {
 		const sorted = filterAndSortQuickActions(
 			[
@@ -41,6 +79,20 @@ describe('quickActionSorting', () => {
 		);
 
 		expect(sorted[0].id).toBe('root');
+	});
+
+	it('keeps the bookmarked entry first while searching, though its label is longer', () => {
+		const actions = [
+			action({ id: 'root', label: 'Jump to: rc', agentSortKey: 'rc' }),
+			action({
+				id: 'child',
+				label: 'Jump to Maestro subagent: rc',
+				agentSortKey: 'rc',
+				bookmarked: true,
+			}),
+		];
+
+		expect(filterAndSortQuickActions(actions, 'rc', 'main')[0].id).toBe('child');
 	});
 
 	it('sorts agents by live bucket, then alphabetically with leading emoji skipped', () => {

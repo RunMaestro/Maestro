@@ -35,6 +35,7 @@ import { generateUUID } from '../../../../shared/uuid';
 import { newTabAdmission } from './tabs';
 import * as pianolaStore from '../../../pianola/pianola-store-main';
 import {
+	normalizeOriginHost,
 	normalizeTurnOverrides,
 	parseQueuedTurnEdit,
 	readTurnAgentText,
@@ -261,6 +262,8 @@ export function handleEnqueueCommand(
 
 	// The id a Federation client named for the message's entry (`TurnInput.entryId`).
 	const entryId = readTurnEntryId(message.entryId);
+	// The computer the person sent it from (`TurnInput.originHost`).
+	const originHost = normalizeOriginHost(message.originHost);
 
 	const enqueue = (): void => {
 		// Same pre-arm rationale as send_command. A queued prompt can sit behind a
@@ -302,12 +305,13 @@ export function handleEnqueueCommand(
 		];
 		// The overrides ride after the dispatch-callback and admission slots, which this path leaves
 		// empty; the agent-only text rides after the overrides.
-		if (turnOverrides || agentText || entryId)
+		if (turnOverrides || agentText || entryId || originHost)
 			enqueueArgs.push(undefined, undefined, turnOverrides);
-		if (agentText || entryId) enqueueArgs.push(agentText);
+		if (agentText || entryId || originHost) enqueueArgs.push(agentText);
 		// The id the client named for the message's entry: the host writes the message under it, as a
 		// headless host does, so the client's kept bubble and the host's copy are one entry.
-		if (entryId) enqueueArgs.push(entryId);
+		if (entryId || originHost) enqueueArgs.push(entryId);
+		if (originHost) enqueueArgs.push(originHost);
 
 		enqueueCommand(...enqueueArgs)
 			.then((result) => {

@@ -90,6 +90,11 @@ export interface MirroredPeer {
 	 * no end stamp means (`turnFateAfter()`). Kept through a disconnect.
 	 */
 	hostKind?: HostKind;
+	/**
+	 * The host has the `agent-run-settings` capability, so its record's word on those settings (set
+	 * or missing) counts (`planLiftedSettingsSync()`). Absent until it says so on this attach.
+	 */
+	takesRunSettings?: true;
 	/** High-level transport family (`ssh` or `paired`). */
 	transport?: 'ssh' | 'paired';
 	/** Specific transport mechanism used to reach this peer. */
@@ -123,6 +128,8 @@ export interface MirrorPeerSummary {
 	reportedSinceLink?: boolean;
 	/** `MirroredPeer.hostKind`. */
 	hostKind?: HostKind;
+	/** `MirroredPeer.takesRunSettings`. */
+	takesRunSettings?: true;
 	/** `MirroredPeer.transport`. */
 	transport?: 'ssh' | 'paired';
 	/** `MirroredPeer.transportKind`. */
@@ -238,6 +245,7 @@ export function summarizePeer(peer: MirroredPeer): MirrorPeerSummary {
 		...(peer.lastSyncAt !== undefined ? { lastSyncAt: peer.lastSyncAt } : {}),
 		...(peer.reportedSinceLink ? { reportedSinceLink: true } : {}),
 		...(peer.hostKind ? { hostKind: peer.hostKind } : {}),
+		...(peer.takesRunSettings ? { takesRunSettings: true } : {}),
 		...(peer.transport ? { transport: peer.transport } : {}),
 		...(peer.transportKind ? { transportKind: peer.transportKind } : {}),
 		...(peer.instanceId ? { instanceId: peer.instanceId } : {}),
@@ -282,6 +290,15 @@ export function findMirrorPeer(peers: readonly MirrorPeerSummary[], ref: string)
 
 function stateStep(peer: MirroredPeer): MirrorStep {
 	return { peer, push: [{ type: 'peer.state', peer: summarizePeer(peer) }] };
+}
+
+/** Record whether the attached host takes the run settings (`MirroredPeer.takesRunSettings`). */
+export function setPeerTakesRunSettings(peer: MirroredPeer, takes: boolean): MirrorStep {
+	if ((peer.takesRunSettings === true) === takes) return { peer, push: [] };
+	const next = { ...peer };
+	if (takes) next.takesRunSettings = true;
+	else delete next.takesRunSettings;
+	return stateStep(next);
 }
 
 /**
@@ -670,14 +687,19 @@ export function applyPeerEvent(
 	switch (event.type) {
 		case 'host.connected': {
 			const kind = event.host?.kind;
+			// A host that could not resume may be another build: what it takes is asked again, and its
+			// records are not read for it before it answers.
+			const known: MirrorStep = event.resumed
+				? { peer, push: [] }
+				: setPeerTakesRunSettings(peer, false);
 			const connected =
 				kind && kind !== peer.hostKind
-					? stateStep({ ...setPeerConnection(peer, 'connected').peer, hostKind: kind })
-					: setPeerConnection(peer, 'connected');
+					? stateStep({ ...setPeerConnection(known.peer, 'connected').peer, hostKind: kind })
+					: setPeerConnection(known.peer, 'connected');
 			if (event.resumed) return connected;
 			// Nothing was replayed: every transcript a window holds may be behind.
 			const stale = markAllTabsStale(connected.peer);
-			return { peer: stale.peer, push: [...connected.push, ...stale.push] };
+			return { peer: stale.peer, push: [...known.push, ...connected.push, ...stale.push] };
 		}
 		case 'host.reconnecting':
 			return setPeerConnection(peer, 'reconnecting', peer.error);

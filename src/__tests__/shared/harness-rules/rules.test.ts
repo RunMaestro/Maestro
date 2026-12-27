@@ -438,6 +438,7 @@ describe('built-in rules', () => {
 			'account-switch',
 			'account-switch-copy',
 			'lsp-recommendation',
+			'resume-full-session',
 		]);
 		expect(BUILT_IN_HARNESS_RULES.map((r) => r.id)).toEqual([
 			'workspace-trust',
@@ -445,6 +446,7 @@ describe('built-in rules', () => {
 			'account-switch',
 			'account-switch-copy',
 			'lsp-recommendation',
+			'resume-full-session',
 		]);
 	});
 
@@ -500,6 +502,36 @@ describe('built-in rules', () => {
 			'    2. Yes, install',
 			'    3. Never for this plugin',
 			'    4. Disable all LSP recommendations',
+		]) {
+			expect(rule.shape.option.test(other)).toBe(true);
+			expect(rule.shape.target.test(other)).toBe(false);
+		}
+	});
+
+	it('the resume-full-session target keeps the whole conversation and the prompt', () => {
+		const rule = builtInHarnessRule('resume-full-session');
+		for (const heading of [
+			'  This session is 2h 40m old and 340.9k tokens.',
+			'  This session is 95m old and 120k tokens.',
+			'  This session is 3d 4h old and 1.2M tokens.',
+			'  This session is 2 days old and 340,900 tokens.',
+		]) {
+			expect(rule.shape.heading.test(heading)).toBe(true);
+		}
+		expect(rule.shape.heading.test('⏺ This session is 2h old and 340.9k tokens.')).toBe(false);
+		for (const target of [
+			'    2. Resume full session as-is',
+			'  ❯ 2. Resume full session as-is',
+			'  ❯ 2. Resume full session as-is (uses more of your limits)',
+		]) {
+			expect(rule.shape.target.test(target)).toBe(true);
+			expect(rule.shape.option.test(target)).toBe(true);
+		}
+		for (const other of [
+			'  ❯ 1. Resume from summary (instant, recommended)',
+			'    1. Resume from summary (recommended)',
+			"    3. Don't ask again",
+			'    3. Don’t ask again',
 		]) {
 			expect(rule.shape.option.test(other)).toBe(true);
 			expect(rule.shape.target.test(other)).toBe(false);

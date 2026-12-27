@@ -75,6 +75,7 @@ import {
 	sharedEntryAgentName,
 	type SharedHistoryCollection,
 } from '../../utils/director-notes-shared-history';
+import { collectHostedHistory, hasHostedAgents } from '../../utils/director-notes-hosted-history';
 import type { HistoryGraphData } from './history';
 
 export type {
@@ -215,8 +216,9 @@ function foldCueRunsIntoCorpus(corpus: CorpusAgent[], cue: CueCorpusOptions): Co
 }
 
 /**
- * Load every agent's history - local JSONL store, Cue runs from `cue_events`,
- * plus foreign-host shared entries.
+ * Load every agent's history - local JSONL store, what a hosted agent's host
+ * recorded since the move, Cue runs from `cue_events`, plus foreign-host shared
+ * entries.
  *
  * `shared` is passed in rather than fetched here so callers that can prove
  * there is nothing shared (or that must not pay for an SSH round trip) can hand
@@ -228,7 +230,10 @@ async function loadUnifiedCorpus(
 	shared: SharedHistoryCollection,
 	cue: CueCorpusOptions = {}
 ): Promise<CorpusAgent[]> {
-	const sessionIds = await listLiveSessionsWithHistory(historyManager);
+	const [sessionIds, hosted] = await Promise.all([
+		listLiveSessionsWithHistory(historyManager),
+		collectHostedHistory(readSessionRecords()),
+	]);
 	// Parallel reads - independent files.
 	const sessionEntries = await Promise.all(sessionIds.map((sid) => historyManager.getEntries(sid)));
 
@@ -239,9 +244,20 @@ async function loadUnifiedCorpus(
 		canBeTruncated: true,
 	}));
 
+	// The host's copy wins over one kept here: it is the one Validate edits.
+	for (const { agentId, agentName, entries } of hosted) {
+		const local = corpus.find((agent) => agent.sourceSessionId === agentId);
+		if (local) local.entries = mergeEntriesById(entries, local.entries);
+		else corpus.push({ sourceSessionId: agentId, agentName, entries, canBeTruncated: true });
+	}
+
 	if (cue.query) corpus = foldCueRunsIntoCorpus(corpus, cue);
 
-	if (shared.entries.length === 0) return corpus;
+	const foreignEntries = mergeEntriesById(
+		shared.entries,
+		hosted.flatMap((agent) => agent.shared)
+	);
+	if (foreignEntries.length === 0) return corpus;
 
 	// A run we already hold locally can also appear in a peer's mirror; entry
 	// ids are stable across hosts, so they settle it.
@@ -251,7 +267,7 @@ async function loadUnifiedCorpus(
 	}
 
 	const foreignByAgent = new Map<string, CorpusAgent>();
-	for (const entry of shared.entries) {
+	for (const entry of foreignEntries) {
 		if (localIds.has(entry.id)) continue;
 		const key = sharedEntryAgentKey(entry);
 		let agent = foreignByAgent.get(key);
@@ -601,13 +617,16 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				// whenever shared history could contribute - the probe is a
 				// directory listing, not a network call, so an all-local setup
 				// still takes the cached path. Mirrors `history:getGraphData`.
+				// A hosted agent's turns are on its host, which the fingerprint
+				// cannot see either.
 				const mayHaveSharedHistory = hasSharedHistorySources();
+				const cacheable = !mayHaveSharedHistory && !hasHostedAgents(readSessionRecords());
 
 				// Stats need session/agent counts that aren't part of the bucket
 				// aggregate. Compute them once per cache miss; on hit, derive
 				// what we can from the cached aggregate and re-walk only when
 				// stats are stale (rare - they invalidate with the buckets).
-				const hit = mayHaveSharedHistory ? null : await cache.get(cacheKey, fp);
+				const hit = cacheable ? await cache.get(cacheKey, fp) : null;
 				if (hit) {
 					// agent/session counts aren't in the cache schema - re-walk
 					// once. Cheap relative to bucketing.
@@ -658,10 +677,10 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				});
 				// Fire-and-forget the disk write - the renderer doesn't need to
 				// wait for it; the in-memory cache layer was already updated.
-				// Skipped when shared history is in play: the fingerprint would
-				// claim local files alone produced this aggregate, poisoning the
-				// cache for the next all-local read.
-				if (!mayHaveSharedHistory) {
+				// Skipped when shared or hosted history is in play: the fingerprint
+				// would claim local files alone produced this aggregate, poisoning
+				// the cache for the next all-local read.
+				if (cacheable) {
 					void cache.set({
 						version: HISTORY_BUCKET_CACHE_VERSION,
 						cacheKey,

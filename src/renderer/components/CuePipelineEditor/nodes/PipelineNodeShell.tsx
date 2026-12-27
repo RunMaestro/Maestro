@@ -74,7 +74,6 @@ export function PipelineNodeShell({
 				height: isPill ? 60 : 80,
 				width: 'max-content',
 				borderRadius: isPill ? 9999 : 8,
-				willChange: 'transform',
 				backgroundColor: isPill ? `${accentColor}18` : bgMain,
 				border: isPill
 					? `2px solid ${selected ? accentColor : `${accentColor}60`}`

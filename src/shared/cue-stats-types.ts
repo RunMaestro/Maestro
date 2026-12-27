@@ -103,6 +103,8 @@ export interface CueStatsSourceTotals {
 	totalDurationMs: number;
 	/** Input + output tokens. */
 	tokens: number;
+	/** See {@link CueStatsAggregation.statsSince}. */
+	statsSince: string | null;
 }
 
 /**
@@ -135,15 +137,26 @@ export interface CueStatsAggregation {
 	timeRange: CueStatsTimeRange;
 	windowStartMs: number;
 	windowEndMs: number;
+	/**
+	 * First local day (`YYYY-MM-DD`) any Cue statistics cover, whatever the
+	 * range; null when no run was ever recorded. Runs past the history retention
+	 * stay counted (daily rollup), so this is when counting began, not the
+	 * retention cutoff.
+	 */
+	statsSince: string | null;
 	totals: CueStatsTotals;
 	/**
 	 * Run duration distribution (p50/p75/p90/p95/p99/max) across every run
 	 * with status `completed` in the window. Durations come from
 	 * `completed_at - created_at`; failed, timed-out, stopped and in-flight
-	 * runs are excluded, so `count` equals `totals.timedRunCount`.
+	 * runs are excluded, so `count` equals `totals.timedRunCount`. Within 5% for
+	 * days past the history retention, whose durations are kept as a histogram.
 	 */
 	durationPercentiles: DurationPercentiles;
-	/** Up to `CUE_SLOWEST_RUNS_LIMIT` finished runs, slowest first. */
+	/**
+	 * Up to `CUE_SLOWEST_RUNS_LIMIT` finished runs, slowest first. Days past the
+	 * history retention contribute only their own slowest few.
+	 */
 	slowestRuns: CueSlowRun[];
 	byPipeline: CueStatsByGroup[];
 	/** Keyed by PROVIDER id (agent type), not by agent: label it "provider". */
@@ -164,6 +177,7 @@ export interface CueStatsAggregation {
 	excludedTriggerTypes: string[];
 	/** Always 24 entries, hour 0..23 in local time. */
 	byHourOfDay: CueHourBucket[];
+	/** Runs still in the retained history only: the daily rollup keeps no chains. */
 	chains: CueChain[];
 	timeSeries: CueTimeBucket[];
 	/** 3600000 for day/week, 86400000 for month+ */

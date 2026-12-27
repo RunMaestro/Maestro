@@ -394,6 +394,8 @@ export interface WebClientMessage {
 	switchToAgent?: boolean;
 	/** open_file_tab only: `'queue'` adds audio/video to the player paused. */
 	mediaMode?: MediaOpenMode;
+	/** open_file_tab only: the markdown heading to land on, as text or slug. */
+	heading?: string;
 	[key: string]: unknown;
 }
 
@@ -653,12 +655,14 @@ export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
  * the current agent but still activates the new tab inside the target.
  * `background: true` changes nothing currently rendered anywhere, and wins when
  * both are given. `mediaMode: 'queue'` (`--queue`) adds audio/video to the
- * player's queue without starting playback.
+ * player's queue without starting playback. `heading` (`--heading`) lands the
+ * preview on that heading of a markdown file.
  */
 export interface OpenFileTabOptions {
 	background: boolean;
 	switchToAgent: boolean;
 	mediaMode: MediaOpenMode;
+	heading?: string;
 }
 export type OpenFileTabCallback = (
 	sessionId: string,
@@ -808,7 +812,9 @@ export type EnqueueCommandCallback = (
 	/** A Federation client's agent-only text for this turn (`TurnInput.agentContext`, `agentNotes`). */
 	agentText?: TurnAgentText,
 	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
-	entryId?: string
+	entryId?: string,
+	/** The computer the person sent it from (`TurnInput.originHost`). */
+	originHost?: string
 ) => Promise<EnqueueCommandResult>;
 /** A single queued item, mirrored from the renderer's executionQueue (`src/shared/queueSnapshot.ts`). */
 export type { QueuedItemSnapshot };
@@ -1003,6 +1009,8 @@ export interface OpenTerminalTabConfig {
 export interface OpenTerminalTabResult {
 	success: boolean;
 	tabId?: string;
+	/** Why no tab was opened, when the desktop knows. */
+	error?: string;
 }
 export type OpenTerminalTabCallback = (
 	sessionId: string,
@@ -1044,6 +1052,8 @@ export interface TerminalTabInfo {
 	state: string;
 	active: boolean;
 	startupCommand: string | null;
+	/** The computer its shell is on, by name; null until the shell has started once. */
+	computer: string | null;
 }
 export type ListTerminalTabsCallback = (sessionId?: string) => Promise<TerminalTabInfo[]>;
 
@@ -1773,10 +1783,11 @@ export type EditGroupChatQueuedItemCallback = (
 	text: string
 ) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
-/** Read, approve, cancel, or dismiss a chat's staged workflow run (`group_chat_workflow`). */
+/** Read, approve, cancel, dismiss, or edit a stage of a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
 	chatId: string,
-	action: GroupChatWorkflowAction
+	action: GroupChatWorkflowAction,
+	edit?: unknown
 ) => Promise<GroupChatWorkflowActionResult>;
 
 // =============================================================================

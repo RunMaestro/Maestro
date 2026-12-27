@@ -17,8 +17,7 @@ import {
 	runsOutsideComposer,
 	type MaestroBuiltinCommand,
 } from '../../shared/maestroBuiltinCommands';
-import { logger } from '../utils/logger';
-import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { announceTranscriptChanged } from './transcriptAnnounce';
 
 /** The tab a built-in runs for. */
 export interface BuiltinCommandTarget {
@@ -64,22 +63,4 @@ export function runMaestroBuiltinCommand(
 		() => announceTranscriptChanged(target)
 	);
 	return true;
-}
-
-/**
- * Tell this Maestro's Federation clients that `target`'s transcript grew outside a turn, so the
- * client that sent the command draws its rows now instead of at the tab's next turn. A client reads
- * the stored tab, so the store is flushed first.
- */
-function announceTranscriptChanged(target: BuiltinCommandTarget): void {
-	void flushSessionPersistenceNow()
-		.then(() =>
-			window.maestro?.process?.broadcastTranscriptChanged?.(target.sessionId, target.tabId)
-		)
-		.catch((error: unknown) => {
-			// The rows are written either way: a client that misses this reads them at the next turn.
-			logger.warn('[runMaestroBuiltinCommand] could not tell clients the tab changed', undefined, {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		});
 }

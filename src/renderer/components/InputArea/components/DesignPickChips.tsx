@@ -263,7 +263,9 @@ function DesignPickPopover({
 		onClose();
 	}, [saveNote, onClose]);
 
-	useModalLayer(MODAL_PRIORITIES.DESIGN_PICK_POPOVER, 'Design Mode pick', close);
+	useModalLayer(MODAL_PRIORITIES.DESIGN_PICK_POPOVER, 'Design Mode pick', close, {
+		containerRef: popoverRef,
+	});
 	// Mousedown, not click: a drag that selects text in the block and lets go
 	// outside the popover is not a click outside it.
 	useClickOutside([popoverRef, anchorRef], close);

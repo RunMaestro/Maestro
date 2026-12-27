@@ -26,6 +26,7 @@ import { isRateLimitErrorRow, terminalApiErrorTag } from './api-error-row';
 import { withEnvApiKeyHelper } from './api-key-helper';
 import { parseArgs, type ParsedArgs } from './args';
 import { diagnoseApiUsageBilling } from './billing-mode';
+import { LOGIN_EXPIRED_ERROR, loginExpiredMessage } from './login-expired';
 import { buildChildEnv } from './child-env';
 import { JsonEmitter, type EmitResultOptions } from './json-emitter';
 import { JsonlTailer, type ParseErrorPayload } from './jsonl-tailer';
@@ -111,6 +112,7 @@ import {
 	type PermissionToolDecision,
 } from './permission-tool';
 import { canonicalJson } from '../shared/canonicalJson';
+import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../shared/unapprovedToolCalls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
 	addToCostState,
@@ -121,7 +123,7 @@ import {
 import { TurnUsage, turnLimitStop, type TurnLimitStop } from './turn-usage';
 import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watcher';
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
-import { parseUsage } from './usage-parser';
+import { parseUsage, unauthenticatedStatus } from './usage-parser';
 import { VERSION } from './package-info';
 import { loadDialogRules } from './harness-rules';
 
@@ -211,6 +213,10 @@ const STATUS_RETRY_MAX_DELAY_MS = 1600;
 // Never start an attempt that cannot finish - a truncated attempt is a timeout
 // kill, which is strictly worse than giving up with a diagnosis.
 const STATUS_ATTEMPT_COST_MS = STATUS_INITIAL_WAIT_MS + STATUS_QUIET_DEBOUNCE_MS + 100;
+// How long the probe waits for the input editor. Past this no attempt fits, so the
+// probe names what is on screen (a dialog no rule answers, a slow boot) rather than
+// sit until the caller kills it.
+const STATUS_READY_TIMEOUT_MS = STATUS_RETRY_DEADLINE_MS - STATUS_ATTEMPT_COST_MS;
 // Floor for how long to wait for the new JSONL file to appear after a
 // fresh-session spawn. This is only a FLOOR: the actual discovery window is
 // raised to the caller's `--max-wait` budget (see the fresh-session path
@@ -449,11 +455,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const dialogRules = loadDialogRules(binPath);
 	emitter.setHarnessRulesSerial(dialogRules.serial);
 	const childEnv = buildChildEnv();
-	// Steering has to READ the screen before it types (see TuiDriver.inject), and
-	// the check needs a replayed grid, which only the raw stream can produce - the
-	// ANSI-stripped rolling buffer cannot show the editor box's structure. Run mode
-	// otherwise leaves this off, so it is enabled exactly when a steering socket was
-	// named rather than unconditionally: the capture is bounded but not free.
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	// Every budget below (ready, first byte, silence) is measured in awake time:
 	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
@@ -544,7 +545,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		cwd,
 		env: childEnv,
 		// A slash command's Enter retries need the screen as proof (see
-		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
+		// SLASH_RETRY_QUIET_MS), and so does answering a permission prompt.
 		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt) || refusePermissionPrompts,
 		refusePermissionPrompts,
 		answerPermissionPrompt,
@@ -555,13 +556,13 @@ async function runMode(args: ParsedArgs): Promise<never> {
 
 	// A turn on API Usage Billing still completes, so nothing downstream would
 	// ever notice it billed per-token credit instead of plan quota. Say so on
-	// stderr, unless the environment asked for API billing on purpose.
+	// stderr, unless the environment asked for API billing on purpose. Said when the
+	// turn ends, once it has spent something (emitFinalResult): a logged-out claude
+	// shows the same header, and the turn it then refuses bills nothing.
+	let apiBillingReason: string | null = null;
 	driver.on('api-billing', () => {
 		const diagnosis = diagnoseApiUsageBilling(childEnv, configDir);
-		if (diagnosis.expected) return;
-		process.stderr.write(
-			`maestro-p: warning: ${diagnosis.reason} This turn is billed as per-token API credit, not plan quota.\n`
-		);
+		if (!diagnosis.expected) apiBillingReason = diagnosis.reason;
 	});
 
 	// When the driver carried a resumed conversation to the signed-in account (see
@@ -910,6 +911,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			// tracker when it wrote one, otherwise this turn's main thread priced
 			// from the rate table and added to the tracker the turn started from.
 			const estimate = turnUsage.estimatedModelUsage();
+			if (apiBillingReason !== null && Object.keys(estimate).length > 0) {
+				process.stderr.write(
+					`maestro-p: warning: ${apiBillingReason} This turn is billed as per-token API credit, not plan quota.\n`
+				);
+			}
 			const reported =
 				costState ??
 				(Object.keys(estimate).length > 0 ? addToCostState(costBaseline, estimate) : null);
@@ -1519,18 +1525,25 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			screen: driver.getFailureScreen(),
 		});
 	});
-	driver.on('startup-dialog-blocked', (option: string) => {
+	driver.on('startup-dialog-blocked', (option: string | null) => {
 		if (finalized) return;
 		const screen = driver.getFailureScreen();
 		process.stderr.write(formatScreenTailReport(startupDialogBlockedMessage(option), screen));
 		finalize({ isError: true, error: 'startup_dialog_blocked', exitCode: 11, screen });
 	});
+	// Ends the turn as claude's own `authentication_failed` row does (exit 8, claude's
+	// wording), so both ways an ended login shows reach the caller as one failure.
+	driver.on('login-expired', () => {
+		if (finalized) return;
+		process.stderr.write(`maestro-p: ${loginExpiredMessage(configDir)}\n`);
+		finalize({ isError: true, error: LOGIN_EXPIRED_ERROR, exitCode: 8 });
+	});
 	driver.on('ready-timeout', () => {
 		if (finalized) return;
-		// Distinct from 'tui_exited': the PTY is still alive, but the
-		// startup handshake (READY_REGEX or blind taps) never cleared
-		// whatever modal the TUI is parked on. finalize() drives quit()
-		// which will SIGTERM the PTY if it doesn't /quit gracefully.
+		// Distinct from 'tui_exited': the PTY is still alive, but the input
+		// editor never showed - a slow boot, or a dialog no rule answers.
+		// finalize() drives quit(), which before `ready` types nothing and
+		// terminates the TUI.
 		// Dump the screen first: a still-painting boot and a stuck modal look
 		// different, and the screen is gone once finalize() quits the TUI.
 		process.stderr.write(
@@ -1559,7 +1572,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		process.stderr.write(
 			permissionTool
 				? `maestro-p: refused a permission prompt mid-turn, as the permission prompt tool decided: ${heading}\n`
-				: `maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+				: `${UNAPPROVED_PROMPT_STDERR_PREFIX}${heading}\n`
 		);
 	});
 	driver.on('permission-approved', (heading: string, callId?: string) => {
@@ -1837,6 +1850,7 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 		// 'line' events: heavier panels paint via cursor-addressing with no line
 		// feeds, so the 'line' stream is empty and the content would be lost.
 		captureScreen: true,
+		readyTimeoutMs: STATUS_READY_TIMEOUT_MS,
 	});
 
 	const lines: string[] = [];
@@ -1858,11 +1872,31 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	});
 
 	let statusFinalized = false;
-	driver.on('startup-dialog-blocked', (option: string) => {
+	driver.on('startup-dialog-blocked', (option: string | null) => {
 		if (statusFinalized) return;
 		statusFinalized = true;
 		process.stderr.write(
 			formatScreenTailReport(startupDialogBlockedMessage(option), driver.getFailureScreen())
+		);
+		driver.kill('SIGTERM');
+		process.exit(1);
+	});
+	driver.on('login-expired', () => {
+		if (statusFinalized) return;
+		statusFinalized = true;
+		process.stderr.write(`maestro-p: ${loginExpiredMessage(configDir)}\n`);
+		// The reading a logged-out /usage panel gives, without waiting for the panel.
+		new JsonEmitter().emitStatus(unauthenticatedStatus(new Date().toISOString(), configDir));
+		void driver.quit().finally(() => process.exit(0));
+	});
+	driver.on('ready-timeout', () => {
+		if (statusFinalized) return;
+		statusFinalized = true;
+		process.stderr.write(
+			formatScreenTailReport(
+				readyTimeoutMessage(Math.round(STATUS_READY_TIMEOUT_MS / 1000)),
+				driver.getFailureScreen()
+			)
 		);
 		driver.kill('SIGTERM');
 		process.exit(1);

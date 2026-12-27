@@ -385,6 +385,45 @@ export function mergeEntriesById(base: HistoryEntry[], incoming: HistoryEntry[])
 	return sortEntriesByTimestamp(merged);
 }
 
+/**
+ * The entries of `incoming` that `existing` has no id of, each once and oldest first: the lines to
+ * append to an agent's own file when History comes home from another host.
+ */
+export function missingHistoryEntries(
+	existing: ReadonlyArray<Pick<HistoryEntry, 'id'>>,
+	incoming: readonly HistoryEntry[]
+): HistoryEntry[] {
+	const known = new Set(existing.map((entry) => entry.id));
+	const missing = incoming.filter((entry) => {
+		if (known.has(entry.id)) return false;
+		known.add(entry.id);
+		return true;
+	});
+	return missing.sort((a, b) => a.timestamp - b.timestamp);
+}
+
+/**
+ * A hosted agent's History before this machine's Cue runs join it: what its host serves, and what
+ * this machine recorded for the local records that point at it, from before the move and since. An
+ * entry the host recorded wins over a copy here (a kept host copy); one that is here and also in
+ * the project's shared History is taken from here, where Validate edits it. A local entry takes the
+ * host agent's id, so the panel opens its conversation on the host, where the tab now is. A Cue row
+ * keeps the local id its runs are stored under.
+ */
+export function withLocalHistoryOfHosted(
+	hostEntries: HistoryEntry[],
+	localEntries: readonly HistoryEntry[],
+	hostAgentId: string
+): HistoryEntry[] {
+	if (localEntries.length === 0) return hostEntries;
+	const own = hostEntries.filter((entry) => entry.sessionId === hostAgentId);
+	const shared = hostEntries.filter((entry) => entry.sessionId !== hostAgentId);
+	const local = localEntries.map((entry) =>
+		entry.type === 'CUE' ? entry : { ...entry, sessionId: hostAgentId }
+	);
+	return mergeEntriesById(mergeEntriesById(own, local), shared);
+}
+
 /** The host key of an entry with no `hostname` (one written on this machine). */
 export const LOCAL_HOST_AGG_KEY = '__local__';
 

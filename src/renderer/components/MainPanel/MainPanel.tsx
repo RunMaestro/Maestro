@@ -27,6 +27,7 @@ import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../../hooks/agent/useAgentModelEffortOptions';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
@@ -59,6 +60,7 @@ import {
 	groupFocusFields,
 } from '../../utils/tabHelpers';
 import { useStuckTabSignature } from '../../stores/retryStore';
+import { useTabRetrying } from '../../hooks/agent/useTabRetrying';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { MAIN_PANEL_MIN_WIDTH } from '../../utils/sidePanelFit';
 import { useModalStore } from '../../stores/modalStore';
@@ -443,6 +445,7 @@ export const MainPanel = React.memo(
 		// Prefer local derivation from the full session (includes live usage/cost).
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
 		const activeTabError = activeTab?.agentError;
+		const activeTabRetrying = useTabRetrying(activeSession?.id ?? '', activeTab?.id ?? '');
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -598,10 +601,12 @@ export const MainPanel = React.memo(
 		);
 
 		// Resolved current model/effort: tab override > session override > agent config > empty
-		const { model: resolvedModel, effort: resolvedEffort } = resolveModelEffort(
-			activeTab,
-			activeSession,
-			{ defaultModel: agentDefaultModel, defaultEffort: agentDefaultEffort }
+		const { model: resolvedModel, effort: resolvedEffort } = shownModelEffort(
+			activeSession?.toolType,
+			resolveModelEffort(activeTab, activeSession, {
+				defaultModel: agentDefaultModel,
+				defaultEffort: agentDefaultEffort,
+			})
 		);
 
 		const pillDaybreak = useCodexDaybreak(
@@ -1531,6 +1536,7 @@ export const MainPanel = React.memo(
 									<AgentErrorBanner
 										error={activeTabError}
 										theme={theme}
+										retrying={activeTabRetrying}
 										onShowDetails={
 											props.onShowAgentErrorModal
 												? () => props.onShowAgentErrorModal?.()

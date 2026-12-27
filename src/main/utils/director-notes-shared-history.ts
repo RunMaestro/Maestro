@@ -37,6 +37,7 @@ import * as fs from 'fs/promises';
 import { app } from 'electron';
 import { logger } from './logger';
 import { captureException } from './sentry';
+import { getHistoryManager } from '../history-manager';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { getSshRemoteById } from '../stores/getters';
@@ -45,9 +46,14 @@ import {
 	readRemoteEntriesLocal,
 	readRemoteEntriesSsh,
 } from '../shared-history-manager';
-import { resolveHistoryEntryLimit } from '../../shared/history';
+import {
+	mergeEntriesById,
+	missingHistoryEntries,
+	resolveHistoryEntryLimit,
+} from '../../shared/history';
 import { sharesHistoryInProject } from '../../shared/historySharing';
 import type { HistoryEntry } from '../../shared/types';
+import { collectHostedHistory } from './director-notes-hosted-history';
 
 const LOG_CONTEXT = '[DirectorNotes:SharedHistory]';
 
@@ -180,6 +186,14 @@ export function sharedEntryAgentName(entry: HistoryEntry): string {
 	return `${base} (${host})`;
 }
 
+/** Live agents only: a dormant Pianola (flag off) contributes nothing. */
+function readLiveAgents() {
+	return filterLiveAgents(
+		getSessionsStore().get('sessions', []),
+		getSettingsStore().get('encoreFeatures')
+	);
+}
+
 /**
  * Resolve the distinct shared-history locations implied by the stored agents.
  *
@@ -192,11 +206,7 @@ export function sharedEntryAgentName(entry: HistoryEntry): string {
  * SSH'd INTO this machine writes its mirror.
  */
 function collectScopes(): SharedHistoryScope[] {
-	// Live agents only: a dormant Pianola (flag off) contributes no location.
-	const storedSessions = filterLiveAgents(
-		getSessionsStore().get('sessions', []),
-		getSettingsStore().get('encoreFeatures')
-	);
+	const storedSessions = readLiveAgents();
 	const scopes = new Map<string, SharedHistoryScope>();
 
 	for (const session of storedSessions) {
@@ -349,13 +359,43 @@ export async function materializeSharedHistoryFile(
 }
 
 /**
+ * What the hosts of this machine's hosted agents recorded and the agents' files here do not have.
+ * Each entry names its agent: the agent may have no file in the synopsis manifest to look it up in.
+ */
+async function collectHostedEntriesForSynopsis(): Promise<{
+	entries: HistoryEntry[];
+	hosts: string[];
+}> {
+	const hosted = await collectHostedHistory(
+		readLiveAgents() as unknown as Array<Record<string, unknown>>
+	);
+	const perAgent = await Promise.all(
+		hosted.map(async ({ agentId, agentName, entries, shared }) => {
+			const local = await getHistoryManager().getEntries(agentId);
+			const own = missingHistoryEntries(local, entries);
+			return [...own.map((entry) => ({ ...entry, agentName })), ...shared];
+		})
+	);
+	return {
+		entries: perAgent.flat(),
+		hosts: hosted.filter((_, i) => perAgent[i].length > 0).map(({ peer }) => peer),
+	};
+}
+
+/**
  * Collect and materialize in one call - what both synopsis callers (desktop IPC
- * and the web/CLI callback) need.
+ * and the web/CLI callback) need. Hosted agents' turns go in the same file: they
+ * too are work recorded on another machine, with no file here to list.
  */
 export async function prepareSharedHistoryForSynopsis(
 	cutoffTime: number
 ): Promise<SharedHistoryManifestEntry | null> {
-	const collection = await collectSharedHistoryEntries();
-	if (collection.entries.length === 0) return null;
-	return materializeSharedHistoryFile(collection.entries, cutoffTime, collection.hosts);
+	const [collection, hosted] = await Promise.all([
+		collectSharedHistoryEntries(),
+		collectHostedEntriesForSynopsis(),
+	]);
+	const entries = mergeEntriesById(collection.entries, hosted.entries);
+	if (entries.length === 0) return null;
+	const hosts = Array.from(new Set([...collection.hosts, ...hosted.hosts])).sort();
+	return materializeSharedHistoryFile(entries, cutoffTime, hosts);
 }

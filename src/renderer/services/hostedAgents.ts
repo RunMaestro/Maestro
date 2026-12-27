@@ -209,7 +209,9 @@ export function buildHostedAgentSession(
 			peer: peer.peerId,
 			agentId: agent.id,
 			at: Date.now(),
-			...(station ? { stationRemoteId: peer.remoteId } : { hostRemoteId: peer.remoteId }),
+			...(station
+				? { stationRemoteId: peer.remoteId }
+				: { hostRemoteId: peer.remoteId, added: true as const }),
 		},
 		...(!paired ? { sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId } } : {}),
 		claudeInteractive: newAgentClaudeInteractive(toolType),

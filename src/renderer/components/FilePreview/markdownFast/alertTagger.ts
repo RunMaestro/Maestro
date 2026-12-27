@@ -1,23 +1,22 @@
 import type { ParserInstance, ParserToken } from './parser';
-import { ALERT_LABELS, alertIconMarkup } from '../../Markdown/alertMeta';
-import { ALERT_MARKER_RE, ALERT_TITLE_CLASS, type AlertType } from '../../Markdown/remarkAlert';
+import { alertIconMarkup } from '../../Markdown/alertMeta';
+import { ALERT_TITLE_CLASS, parseAlertMarker } from '../../Markdown/remarkAlert';
 
 /**
  * Fast-tier counterpart to `remarkAlert`: turns a blockquote whose first line is
- * `[!NOTE]` (or TIP, IMPORTANT, WARNING, CAUTION) into a styled callout.
+ * `[!label]` into a styled callout.
  *
  * The Rich path tags the blockquote with a class and lets `<AlertCallout>` draw
  * the header. The Fast path has no React - it renders markdown-it tokens to HTML
  * strings - so it tags the same class AND injects the header markup as an
- * `html_block` token. Labels and icon geometry come from the shared
- * `alertMeta` module, so the two tiers cannot drift.
+ * `html_block` token. Icon geometry comes from the shared `alertMeta` module and
+ * matching from `parseAlertMarker`, so the two tiers cannot drift.
  *
  * Colors stay out of here: the header uses `currentColor` and the generated
  * stylesheet (`proseStyles.ts`) supplies the per-type accent, which keeps this
  * transform pure and theme-independent so `buildBlocks` stays cacheable.
  *
- * Matching is shared with `remarkAlert` (`ALERT_MARKER_RE`): text after the marker
- * on the same line is the title and replaces the default label.
+ * Text after the marker on the same line is the title and replaces the label.
  */
 
 /**
@@ -47,14 +46,14 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 		const inline = tokens[i + 2];
 		if (!inline || inline.type !== 'inline') continue;
 
-		const match = inline.content.match(ALERT_MARKER_RE);
-		if (!match) continue;
-
-		const type = match[1].toLowerCase() as AlertType;
 		const children = inline.children ?? [];
 		if (children[0]?.type !== 'text') continue;
 
-		children[0].content = children[0].content.slice(match[0].length);
+		const marker = parseAlertMarker(children[0].content);
+		if (!marker) continue;
+		const { type } = marker;
+
+		children[0].content = children[0].content.slice(marker.length);
 		const lineBreak = firstLineBreak(children);
 		const title = (lineBreak < 0 ? children : children.slice(0, lineBreak)).filter(
 			(child) => child.type !== 'text' || child.content
@@ -79,19 +78,22 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 			return token;
 		};
 
-		const headerStart = `<div class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>`;
-		const headerEnd = '</span></div>';
-		const header: ParserToken[] = [];
-		if (title.length) {
-			// The title stays an inline token so later passes (file links) see it.
-			const titleInline = new TokenCtor('inline', '', 0);
-			titleInline.children = title;
-			titleInline.content = title.map((child) => child.content).join('');
-			titleInline.level = open.level + 1;
-			header.push(htmlToken(headerStart), titleInline, htmlToken(headerEnd));
-		} else {
-			header.push(htmlToken(`${headerStart}${ALERT_LABELS[type]}${headerEnd}`));
+		// The title stays an inline token so later passes (file links) see it, and so
+		// the renderer escapes a label that contains HTML.
+		if (!title.length) {
+			const labelText = new TokenCtor('text', '', 0);
+			labelText.content = marker.label;
+			title.push(labelText);
 		}
+		const titleInline = new TokenCtor('inline', '', 0);
+		titleInline.children = title;
+		titleInline.content = title.map((child) => child.content).join('');
+		titleInline.level = open.level + 1;
+		const header = [
+			htmlToken(`<div class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>`),
+			titleInline,
+			htmlToken('</span></div>'),
+		];
 
 		// An empty paragraph would render as a blank line under the header.
 		if (body.length) {

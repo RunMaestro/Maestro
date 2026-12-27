@@ -174,6 +174,12 @@ export function createMockMaestro() {
 			onWorktreeDiscovered: vi.fn().mockReturnValue(() => {}),
 			onWorktreeRemoved: vi.fn().mockReturnValue(() => {}),
 			removeWorktree: vi.fn().mockResolvedValue({ success: true }),
+			worktreeRemovalStatus: vi.fn().mockResolvedValue({
+				isLinkedWorktree: true,
+				branch: 'main',
+				uncommittedChanges: 0,
+				unmergedCommits: 0,
+			}),
 			info: vi.fn().mockResolvedValue({
 				branch: 'main',
 				remote: '',
@@ -297,6 +303,8 @@ export function createMockMaestro() {
 				.mockResolvedValue({ claudeConfigDirs: [], codexHomes: [], grokHomes: [] }),
 			refreshClaudeUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 			refreshCodexUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
+			getAntigravityUsageSnapshots: vi.fn().mockResolvedValue({}),
+			refreshAntigravityUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 		},
 		fonts: {
 			detect: vi.fn().mockResolvedValue([]),
@@ -754,12 +762,20 @@ export function createMockMaestro() {
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
 			getStartedAt: vi.fn().mockResolvedValue(Date.now() - 90 * 60 * 1000),
+			// Blank: no message is stamped with a sender unless a test names this computer.
+			getHostName: vi.fn().mockResolvedValue(''),
 			onSystemResume: vi.fn().mockReturnValue(() => {}),
 			onBrowserTabShortcutKey: vi.fn().mockReturnValue(() => {}),
 		},
 		wakatime: {
 			checkCli: vi.fn().mockResolvedValue({ available: false }),
 			validateApiKey: vi.fn().mockResolvedValue({ valid: false }),
+		},
+		agentModals: {
+			list: vi.fn().mockResolvedValue([]),
+			respond: vi.fn().mockResolvedValue({ success: true }),
+			onChanged: vi.fn().mockReturnValue(() => {}),
+			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),
 		},
 		curtains: {
 			getState: vi.fn().mockResolvedValue({ closed: false, changedAt: null }),
@@ -881,6 +897,10 @@ export function createMockMaestro() {
 			// The render cache misses by default, so a block runs its query as before.
 			renderCacheGet: vi.fn().mockResolvedValue(null),
 			renderCachePut: vi.fn().mockResolvedValue(true),
+			// A kept output is current unless a test says the vault changed.
+			renderCacheCheck: vi.fn().mockResolvedValue(1),
+			onRefreshNote: vi.fn(() => () => {}),
+			sendRefreshNoteResult: vi.fn(),
 			jsSnapshot: vi.fn(() => new Promise(() => {})),
 			readInRoot: vi.fn(() => new Promise(() => {})),
 			jsRoot: vi.fn(() => new Promise(() => {})),
@@ -1017,6 +1037,9 @@ export function createMockMaestro() {
 			historyUpdate: vi.fn().mockResolvedValue(false),
 			reconnect: vi.fn().mockResolvedValue({ ok: false }),
 			act: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
+			turnStart: vi.fn().mockResolvedValue(undefined),
+			turnWait: vi.fn().mockResolvedValue({ status: 'unknown' }),
+			turnCancel: vi.fn().mockResolvedValue(false),
 			lift: vi.fn().mockResolvedValue({ ok: false }),
 			unlift: vi.fn().mockResolvedValue({ ok: false }),
 			comeHome: vi.fn().mockResolvedValue({ moved: [], failed: [], skipped: [] }),

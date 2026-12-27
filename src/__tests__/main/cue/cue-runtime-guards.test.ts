@@ -473,13 +473,13 @@ describe('CB-03-02: CueRuntimeGuards & CueRunManager enforcement (F-05, PM-08)',
 });
 
 describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waivers', () => {
-	function makeCappedManager(guards: CueRuntimeGuards, hits: string[]) {
+	function makeCappedManager(guards: CueRuntimeGuards, holds: string[]) {
 		const started: string[] = [];
 		const manager = createCueRunManager({
 			getSessions: () => [{ id: 's1', name: 'Session 1' }],
 			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 5, max_cost_usd_per_day: 1 }),
 			runtimeGuards: guards,
-			onRuntimeGuardHit: (hit) => hits.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onQueuedGuardHold: (hit) => holds.push(`${hit.guardKind}:${hit.subscriptionName}`),
 			onCueRun: vi.fn(async (req) => {
 				started.push(req.subscriptionName);
 				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
@@ -494,8 +494,8 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 	it('admits a shell command run past the USD cap but still blocks prompt and cli runs', async () => {
 		const guards = new CueRuntimeGuards();
 		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
-		const hits: string[] = [];
-		const { manager, started } = makeCappedManager(guards, hits);
+		const holds: string[] = [];
+		const { manager, started } = makeCappedManager(guards, holds);
 		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
 
 		manager.execute('s1', '', ev(), 'shell-poll', undefined, 0, undefined, 'command', {
@@ -510,10 +510,10 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 
 		await manager.whenIdle();
 		expect(started).toEqual(['shell-poll']);
-		expect(hits).toEqual(['cost_cap:agent-prompt', 'cost_cap:cli-send']);
+		expect(holds).toEqual(['cost_cap:agent-prompt', 'cost_cap:cli-send']);
 	});
 
-	it('skips a heartbeat tick the rate limit or the breaker refuses, and still asks for a manual run or another trigger', async () => {
+	it('skips a heartbeat tick a limit refuses, holds a manual run or another trigger, and never asks', async () => {
 		const guards = new CueRuntimeGuards();
 		const hits: string[] = [];
 		const holds: string[] = [];
@@ -543,25 +543,73 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 		// The engine is still told, so a waiver granted for the cap lifts it.
 		expect(holds).toEqual(['rate_limit:poll']);
 
-		// A person asking for a run gets the approval, not a silent skip.
-		expect(manager.execute('s1', 'p', tick({ manual: true }), 'poll')).toBe(false);
-		expect(hits).toEqual(['rate_limit:poll']);
+		// A person asking for a run gets the run when the window opens, not a skip.
+		expect(manager.execute('s1', 'p', tick({ manual: true }), 'poll')).toBe(true);
+		expect(manager.getQueueStatus().get('s1')).toBe(1);
 
-		// A file change is not replaced by a later tick, so it keeps the approval too.
+		// A file change is not replaced by a later tick, so it is held too.
 		const change = () => createCueEvent('file.changed', 'watch', {});
 		expect(manager.execute('s1', 'p', change(), 'watch')).toBe(true);
 		await manager.whenIdle();
-		expect(manager.execute('s1', 'p', change(), 'watch')).toBe(false);
-		expect(hits).toEqual(['rate_limit:poll', 'rate_limit:watch']);
+		expect(manager.execute('s1', 'p', change(), 'watch')).toBe(true);
+		expect(manager.getQueueStatus().get('s1')).toBe(2);
 
 		// An open breaker skips the tick the same way, with nothing to look up.
 		guards.recordRunOutcome('s1\u0000flaky', 'failed', { failureThreshold: 1 });
 		expect(manager.execute('s1', 'p', createCueEvent('time.heartbeat', 'flaky', {}), 'flaky')).toBe(
 			false
 		);
-		expect(hits).toEqual(['rate_limit:poll', 'rate_limit:watch']);
-		expect(holds).toEqual(['rate_limit:poll']);
+		expect(manager.getQueueStatus().get('s1')).toBe(2);
+		expect(hits).toEqual([]);
 		expect(started).toEqual(['poll', 'watch']);
+		manager.stopAll();
+	});
+
+	it('skips new events for a held subscription when the queue is full, without evicting work', async () => {
+		const guards = new CueRuntimeGuards();
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		const onQueueOverflow = vi.fn();
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 1, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+			onQueueOverflow,
+		});
+		const change = () => createCueEvent('file.changed', 'watch', {});
+		expect(manager.execute('s1', 'first', change(), 'watch')).toBe(true);
+		expect(manager.execute('s1', 'second', change(), 'watch')).toBe(false);
+		expect(manager.getQueueStatus().get('s1')).toBe(1);
+		expect(onQueueOverflow).not.toHaveBeenCalled();
+		manager.stopAll();
+	});
+
+	it('refuses a run at once where nobody can wait for it (headless), a spent budget included', () => {
+		const guards = new CueRuntimeGuards();
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		const hits: string[] = [];
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 5, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			failClosedOnTimedGuards: true,
+			onRuntimeGuardHit: (hit) => hits.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		expect(manager.execute('s1', 'p', createCueEvent('file.changed', 'watch', {}), 'watch')).toBe(
+			false
+		);
+		expect(manager.execute('s1', 'p', createCueEvent('time.heartbeat', 'poll', {}), 'poll')).toBe(
+			false
+		);
+		expect(hits).toEqual(['cost_cap:watch', 'cost_cap:poll']);
+		expect(manager.getQueueStatus().size).toBe(0);
 	});
 
 	it('a waiver lift admits the lifted subscription only, and revoking the waiver ends it', async () => {
@@ -572,21 +620,21 @@ describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waive
 			waiverId: 'w-1',
 			expiresAt: Date.now() + 60_000,
 		});
-		const hits: string[] = [];
-		const { manager, started } = makeCappedManager(guards, hits);
+		const holds: string[] = [];
+		const { manager, started } = makeCappedManager(guards, holds);
 		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
 
 		manager.execute('s1', 'go', ev(), 'lifted');
 		manager.execute('s1', 'go', ev(), 'other');
 		await manager.whenIdle();
 		expect(started).toEqual(['lifted']);
-		expect(hits).toEqual(['cost_cap:other']);
+		expect(holds).toEqual(['cost_cap:other']);
 
 		waiverActive = false;
 		manager.execute('s1', 'go', ev(), 'lifted');
 		await manager.whenIdle();
 		expect(started).toEqual(['lifted']);
-		expect(hits).toEqual(['cost_cap:other', 'cost_cap:lifted']);
+		expect(holds).toEqual(['cost_cap:other', 'cost_cap:lifted']);
 	});
 
 	it('a queued entry held on the cap reports the hold, and a lift admits it on the next drain', async () => {
@@ -3035,7 +3083,7 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 				onLog: vi.fn(),
 				onRunCompleted: vi.fn(),
 				onRunStopped: vi.fn(),
-				onRuntimeGuardHit: explicitHit,
+				onQueuedGuardHold: explicitHit,
 			});
 			expect(explicitMgr.execute('s1', 'p', ev, 'explicit-budget')).toBe(false);
 			expect(explicitHit).toHaveBeenCalledWith(

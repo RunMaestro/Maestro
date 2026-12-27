@@ -5,8 +5,8 @@
  * the only thing that can say how long a turn ran or what it burned. These
  * cases pin the properties that keep the answer attributable: parallel
  * participants stay separate, a turn nobody started reports nothing rather
- * than a fabricated zero, and a respawn does not inherit the abandoned turn's
- * tokens.
+ * than a fabricated zero, and a turn that replaces an unclaimed one takes over
+ * its spend.
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
@@ -21,6 +21,7 @@ import {
 	finishGroupChatTurn,
 	resolveGroupChatTurnKey,
 	getGroupChatTurnCount,
+	getGroupChatTurnAgentType,
 	resetGroupChatTurnMetricsForTests,
 } from '../../../main/group-chat/group-chat-turn-metrics';
 import type { UsageStats } from '../../../shared/types';
@@ -90,6 +91,40 @@ describe('group-chat-turn-metrics', () => {
 		expect(metrics.cost).toBeCloseTo(0.5);
 	});
 
+	it('prices a turn whose provider reports no cost, and marks it estimated', () => {
+		const session = `group-chat-${CHAT}-participant-Codex-1`;
+		beginGroupChatTurn(session, { toolType: 'codex' });
+		recordGroupChatTurnUsage(
+			session,
+			usage({ inputTokens: 1_000_000, cacheReadInputTokens: 900_000, outputTokens: 10_000 })
+		);
+
+		const metrics = finishGroupChatTurn(CHAT, 'Codex');
+		// Codex counts cache reads inside input, so they are not added again.
+		expect(metrics.tokenCount).toBe(1_010_000);
+		expect(metrics.cost).toBeGreaterThan(0);
+		expect(metrics.costEstimated).toBe(true);
+	});
+
+	it('keeps a provider-reported cost as is', () => {
+		const session = `group-chat-${CHAT}-participant-rc-1`;
+		beginGroupChatTurn(session, { toolType: 'claude-code' });
+		recordGroupChatTurnUsage(session, usage({ inputTokens: 100, totalCostUsd: 0.25 }));
+
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.cost).toBeCloseTo(0.25);
+		expect(metrics.costEstimated).toBeUndefined();
+	});
+
+	it('names the provider only for the turn in flight', () => {
+		const session = `group-chat-${CHAT}-participant-Codex-1`;
+		expect(getGroupChatTurnAgentType(session)).toBeUndefined();
+		beginGroupChatTurn(session, { toolType: 'codex' });
+		expect(getGroupChatTurnAgentType(session)).toBe('codex');
+		finishGroupChatTurn(CHAT, 'Codex');
+		expect(getGroupChatTurnAgentType(session)).toBeUndefined();
+	});
+
 	it('keeps parallel participants apart', () => {
 		beginGroupChatTurn(`group-chat-${CHAT}-participant-rc-1`);
 		beginGroupChatTurn(`group-chat-${CHAT}-participant-Maestro-2`);
@@ -113,17 +148,75 @@ describe('group-chat-turn-metrics', () => {
 		expect(metrics.cost).toBeUndefined();
 	});
 
-	it('does not carry an abandoned turn usage into its respawn', () => {
-		const first = `group-chat-${CHAT}-participant-rc-1`;
-		beginGroupChatTurn(first);
-		recordGroupChatTurnUsage(first, usage({ inputTokens: 900 }));
+	it('carries the spend of every unclaimed turn into the one that replaces it, but not its time', () => {
+		const turns = ['1', 'recovery-2', 'recovery-3'].map(
+			(suffix) => `group-chat-${CHAT}-participant-rc-${suffix}`
+		);
+		for (const [index, session] of turns.entries()) {
+			beginGroupChatTurn(session, { toolType: 'claude-code' });
+			recordGroupChatTurnUsage(
+				session,
+				usage({ inputTokens: [900, 90, 5][index], totalCostUsd: 0.25 })
+			);
+			vi.advanceTimersByTime(10_000);
+		}
 
-		const recovery = `group-chat-${CHAT}-participant-rc-recovery-2`;
-		beginGroupChatTurn(recovery);
-		recordGroupChatTurnUsage(recovery, usage({ inputTokens: 5 }));
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.tokenCount).toBe(995);
+		expect(metrics.cost).toBeCloseTo(0.75);
+		expect(metrics.elapsedTimeMs).toBe(10_000);
 
-		expect(finishGroupChatTurn(CHAT, 'rc').tokenCount).toBe(5);
+		// Claimed once: the next turn starts from nothing.
+		beginGroupChatTurn(`group-chat-${CHAT}-participant-rc-4`);
+		expect(finishGroupChatTurn(CHAT, 'rc').tokenCount).toBeUndefined();
 	});
+
+	it('prices a replaced turn for the agent that ran it', () => {
+		const first = `group-chat-${CHAT}-participant-rc-1`;
+		beginGroupChatTurn(first, { toolType: 'codex' });
+		// Codex counts cache reads inside input, so they are not added again.
+		recordGroupChatTurnUsage(
+			first,
+			usage({ inputTokens: 1_000_000, cacheReadInputTokens: 900_000 })
+		);
+
+		const second = `group-chat-${CHAT}-participant-rc-2`;
+		beginGroupChatTurn(second, { toolType: 'claude-code' });
+		recordGroupChatTurnUsage(second, usage({ inputTokens: 100, totalCostUsd: 0.25 }));
+
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.tokenCount).toBe(1_000_100);
+		expect(metrics.cost).toBeGreaterThan(0.25);
+		expect(metrics.costEstimated).toBe(true);
+	});
+
+	it.each(['replaced', 'replacing'] as const)(
+		'leaves the cost blank when the %s turn has an unknown charge, and keeps all tokens',
+		(unknownTurn) => {
+			for (const turn of ['replaced', 'replacing'] as const) {
+				const session = `group-chat-${CHAT}-participant-Grok-${turn === 'replaced' ? 1 : 2}`;
+				beginGroupChatTurn(session, { toolType: 'grok' });
+				recordGroupChatTurnUsage(session, {
+					...usage({ inputTokens: 100, totalCostUsd: 0.25 }),
+					...(turn === unknownTurn
+						? {
+								accounting: {
+									source: 'runtime-stream',
+									scope: 'turn',
+									reporting: 'delta',
+									cost: { status: 'unknown' },
+								},
+							}
+						: {}),
+				});
+			}
+
+			const metrics = finishGroupChatTurn(CHAT, 'Grok');
+			expect(metrics.tokenCount).toBe(200);
+			expect(metrics.cost).toBeUndefined();
+			expect(metrics.costEstimated).toBeUndefined();
+		}
+	);
 
 	it('ignores a late event from an abandoned session', () => {
 		const first = `group-chat-${CHAT}-participant-rc-1`;
@@ -140,6 +233,36 @@ describe('group-chat-turn-metrics', () => {
 
 		finishGroupChatTurn(CHAT, 'rc');
 		expect(getGroupChatTurnCount()).toBe(0);
+	});
+
+	it('leaves the cost blank when its provider calls the charge unknown, and keeps the tokens', () => {
+		const session = `group-chat-${CHAT}-participant-Grok-1`;
+		beginGroupChatTurn(session, { toolType: 'grok' });
+		recordGroupChatTurnUsage(session, {
+			...usage({ inputTokens: 1_000_000, totalCostUsd: 0.000001 }),
+			accounting: {
+				source: 'runtime-stream',
+				scope: 'turn',
+				reporting: 'delta',
+				cost: { status: 'unknown' },
+			},
+		});
+
+		const metrics = finishGroupChatTurn(CHAT, 'Grok');
+		expect(metrics.tokenCount).toBe(1_000_000);
+		expect(metrics.cost).toBeUndefined();
+		expect(metrics.costEstimated).toBeUndefined();
+	});
+
+	it('does not price a turn whose agent is unknown', () => {
+		const session = `group-chat-${CHAT}-participant-rc-1`;
+		beginGroupChatTurn(session);
+		recordGroupChatTurnUsage(session, usage({ inputTokens: 1_000_000 }));
+
+		const metrics = finishGroupChatTurn(CHAT, 'rc');
+		expect(metrics.tokenCount).toBe(1_000_000);
+		expect(metrics.cost).toBeUndefined();
+		expect(metrics.costEstimated).toBeUndefined();
 	});
 
 	it('ignores sessions that are not group chat turns', () => {

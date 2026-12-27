@@ -136,6 +136,7 @@ export function CrewDiffAttributionPill({
 }: CrewDiffAttributionPillProps) {
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
+	const popoverRef = useRef<HTMLDivElement>(null);
 	const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({
 		top: 64,
 		left: 64,
@@ -166,7 +167,7 @@ export function CrewDiffAttributionPill({
 		MODAL_PRIORITIES.CREW_DIFF_ATTRIBUTION_POPOVER,
 		'Crew Diff Attribution Popover',
 		closePopover,
-		{ enabled: open }
+		{ enabled: open, containerRef: popoverRef }
 	);
 
 	useEffect(() => {
@@ -252,6 +253,7 @@ export function CrewDiffAttributionPill({
 						data-testid="crew-diff-attribution-backdrop"
 					>
 						<div
+							ref={popoverRef}
 							role="dialog"
 							aria-label="Crew file attribution details"
 							className="fixed w-[320px] rounded-lg border shadow-xl p-3 space-y-2.5 text-xs"

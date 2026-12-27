@@ -85,6 +85,8 @@ export interface HostEndpoint {
 	cliSecret?: string;
 	/** Version of the host that wrote the discovery file. */
 	version?: string;
+	/** Who serves it, as the discovery file says it. Absent means the desktop app, or an older CLI. */
+	hostKind?: 'headless';
 	pid: number;
 }
 

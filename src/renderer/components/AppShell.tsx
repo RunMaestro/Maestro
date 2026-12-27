@@ -17,7 +17,7 @@ import { RightPanel, type RightPanelHandle } from './RightPanel';
 import { MainPanel, type MainPanelHandle } from './MainPanel';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
-import { ErrorBoundary } from './ErrorBoundary';
+import { SidePanelErrorBoundary } from './SidePanelErrorBoundary';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
@@ -28,10 +28,12 @@ import { ThroughputGaugeHost } from './ThroughputGauge';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
+import { AgentModalHost } from './AgentModal/AgentModalHost';
 import { CurtainsHost } from './Curtains/CurtainsHost';
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
 import { usePathPickerStore } from '../services/pathPicker';
+import { useSettingsStore } from '../stores/settingsStore';
 import { useThoughtStreamStore } from '../stores/thoughtStreamStore';
 import { useContextTimelineStore } from '../stores/contextTimelineStore';
 const FederationSettingsConflictsModal = createRetryableLazy(async () => ({
@@ -42,6 +44,9 @@ const ZoomViewerHost = createRetryableLazy(async () => ({
 }));
 const PathPickerHost = createRetryableLazy(async () => ({
 	default: (await import('./PathPicker/PathPickerModal')).PathPickerHost,
+}));
+const DataviewBackgroundHost = createRetryableLazy(async () => ({
+	default: (await import('./Markdown/components/DataviewBackgroundHost')).DataviewBackgroundHost,
 }));
 const ThoughtStreamPanel = createRetryableLazy(async () => ({
 	default: (await import('./ThoughtStreamPanel')).ThoughtStreamPanel,
@@ -228,6 +233,8 @@ export function AppShell({
 		}
 	}, [thoughtStreamOpen]);
 	const shouldMountThoughtStream = hasOpenedThoughtStream || thoughtStreamOpen;
+	// The browser build never runs a DataviewJS guest, and the CLI's refresh asks the desktop window.
+	const dataviewOn = useSettingsStore((s) => s.encoreFeatures.dataview === true) && !isWebDesktop();
 	const contextTimelineOpen = useContextTimelineStore((s) => s.panelSessionId !== null);
 	const hasActiveCadenzas = useCadenzaStore((s) => s.cadenzas.length > 0 && !s.hidden);
 	const concertoStageOpen = useModalStore(selectModalOpen('concertoStage'));
@@ -285,7 +292,6 @@ export function AppShell({
 	const showTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
-		isMdDownViewport,
 	});
 
 	return (
@@ -307,6 +313,9 @@ export function AppShell({
 					fontFamily: 'var(--maestro-font-interface, ui-monospace, Menlo, monospace)',
 					fontSize: 'var(--maestro-size-interface, 14px)',
 					'--keyboard-offset': `${keyboardShellOffset}px`,
+					// The side drawers are fixed to the window, outside this padding.
+					// In rem like the strip's own `h-10`, so they meet at any font size.
+					'--title-strip-height': showTitleBar ? '2.5rem' : '0px',
 				} as React.CSSProperties
 			}
 			// Panel-opening edge swipes. Empty unless a panel may open.
@@ -362,20 +371,14 @@ export function AppShell({
 					}
 				>
 					{activeGroupChatId ? (
-						<span
-							className="text-xs select-none opacity-50"
-							style={{ color: theme.colors.textDim }}
-						>
+						<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 							Maestro Group Chat:{' '}
 							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
 						</span>
 					) : (
 						hasTitleSession &&
 						titleSessionName && (
-							<span
-								className="text-xs select-none opacity-50"
-								style={{ color: theme.colors.textDim }}
-							>
+							<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 								{(() => {
 									const parts: string[] = [];
 									const group = groups.find((g) => g.id === titleGroupId);
@@ -411,17 +414,14 @@ export function AppShell({
 			    backdrop at all. A `display: contents` wrapper adds no box, but React
 			    events from inside the panel still bubble through it. The gesture
 			    only acts on a HORIZONTAL swipe that nothing under the finger would
-			    scroll, so vertical scrolling inside a panel is untouched. */}
+			    scroll, so vertical scrolling inside a panel is untouched. It sits
+			    outside the error boundary, so a panel that failed can still be closed. */}
 			{!isMobileLandscape && hasSessions && (
-				<ErrorBoundary>
-					<div
-						className="contents"
-						data-testid="left-drawer-swipe-host"
-						{...drawerSwipes.leftPanel}
-					>
+				<div className="contents" data-testid="left-drawer-swipe-host" {...drawerSwipes.leftPanel}>
+					<SidePanelErrorBoundary side="left">
 						<SessionList {...sessionListProps} />
-					</div>
-				</ErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot
@@ -478,15 +478,15 @@ export function AppShell({
 			/>
 
 			{!isMobileLandscape && hasSessions && !activeGroupChatId && !logViewerOpen && (
-				<ErrorBoundary>
-					<div
-						className="contents"
-						data-testid="right-drawer-swipe-host"
-						{...drawerSwipes.rightPanel}
-					>
+				<div
+					className="contents"
+					data-testid="right-drawer-swipe-host"
+					{...drawerSwipes.rightPanel}
+				>
+					<SidePanelErrorBoundary side="right">
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
-					</div>
-				</ErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot theme={theme} placement="right" />
@@ -525,6 +525,12 @@ export function AppShell({
 				}
 			>
 				{pathPickerOpen && <PathPickerHost theme={theme} />}
+			</LazyBoundary>
+			{/* --- DATAVIEW BACKGROUND HOST (single, app-wide; Encore Feature, desktop) ---
+				    Finishes a note's DataviewJS blocks after the note leaves the screen.
+				    See DataviewBackgroundHost. */}
+			<LazyBoundary errorFallback={null}>
+				{dataviewOn && <DataviewBackgroundHost theme={theme} />}
 			</LazyBoundary>
 			{/* --- MEDIA PLAYBACK (single, app-wide, never unmounted) ---
 			    Owns the one <audio>/<video> element so playback survives switching
@@ -568,6 +574,10 @@ export function AppShell({
 			    A version upgrade re-reads all session history once; this shows it
 			    as a modal, then a corner card, instead of a silent stall. */}
 			<StatsIndexingHost theme={theme} />
+			{/* --- AGENT MODALS ---
+			    Reports and forms agents open with maestro-cli modal, in one frame
+			    Maestro draws around all of them. Renders nothing while none is open. */}
+			<AgentModalHost theme={theme} />
 			{/* --- CURTAINS ---
 			    The theatre curtain over the whole window (Cmd+K "Curtains", its
 			    hotkey, or maestro-cli curtains). Renders nothing while open. */}

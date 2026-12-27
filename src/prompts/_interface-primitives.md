@@ -58,6 +58,7 @@ When the user phrases an intent in natural language, route it to the correspondi
 ### Visual mockups
 
 - **"show me a few layout options", "mock up the settings screen", "what would this look like?"** (static) → inline SVG mockups in the chat, side by side, with a one-line caption under each.
+- **"show me that as a report", "make me a form", "let me pick from a list", "let me tune it with sliders"** → an agent modal. `maestro-cli modal open <id> --title "<title>" --body-file <blocks.json>` (or `--html-file`). The answer arrives as a message in your tab, or on stdout with `--wait`. Read `_agent-modals` first.
 
 ### Agents and remotes
 

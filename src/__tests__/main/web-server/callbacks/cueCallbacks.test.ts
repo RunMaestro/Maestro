@@ -57,6 +57,7 @@ vi.mock('../../../../main/cue/policy/cue-policy-runtime', () => ({
 import { registerCueCallbacks } from '../../../../main/web-server/callbacks/cueCallbacks';
 import type { WebServer } from '../../../../main/web-server/WebServer';
 import type { CueParityActionCallback } from '../../../../main/web-server/types';
+import { canCreateFileSymlink } from '../../../helpers/symlink';
 
 describe('registerCueCallbacks security & parity regressions', () => {
 	let tmpDir: string;
@@ -177,13 +178,6 @@ describe('registerCueCallbacks security & parity regressions', () => {
 		).rejects.toThrow(/Access denied/i);
 		expect(mockEvaluateConfig).not.toHaveBeenCalled();
 
-		// Symlink inside allowed project pointing outside MUST also be rejected for browser clients.
-		const escapeLink = path.join(projectB, '.maestro', 'escape.yaml');
-		fs.symlinkSync(secretFile, escapeLink);
-		await expect(
-			parityHandler('cue_config_validate', { filePath: escapeLink }, { cli: false })
-		).rejects.toThrow(/Access denied/i);
-
 		// Valid file inside allowed projectB root succeeds for browser clients.
 		const allowedPath = path.join(projectB, '.maestro', 'cue.yaml');
 		const browserOk = (await parityHandler(
@@ -204,4 +198,15 @@ describe('registerCueCallbacks security & parity regressions', () => {
 		)) as { valid: boolean };
 		expect(cliOk.valid).toBe(true);
 	});
+
+	it.skipIf(!canCreateFileSymlink)(
+		'blocks browser clients from validating a symlink inside an allowed project that points outside',
+		async () => {
+			const escapeLink = path.join(projectB, '.maestro', 'escape.yaml');
+			fs.symlinkSync(path.join(outsideDir, 'secret.txt'), escapeLink);
+			await expect(
+				parityHandler('cue_config_validate', { filePath: escapeLink }, { cli: false })
+			).rejects.toThrow(/Access denied/i);
+		}
+	);
 });

@@ -124,6 +124,17 @@ terminal but fails in Maestro, a default is usually why - `ConnectTimeout=10`
 in particular is short for a tunnel that has to bootstrap a relay before it can
 connect.
 
+A terminal tab adds three defaults of its own. Set any of them here to change it:
+
+| Option                | Terminal default | Why                                                           |
+| --------------------- | ---------------- | ------------------------------------------------------------- |
+| `ServerAliveInterval` | `15`             | Keeps an idle terminal's connection open                      |
+| `ServerAliveCountMax` | `8`              | Ends a terminal after about two minutes with no answer        |
+| `ConnectionAttempts`  | `2`              | Dials once more when a sleeping host misses the first attempt |
+
+The second attempt happens before `ssh` signs in, so it never starts a second
+shell. It does not cover a `ProxyCommand` or a host name that does not resolve.
+
 `RequestTTY` is reserved and cannot be set here. Maestro derives it per command
 from whether the agent speaks stream-json, and a forced TTY injects terminal
 control sequences that corrupt that stream.
@@ -593,7 +604,8 @@ Shared history files respect the **Maximum Log Buffer** setting (Settings → Di
       ControlPersist 600
   ```
   Make sure the socket directory exists (`mkdir -p ~/.ssh/sockets`). Use `%h`, `%p`, and `%r` tokens in `ControlPath` to keep sockets unique per host/port/user.
-- **Keep-alive** - Configure `ServerAliveInterval` in SSH config for long sessions
+- **Keep-alive** - Terminal tabs keep their connection open by themselves. To change the interval, set `ServerAliveInterval` in the remote's **SSH Options**; a value in `~/.ssh/config` does not apply to a terminal tab
+- **Which computer a terminal is on** - Each terminal tab shows the name of the computer its shell runs on. Check it before you sign in to a provider: a login applies only to that computer
 - **Test manually first** - Verify `ssh host 'claude --version'` works before configuring in Maestro
 
 ## Security Considerations

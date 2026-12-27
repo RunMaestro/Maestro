@@ -20,11 +20,9 @@
  * and holds that tab alone.
  */
 
+import type { RetryHoldScope } from '../../shared/retryClassification';
 import type { QueuedItem, Session } from '../types';
 import { getTabDisplayName } from './tabHelpers';
-
-/** How far a tab's pending Agent Resilience retry holds the queue. */
-export type RetryHoldScope = 'tab' | 'agent';
 
 /** Pending retries of one agent: tab id to how far its retry holds the queue. */
 export type QueueRetryHolds = ReadonlyMap<string, RetryHoldScope>;

@@ -11,6 +11,7 @@ import {
 	DELEGATION_MILESTONES,
 	delegatedMs,
 	delegatedMsToReach,
+	delegationDayPeaks,
 	delegationPercent,
 	delegationPercentByCount,
 	emptyDelegationTotals,
@@ -219,5 +220,27 @@ describe('leaderboardDelegationFields', () => {
 			leaderboardDelegationFields(totals([1, 1000], [1, Infinity], [0, 0]), undefined)
 		).toBeNull();
 		expect(leaderboardDelegationFields(totals([1, -5], [1, 1000], [0, 0]), undefined)).toBeNull();
+	});
+});
+
+describe('delegationDayPeaks', () => {
+	const day = (date: string, autoRun: [number, number], cue: [number, number]) => ({
+		date,
+		interactive: { count: 99, durationMs: 99_000 },
+		autoRun: { count: autoRun[0], durationMs: autoRun[1] },
+		cue: { count: cue[0], durationMs: cue[1] },
+	});
+
+	it('takes the most delegated time and the most delegations, each from its own day', () => {
+		expect(
+			delegationDayPeaks([
+				day('2026-12-01', [2, 9_000], [1, 1_000]),
+				day('2026-12-02', [1, 500], [40, 2_000]),
+			])
+		).toEqual({ maxDelegatedMsPerDay: 10_000, maxDelegationsPerDay: 41 });
+	});
+
+	it('is zero with no days', () => {
+		expect(delegationDayPeaks([])).toEqual({ maxDelegatedMsPerDay: 0, maxDelegationsPerDay: 0 });
 	});
 });

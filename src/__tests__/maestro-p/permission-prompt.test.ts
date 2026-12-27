@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	matchPromptedCall,
+	mayShowPermissionPrompt,
 	PERMISSION_REASON_MAX_CHARS,
 	PERMISSION_REFUSAL_REASON,
 	permissionAmendmentText,
@@ -32,6 +33,27 @@ describe('readPermissionPrompt', () => {
 	it('reads a prompt with no amendment and its selector elsewhere as none', () => {
 		const screen = ['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'esc to cancel'].join('\n');
 		expect(readPermissionPrompt(screen)).toBe('none');
+	});
+});
+
+describe('mayShowPermissionPrompt', () => {
+	// Claude repaints only changed cells, so its output lacks letters the screen shows. Missing the
+	// prompt here left the turn waiting for an answer until it timed out.
+	it('sees a prompt whose hint claude printed with letters missing (2.1.357)', () => {
+		const printed = [
+			' Do you want to proceed?',
+			'❯1. Yes',
+			'   4. No',
+			'tab to mend ·ctrl+x rrepot unwanted prompt · esc to cancel',
+			' \n⏺'.repeat(50),
+		].join('\n');
+		expect(mayShowPermissionPrompt(printed)).toBe(true);
+	});
+
+	it('does not ask for a screen replay on ordinary output', () => {
+		expect(mayShowPermissionPrompt('✳ Hatching… (12s · esc to interrupt)\n⏺ Yes, done.')).toBe(
+			false
+		);
 	});
 });
 

@@ -38,13 +38,6 @@ import { cueService } from '../../services/cue';
 import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
-import { useCueSafetyAcknowledgements } from '../../hooks/cue/useCueSafetyAcknowledgements';
-import {
-	CUE_FAIL_OPEN_ATTENTION_KEY,
-	countCueSafetyAttention,
-	cueBannerAttentionKeys,
-	hasUnacknowledgedAttention,
-} from '../../utils/cueSafetyAttention';
 import { useCueFleetSummary } from '../../hooks/cue/useCueFleetSummary';
 import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
@@ -53,7 +46,7 @@ import { PipelineListTab } from './PipelineListTab';
 import { ScheduledTasksTab } from './ScheduledTasksTab';
 import { BackupTab } from './BackupTab';
 import { CueSafetyTab } from './CueSafetyTab';
-import { CueRuntimeAlertBanner } from './CueRuntimeAlertBanner';
+import { CueSafetyAttention } from './safety/CueSafetyAttention';
 import { CueErrorBanner } from './CueErrorBanner';
 import { ResizeHandles } from '../ui/ResizeHandles';
 
@@ -175,7 +168,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const auditSearchQueryRef = useRef(auditSearchQuery);
 	auditSearchQueryRef.current = auditSearchQuery;
 
-	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, () => {
+	const handleLayerEscape = () => {
 		// The help guide registers its own layer above this one (CUE_HELP), so
 		// Escape while the guide is open is handled there - it never reaches here.
 		// If Activity Log or Safety Audit search is focused with text, clear it
@@ -207,6 +200,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			return;
 		}
 		onCloseRef.current();
+	};
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.CUE_MODAL, undefined, handleLayerEscape, {
+		containerRef: cardRef,
 	});
 
 	// Read initial tab from modal data (e.g., when navigating from YAML editor)
@@ -524,49 +521,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[handleSetActiveTab]
 	);
 
-	const susFactorFailOpen = cuePolicy.presetState?.config.susfactor_fail_mode_desktop === 'open';
-
-	// What the safety surfaces warn about, and what this window already waved
-	// off. The banner hides once every open item is acknowledged; the Safety tab
-	// badge keeps counting them so there is always a way back.
-	const bannerAttentionKeys = useMemo(
-		() => cueBannerAttentionKeys({ escalations: cuePolicy.escalations, susFactorFailOpen }),
-		[cuePolicy.escalations, susFactorFailOpen]
-	);
-	const safetyAcks = useCueSafetyAcknowledgements(
-		bannerAttentionKeys,
-		!cuePolicy.loading && !cuePolicy.error && cuePolicy.presetState !== null
-	);
-	const failOpenAcknowledged = safetyAcks.acknowledged.has(CUE_FAIL_OPEN_ATTENTION_KEY);
-	const showSafetyBanner = hasUnacknowledgedAttention(bannerAttentionKeys, safetyAcks.acknowledged);
-	const quarantinedDeliveries = useMemo(
-		() => cuePolicy.susFactorBlocks.filter((b) => !b.allowed && !b.dismissed).length,
-		[cuePolicy.susFactorBlocks]
-	);
-	const safetyAttention = useMemo(
-		() =>
-			countCueSafetyAttention({
-				escalations: cuePolicy.escalations,
-				quarantinedDeliveries,
-				susFactorFailOpen,
-				failOpenAcknowledged,
-			}),
-		[cuePolicy.escalations, quarantinedDeliveries, susFactorFailOpen, failOpenAcknowledged]
-	);
-	const { acknowledge: acknowledgeSafety, restore: restoreSafetyWarning } = safetyAcks;
-	const handleDismissSafetyBanner = useCallback(
-		() => acknowledgeSafety(bannerAttentionKeys),
-		[acknowledgeSafety, bannerAttentionKeys]
-	);
-	const handleAcknowledgeFailOpen = useCallback(
-		() => acknowledgeSafety([CUE_FAIL_OPEN_ATTENTION_KEY]),
-		[acknowledgeSafety]
-	);
-	const handleRestoreFailOpenWarning = useCallback(
-		() => restoreSafetyWarning(CUE_FAIL_OPEN_ATTENTION_KEY),
-		[restoreSafetyWarning]
-	);
-
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
 	// main Cue status failure both clear on one click. The fleet summary only
 	// matters on the Dashboard, which fetches it again whenever it is shown.
@@ -579,6 +533,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		resizeKey: 'cue',
 		defaultSize: { width: 1200, height: 760 },
 		minSize: { width: 760, height: 520 },
+		externalRef: cardRef,
 	});
 
 	return (
@@ -624,28 +579,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							handleToggle={handleToggle}
 							onOpenHelp={handleOpenHelp}
 							onClose={handleCloseWithConfirm}
-							safetyPresetLabel={cuePolicy.presetState?.config.label ?? 'Balanced'}
-							safetyWaivers={cuePolicy.waivers}
-							safetyEscalations={cuePolicy.escalations}
-							safetyNowMs={cuePolicy.nowMs}
-							susFactorFailOpen={safetyAttention.failOpen}
-							onOpenEscalations={() => handleOpenEscalationDrawer()}
-							safetyAttentionCount={safetyAttention.count}
-							safetyAttentionCritical={safetyAttention.critical}
 						/>
-
-						{showSafetyBanner && (
-							<CueRuntimeAlertBanner
-								theme={theme}
-								escalations={cuePolicy.escalations}
-								susFactorFailOpen={safetyAttention.failOpen}
-								onInspectEscalations={handleOpenEscalationDrawer}
-								onApproveEscalation={cuePolicy.approveEscalation}
-								onAbortEscalation={cuePolicy.abortEscalation}
-								onSwitchFailClosed={() => cuePolicy.setPreset('balanced').then(() => undefined)}
-								onDismiss={handleDismissSafetyBanner}
-							/>
-						)}
 
 						{/* Body */}
 						{activeTab === 'dashboard' ? (
@@ -656,6 +590,27 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									error={error}
 									graphError={graphError}
 									leaseBlockedReason={leaseBlockedReason}
+									heldItems={
+										cuePolicy.error ? (
+											<CueErrorBanner
+												theme={theme}
+												message={`Could not read what Cue holds for you: ${cuePolicy.error}`}
+												onRetry={() => void cuePolicy.refresh()}
+											/>
+										) : (
+											<CueSafetyAttention
+												theme={theme}
+												nowMs={cuePolicy.nowMs}
+												escalations={cuePolicy.escalations}
+												susFactorBlocks={cuePolicy.susFactorBlocks}
+												onReviewEscalation={handleOpenEscalationDrawer}
+												onApproveEscalation={cuePolicy.approveEscalation}
+												onAbortEscalation={cuePolicy.abortEscalation}
+												onAllowSusFactorBlock={cuePolicy.allowSusFactorBlock}
+												onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
+											/>
+										)
+									}
 									onRetry={handleRetry}
 									activeRuns={activeRuns}
 									queueStatus={queueStatus}
@@ -719,25 +674,16 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								theme={theme}
 								presetState={cuePolicy.presetState}
 								waivers={cuePolicy.waivers}
-								escalations={cuePolicy.escalations}
-								susFactorBlocks={cuePolicy.susFactorBlocks}
 								auditEvents={cuePolicy.auditEvents}
 								auditNextCursor={cuePolicy.auditNextCursor}
 								loading={cuePolicy.loading}
 								error={cuePolicy.error}
 								nowMs={cuePolicy.nowMs}
-								failOpenAcknowledged={failOpenAcknowledged}
-								onAcknowledgeFailOpen={handleAcknowledgeFailOpen}
-								onRestoreFailOpenWarning={handleRestoreFailOpenWarning}
 								onRefresh={cuePolicy.refresh}
 								onSetPreset={cuePolicy.setPreset}
 								onRevokeWaiver={cuePolicy.revokeWaiver}
 								onRevokeAllWaivers={cuePolicy.revokeAllWaivers}
-								onAbortEscalation={cuePolicy.abortEscalation}
-								onAllowSusFactorBlock={cuePolicy.allowSusFactorBlock}
-								onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
 								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
-								onReviewEscalation={handleOpenEscalationDrawer}
 								onOpenSafetySettings={handleOpenSafetySettings}
 								auditSearchQuery={auditSearchQuery}
 								setAuditSearchQuery={setAuditSearchQuery}

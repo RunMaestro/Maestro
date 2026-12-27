@@ -59,6 +59,25 @@ describe('createHistoryWriter', () => {
 		expect(await manager.getEntries('a1')).toEqual([written]);
 	});
 
+	it.each(['writer', 'manager'] as const)(
+		'adds only the entries the agent does not have, oldest first, however often (%s)',
+		async (kind) => {
+			const manager = new HistoryManager();
+			const writer = createHistoryWriter({ paths: { historyDir } });
+			await writer.append('a1', entry('here', 1000));
+			const home = [entry('host-2', 3000), entry('host-1', 2000), entry('here', 1000)];
+			for (let trip = 0; trip < 2; trip++) {
+				if (kind === 'manager') await manager.importEntries('a1', home);
+				else expect(await writer.appendMissing('a1', home)).toMatchObject({ ok: true });
+			}
+			expect((await manager.getEntries('a1')).map((e) => e.id)).toEqual([
+				'host-2',
+				'host-1',
+				'here',
+			]);
+		}
+	);
+
 	it('is read by the library reader too, and appends in call order', async () => {
 		const writer = createHistoryWriter({ paths: { historyDir } });
 		await Promise.all([

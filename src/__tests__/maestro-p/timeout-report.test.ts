@@ -59,4 +59,11 @@ describe('startupDialogBlockedMessage', () => {
 		expect(message).toContain('Nothing was sent to the model.');
 		expect(message).toContain('Failing with startup_dialog_blocked.');
 	});
+
+	it('says the prompt was not submitted when the dialog took the keyboard later', () => {
+		const message = startupDialogBlockedMessage(null);
+		expect(message).toContain('a dialog maestro-p does not know before the turn started');
+		expect(message).toContain('The prompt was not submitted.');
+		expect(message).toContain('Failing with startup_dialog_blocked.');
+	});
 });

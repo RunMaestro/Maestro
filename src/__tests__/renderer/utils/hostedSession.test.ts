@@ -59,6 +59,31 @@ const hostedRow = (aiTabs = [createMockAITab({ id: 't1', logs: [local('old')] })
 		state: 'idle',
 	});
 
+describe('a command card in mergeHostedLogs', () => {
+	const card = (status: 'running' | 'finished' | 'cancelled', text: string) => ({
+		id: 'c1',
+		timestamp: 2,
+		source: 'stdout' as const,
+		text,
+		shellCommand: { command: 'make', cwd: '/srv', status },
+	});
+
+	it('keeps output read ahead of the stored card, then takes the card the host ended', () => {
+		const running = [card('running', 'one\ntwo\n')];
+		expect(mergeHostedLogs(running, [card('running', '')], undefined)).toBe(running);
+		// Same words, other status: the card still has to change.
+		const ended = mergeHostedLogs(running, [card('finished', 'one\ntwo\n')], undefined);
+		expect(ended[0].shellCommand?.status).toBe('finished');
+		// A read from before the end does not reopen it.
+		expect(mergeHostedLogs(ended, [card('running', '')], undefined)).toBe(ended);
+	});
+
+	it("is not the agent's answer: the message before it is not marked delivered", () => {
+		const merged = mergeHostedLogs([], [record('u1'), card('finished', 'ok')], undefined);
+		expect(merged[0].delivered).toBeFalsy();
+	});
+});
+
 describe('mergeHostedLogs', () => {
 	// Parity R8: a local turn appends to one entry and leaves the others' identity alone, so only
 	// that row renders again. A hosted turn's pass builds new objects for the live tail (and the
@@ -535,6 +560,24 @@ describe('projectHostedSession', () => {
 		expect(answered.aiTabs.find((tab) => tab.id === 't2')?.hasUnread).toBe(true);
 	});
 
+	// A tab opened from here is drawn before its host reports it, with no date: `session list` read
+	// "Dec 31" for it for good (2026-12-25).
+	it("takes the host's creation date for a tab opened here, and keeps a date the tab has", () => {
+		const session = hostedRow([
+			createMockAITab({ id: 't1', createdAt: 0 }),
+			createMockAITab({ id: 't2', createdAt: 5 }),
+		]);
+		const agent = host({
+			aiTabs: [
+				{ id: 't1', createdAt: 42 },
+				{ id: 't2', createdAt: 43 },
+			],
+		});
+		const next = projectHostedSession(session, { agent });
+		expect(next.aiTabs.map((tab) => tab.createdAt)).toEqual([42, 5]);
+		expect(projectHostedSession(next, { agent })).toBe(next);
+	});
+
 	it("takes the host's name, star, provider session, and busy state onto the matching tab", () => {
 		const session = hostedRow();
 		const next = projectHostedSession(session, {
@@ -873,6 +916,30 @@ describe('projectHostedSession', () => {
 		]);
 		expect(isRunnableQueueItem(next.executionQueue[0])).toBe(false);
 		expect(nextRunnableQueueItem(next.executionQueue)).toBeUndefined();
+	});
+
+	it('marks only the message the host is going to send again as held for its retry', () => {
+		const waiting = (itemId: string, tabId: string) => ({
+			itemId,
+			tabId,
+			text: itemId,
+			queuedAt: 5,
+			kind: 'message' as const,
+			paused: false,
+		});
+		const queue = [waiting('failed', 't1'), waiting('next', 't1')];
+		const retrying = projectHostedSession(hostedRow(), {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: true }] }),
+			queue,
+		});
+		expect(retrying.executionQueue.map((item) => item.hostHeldForRetry)).toEqual([true, undefined]);
+
+		// The retry is over: the card says so on the next pass.
+		const settled = projectHostedSession(retrying, {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: false }] }),
+			queue,
+		});
+		expect(settled.executionQueue.some((item) => item.hostHeldForRetry)).toBe(false);
 	});
 
 	it('redraws a host card when only its images, model, or command arguments changed', () => {

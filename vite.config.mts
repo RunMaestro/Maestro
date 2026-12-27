@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { readFileSync } from 'fs';
 import { execSync } from 'child_process';
+import { wordmarkPlugin } from './scripts/vite-wordmark-plugin.mts';
 
 // Read version from package.json as fallback
 const packageJson = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
@@ -29,6 +30,7 @@ const disableHmr = process.env.DISABLE_HMR === '1';
 export default defineConfig(({ mode }) => ({
 	plugins: [
 		react({ fastRefresh: !disableHmr }),
+		wordmarkPlugin(),
 		// In dev mode, relax CSP to allow Vite's inline HMR/React Refresh scripts
 		mode === 'development' && {
 			name: 'dev-csp-relaxation',
@@ -264,7 +266,7 @@ export default defineConfig(({ mode }) => ({
 						},
 						{
 							name: 'app-hooks',
-							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy|useDataviewBlockRender|useDataviewNoteRender)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
 							minShareCount: 2,
 							priority: 15,
 						},

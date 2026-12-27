@@ -55,6 +55,7 @@ import {
 	tryCreateSymlink,
 	type TempDirHandle,
 } from '../../helpers/crewFixtures';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 const NOW_MS = Date.UTC(2026, 11, 7, 15, 0, 0);
 const DAY_MS = 86_400_000;
@@ -284,7 +285,7 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		}
 	});
 
-	it('blocks path traversal (../../outside), sibling prefix (/repo-evil), and symlink escapes', () => {
+	it('blocks path traversal (../../outside), sibling prefix (/repo-evil), and directory symlink escapes', () => {
 		const repoDir = path.join(tmpRoot, 'repo');
 		const siblingEvilDir = path.join(tmpRoot, 'repo-evil');
 		fs.mkdirSync(repoDir, { recursive: true });
@@ -299,11 +300,18 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		expect(() => resolvePlaybooksJsonPathLexical(tmpRoot, '../../evil')).toThrow();
 		expect(() => resolvePlaybookDocumentPathLexical(repoDir, '../repo-evil/doc.md')).toThrow();
 
-		fs.symlinkSync(siblingEvilDir, path.join(repoDir, 'linked-sub'));
+		fs.symlinkSync(siblingEvilDir, path.join(repoDir, 'linked-sub'), 'junction');
 		expect(resolveSafePlaybookPath(repoDir, ['linked-sub', '01-wave-1.md'])).toMatchObject({
 			ok: false,
 			errorCode: 'SYMLINK_REJECTED',
 		});
+	});
+
+	it.skipIf(!canCreateFileSymlink)('never writes a playbook through a symlinked file', () => {
+		const repoDir = path.join(tmpRoot, 'repo');
+		const siblingEvilDir = path.join(tmpRoot, 'repo-evil');
+		fs.mkdirSync(repoDir, { recursive: true });
+		fs.mkdirSync(siblingEvilDir, { recursive: true });
 
 		const realOutsideFile = path.join(siblingEvilDir, 'victim.md');
 		fs.writeFileSync(realOutsideFile, 'ORIGINAL', 'utf-8');

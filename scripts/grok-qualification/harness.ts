@@ -16457,7 +16457,8 @@ async function loadMainAccountingConsumers(
 			`export { nextSpawnGeneration } from ${src('process-manager/generation.ts')};`,
 			`export { initCueDb, closeCueDb, recordCueEvent, updateCueEventStatus } from ${src('cue/cue-db.ts')};`,
 			`export { getCueStatsAggregation } from ${src('cue/stats/cue-stats-query.ts')};`,
-			`export { getSessionTokenSummaries, sessionTokenLookupKey, _resetCueTokenAccessorCache } from ${src('cue/stats/cue-token-accessor.ts')};`,
+			`export { sessionTokenLookupKey } from ${src('cue/stats/cue-run-totals.ts')};`,
+			`export { getSessionTokenSummaries, _resetCueTokenAccessorCache } from ${src('cue/stats/cue-token-accessor.ts')};`,
 			`export { UsageRefreshScheduler } from ${src('agents/usage-refresh-scheduler.ts')};`,
 			`export { logger } from ${src('utils/logger.ts')};`,
 		]

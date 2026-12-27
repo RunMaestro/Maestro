@@ -24,10 +24,13 @@ export const CUE_DEFAULT_MAX_WAIVER_DURATION_MS = WEEK_MS;
 /** Maximum duration waiver TTL for Tier 3 `duration` scope (24 hours). */
 export const CUE_TIER3_MAX_DURATION_MS = DAY_MS;
 
-/** Maximum TTL for Tier 3 `subscription` scope on `cue.critical.unattended-full-access` (7 days). */
-export const CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS = WEEK_MS;
+/**
+ * How long an item that waits for the user stays in the list (7 days). After
+ * that it leaves the list and stays blocked.
+ */
+export const CUE_HELD_ITEM_TTL_MS = WEEK_MS;
 
-/** Minimum reason length required for all Tier 3 waivers. */
+/** Minimum reason length for a waiver whose rule requires a reason. */
 export const CUE_TIER3_MIN_REASON_LENGTH = 8;
 
 /** Default boundary preset for standalone Maestro installations. */
@@ -553,27 +556,24 @@ const RAW_POLICY_RULES = [
 	},
 
 	// -------------------------------------------------------------------------
-	// Tier 3: Critical / Irreversible (typed confirmation + mandatory reason >= 8 chars + TTL/once)
+	// Tier 3: Critical / Irreversible (typed confirmation + mandatory reason >= 8 chars + TTL/once).
+	// Unattended full access is the exception: one plain approval per job, which
+	// lasts until that job's trigger or access changes.
 	// -------------------------------------------------------------------------
 	{
 		policyId: 'cue.critical.unattended-full-access',
 		tier: 3,
 		title: 'Unattended Full-Access Permission Mode',
 		summary:
-			'Require typed confirmation, reason (>= 8 chars), and bounded TTL to run external triggers (github.*, webhook.received) with permission_mode: full or unattended create_pr: true.',
+			'Ask once before an external trigger (github.*, webhook.received) runs with permission_mode: full or unattended create_pr: true. The approval lasts until the trigger or access of the job changes.',
 		overridable: true,
 		chokePoints: ['config-load', 'config-save', 'dispatch', 'execute'],
-		allowedScopes: ['once', 'duration', 'subscription'],
+		allowedScopes: ['subscription', 'duration', 'once'],
 		maxDurationMs: CUE_TIER3_MAX_DURATION_MS,
-		scopeMaxDurationMs: {
-			duration: CUE_TIER3_MAX_DURATION_MS,
-			subscription: CUE_TIER3_SUBSCRIPTION_MAX_DURATION_MS,
-		},
-		requireConfirmPhrase: true,
-		requireReason: true,
-		minReasonLength: CUE_TIER3_MIN_REASON_LENGTH,
+		requireConfirmPhrase: false,
+		requireReason: false,
 		allowRemoteGrant: false,
-		confirmPhraseTemplate: 'ALLOW FULL ACCESS {target}',
+		pinsAccessOnly: true,
 	},
 	{
 		policyId: 'cue.critical.destructive-action',
@@ -687,7 +687,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'balanced',
 		label: 'Balanced',
 		summary:
-			'Recommended default: sensible runaway caps (concurrency, chain, hourly rate, circuit breaker), standard external trigger permissions, escalation on desktop when a connected SusFactor gives no verdict (fail-closed headless). No daily spend cap: set settings.max_cost_usd_per_day if you pay per token.',
+			'Recommended default: sensible runaway caps (concurrency, chain, hourly rate, circuit breaker), standard external trigger permissions, and a retry on desktop when a connected SusFactor gives no verdict (fail-closed headless). No daily spend cap: set settings.max_cost_usd_per_day if you pay per token.',
 		max_concurrent: 2,
 		max_concurrent_soft_warn: 4,
 		max_global_concurrent: 6,
@@ -706,7 +706,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'power-user',
 		label: 'Power User',
 		summary:
-			'Higher concurrency, chain, and rate caps with fail-open SusFactor banner and no daily spend cap; external triggers remain standard unless Tier 3 waived.',
+			'Higher concurrency, chain, and rate caps, no daily spend cap, and fail-open when a connected SusFactor gives no verdict; external triggers stay standard unless you approve full access for a job.',
 		max_concurrent: 4,
 		max_concurrent_soft_warn: 8,
 		max_global_concurrent: 12,
@@ -760,6 +760,14 @@ export function getCuePolicyRule(policyId: string): CuePolicyRule | undefined {
 export function listCuePolicyRules(tier?: CuePolicyTier): readonly CuePolicyRule[] {
 	if (tier === undefined) return CUE_POLICY_RULES;
 	return CUE_POLICY_RULES.filter((rule) => rule.tier === tier);
+}
+
+/**
+ * Whether an approval for this rule is pinned to a job's trigger and access
+ * only, so an edited prompt or another job's change does not revoke it.
+ */
+export function cuePolicyPinsAccessOnly(policyId: string): boolean {
+	return getCuePolicyRule(policyId)?.pinsAccessOnly === true;
 }
 
 /** Look up the locked configuration for a concrete preset. */

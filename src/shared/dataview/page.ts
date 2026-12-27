@@ -9,7 +9,7 @@
  */
 
 import { parsePage as parseVendoredPage } from './vendor/data-import/markdown-file';
-import { PageMetadata } from './vendor/data-model/markdown';
+import { PageMetadata, type ListItem } from './vendor/data-model/markdown';
 import type { Link } from './vendor/data-model/value';
 import { extractMetadata } from './metadata';
 import type { LinkResolver } from './resolve';
@@ -63,23 +63,56 @@ export function parseRawPage(input: PageInput, options: ParsePageOptions = {}): 
 	const { metadata, warnings } = extractMetadata(content);
 	for (const warning of warnings) options.onWarning?.({ path: input.path, ...warning });
 
+	// A file system reports fractions of a millisecond. A stored page's dates have none, so one kept here
+	// would make the same page compare differently before and after a restart.
 	return parseVendoredPage(
 		input.path,
 		content,
-		{ ctime: input.ctime, mtime: input.mtime, size: input.size },
+		{ ctime: Math.floor(input.ctime), mtime: Math.floor(input.mtime), size: input.size },
 		metadata
 	);
+}
+
+/** List items a page loads each time they are read, instead of holding them. */
+export interface PageListSource {
+	listCount: number;
+	taskCount: number;
+	/** The page's items with their links resolved ({@link finishLists}). */
+	load: () => ListItem[];
 }
 
 /**
  * The second half of {@link parsePage}: resolve every link of a raw page through M3, as upstream's `finish`
  * does through `getFirstLinkpathDest`. `PageMetadata.canonicalize` MUTATES `raw`, so pass a fresh copy (a
  * decoded cache entry, or a page nothing else holds).
+ *
+ * With `lists`, the page keeps no list items: `page.lists` loads them on every read. The items are most of a
+ * vault's data, so an index that can read them back from disk stays small.
  */
-export function finishPage(raw: Partial<PageMetadata>, resolver: LinkResolver): PageMetadata {
+export function finishPage(
+	raw: Partial<PageMetadata>,
+	resolver: LinkResolver,
+	lists?: PageListSource
+): PageMetadata {
 	const path = raw.path ?? '';
-	return PageMetadata.canonicalize(raw, (link: Link) => {
+	const page = PageMetadata.canonicalize(raw, (link: Link) => {
 		const target = resolver.resolve(link.path, path);
 		return target ? link.withPath(target) : link;
 	});
+	if (lists) {
+		page.taskCount = lists.taskCount;
+		if (lists.listCount > 0) {
+			Object.defineProperty(page, 'lists', {
+				configurable: true,
+				enumerable: true,
+				get: lists.load,
+			});
+		}
+	}
+	return page;
+}
+
+/** The list items of the page at `path`, from their decoded raw form, with every link resolved. */
+export function finishLists(path: string, lists: ListItem[], resolver: LinkResolver): ListItem[] {
+	return finishPage({ path, lists }, resolver).lists;
 }

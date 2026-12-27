@@ -28,7 +28,10 @@ const LazyLightboxModal = createRetryableLazy<LightboxModalProps>(() =>
 );
 import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
-import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
+import {
+	shownModelEffort,
+	useAgentModelEffortOptions,
+} from '../hooks/agent/useAgentModelEffortOptions';
 import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { flashDaybreakOff } from '../services/codexDaybreak';
@@ -154,6 +157,10 @@ export function QueuedItemEditModal({
 	);
 	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session);
 	const inheritedModel = providerOptions.defaultModel;
+	const shownSettings = shownModelEffort(session?.toolType, {
+		model: turnSettings.model ?? providerOptions.defaultModel,
+		effort: turnSettings.effort ?? providerOptions.defaultEffort,
+	});
 	const agentProgram = session?.cyberAccessProgram;
 	const daybreak = useCodexDaybreak(
 		providerOptions.codexAccess,
@@ -394,8 +401,8 @@ export function QueuedItemEditModal({
 								isVisible={showTurnSettings && session?.toolType !== 'grok'}
 								theme={theme}
 								provider={session?.toolType}
-								currentModel={turnSettings.model ?? providerOptions.defaultModel}
-								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
+								currentModel={shownSettings.model}
+								currentEffort={shownSettings.effort}
 								availableModels={daybreak?.models ?? providerOptions.models}
 								daybreak={daybreak}
 								onDaybreakChange={(on) =>

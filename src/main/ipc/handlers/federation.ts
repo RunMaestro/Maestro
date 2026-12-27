@@ -13,15 +13,25 @@
  *
  * Web interface: remote-safe read, station link/unlink, and hosted-agent controls (`act`,
  * `snapshot`, `transcript`, `reconnect`, `stations`, `linkStation`, `unlinkStation`,
- * `createAgent`, `listProviders`, `listModels`, the History reads and edits, and the `event` /
+ * `createAgent`, `listProviders`, `listModels`, `turnStart`, `turnWait`, `turnCancel`, the History
+ * reads and edits, and the `event` /
  * `reset` / `stationsChanged` pushes) are allowlisted in `bridgeDenyList.ts`. Pairing,
  * paired-station management, host lifecycle, and lift mutations stay desktop-only (marked via
  * `markDesktopOnlyChannel` and sender-verified).
  */
 
+import * as os from 'os';
 import { app, ipcMain } from 'electron';
 import type { DesktopHostStatusAnswer } from '../../federation/host-status';
+import {
+	cancelHostedTurn,
+	readHostedTurnRequest,
+	startHostedTurn,
+	waitForHostedTurn,
+	type HostedTurnWait,
+} from '../../federation/hosted-turn-jobs';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
+import { withLocalHistoryOfHosted } from '../../../shared/history';
 import type {
 	MirroredPeerAddress,
 	MirrorPeerSummary,
@@ -65,6 +75,7 @@ import { isAgentBusy } from '../../utils/agent-busy';
 import { resolveBundledCliPathSync } from '../../maestro-cli-manager';
 import { captureException } from '../../utils/sentry';
 import type { SafeSendFn } from '../../utils/safe-send';
+import { getHistoryManager } from '../../history-manager';
 import type { DesktopSetupHostAnswer, DesktopSetupHostOptions } from '../../federation/setup-host';
 import type { DesktopStopHostAnswer, DesktopStopHostOptions } from '../../federation/stop-host';
 import { parsePeerAgentAction } from '../../../shared/maestro-lib/client/peer-actions';
@@ -97,6 +108,7 @@ import type { CueHistoryEntriesQuery, CueHistoryGroupsQuery } from '../../utils/
 import type { HistoryEntry, HistoryEntryType } from '../../../shared/types';
 import type { PeerHistoryPageQuery } from '../../federation/peer-history';
 import type { HostedAutoRunSink } from '../../federation/hosted-autorun-feed';
+import type { HostedTurnEndDeps, HostedTurnEndFeed } from '../../federation/hosted-turn-end';
 import type { HistoryGraphData } from '../../utils/history-bucket-builder';
 
 type FederationModule = typeof import('../../federation');
@@ -149,6 +161,12 @@ export type FederationHandlerDeps = Omit<DesktopLiftRuntime, 'service'> & {
 	 * hosted agent's run is fed into it from the peer mirror (`feedHostedAutoRunToLiveState()`).
 	 */
 	getWebServer?(): { broadcastAutoRunState: HostedAutoRunSink } | null;
+	/**
+	 * What a hosted agent's finished turn does here (`hosted-turn-end.ts`): the Cue engine (null
+	 * while Cue is off), and the Usage Dashboard's query recorder.
+	 */
+	getCueEngine?: HostedTurnEndDeps['cue'];
+	recordQuery?: HostedTurnEndDeps['recordQuery'];
 };
 
 const LOG_CONTEXT = '[Federation]';
@@ -436,8 +454,24 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				)
 		)
 	);
-	// A hosted agent's History: the host's entries, and this machine's Cue runs of the agent's
-	// local record (a host serves no Cue runs), merged before the page, graph, and bar jump.
+	/** The local records hosted as `agentId` on `peer`, which the window names by label or remote. */
+	const hostedRecords = async (peer: MirroredPeerAddress, agentId: string) => {
+		const [service, { hostedCueScopeAgents }] = await Promise.all([
+			requireService(),
+			import('../../utils/cue-history-merge'),
+		]);
+		const known = service
+			.peers()
+			.find((summary) =>
+				typeof peer === 'string' ? summary.peerId === peer : summary.remoteId === peer.remoteId
+			);
+		const peerId = typeof peer === 'string' ? peer : (known?.peerId ?? '');
+		const records = arrayOfRecords(deps.readSessions());
+		return hostedCueScopeAgents(records, peerId, agentId, known?.remoteId);
+	};
+	// A hosted agent's History: the host's entries, what this machine recorded for its local record
+	// (all of it from before the move), and this machine's Cue runs of that record (a host serves no
+	// Cue runs), merged before the page, graph, and bar jump.
 	const hostedHistory = async (
 		peerId: unknown,
 		agentId: unknown,
@@ -446,16 +480,20 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 	): Promise<HistoryEntry[]> => {
 		const peer = readPeerAddress(peerId);
 		const agent = requireId(agentId, 'agent id');
-		const [entries, { hostedCueScopeAgents, withHostedCueRuns }] = await Promise.all([
+		const [hostEntries, records, { withHostedCueRuns }] = await Promise.all([
 			(await requireService()).history(peer, agent),
+			hostedRecords(peer, agent),
 			import('../../utils/cue-history-merge'),
 		]);
-		const records = arrayOfRecords(deps.readSessions());
+		const localEntries = await Promise.all(
+			records.map((record) => getHistoryManager().getEntries(record.id))
+		);
+		const entries = withLocalHistoryOfHosted(hostEntries, localEntries.flat(), agent);
 		const cutoff = historyLookbackCutoff(lookbackHours);
 		return withHostedCueRuns(
 			entries,
 			{ entries: deps.getCueHistoryEntries, groups: deps.getCueHistoryGroups },
-			typeof peer === 'string' ? hostedCueScopeAgents(records, peer, agent) : [],
+			records,
 			{ groupCue, since: cutoff > 0 ? cutoff : undefined }
 		);
 	};
@@ -521,17 +559,38 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		)
 	);
 	// The History panel's Delete and Validate on a mirrored agent: the same edits `history:delete`
-	// and `history:update` make on a local agent's History, made by its host.
+	// and `history:update` make on a local agent's History, made by its host and, for an entry from
+	// before the move, on this machine. An entry in both places is edited in both: one left behind
+	// would come back into the list.
+	const editHostedHistory = async (
+		peerId: unknown,
+		agentId: unknown,
+		onHost: (
+			service: PeerMirrorService,
+			peer: MirroredPeerAddress,
+			agent: string
+		) => Promise<boolean>,
+		onLocal: (localId: string) => Promise<boolean>
+	): Promise<boolean> => {
+		const peer = readPeerAddress(peerId);
+		const agent = requireId(agentId, 'agent id');
+		const edited = [await onHost(await requireService(), peer, agent)];
+		for (const { id } of await hostedRecords(peer, agent)) edited.push(await onLocal(id));
+		return edited.includes(true);
+	};
 	ipcMain.handle(
 		'federation:historyDelete',
 		withIpcErrorLogging(
 			opts('historyDelete'),
-			async (peerId: unknown, agentId: unknown, entryId: unknown): Promise<boolean> =>
-				(await requireService()).historyRemove(
-					readPeerAddress(peerId),
-					requireId(agentId, 'agent id'),
-					requireId(entryId, 'entry id')
-				)
+			async (peerId: unknown, agentId: unknown, entryId: unknown): Promise<boolean> => {
+				const entry = requireId(entryId, 'entry id');
+				return editHostedHistory(
+					peerId,
+					agentId,
+					(service, peer, agent) => service.historyRemove(peer, agent, entry),
+					(id) => getHistoryManager().deleteEntry(id, entry)
+				);
+			}
 		)
 	);
 	ipcMain.handle(
@@ -549,11 +608,12 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 						? (updates as { validated?: unknown }).validated
 						: undefined;
 				if (typeof validated !== 'boolean') throw new Error('validated must be a boolean');
-				return (await requireService()).historyUpdate(
-					readPeerAddress(peerId),
-					requireId(agentId, 'agent id'),
-					requireId(entryId, 'entry id'),
-					{ validated }
+				const entry = requireId(entryId, 'entry id');
+				return editHostedHistory(
+					peerId,
+					agentId,
+					(service, peer, agent) => service.historyUpdate(peer, agent, entry, { validated }),
+					(id) => getHistoryManager().updateEntry(id, entry, { validated })
 				);
 			}
 		)
@@ -586,6 +646,36 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					parsePeerAgentAction(await inlineSendImageRefs(action))
 				);
 			}
+		)
+	);
+	// One turn a window keeps the record of (the inline wizard), run on the agent's host. `turnId`
+	// names it: `turnStart` answers at once, and `turnWait` is asked until it has the answer.
+	ipcMain.handle(
+		'federation:turnStart',
+		withIpcErrorLogging(
+			opts('turnStart'),
+			async (agentId: unknown, turnId: unknown, request: unknown): Promise<void> =>
+				startHostedTurn(
+					requireId(agentId, 'agent id'),
+					requireId(turnId, 'turn id'),
+					readHostedTurnRequest(request),
+					inlineImageList
+				)
+		)
+	);
+	ipcMain.handle(
+		'federation:turnWait',
+		withIpcErrorLogging(
+			opts('turnWait'),
+			async (turnId: unknown): Promise<HostedTurnWait> =>
+				waitForHostedTurn(requireId(turnId, 'turn id'))
+		)
+	);
+	ipcMain.handle(
+		'federation:turnCancel',
+		withIpcErrorLogging(
+			opts('turnCancel'),
+			async (turnId: unknown): Promise<boolean> => cancelHostedTurn(requireId(turnId, 'turn id'))
 		)
 	);
 	ipcMain.handle(
@@ -659,25 +749,41 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 			if (push.event.type === 'peer.state') auto?.nudge();
 		});
 		// `dispatch <hosted agent> --notify-on-complete`: the host's turn events settle the callback,
-		// as a local turn's process events do. Pushes only flow while the gated mirror runs.
+		// as a local turn's process events do. Pushes only flow while the gated mirror runs. The same
+		// events stand in for the turn's exit: Cue `agent.completed` and the Usage Dashboard.
+		let turnEndFeed: HostedTurnEndFeed | null = null;
 		onMirrorPush((push) => {
+			if (push.event.type !== 'turn') return;
 			void Promise.all([
 				loadFederation(),
 				import('../../dispatch-callbacks'),
 				import('../../dispatch-callbacks/hosted-turn-feed'),
+				import('../../federation/hosted-turn-end'),
 			])
-				.then(([fed, dispatchMod, feedMod]) => {
+				.then(async ([fed, dispatchMod, feedMod, turnEndMod]) => {
+					const readAgents = () =>
+						arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>;
+					const remoteId = fed
+						.getPeerMirrorService()
+						?.peers()
+						.find((peer) => peer.peerId === push.peerId)?.remoteId;
 					feedMod.feedHostedTurnToDispatchCallbacks(
 						push,
-						() => arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>,
+						readAgents,
 						dispatchMod.getDispatchCallbackRegistry(),
-						push.event.type === 'turn'
-							? fed
-									.getPeerMirrorService()
-									?.peers()
-									.find((peer) => peer.peerId === push.peerId)?.remoteId
-							: undefined
+						remoteId
 					);
+					turnEndFeed ??= turnEndMod.createHostedTurnEndFeed({
+						thisComputer: os.hostname(),
+						readAgents,
+						readLastSender: async (peer, agentId, tabId) =>
+							turnEndMod.lastSenderIn(
+								await fed.getPeerMirrorService()?.transcript(peer, agentId, tabId)
+							),
+						cue: () => deps.getCueEngine?.() ?? null,
+						recordQuery: (event) => deps.recordQuery?.(event),
+					});
+					await turnEndFeed.take(push, remoteId);
 				})
 				.catch((error) => void captureException(error, { operation: 'federation:mirrorPush' }));
 		});

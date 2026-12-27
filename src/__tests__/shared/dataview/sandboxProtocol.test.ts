@@ -9,6 +9,7 @@ import {
 	dataviewJsonReplacer,
 	decodeSandboxSnapshot,
 	encodeSandboxSnapshot,
+	encodeSandboxSnapshotPages,
 	parseSandboxMessage,
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,
@@ -47,6 +48,7 @@ const VALID_GUEST: Record<SandboxGuestMessage['type'], Raw> = {
 	'io.load': ioLoad('Views/table/view.js'),
 	'open.link': { type: 'open.link', kind: 'file', path: 'People/Ada.md', newTab: false },
 	'toggle.task': { type: 'toggle.task', path: 'Tasks.md', line: 3, text: 'Ship it' },
+	'run.live': { type: 'run.live' },
 	'render.done': { type: 'render.done', blockId: 'b-1', runId: 'run-1', height: 240 },
 	'render.error': { type: 'render.error', blockId: 'b-1', runId: 'run-1', message: 'boom' },
 	'index.ready': { type: 'index.ready', runId: 'run-1' },
@@ -644,6 +646,14 @@ describe('parseSandboxMessage: prototype pollution', () => {
 });
 
 describe('snapshot payload: encodeSandboxSnapshot and decodeSandboxSnapshot', () => {
+	it('leaves out pages whose text is gone, first and last included', async () => {
+		const { pages: _pages, ...rest } = snapshot({ pages: [] }) as never as Record<string, unknown>;
+		const encoded = await encodeSandboxSnapshotPages(rest as never, 4, (i) =>
+			i === 1 || i === 2 ? JSON.stringify({ path: `${i}.md`, data: { path: `${i}.md` } }) : null
+		);
+		expect(decodeSandboxSnapshot(encoded).pages.map((page) => page.path)).toEqual(['1.md', '2.md']);
+	});
+
 	it('round-trips page data, Map and Set included', async () => {
 		const data = {
 			path: 'People/Ada.md',

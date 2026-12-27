@@ -341,6 +341,8 @@ describe('agents IPC handlers', () => {
 				'agents:getClaudeResetGrants',
 				'agents:consumeClaudeResetGrant',
 				'codex:usage:refresh-all',
+				'agents:getAntigravityUsageSnapshots',
+				'antigravity:usage:refresh-all',
 				'agents:getProviderAccounts',
 				'agents:resolveAccountDir',
 				'agents:carryProviderSession',

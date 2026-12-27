@@ -8,6 +8,9 @@
  * file and an http or https link names a page; the caller turns each into an anchor whose click sends
  * `open.link`. Links with any other scheme render as their text. Images load only from `data:` (the guest
  * CSP's `img-src`); any other image renders as a link to its target.
+ *
+ * A task item (`- [ ]`, `- [x]`) gets a disabled checkbox: the text came from a script, so there is no line in
+ * a file to toggle.
  */
 
 import MarkdownIt from 'markdown-it';
@@ -16,6 +19,7 @@ import { mayContainMarkdown } from '../../shared/dataview';
 
 type Token = ReturnType<MarkdownIt['parse']>[number];
 type InlineRule = Parameters<MarkdownIt['inline']['ruler']['before']>[2];
+type CoreRule = Parameters<MarkdownIt['core']['ruler']['before']>[2];
 
 /** Where the links in a markdown string point. Each method returns an empty anchor; the label is added here. */
 export interface MarkdownLinks {
@@ -56,10 +60,36 @@ const wikiLinkRule: InlineRule = (state, silent) => {
 	return true;
 };
 
+/** The marker that makes a list item a task, at the start of the item's text. */
+const TASK_MARKER = /^\[([ xX])\](?:\s+|$)/;
+
+interface TaskMarkerMeta {
+	taskStatus: string;
+}
+
+/**
+ * Move the task marker of a list item from its text to the inline token's `meta`. This runs before the inline
+ * parse, so the marker is read from the source: one in backticks or behind a backslash does not match, and
+ * `[x]` cannot turn into a reference link.
+ */
+const taskMarkerRule: CoreRule = (state) => {
+	state.tokens.forEach((token, index) => {
+		if (token.type !== 'inline') return;
+		if (state.tokens[index - 1]?.type !== 'paragraph_open') return;
+		if (state.tokens[index - 2]?.type !== 'list_item_open') return;
+		const marker = TASK_MARKER.exec(token.content);
+		if (!marker) return;
+		const meta: TaskMarkerMeta = { taskStatus: marker[1] };
+		token.meta = meta;
+		token.content = token.content.slice(marker[0].length);
+	});
+};
+
 // `html: false` is the XSS boundary; `linkify` makes bare URLs links, as Obsidian and the preview's Fast
 // tier do (`src/renderer/components/FilePreview/markdownFast/parser.ts`).
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false, typographer: false });
 md.inline.ruler.before('link', WIKI_LINK_TOKEN, wikiLinkRule);
+md.core.ruler.before('inline', 'dataview_task_marker', taskMarkerRule);
 
 /** Block elements markdown-it emits with `html: false`. Anything else becomes a `div`. */
 const BLOCK_TAGS = new Set([
@@ -131,6 +161,31 @@ function imageElement(doc: Document, token: Token, links: MarkdownLinks): HTMLEl
 	return link;
 }
 
+/**
+ * Mark `item` as a task with this status and return its checkbox, which the caller places. The checked state is
+ * set as the attribute: the render cache keeps a block's HTML, and the property alone is not in it.
+ */
+export function createTaskCheckbox(item: HTMLElement, status: string): HTMLInputElement {
+	const checked = status !== ' ';
+	item.className = checked ? 'dataview task-list-item is-checked' : 'dataview task-list-item';
+	item.setAttribute('data-task', status);
+	const checkbox = item.ownerDocument.createElement('input');
+	checkbox.className = 'dataview task-list-item-checkbox';
+	checkbox.type = 'checkbox';
+	checkbox.defaultChecked = checked;
+	return checkbox;
+}
+
+/** Draw the task marker of the list item that `container` (the item, or its first paragraph) belongs to. */
+function renderTaskMarker(container: HTMLElement, { taskStatus }: TaskMarkerMeta): void {
+	const item = container.closest('li');
+	if (!item) return;
+	item.parentElement?.classList.add('contains-task-list');
+	const checkbox = createTaskCheckbox(item, taskStatus);
+	checkbox.disabled = true;
+	container.append(checkbox);
+}
+
 function renderInline(container: Node, tokens: Token[], links: MarkdownLinks): void {
 	const doc = container.ownerDocument as Document;
 	const stack: Node[] = [container];
@@ -196,7 +251,7 @@ export function renderMarkdown(
 	links: MarkdownLinks
 ): void {
 	const doc = container.ownerDocument;
-	const stack: Node[] = [container];
+	const stack: HTMLElement[] = [container];
 	for (const token of md.parse(markdown, {})) {
 		const parent = stack[stack.length - 1];
 		if (token.nesting === 1) {
@@ -207,6 +262,7 @@ export function renderMarkdown(
 		} else if (token.nesting === -1) {
 			if (stack.length > 1) stack.pop();
 		} else if (token.type === 'inline') {
+			if (token.meta) renderTaskMarker(parent, token.meta as TaskMarkerMeta);
 			renderInline(parent, token.children ?? [], links);
 		} else if (token.type === 'fence' || token.type === 'code_block') {
 			const pre = doc.createElement('pre');

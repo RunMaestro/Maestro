@@ -104,8 +104,7 @@ export type UsageDashboardViewMode =
 	| 'tokens'
 	| 'activity'
 	| 'autorun'
-	| 'anthropic-usage'
-	| 'codex-usage'
+	| 'provider-usage'
 	| 'cue'
 	| 'shortcuts';
 export type SettingsTab =
@@ -311,6 +310,9 @@ export interface LogEntry {
 	// This machine's copy of the reply text a hosted turn streamed before its link was cut, drawn
 	// as an SSH turn's partial reply is (R58); dropped when the host turns out to have answered
 	cutReply?: boolean;
+	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
+	// conversation several computers write to names who sent what. Absent on older entries.
+	sentFrom?: string;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -598,6 +600,11 @@ export interface QueuedItem {
 	type: QueuedItemType; // 'message' or 'command'
 	/** Set by known send paths; absent on legacy/programmatic items, which remain unattended. */
 	querySource?: ProcessConfig['querySource'];
+	/**
+	 * Sent by a dispatch, a scheduled prompt or a snooze wake, not typed by a person: the agent's
+	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
+	 */
+	automated?: boolean;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)
@@ -630,6 +637,8 @@ export interface QueuedItem {
 	 * never run here. Remove and Hold / Resume act on the host.
 	 */
 	hostQueued?: boolean;
+	/** The host queue item is a failed turn its host sends again by itself: no second copy. */
+	hostHeldForRetry?: boolean;
 	/**
 	 * A host queue item whose images this window does not hold yet: an older desktop host said they
 	 * were unchanged (`imagesKept`) before this window read them (M28). Its card draws none, so an
@@ -654,6 +663,8 @@ export interface QueuedItem {
 	 * the tab already holds under it, as a headless host writes it, so the client draws it once.
 	 */
 	entryId?: string;
+	/** The computer it was sent from (`TurnInput.originHost`): its entry's `sentFrom`. */
+	originHost?: string;
 	/** Dispatch ID held until host admission and its pre-start baseline are complete. */
 	pendingAdmissionId?: string;
 	/** Host-journaled release revision. Pending ID remains provenance and a
@@ -1195,6 +1206,10 @@ export interface FilePreviewTab {
 	// FilePreview consumes it (flips to edit mode if needed, scrolls + places
 	// the caret) and then clears it.
 	pendingScrollToLine?: number;
+	// Transient request to land on a heading, by slug. Set when a link that names
+	// one (`[[Note#Heading]]`, `Note.md#heading`) or `open-file --heading` opens
+	// this tab; FilePreview scrolls to it in whatever mode it is in, then clears it.
+	pendingScrollToHeading?: string;
 }
 
 /**
@@ -1228,6 +1243,9 @@ export interface TerminalTab {
 	startupCommandCwd?: string;
 	/** Retain a completed one-shot terminal so its output can be read. */
 	keepOpenOnExit?: boolean;
+	/** The computer its shell is on, by name, as reported at the last start. Read it through
+	 *  `terminalTabComputer()`. */
+	computer?: string;
 }
 
 /**
@@ -1685,8 +1703,9 @@ export interface Session {
 	// persisted). The unified stack below is the one Cmd+Shift+T pops and stores.
 	closedTabHistory: ClosedTab[];
 	// Tabs that were closed while still thinking - kept here so the thinking pill
-	// can surface them until the underlying agent process finishes. Runtime-only,
-	// not persisted. Entries are removed by the agent exit/error listeners.
+	// can surface them until the underlying agent process finishes, or closed with
+	// messages still queued. Entries are removed by the agent exit/error listeners.
+	// Only the ones the execution queue still points at are persisted.
 	orphanedThinkingTabs?: AITab[];
 	// AI tabs the user snoozed. Held out of aiTabs until their wakeAt passes, then
 	// restored by useSnoozeScheduler with a sticky notification. Persisted.

@@ -86,7 +86,7 @@ export const TerminalTouchBar = memo(function TerminalTouchBar({
 				...buttonBase,
 				background: colors.accent,
 				borderColor: colors.accent,
-				color: colors.bgMain,
+				color: colors.accentForeground,
 			}
 		: buttonBase;
 

@@ -89,10 +89,6 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		// Brand references
 		'OpenCode',
 		'opencode',
-		// Model references
-		'Claude',
-		'GPT',
-		'Gemini',
 	],
 	kilo: [
 		// Slash commands
@@ -104,10 +100,6 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'KiloCode',
 		'Kilo',
 		'kilo',
-		// Model references
-		'Claude',
-		'GPT',
-		'Gemini',
 	],
 	codex: [
 		// Slash commands
@@ -129,12 +121,38 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'Factory',
 		'Droid',
 		'Factory Droid',
-		// Model references (can use multiple providers)
-		'Claude',
-		'GPT',
-		'Gemini',
-		'Opus',
-		'Sonnet',
+	],
+	'copilot-cli': [
+		// Brand and CLI references
+		'Copilot',
+		'Copilot CLI',
+		'GitHub Copilot',
+		'~/.copilot',
+		'--allow-all',
+	],
+	'qwen3-coder': [
+		// Brand and CLI references
+		'Qwen',
+		'Qwen Code',
+		'Qwen3 Coder',
+		'QWEN.md',
+	],
+	hermes: [
+		// Brand and CLI references
+		'Hermes',
+		'Nous Research',
+		'HERMES_HOME',
+	],
+	pi: [
+		// Brand and CLI references
+		'Pi',
+		'pi --mode json',
+	],
+	omp: [
+		// Brand and CLI references
+		'Oh My Pi',
+		'omp',
+		'~/.omp',
 	],
 	grok: [
 		// Brand references (agentMetadata, provider capabilities)
@@ -237,6 +255,27 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
     or appended system rules, so put every instruction and piece of context directly in the
     transferred message.
   `,
+	'copilot-cli': `
+    GitHub Copilot CLI is an AI coding assistant supporting multiple models.
+    It can read and edit files, run commands, search code, and accept image attachments.
+  `,
+	'qwen3-coder': `
+    Qwen3 Coder is a CLI coding assistant supporting headless stream-json turns.
+    It can read and edit files, run commands, search code, and resume prior sessions.
+  `,
+	hermes: `
+    Hermes is Nous Research's CLI coding assistant.
+    Maestro runs it in plain-text single-turn mode without native session resume,
+    so put every needed fact and instruction directly in the transferred message.
+  `,
+	pi: `
+    Pi is an extensible CLI coding harness.
+    It can read and edit files, run commands, search code, and resume sessions.
+  `,
+	omp: `
+    Oh My Pi (omp) is a multi-model coding agent CLI.
+    It can read and edit files, run commands, search code, and resume sessions.
+  `,
 	terminal: `
     Terminal is a raw shell interface.
     It executes shell commands directly without AI interpretation.
@@ -307,6 +346,7 @@ export interface GroomingConfig {
 export function groomingIdentityOf(
 	session: Pick<
 		Session,
+		| 'id'
 		| 'sessionSshRemoteConfig'
 		| 'customPath'
 		| 'customArgs'
@@ -325,8 +365,10 @@ export function groomingIdentityOf(
 	| 'customEnvVars'
 	| 'customModel'
 	| 'claudeTokenSource'
+	| 'ownerAgentId'
 > {
 	return {
+		ownerAgentId: session.id,
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		customPath: session.customPath,
 		customArgs: session.customArgs,
@@ -357,6 +399,7 @@ function groomingTurnOptions(
 		customEnvVars: request.customEnvVars,
 		customModel: request.customModel,
 		claudeTokenSource: request.claudeTokenSource,
+		ownerAgentId: request.ownerAgentId,
 	};
 }
 

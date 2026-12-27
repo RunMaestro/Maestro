@@ -104,6 +104,7 @@ import {
 	hostedTabHoldsLine,
 	releaseHostedTabLine,
 } from '../utils/hostedTabLine';
+import { sentFromFields } from './thisComputer';
 
 /**
  * Items on their way to a host, each with the host's receipt to come (null: refused, and the item
@@ -310,6 +311,7 @@ function keptBubbleFor(item: QueuedItem): LogEntry | null {
 		text: item.text ?? '',
 		...(item.images?.length ? { images: item.images } : {}),
 		...(item.readOnlyMode ? { readOnly: true } : {}),
+		...sentFromFields(item.originHost),
 		keptForHost: true,
 	};
 }
@@ -489,6 +491,7 @@ function forwardToHost(
 			...(namingText ? { nameFrom: { text: namingText, label: 'queue' } } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
+			...(item.originHost ? { originHost: item.originHost } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId

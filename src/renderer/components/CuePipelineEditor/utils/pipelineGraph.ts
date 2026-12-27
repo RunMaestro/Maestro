@@ -22,6 +22,7 @@ import type { ErrorNodeDataProps } from '../nodes/ErrorNode';
 import type { PipelineGroupNodeDataProps } from '../nodes/PipelineGroupNode';
 import type { AgentClusterNodeDataProps } from '../nodes/AgentClusterNode';
 import type { PipelineHome } from './pipelineMembership';
+import { edgeStateLabels } from './edgeState';
 import type { PipelineEdgeData } from '../edges/PipelineEdge';
 // Node summaries live in shared/ so the pipeline LIST view describes a trigger
 // or command exactly the way the graph node labels it.
@@ -671,6 +672,7 @@ export function convertToReactFlowEdges(
 				mode: pEdge.mode,
 				isActivePipeline: isActive,
 				isRunning,
+				stateLabels: edgeStateLabels(pEdge),
 				theme,
 			};
 			edges.push({

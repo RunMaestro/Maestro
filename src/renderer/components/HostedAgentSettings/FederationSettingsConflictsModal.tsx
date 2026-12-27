@@ -25,18 +25,12 @@ import {
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { proposeSettingsMerge } from '../../services/hostedSettingsMerge';
 import { hostReportIsCurrent } from '../../../shared/maestro-lib/client/peer-mirror';
-import type {
-	LiftSyncConflict,
-	SyncValue,
+import {
+	liftSyncValueText,
+	type LiftSyncConflict,
 } from '../../../shared/maestro-lib/agents/lift-settings-sync';
 
-function shown(value: SyncValue): string {
-	if (value === undefined) return '(not set)';
-	if (typeof value === 'boolean') return value ? 'On' : 'Off';
-	return String(value);
-}
-
-function ValueBox({ theme, label, value }: { theme: Theme; label: string; value: SyncValue }) {
+function ValueBox({ theme, label, value }: { theme: Theme; label: string; value?: string }) {
 	return (
 		<div className="flex-1 min-w-0">
 			<div
@@ -53,7 +47,7 @@ function ValueBox({ theme, label, value }: { theme: Theme; label: string; value:
 					color: value === undefined ? theme.colors.textDim : theme.colors.textMain,
 				}}
 			>
-				{shown(value)}
+				{value ?? '(not set)'}
 			</pre>
 		</div>
 	);
@@ -127,8 +121,16 @@ function ConflictRow({
 				)}
 			</div>
 			<div className="flex gap-3">
-				<ValueBox theme={theme} label={`On ${set.peerId}`} value={conflict.host} />
-				<ValueBox theme={theme} label="On this machine" value={conflict.local} />
+				<ValueBox
+					theme={theme}
+					label={`On ${set.peerId}`}
+					value={liftSyncValueText(conflict.id, conflict.host)}
+				/>
+				<ValueBox
+					theme={theme}
+					label="On this machine"
+					value={liftSyncValueText(conflict.id, conflict.local)}
+				/>
 			</div>
 			{proposal !== null && (
 				<div className="space-y-1">

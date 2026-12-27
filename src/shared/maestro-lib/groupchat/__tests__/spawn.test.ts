@@ -90,7 +90,26 @@ describe('prepareGroupChatSpawn', () => {
 				prompt: 'the prompt',
 				readOnlyMode: false,
 			});
-			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1');
+			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+				toolType: 'claude-code',
+			});
+		});
+
+		it('starts the clock with the model the turn runs, so its tokens can be priced', async () => {
+			const deps = depsOf();
+			await prepareGroupChatSpawn(
+				spawnOf({
+					providerId: 'codex',
+					agent: codexAgent(),
+					nativeTurn: { permissionMode: 'full', modelId: 'gpt-6.2-sol' },
+				}),
+				deps
+			);
+
+			expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+				toolType: 'codex',
+				customModel: 'gpt-6.2-sol',
+			});
 		});
 
 		it('prefers an explicit command over the agent’s, and carries the read-only flag', async () => {
@@ -599,7 +618,9 @@ describe('prepareGroupChatSpawn', () => {
 						sendPromptViaStdinRaw: false,
 					});
 					expect(promptArgs).not.toHaveBeenCalled();
-					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1');
+					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith('group-chat-p1', {
+						toolType: 'grok',
+					});
 					if (ssh) {
 						expect(artifact).toMatchObject(destination);
 						expect(prepared.command).toBe('ssh');
@@ -804,7 +825,9 @@ describe('prepareGroupChatSpawn', () => {
 					expect(prepared.sshRemoteCommand).not.toContain(artifact.content);
 					expect([...prepared.args, script].join('\n')).not.toContain('replacement');
 					expect(script).not.toContain(grok.path);
-					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith(request.processId);
+					expect(deps.beginTurn).toHaveBeenCalledExactlyOnceWith(request.processId, {
+						toolType: request.providerId,
+					});
 				}
 			);
 		});

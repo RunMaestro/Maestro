@@ -3,7 +3,7 @@
  *
  * Built on local hours, the way the main process builds them, so the bar
  * testids (`cue-fleet-bar-past-9`) name the same hour in every time zone.
- * Pipelines "Nightly Digest", "Inbox Sweep" and "Weekly Notes" on agents
+ * Pipelines "Nightly Digest" and "Inbox Sweep" on agents
  * "Alpha" and "Bravo".
  */
 
@@ -16,7 +16,6 @@ import {
 } from '../../../../../shared/cue/fleet-summary';
 import type { CueFleetChain } from '../../../../../shared/cue/fleet-chains';
 import type { CueAttentionGroup } from '../../../../../shared/cue/fleet-attention';
-import type { CueFleetFlows, CueFlow, CueFlowStep } from '../../../../../shared/cue/fleet-flows';
 
 /** 14:20 local: the current hour is 14, the first past bar is 15:00 yesterday. */
 export const FLEET_NOW_MS = new Date(2026, 11, 21, 14, 20, 0, 0).getTime();
@@ -140,142 +139,6 @@ export function makeChain(overrides: Partial<CueFleetChain> = {}): CueFleetChain
 	};
 }
 
-const AGENT_NAMES: Record<string, string> = { alpha: 'Alpha', bravo: 'Bravo' };
-
-/** One step of a flow, on Alpha unless told otherwise. */
-export function makeStep(overrides: Partial<CueFlowStep> = {}): CueFlowStep {
-	const agentIds = overrides.agentIds ?? ['alpha'];
-	return {
-		key: `Nightly Digest\u0000${overrides.subscriptionName ?? 'nightly-digest'}`,
-		number: 1,
-		subscriptionName: 'nightly-digest',
-		pipelineName: 'Nightly Digest',
-		label: 'nightly-digest',
-		agentIds,
-		agentNames: agentIds.map((id) => AGENT_NAMES[id] ?? id),
-		enabled: true,
-		status: 'ok',
-		lastRunMs: FLEET_NOW_MS - 2 * HOUR_MS,
-		consecutiveFailures: 0,
-		handsOff: false,
-		loopsBackTo: [],
-		alsoAfter: [],
-		fanIn: false,
-		children: [],
-		...overrides,
-	};
-}
-
-function countSteps(steps: readonly CueFlowStep[]): number {
-	return steps.reduce((n, s) => n + 1 + countSteps(s.children), 0);
-}
-
-function pipelinesOf(steps: readonly CueFlowStep[]): string[] {
-	return Array.from(
-		new Set(steps.flatMap((s) => [s.pipelineName, ...pipelinesOf(s.children)]))
-	).sort();
-}
-
-function agentsOf(steps: readonly CueFlowStep[]): string[] {
-	return Array.from(new Set(steps.flatMap((s) => [...s.agentIds, ...agentsOf(s.children)])));
-}
-
-/** A flow whose counts, pipelines and agents are derived from its steps. */
-export function makeFlow(
-	overrides: Partial<CueFlow> & Pick<CueFlow, 'id' | 'kind' | 'trigger' | 'steps'>
-): CueFlow {
-	const { steps } = overrides;
-	return {
-		stepCount: countSteps(steps),
-		enabled: true,
-		pipelineNames: pipelinesOf(steps),
-		agentIds: agentsOf(steps),
-		needsAttention: false,
-		hasLoop: false,
-		lastRunMs: steps[0]?.lastRunMs,
-		...overrides,
-	};
-}
-
-/**
- * Three pipelines, one chain: a daily Nightly Digest on Alpha that failed
- * three runs and so never reached the Inbox Sweep it hands to (Alpha and
- * Bravo); a 15-minute Inbox Sweep heartbeat on Bravo; and a Weekly Notes file
- * watcher on Alpha that has never fired.
- */
-export function makeFlows(): CueFleetFlows {
-	return {
-		totalPipelines: 3,
-		chainPipelines: 2,
-		flows: [
-			makeFlow({
-				id: 'root-digest',
-				kind: 'schedule',
-				event: 'time.scheduled',
-				trigger: 'Daily 02:00',
-				nextFireMs: FLEET_NOW_MS + 11 * HOUR_MS + 40 * 60_000,
-				failedAtStep: 1,
-				needsAttention: true,
-				steps: [
-					makeStep({
-						status: 'failed',
-						consecutiveFailures: 3,
-						children: [
-							makeStep({
-								key: 'Inbox Sweep\u0000Inbox Sweep-chain-1',
-								number: 2,
-								subscriptionName: 'Inbox Sweep-chain-1',
-								pipelineName: 'Inbox Sweep',
-								label: 'step 2',
-								detail: 'sort the overnight mail',
-								agentIds: ['alpha', 'bravo'],
-								status: 'not-reached',
-								lastRunMs: FLEET_NOW_MS - 30 * HOUR_MS,
-								handsOff: true,
-							}),
-						],
-					}),
-				],
-			}),
-			makeFlow({
-				id: 'root-pulse',
-				kind: 'heartbeat',
-				event: 'time.heartbeat',
-				trigger: 'Every 15m',
-				nextFireMs: FLEET_NOW_MS + 5 * 60_000,
-				steps: [
-					makeStep({
-						key: 'Inbox Sweep\u0000inbox-pulse',
-						subscriptionName: 'inbox-pulse',
-						pipelineName: 'Inbox Sweep',
-						label: 'inbox-pulse',
-						agentIds: ['bravo'],
-						lastRunMs: FLEET_NOW_MS - 10 * 60_000,
-					}),
-				],
-			}),
-			makeFlow({
-				id: 'root-notes',
-				kind: 'file',
-				event: 'file.changed',
-				trigger: 'notes/**/*.md',
-				triggerDetail: 'file changes',
-				steps: [
-					makeStep({
-						key: 'Weekly Notes\u0000Weekly Notes',
-						subscriptionName: 'Weekly Notes',
-						pipelineName: 'Weekly Notes',
-						label: 'Weekly Notes',
-						detail: 'summarize what changed',
-						status: 'never',
-						lastRunMs: undefined,
-					}),
-				],
-			}),
-		],
-	};
-}
-
 export function makeAttention(): CueAttentionGroup[] {
 	return [
 		{
@@ -313,7 +176,8 @@ export function makeAttention(): CueAttentionGroup[] {
 /**
  * A realistic fleet: 2 agents, 3 pipelines (2 of them chain), runs at 09:00
  * (one failed) and 13:00, heartbeats at 09:00 and 11:00, and the next fires at
- * 16:00 (one Nightly Digest run plus four heartbeats).
+ * 16:00 (one Nightly Digest run plus four heartbeats). `flows` stays empty: no
+ * Dashboard panel reads it.
  */
 export function makeFleet(overrides: Partial<CueFleetSummary> = {}): CueFleetSummary {
 	const hours = emptyHours();
@@ -359,7 +223,6 @@ export function makeFleet(overrides: Partial<CueFleetSummary> = {}): CueFleetSum
 			},
 		],
 		chains: { chains: [makeChain()], chainingPipelines: 2, totalPipelines: 3 },
-		flows: makeFlows(),
 		attention: makeAttention(),
 		...overrides,
 	});

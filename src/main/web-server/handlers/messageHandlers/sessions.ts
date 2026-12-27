@@ -20,7 +20,12 @@ import {
 } from '../../../federation/import-agent';
 import { captureException } from '../../../utils/sentry';
 import type { CreateSessionConfig, SessionHistoryResult } from '../../types';
-import { enrichSessionWithLiveInfo, invokeCallbackReply, type MessageHandlerFn } from './shared';
+import {
+	enrichSessionWithLiveInfo,
+	hostRequestRefusal,
+	invokeCallbackReply,
+	type MessageHandlerFn,
+} from './shared';
 import type {
 	WebClient,
 	WebClientMessage,
@@ -209,6 +214,11 @@ export function handleImportAgent(
 	const reply = (frame: Record<string, unknown>) =>
 		ctx.send(client, { type, ...frame, requestId: message.requestId });
 
+	const refusal = hostRequestRefusal(client);
+	if (refusal) {
+		reply({ success: false, error: refusal });
+		return;
+	}
 	const parsed = importInputFromMessage(message);
 	if (!parsed.ok) {
 		reply({ success: false, error: parsed.error });
@@ -220,7 +230,8 @@ export function handleImportAgent(
 		text,
 		images,
 		held,
-		overrides
+		overrides,
+		originHost
 	) => {
 		if (!ctx.callbacks.enqueueCommand) {
 			return Promise.resolve({ success: false, error: 'Enqueue not configured' });
@@ -236,7 +247,9 @@ export function handleImportAgent(
 		];
 		// The settings it was queued with ride in the overrides slot, after the routing,
 		// dispatch-callback and admission slots this path leaves empty (R55).
-		if (overrides) args.push(undefined, undefined, undefined, overrides);
+		if (overrides || originHost) args.push(undefined, undefined, undefined, overrides);
+		// The computer it was sent from, after the agent-only text and entry id slots.
+		if (originHost) args.push(undefined, undefined, originHost);
 		return ctx.callbacks.enqueueCommand(...args);
 	};
 
@@ -254,8 +267,14 @@ export function handleImportAgent(
 				});
 				return;
 			}
-			const { agentId, queued, notices } = result.receipt;
-			reply({ success: true, sessionId: agentId, queued, ...(notices ? { notices } : {}) });
+			const { agentId, queued, notices, refusedQueue } = result.receipt;
+			reply({
+				success: true,
+				sessionId: agentId,
+				queued,
+				...(notices ? { notices } : {}),
+				...(refusedQueue ? { refusedQueue } : {}),
+			});
 		})
 		.catch((error) => {
 			captureException(error instanceof Error ? error : new Error(String(error)), {

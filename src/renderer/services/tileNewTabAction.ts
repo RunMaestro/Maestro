@@ -18,6 +18,7 @@ import { findLeafByTabRef, type DropZone } from '../utils/panelLayout';
 import { tileNewTab, canTileNewTab, type TileableTabKind } from '../hooks/tabs/tileNewTab';
 import type { BrowserTab } from '../../shared/browserPage';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { refuseStationTerminal } from './stationTerminal';
 import { DEFAULT_BROWSER_TAB_URL } from '../utils/browserTabPersistence';
 
 /**
@@ -33,6 +34,8 @@ export function tileNewTabInSession(
 	kind: TileableTabKind,
 	zone: DropZone = 'bottom'
 ): boolean {
+	const target = useSessionStore.getState().sessions.find((session) => session.id === sessionId);
+	if (kind === 'terminal' && target && refuseStationTerminal(target)) return false;
 	const land = (registeredBrowserTab?: BrowserTab): boolean => {
 		// Capture focus only after the tile lands, including after host acknowledgement.
 		let paneId: string | null = null;

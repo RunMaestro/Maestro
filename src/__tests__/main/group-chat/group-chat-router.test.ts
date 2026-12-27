@@ -132,6 +132,7 @@ import {
 	updateGroupChat,
 	getGroupChatHistory,
 	GroupChatParticipant,
+	updateParticipant,
 } from '../../../main/group-chat/group-chat-storage';
 import { readLog } from '../../../main/group-chat/group-chat-log';
 import { AgentDetector } from '../../../main/agents';
@@ -1015,6 +1016,37 @@ describe('group-chat-router', () => {
 			);
 			expect(spawnCall).toBeDefined();
 		});
+
+		it.each([
+			['its first turn', undefined],
+			['a follow-up turn', 'provider-session-1'],
+		])(
+			'tells a participant on %s that an Auto Run document needs checkbox tasks',
+			async (_turn, agentSessionId) => {
+				const agent = await mockAgentDetector.getAgent('claude-code');
+				vi.mocked(mockAgentDetector.getAgent).mockResolvedValue({
+					...agent!,
+					resumeArgs: (id: string) => ['--resume', id],
+				});
+				const chat = await createTestChatWithModerator('Document Format Test');
+				await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
+				if (agentSessionId) await updateParticipant(chat.id, 'Client', { agentSessionId });
+
+				await routeModeratorResponse(
+					chat.id,
+					'@Client: Write a playbook for the login form',
+					mockProcessManager,
+					mockAgentDetector
+				);
+
+				const spawn = mockProcessManager.spawn.mock.calls.find((call) =>
+					call[0]?.prompt?.includes('login form')
+				)?.[0];
+				// Only the first turn introduces the participant
+				expect(spawn?.prompt.includes('## Your Role')).toBe(!agentSessionId);
+				expect(spawn?.prompt).toContain('MUST be a `- [ ]` checkbox task');
+			}
+		);
 
 		it('retries a prose-only acknowledgement of explicitly mentioned participants', async () => {
 			const chat = await createTestChatWithModerator('Missing Mention Retry Test');

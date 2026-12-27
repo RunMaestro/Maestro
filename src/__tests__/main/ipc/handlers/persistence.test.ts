@@ -66,6 +66,7 @@ import {
 	PianolaNewTabDispatch,
 } from '../../../../main/pianola/pianola-new-tab-dispatch';
 import { createPianolaFsStore } from '../../../../shared/pianola/fs-store';
+import { buildSparseSessionDeltaPair } from '../../../../shared/sessionPersistenceMerge';
 import { generateUUID } from '../../../../shared/uuid';
 import type { QueuedItem } from '../../../../renderer/types';
 /**
@@ -87,6 +88,7 @@ import {
 } from '../../../../main/storage/session-image-store';
 import {
 	registerPersistenceHandlers,
+	runInSessionsSaveQueue,
 	SESSION_LIFECYCLE_SYNC_CHANNEL,
 	setSessionLifecycleRecipientFilter,
 	PersistenceHandlerDependencies,
@@ -5587,6 +5589,41 @@ describe('persistence IPC handlers', () => {
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 		});
 
+		it('closes the command cards the last app left running, on the first load only', async () => {
+			const agent = (id: string, extra = {}) => ({
+				id,
+				toolType: 'claude-code',
+				aiTabs: [
+					{
+						id: 't1',
+						logs: [
+							{
+								id: 'c1',
+								source: 'stdout',
+								text: 'up',
+								timestamp: 1,
+								shellCommand: { command: 'npm test', cwd: '/', status: 'running' },
+							},
+						],
+					},
+				],
+				...extra,
+			});
+			const statuses = (sessions: any[]) =>
+				sessions.map((s) => s.aiTabs[0].logs[0].shellCommand.status);
+			// A hosted agent's command runs on its host, which goes on without this app.
+			const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+			mockSessionsStore.get.mockReturnValue([agent('here'), agent('hosted', { liftedTo })]);
+
+			const first = (await invoke('sessions:getAll')) as any[];
+			expect(statuses(first)).toEqual([expect.not.stringMatching('running'), 'running']);
+			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', first);
+
+			// A window that loads later must not end what runs now.
+			mockSessionsStore.get.mockReturnValue([agent('here')]);
+			expect(statuses((await invoke('sessions:getAll')) as any[])).toEqual(['running']);
+		});
+
 		it('leaves a legacy record with no tab order alone', async () => {
 			const legacy = { id: 'session-1', toolType: 'claude-code', aiTabs: [{ id: 'a', logs: [] }] };
 			mockSessionsStore.get.mockReturnValue([legacy]);
@@ -5701,6 +5738,253 @@ describe('persistence IPC handlers', () => {
 				path: '/repo/agent-1/file-0.md',
 			});
 			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'missing')).resolves.toBeNull();
+		});
+
+		it('saves a browser env var edit that sessions:setMany would drop as a conflict (#2432)', async () => {
+			const bridgeEvent = { type: 'bridge', senderFrame: null };
+			const store = backSessionsStore([
+				makeSession({ customEnvVars: { CODEX_HOME: '/Users/me/.codex-a', MY_API: 'hunter2' } }),
+				makeSession({ id: 's2', customEnvVars: { MY_API: 'other' } }),
+			]);
+			const desktop = makeWindow(1);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([desktop] as any);
+
+			// The bridge strips the record, so the browser's baseline has none and its edit loses.
+			await invokeWith(
+				'sessions:setMany',
+				bridgeEvent,
+				[{ id: 's1', customEnvVars: { CODEX_HOME: '/Users/me/.codex-b' } }],
+				[],
+				[{ id: 's1' }]
+			);
+			expect(store.get()[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-a');
+
+			const listed = await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', 'claude-code', [
+				{ key: 'CODEX_HOME', value: '/Users/me/.codex-b' },
+			]);
+			expect(store.get()[0].customEnvVars).toEqual({
+				CODEX_HOME: '/Users/me/.codex-b',
+				MY_API: 'hunter2',
+			});
+			expect(store.get()[1].customEnvVars).toEqual({ MY_API: 'other' });
+			expect(JSON.stringify(listed)).not.toContain('hunter2');
+			await expect(
+				invokeWith('sessions:getEnvVars', bridgeEvent, 's1', 'claude-code')
+			).resolves.toEqual(listed);
+
+			// The desktop spawns from its own copy, so it is told.
+			const pushed = desktop.webContents.send.mock.calls.at(-1)!;
+			expect(pushed[0]).toBe(SESSION_LIFECYCLE_SYNC_CHANNEL);
+			expect(pushed[1].updated[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-b');
+
+			await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', 'claude-code', [
+				{ key: 'CODEX_HOME', remove: true },
+				{ key: 'MY_API', remove: true },
+			]);
+			expect(store.get()[0]).not.toHaveProperty('customEnvVars');
+		});
+
+		it.each(['sessions:setMany', 'sessions:setAll'] as const)(
+			'moves the env vars the browser cannot see when it switches the provider (%s)',
+			async (channel) => {
+				const bridgeEvent = { type: 'bridge', senderFrame: null };
+				const claudeEnv = { CLAUDE_CONFIG_DIR: '/Users/me/.claude-a' };
+				const codexEnv = { CODEX_HOME: '/Users/me/.codex-a' };
+				const codexParked = { customEnvVarsDisabled: { OFF: '1' }, customEnvVars: codexEnv };
+				const store = backSessionsStore([
+					makeSession({
+						toolType: 'claude-code',
+						customModel: 'opus',
+						customEnvVars: claudeEnv,
+						providerOverrides: { codex: { customModel: 'gpt-5', ...codexParked } },
+					}),
+				]);
+				const save = async (next: Record<string, unknown>, seen: Record<string, unknown>) =>
+					saveViaChannel(channel, bridgeEvent, [makeSession(next)], [makeSession(seen)]);
+
+				// What the bridge leaves of the record: every field but the env vars.
+				const onClaude = {
+					toolType: 'claude-code',
+					customModel: 'opus',
+					providerOverrides: { codex: { customModel: 'gpt-5' } },
+				};
+				const onCodex = {
+					toolType: 'codex',
+					customModel: 'gpt-5',
+					providerOverrides: { 'claude-code': { customModel: 'opus' } },
+				};
+				await save(onCodex, onClaude);
+				expect(store.get()[0]).toMatchObject({ toolType: 'codex', customModel: 'gpt-5' });
+				expect(store.get()[0]).toMatchObject(codexParked);
+				expect(store.get()[0].providerOverrides).toEqual({
+					'claude-code': { customModel: 'opus', customEnvVars: claudeEnv },
+				});
+
+				await save(onClaude, onCodex);
+				expect(store.get()[0].customEnvVars).toEqual(claudeEnv);
+				expect(store.get()[0]).not.toHaveProperty('customEnvVarsDisabled');
+				expect(store.get()[0].providerOverrides).toEqual({
+					codex: { customModel: 'gpt-5', ...codexParked },
+				});
+			}
+		);
+
+		// The browser saw Claude live with Codex and OpenCode parked, and switches to Codex.
+		// It sends only what changed (setMany) or the whole record (setAll).
+		describe.each(['sessions:setMany', 'sessions:setAll'] as const)(
+			'a browser save that switches the provider (%s)',
+			(channel) => {
+				const opencode = { customModel: 'oc-1' };
+				const seen = {
+					toolType: 'claude-code',
+					customModel: 'opus',
+					customArgs: '--same',
+					providerOverrides: { codex: { customModel: 'gpt-5', customArgs: '--same' }, opencode },
+				};
+				const sent = {
+					toolType: 'codex',
+					customModel: 'gpt-5',
+					customArgs: '--same',
+					providerOverrides: {
+						'claude-code': { customModel: 'opus', customArgs: '--same' },
+						opencode,
+					},
+				};
+				const parkedCodex = seen.providerOverrides.codex;
+				const parkedClaude = sent.providerOverrides['claude-code'];
+
+				it.each([
+					['changes nothing else', {}, {}, {}],
+					[
+						'keeps a newer setting of a provider it does not involve',
+						{ providerOverrides: { codex: parkedCodex, opencode: { customModel: 'oc-2' } } },
+						{},
+						{
+							providerOverrides: { 'claude-code': parkedClaude, opencode: { customModel: 'oc-2' } },
+						},
+					],
+					[
+						'keeps a newer setting of the provider it leaves',
+						{ customModel: 'sonnet', customArgs: '--new' },
+						{},
+						{
+							providerOverrides: {
+								'claude-code': { customModel: 'sonnet', customArgs: '--new' },
+								opencode,
+							},
+						},
+					],
+					[
+						'keeps a newer setting of the provider it moves to',
+						{
+							providerOverrides: { codex: { customModel: 'gpt-6', customArgs: '--new' }, opencode },
+						},
+						{},
+						{ customModel: 'gpt-6', customArgs: '--new' },
+					],
+					[
+						'does not put back a setting removed on the host',
+						{ providerOverrides: { codex: { customModel: 'gpt-5' } } },
+						{},
+						{ customArgs: undefined, providerOverrides: { 'claude-code': parkedClaude } },
+					],
+					[
+						'saves what the browser edited along with it',
+						{},
+						{
+							customModel: 'gpt-7',
+							customArgs: undefined,
+							providerOverrides: {
+								'claude-code': { customModel: 'haiku', customArgs: '--same' },
+								opencode: { customModel: 'oc-9' },
+							},
+						},
+						{
+							customModel: 'gpt-7',
+							customArgs: undefined,
+							providerOverrides: {
+								'claude-code': { customModel: 'haiku', customArgs: '--same' },
+								opencode: { customModel: 'oc-9' },
+							},
+						},
+					],
+				])('%s', async (_name, onHost, edited, expected) => {
+					const { store, save } = setup({ ...seen, ...onHost });
+					await save({ ...sent, ...edited });
+					expect(settingsOf(store)).toEqual({ ...sent, ...expected });
+				});
+
+				// In the next two the host's live value equals the one the browser saw on Claude,
+				// so a merge by field name takes the browser's Codex value for it.
+				it('parks its edit when the host has moved the agent to a third provider', async () => {
+					const onHost = {
+						toolType: 'opencode',
+						customModel: 'oc-1',
+						customArgs: '--same',
+						providerOverrides: { 'claude-code': parkedClaude, codex: parkedCodex },
+					};
+					const { store, save } = setup(onHost);
+					await save({ ...sent, customArgs: '--codex' });
+					expect(settingsOf(store)).toEqual({
+						...onHost,
+						providerOverrides: {
+							'claude-code': parkedClaude,
+							codex: { customModel: 'gpt-5', customArgs: '--codex' },
+						},
+					});
+				});
+
+				it('does not undo a newer setting when the host made the same switch', async () => {
+					const { store, save } = setup({ ...sent, customModel: 'opus' });
+					await save(sent);
+					expect(settingsOf(store)).toEqual({ ...sent, customModel: 'opus' });
+				});
+
+				function setup(onHost: Record<string, unknown>) {
+					const store = backSessionsStore([makeSession(onHost)]);
+					const save = async (next: Record<string, unknown>) => {
+						const full = { update: makeSession(next), baseline: makeSession(seen) };
+						const pair =
+							channel === 'sessions:setMany'
+								? buildSparseSessionDeltaPair(full.update, full.baseline)!
+								: full;
+						const event = { type: 'bridge', senderFrame: null };
+						await saveViaChannel(channel, event, [pair.update], [pair.baseline]);
+					};
+					return { store, save };
+				}
+				function settingsOf(store: ReturnType<typeof backSessionsStore>) {
+					const { toolType, customModel, customArgs, providerOverrides } = store.get()[0];
+					return { toolType, customModel, customArgs, providerOverrides };
+				}
+			}
+		);
+
+		it('refuses to list or edit env vars for a provider the agent no longer runs on', async () => {
+			const codexEnv = { MY_API: 'codex-value' };
+			const store = backSessionsStore([
+				makeSession({ toolType: 'codex', customEnvVars: codexEnv }),
+			]);
+			const message = 'The host has this agent on Codex, not Claude Code';
+			await expect(invoke('sessions:getEnvVars', 's1', 'claude-code')).rejects.toThrow(message);
+			for (const change of [
+				{ key: 'MY_API', value: 'x' },
+				{ key: 'MY_API', remove: true },
+			]) {
+				await expect(invoke('sessions:editEnvVars', 's1', 'claude-code', [change])).rejects.toThrow(
+					message
+				);
+			}
+			expect(store.get()[0].customEnvVars).toEqual(codexEnv);
+		});
+
+		it('takes a browser env var edit back when it cannot be written to disk', async () => {
+			const store = backSessionsStore([makeSession({ customEnvVars: { A: '1' } })]);
+			mockFlushSessionWrites.mockRejectedValueOnce(new Error('disk full'));
+			await expect(
+				invoke('sessions:editEnvVars', 's1', 'claude-code', [{ key: 'A', value: '2' }])
+			).rejects.toThrow('disk full');
+			expect(store.get()[0].customEnvVars).toEqual({ A: '1' });
 		});
 
 		it('preserves stored host file tab content on sparse and full saves of projected sessions while honoring explicit edits', async () => {
@@ -6743,6 +7027,29 @@ describe('persistence IPC handlers', () => {
 	});
 
 	describe('sessions:setMany', () => {
+		// A Federation lift added an agent while a save was between its read and its write: the save
+		// wrote the list it had read, and the agent the other computer had just given up was gone.
+		it('keeps an agent main adds while a save is in progress', async () => {
+			const stored = backSessionsStore([makeSession()]);
+			const saving = Promise.withResolvers<void>();
+			const goOn = Promise.withResolvers<void>();
+			backupSessionsBeforeWipeMock.mockImplementationOnce(() => {
+				saving.resolve();
+				return goOn.promise;
+			});
+			const save = invoke('sessions:setMany', [makeSession({ name: 'Renamed' })], []);
+			await saving.promise;
+			const added = runInSessionsSaveQueue(async () => {
+				stored.set([...stored.get(), makeSession({ id: 'imported' })]);
+			});
+			goOn.resolve();
+			await Promise.all([save, added]);
+			expect(stored.get().map((s) => [s.id, s.name])).toEqual([
+				['s1', 'Renamed'],
+				['imported', 'Session 1'],
+			]);
+		});
+
 		it.each(['sessions:setAll', 'sessions:setMany'])(
 			'%s cannot persist a new remote human queue claim',
 			async (channel) => {

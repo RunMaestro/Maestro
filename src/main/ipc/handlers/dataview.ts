@@ -17,19 +17,25 @@
  * File Preview can sit in a secondary window.
  */
 
-import { ipcMain } from 'electron';
+import { ipcMain, type BrowserWindow } from 'electron';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { setDataviewJsServingCheck } from '../../dataview/guest-host';
 import { getSettingsStore } from '../../stores/getters';
 import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import type { SafeSendFn } from '../../utils/safe-send';
+import { requestFromRenderer } from '../../web-server/callbacks/remoteRequest';
 import type {
 	DataviewInlineQueryRequest,
 	DataviewJsRootRequest,
 	DataviewJsSnapshotRequest,
+	DataviewNoteRefreshOutcome,
+	DataviewNoteRefreshRequest,
+	DataviewNoteRefreshResponse,
+	DataviewNoteRenderRequest,
 	DataviewQueryRequest,
 	DataviewReadInRootRequest,
 	DataviewRebuildRequest,
+	DataviewRenderCacheCheckRequest,
 	DataviewRenderCacheKey,
 	DataviewRenderCachePutRequest,
 	DataviewStatusRequest,
@@ -38,8 +44,13 @@ import type {
 
 const LOG_CONTEXT = '[Dataview]';
 
+/** How long the renderer may take to refresh a note. Under the CLI's own two minutes, so its error arrives. */
+export const DATAVIEW_REFRESH_NOTE_TIMEOUT_MS = 110_000;
+
 export interface DataviewHandlerDependencies {
 	safeSend: SafeSendFn;
+	/** The main window, which refreshes a note for the CLI. */
+	getMainWindow: () => BrowserWindow | null;
 }
 
 type DataviewServiceModule = typeof import('../../dataview/dataview-service');
@@ -48,6 +59,7 @@ type DataviewService = ReturnType<DataviewServiceModule['getDataviewService']>;
 const opts = createHandlerOpts(LOG_CONTEXT);
 
 let safeSendSink: SafeSendFn | null = null;
+let mainWindowOf: () => BrowserWindow | null = () => null;
 let wiredService: DataviewService | null = null;
 let wiredServicePromise: Promise<DataviewService> | null = null;
 let listenersWiredForService: DataviewService | null = null;
@@ -89,9 +101,37 @@ export function ensureDataviewService(): Promise<DataviewService> {
 	return wiredServicePromise;
 }
 
+/**
+ * Run every Dataview block of a note again and answer its new render times (`maestro-cli dataview refresh`).
+ * The main window runs them, through the same code as the refresh button in File Preview, because DataviewJS runs
+ * in its guests only. The note need not be open.
+ */
+export async function refreshDataviewNote(
+	request: DataviewNoteRenderRequest
+): Promise<DataviewNoteRefreshResponse> {
+	const service = await ensureDataviewService();
+	const note: DataviewNoteRefreshRequest = service.locateNoteFile(request);
+	const win = mainWindowOf();
+	if (!win || win.isDestroyed()) {
+		throw new Error('Dataview: a refresh needs the Maestro window, and none is open.');
+	}
+	const outcome = await requestFromRenderer<DataviewNoteRefreshOutcome>(
+		win,
+		'dataview:refreshNote',
+		{
+			args: [note],
+			timeoutMs: DATAVIEW_REFRESH_NOTE_TIMEOUT_MS,
+			fallback: { error: 'Dataview: the Maestro window did not finish the refresh.', problems: [] },
+		}
+	);
+	if (outcome.error) throw new Error(outcome.error);
+	return { ...(await service.noteRenderStatus(request)), problems: outcome.problems };
+}
+
 /** Test-only reset for isolated unit tests that mock DataviewService per test. */
 export function __resetDataviewServiceAccessorForTests(): void {
 	safeSendSink = null;
+	mainWindowOf = () => null;
 	wiredService = null;
 	wiredServicePromise = null;
 	listenersWiredForService = null;
@@ -99,6 +139,7 @@ export function __resetDataviewServiceAccessorForTests(): void {
 
 export function registerDataviewHandlers(deps: DataviewHandlerDependencies): void {
 	safeSendSink = deps.safeSend;
+	mainWindowOf = deps.getMainWindow;
 	wiredService = null;
 	wiredServicePromise = null;
 	listenersWiredForService = null;
@@ -127,7 +168,7 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 			(await ensureDataviewService()).rebuildIndex(request)
 		)
 	);
-	// The render cache: desktop only, so neither channel is on the web bridge's allowlist. A cached
+	// The render cache: desktop only, so no channel of it is on the web bridge's allowlist. A cached
 	// `dataviewjs` output is HTML the desktop paints into its guest, which a browser client must not write.
 	ipcMain.handle(
 		'dataview:renderCacheGet',
@@ -139,6 +180,14 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 		'dataview:renderCachePut',
 		withIpcErrorLogging(opts('renderCachePut'), async (request: DataviewRenderCachePutRequest) =>
 			(await ensureDataviewService()).renderCachePut(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:renderCacheCheck',
+		withIpcErrorLogging(
+			opts('renderCacheCheck'),
+			async (request: DataviewRenderCacheCheckRequest) =>
+				(await ensureDataviewService()).renderCacheCheck(request)
 		)
 	);
 	// DataviewJS (D4): desktop only, so neither channel is on the web bridge's allowlist. The service

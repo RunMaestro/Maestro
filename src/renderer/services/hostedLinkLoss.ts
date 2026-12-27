@@ -65,6 +65,7 @@ import { sameImages } from '../utils/hostedSession';
 import { generateId } from '../utils/ids';
 import { settleTabThinkingState } from '../utils/tabHelpers';
 import { keepTurnForHost } from './hostedQueuedTurn';
+import { hostedTargetOf } from './hostedTurns';
 import {
 	askForHostReport,
 	clearHostReportRequests,
@@ -318,6 +319,10 @@ const cutKey = (sessionId: string, tabId: string) => `${sessionId}:${tabId}`;
  * A queued steer is the exception: it is written while the turn before it runs, so it is older than
  * its own turn's start. It is the running turn's message while its own turn has no end stamp yet
  * (`userTurnSpan()`); one whose turn ended is a previous turn's like any other (CodeRabbit on #2171).
+ *
+ * So is a message typed here: until the host's transcript is read again it is this machine's own
+ * bubble (`sentToHost`), stamped by this clock when it was sent, before the turn it started. It is
+ * drawn only for a tab that runs nothing (a queued one has a card), so it is the running turn's.
  */
 function cutTurnMessage(
 	logs: readonly LogEntry[] | undefined,
@@ -325,7 +330,7 @@ function cutTurnMessage(
 ): LogEntry | undefined {
 	const message = lastUserMessage(logs);
 	if (!message || turnStartedAt === undefined) return message;
-	if (message.timestamp >= turnStartedAt) return message;
+	if (message.timestamp >= turnStartedAt || message.sentToHost) return message;
 	if (message.steered !== true) return undefined;
 	const span = userTurnSpan(logs!, logs!.indexOf(message));
 	const ended = !!span && logs!.slice(span.from, span.to).some((entry) => entry.turnEnded === true);
@@ -346,6 +351,42 @@ function lastUserMessage(logs: readonly LogEntry[] | undefined): LogEntry | unde
 		if (userTurnSpan(logs!, i)) return entry;
 	}
 	return undefined;
+}
+
+/**
+ * The message of a tab's last turn on its host, ready to run there again, when that turn ended on
+ * an error; undefined when it did not. Read from the host's transcript, not from memory here: a
+ * message typed for a hosted agent leaves no dispatch snapshot on this computer, and a tab nobody
+ * looked at was never drawn. It names the host's own entry, so the turn runs into that entry, and
+ * a host that has answered it meanwhile runs nothing.
+ */
+export async function failedHostedTurnItem(
+	session: Session,
+	tabId: string
+): Promise<QueuedItem | undefined> {
+	const target = hostedTargetOf(session);
+	if (!target) return undefined;
+	const { peerId, agentId, address } = target;
+	await readMirrorTranscript(peerId, agentId, tabId, address);
+	const slot = usePeerMirrorStore.getState().transcripts[peerId]?.[liveTurnKey(agentId, tabId)];
+	const logs =
+		slot?.loaded && !slot.error
+			? (slot.entries as LogEntry[])
+			: session.aiTabs.find((tab) => tab.id === tabId)?.logs;
+	const message = lastUserMessage(logs);
+	if (!logs || !message) return undefined;
+	const fate = turnFateAfter(logs, logs.indexOf(message), transcriptHostKind(peerId));
+	if (fate !== 'errored') return undefined;
+	return {
+		id: generateId(),
+		timestamp: Date.now(),
+		tabId,
+		type: 'message',
+		text: message.text,
+		...(message.images?.length ? { images: [...message.images] } : {}),
+		...(message.readOnly ? { readOnlyMode: true } : {}),
+		entryId: message.id,
+	};
 }
 
 /**

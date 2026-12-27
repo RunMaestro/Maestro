@@ -57,6 +57,7 @@ import {
 	setTerminalTabStartupCommand as setTerminalTabStartupCommandHelper,
 	getTerminalSessionId,
 } from '../utils/terminalTabHelpers';
+import { refuseStationTerminal } from '../services/stationTerminal';
 import {
 	useSessionStore,
 	getActiveSession,
@@ -433,6 +434,8 @@ export interface TabStoreActions {
 	setFileTabHtmlRenderMode: (tabId: string, value: boolean) => void;
 	/** Clear the transient deep-link line jump after FilePreview has consumed it. */
 	clearFileTabPendingScrollToLine: (tabId: string) => void;
+	/** Clear the transient heading jump after FilePreview has consumed it. */
+	clearFileTabPendingScrollToHeading: (tabId: string) => void;
 }
 
 export type TabStore = TabStoreState & TabStoreActions;
@@ -727,7 +730,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 	// Terminal tab CRUD
 	createTerminalTab: (options?) => {
 		const session = getActiveSession();
-		if (!session) return;
+		if (!session || refuseStationTerminal(session)) return;
 		const tab = createTerminalTabHelper(options?.shell, options?.cwd, options?.name);
 		const updatedSession = addTerminalTabHelper(session, tab);
 		updateSessionWith(activeSessionId(), () => ({ ...updatedSession, inputMode: 'terminal' }));
@@ -815,5 +818,10 @@ export const useTabStore = create<TabStore>()((set) => ({
 		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
 			...tab,
 			pendingScrollToLine: undefined,
+		})),
+	clearFileTabPendingScrollToHeading: (tabId) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			pendingScrollToHeading: undefined,
 		})),
 }));

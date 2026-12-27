@@ -4,9 +4,11 @@
  * Thin wrapper around `createCueFileWatcher` that adapts its callback shape
  * to the {@link CueTriggerSource} interface and routes events through the
  * centralized `passesFilter` helper before emitting.
+ *
+ * Not gated on window visibility: a change is reported once, and nothing scans
+ * for it again, so an event dropped while the window is hidden is lost.
  */
 
-import { isCueActive } from '../cue-active-state';
 import { createCueFileWatcher, resolveFileWatcherDebounceMs } from '../cue-file-watcher';
 import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from '../policy/cue-runtime-guards';
 import { passesFilter } from './cue-trigger-filter';
@@ -41,7 +43,6 @@ export function createCueFileWatcherTriggerSource(
 					: undefined,
 				triggerName: ctx.subscription.name,
 				onLog: (level, message) => ctx.onLog(level as Parameters<typeof ctx.onLog>[0], message),
-				isActive: isCueActive,
 				onEvent: (event) => {
 					if (!ctx.enabled()) return;
 					if (!passesFilter(ctx.subscription, event, ctx.onLog)) return;

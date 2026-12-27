@@ -24,6 +24,8 @@ export interface SessionHistoryMessage {
 	content: string;
 	/** ISO-8601 timestamp. */
 	timestamp: string;
+	/** A user message: the hostname of the computer it was sent from, when known. */
+	sentFrom?: string;
 }
 
 export interface GetSessionHistoryOptions {
@@ -39,6 +41,7 @@ export interface HistoryLog {
 	source?: string;
 	text?: unknown;
 	timestamp?: unknown;
+	sentFrom?: unknown;
 }
 
 /** `stdout` is `assistant`: legacy and non-AI flows store replies under it. */
@@ -84,6 +87,7 @@ export function toSessionHistoryMessages(
 			source,
 			content: typeof log.text === 'string' ? log.text : '',
 			timestamp: new Date(logTimestamp(log)).toISOString(),
+			...(typeof log.sentFrom === 'string' && log.sentFrom ? { sentFrom: log.sentFrom } : {}),
 		};
 	});
 }

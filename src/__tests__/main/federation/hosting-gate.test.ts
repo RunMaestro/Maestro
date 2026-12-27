@@ -106,6 +106,7 @@ import {
 	followHostingSetting,
 	hostingSettingOf,
 	readHostingSwitches,
+	watchSshRemotes,
 	type HostingSettingStore,
 } from '../../../main/federation/hosting-gate';
 import { registerFederationHandlers } from '../../../main/ipc/handlers/federation';
@@ -198,7 +199,7 @@ function bootApp(options: {
 	const hosting = hostingSettingOf(settings as unknown as HostingSettingStore);
 	const stopFederation = startFederationWhileHosting({
 		readRemotes: () => settings.get('sshRemotes') as SshRemoteConfig[],
-		watchRemotes: (onChange) => settings.onDidChange('sshRemotes', onChange),
+		watchRemotes: (onChange) => watchSshRemotes(settings, onChange),
 		safeSend,
 		hosting,
 		...(options.transport
@@ -477,6 +478,30 @@ describe('a change made outside the store (maestro-cli settings set)', () => {
 		expect(getAutoFederation()).toBeNull();
 		expect(transport.live()).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
+		app.stopFederation();
+	});
+
+	it('mirrors an SSH remote added after Federation started, and drops one that was removed', async () => {
+		vi.useFakeTimers();
+		const transport = countingTransport();
+		const app = bootApp({ hosting: true, remotes: [], agents: [], transport });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(0);
+
+		app.settings.writeFile('sshRemotes', [remoteOf('late')]);
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(1);
+
+		// Any other outside change leaves the connection alone.
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(1);
+
+		app.settings.writeFile('sshRemotes', []);
+		settleHostingAfterExternalChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(transport.live()).toBe(0);
 		app.stopFederation();
 	});
 });

@@ -22,7 +22,7 @@
  */
 
 import { useCallback, useRef } from 'react';
-import type { Session, AITab, LogEntry } from '../../types';
+import type { Session, AITab, LogEntry, ToolType } from '../../types';
 import type { MergeResult, GroomingProgress, MergeRequest } from '../../types/contextMerge';
 import type { MergeOptions } from '../../components/MergeSessionModal';
 import {
@@ -128,6 +128,49 @@ function mergedSessionIdentity(source: Session): Partial<Session> {
 		}
 	}
 	return identity;
+}
+
+/**
+ * The block a merge puts ahead of the receiving tab's next prompt
+ * (`pendingMergedContext`), or undefined when the logs hold no conversation.
+ *
+ * Order, tools vs prose, notices, reasoning visibility, images and the budget
+ * are the shared formatter's job. What was left out is said in the block.
+ */
+function formatMergedContext(
+	logs: LogEntry[],
+	header: string,
+	sourceAgentType: ToolType,
+	budget: ReturnType<typeof resolveMergeContextBudget>
+): string | undefined {
+	const injected = formatLogsForContextInjection(logs, {
+		sourceAgentType,
+		maxTokens: budget.maxTokens,
+	});
+	if (!injected.text) return undefined;
+	const disclosures: string[] = [];
+	if (injected.omittedForBudget > 0) {
+		disclosures.push(
+			budget.windowKnown
+				? `Earlier entries were left out to fit this agent's context window.`
+				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
+		);
+	}
+	if (injected.omittedImages > 0) {
+		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
+	}
+	return [header, ...disclosures, injected.text].join('\n\n');
+}
+
+/**
+ * An agent as a merge header names it. Provider and working directory let the
+ * receiver read relative paths and tool evidence correctly. No account
+ * identifiers are included.
+ */
+function describeMergeSource(session: Session): string {
+	return `${getSessionDisplayName(session)}; ${getAgentDisplayName(
+		session.toolType
+	)}; working directory ${session.cwd || session.projectRoot}`;
 }
 
 /**
@@ -765,9 +808,26 @@ export function useMergeSessionWithSessions(
 							mergedLogs,
 							groupId: sourceSession.groupId,
 						});
-						const newSession: Session = {
+						const mergedAgent: Session = {
 							...createdSession,
 							...mergedSessionIdentity(sourceSession),
+						};
+						// The transcript shows the merged history, but the new agent's
+						// provider session is empty. The next message carries it to the model.
+						const newSession: Session = {
+							...mergedAgent,
+							aiTabs: mergedAgent.aiTabs.map((tab) => ({
+								...tab,
+								pendingMergedContext: formatMergedContext(
+									mergedLogs,
+									`Context merged from two conversations (${describeMergeSource(
+										sourceSession
+									)}) and (${describeMergeSource(targetSession)}):`,
+									// Either side's Grok text gets the Grok secret redaction.
+									targetSession.toolType === 'grok' ? 'grok' : sourceSession.toolType,
+									resolveMergeContextBudget(mergedAgent, tab)
+								),
+							})),
 						};
 
 						// Add new session to state
@@ -836,35 +896,13 @@ export function useMergeSessionWithSessions(
 						? resolveMergeContextBudget(targetSession, injectTargetTab)
 						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
 
-					// Order, tools vs prose, notices, reasoning visibility, images and
-					// the budget are the shared formatter's job, not an inline map.
-					const injected = formatLogsForContextInjection(logsToInject, {
-						sourceAgentType: sourceSession.toolType,
-						maxTokens: budget.maxTokens,
-					});
-
 					const sourceName = getSessionDisplayName(sourceSession);
-					const disclosures: string[] = [];
-					if (injected.omittedForBudget > 0) {
-						disclosures.push(
-							budget.windowKnown
-								? `Earlier entries were left out to fit this agent's context window.`
-								: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
-						);
-					}
-					if (injected.omittedImages > 0) {
-						disclosures.push(
-							`${injected.omittedImages} image attachment(s) were not carried over.`
-						);
-					}
-					// Provider and working directory let the target read relative paths
-					// and tool evidence correctly. No account identifiers are included.
-					const header = `Additional context from another agent (${sourceName}; ${getAgentDisplayName(
-						sourceSession.toolType
-					)}; working directory ${sourceSession.cwd || sourceSession.projectRoot}):`;
-					const formattedMergedContext = injected.text
-						? [header, ...disclosures, injected.text].join('\n\n')
-						: undefined;
+					const formattedMergedContext = formatMergedContext(
+						logsToInject,
+						`Additional context from another agent (${describeMergeSource(sourceSession)}):`,
+						sourceSession.toolType,
+						budget
+					);
 
 					// Create a log entry to show the context was merged
 					const mergeLogEntry: LogEntry = {

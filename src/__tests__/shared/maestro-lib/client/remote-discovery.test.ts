@@ -335,6 +335,15 @@ describe('parseHostEndpointReport', () => {
 		).toEqual({ port: 1, token: 't', pid: 2 });
 	});
 
+	it('keeps the headless kind the host reports, and no other value', () => {
+		const kind = (hostKind: unknown) =>
+			parseHostEndpointReport(
+				JSON.stringify({ running: true, port: 1, token: 't', pid: 2, hostKind })
+			);
+		expect(kind('headless')).toMatchObject({ hostKind: 'headless' });
+		expect(kind('other')).not.toHaveProperty('hostKind');
+	});
+
 	it('rejects an out-of-range port and an empty token', () => {
 		expect(
 			parseHostEndpointReport(JSON.stringify({ running: true, port: 70000, token: 't', pid: 1 }))

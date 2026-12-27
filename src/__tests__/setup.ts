@@ -215,6 +215,12 @@ if (typeof window !== 'undefined') {
 
 	// Mock Element.prototype.scrollIntoView - needed for components that scroll elements into view
 	Element.prototype.scrollIntoView = vi.fn();
+
+	// No 2D context. jsdom would hand out a real one from the installed `canvas` package, and the
+	// first one in a process starts its native text engine: 0.3 s on a desktop, 5 to 21 s on a
+	// Windows CI runner, spent inside whichever test renders first. Components that measure text
+	// fall back without a context; a test about drawing provides its own.
+	HTMLCanvasElement.prototype.getContext = () => null;
 }
 
 // Mock window.maestro API (Electron IPC bridge)

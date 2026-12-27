@@ -176,7 +176,7 @@ export interface ContextMenuItemProps {
 	tone?: 'default' | 'accent' | 'danger' | 'muted';
 	/** Indented submenu item (`pl-8 pr-3`). */
 	indent?: boolean;
-	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded hover:bg-white/10`). */
+	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded hover:bg-[var(--bg-hover-wash)]`). */
 	variant?: 'default' | 'padded';
 	disabled?: boolean;
 	title?: string;
@@ -215,10 +215,10 @@ export function ContextMenuItem({
 
 	const paddingClass =
 		variant === 'padded'
-			? 'px-2 py-1.5 rounded hover:bg-white/10'
+			? 'px-2 py-1.5 rounded hover:bg-[var(--bg-hover-wash)]'
 			: indent
-				? 'pl-8 pr-3 py-1.5 hover:bg-white/5'
-				: 'px-3 py-1.5 hover:bg-white/5';
+				? 'pl-8 pr-3 py-1.5 hover:bg-[var(--bg-hover-wash)]'
+				: 'px-3 py-1.5 hover:bg-[var(--bg-hover-wash)]';
 
 	return (
 		<button

@@ -34,6 +34,7 @@ import { isMaestroPBinaryPath, type ClaudeTokenMode } from '../../claudeTokenMod
 import { isBlankEnvValue } from '../../agentEnvironment';
 import { effectiveAgentCustomEnvVars } from '../../providerProfiles';
 import { harnessRulesSpawnEnv } from '../../harness-rules/handoff';
+import type { LaunchPermissionMode } from './env';
 
 const LOG_CONTEXT = 'ClaudeSpawnCore';
 
@@ -441,6 +442,16 @@ export function createStandaloneClaudeSpawnCoreDeps(
 	};
 }
 
+/**
+ * What a turn with `standard` permissions adds for maestro-p. It bypasses every approval unless it
+ * is told a permission mode (`withPermissionBypass()`), so a standard turn that says nothing would
+ * run with full access. `default` makes it refuse each call that needs an approval, as
+ * `claude --print` does.
+ */
+function standardModeTuiArgs(permissionMode: LaunchPermissionMode | undefined): string[] {
+	return permissionMode === 'standard' ? ['--permission-mode', 'default'] : [];
+}
+
 export interface ApplyClaudeSpawnInput {
 	decision: ClaudeSpawnDecision;
 	/** agent.interactiveModeArgs - the maestro-p flag list (e.g. --dangerously-skip-permissions). */
@@ -472,6 +483,8 @@ export interface ApplyClaudeSpawnInput {
 	 * honors their configured timeout instead of maestro-p's built-in default.
 	 */
 	maxWaitSeconds?: number;
+	/** The turn's permission mode. `standard` must be named here, or maestro-p bypasses approvals. */
+	permissionMode?: LaunchPermissionMode;
 }
 
 export interface ApplyClaudeSpawnResult {
@@ -538,7 +551,13 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 				: [];
 		return {
 			command: input.execPath ?? outside?.execPath ?? process.execPath,
-			args: [decision.maestroPBinPath, ...maxWaitArgs, ...(interactiveModeArgs ?? []), ...args],
+			args: [
+				decision.maestroPBinPath,
+				...maxWaitArgs,
+				...(interactiveModeArgs ?? []),
+				...standardModeTuiArgs(input.permissionMode),
+				...args,
+			],
 			customEnvVars: env,
 		};
 	}
@@ -640,6 +659,8 @@ export function buildRemoteInteractiveSpawn(input: {
 	interactiveModeArgs?: string[];
 	remoteClaudeBin?: string;
 	maxWaitSeconds?: number;
+	/** As in {@link ApplyClaudeSpawnInput.permissionMode}. */
+	permissionMode?: LaunchPermissionMode;
 }): RemoteInteractiveSpawn | null {
 	const { decision, interactiveModeArgs, remoteClaudeBin } = input;
 	if (decision.mode !== 'interactive' || !decision.remote) {
@@ -662,7 +683,11 @@ export function buildRemoteInteractiveSpawn(input: {
 	}
 	return {
 		command: REMOTE_MAESTRO_P_COMMAND,
-		prependArgs: [...maxWaitArgs, ...(interactiveModeArgs ?? [])],
+		prependArgs: [
+			...maxWaitArgs,
+			...(interactiveModeArgs ?? []),
+			...standardModeTuiArgs(input.permissionMode),
+		],
 		env,
 	};
 }

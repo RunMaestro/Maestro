@@ -67,15 +67,34 @@ export function readHostingSwitches(store: Pick<HostingSettingStore, 'get'>): Ho
 	};
 }
 
-/** Every gate's watcher, told when the settings file changed outside the store. */
+/** Every gate's and remote list's watcher, told when the settings file changed outside the store. */
 const externalChangeListeners = new Set<() => void>();
 
 /**
  * The settings file changed outside the store (the CLI writes it directly, and no `onDidChange`
- * fires for that): every gate reads the setting again and starts or stops what it gates.
+ * fires for that): every gate reads the setting again and starts or stops what it gates,
+ * and a running mirror reads the SSH remotes again (`watchSshRemotes()`).
  */
 export function settleHostingAfterExternalChange(): void {
 	for (const listener of [...externalChangeListeners]) listener();
+}
+
+/**
+ * Call `onChange` when the stored SSH remotes may have changed: in the app, or in the settings file
+ * (`maestro-cli create-ssh-remote` writes it directly). An outside change names no key, so
+ * `onChange` must be safe to call when the remotes are the same. Returns the unsubscribe.
+ */
+export function watchSshRemotes(
+	store: { onDidChange(key: 'sshRemotes', callback: () => void): () => void },
+	onChange: () => void
+): () => void {
+	const listener = () => onChange();
+	const offStore = store.onDidChange('sshRemotes', listener);
+	externalChangeListeners.add(listener);
+	return () => {
+		offStore();
+		externalChangeListeners.delete(listener);
+	};
 }
 
 /** The hosted agents setting: its current value and its changes. */

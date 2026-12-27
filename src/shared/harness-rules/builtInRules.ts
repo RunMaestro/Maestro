@@ -60,6 +60,15 @@ export const BUILT_IN_HARNESS_RULE_WIRES: readonly HarnessRuleWire[] = [
 		flags: 'i',
 		note: "A plugin offer drawn over the input editor of a resumed conversation. Installing or disabling plugins is the user's choice, so it is only put off.",
 	},
+	{
+		id: 'resume-full-session',
+		kind: 'select-dialog',
+		heading: String.raw`^[\s│]*This\s+session\s+is\s+\S.*\s+old\s+and\s+\S+\s+tokens`,
+		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Resume\s+from\s+summary|Resume\s+full\s+session\s+as-is|Don['’]?t\s+ask\s+again)(?:\s*\([^)]*\))?[\s│]*$`,
+		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Resume\s+full\s+session\s+as-is(?:\s*\([^)]*\))?[\s│]*$`,
+		flags: 'i',
+		note: "Shown when a large conversation is resumed after a long idle (claude 2.1.358). The default option compacts it; `claude -p --resume` sends it whole, and swapping a conversation for its summary is the user's choice. Never \"Don't ask again\", which changes the user's own claude.",
+	},
 ];
 
 function compileBuiltIns(): HarnessDialogRule[] {

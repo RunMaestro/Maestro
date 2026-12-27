@@ -1,4 +1,5 @@
-import * as fs from 'fs';
+import fs from 'fs';
+import { syncBuiltinESMExports } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ import {
 	writeFlashMobRuntimeConfig,
 } from '../../../main/crew/ingestors/flashmob-config-store';
 import { CREW_FLASHMOB_CONFIG_MAX_BYTES } from '../../../shared/crew/constants';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 	let tmpDir: string;
@@ -327,7 +329,24 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		expect(fs.existsSync(path.join(configDir, 'turn-cap.json'))).toBe(false);
 	});
 
-	it('fails closed on symlinks and oversized (> 16 KiB) config files on both read and write', () => {
+	it.skipIf(!canCreateFileSymlink)(
+		'fails closed on symlinked config files on both read and write',
+		() => {
+			const outsideFile = path.join(tmpDir, 'outside.json');
+			fs.writeFileSync(outsideFile, '{"schemaVersion":1,"default_quit":false}', 'utf8');
+			fs.symlinkSync(outsideFile, path.join(configDir, 'turn-cap.json'));
+
+			const readLink = readFlashMobRuntimeConfig(configDir, { env: {} });
+			expect(readLink.warnings.some((w) => w.includes('turn-cap.json'))).toBe(true);
+			expect(readLink.turnCap.default_quit).toBe(true);
+
+			expect(() =>
+				writeFlashMobRuntimeConfig(configDir, { turnCap: { default_quit: false } })
+			).toThrow(/symlink/i);
+		}
+	);
+
+	it('fails closed on symlinked config directories and oversized (> 16 KiB) config files on both read and write', () => {
 		// Oversized file > 16 KiB
 		const bigPayload = JSON.stringify({
 			schemaVersion: 1,
@@ -344,22 +363,9 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 			/exceeds/
 		);
 
-		// Symlinked target file
-		const outsideFile = path.join(tmpDir, 'outside.json');
-		fs.writeFileSync(outsideFile, '{"schemaVersion":1,"default_quit":false}', 'utf8');
-		fs.symlinkSync(outsideFile, path.join(configDir, 'turn-cap.json'));
-
-		const readLink = readFlashMobRuntimeConfig(configDir, { env: {} });
-		expect(readLink.warnings.some((w) => w.includes('turn-cap.json'))).toBe(true);
-		expect(readLink.turnCap.default_quit).toBe(true);
-
-		expect(() =>
-			writeFlashMobRuntimeConfig(configDir, { turnCap: { default_quit: false } })
-		).toThrow(/symlink/i);
-
 		// Symlinked configDir
 		const symlinkDir = path.join(tmpDir, 'link-dir');
-		fs.symlinkSync(configDir, symlinkDir);
+		fs.symlinkSync(configDir, symlinkDir, 'junction');
 		const readDirLink = readFlashMobRuntimeConfig(symlinkDir, { env: {} });
 		expect(readDirLink.warnings.some((w) => /symlink/i.test(w))).toBe(true);
 		expect(() => writeFlashMobRuntimeConfig(symlinkDir, { turnCap: { maxCapTurns: 100 } })).toThrow(
@@ -522,6 +528,49 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		).toThrow();
 		expect(fs.readFileSync(turnCapPath, 'utf8')).toBe(beforeTurnCapRaw);
 		expect(fs.readdirSync(configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+	});
+
+	it('waits out a lock Windows is still deleting, and still fails on a refusal that lasts', async () => {
+		const { withFileLock } = await import('../../../main/crew/lockfile');
+		const realDir = fs.realpathSync(configDir);
+		const lockPath = path.join(realDir, '.busy-test.lock');
+		const lock = (platform: NodeJS.Platform, timeoutMs: number) =>
+			withFileLock(
+				{ realDir, lockFilename: '.busy-test.lock', label: 'busy-test', platform, timeoutMs },
+				() => 'done'
+			);
+
+		// Windows refuses to open a file that is unlinked but still open elsewhere.
+		const realOpen = fs.openSync;
+		let refusals = 0;
+		let opens = 0;
+		const openSpy = vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+			if (args[0] !== lockPath) return realOpen(...args);
+			opens += 1;
+			if (opens > refusals) return realOpen(...args);
+			throw Object.assign(new Error('EPERM: operation not permitted, open'), { code: 'EPERM' });
+		});
+		// lockfile.ts reads `fs` as a namespace, which a spy reaches only after a sync.
+		syncBuiltinESMExports();
+		try {
+			refusals = 3;
+			expect(lock('win32', 5_000)).toBe('done');
+			expect(opens).toBe(4);
+			expect(fs.existsSync(lockPath)).toBe(false);
+
+			refusals = Infinity;
+			opens = 0;
+			expect(() => lock('win32', 60)).toThrow(/EPERM/);
+			expect(opens).toBeGreaterThan(1);
+
+			// Elsewhere the same code is a permission problem: no wait.
+			opens = 0;
+			expect(() => lock('linux', 5_000)).toThrow(/EPERM/);
+			expect(opens).toBe(1);
+		} finally {
+			openSpy.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it('recovers from failed lock release via bounded retries and self-orphan token tracking without relaxing live-PID protection (CodeRabbit I23)', async () => {

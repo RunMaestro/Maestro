@@ -65,6 +65,20 @@ export function groupLiftStays(stays: LiftPlanStay[]): LiftStayRow[] {
 					detail: 'They belong to consults that run on this machine.',
 				});
 				break;
+			case 'parked-env':
+				rows.push({
+					kind,
+					title: plural(group.length, 'switched-off env var'),
+					detail: `${group.map((stay) => stay.ref).join(', ')}. ${reasons}`,
+				});
+				break;
+			case 'run-setting':
+				rows.push({
+					kind,
+					title: plural(group.length, 'setting'),
+					detail: group.map((stay) => `${stay.ref}: ${stay.reason}`).join(' '),
+				});
+				break;
 			case 'auto-run-folder':
 				rows.push({ kind, title: 'Auto Run folder', detail: `${group[0].ref}. ${reasons}` });
 				break;

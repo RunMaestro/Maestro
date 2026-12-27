@@ -137,6 +137,35 @@ export function aggregateAutoRunHistoryTotals(
 	);
 }
 
+/** How a finished run ended, read from the entries it left (`finishedAutoRunFromHistory()`). */
+export interface FinishedAutoRun {
+	completedTasks: number;
+	elapsedTimeMs: number;
+	wasStopped: boolean;
+}
+
+/**
+ * How the task run that started at `startedAt` ended, from the history it wrote: its final summary
+ * and the task rows before it. Null while no final summary is there (the run did not record one, or
+ * `entries` do not reach it). Both times are the clock of the computer that ran it.
+ */
+export function finishedAutoRunFromHistory(
+	entries: ReadonlyArray<AutoRunHistoryEntry>,
+	startedAt: number
+): FinishedAutoRun | null {
+	const run = entries
+		.filter((entry) => entry.type === 'AUTO' && entry.timestamp >= startedAt)
+		.sort((a, b) => a.timestamp - b.timestamp);
+	const end = run.findIndex(isFinalAutoRunSummary);
+	if (end === -1) return null;
+	const totals = aggregateAutoRunHistoryTotals(run.slice(0, end));
+	return {
+		completedTasks: totals?.totalCompletedTasks ?? 0,
+		elapsedTimeMs: run[end].elapsedTimeMs ?? totals?.totalElapsedMs ?? 0,
+		wasStopped: /^Auto Run (stopped|killed|halted):/.test(run[end].summary),
+	};
+}
+
 export function mergeFinalSummaryTotals(
 	runtimeTotals: FinalSummaryTotals,
 	historyTotals: AutoRunHistoryTotals | null

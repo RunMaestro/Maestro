@@ -41,6 +41,7 @@ import {
 	hostTabKey,
 	hostedTargetOf,
 	reopenHostedClosedTab,
+	resumesOnHost,
 	type HostedTarget,
 } from './hostedTurns';
 import { reopenHostedClosedEntry } from './closedTabCommands';
@@ -273,6 +274,8 @@ async function askRoutingModel(
 				readOnly: true,
 				disableTools: true,
 				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				ownerAgentId: session.id,
+				quickChatRoute: true,
 			}
 		);
 		return parseRouteAnswer(response, shortlist.length);
@@ -665,11 +668,16 @@ export async function reopenClosedConversation(
 		return {
 			...created.session,
 			aiTabs: created.session.aiTabs.map((tab) =>
-				tab.id === created.tab.id && resumable.nativeSessionBinding
-					? updateProviderSlot(tab, s, s.toolType, {
-							nativeSessionBinding: resumable.nativeSessionBinding,
-						})
-					: tab
+				tab.id !== created.tab.id
+					? tab
+					: {
+							...(resumable.nativeSessionBinding
+								? updateProviderSlot(tab, s, s.toolType, {
+										nativeSessionBinding: resumable.nativeSessionBinding,
+									})
+								: tab),
+							...resumesOnHost(s),
+						}
 			),
 		};
 	});

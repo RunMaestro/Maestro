@@ -23,6 +23,7 @@
  *   tool step (step_type 132):  5 -> 4    the call {1 id, 2 name, 3 JSON args}
  *                               140 -> 2 -> 1  result text fed back to the model,
  *                                              e.g. "The command exited with code 1.\n..."
+ *                                              ("Command exited with code 1.\n..." in 1.6)
  *   every step:                 5 -> 1    created {1 seconds, 2 nanos}
  *
  * The row for a step is already written when the stream reports that step (a

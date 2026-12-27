@@ -9,7 +9,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { compactDecisionLog, appendDecisionLine } from '../../../shared/pianola/decision-log';
+import {
+	compactDecisionLog,
+	appendDecisionLine,
+	isLockTaken,
+} from '../../../shared/pianola/decision-log';
 import { PIANOLA_DECISION_RECORD_MAX_BYTES } from '../../../shared/pianola/storage';
 
 let dir: string;
@@ -78,6 +82,25 @@ function oversizedLine(): string {
 	const answer = 'x'.repeat(PIANOLA_DECISION_RECORD_MAX_BYTES);
 	return `${JSON.stringify({ id: 'huge', answer })}\n`;
 }
+
+describe('isLockTaken', () => {
+	it('counts a refused open as contention on Windows only', () => {
+		const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+		const on = (value: string, code: string, syscall = 'open') => {
+			Object.defineProperty(process, 'platform', { ...platform, value });
+			return isLockTaken(Object.assign(new Error(code), { code, syscall }));
+		};
+		try {
+			expect(on('linux', 'EEXIST')).toBe(true);
+			expect(on('linux', 'EPERM')).toBe(false);
+			expect(on('win32', 'EPERM')).toBe(true);
+			expect(on('win32', 'EPERM', 'write')).toBe(false);
+			expect(on('win32', 'ENOSPC')).toBe(false);
+		} finally {
+			Object.defineProperty(process, 'platform', platform);
+		}
+	});
+});
 
 describe('appendDecisionLine - per-record byte cap', () => {
 	it('appends a normal within-cap record', () => {

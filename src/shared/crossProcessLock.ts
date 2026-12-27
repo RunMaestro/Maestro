@@ -61,6 +61,23 @@ export function backoffDelayMs(
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const FS_OP_RETRIES = 4;
 
+/** Whether `err` is one of the errors Windows raises for a file that is briefly busy. */
+export function isTransientFsError(err: unknown): boolean {
+	const code = (err as NodeJS.ErrnoException | null)?.code;
+	return code !== undefined && TRANSIENT_FS_CODES.has(code);
+}
+
+/**
+ * Whether Windows refused a lock file because it is briefly busy, most often because the
+ * last holder's unlink has not finished. Elsewhere the same codes are permission problems.
+ */
+export function isWindowsBusyRefusal(
+	err: unknown,
+	platform: NodeJS.Platform = process.platform
+): boolean {
+	return platform === 'win32' && isTransientFsError(err);
+}
+
 /**
  * Unlink `filePath` with brief jittered retries for transient Windows errors
  * (`EPERM`, `EBUSY`, `EACCES`). No-op if `filePath` is already gone (`ENOENT`).
@@ -73,7 +90,23 @@ export function unlinkWithRetry(filePath: string): void {
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
 			if (code === 'ENOENT') return;
-			if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
+			if (!isTransientFsError(err) || attempt >= FS_OP_RETRIES) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
+
+/**
+ * Read `filePath` with the same brief retries. Windows refuses to open a file in
+ * the instant another process renames a new version over it, so one refusal says
+ * nothing about the file. Throws at once for any other error, `ENOENT` included.
+ */
+export function readFileWithRetry(filePath: string): string {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return fs.readFileSync(filePath, 'utf-8');
+		} catch (err) {
+			if (!isTransientFsError(err) || attempt >= FS_OP_RETRIES) throw err;
 			sleepSync(backoffDelayMs(attempt, 10, 100));
 		}
 	}
@@ -84,29 +117,44 @@ function uniqueTempPath(filePath: string): string {
 }
 
 /**
+ * Run a file operation, waiting out a short Windows refusal: it will not replace
+ * or delete a file another process has open, even to read it. The original error
+ * is thrown when the refusal lasts, so a real permission problem still surfaces.
+ */
+export function retryWhileFileIsOpen(operation: () => void, budgetMs = 0): void {
+	const deadline = Date.now() + budgetMs;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			operation();
+			return;
+		} catch (err) {
+			if (!isTransientFsError(err)) throw err;
+			if (attempt >= FS_OP_RETRIES && Date.now() >= deadline) throw err;
+			sleepSync(backoffDelayMs(attempt, 10, 100));
+		}
+	}
+}
+
+/**
  * Replace `filePath` with `contents` atomically: write a unique temp sibling,
  * then rename over the target. Creates the parent directory if needed.
  * `mode` applies to the new file (e.g. `0o600` for a file holding a token).
+ *
+ * Windows refuses the rename while any process has the target open, even to read
+ * it. `renameBudgetMs` keeps retrying a refusal for at least that long, for a
+ * file other processes read often. The default is a few quick retries, which
+ * callers on the desktop's main thread rely on to bound their wait.
  */
 export function atomicWriteFileSync(
 	filePath: string,
 	contents: string,
-	options: { mode?: number } = {}
+	options: { mode?: number; renameBudgetMs?: number } = {}
 ): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	const tmpPath = uniqueTempPath(filePath);
 	try {
 		fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8', mode: options.mode });
-		for (let attempt = 0; ; attempt++) {
-			try {
-				fs.renameSync(tmpPath, filePath);
-				return;
-			} catch (err) {
-				const code = (err as NodeJS.ErrnoException).code;
-				if (!code || !TRANSIENT_FS_CODES.has(code) || attempt >= FS_OP_RETRIES) throw err;
-				sleepSync(backoffDelayMs(attempt, 10, 100));
-			}
-		}
+		retryWhileFileIsOpen(() => fs.renameSync(tmpPath, filePath), options.renameBudgetMs);
 	} catch (err) {
 		try {
 			fs.unlinkSync(tmpPath);
@@ -248,7 +296,12 @@ function isLockStale(lockPath: string, holder: LockHolder | null, staleMs: numbe
 		const age = fileAgeMs(lockPath, now);
 		return age !== null && age > staleMs;
 	}
-	if (probeProcess(holder) === 'dead') return true;
+	if (probeProcess(holder) === 'dead') {
+		// It may have released the lock and exited after we read it, and the file may be a peer's by
+		// now. Reclaiming moves the file aside, which would let a third process in beside that peer.
+		// A lock that still names a dead holder stays as it is until someone reclaims it.
+		return readLockHolder(lockPath)?.instanceId === holder.instanceId;
+	}
 	return now - holder.acquiredAt > staleMs;
 }
 
@@ -262,7 +315,7 @@ function tryCreateLock(
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code;
 		if (code === 'EEXIST') return { ok: false };
-		if (code && TRANSIENT_FS_CODES.has(code)) return { ok: false, transientError: err };
+		if (isTransientFsError(err)) return { ok: false, transientError: err };
 		throw err;
 	}
 	try {
@@ -273,14 +326,32 @@ function tryCreateLock(
 	return { ok: true };
 }
 
-function releaseLock(lockPath: string, instanceId: string): void {
-	// Only delete the lock if it is still ours: if a peer judged us stale and
-	// reclaimed it, the file now belongs to that peer.
-	if (readLockHolder(lockPath)?.instanceId !== instanceId) return;
+/**
+ * Whether the lock names `instanceId`. A lock that is there but cannot be read says nothing about
+ * who holds it, so that throws after the retries instead of answering no.
+ */
+function isHeldBy(lockPath: string, instanceId: string): boolean {
 	try {
-		unlinkWithRetry(lockPath);
+		return readFileWithRetry(lockPath).includes(instanceId);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+}
+
+/** Locks this process could not release, by path: they are still there and still ours. */
+const unreleased = new Map<string, string>();
+
+function releaseLock(lockPath: string, instanceId: string): void {
+	try {
+		// Only delete the lock if it is still ours: if a peer judged us stale and
+		// reclaimed it, the file now belongs to that peer.
+		if (isHeldBy(lockPath, instanceId)) unlinkWithRetry(lockPath);
+		unreleased.delete(lockPath);
 	} catch {
-		// ignore - already gone or retries exhausted
+		// Unreadable or open elsewhere. Without a second try before this process next wants the lock,
+		// it would wait for itself until the lock is stale.
+		unreleased.set(lockPath, instanceId);
 	}
 }
 
@@ -293,12 +364,16 @@ function releaseLock(lockPath: string, instanceId: string): void {
  * callers decide whether to degrade (write unlocked, which is still torn-proof
  * thanks to the atomic rename) or fail.
  *
+ * A holder that stood still for longer than `staleMs` can wake up without the
+ * lock. `fn` is given `held`, which says whether the lock is still ours, for a
+ * caller that must not go on, or must not report success, when it is not.
+ *
  * Not re-entrant: calling it again for the same path from inside `fn` waits
  * for itself until the timeout.
  */
 export function withFileLockSync<T>(
 	lockPath: string,
-	fn: () => T,
+	fn: (held: () => boolean) => T,
 	options: FileLockOptions = {}
 ): T {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
@@ -309,6 +384,8 @@ export function withFileLockSync<T>(
 		acquiredAt: Date.now(),
 	};
 	fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+	const leftBehind = unreleased.get(lockPath);
+	if (leftBehind) releaseLock(lockPath, leftBehind);
 
 	const deadline = Date.now() + timeoutMs;
 	let lastHolder: LockHolder | null = null;
@@ -340,7 +417,7 @@ export function withFileLockSync<T>(
 	}
 
 	try {
-		return fn();
+		return fn(() => isHeldBy(lockPath, holder.instanceId));
 	} finally {
 		releaseLock(lockPath, holder.instanceId);
 	}

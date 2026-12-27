@@ -9,6 +9,8 @@
  *   job (I5). Remotes run side by side, so one slow host does not hold up the others.
  * - Online first, through the same `returnAgentFromDesktop()` that Move Back from Host and
  *   `maestro-cli unlift` run. The host's tabs and transcripts come back and its copy is removed.
+ * - A copy another computer moved to the host, or one the host always had, stays there: this
+ *   machine gets the conversations, and the other computers keep the agent (`keepOthersHostCopy`).
  * - A turn running on the host is waited out, never interrupted: the return is retried after it,
  *   over one held connection. Past {@link COME_HOME_BUSY_MAX_WAIT_MS} the agent comes back with
  *   this machine's copy and the host keeps its own, finished later (`hostCopyLeft`).
@@ -175,7 +177,7 @@ async function finishHostCopy(
 		for (;;) {
 			// Settings can change during a wait: no dial once hosting is on or the remote may not be dialed.
 			if (deps.hostingEnabled() || onlineSkipReason(agent, deps.readRemotes())) return null;
-			const answer = await deps.returnAgent(agent.id, {});
+			const answer = await deps.returnAgent(agent.id, { keepOthersHostCopy: true });
 			if (answer.ok) {
 				if (answer.result.hostCopyRemoved) {
 					outcome.notices.push(`Its old copy on ${left.peer} is removed.`);
@@ -232,7 +234,7 @@ async function bringHome(
 				skipReason = 'Its host did not answer for another agent a moment ago.';
 			}
 			if (skipReason) break;
-			const answer = await deps.returnAgent(agent.id, {});
+			const answer = await deps.returnAgent(agent.id, { keepOthersHostCopy: true });
 			if (answer.ok) {
 				outcome.result = 'online';
 				outcome.notices.push(...(answer.result.notices ?? []));

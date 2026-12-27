@@ -50,6 +50,7 @@ import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
 import { createRuntimeMessageDelete } from './message-delete';
+import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
 
@@ -126,6 +127,8 @@ export interface MaestroRuntime extends MaestroClient {
 	 * never busy: a client that attaches mid-turn still sees the tab working.
 	 */
 	liveTabs(agentId: string): ReadonlyMap<string, number>;
+	/** The agent's tabs whose failed turn this host retries itself, laid over its records the same way. */
+	retryingTabs(agentId: string): ReadonlySet<string>;
 	/** Group chats whose moderator or a participant is working (GD24). */
 	roundsInFlight(): number;
 	/** Consults waiting on another agent's answer (GD24). */
@@ -420,7 +423,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		registry,
 		host: options.turns ?? {},
-		beginTurn: (processId) => groupChatMetrics.begin(processId),
+		beginTurn: groupChatMetrics.begin,
 		deps: { probeBinary: deps.probeBinary, ...deps.background },
 	});
 	const groupChats = createRuntimeGroupChats({
@@ -445,6 +448,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		...(options.turns ? { options: options.turns } : {}),
 		// `/btw` forks one of this host's tabs, which is the chat turns' work.
 		sideQuestions: turns.sideQuestions,
+		agentRuns: turns.agentRuns,
 		...(deps.consults?.minTimeoutMs !== undefined
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
@@ -478,6 +482,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 				await consults.settled();
 				await groupChats.drain();
 				await repository.drain();
+				await turns.saved();
 				// A History edit still in flight renames its rewrite into place; it must land while
 				// the lock is held, or it could replace entries the next owner appended.
 				await historyWriter.drain();
@@ -496,12 +501,17 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 	};
 
 	// A message's Delete (`delete_message`): clients read the tab again once it left.
-	const deleteMessage = createRuntimeMessageDelete({
+	const transcriptChanged = (agentId: string, tabId: string): void =>
+		bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } });
+	const deleteMessage = createRuntimeMessageDelete({ paths, repository, transcriptChanged });
+	const shellCommand = createRuntimeShellCommands({
 		paths,
 		repository,
-		transcriptChanged: (agentId, tabId) =>
-			bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } }),
+		registry,
+		bus,
+		transcriptChanged,
 	});
+	await closeInterruptedShellCards({ repository, transcriptChanged });
 
 	const client = createRuntimeClient({
 		paths,
@@ -519,10 +529,20 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			api: consults.api,
 			cancelForSource: consults.cancelForSource,
 			cancelForRemoteAsker: consults.cancelForRemoteAsker,
+			cancelAgentRun: consults.cancelAgentRun,
 		},
 		history: history.api,
 		deleteMessage,
+		shellCommand,
 	});
+
+	// Last: a restored message may start at once, and needs everything above.
+	try {
+		await turns.restore();
+	} catch (error) {
+		// Unreadable is not lost: the file stays, and the host serves without what waited in it.
+		logger.error(`The waiting messages were not restored: ${errorText(error)}`, LOG_CONTEXT);
+	}
 
 	return {
 		ok: true,
@@ -534,6 +554,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			// The registry holds every process the runtime owns; the background ones are counted apart.
 			turnsInFlight: () => registry.size() - background.registeredCount(),
 			liveTabs: (agentId) => registry.runningTabs(agentId),
+			retryingTabs: turns.retryingTabs,
 			roundsInFlight: groupChats.roundsInFlight,
 			consultsInFlight: consults.inFlight,
 		},

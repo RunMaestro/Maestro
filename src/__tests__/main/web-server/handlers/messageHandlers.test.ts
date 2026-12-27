@@ -1093,10 +1093,15 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it.each([
-			['last-message-changed', 'LAST_MESSAGE_CHANGED'],
-			['host-cannot-guard', 'UNSUPPORTED'],
-			['busy', 'DISPATCH_REFUSED'],
-		])('answers a guarded send refused as %s with %s', async (reason, code) => {
+			['last-message-changed', 'LAST_MESSAGE_CHANGED', 'moved on'],
+			['host-cannot-guard', 'UNSUPPORTED', 'is hosted'],
+			[
+				'host-refused:The host has no such agent.',
+				'DISPATCH_REFUSED',
+				'Nothing was sent: The host has no such agent.',
+			],
+			['busy', 'DISPATCH_REFUSED', 'mid-turn'],
+		])('answers a guarded send refused as %s with %s', async (reason, code, says) => {
 			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false, reason });
 
 			const response = await sendAndAwaitReply({
@@ -1126,6 +1131,7 @@ describe('WebSocketMessageHandler', () => {
 				type: 'command_result',
 				success: false,
 				code,
+				error: expect.stringContaining(says),
 				requestId: 'req-guard',
 			});
 		});
@@ -1744,6 +1750,12 @@ describe('WebSocketMessageHandler', () => {
 				'/home/user/project/ep1.mp3',
 				{ mediaMode: 'shuffle' as never },
 				{ background: false, switchToAgent: true, mediaMode: 'play' },
+			],
+			[
+				'forwards the heading to land on',
+				'/home/user/project/notes.md',
+				{ heading: ' Setup ' },
+				{ background: false, switchToAgent: true, mediaMode: 'play', heading: 'Setup' },
 			],
 		] as const)('%s', async (_label, filePath, extras, expectedOptions) => {
 			const response = await sendAndAwaitReply({
@@ -2861,7 +2873,19 @@ describe('WebSocketMessageHandler', () => {
 					run,
 					requestId: 'req-w1',
 				});
-				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve', undefined);
+			});
+
+			it('passes a stage edit through', async () => {
+				const edit = { op: 'remove', stageId: 'a' };
+				await sendAndAwaitReply({
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'edit-stage',
+					edit,
+					requestId: 'req-w4',
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'edit-stage', edit);
 			});
 
 			it('answers a refusal as a result with its reason', async () => {
@@ -3664,6 +3688,26 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('forwards the computer a message was sent from, and drops one that is not a hostname', async () => {
+			const send = (command: string, originHost: unknown) =>
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command,
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					originHost,
+				});
+			send('Mine', ' laptop.local ');
+			send('Other', 'bad\u0007host');
+
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(2));
+			const [named, unnamed] = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(named[13]).toBe('laptop.local');
+			expect(unnamed[13]).toBeUndefined();
+		});
+
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
 		// the turn: a cut link, a restart) never runs again, as a headless host refuses it.
 		describe('the resend of a message the tab already answered (entryId, R19)', () => {
@@ -3950,7 +3994,17 @@ describe('WebSocketMessageHandler', () => {
 				type: 'host_capabilities_result',
 				requestId: 'r1',
 				success: true,
-				capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+				capabilities: [
+					'turn-agent-text',
+					'import-held',
+					'import-durable',
+					'scoped-tab-reopen',
+					'agent-run',
+					'agent-run-images',
+					'shell-command',
+					'message-pins',
+					'agent-run-settings',
+				],
 			});
 		});
 

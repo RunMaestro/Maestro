@@ -11,6 +11,7 @@
  * it needs nothing but state in and state out.
  */
 
+import { withDeletedEntryIds } from '../../../../shared/messageDeletion';
 import type { LogEntry, Session } from '../../../types';
 import { SHELL_COMMAND_PREFIX } from '../../../utils/shellCommandInput';
 
@@ -50,7 +51,14 @@ export function deleteShellCommandLog(
 		if (session.id !== sessionId) return session;
 
 		const aiTabs = session.aiTabs.map((tab) =>
-			tab.id === tabId ? { ...tab, logs: tab.logs.filter((log) => log.id !== logId) } : tab
+			tab.id === tabId
+				? {
+						...tab,
+						logs: tab.logs.filter((log) => log.id !== logId),
+						// Named on the tab, so a client that mirrors it drops the card too.
+						deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, [logId]),
+					}
+				: tab
 		);
 
 		const stillShown = aiTabs.some((tab) =>

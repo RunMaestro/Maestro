@@ -199,6 +199,11 @@ export interface RunAgentTurnOptions {
 	sshStore?: SshRemoteSettingsStore;
 	/** The agent's Claude token source (API, TUI, Dynamic). Unconfigured is API, as on the CLI. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
+	/**
+	 * Nobody is there to answer an approval, and the asker knows it (an agent run). A `standard` turn
+	 * then runs with the provider refusing what needs one, as a Cue run does. A chat turn is refused.
+	 */
+	unattended?: boolean;
 	/** The agent's Codex transport (`app-server` | `exec`). Resolved via `resolveCodexTransport`. */
 	codexTransport?: CodexTransport;
 	/** Client version reported in Codex `initialize` `clientInfo.version`. */
@@ -489,6 +494,7 @@ export async function runAgentTurn(
 			: undefined;
 
 	if (
+		!options.unattended &&
 		claudeDecision?.mode === 'api' &&
 		turn.permissionMode === 'standard' &&
 		providerId === CLAUDE_CODE_ID
@@ -500,7 +506,7 @@ export async function runAgentTurn(
 		);
 	}
 
-	if (providerId === 'codex' && turn.permissionMode === 'standard') {
+	if (!options.unattended && providerId === 'codex' && turn.permissionMode === 'standard') {
 		return refuse(
 			'standard-mode-unsupported',
 			'Standard permission mode is not available for Codex from here. ' +
@@ -697,6 +703,7 @@ export async function runAgentTurn(
 					decision: claudeDecision,
 					interactiveModeArgs: provider.interactiveModeArgs,
 					remoteClaudeBin: claudeDecision.claudeRealBinPath,
+					permissionMode: turn.permissionMode,
 				})
 			: null;
 		const wrap = deps.wrapSpawnWithSsh ?? wrapSpawnWithSsh;
@@ -829,6 +836,7 @@ export async function runAgentTurn(
 				command: plan.command,
 				args: localPlan.args,
 				customEnvVars: {},
+				permissionMode: turn.permissionMode,
 			});
 			// What maestro-p adds (MAESTRO_CLAUDE_BIN and friends) goes over the planned
 			// environment, which already holds the user's variables.

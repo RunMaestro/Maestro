@@ -3280,6 +3280,14 @@ html[data-studio] [data-tab-busy] {
 	animation: studio-spin 0.9s linear infinite !important;
 }
 
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] [data-status-busy],
+	html[data-studio] [data-studio-spinner],
+	html[data-studio] [data-tab-busy] {
+		animation: none !important;
+	}
+}
+
 html[data-studio] [data-tour='tab-bar'] [role='tab'] svg.fill-current {
 	color: var(--accent-color) !important;
 }
@@ -3303,7 +3311,7 @@ html[data-studio] [data-panel-footer] [data-new-agent-button] {
 }
 
 html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
-	grid-template-columns: minmax(0, 1fr) !important;
+	grid-template-columns: minmax(max-content, 1fr) !important;
 }
 
 /* Reserve reading room without making an agent name compete with its provider. */

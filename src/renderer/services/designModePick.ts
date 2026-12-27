@@ -5,7 +5,8 @@
  *
  * A browser tab has no composer under it, so a pick goes where "Quote in
  * Message" from a file tab goes: the agent's active AI tab (the tiled group's
- * AI pane when a group is showing). It lands there as a chip, through
+ * AI pane when a group is showing), or the tab `targetTabId` names. The pick
+ * card names one every time, starting on a new tab. It lands there as a chip, through
  * {@link stageDesignPickOnAgent}: a short label, the cropped screenshot, and
  * the user's note, with the full block (the element's, or the region's and
  * the elements in it) kept on the chip until the message is sent. The chip
@@ -31,6 +32,7 @@ import {
 	resolveComposerTargetTab,
 	stageDesignPickOnAgent,
 } from './quoteIntoComposer';
+import { openAiTabForDelivery } from './newAiTab';
 import { enqueuePromptForTab } from './queuedPrompt';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import {
@@ -52,6 +54,7 @@ import {
 	expandDesignPicks,
 	type DesignPickCapture,
 } from '../utils/designModePicker';
+import { NEW_AI_TAB } from '../../shared/aiTabTarget';
 import type { Session, StagedDesignPick } from '../types';
 import type {
 	DesignPickCommandRequest,
@@ -71,8 +74,8 @@ export type DesignPickDelivery = DesignPickCapture & {
 	note?: string;
 	/**
 	 * The AI tab the pick goes to (the pick card's "To" choice, `browser-pick
-	 * --ai-tab`). Left out, it goes to the agent's composer target
-	 * ({@link resolveComposerTarget}). A named tab that is gone or hidden is a
+	 * --ai-tab`), or {@link NEW_AI_TAB} for one opened for it. Left out, it goes
+	 * to the agent's composer target ({@link resolveComposerTarget}). A named tab that is gone or hidden is a
 	 * miss, never a reason to deliver somewhere else.
 	 */
 	targetTabId?: string;
@@ -87,7 +90,12 @@ export type DesignPickDelivery = DesignPickCapture & {
 export interface DesignPickTargets {
 	tabs: AiTabTarget[];
 	/** {@link resolveComposerTarget}'s tab: the active AI tab or the tiled group's AI pane. */
-	defaultTabId: string | null;
+	activeTabId: string | null;
+	/**
+	 * {@link NEW_AI_TAB}, or the active tab while picks wait unsent in its
+	 * composer: the next pick joins the message the user is putting together.
+	 */
+	defaultTabId: string;
 }
 
 /**
@@ -96,7 +104,15 @@ export interface DesignPickTargets {
  */
 export function designPickTargets(session: Session): DesignPickTargets {
 	const tabs = listAiTabTargets(session);
-	return { tabs, defaultTabId: resolveComposerTarget(session)?.tabId ?? null };
+	const activeTabId = resolveComposerTarget(session)?.tabId ?? null;
+	const active = tabs.some((tab) => tab.id === activeTabId)
+		? session.aiTabs.find((tab) => tab.id === activeTabId)
+		: undefined;
+	return {
+		tabs,
+		activeTabId,
+		defaultTabId: active?.stagedDesignPicks?.length ? active.id : NEW_AI_TAB,
+	};
 }
 
 /** What {@link deliverDesignPick} staged where, or null when it could not. */
@@ -138,6 +154,9 @@ async function lookUpBrowserId(sessionId: string, browserTabId: string): Promise
 
 /** Toast copy for a delivery whose AI tab is not there, ending with what to do next. */
 function missingTargetMessage(delivery: DesignPickDelivery, retry: string): string {
+	if (delivery.targetTabId === NEW_AI_TAB) {
+		return `Could not open a new tab. Choose another tab, or ${retry}.`;
+	}
 	return delivery.targetTabId
 		? `The tab this pick was going to is closed or hidden. Choose another tab, then ${retry}.`
 		: `This agent has no AI tab. Open one, then ${retry}.`;
@@ -175,21 +194,42 @@ async function buildDesignPickChip(delivery: DesignPickDelivery): Promise<Staged
 	};
 }
 
+/**
+ * The AI tab a delivery names, with {@link NEW_AI_TAB} opened first. Undefined
+ * leaves the choice to the agent's composer target; null is a new tab that
+ * could not be opened.
+ */
+async function resolvePickTab({
+	sessionId,
+	targetTabId,
+}: DesignPickDelivery): Promise<string | null | undefined> {
+	return targetTabId === NEW_AI_TAB ? openAiTabForDelivery(sessionId) : targetTabId;
+}
+
 export async function deliverDesignPick(
 	delivery: DesignPickDelivery
 ): Promise<DesignPickDelivered | null> {
 	const chip = await buildDesignPickChip(delivery);
+	const tabId = await resolvePickTab(delivery);
+	if (tabId === null) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Pick Not Added',
+			message: missingTargetMessage(delivery, `pick the ${chip.kind} again`),
+		});
+		return null;
+	}
 	const aiTabId = stageDesignPickOnAgent(delivery.sessionId, chip, {
 		reveal: delivery.reveal,
-		tabId: delivery.targetTabId,
+		tabId,
 		missingTabMessage: missingTargetMessage(delivery, `pick the ${chip.kind} again`),
 	});
 	return aiTabId ? { aiTabId, text: designPickBlock(chip), pickId: chip.id } : null;
 }
 
 /**
- * Queue one pick as its own message on `sessionId`'s composer target (the AI
- * tab {@link resolveComposerTarget} picks), for the user who wants to line up
+ * Queue one pick as its own message on the AI tab `targetTabId` names, or on
+ * the agent's composer target ({@link resolveComposerTarget}), for the user who wants to line up
  * twenty fixes while the agent works. It is the pick {@link deliverDesignPick}
  * would stage, expanded the way a send expands it ({@link expandDesignPicks}
  * with no typed text), so the queued message is the text and screenshot a
@@ -218,7 +258,8 @@ export async function queueDesignPick(
 	const { text, images } = expandDesignPicks([chip], '');
 	// Resolved after the await above, like a staged pick: the agent can lose its
 	// tab while the Coworking id is looked up.
-	const target = resolveComposerTargetTab(delivery.sessionId, delivery.targetTabId);
+	const tabId = await resolvePickTab(delivery);
+	const target = tabId === null ? null : resolveComposerTargetTab(delivery.sessionId, tabId);
 	const item = target
 		? enqueuePromptForTab({
 				sessionId: delivery.sessionId,

@@ -43,7 +43,10 @@ import { resolveHarnessRules, type HarnessDialogRule } from '../../src/shared/ha
 import { encodeClaudeProjectPath } from '../../src/shared/pathUtils';
 import { resolveUserDataDir } from '../../src/shared/userDataDir';
 import { resolveSyncDir } from '../../src/shared/syncPath';
-import { readSessionsStoreFile } from '../../src/main/stores/sessions-store-file';
+import {
+	readSessionsStoreFile,
+	SessionsStoreCorruptError,
+} from '../../src/main/stores/sessions-store-file';
 import { carryProviderSession } from '../../src/main/agents/provider-account-switch';
 import { readClaudeAccountIdentity } from '../../src/main/agents/claude-account-identity';
 import { claudeKeychainServices } from '../../src/main/agents/claude-oauth';
@@ -56,6 +59,7 @@ import {
 	describeBlockingDialog,
 	editorIsAcceptingInput,
 } from '../../src/maestro-p/steering-screen';
+import { gateDialogRows, postRowAlert, type GatedRows, type RowHolder } from './row-gate';
 
 const KEYCHAIN_SERVICE = 'maestro-harness-rules';
 const DEFAULT_KEY_ID = 'k1';
@@ -78,11 +82,11 @@ const TUI_FAILURE_ERRORS = new Set(['tui_exited', 'ready_timeout', 'startup_dial
 const REPLAY_FIRST_LOOKBACK_MS = 7 * DAY_MS;
 /** The agent a stalled step 0 is reported to. */
 const MAESTRO_AGENT_ID = 'b9bc0d08-5be2-4fdf-93cd-5618a8d53b35';
-/** A stall still standing after this long is reported again. */
+/** A stall, or withheld dialog rows, still standing after this long is reported again. */
 const STALL_RENOTIFY_MS = 12 * 60 * 60 * 1000;
 const MAESTRO_CLI_APP_BUNDLE = '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
 
-interface Options {
+export interface Options {
 	repoRoot: string;
 	outDir: string;
 	keyId: string;
@@ -158,6 +162,8 @@ interface PublisherState {
 	replaySince?: number;
 	/** Set while step 0 (preflight) cannot bring the checkout up to date. */
 	stall?: { since: number; runs: number; reason: string; notifiedAt?: number };
+	/** The last alert for withheld dialog rows: which rows, and when. */
+	rowsAlert?: { key: string; notifiedAt: number };
 }
 
 function readState(o: Options): PublisherState {
@@ -472,7 +478,8 @@ interface CanaryVerdict {
 	error?: string;
 	exitCode: number | null;
 	harnessRulesSerial?: number | null;
-	screenPath?: string;
+	/** What the failed turn's screen shows. The screen itself is saved for a person and never named here. */
+	screen?: ReplayVerdict;
 }
 
 interface TurnSpec {
@@ -521,9 +528,11 @@ function runTurn(
 		maxBuffer: 8 * 1024 * 1024,
 	});
 	const sessionId = canaryResultEnvelope(r.stdout ?? '')?.session_id;
-	const { screen, ...verdict } = interpretCanaryOutput(r.stdout ?? '', r.status);
+	const { screen, error, ...verdict } = interpretCanaryOutput(r.stdout ?? '', r.status);
 	const result: TurnVerdict = {
 		...verdict,
+		// maestro-p reports codes; anything else is text from the screen or the model.
+		...(error ? { error: /^[a-z0-9_]{1,40}$/.test(error) ? error : 'failed' } : {}),
 		configDir: spec.configDir,
 		...(typeof sessionId === 'string' ? { sessionId } : {}),
 	};
@@ -532,7 +541,7 @@ function runTurn(
 		const prefix = spec.label === 'canary' ? '' : `${spec.label}-`;
 		const file = path.join(o.outDir, 'screens', `${prefix}claude-${version}-${stamp}.txt`);
 		writeFile(file, screen);
-		result.screenPath = file;
+		result.screen = classifyFailureScreen(screen, rulesInForce(o, version));
 	}
 	return result;
 }
@@ -669,7 +678,6 @@ function removeCycleTranscripts(configDirs: Iterable<string>, cwd: string): void
 interface FailureScreen {
 	at: number;
 	error: string;
-	agentName: string;
 	agentId: string;
 	tabId: string;
 	screen: string;
@@ -699,7 +707,6 @@ function collectFailureScreens(dataDir: string, since: number): FailureScreen[] 
 				found.push({
 					at,
 					error,
-					agentName: String(agent.name ?? ''),
 					agentId: String(agent.id ?? ''),
 					tabId: String(tab.id ?? ''),
 					screen,
@@ -754,14 +761,17 @@ type ReplayVerdict =
 	/** A rule in force reads the dialog and where its selector sits. */
 	| { verdict: 'explained'; rule: string }
 	/** A rule's dialog is up, but its selector sits on a row the rule does not know. */
-	| { verdict: 'unreadable'; rule: string; dialogRows: string[] }
+	| ({ verdict: 'unreadable'; rule: string } & RowHolder)
 	/** maestro-p's own code names this dialog (bypass gate, permission prompt, ...). */
-	| { verdict: 'named'; dialog: string }
+	| ({ verdict: 'named'; dialog: string } & RowHolder)
 	/** A select dialog no rule explains: needs a rule or a code fix. */
-	| { verdict: 'unexplained'; dialogRows: string[] }
+	| ({ verdict: 'unexplained' } & RowHolder)
 	| { verdict: 'no-dialog' };
 
-function classifyFailureScreen(screen: string, rules: readonly HarnessDialogRule[]): ReplayVerdict {
+export function classifyFailureScreen(
+	screen: string,
+	rules: readonly HarnessDialogRule[]
+): ReplayVerdict {
 	for (const rule of rules) {
 		const read = readDialogShape(screen, rule.shape);
 		if (read.kind === 'none') continue;
@@ -776,7 +786,7 @@ function classifyFailureScreen(screen: string, rules: readonly HarnessDialogRule
 	const block = selectDialogBlock(screen);
 	if (!block) return { verdict: 'no-dialog' };
 	const named = describeBlockingDialog(block.join('\n'));
-	if (named) return { verdict: 'named', dialog: named };
+	if (named) return { verdict: 'named', dialog: named, dialogRows: quoteDialogRows(block) };
 	return { verdict: 'unexplained', dialogRows: quoteDialogRows(block) };
 }
 
@@ -785,15 +795,13 @@ interface ReplayReport {
 	since: string;
 	scanned: number;
 	counts: Record<ReplayVerdict['verdict'], number>;
-	/** Screens that need a rule or a code fix; the full screen is saved locally, never quoted beyond its dialog rows. */
-	needsWork: Array<
-		Omit<FailureScreen, 'screen' | 'at'> & { at: string; screenPath: string } & ReplayVerdict
-	>;
+	/** Failures that need a rule or a code fix, by their dialog rows only. The full screen stays in the agent's tab, for a person. */
+	needsWork: Array<Omit<FailureScreen, 'screen' | 'at'> & { at: string } & ReplayVerdict>;
 	/** A rule explains the dialog and the turn failed anyway: a driver bug, or one fixed since. */
 	explainedButFailed: Array<{
 		at: string;
 		error: string;
-		agentName: string;
+		agentId: string;
 		tabId: string;
 		rule: string;
 	}>;
@@ -825,7 +833,7 @@ function rulesInForce(o: Options, claudeVersion: string): readonly HarnessDialog
  * dialog readers. The watermark moves only when nothing needs work, so an
  * unexplained screen is reported again until a rule or a fix explains it.
  */
-function replayFailures(o: Options, claudeVersion: string): ReplayReport {
+export function replayFailures(o: Options, claudeVersion: string): ReplayReport {
 	const startedAt = Date.now();
 	const since = o.replaySince ?? readState(o).replaySince ?? startedAt - REPLAY_FIRST_LOOKBACK_MS;
 	const counts: ReplayReport['counts'] = {
@@ -850,7 +858,10 @@ function replayFailures(o: Options, claudeVersion: string): ReplayReport {
 		return {
 			...report,
 			ok: false,
-			problem: `could not read the agents' tab logs: ${(err as Error).message}`,
+			// A JSON parse error quotes the file, which holds conversation text.
+			problem: `could not read the agents' tab logs: ${
+				err instanceof SessionsStoreCorruptError ? 'the file is not JSON' : (err as Error).message
+			}`,
 		};
 	}
 	const rules = rulesInForce(o, claudeVersion);
@@ -860,19 +871,13 @@ function replayFailures(o: Options, claudeVersion: string): ReplayReport {
 		counts[result.verdict] += 1;
 		const at = new Date(failure.at).toISOString();
 		if (result.verdict === 'unexplained' || result.verdict === 'unreadable') {
-			const screenPath = path.join(
-				o.outDir,
-				'screens',
-				`replay-${failure.error}-${at.replace(/[:.]/g, '-')}.txt`
-			);
-			writeFile(screenPath, failure.screen);
-			const { error, agentName, agentId, tabId } = failure;
-			report.needsWork.push({ error, agentName, agentId, tabId, at, screenPath, ...result });
+			const { error, agentId, tabId } = failure;
+			report.needsWork.push({ error, agentId, tabId, at, ...result });
 		} else if (result.verdict === 'explained') {
 			report.explainedButFailed.push({
 				at,
 				error: failure.error,
-				agentName: failure.agentName,
+				agentId: failure.agentId,
 				tabId: failure.tabId,
 				rule: result.rule,
 			});
@@ -881,6 +886,75 @@ function replayFailures(o: Options, claudeVersion: string): ReplayReport {
 	report.ok = report.needsWork.length === 0;
 	if (report.ok && o.replaySince === undefined) updateState(o, { replaySince: startedAt });
 	return report;
+}
+
+/**
+ * Screen every dialog row the report would show. When they do not all pass, the
+ * rows are gone from the report and the maintainer is told, on the first cycle that
+ * holds these rows and again every STALL_RENOTIFY_MS while they stand. Returns
+ * the report's `rowGate` field and whether the cycle must stop.
+ */
+export async function screenReport(
+	o: Options,
+	turns: Array<Partial<TurnVerdict> | undefined>,
+	replay: ReplayReport,
+	scorer?: string
+) {
+	const gated: GatedRows[] = [];
+	for (const turn of turns)
+		if (turn?.screen)
+			gated.push({
+				id: `cycle turn under ${path.basename(turn.configDir ?? '')}`,
+				holder: turn.screen as RowHolder,
+			});
+	for (const entry of replay.needsWork)
+		gated.push({
+			id: `${entry.error} at ${entry.at}, agent ${entry.agentId}, tab ${entry.tabId}`,
+			holder: entry as RowHolder,
+		});
+	const gate = gateDialogRows(gated, scorer);
+	if (gate.verdict === 'clean') return { stop: false, rowGate: gate };
+
+	const { key, ...rowGate } = gate;
+	const last = readState(o).rowsAlert;
+	const now = Date.now();
+	if (last?.key === key && now - last.notifiedAt < STALL_RENOTIFY_MS)
+		return {
+			stop: true,
+			rowGate: { ...rowGate, alert: `already sent at ${new Date(last.notifiedAt).toISOString()}` },
+		};
+	const why =
+		gate.verdict === 'flagged'
+			? gate.hits.map((hit) => `- ${hit.id}: ${hit.model} ${hit.score}`)
+			: [`- could not screen: ${gate.reason}`];
+	const problem = await postRowAlert(
+		[
+			'🛑 **Harness Rules cycle stopped: dialog rows withheld.** No rule was written and nothing was pushed.',
+			...why.slice(0, 5),
+			...(why.length > 5 ? [`- and ${why.length - 5} more`] : []),
+			`Read the screen in that tab, or in \`${path.join(o.outDir, 'screens')}\` for a cycle turn. A flag alone proves no attack: the scorer flags most real dialogs. For a false alarm, write the rule yourself, or move \`replaySince\` in \`${statePath(o)}\` past that time.`,
+		],
+		scorer
+	);
+	// The scorer file also holds the alert route, so a missing one needs another.
+	const toast = problem
+		? maestroCli([
+				'notify',
+				'toast',
+				'Harness Rules cycle stopped',
+				`Dialog rows withheld (${gate.verdict}); the Discord alert did not post. Nothing was pushed.`,
+				'--color',
+				'red',
+				'--dismissible',
+			])
+		: null;
+	if (!problem || toast?.ok) updateState(o, { rowsAlert: { key, notifiedAt: now } });
+	const alert = !problem
+		? 'posted'
+		: toast?.ok
+			? 'toast only'
+			: `NOT SENT: ${problem}; ${toast?.detail}`;
+	return { stop: true, rowGate: { ...rowGate, alert } };
 }
 
 interface SuiteVerdict {
@@ -990,7 +1064,8 @@ async function cycle(o: Options): Promise<number> {
 	}
 	const suite = runDialogSuite(o, claudeBin);
 	const replay = replayFailures(o, version!);
-	const pass = canary.ok && resume.ok && crossAccount.ok && suite.ok && replay.ok;
+	const { stop, rowGate } = await screenReport(o, [canary, resume, crossAccount.turn], replay);
+	const pass = !stop && canary.ok && resume.ok && crossAccount.ok && suite.ok && replay.ok;
 	const checks = [
 		`canary: ${canary.ok ? 'pass' : `fail (${canary.error})`}`,
 		`resume, same account: ${resume.ok ? 'pass' : `fail (${resume.skipped ?? resume.error})`}`,
@@ -1005,12 +1080,10 @@ async function cycle(o: Options): Promise<number> {
 		`failure replay: ${replay.scanned} screen(s) since ${replay.since}, ${
 			replay.problem ?? `${replay.needsWork.length} need a rule or a fix`
 		}`,
+		`dialog row screen: ${rowGate.verdict}${stop ? ', rows withheld: stop here, push nothing' : ''}`,
 	];
-	const screenPaths = [canary, resume, crossAccount.turn]
-		.map((t) => (t && 'screenPath' in t ? t.screenPath : undefined))
-		.filter((p): p is string => !!p);
 	print({
-		verdict: pass ? 'pass' : 'fail',
+		verdict: stop ? 'stop' : pass ? 'pass' : 'fail',
 		checks,
 		claudeVersion: version,
 		claudeBin,
@@ -1022,10 +1095,9 @@ async function cycle(o: Options): Promise<number> {
 		crossAccount,
 		suite,
 		replay,
-		...(canary.screenPath ? { screenPath: canary.screenPath } : {}),
-		...(screenPaths.length > 0 ? { screenPaths } : {}),
+		rowGate,
 	});
-	return pass ? 0 : 1;
+	return stop ? 3 : pass ? 0 : 1;
 }
 
 // ── preflight (step 0) ──────────────────────────────────────────────────────
@@ -1143,7 +1215,8 @@ const USAGE = `usage: harness-rules <command> [options]
                                       newest Claude Code vs the TUI canary, a resumed turn on the
                                       same account and on a second one, the maestro-p dialog
                                       cases, and a replay of real TUI failure screens since the
-                                      last cycle; prints a JSON verdict, exit 0 pass / 1 fail
+                                      last cycle; prints a JSON verdict, exit 0 pass / 1 fail /
+	                                      3 stop (dialog rows withheld by the injection screen)
 
   --out <dir>   pack folder (default ~/.local/share/maestro-harness-rules/claude-code)`;
 

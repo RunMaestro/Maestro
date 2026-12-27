@@ -38,7 +38,7 @@ export interface GroupChatActivityTotals {
 	workingTimeMs: number;
 	/** Turns that reported a measured duration. */
 	measuredTurns: number;
-	/** Turns considered, measured or not. */
+	/** Agent turns considered, measured or not. The user's messages are not turns. */
 	totalTurns: number;
 	/** Sum of per-turn token counts. Meaningless unless `turnsWithTokens > 0`. */
 	tokenCount: number;
@@ -48,6 +48,8 @@ export interface GroupChatActivityTotals {
 	costUsd: number;
 	/** Turns that reported a cost. */
 	turnsWithCost: number;
+	/** Turns whose cost includes a rate-table estimate. */
+	turnsWithEstimatedCost: number;
 }
 
 const EMPTY: GroupChatActivityTotals = {
@@ -58,6 +60,7 @@ const EMPTY: GroupChatActivityTotals = {
 	turnsWithTokens: 0,
 	costUsd: 0,
 	turnsWithCost: 0,
+	turnsWithEstimatedCost: 0,
 };
 
 /**
@@ -72,7 +75,10 @@ export function computeGroupChatActivity(
 ): GroupChatActivityTotals {
 	if (!entries.length) return { ...EMPTY };
 
-	const totals: GroupChatActivityTotals = { ...EMPTY, totalTurns: entries.length };
+	const totals: GroupChatActivityTotals = {
+		...EMPTY,
+		totalTurns: entries.filter((entry) => entry.type !== 'user').length,
+	};
 
 	const intervals: Array<{ start: number; end: number }> = [];
 	for (const entry of entries) {
@@ -93,6 +99,7 @@ export function computeGroupChatActivity(
 		if (typeof entry.cost === 'number' && entry.cost > 0) {
 			totals.costUsd += entry.cost;
 			totals.turnsWithCost += 1;
+			if (entry.costEstimated) totals.turnsWithEstimatedCost += 1;
 		}
 	}
 
@@ -117,4 +124,46 @@ export function computeGroupChatActivity(
 	totals.workingTimeMs += blockEnd - blockStart;
 
 	return totals;
+}
+
+/** What a chat, and each participant in it, has cost so far. */
+export interface GroupChatCosts {
+	totalUsd: number;
+	byParticipant: Record<string, number>;
+	/** Participants whose figure includes a rate-table estimate. */
+	estimated: ReadonlySet<string>;
+	/** Participants with a turn that burned tokens but recorded no cost. */
+	incomplete: ReadonlySet<string>;
+}
+
+/**
+ * Lifetime cost per participant, summed from the history log.
+ *
+ * The log is the only record that adds up: a participant's stored `totalCost`
+ * holds its latest turn, and the moderator's lives in renderer memory. Removed
+ * participants stay in `totalUsd`, because the money was still spent.
+ */
+export function computeGroupChatCosts(entries: readonly GroupChatHistoryEntry[]): GroupChatCosts {
+	const byParticipant: Record<string, number> = {};
+	const estimated = new Set<string>();
+	const incomplete = new Set<string>();
+	let totalUsd = 0;
+	for (const { participantName, cost, costEstimated, tokenCount } of entries) {
+		if (typeof cost === 'number' && cost > 0) {
+			byParticipant[participantName] = (byParticipant[participantName] ?? 0) + cost;
+			totalUsd += cost;
+			if (costEstimated) estimated.add(participantName);
+		} else if (typeof tokenCount === 'number' && tokenCount > 0) {
+			incomplete.add(participantName);
+		}
+	}
+	return { totalUsd, byParticipant, estimated, incomplete };
+}
+
+/** Tooltip for one participant's cost pill, naming what the figure leaves out. */
+export function describeGroupChatCost(costs: GroupChatCosts, participantName: string): string {
+	const notes: string[] = [];
+	if (costs.estimated.has(participantName)) notes.push('estimated from list prices');
+	if (costs.incomplete.has(participantName)) notes.push('some turns have no cost data');
+	return notes.length ? `Total cost (${notes.join('; ')})` : 'Total cost';
 }

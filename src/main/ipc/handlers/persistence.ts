@@ -57,6 +57,7 @@ import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
 import { withRestingAiTabs } from '../../../shared/aiTabTurnState';
+import { withShellCardsClosed } from '../../../shared/chatShellCommands';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
 	keepHostFileTabBaseline,
@@ -80,6 +81,15 @@ import {
 } from '../../../shared/sessionPersistenceMerge';
 import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import {
+	applyAgentEnvVarChanges,
+	carryEnvVarsAcrossProviderSwitch,
+	listAgentEnvVars,
+	parseAgentEnvVarChanges,
+	type AgentEnvVarEntry,
+	type AgentEnvVarRecords,
+} from '../../../shared/agentEnvVarEdit';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -487,6 +497,19 @@ export interface PersistenceHandlers {
 
 let unsubscribeBridgeConnectedClients: (() => void) | null = null;
 
+/** The one queue every sessions save goes through; `registerPersistenceHandlers()` renews it. */
+let sessionsSaveQueue = createKeyedWriteQueue();
+
+/**
+ * Run `task` alone among the sessions saves (`sessions:setMany`, `setAll`, queue receipts). A save
+ * reads the store, awaits, and then writes the whole list, so a main-process write that lands
+ * between the two is erased. A write that adds or removes an agent from outside this module goes
+ * through here. Never await a renderer inside `task`: the renderer's own save waits behind it.
+ */
+export function runInSessionsSaveQueue<T>(task: () => Promise<T>): Promise<T> {
+	return sessionsSaveQueue.enqueue('sessions', task);
+}
+
 /**
  * Register all persistence-related IPC handlers.
  */
@@ -503,6 +526,7 @@ export function registerPersistenceHandlers(
 		onSessionsPersisted,
 	} = deps;
 	const sessionWriteQueue = createKeyedWriteQueue();
+	sessionsSaveQueue = sessionWriteQueue;
 	const queueWrite =
 		<TArgs extends unknown[], TResult>(handler: (...args: TArgs) => Promise<TResult>) =>
 		(...args: TArgs): Promise<TResult> =>
@@ -1346,10 +1370,13 @@ export function registerPersistenceHandlers(
 			// Agents written by a path that skipped the renderer's persistence prep
 			// carry their whole file-tree scan (45 MB across one user's agents).
 			let fileTreeCount = 0;
-			const repairOrphans = !orphanRepairDone;
+			// A `!command` ends with the app that ran it, so a card stored as running is closed on the
+			// first read of a launch. A hosted agent's card is its host's to close.
+			let shellCardCount = 0;
+			const firstRead = !orphanRepairDone;
 			orphanRepairDone = true;
 			const compacted = relocated.map((session) => {
-				const { session: repaired, dropped } = repairOrphans
+				const { session: repaired, dropped } = firstRead
 					? dropOrphanedTabs(session)
 					: { session, dropped: 0 };
 				orphanedTabCount += dropped;
@@ -1358,14 +1385,21 @@ export function registerPersistenceHandlers(
 				const result = compactSessionToolOutputs(normalized);
 				toolOutputCount += result.compacted;
 				if (holdsFileTreeCache(result.session)) fileTreeCount++;
-				return withoutFileTreeCache(result.session);
+				const compact = withoutFileTreeCache(result.session);
+				const tabs = compact.aiTabs;
+				if (!firstRead || !Array.isArray(tabs) || readLiftedTo(compact.liftedTo)) return compact;
+				const aiTabs = withShellCardsClosed(tabs);
+				if (aiTabs === tabs) return compact;
+				shellCardCount++;
+				return { ...compact, aiTabs };
 			});
 			if (
 				imageCount > 0 ||
 				toolOutputCount > 0 ||
 				closedTabCount > 0 ||
 				orphanedTabCount > 0 ||
-				fileTreeCount > 0
+				fileTreeCount > 0 ||
+				shellCardCount > 0
 			) {
 				sessionsHealed = true;
 				writeSessionsToStore(compacted);
@@ -1396,6 +1430,12 @@ export function registerPersistenceHandlers(
 				if (fileTreeCount > 0) {
 					logger.info(
 						`Dropped the stored file-tree scan of ${fileTreeCount} agent(s) from maestro-sessions.json`,
+						'Sessions'
+					);
+				}
+				if (shellCardCount > 0) {
+					logger.info(
+						`Closed the command cards ${shellCardCount} agent(s) had running when the app stopped`,
 						'Sessions'
 					);
 				}
@@ -1853,6 +1893,88 @@ export function registerPersistenceHandlers(
 	});
 
 	/**
+	 * The stored agent whose env vars a client lists or edits. Refused when it runs
+	 * on another provider than the client shows: another client switched it, or this
+	 * client's own switch is not saved yet. The rows would be the wrong provider's.
+	 */
+	const requireEnvVarOwner = (sessionId: string, toolType: string): StoredSession => {
+		const session = sessionsStore.get('sessions', []).find((s) => s.id === sessionId);
+		if (!session) throw new Error('Agent not found');
+		if (session.toolType !== toolType)
+			throw new Error(
+				`The host has this agent on ${getAgentDisplayName(session.toolType)}, not ${getAgentDisplayName(toolType)}. Close this window and open it again`
+			);
+		return session;
+	};
+
+	/** Names (and account directories) of an agent's env vars, for a client that may not read values. */
+	ipcMain.handle(
+		'sessions:getEnvVars',
+		async (_event, sessionId: string, toolType: string): Promise<AgentEnvVarEntry[]> =>
+			listAgentEnvVars(requireEnvVarOwner(sessionId, toolType) as AgentEnvVarRecords)
+	);
+
+	/**
+	 * Change an agent's env vars one by one. A browser cannot save them through
+	 * `sessions:setMany`: it never sees the record, so its edit always reads as a
+	 * conflict there and the stored value wins (#2432).
+	 */
+	ipcMain.handle(
+		'sessions:editEnvVars',
+		queueWrite(
+			async (
+				event,
+				sessionId: string,
+				toolType: string,
+				rawChanges: unknown
+			): Promise<AgentEnvVarEntry[]> => {
+				const changes = parseAgentEnvVarChanges(rawChanges);
+				const previousSessions = sessionsStore.get('sessions', []);
+				const previous = requireEnvVarOwner(sessionId, toolType);
+				const { enabled, disabled } = applyAgentEnvVarChanges(
+					previous as AgentEnvVarRecords,
+					changes
+				);
+				const next: StoredSession = { ...previous };
+				// Grok keeps an explicit empty record: it replaces the provider-level set,
+				// where no record inherits it. Edit Agent on the desktop does the same.
+				const keepsEmpty = previous.toolType === 'grok' && previous.customEnvVars !== undefined;
+				if (Object.keys(enabled).length > 0 || keepsEmpty) next.customEnvVars = enabled;
+				else delete next.customEnvVars;
+				if (Object.keys(disabled).length > 0) next.customEnvVarsDisabled = disabled;
+				else delete next.customEnvVarsDisabled;
+				if (samePersistedValue(previous, next))
+					return listAgentEnvVars(previous as AgentEnvVarRecords);
+
+				const nextSessions = previousSessions.map((s) => (s === previous ? next : s));
+				writeSessionsToStore(nextSessions);
+				try {
+					await flushSessionWrites();
+				} catch (err) {
+					writeSessionsToStore(
+						undoRefusedSessionsSave(
+							sessionsStore.get('sessions', []),
+							previousSessions,
+							nextSessions,
+							new Set([sessionId])
+						)
+					);
+					throw err;
+				}
+				await onSessionsPersisted?.([], nextSessions, []);
+				// The desktop renderer spawns from its own copy, so it has to hear of this.
+				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
+					added: [],
+					removedIds: [],
+					updated: [next],
+					baselines: [previous],
+				});
+				return listAgentEnvVars(next as AgentEnvVarRecords);
+			}
+		)
+	);
+
+	/**
 	 * Incremental session persistence: merge a subset of dirty sessions into
 	 * the existing stored sessions, optionally removing some by id.
 	 *
@@ -1919,20 +2041,28 @@ export function registerPersistenceHandlers(
 						const hydratedBaseline = baseBaseline
 							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
 							: baseBaseline;
-						merged.push(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
-										: hydratedUpdate,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
+						const mergedSession = mergeSessionPersistenceChanges(
+							mergeDeferredSessionContent(
 								remote
-							)
+									? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
+									: hydratedUpdate,
+								prev
+							),
+							prev,
+							hydratedBaseline,
+							remote,
+							false,
+							remote
+						);
+						merged.push(
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										update,
+										baselineMap.get(prev.id)
+									)
+								: mergedSession
 						);
 						updateMap.delete(prev.id);
 					} else {
@@ -2087,7 +2217,8 @@ export function registerPersistenceHandlers(
 					// Recoverable filesystem errors - the renderer still holds its
 					// changes and saves them again. Log warn and return false so
 					// the renderer's flush path can mark the write as unconfirmed.
-					if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE') {
+					// ESTALLED: the disk did not finish a write (already logged and reported there).
+					if (code === 'ENOSPC' || code === 'ENFILE' || code === 'EMFILE' || code === 'ESTALLED') {
 						logger.warn(`Failed to persist sessions (setMany): ${code}`, 'Sessions');
 						return false;
 					}
@@ -2209,22 +2340,28 @@ export function registerPersistenceHandlers(
 				const hydratedBaseline = baseBaseline
 					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
 					: baseBaseline;
+				const mergedSession = mergeSessionPersistenceChanges(
+					mergeDeferredSessionContent(
+						remote ? keepHostTabLogs(hydratedSession, prev, hydratedBaseline) : hydratedSession,
+						prev
+					),
+					prev,
+					hydratedBaseline,
+					remote,
+					false,
+					remote
+				);
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogs(hydratedSession, prev, hydratedBaseline)
-										: hydratedSession,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
-								remote
-							)
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										session,
+										baselineMap.get(session.id)
+									)
+								: mergedSession
 						)
 					).session
 				);

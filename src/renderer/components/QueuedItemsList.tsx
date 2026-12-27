@@ -22,11 +22,9 @@ import type {
 import {
 	findQueuedMergeTarget,
 	getForceSendTitle,
-	getWaitingForOtherTabTitle,
 	shouldOfferForceSend,
 	shouldOfferSteer,
 	getSteerTitle,
-	WAITING_FOR_OTHER_TAB_LABEL,
 } from '../utils/executionQueue';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
@@ -45,7 +43,7 @@ import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { DispatchCallbackCard } from './DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
-import { useIsHeldRetryItem, useRetryPendingTabPredicate } from '../stores/retryStore';
+import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useUIStore } from '../stores/uiStore';
@@ -58,6 +56,8 @@ import {
 	QueueDragShimmer,
 	queueDragCardStyle,
 } from './queue/queueDrag';
+import { OriginHostPill } from './ui/OriginHostPill';
+import { useThisComputerName } from '../services/thisComputer';
 
 // Single group key: the inline list only ever renders one tab's queue at a time,
 // so a constant identifies its lone drag group for the shared reorder hook.
@@ -162,8 +162,6 @@ export const QueuedItemsList = memo(
 		const filteredQueue = activeTabId
 			? executionQueue.filter((item) => item.tabId === activeTabId)
 			: executionQueue;
-		// Reactive retry reader for the WAITING FOR OTHER TAB rule (see getWaitingForOtherTabTitle).
-		const isRetryPending = useRetryPendingTabPredicate();
 		// Queue removal confirmation state
 		const [queueRemoveConfirmId, setQueueRemoveConfirmId] = useState<string | null>(null);
 		// Merge confirmation state (the id of the item that would fold into the one above)
@@ -436,11 +434,6 @@ export const QueuedItemsList = memo(
 									showForceSendButton={showForceSendButton}
 									canForceSend={canForceSend}
 									forceSendTitle={forceSendTitle}
-									waitingForOtherTabTitle={getWaitingForOtherTabTitle(
-										item,
-										forceSendContext,
-										isRetryPending
-									)}
 									onForceSend={() =>
 										canForceSend
 											? setForceSendConfirmId(item.id)
@@ -619,8 +612,6 @@ interface QueuedItemRowProps {
 	canForceSend: boolean;
 	/** Why it can or cannot be forced. Shown as the button's tooltip. */
 	forceSendTitle?: string;
-	/** Set when the item waits only on another tab's turn; the badge's tooltip. */
-	waitingForOtherTabTitle?: string | null;
 	onForceSend: () => void;
 	/** Chat steering: offer to inject this message into the turn already running. */
 	showSteerButton: boolean;
@@ -657,7 +648,6 @@ function QueuedItemRow({
 	showForceSendButton,
 	canForceSend,
 	forceSendTitle,
-	waitingForOtherTabTitle,
 	onForceSend,
 	showSteerButton,
 	canSteer,
@@ -685,10 +675,13 @@ function QueuedItemRow({
 
 	const isCommand = item.type === 'command';
 	const isPaused = !!item.paused;
+	// Another computer's message names it; one sent from here says nothing.
+	const thisComputer = useThisComputerName();
+	const sender = item.originHost !== thisComputer ? item.originHost : undefined;
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
-	const isHeldForRetry = useIsHeldRetryItem(item.id);
-	const isWaitingForOtherTab = !!waitingForOtherTabTitle;
+	const isHeldLocally = useIsHeldRetryItem(item.id);
+	const isHeldForRetry = isHeldLocally || !!item.hostHeldForRetry;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	// A dispatch callback that reached a busy tab waits here like any message, but
 	// it is the same `[Maestro dispatch callback]` text the transcript draws as a
@@ -741,12 +734,9 @@ function QueuedItemRow({
 				{/* Drag handle - only show when draggable */}
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
-				{(isPaused ||
-					isWaitingForConnection ||
-					isAwaitingConsult ||
-					isHeldForRetry ||
-					isWaitingForOtherTab) && (
+				{(isPaused || sender || isWaitingForConnection || isAwaitingConsult || isHeldForRetry) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
+						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
 						{isWaitingForConnection && (
@@ -763,14 +753,6 @@ function QueuedItemRow({
 								theme={theme}
 								color={theme.colors.warning}
 								title="This turn finishes once the agent it consulted replies"
-							/>
-						)}
-						{isWaitingForOtherTab && (
-							<MiniBadge
-								label={WAITING_FOR_OTHER_TAB_LABEL}
-								theme={theme}
-								color={theme.colors.warning}
-								title={waitingForOtherTabTitle ?? undefined}
 							/>
 						)}
 					</div>

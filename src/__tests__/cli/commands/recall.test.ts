@@ -56,6 +56,9 @@ function hit(over: Partial<RecallWireHit> = {}): RecallWireHit {
 	};
 }
 
+// One clock reading, so a millisecond tick between two hits cannot reorder them.
+const NOW = Date.now();
+
 function tabHit(over: Partial<RecallWireTabHit> = {}): RecallWireTabHit {
 	return {
 		agentId: 'agent-1',
@@ -64,8 +67,8 @@ function tabHit(over: Partial<RecallWireTabHit> = {}): RecallWireTabHit {
 		tabName: 'Deploy plan',
 		state: 'history',
 		agentSessionId: 'sess-1',
-		firstActivity: Date.now() - 7_200_000,
-		lastActivity: Date.now() - 3_600_000,
+		firstActivity: NOW - 7_200_000,
+		lastActivity: NOW - 3_600_000,
 		turnCount: 4,
 		group: '',
 		provider: 'claude-code',

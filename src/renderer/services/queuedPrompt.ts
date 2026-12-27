@@ -21,6 +21,7 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
  * an IPC listener) run outside React.
  */
 
+import { originHostFields } from './thisComputer';
 import type { AITab, ModalSaveOutcome, QueuedItem, QueuedItemEditPatch, Session } from '../types';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { hostedTargetOf, type HostedTarget } from './hostedTurns';
@@ -224,6 +225,8 @@ export interface QueuedPromptOptions {
 	 * that said `@Backend` would otherwise pull that agent in.
 	 */
 	planMentions?: boolean;
+	/** No person typed it (`QueuedItem.automated`). */
+	automated?: boolean;
 	/**
 	 * The page text of the Design Mode chips expanded into `text`
 	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
@@ -258,6 +261,7 @@ export function buildQueuedMessageItem({
 	mentionRouting,
 	planMentions = true,
 	designPickPageText,
+	automated,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
@@ -286,10 +290,12 @@ export function buildQueuedMessageItem({
 		tabName: getTabDisplayName(tab, session.agentSessionId),
 		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
 		turnSettings: captureQueuedTurnSettings(tab, session),
+		...originHostFields(),
 		...queuedMentionFields(mentionPlan),
 		...(mentionPlan && { crossAgentOnly: mentionPlan.suppressLocal }),
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
+		...(automated && { automated: true }),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -349,7 +355,7 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions'
+		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -365,6 +371,7 @@ export function enqueuePromptForTab(
 		expandCommands,
 		mentionRouting,
 		planMentions,
+		automated,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -383,6 +390,7 @@ export function enqueuePromptForTab(
 		slashCommand: slashCommand || !!command,
 		mentionRouting,
 		planMentions,
+		automated,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }

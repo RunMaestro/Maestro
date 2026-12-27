@@ -60,6 +60,8 @@ export interface MergeRequest {
 	/** The model that agent's chat turns run on, so grooming does not fall back to a CLI default. */
 	customModel?: string;
 	claudeTokenSource?: ClaudeTokenSourceFields;
+	/** That agent's record id: a hosted agent's grooming turn runs on its host. */
+	ownerAgentId?: string;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type CSSProperties } from 'react';
 import {
 	getSmoothStepPath,
 	BaseEdge,
@@ -6,9 +6,10 @@ import {
 	Position,
 	type EdgeProps,
 } from 'reactflow';
-import { MessageCircle, FileText } from 'lucide-react';
+import { MessageCircle, FileText, Pause } from 'lucide-react';
 import { CUE_COLOR, type EdgeMode } from '../../../../shared/cue-pipeline-types';
 import type { Theme } from '../../../types';
+import type { EdgeStateLabel } from '../utils/edgeState';
 
 // Inject the pipeline dash animation once into the document head
 let pipelineDashInjected = false;
@@ -70,6 +71,8 @@ export interface PipelineEdgeData {
 	mode: EdgeMode;
 	isActivePipeline: boolean;
 	isRunning?: boolean;
+	/** Paused and Auto Run marks, drawn where the mode label goes. */
+	stateLabels?: EdgeStateLabel[];
 	theme?: Theme;
 }
 
@@ -91,7 +94,19 @@ export const PipelineEdge = memo(function PipelineEdge({
 	const mode = data?.mode ?? 'pass';
 	const isActive = data?.isActivePipeline !== false;
 	const isRunning = data?.isRunning ?? false;
+	const stateLabels = data?.stateLabels ?? [];
+	const isPaused = stateLabels.some((state) => state.kind === 'paused');
 	const opacity = isActive ? 1 : 0.25;
+	const pillStyle: CSSProperties = {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 4,
+		backgroundColor: theme?.colors.bgMain ?? '#1e1e2e',
+		border: `1px solid ${color}60`,
+		borderRadius: 10,
+		padding: '2px 8px',
+		whiteSpace: 'nowrap',
+	};
 
 	// Orthogonal routing with sharp corners (borderRadius 0): when the grid layout
 	// lines two nodes up on the same row this collapses to a single straight
@@ -131,8 +146,8 @@ export const PipelineEdge = memo(function PipelineEdge({
 				style={{
 					stroke: color,
 					strokeWidth: selected ? 3.5 : isRunning ? 2 : 1.5,
-					opacity,
-					strokeDasharray: mode === 'autorun' || isRunning ? '6 3' : undefined,
+					opacity: isPaused ? opacity * 0.5 : opacity,
+					strokeDasharray: mode === 'autorun' || isRunning ? '6 3' : isPaused ? '2 4' : undefined,
 					animation: selected
 						? `pipeline-edge-pulse 1.5s ease-in-out infinite`
 						: mode === 'autorun' || isRunning
@@ -142,8 +157,8 @@ export const PipelineEdge = memo(function PipelineEdge({
 				}}
 			/>
 
-			{/* Mode label for non-pass modes */}
-			{mode !== 'pass' && (
+			{/* Mode label for non-pass modes, and what the subscription itself is */}
+			{(mode !== 'pass' || stateLabels.length > 0) && (
 				<EdgeLabelRenderer>
 					<div
 						style={{
@@ -152,20 +167,39 @@ export const PipelineEdge = memo(function PipelineEdge({
 							pointerEvents: 'all',
 							display: 'flex',
 							alignItems: 'center',
+							// Stacked: side by side, two pills run under the handles.
+							flexDirection: 'column',
 							gap: 4,
-							backgroundColor: theme?.colors.bgMain ?? '#1e1e2e',
-							border: `1px solid ${color}60`,
-							borderRadius: 10,
-							padding: '2px 8px',
 							fontSize: 10,
 							color,
 							fontWeight: 500,
 							opacity,
 						}}
 					>
-						{mode === 'debate' && <MessageCircle size={10} />}
-						{mode === 'autorun' && <FileText size={10} />}
-						{mode}
+						{mode !== 'pass' && (
+							<div style={pillStyle}>
+								{mode === 'debate' && <MessageCircle size={10} />}
+								{mode === 'autorun' && <FileText size={10} />}
+								{mode}
+							</div>
+						)}
+						{stateLabels.map(({ kind, label, title }) => (
+							<div
+								key={kind}
+								style={{
+									...pillStyle,
+									...(kind === 'paused' && {
+										color: theme?.colors.textMain,
+										borderColor: theme?.colors.warning,
+									}),
+								}}
+								title={title}
+								data-testid={`cue-edge-${kind}`}
+							>
+								{kind === 'paused' ? <Pause size={10} /> : <FileText size={10} />}
+								{label}
+							</div>
+						))}
 					</div>
 				</EdgeLabelRenderer>
 			)}
