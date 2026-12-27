@@ -869,6 +869,11 @@ const LOGGER_FORWARD_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered entries - flush early if we exceed this size. */
 const LOGGER_FORWARD_FLUSH_SIZE = 100;
 
+let activeLoggerForwarder: {
+	listener: (entry: unknown) => void;
+	drainPending: () => unknown[];
+} | null = null;
+
 /**
  * Setup logger event forwarding to renderer.
  * This should be called after the main window is created.
@@ -878,8 +883,15 @@ const LOGGER_FORWARD_FLUSH_SIZE = 100;
  * out to per-entry consumers so the public API stays single-entry.
  */
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
+	let pendingEntries: unknown[] = [];
+	if (activeLoggerForwarder) {
+		logger.off('newLog', activeLoggerForwarder.listener);
+		pendingEntries = activeLoggerForwarder.drainPending();
+		activeLoggerForwarder = null;
+	}
+
 	const safeSend = createSafeSend(getMainWindow);
-	let buffer: unknown[] = [];
+	let buffer: unknown[] = pendingEntries;
 	let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const flush = () => {
@@ -897,7 +909,7 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		safeSend('logger:newLogBatch', batch);
 	};
 
-	logger.on('newLog', (entry) => {
+	const listener = (entry: unknown) => {
 		buffer.push(entry);
 
 		if (buffer.length >= LOGGER_FORWARD_FLUSH_SIZE) {
@@ -908,5 +920,26 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		if (!flushTimer) {
 			flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
 		}
-	});
+	};
+
+	activeLoggerForwarder = {
+		listener,
+		drainPending: () => {
+			if (flushTimer) {
+				clearTimeout(flushTimer);
+				flushTimer = null;
+			}
+			const pending = buffer;
+			buffer = [];
+			return pending;
+		},
+	};
+
+	logger.on('newLog', listener);
+
+	if (buffer.length >= LOGGER_FORWARD_FLUSH_SIZE) {
+		flush();
+	} else if (buffer.length > 0) {
+		flushTimer = setTimeout(flush, LOGGER_FORWARD_FLUSH_INTERVAL_MS);
+	}
 }

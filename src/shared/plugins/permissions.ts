@@ -345,9 +345,12 @@ export function grantsFromRequests(
  */
 function normalizePath(p: string): string {
 	const unified = p.replace(/\\/g, '/');
-	const isAbsolute = unified.startsWith('/');
+	const driveMatch = unified.match(/^([A-Za-z]:)(\/|$)/);
+	const rootPrefix = driveMatch ? `${driveMatch[1]}/` : unified.startsWith('/') ? '/' : '';
+	const isAbsolute = rootPrefix.length > 0;
+	const remainder = driveMatch ? unified.slice(driveMatch[1].length) : unified;
 	const segments: string[] = [];
-	for (const seg of unified.split('/')) {
+	for (const seg of remainder.split('/')) {
 		if (seg === '' || seg === '.') continue;
 		if (seg === '..') {
 			if (segments.length > 0 && segments[segments.length - 1] !== '..') {
@@ -360,8 +363,8 @@ function normalizePath(p: string): string {
 		}
 		segments.push(seg);
 	}
-	const joined = (isAbsolute ? '/' : '') + segments.join('/');
-	if (joined === '') return isAbsolute ? '/' : '.';
+	const joined = rootPrefix + segments.join('/');
+	if (joined === '') return isAbsolute ? rootPrefix : '.';
 	return joined;
 }
 
@@ -371,7 +374,8 @@ function pathScopeCovers(scope: string, target: string): boolean {
 	const s = normalizePath(scope);
 	const t = normalizePath(target);
 	if (s === '/') return true;
-	return t === s || t.startsWith(`${s}/`);
+	const prefix = s.endsWith('/') ? s : `${s}/`;
+	return t === s || t.startsWith(prefix);
 }
 
 /** Does host `scope` cover `target`? Exact host, or `target` is a subdomain of

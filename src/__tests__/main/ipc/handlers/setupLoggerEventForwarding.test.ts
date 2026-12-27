@@ -174,4 +174,28 @@ describe('setupLoggerEventForwarding', () => {
 			[{ id: 1 }, { id: 2 }],
 		]);
 	});
+
+	it('replaces the previous listener when called more than once', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+		setupLoggerEventForwarding(() => mainWindow as never);
+
+		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+		expect(mainWindow.webContents.send).toHaveBeenCalledWith('logger:newLogBatch', [{ id: 1 }]);
+	});
+
+	it('preserves pending entries emitted between repeated setup calls and delivers them once', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
+
+		setupLoggerEventForwarding(() => mainWindow as never);
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+		expect(mainWindow.webContents.send).toHaveBeenCalledWith('logger:newLogBatch', [{ id: 1 }]);
+		expect(mockBroadcastBridgeEvent).toHaveBeenCalledTimes(1);
+		expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('logger:newLogBatch', [[{ id: 1 }]]);
+	});
 });

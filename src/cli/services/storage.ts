@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteFileSync } from '../../shared/crossProcessLock';
 import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import {
 	HISTORY_JSONL_EXT,
@@ -101,11 +102,8 @@ function writeStoreFile<T>(
 	data: T,
 	dirPath = getStoreFileDir(filename, true)
 ): void {
-	if (!fs.existsSync(dirPath)) {
-		fs.mkdirSync(dirPath, { recursive: true });
-	}
 	const filePath = path.join(dirPath, filename);
-	fs.writeFileSync(filePath, JSON.stringify(data, null, '\t'), 'utf-8');
+	atomicWriteFileSync(filePath, JSON.stringify(data, null, '\t'));
 }
 
 // Store file structures (as used by Electron Store)
@@ -776,7 +774,7 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 
 			data.entries.unshift(entry); // Add to beginning (most recent first)
 
-			fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+			atomicWriteFileSync(filePath, JSON.stringify(data, null, 2));
 		}
 	} catch (error) {
 		// Log error but don't throw - history writing shouldn't break playbook execution

@@ -87,6 +87,9 @@ function uniqueTempPath(filePath: string): string {
  * Replace `filePath` with `contents` atomically: write a unique temp sibling,
  * then rename over the target. Creates the parent directory if needed.
  * `mode` applies to the new file (e.g. `0o600` for a file holding a token).
+ * When `mode` is omitted on POSIX and `filePath` already exists, the existing
+ * file's permission bits are preserved so replacing a restricted store file
+ * does not loosen its permissions back to the default umask.
  */
 export function atomicWriteFileSync(
 	filePath: string,
@@ -94,9 +97,28 @@ export function atomicWriteFileSync(
 	options: { mode?: number } = {}
 ): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	let existingMode: number | undefined;
+	if (options.mode === undefined && process.platform !== 'win32') {
+		try {
+			const stat = fs.statSync(filePath);
+			if (typeof stat.mode === 'number') {
+				existingMode = stat.mode & 0o777;
+			}
+		} catch {
+			// Target does not exist yet or cannot be stat-ed; use the default mode.
+		}
+	}
+	const effectiveMode = options.mode ?? existingMode;
 	const tmpPath = uniqueTempPath(filePath);
 	try {
-		fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8', mode: options.mode });
+		fs.writeFileSync(tmpPath, contents, { encoding: 'utf-8', mode: effectiveMode });
+		if (existingMode !== undefined && process.platform !== 'win32') {
+			try {
+				fs.chmodSync(tmpPath, existingMode);
+			} catch {
+				// Best-effort on filesystems that reject chmod; writeFileSync already set mode.
+			}
+		}
 		for (let attempt = 0; ; attempt++) {
 			try {
 				fs.renameSync(tmpPath, filePath);

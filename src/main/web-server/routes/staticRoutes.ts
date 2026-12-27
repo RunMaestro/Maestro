@@ -192,7 +192,12 @@ export class StaticRoutes {
 				`<link rel="icon" href="/${token}/icons/icon-192x192.png" />` +
 				`<link rel="apple-touch-icon" href="/${token}/icons/icon-192x192.png" />`;
 
-			html = html.replace('</head>', `${SOCIAL_PREVIEW_TAGS}${configScript}${pwaLinks}</head>`);
+			// Function replacer prevents `$'`, `` $` ``, and `$&` in displayName
+			// from expanding as String.prototype.replace substitution patterns.
+			html = html.replace(
+				'</head>',
+				() => `${SOCIAL_PREVIEW_TAGS}${configScript}${pwaLinks}</head>`
+			);
 
 			reply.type('text/html').send(html);
 		} catch (err) {

@@ -3600,6 +3600,18 @@ export function Component() {
 				hasUncommittedChanges: false,
 			});
 		});
+
+		it('rejects flag-like branch names before invoking git', async () => {
+			const handler = handlers.get('git:worktreeCheckout');
+			const result = await handler!({} as any, '/worktree/path', '--orphan=evil', true);
+
+			expect(result).toEqual({
+				success: false,
+				hasUncommittedChanges: false,
+				error: 'Invalid branch name: --orphan=evil',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('git:createPR', () => {

@@ -196,6 +196,17 @@ describe('allowlist scope matching (Phase-4 act verbs - exhaustive set membershi
 		);
 	});
 
+	it('preserves Windows drive roots when normalizing .. segments', () => {
+		const winGrant = [grant('fs:read', 'C:\\Users\\Alice')];
+		expect(isPermitted(winGrant, 'fs:read', 'C:\\Users\\Alice\\..\\..\\Windows\\System32')).toBe(
+			false
+		);
+		expect(isPermitted(winGrant, 'fs:read', 'C:\\Users\\Alice\\sub\\..\\notes.md')).toBe(true);
+		const rootGrant = [grant('fs:read', 'C:\\')];
+		expect(isPermitted(rootGrant, 'fs:read', 'C:\\..\\..\\Windows')).toBe(true);
+		expect(isPermitted(rootGrant, 'fs:read', 'D:\\Other')).toBe(false);
+	});
+
 	it('isPermittedUnattended requires the SEPARATE unattended flag on a covering grant', () => {
 		const interactiveOnly = [grant('agents:dispatch', 'agent-a')];
 		expect(isPermittedUnattended(interactiveOnly, 'agents:dispatch', 'agent-a')).toBe(false);

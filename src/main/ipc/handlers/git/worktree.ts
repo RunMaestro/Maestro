@@ -460,6 +460,19 @@ export function registerWorktreeHandlers(deps: GitHandlerDependencies): void {
 				createIfMissing: boolean,
 				sshRemoteId?: string
 			) => {
+				// Reject flag-like branch names so git never interprets them as checkout options.
+				if (
+					typeof branchName !== 'string' ||
+					branchName.length === 0 ||
+					branchName.startsWith('-')
+				) {
+					return {
+						success: false,
+						hasUncommittedChanges: false,
+						error: `Invalid branch name: ${branchName}`,
+					};
+				}
+
 				const guardRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
 				const blocker = await branchSwitchBlocker(
 					deps,
