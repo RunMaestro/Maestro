@@ -2556,7 +2556,8 @@ describe('agentSessions:getGlobalStats discovery', () => {
 		await realFs.mkdir(path.join(home, '.claude-alias'), { recursive: true });
 		await realFs.symlink(
 			path.join(home, '.claude', 'projects'),
-			path.join(home, '.claude-alias', 'projects')
+			path.join(home, '.claude-alias', 'projects'),
+			'junction'
 		);
 
 		const stats = await getGlobalStats();

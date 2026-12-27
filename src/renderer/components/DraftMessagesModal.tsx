@@ -193,7 +193,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 		if (!pending) return;
 		const outcome =
 			pending.kind === 'send'
-				? sendDraftMessages(pending.tabIds)
+				? sendDraftMessages(pending.tabIds, undefined, true)
 				: deleteDraftMessages(pending.tabIds);
 		setSelected((prev) => {
 			const next = new Set(prev);

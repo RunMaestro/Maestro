@@ -300,6 +300,7 @@ const pianolaOrchCmd = lazyNs('pianola', 'pianolaOrchCmd');
 const pianolaProgramLoop = lazyFn('pianola', 'pianolaProgramLoop');
 const pianolaPortCmd = lazyNs('pianola', 'pianolaPortCmd');
 const pianolaSupCmd = lazyNs('pianola', 'pianolaSupCmd');
+const pianolaManageCmd = lazyNs('pianola', 'pianolaManageCmd');
 const pluginCmd = lazyNs('host', 'pluginCmd');
 const agentRunCmd = lazyNs('pianola', 'agentRunCmd');
 const mcpServe = lazyFn('extra', 'mcpServe');
@@ -3225,9 +3226,11 @@ registerSubcommands(
 			{
 				'!--into <agent>': 'The agent whose tab receives the context',
 				'--target-tab <tab-id>': "The tab that receives it (default: that agent's active tab)",
+				'--new-agent':
+					'Combine both tabs into a new agent and print its id; neither tab changes, and the context goes with its first message',
 				...focusOpts(
 					'Stay put; the context waits on the target tab and sends when that tab is opened',
-					'Jump to the target tab, which sends the context (default)'
+					'Jump to the target tab, which sends the context, or to the new agent (default)'
 				),
 			},
 			(tabId, options) => tabCmd.tabMerge(tabId, options),
@@ -3838,6 +3841,51 @@ registerGroup(
 );
 
 registerSubcommands(pianola, {
+	briefing: [
+		"What Pianola's page shows now: what needs you, what is ready to send, what finished",
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaBriefing(options),
+	],
+	'keep-moving': [
+		'Keep all agents moving until their work is done (the owner approves it in the app)',
+		{
+			'--only-watch': 'Watch all of Maestro without answering or continuing anything',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaWatchAll(options),
+	],
+	'drive <on|off>': [
+		'Let Pianola keep the watched agents going, or only watch them',
+		{ '--json': 'Output as JSON' },
+		(mode, options) => pianolaManageCmd.pianolaDrive(mode, options),
+	],
+	'instructions [text]': [
+		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',
+		{
+			'--agent <agent>': 'Only for this agent (name or id)',
+			'--group <group>': 'Only for this group (name or id)',
+			'--json': 'Output as JSON',
+		},
+		(text, options) => pianolaManageCmd.pianolaInstructions(text, options),
+	],
+	'leave-out': [
+		'Stop watching one agent or group',
+		{
+			'--agent <agent>': 'Agent name or id',
+			'--group <group>': 'Group name or id',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaLeaveOut(options, true),
+	],
+	'take-back': [
+		'Watch an agent or group again that was left out (the owner approves it in the app)',
+		{
+			'--agent <agent>': 'Agent name or id',
+			'--group <group>': 'Group name or id',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaLeaveOut(options, false),
+	],
 	escalate: [
 		undefined,
 		{

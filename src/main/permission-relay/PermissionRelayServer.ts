@@ -63,6 +63,11 @@ export class PermissionRelayServer {
 	private readonly socketId = randomUUID();
 	private server: net.Server | null = null;
 	private socketPath: string | null = null;
+	private drivenTurnPolicy?: (
+		binding: RelaySpawnBinding,
+		toolName: string,
+		input: Record<string, unknown>
+	) => Promise<PermissionDecision | null>;
 	private onRequest: OnPermissionRequest | null = null;
 	private starting: Promise<string> | null = null;
 	private questionAuthority?: () => string;
@@ -70,6 +75,11 @@ export class PermissionRelayServer {
 	/** Native host policy/owner census; absence keeps question automation unsupported. */
 	setQuestionAuthority(read: () => string): void {
 		this.questionAuthority = read;
+	}
+
+	/** What a turn Pianola started may do without the person, see `pianola-driven-turn.ts`. */
+	setDrivenTurnPolicy(policy: NonNullable<PermissionRelayServer['drivenTurnPolicy']>): void {
+		this.drivenTurnPolicy = policy;
 	}
 
 	/** Set the callback that surfaces requests to the user (renderer). */
@@ -293,6 +303,9 @@ export class PermissionRelayServer {
 			// No UI wired: fail closed.
 			return { behavior: 'deny', message: 'Permission UI unavailable.' };
 		}
+		// A turn that only asks because Pianola started it. Null goes on to the person.
+		const settled = await this.drivenTurnPolicy?.(binding, toolName, input);
+		if (settled) return settled;
 
 		// Server-side globally-unique id used as the pending key + renderer id.
 		const requestId = randomUUID();

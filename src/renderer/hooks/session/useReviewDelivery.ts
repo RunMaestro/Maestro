@@ -6,6 +6,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ReviewTrayDestination } from '../../components/ReviewComments';
 import { useSessionStore } from '../../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { aiTabTargetOptions, listAiTabTargets } from '../../utils/aiTabTargets';
 import { NEW_AI_TAB } from '../../../shared/aiTabTarget';
 
@@ -22,6 +23,8 @@ export interface UseReviewDeliveryOptions {
 
 export interface ReviewDelivery {
 	destination: ReviewTrayDestination;
+	/** Names the chosen tab on the Send button, so the two cannot disagree. Studio only. */
+	sendLabel?: string;
 	/** A delivery is on its way. */
 	sending: boolean;
 	/**
@@ -47,12 +50,15 @@ export function useReviewDelivery({
 	);
 
 	// Every review starts on New Tab, and a chosen tab that has since closed (or
-	// been hidden) falls back to it in plain sight.
+	// been hidden) falls back to it in plain sight. In Studio the thread is what
+	// is being reviewed, so it starts on the conversation on screen.
+	const studio = useSettingsStore(selectStudioEnabled);
 	const [chosen, setChosen] = useState<{ key: string; tabId: string } | null>(null);
+	const fallback = (studio && session?.activeTabId) || NEW_AI_TAB;
 	const targetTab =
 		chosen?.key === reviewKey && options.some((option) => option.value === chosen.tabId)
 			? chosen.tabId
-			: NEW_AI_TAB;
+			: fallback;
 
 	// A hosted agent's new tab is a round trip away. The ref stops a second click
 	// in the meantime from opening a second tab; the state greys the buttons.
@@ -80,6 +86,13 @@ export function useReviewDelivery({
 			onChange: (tabId) => setChosen({ key: reviewKey, tabId }),
 			layerPriority,
 		},
+		sendLabel: !studio
+			? undefined
+			: targetTab === NEW_AI_TAB
+				? 'Send to a new tab'
+				: targetTab === session?.activeTabId
+					? 'Send to this thread'
+					: 'Send to that tab',
 		sending,
 		deliver,
 	};

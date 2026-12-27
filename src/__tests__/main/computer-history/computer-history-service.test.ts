@@ -1,7 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+
+/** Holds back the rename that publishes a file, until the returned promise resolves. */
+const pausePublish = vi.hoisted(() => ({
+	at: undefined as ((file: string) => Promise<void> | undefined) | undefined,
+	done: undefined as ((file: string) => void) | undefined,
+}));
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof fsp>();
+	const rename = async (from: fs.PathLike, to: fs.PathLike) => {
+		await pausePublish.at?.(String(to));
+		return actual.rename(from, to).finally(() => pausePublish.done?.(String(to)));
+	};
+	const mocked = { ...actual, rename };
+	return { ...mocked, default: mocked };
+});
 
 import {
 	ACCESS_RECHECK_MS,
@@ -837,6 +853,63 @@ describe('security hardening', () => {
 		expect(e.text!.length).toBeLessThanOrEqual(8192);
 		expect(e.truncated).toBe(true);
 		await service.stop();
+	});
+});
+
+describe('a digest being written while its history is cleared', () => {
+	it.each([
+		['15-minute digest', '0900Z.md'],
+		['roll-up', '6h-0600Z.md'],
+	])('leaves no %s behind', async (_kind, name) => {
+		const day = storeFile('digests', '2026-10-03');
+		const segments = storeFile('segments', '2026-10-03');
+		fs.mkdirSync(day, { recursive: true });
+		fs.mkdirSync(segments, { recursive: true });
+		fs.writeFileSync(
+			storeFile('config.json'),
+			JSON.stringify({ digests: { enabled: true, agentId: 'agent-1', rollup: true } })
+		);
+		// Work a start catches up on: a closed segment without a digest, or a block without a roll-up.
+		if (name === '0900Z.md') {
+			const start = '2026-10-03T09:00:00.000Z';
+			fs.writeFileSync(path.join(segments, '0900Z.jsonl'), '{}\n');
+			const line = { file: 'segments/2026-10-03/0900Z.jsonl', start, end: start };
+			fs.writeFileSync(
+				storeFile('index.jsonl'),
+				`${JSON.stringify({ ...line, events: 12, bytes: 3, apps: {} })}\n`
+			);
+		} else fs.writeFileSync(path.join(day, '0700Z.md'), '- morning work');
+
+		const writing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		pausePublish.at = (file) => {
+			if (path.basename(file) !== name) return undefined;
+			writing.resolve();
+			return release.promise;
+		};
+		const published = Promise.withResolvers<void>();
+		pausePublish.done = (file) => {
+			if (path.basename(file) === name) published.resolve();
+		};
+		const service = makeService({
+			getConsult: () => async () => ({ success: true, answer: '- private work' }),
+		});
+		try {
+			await service.start();
+			await writing.promise;
+			const cleared = service.clear({ sinceMs: Date.parse('2026-10-03T06:00:00.000Z') });
+			// A clear that does not wait for the write is over by now; one that does cannot be.
+			await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, 200))]);
+			release.resolve();
+			await published.promise;
+			await cleared;
+			await service.stop();
+			expect(fs.existsSync(path.join(day, name))).toBe(false);
+		} finally {
+			release.resolve();
+			pausePublish.at = pausePublish.done = undefined;
+			await service.stop();
+		}
 	});
 });
 

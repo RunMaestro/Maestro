@@ -108,6 +108,7 @@ const judgmentSchema = objectSchema({
 	duplicateSupported: { type: 'boolean' },
 	validitySupported: { type: 'boolean' },
 	observedEvidenceSupported: { type: 'boolean' },
+	conflictsWith: stringArray,
 });
 const verificationSchema = (count: number) =>
 	objectSchema({
@@ -291,7 +292,7 @@ export class MemoryModels {
 		);
 	}
 	private existing(nearby: ContextualMemory[]) {
-		return nearby.slice(0, 8).map((m) => ({
+		return nearby.map((m) => ({
 			id: m.id,
 			text: redactSecrets(m.text.slice(0, 2000)),
 			rationale: redactSecrets(m.rationale.slice(0, 1000)),
@@ -339,7 +340,7 @@ export class MemoryModels {
 				name: path.basename(project.projectPath),
 			},
 			evidence: sources,
-			existing: this.existing(nearby),
+			existing: this.existing(nearby.slice(0, 8)),
 		});
 		const schema = extractionSchema(citationSpans.map((_, index) => 's' + index));
 		const system =
@@ -368,6 +369,7 @@ export class MemoryModels {
 			'durability choices: durable for standing preferences/facts/decisions; session for one-shot/task/response-only instructions, including inherited qualifiers; time-bound for transient conditions. Claims in the same paragraph can have DIFFERENT scope and durability. An independently stated standing preference is durable even beside a one-shot instruction; later sentences still inherit one-shot scope unless they independently establish standing intent.',
 			'Product requirements, intended behavior and architecture goals are durable even when phrased as a request or imperative. Session scope means limited to the current response/task, not every instruction the user gives. Preserve requested goals as goals, not claims of completed implementation.',
 			'correctionSupported requires source-backed same-user/project/kind assertion-slot corrections for EVERY supersedes/contradicts link; topical similarity is insufficient. Minor-version corrections preserve approval modality, and corrections of proposals remain proposals. duplicateSupported requires the same scoped assertion slot, kind and modality. validitySupported requires every supplied bound to be supported; never invent expiration dates.',
+			'conflictsWith lists what cannot be true at the same time as THIS claim: ids from existing, and "candidate:N" for candidate N. Compare the claims themselves. If this claim is true now, would the other now be false? Then list it, including general or differently worded statements this claim makes outdated, and list EVERY such one. It must be about the same subject in the same project. Do not list compatible detail, a different subject, a past event that still happened, a statement already worded as past, or a goal merely because it is met or unmet. Use an empty array when nothing conflicts.',
 			'observedEvidenceSupported requires an objective project/episode/context observation actually established by assistant/tool evidence. Assistant proposals, promises, claimed user preferences and reported approvals are not observations. A related operation purpose does not establish a choice rationale.',
 		].join(' ');
 		const user = JSON.stringify({
@@ -442,6 +444,9 @@ export class MemoryModels {
 					supersedes: judgment.correctionSupported ? candidate.supersedes : null,
 					contradicts: judgment.correctionSupported ? candidate.contradicts : [],
 					duplicateOf: judgment.duplicateSupported ? candidate.duplicateOf : null,
+					candidateIndex: index,
+					// Absent on a judgment an earlier version paid for and saved.
+					conflictsWith: Array.isArray(judgment.conflictsWith) ? judgment.conflictsWith : [],
 					validFrom: judgment.validitySupported ? candidate.validFrom : null,
 					validTo: judgment.validitySupported ? candidate.validTo : null,
 				},
@@ -826,8 +831,12 @@ export class MemoryModels {
 					? previous.id
 					: null;
 			if (previous && !supersedes && !related.includes(previous.id)) related.push(previous.id);
-			// A supported correction is resolution, not a fresh unresolved contradiction.
-			const unresolved = related.filter((id) => id !== supersedes);
+			const conflicts = (
+				Array.isArray(candidate.conflictsWith) ? candidate.conflictsWith : []
+			).filter((id): id is string => typeof id === 'string' && id !== supersedes);
+			// A supported correction is resolution, not a fresh unresolved contradiction, and a
+			// verified conflict is settled by evidence when it is stored.
+			const unresolved = related.filter((id) => id !== supersedes && !conflicts.includes(id));
 			const assertion: ContextualMemory = {
 				id: crypto.randomUUID(),
 				userId: user,
@@ -845,6 +854,7 @@ export class MemoryModels {
 				evidence: cited,
 				related: unresolved,
 				supersedes,
+				...(conflicts.length ? { conflicts } : {}),
 			};
 			const duplicate =
 				typeof candidate.duplicateOf === 'string'
@@ -854,6 +864,14 @@ export class MemoryModels {
 			if (duplicate) assertion.duplicateOf = duplicate.id;
 			output.push({ candidate, memory: assertion });
 		}
+		const byIndex = new Map(
+			output.map(({ candidate, memory }) => [
+				'candidate:' + String((candidate as Record<string, unknown>).candidateIndex),
+				memory.id,
+			])
+		);
+		for (const { memory } of output)
+			if (memory.conflicts) memory.conflicts = memory.conflicts.map((id) => byIndex.get(id) ?? id);
 		return output;
 	}
 }

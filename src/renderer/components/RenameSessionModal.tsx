@@ -4,6 +4,8 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal, ModalFooter } from './ui/Modal';
 import { FormInput } from './ui/FormInput';
 import { logger } from '../utils/logger';
+import { isConversationSession } from '../utils/studioThreads';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 
 interface RenameSessionModalProps {
 	theme: Theme;
@@ -34,6 +36,7 @@ export function RenameSessionModal(props: RenameSessionModalProps) {
 	// Use targetSessionId if provided, otherwise fall back to activeSessionId
 	const sessionIdToRename = targetSessionId || activeSessionId;
 	const inputRef = useRef<HTMLInputElement>(null);
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	const handleRename = () => {
 		if (value.trim()) {
@@ -76,14 +79,17 @@ export function RenameSessionModal(props: RenameSessionModalProps) {
 		}
 	};
 
+	const target = sessions.find((s) => s.id === sessionIdToRename);
+	const noun = studio && isConversationSession(target) ? 'Thread' : 'Agent';
+
 	return (
 		<Modal
 			theme={theme}
-			title="Rename Agent"
+			title={`Rename ${noun}`}
 			// The CURRENT name of the agent being renamed. Right-clicking a
 			// non-highlighted row renames that row, not the active agent, and the
 			// input shows the name being typed rather than the one being replaced.
-			subtitle={sessions.find((s) => s.id === sessionIdToRename)?.name}
+			subtitle={target?.name}
 			priority={MODAL_PRIORITIES.RENAME_INSTANCE}
 			onClose={onClose}
 			initialFocusRef={inputRef}
@@ -103,7 +109,7 @@ export function RenameSessionModal(props: RenameSessionModalProps) {
 				value={value}
 				onChange={setValue}
 				onSubmit={handleRename}
-				placeholder="Enter agent name..."
+				placeholder={`Enter ${noun.toLowerCase()} name...`}
 			/>
 		</Modal>
 	);

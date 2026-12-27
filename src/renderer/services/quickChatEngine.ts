@@ -106,6 +106,7 @@ import {
 	type DailyRolloverDecision,
 } from '../../shared/quickChatDaily';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
+import { noteStopRunHere } from './turnInterrupt';
 
 /**
  * The name a tab Quick Chat creates carries when automatic tab naming is off.
@@ -118,6 +119,8 @@ export const QUICK_CHAT_TAB_NAME = 'Quick Chat';
 interface Turn {
 	id: string;
 	text: string;
+	/** Typed in the window, as opposed to `maestro-cli quick-chat send`. */
+	typed?: boolean;
 	/** Images sent with the text, as data URLs. They go to the tab with it. */
 	images: string[];
 	/** Small copies of `images` for the window, filled in once they are drawn. */
@@ -176,7 +179,9 @@ function hostCardIndex(logs: LogEntry[], anchor: string | null): number {
 /** Stop the reply running in one tab, on the machine that runs the agent's turns. */
 function interruptTab(session: Session, tabId: string): Promise<unknown> {
 	if (hostedTargetOf(session)) return interruptHostedTurn(session, tabId);
-	return window.maestro.process.interrupt(`${session.id}-ai-${tabId}`).catch(() => false);
+	const processId = `${session.id}-ai-${tabId}`;
+	noteStopRunHere(processId);
+	return window.maestro.process.interrupt(processId).catch(() => false);
 }
 
 /** Wait for every turn of `c` still on its way to a host, so its queue item id is the host's. */
@@ -965,6 +970,7 @@ function deliverToTab(
 		sessionId,
 		tabId,
 		text: turn.text,
+		...(turn.typed && { typed: turn.text }),
 		images: turn.images,
 		// A message that is a slash command runs as that command, which takes no
 		// images: one sent with images stays a message, so they reach the agent.
@@ -1356,7 +1362,7 @@ async function routeToTab(
 	return null;
 }
 
-function send(text: string, images: string[]): string | null {
+function send(text: string, images: string[], typed: boolean): string | null {
 	const session = resolveAgent();
 	if (!session) return 'No agent to chat with. Create an agent first.';
 	chat.sessionId = session.id;
@@ -1367,6 +1373,7 @@ function send(text: string, images: string[]): string | null {
 	const turn: Turn = {
 		id: generateId(),
 		text,
+		typed,
 		images: [...images],
 		previews: [],
 		timestamp: Date.now(),
@@ -1864,7 +1871,7 @@ export async function runQuickChatCommand(
 			const images = command.images ?? [];
 			error =
 				command.text.trim() || images.length > 0
-					? send(command.text, images)
+					? send(command.text, images, command.typed === true)
 					: 'Message cannot be empty';
 			break;
 		}

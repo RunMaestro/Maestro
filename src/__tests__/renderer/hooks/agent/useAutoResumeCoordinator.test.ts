@@ -480,41 +480,52 @@ describe('runAutoResumeTick', () => {
 		expect(countAtResume).toBe(3);
 	});
 
-	it('re-fires a captured in-flight direct send by enqueueing it', async () => {
-		const captureLog: LogEntry = {
-			id: 'log-err',
-			timestamp: 1000,
-			source: 'error',
-			text: 'Rate limited',
-			recoveryAction: { lastUserPrompt: 'continue please', tabId: 'tab-1' },
-		};
-		claudeSnapshotMap = { '/home/.claude': makeSnapshot(10, 10) };
-		const error = makeLimitError();
-		setSessions([
-			createMockSession({
-				id: 'sess-claude',
-				toolType: 'claude-code',
-				state: 'error',
-				agentErrorPaused: true,
-				agentError: error,
-				agentErrorTabId: 'tab-1',
-				aiTabs: [createMockAITab({ id: 'tab-1', agentError: error, logs: [captureLog] })],
-			}),
-		]);
+	it.each([true, undefined] as const)(
+		're-fires a captured direct send, typed: %s',
+		async (typed) => {
+			const sent: LogEntry = {
+				id: 'log-user',
+				timestamp: 999,
+				source: 'user',
+				text: 'continue please',
+				typed,
+			};
+			const captureLog: LogEntry = {
+				id: 'log-err',
+				timestamp: 1000,
+				source: 'error',
+				text: 'Rate limited',
+				recoveryAction: { lastUserPrompt: 'continue please', tabId: 'tab-1' },
+			};
+			claudeSnapshotMap = { '/home/.claude': makeSnapshot(10, 10) };
+			const error = makeLimitError();
+			setSessions([
+				createMockSession({
+					id: 'sess-claude',
+					toolType: 'claude-code',
+					state: 'error',
+					agentErrorPaused: true,
+					agentError: error,
+					agentErrorTabId: 'tab-1',
+					aiTabs: [createMockAITab({ id: 'tab-1', agentError: error, logs: [sent, captureLog] })],
+				}),
+			]);
 
-		await runAutoResumeTick(new Set(), vi.fn());
-		await flush();
+			await runAutoResumeTick(new Set(), vi.fn());
+			await flush();
 
-		const after = useSessionStore.getState().sessions[0];
-		expect(after.executionQueue).toHaveLength(1);
-		expect(after.executionQueue[0]).toMatchObject({
-			type: 'message',
-			text: 'continue please',
-			tabId: 'tab-1',
-		});
-		// recoveryAction consumed so it fires only once.
-		expect(after.aiTabs[0].logs[0].recoveryAction).toBeUndefined();
-	});
+			const after = useSessionStore.getState().sessions[0];
+			expect(after.executionQueue).toHaveLength(1);
+			expect(after.executionQueue[0]).toMatchObject({
+				type: 'message',
+				text: 'continue please',
+				tabId: 'tab-1',
+			});
+			expect(after.executionQueue[0].typed).toBe(typed);
+			// recoveryAction consumed so it fires only once.
+			expect(after.aiTabs[0].logs[1].recoveryAction).toBeUndefined();
+		}
+	);
 });
 
 // ---------------------------------------------------------------------------

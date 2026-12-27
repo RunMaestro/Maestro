@@ -1,3 +1,4 @@
+import { typedFields } from '../../shared/typedWords';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 /**
  * queuedPrompt - put a prompt into an agent's execution queue from outside the
@@ -227,6 +228,8 @@ export interface QueuedPromptOptions {
 	planMentions?: boolean;
 	/** No person typed it (`QueuedItem.automated`). */
 	automated?: boolean;
+	/** The words a person typed for this here and now. Left out by every other caller. */
+	typed?: string;
 	/**
 	 * The page text of the Design Mode chips expanded into `text`
 	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
@@ -262,6 +265,7 @@ export function buildQueuedMessageItem({
 	planMentions = true,
 	designPickPageText,
 	automated,
+	typed,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
 	const firstWhitespace = commandText?.search(/\s/) ?? -1;
@@ -296,6 +300,7 @@ export function buildQueuedMessageItem({
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
 		...(automated && { automated: true }),
+		...typedFields(typed, slashCommand ? undefined : text),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -355,7 +360,7 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated'
+		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions' | 'automated' | 'typed'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -372,6 +377,7 @@ export function enqueuePromptForTab(
 		mentionRouting,
 		planMentions,
 		automated,
+		typed,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -391,6 +397,7 @@ export function enqueuePromptForTab(
 		mentionRouting,
 		planMentions,
 		automated,
+		typed,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }
@@ -629,7 +636,13 @@ function mergeOnHost(
  * @returns Whether the item was in the queue to change. A hosted agent's host item answers
  * `true` at once: the host edits it by the same rule, and its queue update redraws the card.
  */
-export function editQueuedItem(sessionId: string, itemId: string, edit: QueuedTurnEdit): boolean {
+export function editQueuedItem(
+	sessionId: string,
+	itemId: string,
+	edit: QueuedTurnEdit,
+	/** The person typed the edit, as opposed to a script. */
+	byPerson = false
+): boolean {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
 		void editOnHost(hosted, itemId, edit);
@@ -644,6 +657,7 @@ export function editQueuedItem(sessionId: string, itemId: string, edit: QueuedTu
 			text: edit.text,
 			images: edit.images ?? item.images ?? [],
 			turnSettings: edit.turnSettings ?? item.turnSettings ?? {},
+			byPerson,
 		};
 		const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
 		return {
@@ -726,7 +740,7 @@ export async function saveQueuedItemEdit(
 ): Promise<ModalSaveOutcome> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (!hosted) {
-		return editQueuedItem(sessionId, itemId, edit)
+		return editQueuedItem(sessionId, itemId, edit, true)
 			? { saved: true }
 			: { saved: false, reason: QUEUED_EDIT_GONE_REASON };
 	}

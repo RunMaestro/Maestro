@@ -16,6 +16,8 @@ export interface TurnPromptInput {
 	/** The tab's provider session. Without one this is a first turn. */
 	agentSessionId?: string | null;
 	readOnly: boolean;
+	/** Leave the tab's merged context for the next message (a managed dispatch, as its queue does). */
+	keepMergedContext?: boolean;
 }
 
 /**
@@ -39,7 +41,9 @@ export function takeTurnPrompt(
 		newSessionMessage: input.newSessionMessage,
 		readOnly: input.readOnly,
 	});
-	const merged = takePendingMergedContext(input.sessionId, input.tabId, layered);
+	const merged = input.keepMergedContext
+		? { prompt: layered, mergedContext: undefined }
+		: takePendingMergedContext(input.sessionId, input.tabId, layered);
 	return {
 		...takePendingProviderHandoff(input.sessionId, input.tabId, input.toolType, merged.prompt),
 		mergedContext: merged.mergedContext,

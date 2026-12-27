@@ -253,6 +253,8 @@ export interface UseFileTreeManagementDeps {
 	setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
 	/** Currently active session ID */
 	activeSessionId: string | null;
+	/** The composer's `@` menu is open, which lists files even with the Files panel closed. */
+	mentionOpen?: boolean;
 	/**
 	 * Optional injected active session (tests). Prefer omitting so this hook
 	 * self-sources fileTree from the store with fileTreeActiveSessionEquality;
@@ -1080,6 +1082,7 @@ export function useFileTreeManagement(
 	const webFileTreeNeeded =
 		!isWebDesktop() ||
 		(rightPanelOpen && activeRightTab === 'files') ||
+		Boolean(deps.mentionOpen) ||
 		Boolean(activeSession?.activeFileTabId);
 	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
 	useEffect(() => {

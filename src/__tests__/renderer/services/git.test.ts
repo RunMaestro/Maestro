@@ -22,6 +22,7 @@ const mockGit = {
 	cancelCommand: vi.fn(),
 	onCommandOutput: vi.fn(),
 	checkoutBranch: vi.fn(),
+	getRepoRoot: vi.fn(),
 };
 
 // Setup mock before each test
@@ -39,6 +40,18 @@ beforeEach(() => {
 });
 
 describe('gitService', () => {
+	test('asks again for the place of a folder it could not get, and once for one it has', async () => {
+		mockGit.getRepoRoot
+			.mockRejectedValueOnce(new Error('connection lost'))
+			.mockResolvedValueOnce({ success: false, error: 'timed out' })
+			.mockResolvedValue({ success: true, root: '/repo', prefix: '' });
+		expect(await gitService.getFolderPlace('/repo')).toEqual({});
+		expect((await gitService.getFolderPlace('/repo')).prefix).toBeUndefined();
+		expect(await gitService.getFolderPlace('/repo')).toEqual({ root: '/repo', prefix: '' });
+		expect(await gitService.getFolderPlace('/repo')).toEqual({ root: '/repo', prefix: '' });
+		expect(mockGit.getRepoRoot).toHaveBeenCalledTimes(3);
+	});
+
 	describe('isRepo', () => {
 		test('returns true when directory is a git repository', async () => {
 			mockGit.isRepo.mockResolvedValue(true);
@@ -144,7 +157,7 @@ D  deleted.ts
 
 			const result = await gitService.getStatus('/path/to/repo');
 
-			expect(result.files).toEqual([{ path: 'old.ts', status: 'R ' }]);
+			expect(result.files).toEqual([{ path: 'old.ts', renamedTo: 'new.ts', status: 'R ' }]);
 		});
 
 		test('extracts branch name from branch output', async () => {

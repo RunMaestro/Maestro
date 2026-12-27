@@ -30,6 +30,15 @@ export function isPairedStationRemoteId(remoteId: string | null | undefined): bo
 	return typeof remoteId === 'string' && remoteId.startsWith(PAIRED_STATION_REMOTE_PREFIX);
 }
 
+/**
+ * Whether this desktop runs the session's CLI itself, through ssh. Its transcript, its
+ * process and its queue are here then. False for a session another Maestro runs.
+ */
+export function runsOverSsh(session: ExecutionTargetSessionLike): boolean {
+	const id = session.sessionSshRemoteConfig?.remoteId || session.sshRemoteId;
+	return !!id && !isPairedStationRemoteId(id) && !readLiftedTo(session.liftedTo);
+}
+
 /** The remote id (`paired:...`) of the paired station a session runs on, or undefined. */
 export function pairedStationRemoteIdOf(
 	session: ExecutionTargetSessionLike | null | undefined

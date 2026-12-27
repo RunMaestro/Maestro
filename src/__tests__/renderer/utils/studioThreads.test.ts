@@ -8,6 +8,7 @@ import {
 	isArchivedConversation,
 	isConversationSession,
 	isDefaultConversationName,
+	isUntouchedThread,
 	makeUniqueConversationName,
 	resolveDefaultConversationProvider,
 } from '../../../renderer/utils/studioThreads';
@@ -68,6 +69,35 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		...overrides,
 	} as Session;
 }
+
+describe('isUntouchedThread', () => {
+	const fresh = (tab: Record<string, unknown> = {}, session: Partial<Session> = {}) => {
+		const base = makeSession({ sessionKind: 'conversation', name: 'New thread', ...session });
+		return { ...base, aiTabs: [{ ...base.aiTabs[0], ...tab }] } as Session;
+	};
+
+	it('is true only while nothing a person made is in the thread', () => {
+		expect(isUntouchedThread(fresh())).toBe(true);
+		expect(isUntouchedThread(fresh({ inputValue: 'half a thought' }))).toBe(false);
+		expect(isUntouchedThread(fresh({ stagedImages: ['data:image/png;base64,AA'] }))).toBe(false);
+		expect(isUntouchedThread(fresh({ logs: [{ id: 'l', source: 'user', text: 'hi' }] }))).toBe(
+			false
+		);
+		expect(isUntouchedThread(fresh({}, { name: 'Release plan' }))).toBe(false);
+		expect(isUntouchedThread(fresh({}, { bookmarked: true }))).toBe(false);
+		expect(isUntouchedThread(fresh({}, { worktreeOf: 'C:\\Projects\\Maestro' }))).toBe(false);
+		expect(isUntouchedThread(fresh({}, { sessionKind: 'agent' }))).toBe(false);
+	});
+
+	it('trusts the host about a transcript the browser has not read', () => {
+		const deferred = (lastActivityAt?: number) =>
+			fresh({}, {
+				deferredContent: { tabIds: ['tab-1'], commands: true, lastActivityAt },
+			} as Partial<Session>);
+		expect(isUntouchedThread(deferred())).toBe(true);
+		expect(isUntouchedThread(deferred(5000))).toBe(false);
+	});
+});
 
 describe('studioThreads helpers', () => {
 	it('identifies conversation sessions vs long-lasting agents', () => {
@@ -232,6 +262,21 @@ describe('studioThreads helpers', () => {
 		expect(groups.map((g) => g.name)).toEqual(['Maestro', 'EmptyProj']);
 		expect(groups[0].threads.map((t) => t.id)).toEqual(['t2', 't1']);
 		expect(groups[1].threads).toEqual([]);
+	});
+
+	it('orders threads by their last message before a browser has loaded any transcript', () => {
+		const deferred = (id: string, createdAt: number, lastActivityAt: number) =>
+			makeSession({
+				id,
+				sessionKind: 'conversation',
+				createdAt,
+				deferredContent: { tabIds: ['tab-1'], lastActivityAt },
+			});
+		const [group] = groupConversationsByProject(
+			[deferred('made-last', 5000, 6000), deferred('active-last', 2000, 9000)],
+			[]
+		);
+		expect(group.threads.map((t) => t.id)).toEqual(['active-last', 'made-last']);
 	});
 
 	it('builds compact handoff context from conversational turns and skips thinking/tool noise', () => {

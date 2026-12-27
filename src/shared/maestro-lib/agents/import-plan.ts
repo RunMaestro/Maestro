@@ -8,6 +8,7 @@
  * only where the record is written.
  */
 
+import { withoutTyped } from '../../typedWords';
 import type { AgentImportInput } from '../client/types';
 import { unusableCwdReason } from '../launch/cwd';
 import type { AgentRecord } from '../store/records';
@@ -145,7 +146,13 @@ export function planAgentImport(
 	if (sessionDir) return { ok: false, code: 'invalid', message: sessionDir };
 
 	const agent = buildImportedAgentRecord(
-		input,
+		{
+			...input,
+			tabs: input.tabs.map((tab) => ({
+				...tab,
+				...(tab.logs && { logs: withoutTyped(tab.logs) }),
+			})),
+		},
 		checked.value,
 		context.ctx ?? DEFAULT_RULE_CONTEXT,
 		context.defaults

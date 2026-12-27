@@ -62,14 +62,39 @@ export function asThinkingMode(value: unknown): ThinkingMode | undefined {
  * The exit clearing point of {@link ThinkingMode}: what a tab's transcript keeps once its turn
  * ends. 'sticky' keeps `thinking` entries; 'on' and 'off' drop them. Tool calls (`source: 'tool'`)
  * are retained independently of `ThinkingMode` (their visibility is a pure render switch via
- * `showToolCalls`). One rule for the desktop's exit cleanup (`cleanupExitedTabLogs()`), Stop
- * (`turnInterrupt.ts`), and a headless host's turn record (`buildTurnTranscript()`). Returns
- * `logs` itself when nothing is dropped.
+ * `showToolCalls`), each one settled (`settleOpenToolCalls()`). One rule for the desktop's exit
+ * cleanup (`cleanupExitedTabLogs()`), Stop (`turnInterrupt.ts`), and a headless host's turn record
+ * (`buildTurnTranscript()`). Returns `logs` itself when nothing changes.
  */
 export function logsKeptAtTurnEnd<T extends { source: string }>(logs: T[], mode: unknown): T[] {
-	if (mode === 'sticky') return logs;
-	const kept = logs.filter((log) => log.source !== 'thinking');
-	return kept.length === logs.length ? logs : kept;
+	const settled = settleOpenToolCalls(logs);
+	if (mode === 'sticky') return settled;
+	const kept = settled.filter((log) => log.source !== 'thinking');
+	return kept.length === settled.length ? settled : kept;
+}
+
+/**
+ * `logs` with every tool call still marked running closed as interrupted: its turn is over, so no
+ * result can come. A turn that ends without one (Stop pressed on another client, a crash, a quit)
+ * otherwise leaves a row that says "Running" for good, on every client and after a reload. A
+ * result that does arrive later replaces the mark. Returns `logs` itself when none is open.
+ */
+export function settleOpenToolCalls<T extends { source: string }>(logs: T[]): T[] {
+	let settled: T[] | undefined;
+	logs.forEach((log, i) => {
+		if (log.source !== 'tool') return;
+		const { metadata } = log as { metadata?: { toolState?: { status?: unknown } } };
+		if (metadata?.toolState?.status !== 'running') return;
+		settled ??= logs.slice();
+		settled[i] = {
+			...log,
+			metadata: {
+				...metadata,
+				toolState: { ...metadata.toolState, status: 'failed', interrupted: true },
+			},
+		};
+	});
+	return settled ?? logs;
 }
 
 /**
@@ -1099,6 +1124,8 @@ export interface AgentError {
 
 	/** Original error data for debugging (stderr, exit code, etc.) */
 	raw?: {
+		/** The program that ran, without its arguments: those carry the message and settings. */
+		command?: string;
 		exitCode?: number;
 		stderr?: string;
 		stdout?: string;

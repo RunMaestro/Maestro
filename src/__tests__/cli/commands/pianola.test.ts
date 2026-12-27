@@ -23,6 +23,7 @@ vi.mock('../../../cli/services/pianola-store', () => ({
 	appendPianolaDecision: vi.fn(),
 	readPianolaDecisions: vi.fn(() => []),
 	getPianolaProfile: vi.fn(() => ({ source: 'none', entry: null })),
+	readPianolaSupervisorTargets: vi.fn(() => []),
 }));
 vi.mock('../../../cli/services/maestro-client', () => ({
 	MaestroClient: class {
@@ -49,7 +50,9 @@ import {
 	readPianolaRules,
 	readPianolaDecisions,
 	appendPianolaDecision,
+	readPianolaSupervisorTargets,
 } from '../../../cli/services/pianola-store';
+import { everythingSelection } from '../../../shared/pianola/pianola-everything';
 
 function autoAnswerRule(): PianolaRule {
 	return {
@@ -169,6 +172,30 @@ describe('pianola watch', () => {
 		expect(runDispatchMock).toHaveBeenCalledWith('a1', 'Use tabs.', { tab: 'tab-1' });
 		// Intent + outcome records.
 		expect(appendPianolaDecision).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['only watches', { enabled: true }],
+		['is paused', { enabled: false, drive: true }],
+	])('answers nothing while Pianola %s all of Maestro', async (_what, standing) => {
+		vi.mocked(readPianolaRules).mockReturnValue([autoAnswerRule()]);
+		vi.mocked(readPianolaSupervisorTargets).mockReturnValueOnce([
+			{
+				id: 'all',
+				kind: 'watch-scope',
+				createdAt: 1,
+				selection: everythingSelection(),
+				managerAgentId: 'pianola',
+				...standing,
+			} as never,
+		]);
+		sendCommandMock.mockResolvedValue(questionResponse());
+		await pianolaWatch('tab-1', { once: true });
+		expect(runDispatchMock).not.toHaveBeenCalled();
+		expect(vi.mocked(appendPianolaDecision).mock.calls[0][0]).toMatchObject({
+			dispatched: false,
+			decision: { action: 'escalate' },
+		});
 	});
 
 	it('uses the --agent override as the dispatch target', async () => {

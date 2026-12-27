@@ -10,6 +10,8 @@ import {
 	AlignJustify,
 	MessageSquarePlus,
 	Compass,
+	Maximize2,
+	Minimize2,
 } from 'lucide-react';
 import type { Theme } from '../types';
 import type { CrewDiffAttributionMap } from '../../shared/crew/types';
@@ -29,6 +31,7 @@ import { useEventListener } from '../hooks/utils/useEventListener';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useSessionStore } from '../stores/sessionStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from './ReviewComments';
+import { StudioCleanTree } from './StudioCleanTree';
 import { StudioWorkingDiff } from './StudioWorkingDiff';
 import {
 	anchorForSelection,
@@ -293,7 +296,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		? (externalAttributionMap ??
 			(fetchedAttributionState?.key === attributionRequestKey ? fetchedAttributionState.map : null))
 		: null;
-	const reviewKey = diffReviewKey(cwd, sshRemoteId);
+	const reviewKey = diffReviewKey(cwd, sshRemoteId, studio ? sessionId : undefined);
 	const comments = useDiffReviewStore(selectReviewComments(reviewKey));
 	// Comments whose lines changed since they were written: kept in the tray,
 	// never drawn on a line or sent.
@@ -408,8 +411,9 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				dropEditor();
 				const body = draft.body.trim();
 				const exists = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === draft.id);
-				if (body && draft.id && exists) store.updateComment(reviewKey, draft.id, body);
-				else if (body) store.addComment(reviewKey, { ...draft.anchor, id: generateId(), body });
+				if (body && draft.id && exists) store.updateComment(reviewKey, draft.id, body, true);
+				else if (body)
+					store.addComment(reviewKey, { ...draft.anchor, id: generateId(), body, typed: true });
 				if (body) {
 					notifyCenterFlash({
 						message: 'The lines your unfinished comment was on have changed',
@@ -517,9 +521,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			// dropping what the user typed.
 			const stillThere = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === current.id);
 			if (current.id && stillThere) {
-				store.updateComment(reviewKey, current.id, trimmed);
+				store.updateComment(reviewKey, current.id, trimmed, true);
 			} else {
-				store.addComment(reviewKey, { ...current.anchor, id: generateId(), body: trimmed });
+				store.addComment(reviewKey, {
+					...current.anchor,
+					id: generateId(),
+					body: trimmed,
+					typed: true,
+				});
 			}
 			closeEditor();
 		},
@@ -573,6 +582,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const {
 		destination,
 		sending,
+		sendLabel,
 		deliver: runDelivery,
 	} = useReviewDelivery({
 		sessionId,
@@ -592,6 +602,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					files: parsedFiles,
 					mode,
 					targetTab,
+					byPerson: true,
 				});
 				if (!result.ok) return false;
 				dropEditor();
@@ -664,15 +675,28 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	}, [cursorKey]);
 
 	const renderGutter = useCallback<RenderGutter>(
-		({ inHoverState, renderDefault }) =>
-			inHoverState ? (
-				<span className="inline-flex justify-end w-full" title="Comment on this line">
-					<MessageSquarePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+		({ change, side, inHoverState, renderDefault }) => {
+			if (!inHoverState) return renderDefault();
+			const icon = (
+				<MessageSquarePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+			);
+			if (!studio) {
+				return (
+					<span className="inline-flex justify-end w-full" title="Comment on this line">
+						{icon}
+					</span>
+				);
+			}
+			// One button per line, beside its number: the old side of a removed line.
+			if (side !== (change.type === 'delete' ? 'old' : 'new')) return renderDefault();
+			return (
+				<span data-studio-diff-comment title="Comment on this line">
+					{icon}
+					{renderDefault()}
 				</span>
-			) : (
-				renderDefault()
-			),
-		[theme.colors.accent]
+			);
+		},
+		[theme.colors.accent, studio]
 	);
 
 	// Lines the selection or the open comment box covers, highlighted.
@@ -970,9 +994,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			const store = useDiffReviewStore.getState();
 			const stillThere = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === current.id);
 			if (current.id && stillThere) {
-				store.updateComment(reviewKey, current.id, trimmed);
+				store.updateComment(reviewKey, current.id, trimmed, true);
 			} else {
-				store.addComment(reviewKey, { ...current.anchor, id: generateId(), body: trimmed });
+				store.addComment(reviewKey, {
+					...current.anchor,
+					id: generateId(),
+					body: trimmed,
+					typed: true,
+				});
 			}
 		}
 		dropEditor();
@@ -981,6 +1010,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	// Styling hook only (studio.css): Studio docks this viewer at the right edge
 	// and widens the Right Bar slot under it so the conversation reflows into the
 	// space that is left instead of disappearing behind the pane.
+	const [wide, setWide] = useState(false);
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.gitDiffOpen = '';
@@ -988,6 +1018,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			delete root.dataset.gitDiffOpen;
 		};
 	}, []);
+	useEffect(() => {
+		if (!wide) return;
+		const root = document.documentElement;
+		root.dataset.gitDiffWide = '';
+		return () => {
+			delete root.dataset.gitDiffWide;
+		};
+	}, [wide]);
 
 	const hasFiles = parsedFiles.length > 0;
 	const activeFile = parsedFiles[safeActiveTab];
@@ -997,7 +1035,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		<GitViewerShell
 			theme={theme}
 			title={title}
-			subtitle={agentName}
+			// Studio opens it beside the thread, which is already named there.
+			subtitle={studio && workingTree ? undefined : agentName}
 			headerMeta={
 				hasFiles ? (
 					<>
@@ -1055,17 +1094,30 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
 						>
 							{viewType === 'unified' ? (
-								<>
-									<Columns2 className="w-3.5 h-3.5" />
-									Side-by-side
-								</>
+								<Columns2 className="w-3.5 h-3.5" />
 							) : (
-								<>
-									<AlignJustify className="w-3.5 h-3.5" />
-									Unified
-								</>
+								<AlignJustify className="w-3.5 h-3.5" />
 							)}
+							{!studio && (viewType === 'unified' ? 'Side-by-side' : 'Unified')}
 						</button>
+						{studio && (
+							<button
+								type="button"
+								onClick={() => setWide((on) => !on)}
+								className="hidden md:flex items-center px-2.5 py-1 rounded text-xs"
+								style={{ color: theme.colors.textDim }}
+								data-studio-diff-wide
+								aria-pressed={wide}
+								aria-label={wide ? 'Show beside the thread' : 'Use the full width'}
+								title={wide ? 'Show beside the thread' : 'Use the full width'}
+							>
+								{wide ? (
+									<Minimize2 className="w-3.5 h-3.5" />
+								) : (
+									<Maximize2 className="w-3.5 h-3.5" />
+								)}
+							</button>
+						)}
 					</>
 				) : undefined
 			}
@@ -1133,7 +1185,11 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				) : undefined
 			}
 		>
-			{!hasFiles ? (
+			{!hasFiles && studio && workingTree && sessionId ? (
+				<div className="flex-1 flex items-center justify-center p-6">
+					<StudioCleanTree theme={theme} sessionId={sessionId} reviewedCwd={cwd} />
+				</div>
+			) : !hasFiles ? (
 				<div className="flex-1 flex items-center justify-center">
 					<p className="text-sm" style={{ color: theme.colors.textDim }}>
 						No changes to display
@@ -1219,6 +1275,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 										onOpenFile={onOpenFile ? openFileInPreview : undefined}
 										review={studioReview}
 										onDiffChange={setLiveDiffText}
+										sessionId={sessionId}
+										unsentComments={sendableCount}
 									/>
 								) : (
 									<StudioDiffStack
@@ -1370,6 +1428,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					onEdit={editComment}
 					onRemove={removeComment}
 					onDiscard={discardReview}
+					sendLabel={sendLabel}
 					onSend={sendReview}
 					onEditInComposer={editReviewInComposer}
 				/>

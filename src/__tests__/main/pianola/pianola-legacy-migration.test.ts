@@ -367,6 +367,35 @@ describe('native handover across scope lifecycle changes', () => {
 	});
 });
 
+describe('enrolling a selection with a chat that has no verified turn', () => {
+	const unverified = { cursorAvailable: false, cursor: null };
+
+	it('saves the selection and holds that chat inert until it has one', async () => {
+		store.writeSupervisorTargets([]);
+		const used = snapshot.tabs[0];
+		const unused = { ...tab('unused'), ...unverified };
+		snapshot.tabs = [used, unused];
+		expect(await migrate()).toMatchObject({ status: 'registered' });
+		const tabs = store.readScopeCheckpoint(scopeId)!.tabs;
+		expect(tabs.find((entry) => entry.tabId === 'old')).toMatchObject({ status: 'active' });
+		expect(tabs.find((entry) => entry.tabId === 'unused')).toMatchObject({
+			status: 'suspended',
+			baseline: null,
+			coverage: { status: 'blocked', reason: 'Transcript cursor unavailable' },
+		});
+	});
+
+	it('still refuses when that chat belongs to a running single-chat watcher', async () => {
+		Object.assign(snapshot.tabs[0], unverified);
+		const before = store.readSupervisorTargets();
+		expect(await migrate(scope(), () => true)).toMatchObject({
+			status: 'NeedsConfiguration',
+			reason: 'Migration cursor unavailable: owner/old',
+		});
+		expect(store.readSupervisorTargets()).toEqual(before);
+	});
+});
+
 describe('atomic legacy handover', () => {
 	it.each(['rename', 'in-place', 'crossprocess', 'locked', 'missing', 'corrupt'] as const)(
 		'rechecks the actual late-send boundary before any watcher event: %s',

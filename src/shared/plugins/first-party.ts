@@ -243,50 +243,47 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[
  */
 export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	overview: [
-		'Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a permission prompt, a plan to review, a multiple-choice question), and decides what to do: answer it from a rule you wrote, or escalate it to you.',
-		'Enabling it pins one Pianola agent to the top of the Left Bar. It is a real chat agent, so you can talk to it like any other, and its workspace also carries a Dashboard: who needs you right now, who is still working, who just finished, and a live feed of every decision Pianola made.',
-		'Nothing is watched until you say so, and nothing is auto-answered without a rule you wrote. With no rules at all, Pianola is a monitor: it tells you who is stuck and stays out of the way.',
+		'Pianola keeps your agents moving. When one stops, it answers what your request or your instructions settle, continues unfinished work, and asks for proof. Only what nobody else can decide comes to you, in one place.',
+		'Permission prompts show up too, but only from agents that offer Standard access in the composer, such as Claude Code and Codex. Oh My Pi and others without it cannot ask Maestro: they run with the access you gave them, and refuse what is not allowed.',
+		'Turning it on pins one Pianola agent to the top of the Left Bar. Its Dashboard is where everything happens; it is also a real chat agent you can talk to.',
+		'Nothing happens until you press Keep my agents moving. It covers all of Maestro, now and later, except what you leave out. Only watch and Pick agents are there too.',
 	],
 	access: [
 		{
 			// No hotkey: Pianola is a pinned AGENT, so its first-class way in is the
 			// Left Bar row itself. The palette text is the literal command label.
-			label: 'Open the Pianola manager (rules, decisions, suggestions)',
+			label: 'Open Pianola',
 			commandPalette: 'Pianola',
 			menu: 'the pinned Pianola agent at the top of the Left Bar',
 		},
 	],
 	steps: [
 		{
-			title: 'Open its workspace',
-			body: 'Click the pinned Pianola agent, then use the Dashboard / Chat toggle in its tab strip. The manager and rules also open from the Settings tab and from the command palette.',
+			title: 'Press Keep my agents moving',
+			body: 'Click the pinned Pianola agent. The page shows who stands still and the words Pianola decides by. Edit them, then press the button. It keeps going across restarts.',
 		},
 		{
-			title: 'Put a watch on an agent',
-			body: 'On the Dashboard, the Watching section lists what Pianola is babysitting; the + button adds one of your other agents. Each watch is supervised by the desktop app: it restarts on crash and comes back when you relaunch, so it keeps working while you are away from the keyboard.',
+			title: 'Answer from one place',
+			body: 'What only you can decide lands under Only you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting, and whether Pianola has stopped or is paused.',
 		},
 		{
-			title: 'Let it escalate first, then write rules',
-			body: 'Run it with no rules for a while. Every waiting prompt escalates to a toast and lands in the decision log, which shows you exactly what your agents keep asking. Those recurring asks are the ones worth automating.',
+			title: 'Turn a repeated answer into a rule',
+			body: 'Press Make a rule on a question. It opens filled in; check the reply and save. The editor says what the rule will and will not answer, and which past questions it would have answered.',
 		},
 		{
-			title: 'Write a rule for the asks you always answer the same way',
-			body: 'A rule is declarative: a scope (global, one project, or one tab), what it matches (maximum risk, signal kinds, topic substrings), and an action (auto-answer with a reply, escalate, or ignore). Lower priority numbers run first, and the first matching rule wins.',
+			title: 'See why it did something',
+			body: 'History lists every decision with the question, the outcome, the reason and the rule involved. Each one is recorded before anything is sent.',
 		},
 		{
-			title: 'Review the decision log',
-			body: 'The Decisions tab is the audit trail: what was asked, how it was classified, which rule matched, what Pianola sent, and how it turned out. Every decision is recorded before anything is dispatched, so a wrong rule is always visible after the fact.',
-		},
-		{
-			title: 'Approve learned suggestions (optional)',
-			body: 'Pianola can read your own past CLI transcripts and propose rules and a decision profile that match how you already answer. Proposals sit in the Suggestions tab until you approve them; approving only writes config, and an approved rule still goes through the safety checks at runtime.',
+			title: 'Give it memory (optional)',
+			body: 'Memory lets Pianola recall what you prefer. Tick the chat history that is yours, choose what reads it, and start. It is off until you turn it on.',
 		},
 	],
 	notes: [
-		'High-risk prompts ALWAYS escalate. No rule can auto-answer or silence one, because the transcript it is reading is not trusted input.',
-		'No matching rule means escalate. Pianola never invents an answer, and never auto-answers on a low-confidence read.',
-		'Only the agents you add a watch for are touched. Everything else is left alone.',
-		'Turning the feature off stops every supervised watcher immediately. Your rules, decisions, and the Pianola agent itself are kept, so switching it back on resumes where you left off.',
+		'High-risk steps always come to you: deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets or access. No rule, instruction or model can change that, because the chat it is reading is not trusted input.',
+		'Without a model that can read a turn, everything that asks escalates to you. The model is the strongest one of the provider that Pianola runs on, and the Instructions page shows what that cost today and lets you choose another.',
+		'You can leave any agent or group out. Agents that run on another Maestro are shown, but not answered.',
+		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],
 	agentCommands: [
 		{
@@ -319,7 +316,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: PIANOLA_FIRST_PARTY_PLUGIN_ID,
 	name: 'Pianola',
 	description:
-		'Autonomous manager agent that watches your agents and auto-answers or escalates prompts.',
+		'Watches the agents you choose, brings you their questions, and answers the ones you allowed it to.',
 	firstParty: true,
 	category: 'agents',
 	permissions: PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS,

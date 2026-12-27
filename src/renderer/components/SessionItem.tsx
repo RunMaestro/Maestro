@@ -1,5 +1,5 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
-import React, { memo } from 'react';
+import React, { lazy, memo, Suspense } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
@@ -12,10 +12,8 @@ import {
 	ChevronRight,
 	Crown,
 	Pin,
-	Terminal,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
-import { revealActiveProps } from '../hooks/ui/useRevealActiveItem';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
 import { WorktreePill } from './ui/WorktreePill';
 import { CueIndicator } from './SessionList/CueIndicator';
@@ -35,28 +33,15 @@ import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { isImeComposing } from '../utils/ime';
-import { getTabDisplayName, hasUnreadVisibleTab } from '../utils/tabHelpers';
+import { hasUnreadVisibleTab } from '../utils/tabHelpers';
 import { abbreviateGroupName } from '../../shared/formatters';
-import { studioActivityAge } from '../utils/studioThreads';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
 
-/**
- * The active tab and the most recent activity for a Studio agent row.
- * Null when the agent has no AI tab.
- */
-function studioRecent(session: Session): { tabName: string; at: number | null } | null {
-	const tabs = session.aiTabs ?? [];
-	const tab = tabs.find((t) => t.id === session.activeTabId) ?? tabs[0];
-	if (!tab) return null;
-	let at: number | null = null;
-	for (const t of tabs) {
-		const last = t.logs[t.logs.length - 1]?.timestamp;
-		if (last !== undefined && (at === null || last > at)) at = last;
-	}
-	return { tabName: getTabDisplayName(tab), at };
-}
+const PianolaNeedsBadge = lazy(() =>
+	import('./PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaNeedsBadge }))
+);
 
 // ============================================================================
 // SessionItem - Unified session item component for all list contexts
@@ -75,15 +60,6 @@ export function hasNoClaudeProviderSession(session: Session): boolean {
 	if (session.agentSessionId) return false;
 	return !session.aiTabs?.some((tab) => tab.agentSessionId);
 }
-
-/** Status labels from getEnhancedStatusColor that mean "an agent is working". */
-const STUDIO_BUSY_LABELS: Record<string, true> = {
-	'Auto Run active': true,
-	'Answering a consult': true,
-	'Running headless turn': true,
-	Thinking: true,
-	'Running command': true,
-};
 
 /**
  * Maps session state (plus batch / disconnected overrides) to a status color,
@@ -336,7 +312,6 @@ const SessionItemInner = memo(function SessionItemInner({
 		maestroCueEnabled,
 		colorBlindMode,
 		primaryAgentId,
-		studio,
 	} = displayPrefs;
 	const isPrimaryAgent = primaryAgentId === session.id;
 	// Phone: the row is the name and the status dot. The provider line, location
@@ -385,9 +360,6 @@ const SessionItemInner = memo(function SessionItemInner({
 		!phone &&
 		session.isGitRepo;
 
-	// Studio: the active tab and last-activity line under the name.
-	const recent = studio ? studioRecent(session) : null;
-
 	// Status indicator: enhanced color/animation/label, plus hollow signal for
 	// Claude Code agents that haven't bound to a provider session yet. A stuck
 	// Agent Resilience outage overrides to orange (needs attention).
@@ -417,7 +389,6 @@ const SessionItemInner = memo(function SessionItemInner({
 	);
 	const isDisconnected =
 		!isInBatch && !isBeingConsulted && !hasHeadlessActivity && hasNoClaudeProviderSession(session);
-
 	// Determine container styling based on variant
 	const getContainerClassName = () => {
 		// Worktree items get a dashed left border to visually distinguish from regular agents
@@ -447,8 +418,6 @@ const SessionItemInner = memo(function SessionItemInner({
 		<LongPressable
 			key={`${variant}-${groupId || ''}-${session.id}`}
 			data-nav-key={navDomKey}
-			{...revealActiveProps(studio && isActive)}
-			// Styling hook only (studio.css); the inline style below stays the source of truth.
 			data-row-active={isActive || undefined}
 			draggable={!dragDisabled}
 			onDragStart={dragDisabled ? undefined : onDragStart}
@@ -562,27 +531,16 @@ const SessionItemInner = memo(function SessionItemInner({
 								<Crown size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
-						{/* Studio agent glyph: visually distinguishes long-lasting Agents from
-						    lightweight project Threads at a glance. */}
-						{studio && variant !== 'worktree' && !session.isPianola && !isPrimaryAgent && (
-							<span className="shrink-0 inline-flex" data-studio-agent-icon aria-hidden="true">
-								{session.toolType === 'terminal' ? (
-									<Terminal className="w-3.5 h-3.5" />
-								) : (
-									<Bot className="w-3.5 h-3.5" />
-								)}
-							</span>
-						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
 							style={{ color: theme.colors.textMain }}
 						>
 							{session.name}
 						</span>
-						{studio && variant !== 'worktree' && session.toolType !== 'terminal' && !phone && (
-							<span data-studio-agent-cli aria-hidden="true">
-								{getAgentDisplayName(session.toolType)}
-							</span>
+						{session.isPianola && (
+							<Suspense fallback={null}>
+								<PianolaNeedsBadge theme={theme} />
+							</Suspense>
 						)}
 						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
 						    Hidden when the Cue Encore Feature is off, or when the user has hidden it. */}
@@ -657,14 +615,6 @@ const SessionItemInner = memo(function SessionItemInner({
 						<Activity className="row-provider-icon w-3 h-3" />{' '}
 						<span className="row-provider">{getAgentDisplayName(session.toolType)}</span>
 						<AgentModePill theme={theme} session={session} />
-					</div>
-				)}
-				{studio && recent && variant !== 'worktree' && !phone && (
-					<div className="row-recent text-2xs" data-row-recent>
-						<span data-row-recent-tab title={recent.tabName}>
-							{recent.tabName}
-						</span>
-						{recent.at !== null && <span data-row-recent-at>{studioActivityAge(recent.at)}</span>}
 					</div>
 				)}
 				{/* Host-owned secondary actions stay outside session identity and SSH/status indicators. */}
@@ -782,19 +732,12 @@ const SessionItemInner = memo(function SessionItemInner({
 							/>
 						</GhostIconButton>
 					))}
-
 				{/* AI Status Indicator with Unread Badge */}
 				<div className="relative w-2 h-2 ml-auto">
 					{/* Core status dot: filled by default, hollow when Claude has no provider session.
-					    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
+						    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
 					<div
 						className="relative w-2 h-2 rounded-full"
-						// A resting dot (ready, or not yet bound) carries no news; Studio fades it.
-						data-status-rest={
-							isDisconnected || (session.state === 'idle' && !statusInfo.active) || undefined
-						}
-						// Working (not stuck, connecting, or waiting on the user); Studio draws a spinner ring.
-						data-status-busy={STUDIO_BUSY_LABELS[statusInfo.label] || undefined}
 						style={
 							isDisconnected
 								? {

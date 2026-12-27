@@ -93,6 +93,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'advanced',
 	},
+	pianolaJudgeAnswers: {
+		description:
+			'Let the agent that judges for Pianola answer low and medium risk questions no rule fits, from a saved decision profile. Off sends all of them to you.',
+		type: 'boolean',
+		default: true,
+		category: 'advanced',
+	},
 	pianolaAutoWatchNewAgents: {
 		description: 'Automatically watch newly created top-level agents when Pianola is enabled.',
 		type: 'boolean',

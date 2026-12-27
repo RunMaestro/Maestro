@@ -40,9 +40,36 @@ describe('SidebarNavSync', () => {
 
 		render(<SidebarNavSync />);
 
-		// The bookmark row in the Pinned group, then the same agent's own row.
-		expect(jumpTargetIds()).toEqual(['a', 'a']);
+		// One row, under Pinned: the agent leaves its own section while pinned.
+		expect(jumpTargetIds()).toEqual(['a']);
 		expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+	});
+
+	it('gives a pinned Studio row one place, and its own place back under the unread filter', () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: true },
+		});
+		const pinned = createMockSession({
+			id: 'pinned',
+			name: 'Pinned thread',
+			sessionKind: 'conversation',
+			projectRoot: '/repo/studio',
+			bookmarked: true,
+			state: 'busy',
+		});
+		const agent = createMockSession({ id: 'agent', name: 'Build', groupId: 'g', bookmarked: true });
+		useSessionStore.setState({
+			sessions: [agent, pinned],
+			groups: [{ id: 'g', name: 'Core', emoji: '', collapsed: false }],
+		});
+		useStudioThreadsStore.setState({ projectFolders: [], collapsedProjects: {} });
+
+		render(<SidebarNavSync />);
+		const navKeys = () => [...useSidebarNavStore.getState().navIndexMap.keys()];
+		expect(navKeys()).toEqual(['bookmark:agent', 'bookmark:pinned']);
+
+		act(() => useUIStore.setState({ showUnreadAgentsOnly: true }));
+		expect(navKeys()).toContain('ungrouped:pinned');
 	});
 
 	it('keeps a thread and its worktrees in the project above agents, including after collapse', () => {

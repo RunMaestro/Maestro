@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryDatabase } from '../../../main/pianola/memory-database';
 import { MemoryTransportScope } from '../../../main/pianola/memory-transport';
@@ -745,4 +746,24 @@ it('keeps a timed-out CLI submission uncertain instead of releasing it for repla
 			.prepare('SELECT state,terminal FROM memory_transport_requests WHERE operation=?')
 			.get('cli-extract')
 	).toEqual({ state: 'unknown', terminal: 'unproven-close' });
+});
+
+it('reopens after a crash once the crashed process is gone, unless its last call is unresolved', async () => {
+	const f = await fixture(1);
+	const gone = spawnSync(process.execPath, ['-e', '']).pid;
+	const crashed = f.db.transport.registerOwner();
+	f.db.db.prepare('UPDATE memory_transport_owners SET pid=? WHERE id=?').run(gone, crashed);
+	f.db.transport.fence();
+	f.db.transport.drainOwner(f.runtime);
+	expect(f.db.transport.ready(f.runtime)).toBe(true);
+
+	// The same crash with a call whose outcome nobody knows stays closed.
+	const scope = stage(f.db, f.runtime, 'claim');
+	expect(scope).toBeDefined();
+	f.db.db.prepare("UPDATE memory_transport_permits SET runtime=?,state='unknown'").run(crashed);
+	f.db.db
+		.prepare('UPDATE memory_transport_owners SET pid=?,drain_fence=NULL WHERE id=?')
+		.run(gone, crashed);
+	f.db.transport.fence();
+	expect(f.db.transport.ready(f.runtime)).toBe(false);
 });

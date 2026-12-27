@@ -45,6 +45,7 @@ import {
 	translationArtifact,
 	translationHash,
 } from '../../../shared/maestro-lib/translation/identity';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -389,7 +390,11 @@ describe('all-tabs migration journal', () => {
 			const external = path.join(s.root, 'external');
 			await mkdir(external);
 			await mkdir(s.journal.plan.destination.accountRoot);
-			await symlink(external, path.join(s.journal.plan.destination.accountRoot, 'projects'), 'dir');
+			await symlink(
+				external,
+				path.join(s.journal.plan.destination.accountRoot, 'projects'),
+				'junction'
+			);
 			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host, true);
 			expect(result.state).toBe('failed');
 			expect(result.error).toContain('symlink');
@@ -458,22 +463,25 @@ describe('all-tabs migration journal', () => {
 			}
 		}
 	);
-	it('retains a dangling symlink when exclusive creation never established ownership', async () => {
-		const s = await scenario();
-		try {
-			const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
-			await mkdir(path.dirname(file), { recursive: true });
-			await symlink('missing-user-instructions.md', file);
-			s.journal.resourceWrites.push({ path: file, sha256: translationHash(''), created: false });
-			await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
-				'creation ownership is unproved'
-			);
-			expect(await readlink(file)).toBe('missing-user-instructions.md');
-			expect(s.host.commit).not.toHaveBeenCalled();
-		} finally {
-			await rm(s.root, { recursive: true, force: true });
+	it.skipIf(!canCreateFileSymlink)(
+		'retains a dangling symlink when exclusive creation never established ownership',
+		async () => {
+			const s = await scenario();
+			try {
+				const file = path.join(s.journal.plan.destination.projectRoot, 'CLAUDE.md');
+				await mkdir(path.dirname(file), { recursive: true });
+				await symlink('missing-user-instructions.md', file);
+				s.journal.resourceWrites.push({ path: file, sha256: translationHash(''), created: false });
+				await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
+					'creation ownership is unproved'
+				);
+				expect(await readlink(file)).toBe('missing-user-instructions.md');
+				expect(s.host.commit).not.toHaveBeenCalled();
+			} finally {
+				await rm(s.root, { recursive: true, force: true });
+			}
 		}
-	});
+	);
 	it('restores a journaled deletion from its backup inside the selected project', async () => {
 		const s = await scenario();
 		try {
@@ -536,7 +544,7 @@ describe('all-tabs migration journal', () => {
 				backup: translationArtifact('skill', file, '.claude/skills/synthetic/SKILL.md', bytes),
 			});
 			await rm(directory, { recursive: true });
-			await symlink(external, directory, 'dir');
+			await symlink(external, directory, 'junction');
 			await expect(recoverTranslation(s.archive, s.journal, s.host, true)).rejects.toThrow(
 				'symlink'
 			);

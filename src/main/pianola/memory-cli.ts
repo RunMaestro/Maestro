@@ -25,6 +25,8 @@ export interface MemoryCliResult {
 	content: string;
 	inputTokens: number;
 	outputTokens: number;
+	/** What the provider says it billed, when it does. */
+	costUsd?: number;
 }
 
 type Builder = (config: MemoryConfig, input: MemoryCliInput) => MemoryCliInvocation;
@@ -151,29 +153,23 @@ const BUILDERS: Record<MemoryCliProvider, Builder> = {
 			['-p', '--mode=json', '--no-tools', ...modelArgs(config, '--model')],
 			combinedPrompt(input)
 		),
-	omp: (config, input) => {
-		const prompt = combinedPrompt(input);
-		return {
-			...invocation(
-				config,
-				[
-					'--print',
-					'--mode=json',
-					'--no-session',
-					'--no-tools',
-					'--no-extensions',
-					'--no-skills',
-					'--no-rules',
-					'--no-context-files',
-					...(config.model.trim() ? [`--model=${config.model.trim()}`] : []),
-					'--',
-					prompt,
-				],
-				''
-			),
-			promptArgs: [prompt],
-		};
-	},
+	// The prompt goes in on stdin: a long one does not fit on a Windows command line.
+	omp: (config, input) =>
+		invocation(
+			config,
+			[
+				'--print',
+				'--mode=json',
+				'--no-session',
+				'--no-tools',
+				'--no-extensions',
+				'--no-skills',
+				'--no-rules',
+				'--no-context-files',
+				...(config.model.trim() ? [`--model=${config.model.trim()}`] : []),
+			],
+			combinedPrompt(input)
+		),
 	opencode: (config, input) =>
 		invocation(
 			config,
@@ -260,6 +256,7 @@ function parseClaude(stdout: string, input: MemoryCliInput): MemoryCliResult {
 				number(usage.cache_creation_input_tokens, 0) +
 				number(usage.cache_read_input_tokens, 0) || input.tokens,
 		outputTokens: number(usage.output_tokens, input.output),
+		...(typeof envelope.total_cost_usd === 'number' ? { costUsd: envelope.total_cost_usd } : {}),
 	};
 }
 
@@ -287,6 +284,9 @@ function parseOmp(stdout: string, input: MemoryCliInput): MemoryCliResult {
 			number(usage.input, 0) + number(usage.cacheRead, 0) + number(usage.cacheWrite, 0) ||
 			input.tokens,
 		outputTokens: number(usage.output, input.output),
+		...(record(usage.cost) && typeof usage.cost.total === 'number'
+			? { costUsd: usage.cost.total }
+			: {}),
 	};
 }
 

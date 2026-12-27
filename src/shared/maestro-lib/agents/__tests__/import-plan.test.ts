@@ -49,6 +49,14 @@ describe('planAgentImport', () => {
 		]);
 	});
 
+	it('takes the mark of a person off messages that were typed on another machine', () => {
+		const logs = [{ id: 'l', timestamp: 1, source: 'user', text: 'Merge it.', typed: true }];
+		const planned = planAgentImport(input({ tabs: [{ id: 'tA', logs }] } as never), context());
+		const agent = (planned as { agent: { aiTabs: { logs: object[] }[] } }).agent;
+		expect(agent.aiTabs[0].logs[0]).toMatchObject({ text: 'Merge it.' });
+		expect(agent.aiTabs[0].logs[0]).not.toHaveProperty('typed');
+	});
+
 	it('refuses a name the host already uses', () => {
 		const plan = planAgentImport(
 			input(),

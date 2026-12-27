@@ -160,6 +160,8 @@ export interface MaestroSettings {
 	/** Add a supervised Pianola watch for each newly created top-level agent. */
 	pianolaAutoWatchNewAgents: boolean;
 	pianolaAutoFixEnabled: boolean;
+	/** The judge may answer questions no rule fits, from a saved decision profile. */
+	pianolaJudgeAnswers: boolean;
 	/** Minimum independent matching human samples for a proposal; default three. */
 	pianolaLearningMinSamples?: number;
 	/** Owner binding for learning; absent defaults to verified native desktop ownership. */

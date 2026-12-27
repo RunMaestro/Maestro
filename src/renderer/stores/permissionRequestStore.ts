@@ -46,6 +46,11 @@ export type PermissionDecision =
 
 interface PermissionRequestState {
 	queue: PermissionRequestUI[];
+	/** Requests a thread on screen is showing in its transcript (Studio). */
+	inline: ReadonlySet<string>;
+	/** The request a person just asked to see; its card takes the focus and clears this. */
+	focusRequestId: string | null;
+	setInline: (requestId: string, shown: boolean) => void;
 	/** Drop closed native requests without sending another response. */
 	retainPending: (requestIds: string[]) => void;
 	/** Add a request to the queue (from the IPC listener). */
@@ -69,6 +74,15 @@ function sendDecision(requestId: string, decision: PermissionDecision): void {
 
 export const usePermissionRequestStore = create<PermissionRequestState>((set) => ({
 	queue: [],
+	inline: new Set(),
+	focusRequestId: null,
+	setInline: (requestId, shown) =>
+		set((state) => {
+			const inline = new Set(state.inline);
+			if (shown) inline.add(requestId);
+			else inline.delete(requestId);
+			return { inline };
+		}),
 	retainPending: (requestIds) =>
 		set((state) => {
 			const live = new Set(requestIds);
@@ -102,10 +116,3 @@ export const usePermissionRequestStore = create<PermissionRequestState>((set) =>
 			return { queue: state.queue.filter((r) => r.sessionId !== sessionId) };
 		}),
 }));
-
-/** Selector: the request currently shown (head of the queue), or undefined. */
-export function selectActivePermissionRequest(
-	state: PermissionRequestState
-): PermissionRequestUI | undefined {
-	return state.queue[0];
-}

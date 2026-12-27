@@ -47,6 +47,7 @@ import {
 	useSettingsStore,
 	selectGroupsPlusEnabled,
 	selectIsLeaderboardRegistered,
+	selectStudioEnabled,
 } from '../../stores/settingsStore';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
@@ -58,9 +59,12 @@ import { openUrl } from '../../utils/openUrl';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import { logger } from '../../utils/logger';
 import { createDebugPackage } from '../../services/debugPackage';
+import { createQuickConversation } from '../../services/studioProviderSwitch';
+import { isUntouchedThread, projectPlacement } from '../../utils/studioThreads';
 import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
+	isDestructiveAction,
 	withSearchForQueryAction,
 	shouldShowAgentBucketHeaders,
 } from './utils/quickActionSorting';
@@ -559,6 +563,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		() => sessions.find((s) => s.id === activeSessionId),
 		[sessions, activeSessionId]
 	);
+	const activeProject = activeSession ? projectPlacement(activeSession) : undefined;
+
 	// The group a "Move Group to ..." command carries: a worktree child is filed
 	// under its parent's group, the same unit the window move relocates.
 	const activeWindowGroupId = useMemo(
@@ -698,18 +704,34 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[visibleSessions]
 	);
 
+	const studio = useSettingsStore(selectStudioEnabled);
 	const sessionActions = useMemo(
 		() =>
 			mode === 'main'
 				? buildSessionJumpCommands({
-						sessions: switchableSessions,
+						// Studio opens on somewhere else to go, so the open thread is left out.
+						sessions: studio
+							? switchableSessions.filter(
+									(s) => s.id !== activeSession?.id && !s.archivedAt && !isUntouchedThread(s)
+								)
+							: switchableSessions,
 						setActiveSessionId,
 						revealJumpTarget,
 						getSessionWindow,
 						jumpSlots,
+						studio,
 					})
 				: EMPTY_ACTIONS,
-		[mode, switchableSessions, setActiveSessionId, revealJumpTarget, getSessionWindow, jumpSlots]
+		[
+			mode,
+			switchableSessions,
+			activeSession?.id,
+			setActiveSessionId,
+			revealJumpTarget,
+			getSessionWindow,
+			jumpSlots,
+			studio,
+		]
 	);
 
 	// Starred Sessions: the Left Bar's list (open tabs + closed starred sessions),
@@ -1082,6 +1104,19 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setLeftSidebarOpen,
 				setRightPanelOpen,
 				addNewSession,
+				onNewThread:
+					// A project on another host takes no quick thread, here as in the Left Bar.
+					studio && activeProject && !activeProject.hostedHostId
+						? () =>
+								void createQuickConversation({
+									workingDir: activeProject.path,
+									sshRemoteId: activeProject.sshRemoteId,
+									groupKey: activeProject.key,
+									registerNewSession: windowCtx?.registerNewSession,
+									isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+								})
+						: undefined,
+				newThreadFolder: activeProject?.path,
 				deleteSession,
 				openWizard,
 				getOpenInLabel,
@@ -1670,12 +1705,13 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const filtered = useMemo(
 		() =>
 			withSearchForQueryAction(
-				filterAndSortQuickActions(actions, search, mode),
+				filterAndSortQuickActions(actions, search, mode, studio),
 				search,
 				mode,
-				(query) => useModalStore.getState().openModal('recall', { query })
+				(query) => useModalStore.getState().openModal('recall', { query }),
+				studio
 			),
-		[actions, search, mode]
+		[actions, search, mode, studio]
 	);
 
 	// Use a ref for filtered actions so the onSelect callback stays stable
@@ -1709,6 +1745,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[renamingSession, mode, setQuickActionOpen]
 	);
 
+	// Studio: one stray digit must not close, clear or delete anything.
+	const isNumberable = useCallback(
+		(index: number) => !studio || !isDestructiveAction(filteredRef.current[index]),
+		[studio]
+	);
+
 	// Use hook for list navigation (arrow keys, number hotkeys, Enter)
 	const {
 		selectedIndex,
@@ -1720,6 +1762,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onSelect: handleSelectByIndex,
 		wrap: true,
 		enableNumberHotkeys: true,
+		isNumberable,
 		firstVisibleIndex,
 		enabled: !renamingSession && !renamingWindow, // Disable navigation while renaming
 	});
@@ -1836,6 +1879,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					selectedIndex={selectedIndex}
 					firstVisibleIndex={firstVisibleIndex}
 					showBucketHeaders={showBucketHeaders}
+					isNumberable={isNumberable}
 					now={now}
 					theme={theme}
 					scrollContainerRef={scrollContainerRef}

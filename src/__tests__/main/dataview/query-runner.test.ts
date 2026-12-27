@@ -78,6 +78,16 @@ class FakeWorker implements QueryWorkerLike {
 
 	async terminate(): Promise<number> {
 		this.terminated = true;
+		// A process that ends lets go of the store file, and Windows deletes no open file. A reset does it here.
+		this.handle({
+			type: 'begin',
+			reset: true,
+			seq: -1,
+			revision: 0,
+			store: null,
+			removed: [],
+			stars: [],
+		});
 		return 1;
 	}
 

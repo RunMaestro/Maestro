@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import { settingsSet } from '../../../cli/commands/settings-set';
 import { settingsGet } from '../../../cli/commands/settings-get';
 import { encoreList } from '../../../cli/commands/encore';
+import { judgingProfile } from '../../../cli/commands/pianola';
+import { setPianolaProfile } from '../../../cli/services/pianola-store';
 import { readSettingValue } from '../../../cli/services/storage';
 
 let root: string;
@@ -27,6 +29,17 @@ afterEach(() => {
 	else process.env.MAESTRO_USER_DATA = previousUserData;
 	fs.rmSync(root, { recursive: true, force: true });
 	vi.restoreAllMocks();
+});
+
+describe('judge answers through real CLI storage', () => {
+	it('gives the watcher no profile to judge from while the user has them switched off', async () => {
+		setPianolaProfile({ profile: 'Say yes to typos.', updatedAt: 1 });
+		expect(judgingProfile('/repo')?.profile).toBe('Say yes to typos.');
+		await settingsSet('pianolaJudgeAnswers', 'false', { json: true });
+		expect(judgingProfile('/repo')).toBeNull();
+		await settingsSet('pianolaJudgeAnswers', 'true', { json: true });
+		expect(judgingProfile('/repo')).not.toBeNull();
+	});
 });
 
 describe('Pianola repair permission through real CLI storage', () => {

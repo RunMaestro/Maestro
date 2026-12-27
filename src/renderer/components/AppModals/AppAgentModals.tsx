@@ -53,6 +53,7 @@ const LeaderboardRegistrationModal = lazy(() =>
 	}))
 );
 import { useSettingsStore } from '../../stores/settingsStore';
+import { lastCommandOfFailedTurn } from '../../utils/agentErrorReport';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 
 // Re-export types used by consumers
@@ -309,6 +310,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 						onDismiss={onDismissAgentError}
 						dismissible={effectiveAgentError.recoverable !== false}
 						onJumpToAgent={onJumpToAgent}
+						lastCommand={lastCommandOfFailedTurn(errorSession, effectiveAgentError)}
 					/>
 				</LazyBoundary>
 			)}
@@ -320,6 +322,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 						theme={theme}
 						outage={reauthOutage}
 						session={reauthSession}
+						startLogin={reauthData?.startLogin}
 						onClose={() => closeReauthModal('reauth')}
 					/>
 				</LazyBoundary>

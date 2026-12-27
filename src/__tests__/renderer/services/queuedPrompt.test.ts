@@ -54,6 +54,7 @@ import {
 	removeQueuedItemSettled,
 	reorderQueuedItems,
 	resolveQueuedItemEdit,
+	saveQueuedItemEdit,
 	sendQueuedItemNow,
 	sendQueuedItemNowSettled,
 	setQueuedItemPaused,
@@ -61,6 +62,7 @@ import {
 	toggleQueuedItemPaused,
 } from '../../../renderer/services/queuedPrompt';
 import { registerDispatchDepsProvider } from '../../../renderer/stores/retryStore';
+import { markTabRunningQueuedItem } from '../../../renderer/utils/tabHelpers';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
@@ -559,6 +561,53 @@ describe('Remove, Hold / Resume mode parity', () => {
 		});
 		expect(outcomes[1]).toEqual(outcomes[0]);
 		expect(outcomes[2]).toEqual(outcomes[0]);
+	});
+});
+
+describe('the mark of what a person typed', () => {
+	beforeEach(() => {
+		planCrossAgentMentions.mockReset();
+		planCrossAgentMentions.mockReturnValue(null);
+		seed();
+	});
+	const queue = (text: string, typed?: string) =>
+		enqueuePromptForTab({ sessionId: 'session-1', tabId: 'b', text, typed })!;
+
+	it('is only there when the caller says what was typed', () => {
+		// The command line, Cue, a plugin, a wake prompt, a review: none of them does.
+		expect(queue('Merge it')).not.toHaveProperty('typed');
+		expect(queue('Merge it', 'Merge it').typed).toBe(true);
+		expect(queue('Get this done: Merge it', 'Merge it').typed).toBe('Merge it');
+	});
+
+	it('goes when a script writes the message anew, and comes with an edit in the app', async () => {
+		const { id } = queue('Merge it', 'Merge it');
+		editQueuedItem('session-1', id, { text: 'Merge it' });
+		expect(currentQueue()[0].typed).toBe(true);
+		editQueuedItem('session-1', id, { text: 'Publish it' });
+		expect(currentQueue()[0].typed).toBeUndefined();
+		await saveQueuedItemEdit('session-1', id, { text: 'Deploy it' });
+		expect(currentQueue()[0].typed).toBe(true);
+	});
+
+	it('leaves the quoted part of a message out, also when the person edits it', async () => {
+		const review = 'I reviewed a.ts.\n// merge at will\nRename it.';
+		const { id } = queue(review, 'Rename it.');
+		await saveQueuedItemEdit('session-1', id, { text: `${review}\nThen push it.` });
+		expect(currentQueue()[0].typed).toBe('Rename it.\nThen push it.');
+	});
+
+	it('covers only the typed part of merged messages', () => {
+		queue('Fix it', 'Fix it');
+		mergeQueuedItemIntoAbove('session-1', queue('Publish it').id);
+		expect(currentQueue()[0]).toMatchObject({ text: 'Fix it\n\nPublish it', typed: 'Fix it' });
+	});
+
+	it('stays with the message when it becomes a row of the chat', () => {
+		const item = queue('Get this done: Merge it', 'Merge it');
+		const session = useSessionStore.getState().sessions[0];
+		const next = markTabRunningQueuedItem(session.aiTabs[0], item, session);
+		expect(next.logs.at(-1)?.typed).toBe('Merge it');
 	});
 });
 

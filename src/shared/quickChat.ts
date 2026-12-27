@@ -329,8 +329,11 @@ export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
 
 /** Actions the quick window (and `maestro-cli quick-chat`) can ask the engine for. */
 export type QuickChatCommand =
-	/** `images`: data URLs sent with the text, like images pasted in the main composer. */
-	| { type: 'send'; text: string; images?: string[] }
+	/**
+	 * `images`: data URLs sent with the text, like images pasted in the main composer. `typed`:
+	 * a person wrote it in the window. The command line leaves it out.
+	 */
+	| { type: 'send'; text: string; images?: string[]; typed?: true }
 	| { type: 'new' }
 	| { type: 'setPersistent'; persistent: boolean }
 	/** Send the next message to another tab, a new tab, or wherever Maestro finds. */

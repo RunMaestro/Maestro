@@ -255,6 +255,8 @@ class AcceptanceFixture {
 	callbacks: Partial<MessageHandlerCallbacks> = {};
 	lifecycle!: ReturnType<typeof createPianolaLifecycle>;
 	receipt: 'accepted' | 'unknown' | 'rejected' = 'accepted';
+	/** Let the watcher look between an answer's row and the run it starts. */
+	lookDuringHandover = false;
 	beforeAdmission?: () => void;
 	sequence = 0;
 	readonly runs = new Map<string, AgentRun>();
@@ -370,6 +372,13 @@ class AcceptanceFixture {
 			if (this.receipt === 'rejected') return { accepted: false };
 			// The manager reads its ask at once. Tests start the watched agent's own reply turn.
 			if (agentId === MANAGER) this.startTurn(tabId!, text);
+			else if (this.lookDuringHandover) {
+				// The reply's row is in the chat, its run is not bound yet, and the watcher looks.
+				const entry = this.append(tabId!, text, 'user');
+				this.commit(tabId!, [entry]);
+				await this.pump('look during hand-over');
+				this.bindTurn(tabId!, entry);
+			}
 			return { accepted: true };
 		};
 		this.callbacks.notifyToast = async (notice) => {
@@ -551,7 +560,14 @@ class AcceptanceFixture {
 	 */
 	startTurn(tabId: string, text: string) {
 		const entry = this.append(tabId, text, 'user');
-		const { owner, tab } = this.commit(tabId, [entry]);
+		this.commit(tabId, [entry]);
+		this.bindTurn(tabId, entry);
+		return entry;
+	}
+	/** Pass the final spawn check for a committed row, then bind its run. */
+	private bindTurn(tabId: string, entry: { id: string }) {
+		const owner = this.sessions.find((agent) => agent.aiTabs.some((tab) => tab.id === tabId))!;
+		const tab = this.getTab(tabId);
 		const processId = `${owner.id}-ai-${tabId}`;
 		const dispatchId = this.dispatches.get(processId);
 		this.dispatches.delete(processId);
@@ -567,7 +583,6 @@ class AcceptanceFixture {
 		nativeCurrentTurns.begin(run, entry.id);
 		pianolaNewTabSpawns.captured(processId, run.id, dispatchId);
 		pianolaNewTabSpawns.started(processId, run.id, dispatchId);
-		return entry;
 	}
 	getTab(tabId = TAB) {
 		return this.sessions.flatMap((agent) => agent.aiTabs).find((tab) => tab.id === tabId)!;
@@ -1271,7 +1286,7 @@ describe('Pianola native candidate acceptance (isolated production composition)'
 });
 
 describe('R03 current native coverage status', () => {
-	it('exposes first-enrollment missing cursor alongside a healthy chat and restores with a baseline', async () => {
+	it('exposes first-enrollment missing cursor alongside a healthy chat and tracks its first new turn', async () => {
 		await fixture.select();
 		fixture.tab(AGENT, 'fixture-unread-tab', Date.now() + 1);
 		fixture.reloadWindow('fixture-unread-tab');
@@ -1300,7 +1315,7 @@ describe('R03 current native coverage status', () => {
 			]),
 		});
 		fixture.log('fixture-unread-tab', 'Should I name it count or total?');
-		await fixture.pump('restored cursor baselines accumulated history');
+		await fixture.pump('first turn after the unreadable census');
 		const restored = await fixture.ipc<PianolaSupervisorSnapshot>('supervisor-list');
 		expect(restored.checkpoints[0].coverage).toMatchObject({ status: 'covered', fresh: true });
 		expect(
@@ -1309,7 +1324,12 @@ describe('R03 current native coverage status', () => {
 			status: 'covered',
 			nextActor: 'worker',
 		});
-		expect(fixture.sends).toEqual([]);
+		// The run started after watching did, so its question belongs to the user or
+		// the manager. Nothing is sent to the chat that asked.
+		expect(mainStore.readDecisions()).toEqual([
+			expect.objectContaining({ agentId: AGENT, tabId: 'fixture-unread-tab', dispatched: false }),
+		]);
+		expect(fixture.sends.map((send) => send.agentId)).toEqual([MANAGER]);
 	});
 
 	it.each(['selection', 'overlap', 'legacy-pause'] as const)(
@@ -1479,6 +1499,43 @@ describe('R03 explicit desktop resolution admission', () => {
 			expect(fixture.sends.filter((send) => send.agentId === MANAGER)).toHaveLength(
 				actor === 'manager' ? 1 : 0
 			);
+		}
+	);
+
+	it.each(['human', 'manager'] as const)(
+		'delivers a %s answer once although the watcher looks while its row is pending',
+		async (actor) => {
+			// A chat with history whose window was reloaded, as after an app start.
+			fixture.log(TAB, 'The summary is written.');
+			fixture.reloadWindow(TAB);
+			await fixture.select();
+			await fixture.pump('baseline');
+			fixture.log(TAB, 'Go on.', 'user');
+			const ask = fixture.log(
+				TAB,
+				actor === 'human'
+					? 'Should I deploy to production?'
+					: 'Should I inspect the local summary first?'
+			);
+			await fixture.pump('question found');
+			const record = fixture.decision(ask.id);
+			fixture.lookDuringHandover = true;
+			const answer =
+				actor === 'human'
+					? await fixture.ipc('resolve-decision', { decisionId: record.id, answer: ANSWER })
+					: await fixture.resolveManager(record.id);
+			expect(answer).toMatchObject({ status: 'accepted' });
+			fixture.lookDuringHandover = false;
+			await fixture.pump('after');
+			await fixture.pump('after again');
+			expect(fixture.sends.filter((send) => send.agentId === AGENT)).toEqual([
+				{ agentId: AGENT, tabId: TAB, text: ANSWER, decisionId: record.id },
+			]);
+			expect(fixture.decision(ask.id).lifecycle?.delivery).not.toBe('rejected');
+			// The chat stays watched: its next question is found.
+			const next = fixture.log(TAB, 'Should I deploy to production as well?');
+			await fixture.pump('next question');
+			expect(fixture.decision(next.id).lifecycle?.status).toBe('waiting_human');
 		}
 	);
 

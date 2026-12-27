@@ -167,7 +167,8 @@ export interface AgentStoreActions {
 	 */
 	startNewSessionAfterError: (
 		sessionId: string,
-		options?: { saveToHistory?: boolean; showThinking?: 'off' | 'on' | 'sticky' }
+		/** `tabId`: the failed tab this recovers. Left out, the one that failed last. */
+		options?: { saveToHistory?: boolean; showThinking?: 'off' | 'on' | 'sticky'; tabId?: string }
 	) => void;
 
 	/**
@@ -184,7 +185,7 @@ export interface AgentStoreActions {
 	/**
 	 * Clear error and switch to terminal mode for re-authentication.
 	 */
-	authenticateAfterError: (sessionId: string) => void;
+	authenticateAfterError: (sessionId: string, tabId?: string) => void;
 
 	// === Queue Processing ===
 
@@ -389,7 +390,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		if (!session) return;
 
 		// Clear the error state
-		get().clearAgentError(sessionId);
+		get().clearAgentError(sessionId, options?.tabId);
 
 		// A hosted agent's tabs live on its host: the host opens the new tab, as New Tab does, with
 		// the same Save to History and thinking a local new tab gets here.
@@ -441,7 +442,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		}
 	},
 
-	authenticateAfterError: (sessionId) => {
+	authenticateAfterError: (sessionId, tabId) => {
 		const session = getSession(sessionId);
 		if (!session) return;
 
@@ -449,7 +450,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// caller), so this only has to clear the error and select the agent whose
 		// provider failed - switching the agent into terminal mode would leave the
 		// user in a shell they never asked for once the modal closes.
-		get().clearAgentError(sessionId);
+		get().clearAgentError(sessionId, tabId);
 		useSessionStore.getState().setActiveSessionId(sessionId);
 	},
 
@@ -1012,6 +1013,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							text: nativeText,
 							aiCommand: { command: item.command, description: 'Grok native command' },
 							queuedItemId: item.id,
+							...(item.typed && { typed: item.typed }),
 							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
@@ -1119,6 +1121,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							// this entry is written before the spawn, so a spawn that throws
 							// has to be able to take it back out again.
 							queuedItemId: item.id,
+							...(item.typed && { typed: item.typed }),
 							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},

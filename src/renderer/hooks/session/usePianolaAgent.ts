@@ -1,11 +1,8 @@
 import { useEffect, useRef } from 'react';
-import type { EncoreFeatureFlags, Session } from '../../types';
+import type { EncoreFeatureFlags } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
-import { useSettingsStore } from '../../stores/settingsStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
-import { generateId } from '../../utils/ids';
-import { getHomeDirAsync } from '../../utils/homeDir';
-import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
+import { ensurePianolaAgent } from '../../services/pianolaNavigation';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
 
@@ -22,13 +19,8 @@ import { logger } from '../../utils/logger';
  *   so it cannot race the load and create duplicates.
  * - Creates exactly one Pianola agent when the `pianola` Encore flag is ON and
  *   none exists yet. Never auto-creates while the flag is OFF.
- * - Does NOT call setActiveSessionId: creating Pianola on startup must not
- *   steal focus from the user's active agent.
- * - Guards against double creation with both a useRef "already ensured" flag
- *   and a `prev.some(s => s.isPianola)` check inside the setSessions updater.
- *
- * The Pianola Session mirrors the shape built by createNewSession
- * (useSessionCrud) so it is a valid, fully-formed claude-code agent.
+ * - Runs once per launch: an agent the user removes stays gone until they open
+ *   Pianola again, which recreates it (`openPianola`).
  */
 export function usePianolaAgent(encoreFeatures: EncoreFeatureFlags): void {
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
@@ -55,68 +47,13 @@ export function usePianolaAgent(encoreFeatures: EncoreFeatureFlags): void {
 	}, [sessionsLoaded, activeIsHiddenPianola]);
 
 	useEffect(() => {
-		// Wait until sessions are hydrated from disk; otherwise we would race the
-		// load and append a duplicate Pianola before the persisted one arrives.
-		if (!sessionsLoaded) return;
-		// Only ever auto-create while the flag is ON. When OFF, Pianola persists in
-		// storage (if previously created) but stays hidden and is not created.
-		if (!encoreFeatures.pianola) return;
-		// Run once per session lifetime.
-		if (ensuredRef.current) return;
-
-		// Bail early if a Pianola agent already exists (covers the persisted case).
-		if (useSessionStore.getState().sessions.some((s) => s.isPianola)) {
-			ensuredRef.current = true;
-			return;
-		}
-
+		if (!sessionsLoaded || !encoreFeatures.pianola || ensuredRef.current) return;
 		ensuredRef.current = true;
-
-		// Resolve the default working directory the same way the rest of the
-		// renderer does (home dir via IPC), then create the agent. Fall back to a
-		// tilde path which the main process expands if the IPC lookup fails.
-		const resolveWorkingDir = getHomeDirAsync() ?? Promise.resolve('~');
-
-		void resolveWorkingDir
-			.catch(() => '~')
-			.then((workingDir) => {
-				const { setSessions } = useSessionStore.getState();
-				setSessions((prev) => {
-					// Re-check inside the updater so two near-simultaneous runs cannot
-					// both append a Pianola agent.
-					if (prev.some((s) => s.isPianola)) return prev;
-
-					const currentDefaults = useSettingsStore.getState();
-					const baseRecord = buildNewAgentRecord(
-						{
-							id: generateId(),
-							name: 'Pianola',
-							toolType: 'claude-code',
-							cwd: workingDir,
-							saveToHistory: currentDefaults.defaultSaveToHistory,
-							showThinking: currentDefaults.defaultShowThinking,
-						},
-						{ generateId }
-					);
-
-					const pianolaSession: Session = {
-						...baseRecord,
-						toolType: 'claude-code',
-						isGitRepo: false,
-						claudeInteractive: newAgentClaudeInteractive('claude-code'),
-						isPianola: true,
-					};
-
-					return [...prev, pianolaSession];
-				});
-			})
-			.catch((error) => {
-				// Allow a retry on the next render if creation failed unexpectedly.
-				ensuredRef.current = false;
-				if (error instanceof Error) {
-					logger.error('Failed to ensure Pianola agent:', undefined, error);
-				}
-				void captureException(error, { tags: { feature: 'pianola' } });
-			});
+		ensurePianolaAgent().catch((error: unknown) => {
+			// Allow a retry on the next render if creation failed unexpectedly.
+			ensuredRef.current = false;
+			logger.error('Failed to ensure Pianola agent:', undefined, error);
+			void captureException(error, { tags: { feature: 'pianola' } });
+		});
 	}, [sessionsLoaded, encoreFeatures.pianola]);
 }

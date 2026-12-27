@@ -13,6 +13,7 @@ import {
 	settingsWriteChangesComputerHistory,
 	type BridgeGuardContext,
 } from '../../../../main/web-server/handlers/bridgePathGuard';
+import { canCreateFileSymlink } from '../../../helpers/symlink';
 
 let userData: string;
 let ctx: BridgeGuardContext;
@@ -464,7 +465,7 @@ describe('credential stores in the data folder', () => {
 		expect(await refused('fs:readFile', [inData('web-users.jsonl')])).toBe(false);
 	});
 
-	it('refuses the file a store is linked to', async () => {
+	it.skipIf(!canCreateFileSymlink)('refuses the file a store is linked to', async () => {
 		const target = inData('elsewhere.json');
 		fs.writeFileSync(target, '{}');
 		fs.symlinkSync(target, inData('web-users.json'));
