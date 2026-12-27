@@ -4,7 +4,7 @@ import { getStatusColor } from '../../../utils/theme';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { getAgentBucket, type QuickAction } from '../types';
 import { QuickActionRow } from './QuickActionRow';
-import { SectionHeader } from './SectionHeader';
+import { SectionHeader } from '../../ui/SectionHeader';
 
 /** Initial rows mounted on palette open; grows seamlessly as the user scrolls or arrows down. */
 const INITIAL_VISIBLE_ROWS = 30;

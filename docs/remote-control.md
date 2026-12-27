@@ -542,7 +542,7 @@ By default, anyone who has the URL is in: the token in the URL is the whole cred
 What login changes:
 
 - **Attribution.** Every message sent from a signed-in browser is credited to that person: a pill on the History entry, a **sender** filter in the History panel, and a `user_name` column in the usage database. Turns typed at the desktop show no pill.
-- **Sign out** is in the Left Bar hamburger menu on the web interface.
+- **Sign out** is at the foot of the Left Bar hamburger menu on the web interface.
 - **Focus stays yours.** With several people connected, each browser keeps its own active agent and tab. Switching agents at the desktop or on another phone never moves your view. Streams, thinking indicators and History updates still arrive everywhere.
 
 What login does not change:
