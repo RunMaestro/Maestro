@@ -31,6 +31,7 @@ import type { ComposedCuePolicyRule } from '../../main/enterprise/cue-policy';
 import type {
 	CueAuditQueryOptions,
 	CueAuditQueryResult,
+	CueConfigPolicyInput,
 	CueGrantWaiverRequest,
 	CuePresetState,
 	CueSubscriptionPolicyInput,
@@ -147,7 +148,7 @@ function formatTimestamp(ms: number | null | undefined): string {
 function readProjectSubscription(
 	projectRoot: string,
 	subscriptionName: string
-): CueSubscriptionPolicyInput | null {
+): { sub: CueSubscriptionPolicyInput; settings: CueConfigPolicyInput['settings'] } | null {
 	const candidates = [
 		path.join(projectRoot, '.maestro', 'cue.yaml'),
 		path.join(projectRoot, 'maestro-cue.yaml'),
@@ -161,7 +162,12 @@ function readProjectSubscription(
 			if (!Array.isArray(subs)) continue;
 			const match = subs.find((item) => isRecord(item) && item.name === subscriptionName);
 			if (isRecord(match)) {
-				return match as CueSubscriptionPolicyInput;
+				return {
+					sub: match as CueSubscriptionPolicyInput,
+					settings: isRecord(parsed.settings)
+						? (parsed.settings as CueConfigPolicyInput['settings'])
+						: {},
+				};
 			}
 		} catch {
 			// Ignore malformed YAML here; waiver can still be created without a pre-hash.
@@ -372,11 +378,14 @@ export async function cuePolicyWaive(
 
 	let precomputedSubscriptionHash: string | undefined;
 	if (projectRoot && options.subscription) {
-		const sub = readProjectSubscription(projectRoot, options.subscription);
-		if (sub) {
+		const saved = readProjectSubscription(projectRoot, options.subscription);
+		if (saved) {
 			const { computePolicySubscriptionHash } =
 				await import('../../main/cue/policy/cue-policy-service');
-			precomputedSubscriptionHash = computePolicySubscriptionHash(policyId, sub, { projectRoot });
+			precomputedSubscriptionHash = computePolicySubscriptionHash(policyId, saved.sub, {
+				projectRoot,
+				settings: saved.settings,
+			});
 		}
 	}
 
@@ -403,10 +412,11 @@ export async function cuePolicyWaive(
 			async ({ service }) => {
 				let subscriptionHash = precomputedSubscriptionHash;
 				if (!subscriptionHash && projectRoot && options.subscription) {
-					const sub = readProjectSubscription(projectRoot, options.subscription);
-					if (sub) {
-						subscriptionHash = service.computePolicySubscriptionHash(policyId, sub, {
+					const saved = readProjectSubscription(projectRoot, options.subscription);
+					if (saved) {
+						subscriptionHash = service.computePolicySubscriptionHash(policyId, saved.sub, {
 							projectRoot,
+							settings: saved.settings,
 						});
 					}
 				}

@@ -165,7 +165,7 @@ Not every rule allows every scope. Time limits:
 - A `duration` override for a guardrail or a risk lasts up to 7 days.
 - A critical override lasts up to 24 hours. A `subscription` override for full access on an external trigger has no time limit, unless an organization policy sets one. Destructive actions allow `once` only.
 
-An override also ends when the thing it covers changes. For most rules that is any edit to the subscription, its prompt included. The full-access override is about who can start the job and what the job may do, so it ends only when you change the trigger or the access (for example the repository, the filter, the target agent, or `permission_mode`), and a prompt edit keeps it.
+An override also ends when the thing it covers changes. For most rules that is any edit to the subscription, its prompt included. The full-access override is about who can start the job and what the job may do, so it ends only when you change the trigger, the access, or the injection check (for example the repository, the filter, the target agent, `permission_mode`, or a `susfactor_*` setting), and a prompt edit keeps it. Anyone who can edit the prompt of an approved job can therefore change what it does with full access, so protect a shared project's `cue.yaml` and prompt files like code. An approval with no time limit must name the project and a subscription that is in its `cue.yaml`.
 
 Revoke an override on the Safety tab (**Revoke**, or **Revert All**), from the Command Palette (**Maestro Cue: Revert All Safety Overrides**), or with `maestro-cli cue policy revoke <waiver-id>` or `revoke --all`.
 
@@ -241,7 +241,7 @@ maestro-cli cue policy waivers --all
 # Grant an override
 maestro-cli cue policy waive cue.guard.timeout-minutes --scope project --project ~/code/app --reason "Long builds"
 maestro-cli cue policy waive cue.critical.unattended-full-access --scope subscription \
-  --subscription pr-fixer
+  --project ~/code/app --subscription pr-fixer
 
 # Held runs
 maestro-cli cue policy escalations

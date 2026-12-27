@@ -45,7 +45,12 @@ describe('cueSafetyAttention', () => {
 		const groups = groupPendingCueEscalations([
 			escalation('a1', { ...full, subscriptionName: 'job-a', createdAt: 10 }),
 			escalation('a2', { ...full, subscriptionName: 'job-a', createdAt: 20 }),
-			escalation('a-elsewhere', { ...full, subscriptionName: 'job-a', sessionId: 'sess-2' }),
+			escalation('a-elsewhere', {
+				...full,
+				subscriptionName: 'job-a',
+				sessionId: 'sess-2',
+				createdAt: 5,
+			}),
 			escalation('d1', { subscriptionName: 'job-d', createdAt: 2 }),
 			escalation('d2', { subscriptionName: 'job-d', createdAt: 1 }),
 		]);

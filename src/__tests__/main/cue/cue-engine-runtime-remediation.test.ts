@@ -694,7 +694,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					undefined,
 					1
 				)
-			).toBe(false); // blocked immediately at execute because rate limit already reached (1/1)!
+			).toBe(true); // held in the queue at execute because rate limit already reached (1/1)
+			expect(started).toEqual(['run-1']);
 
 			// Now test the exact Greptile scenario: max_runs_per_hour = 2, run 1 starts (1/2), run 2 queues (slot full),
 			// another run consumes slot 2/2 before run 1 finishes -> drainQueue leaves run 2 queued on rate limit!

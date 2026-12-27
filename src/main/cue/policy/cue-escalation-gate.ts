@@ -126,7 +126,10 @@ function savedSubscriptionDigests(
 		};
 		const options = { projectRoot };
 		return {
-			subscriptionHash: service.computePolicySubscriptionHash(policyId, saved, options),
+			subscriptionHash: service.computePolicySubscriptionHash(policyId, saved, {
+				...options,
+				settings: config.settings,
+			}),
 			configHash: service.computeConfigHash(config, options),
 		};
 	} catch {

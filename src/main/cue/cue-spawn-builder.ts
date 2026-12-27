@@ -306,11 +306,10 @@ export function resolveSavedSubscriptionPolicyIdentity(
 									savedSub.pipeline_name ??
 									config.pipelineName ??
 									config.subscription.pipeline_name,
-								subscriptionHash: policyService.computePolicySubscriptionHash(
-									policyId,
-									savedSub,
-									hashOpts
-								),
+								subscriptionHash: policyService.computePolicySubscriptionHash(policyId, savedSub, {
+									...hashOpts,
+									settings: parsedConfig.settings,
+								}),
 								...(cuePolicyPinsAccessOnly(policyId)
 									? {}
 									: { configHash: policyService.computeConfigHash(parsedConfig, hashOpts) }),

@@ -341,6 +341,10 @@ describe('Full access is approved once per job', () => {
 		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
 		fs.writeFileSync(promptFile, 'Summarize the PR.');
 
+		// The command offered for it must name the project, or the grant is refused.
+		const before = await service.evaluateConfig({ config: { subscriptions: [job] }, projectRoot });
+		expect(before.violations[0].remediation.cliCommand).toContain('--project');
+
 		// One click: no phrase, no reason, no time limit.
 		const waiver = await service.grantWaiver({
 			policyId,
@@ -369,6 +373,13 @@ describe('Full access is approved once per job', () => {
 			expect(changed.violations.map((v) => v.policyId)).toContain(policyId);
 		}
 
+		// Weaker screening of outside text is a change of access too.
+		const unscreened = await service.evaluateConfig({
+			config: { settings: { susfactor_enabled: false }, subscriptions: [job] },
+			projectRoot,
+		});
+		expect(unscreened.violations.map((v) => v.policyId)).toContain(policyId);
+
 		// An approval pinned to a job never applies to a run that names no job digest.
 		const withoutHash = await service.evaluateAction({
 			policyId,
@@ -377,6 +388,24 @@ describe('Full access is approved once per job', () => {
 			projectRoot,
 		});
 		expect(withoutHash.allowed).toBe(false);
+	});
+
+	it('refuses an approval with no end date that is not pinned to a saved job', async () => {
+		const { service } = await initService();
+		const request = {
+			policyId,
+			scope: 'subscription' as const,
+			actorSurface: 'cli-offline' as const,
+			subscriptionName: job.name,
+		};
+		await expect(service.grantWaiver({ ...request, projectRoot })).rejects.toMatchObject({
+			code: 'CUE_WAIVER_INVALID',
+		});
+		await expect(
+			service.grantWaiver({ ...request, subscriptionHash: computeSubscriptionAccessHash(job) })
+		).rejects.toMatchObject({ code: 'CUE_WAIVER_INVALID' });
+		const timed = await service.grantWaiver({ ...request, projectRoot, durationMs: 3_600_000 });
+		expect(timed.expiresAt).toBe(currentNow + 3_600_000);
 	});
 
 	it('changes the access digest only for trigger and access fields', () => {
@@ -978,6 +1007,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 
 		const evaluation = await service.evaluateConfig({
 			config: {
+				settings: { susfactor_fail_mode: 'open' },
 				subscriptions: [
 					{
 						name: 'single-snap',
@@ -992,8 +1022,8 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		});
 
 		expect(reads).toBe(1);
-		expect(evaluation.violations[0]?.subscriptionHash).toBeTruthy();
-		expect(evaluation.violations[0]?.configHash).toBeTruthy();
+		expect(evaluation.violations.some((v) => v.subscriptionHash)).toBe(true);
+		expect(evaluation.violations.some((v) => v.configHash)).toBe(true);
 	});
 
 	it('requires non-empty target identity for project, pipeline, and subscription waivers at grant and match time', async () => {

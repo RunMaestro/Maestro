@@ -115,6 +115,8 @@ export interface CueHashOptions {
 	autoRunFolderPath?: string;
 	platform?: NodeJS.Platform;
 	fileReader?: (resolvedPath: string) => Buffer | null;
+	/** The config's `settings` block. The access digest covers its injection screening. */
+	settings?: CueConfigPolicyInput['settings'];
 }
 
 export interface CueEvaluateConfigInput {
@@ -475,11 +477,14 @@ export function computeSubscriptionHash(
 
 /**
  * Digest of what starts a subscription and what it may touch: the trigger, its
- * filters, the target agents, the command, and the permission fields. It leaves
- * out prompts and Auto Run documents, so an approval pinned to it survives a
- * wording change.
+ * filters, the target agents, the command, the permission fields, and how the
+ * config screens outside text. It leaves out prompts and Auto Run documents, so
+ * an approval pinned to it survives a wording change.
  */
-export function computeSubscriptionAccessHash(sub: CueSubscriptionPolicyInput): string {
+export function computeSubscriptionAccessHash(
+	sub: CueSubscriptionPolicyInput,
+	settings: CueConfigPolicyInput['settings'] = {}
+): string {
 	const command = sub.command as { mode?: string; shell_arg_mode?: string } | undefined;
 	const payload = canonicalJson([
 		'cue-subscription-access-v1',
@@ -503,6 +508,12 @@ export function computeSubscriptionAccessHash(sub: CueSubscriptionPolicyInput): 
 			permission_mode: sub.permission_mode ?? null,
 			worktree: sub.auto_run?.worktree ?? null,
 		},
+		{
+			susfactor_enabled: settings.susfactor_enabled ?? null,
+			susfactor_threshold: settings.susfactor_threshold ?? null,
+			susfactor_fail_mode: settings.susfactor_fail_mode ?? null,
+			susfactor_max_chars: settings.susfactor_max_chars ?? null,
+		},
 	]);
 	return `sha256:${sha256Hex(payload)}`;
 }
@@ -514,7 +525,7 @@ export function computePolicySubscriptionHash(
 	options: CueHashOptions = {}
 ): string {
 	return cuePolicyPinsAccessOnly(policyId)
-		? computeSubscriptionAccessHash(sub)
+		? computeSubscriptionAccessHash(sub, options.settings)
 		: computeSubscriptionHash(sub, options);
 }
 
@@ -827,7 +838,11 @@ function buildRemediationCliCommand(
 	}
 	if (context.subscriptionName) {
 		parts.push('--subscription', quoteCliArg(context.subscriptionName));
-	} else if (context.projectRoot && scope === 'project') {
+	}
+	const needsProject = context.subscriptionName
+		? cuePolicyPinsAccessOnly(composed.policyId)
+		: scope === 'project';
+	if (context.projectRoot && needsProject) {
 		parts.push('--project', quoteCliArg(context.projectRoot));
 	}
 	if (composed.requireReason) {
@@ -947,6 +962,13 @@ function checkWaiverAgainstContext(
 		case 'subscription':
 			if (!isNonEmptyTarget(waiver.subscriptionName)) return { matched: false };
 			if (waiver.subscriptionName !== ctx.subscriptionName) return { matched: false };
+			if (
+				waiver.expiresAt === null &&
+				cuePolicyPinsAccessOnly(waiver.policyId) &&
+				!(isNonEmptyTarget(waiver.subscriptionHash) && isNonEmptyTarget(waiver.projectRoot))
+			) {
+				return { matched: false };
+			}
 			if (waiver.projectRoot && ctx.projectRoot && waiver.projectRoot !== ctx.projectRoot) {
 				return { matched: false };
 			}
@@ -1357,7 +1379,7 @@ export class CuePolicyService {
 			configSubHashes.push({ name: sub.name, hash });
 			if (sub.name) {
 				subHashes.set(sub.name, hash);
-				subAccessHashes.set(sub.name, computeSubscriptionAccessHash(sub));
+				subAccessHashes.set(sub.name, computeSubscriptionAccessHash(sub, parsedConfig.settings));
 				if (isNonEmptyTarget(sub.agent_id)) {
 					subSessionIds.set(sub.name, sub.agent_id);
 				}
@@ -2934,6 +2956,20 @@ export class CuePolicyService {
 				);
 			}
 			expiresAt = now + durationMs;
+		}
+
+		// An approval with no end date must name one exact job, or it would cover
+		// every job of that name, whatever its trigger and access become.
+		if (
+			expiresAt === null &&
+			request.scope === 'subscription' &&
+			cuePolicyPinsAccessOnly(composed.policyId) &&
+			!(isNonEmptyTarget(request.subscriptionHash) && isNonEmptyTarget(request.projectRoot))
+		) {
+			throw new CuePolicyError(
+				'CUE_WAIVER_INVALID',
+				`An approval of ${composed.policyId} with no end date must be pinned to a saved subscription. Name the project folder and a subscription that is in its cue.yaml, or set a time limit.`
+			);
 		}
 
 		// Reason validation: optional (defaults to transport label) unless the rule requires one.

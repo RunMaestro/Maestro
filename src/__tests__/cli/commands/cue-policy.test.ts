@@ -292,14 +292,26 @@ describe('maestro-cli cue policy commands', () => {
 		expect(tier3Ok.waiver.confirmPhraseVerified).toBe(true);
 
 		// Full access for one job is one command: no phrase, no reason, no --ttl.
+		// It must name a job that is in the project's cue.yaml.
+		const project = path.join(dataDir, 'full-access-project');
+		fs.mkdirSync(path.join(project, '.maestro'), { recursive: true });
+		fs.writeFileSync(
+			path.join(project, '.maestro', 'cue.yaml'),
+			'subscriptions:\n  - name: pr-triage\n    event: github.pull_request\n    permission_mode: full\n    prompt: Triage\n'
+		);
+		const waiveFullAccess = (subscription: string) =>
+			cuePolicyWaive('cue.critical.unattended-full-access', {
+				scope: 'subscription',
+				subscription,
+				project,
+				policyKeyFile: keyFilePath,
+				dataDir,
+				json: true,
+			});
+		await expectExitCode(() => waiveFullAccess('not-saved'), ExitCode.PolicyBlocked);
 		spies.consoleSpy.mockClear();
-		await cuePolicyWaive('cue.critical.unattended-full-access', {
-			scope: 'subscription',
-			subscription: 'pr-triage',
-			policyKeyFile: keyFilePath,
-			dataDir,
-			json: true,
-		});
+		spies.processExitSpy.mockClear();
+		await waiveFullAccess('pr-triage');
 		expect(stdoutJson<{ waiver: { expiresAt: number | null } }>().waiver.expiresAt).toBeNull();
 	});
 
