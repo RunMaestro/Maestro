@@ -16,8 +16,9 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { getSessionById, mapSessionTab, updateSessionWith } from '../../../stores/sessionStore';
+import { getSessionById, updateSessionWith } from '../../../stores/sessionStore';
 import { noteRetryProgress } from '../../../stores/retryStore';
+import { findChatTab, updateChatTabs } from '../../../utils/tabHelpers';
 import { noteLiveTabOutput } from './helpers/liveTabOutput';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { useOwnedProcessEvent } from './useOwnedSessionGate';
@@ -92,7 +93,7 @@ function applyToolEventToStore(
 		: `tool-${Date.now()}-${toolEvent.toolName}`;
 
 	updateSessionWith(actualSessionId, (s) => {
-		const targetTab = s.aiTabs.find((t) => t.id === tabId);
+		const targetTab = findChatTab(s, tabId);
 		if (!targetTab) return s;
 
 		const newState = toolEvent.state as NonNullable<LogEntry['metadata']>['toolState'] | undefined;
@@ -171,10 +172,7 @@ function applyToolEventToStore(
 			updatedLogs = [...targetTab.logs, toolLog];
 		}
 
-		return {
-			...s,
-			aiTabs: mapSessionTab(s.aiTabs, tabId, { logs: updatedLogs }),
-		};
+		return updateChatTabs(s, new Set([tabId]), (tab) => ({ ...tab, logs: updatedLogs }));
 	});
 }
 
