@@ -14,7 +14,7 @@
 import { EventEmitter } from 'events';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { ipcMain } from 'electron';
 import {
 	registerProcessHandlers,
@@ -1403,53 +1403,87 @@ describe('process IPC handlers', () => {
 				const valuesOf = (args: string[], flag: string) =>
 					args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []));
 
-				it('reruns the turn the user sent, changing only the token source', async () => {
-					const { turn, replay } = await runTurnIntoQuota({
-						args: [...claudeCodeAgent.args, '--allowedTools', 'Read'],
-						sessionCustomModel: 'opus',
-						sessionCustomEffort: 'high',
-						sessionCustomArgs: '--from-session "two words"',
-						sessionCustomEnvVars: {
-							API_TOKEN: 'mine',
-							MAESTRO_CLAUDE_BIN: '/old/claude',
-						},
-						sessionAdditionalDirectories: [{ path: '/extra', read: true, write: true }],
-						appendSystemPrompt: 'You run inside Maestro',
-						images: ['data:image/png;base64,AAAA'],
-					});
+				it.each([
+					['inline system prompt', false],
+					['Windows system prompt file', true],
+				])(
+					'reruns the turn the user sent, changing only the token source (%s)',
+					async (_label, windows) => {
+						const { isWindows } = await import('../../../../shared/platformDetection');
+						vi.mocked(isWindows).mockReturnValue(windows);
+						// A Windows spawn copies this process's env, and a test run started from
+						// inside Maestro inherits Electron's Node switch.
+						vi.stubEnv('ELECTRON_RUN_AS_NODE', undefined);
+						// The two spawns never share a millisecond, as on a slow machine.
+						let clock = 1_000;
+						const now = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 5));
+						onTestFinished(() => {
+							now.mockRestore();
+							vi.unstubAllEnvs();
+						});
+						const { turn, replay } = await runTurnIntoQuota({
+							args: [...claudeCodeAgent.args, '--allowedTools', 'Read'],
+							sessionCustomModel: 'opus',
+							sessionCustomEffort: 'high',
+							sessionCustomArgs: '--from-session "two words"',
+							sessionCustomEnvVars: {
+								API_TOKEN: 'mine',
+								MAESTRO_CLAUDE_BIN: '/old/claude',
+							},
+							sessionAdditionalDirectories: [{ path: '/extra', read: true, write: true }],
+							appendSystemPrompt: 'You run inside Maestro',
+							images: ['data:image/png;base64,AAAA'],
+						});
 
-					// maestro-p gets the headless args behind its own script path and strips
-					// what the TUI cannot take, so the rerun is that same list without it.
-					expect(replay.args).toEqual(turn.args.slice(1));
-					expect(valuesOf(replay.args, '--model')).toEqual(['opus']);
-					expect(valuesOf(replay.args, '--effort')).toEqual(['high']);
-					expect(valuesOf(replay.args, '--allowedTools')).toEqual(['Read']);
-					expect(valuesOf(replay.args, '--add-dir')).toEqual(['/extra']);
-					expect(valuesOf(replay.args, '--append-system-prompt')).toEqual([
-						'You run inside Maestro',
-					]);
-					expect(replay.args).toEqual(
-						expect.arrayContaining([
-							'--print',
-							'--from-session',
-							'two words',
-							'--dangerously-skip-permissions',
-							'--disallowedTools=Monitor',
-						])
-					);
+						// maestro-p gets the headless args behind its own script path and strips
+						// what the TUI cannot take, so the rerun is that same list without it.
+						// A prompt file is named after the time it was written, so the file's text
+						// stands in for its path; every other argument must match exactly.
+						const promptFlag = windows ? '--append-system-prompt-file' : '--append-system-prompt';
+						const fsp = await import('fs/promises');
+						const promptFiles = new Map(
+							vi.mocked(fsp.writeFile).mock.calls.map(([file, text]) => [file, text] as const)
+						);
+						const withPromptText = (args: string[]) =>
+							args.map((arg, i) =>
+								args[i - 1] === '--append-system-prompt-file' ? promptFiles.get(arg) : arg
+							);
+						expect(withPromptText(replay.args)).toEqual(withPromptText(turn.args.slice(1)));
+						expect(valuesOf(replay.args, '--model')).toEqual(['opus']);
+						expect(valuesOf(replay.args, '--effort')).toEqual(['high']);
+						expect(valuesOf(replay.args, '--allowedTools')).toEqual(['Read']);
+						expect(valuesOf(replay.args, '--add-dir')).toEqual(['/extra']);
+						expect(valuesOf(withPromptText(replay.args) as string[], promptFlag)).toEqual([
+							'You run inside Maestro',
+						]);
+						expect(replay.args).toEqual(
+							expect.arrayContaining([
+								'--print',
+								'--from-session',
+								'two words',
+								'--dangerously-skip-permissions',
+								'--disallowedTools=Monitor',
+							])
+						);
 
-					// Every field not named here is the original spawn's, whatever is added later.
-					const { command: _turnCommand, args: _turnArgs, customEnvVars: turnEnv, ...sent } = turn;
-					const { command, args: _args, customEnvVars, ...rerun } = replay;
-					expect(rerun).toEqual(sent);
-					expect(rerun.images).toEqual(['data:image/png;base64,AAAA']);
-					expect(command).toBe('/usr/local/bin/claude');
+						// Every field not named here is the original spawn's, whatever is added later.
+						const {
+							command: _turnCommand,
+							args: _turnArgs,
+							customEnvVars: turnEnv,
+							...sent
+						} = turn;
+						const { command, args: _args, customEnvVars, ...rerun } = replay;
+						expect(rerun).toEqual(sent);
+						expect(rerun.images).toEqual(['data:image/png;base64,AAAA']);
+						expect(command).toBe('/usr/local/bin/claude');
 
-					expect(turnEnv.MAESTRO_CLAUDE_BIN).toBe('/usr/local/bin/claude');
-					expect(customEnvVars.API_TOKEN).toBe('mine');
-					expect(customEnvVars).not.toHaveProperty('MAESTRO_CLAUDE_BIN');
-					expect(customEnvVars).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
-				});
+						expect(turnEnv.MAESTRO_CLAUDE_BIN).toBe('/usr/local/bin/claude');
+						expect(customEnvVars.API_TOKEN).toBe('mine');
+						expect(customEnvVars).not.toHaveProperty('MAESTRO_CLAUDE_BIN');
+						expect(customEnvVars).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
+					}
+				);
 
 				it('resumes the session id the turn ended on, once', async () => {
 					const { turn, replay } = await runTurnIntoQuota({}, () => {
