@@ -25,7 +25,9 @@ import { atomicWriteFile } from '../../../shared/maestro-lib/store/atomic-write'
 import { translationHash } from '../../../shared/maestro-lib/translation/identity';
 import type { ProjectKnowledge } from '../../../shared/maestro-lib/translation/types';
 import { MEMORY_INDEX_FILE } from '../../../shared/agentMemory';
+import { normalizeRootRelativePath } from '../../../shared/pathContainment';
 import { expandTilde, realpathThroughAncestorStrict } from '../../../shared/pathUtils';
+import { assertTranslationTarget } from '../../../shared/maestro-lib/translation/resource-projections';
 import { resolveProjectMemory } from '../../../shared/maestro-lib/translation/resources';
 import { claudeMemoryProjectRoot } from '../../memory-location';
 import { getAppUserDataDir } from '../../utils/app-user-data';
@@ -97,6 +99,13 @@ async function readOptional(file: string): Promise<Buffer | undefined> {
 	}
 }
 
+/** A file of the real memory folder. Throws when a link there would lead out of the folder. */
+async function readStored(store: string, name: string): Promise<Buffer | undefined> {
+	const file = path.join(store, name);
+	await assertTranslationTarget(file, store);
+	return readOptional(file);
+}
+
 /** Hashes of every file the switch archived: the bytes the copy started from. */
 async function archivedHashes(userDataDir: string, copy: string): Promise<Set<string>> {
 	const [agentHash, operationId] = copy.split(/[\\/]/).slice(-2);
@@ -129,8 +138,10 @@ async function missingIndexLines(index: string, added: string, store: string): P
 	for (const line of added.split(/\r?\n/)) {
 		const targets = linkTargets(line);
 		if (targets.length === 0 || targets.some((target) => listed.has(target))) continue;
+		// Text from the copy: a target outside the folder is not a memory.
+		if (targets.some((target) => !normalizeRootRelativePath(target))) continue;
 		const present = await Promise.all(
-			targets.map(async (target) => !!(await readOptional(path.join(store, target))))
+			targets.map(async (target) => !!(await readStored(store, target)))
 		);
 		if (!present.every(Boolean)) continue;
 		lines.push(line);
@@ -156,6 +167,7 @@ export async function mergeCopiedMemory(
 	const keptTwice: string[] = [];
 	const write = async (name: string, bytes: Buffer | string) => {
 		const file = path.join(store, name);
+		await assertTranslationTarget(file, store);
 		await fs.mkdir(path.dirname(file), { recursive: true });
 		await atomicWriteFile(file, bytes.toString());
 		written.push(name);
@@ -169,13 +181,15 @@ export async function mergeCopiedMemory(
 		const bytes = await fs.readFile(file);
 		const hash = translationHash(bytes);
 		if (unchanged.has(hash)) continue;
-		const current = await readOptional(path.join(store, name));
+		// The store itself was resolved and checked; every path under it is checked as it is used.
+		await fs.mkdir(store, { recursive: true });
+		const current = await readStored(store, name);
 		if (current?.equals(bytes)) continue;
 		if (!current || unchanged.has(translationHash(current))) await write(name, bytes);
 		else if (name === MEMORY_INDEX_FILE) copiedIndex = bytes.toString('utf8');
 		else {
 			const second = name.replace(/\.md$/i, '-provider-switch.md');
-			if ((await readOptional(path.join(store, second)))?.equals(bytes)) continue;
+			if ((await readStored(store, second))?.equals(bytes)) continue;
 			await write(second, bytes);
 			keptTwice.push(second.replace(/\\/g, '/'));
 		}
@@ -188,7 +202,7 @@ export async function mergeCopiedMemory(
 		),
 	].join('\n');
 	if (additions) {
-		const index = (await readOptional(path.join(store, MEMORY_INDEX_FILE)))?.toString('utf8') ?? '';
+		const index = (await readStored(store, MEMORY_INDEX_FILE))?.toString('utf8') ?? '';
 		const lines = await missingIndexLines(index, additions, store);
 		if (lines.length > 0)
 			await write(

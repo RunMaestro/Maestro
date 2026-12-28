@@ -95,25 +95,44 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
 	subagentDirectories: string[];
 	limitations: TranslationLimitation[];
 }> {
+	const comparable = (value: string) =>
+		process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
+	const real = (file: string) => {
+		const resolved = realpathThroughAncestorStrict(file);
+		return resolved === null ? null : comparable(resolved);
+	};
+	const under = (file: string, root: string | null) => !!root && isPathAtOrUnderRoot(file, root);
 	const subagentDirectories: string[] = [];
+	const linkedSubagentMemory: TranslationLimitation[] = [];
 	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local']) {
 		const directory = path.join(claude.projectRoot, name);
 		const stat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
 			if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
 			throw error;
 		});
-		if (stat?.isDirectory()) subagentDirectories.push(directory);
+		if (!stat?.isDirectory()) continue;
+		// `.claude` itself can be a link, so the folder is checked where it really is.
+		const resolved = realpathThroughAncestorStrict(directory);
+		if (resolved && under(comparable(resolved), real(claude.projectRoot)))
+			subagentDirectories.push(resolved);
+		else
+			linkedSubagentMemory.push({
+				code: 'unsafe-resource-scope',
+				severity: 'warning',
+				message: `${name} resolves outside the project, so it is not shared with the destination provider. It stays where it is.`,
+			});
 	}
 	const memory = await discoverClaudeMemoryRoot(
 		claude.projectRoot,
 		claude.accountRoot,
 		claude.memoryProjectRoot
 	);
-	const limitations: TranslationLimitation[] = memory.ignored.map((ignored) => ({
+	const ignoredDirectories: TranslationLimitation[] = memory.ignored.map((ignored) => ({
 		code: 'project-memory-directory-ignored',
 		severity: 'warning',
 		message: `${path.relative(claude.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
 	}));
+	const limitations = [...linkedSubagentMemory, ...ignoredDirectories];
 	if (memory.source === 'account') {
 		limitations.push({
 			code: 'account-memory-scope',
@@ -123,14 +142,7 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
 		});
 		return { subagentDirectories, limitations };
 	}
-	const comparable = (value: string) =>
-		process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
-	const real = (file: string) => {
-		const resolved = realpathThroughAncestorStrict(file);
-		return resolved === null ? null : comparable(resolved);
-	};
 	const directory = realpathThroughAncestorStrict(memory.path);
-	const under = (file: string, root: string | null) => !!root && isPathAtOrUnderRoot(file, root);
 	// Profiles often share one `projects` folder through a link, and Claude keeps the
 	// project's memory inside it, so the folder counts as the account wherever it is.
 	const account = [

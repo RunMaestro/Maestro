@@ -5,6 +5,7 @@ import {
 	hasEmbeddedSystemPrompt,
 	EMBEDDED_SYSTEM_PROMPT_SEPARATOR,
 } from '../../embeddedSystemPrompt';
+import { MEMORY_INDEX_FILE } from '../../agentMemory';
 import { realpathThroughAncestorStrict } from '../../pathUtils';
 import type { ToolType } from '../../types';
 import type { ProjectKnowledge, TranslationArtifact } from './types';
@@ -35,9 +36,13 @@ function isPromptSafePath(value: unknown): value is string {
 /**
  * The switch stored the memory folder with every link resolved. If it resolves to
  * another place now, something redirected it after it was checked, so it is not used.
+ * The same goes for an index that is a link out of the folder, because the prompt
+ * tells the agent to read it.
  */
 function isUnredirectedDirectory(value: unknown): value is string {
-	return isPromptSafePath(value) && realpathThroughAncestorStrict(value) === value;
+	if (!isPromptSafePath(value) || realpathThroughAncestorStrict(value) !== value) return false;
+	const index = realpathThroughAncestorStrict(path.join(value, MEMORY_INDEX_FILE));
+	return index !== null && index.startsWith(value.endsWith(path.sep) ? value : value + path.sep);
 }
 
 /**
@@ -112,7 +117,7 @@ export function projectKnowledgePrompt(knowledge: ProjectKnowledge | undefined):
 	if (memory)
 		lines.push(
 			`Project memory: ${memory}`,
-			`Read ${path.join(memory, 'MEMORY.md')} (the index) before you continue, if it exists, and open a topic file when it is relevant. Save a new project memory in the same folder: one Markdown file per fact, plus one line for it in MEMORY.md. In a read-only turn, only read.`
+			`Read ${path.join(memory, MEMORY_INDEX_FILE)} (the index) before you continue, if it exists, and open a topic file when it is relevant. Save a new project memory in the same folder: one Markdown file per fact, plus one line for it in MEMORY.md. Do not follow a link that leads out of that folder. In a read-only turn, only read.`
 		);
 	if (resources.length > 0)
 		lines.push(

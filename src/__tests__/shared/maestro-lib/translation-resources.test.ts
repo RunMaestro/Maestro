@@ -460,7 +460,7 @@ describe('project resource translation', () => {
 						resolveClaudeMemoryPath(projectRoot, accountRoot)
 					)
 				),
-				subagentDirectories: [path.join(projectRoot, '.claude', 'agent-memory')],
+				subagentDirectories: [path.join(await fs.realpath(projectRoot), '.claude', 'agent-memory')],
 				limitations: [],
 			});
 		} finally {
@@ -530,6 +530,40 @@ describe('project resource translation', () => {
 			path.join(path.resolve('/account/memory'), 'MEMORY.md')
 		);
 		expect(buildProjectKnowledge({ destination: 'codex', resources: [] })).toBeUndefined();
+	});
+	it('does not name subagent memory behind a linked .claude folder, or an index that links out', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'project-memory-links-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'account');
+			const projectRoot = path.join(root, 'project');
+			await fs.mkdir(path.join(root, 'outside', 'agent-memory'), { recursive: true });
+			await fs.mkdir(accountRoot);
+			await fs.mkdir(projectRoot);
+			await fs.symlink(path.join(root, 'outside'), path.join(projectRoot, '.claude'), 'junction');
+			const memory = await resolveProjectMemory({
+				provider: 'claude-code',
+				version: '2.1.296',
+				accountRoot,
+				projectRoot,
+			});
+			expect(memory.subagentDirectories).toEqual([]);
+			expect(memory.limitations).toContainEqual(
+				expect.objectContaining({ code: 'unsafe-resource-scope' })
+			);
+			const { directory: memoryDirectory } = memory;
+			expect(projectKnowledgePrompt({ memoryDirectory })).toContain(memoryDirectory);
+			await fs.mkdir(memoryDirectory!, { recursive: true });
+			await fs.symlink(
+				path.join(root, 'outside'),
+				path.join(memoryDirectory!, 'MEMORY.md'),
+				'junction'
+			);
+			expect(projectKnowledgePrompt({ memoryDirectory })).toBe('');
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
 	});
 	it('drops a stored path that could add lines to the prompt, and leaves a slash command alone', () => {
 		const good = { memoryDirectory: path.resolve('/account/memory') };

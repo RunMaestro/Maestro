@@ -213,6 +213,26 @@ describe('migrateProviderKnowledgeBindings', () => {
 		expect(agents).toEqual([bound]);
 	});
 
+	it('never writes through a link inside the real memory folder', async () => {
+		const outside = path.join(root, 'outside');
+		await put(outside, { 'note.md': 'not a memory' });
+		await fs.mkdir(store);
+		await fs.symlink(outside, path.join(store, 'topics'), 'junction');
+		await put(path.join(copy, 'memory', 'topics'), { 'note.md': 'copy text', 'new.md': 'new' });
+		const bound = {
+			id: 'a',
+			name: 'Agent',
+			toolType: 'codex',
+			cwd: '/p',
+			customEnvVars: { MAESTRO_TRANSLATION_KNOWLEDGE: copy },
+		};
+		agents = [bound];
+		await migrateProviderKnowledgeBindings();
+		expect(await fs.readdir(outside)).toEqual(['note.md']);
+		expect(await fs.readFile(path.join(outside, 'note.md'), 'utf8')).toBe('not a memory');
+		expect(agents).toEqual([bound]);
+	});
+
 	it('leaves an SSH agent and an agent it cannot migrate as they were, and writes nothing when none is bound', async () => {
 		const remote = {
 			id: 'ssh',
