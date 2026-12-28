@@ -63,7 +63,7 @@ import { isAgentOwnWorkingDirectory } from '../agents/claudeSpawnCore';
 import { powerManager } from '../power-manager';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import { getPrompt } from '../prompt-manager';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import { setGetCustomShellPathCallback } from './group-chat-config';
@@ -1367,6 +1367,9 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 				sessionCustomArgs: chat.moderatorConfig?.customArgs,
 				sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
 				readOnlyMode: true,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
+				}),
 			});
 
 			// For Gemini CLI: only disable workspace sandbox when read-only mode is
@@ -2230,6 +2233,9 @@ export async function routeModeratorResponse(
 				sessionCustomEnvVars: matchingSession?.customEnvVars,
 				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 				readOnlyMode: readOnly ?? false,
+				inheritedEnv: inheritedSpawnEnv({
+					remote: !!matchingSession?.sshRemoteConfig?.enabled,
+				}),
 			});
 
 			try {
@@ -2689,6 +2695,9 @@ Review the agent responses above. Either:
 		sessionCustomArgs: chat.moderatorConfig?.customArgs,
 		sessionCustomEnvVars: chat.moderatorConfig?.customEnvVars,
 		readOnlyMode: true,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: !!chat.moderatorConfig?.sshRemoteConfig?.enabled,
+		}),
 	});
 
 	// For Gemini CLI: only disable workspace sandbox when read-only mode is
@@ -2879,6 +2888,9 @@ export async function respawnParticipantWithRecovery(
 		sessionCustomEnvVars: matchingSession?.customEnvVars,
 		sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 		readOnlyMode: readOnly ?? false,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: !!matchingSession?.sshRemoteConfig?.enabled,
+		}),
 	});
 
 	// Emit participant state change to show this participant is working

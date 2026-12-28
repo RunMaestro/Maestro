@@ -15,7 +15,7 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { logger } from './logger';
-import { buildAgentArgs, applyAgentConfigOverrides } from './agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';
 import type { AgentErrorType, SshRemoteConfig } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
@@ -376,6 +376,10 @@ async function groomContextOnce(
 		sessionCustomEffort,
 		sessionCyberAccessProgram,
 		readOnlyMode,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: !!sessionSshRemoteConfig?.enabled,
+			globalShellEnvVars,
+		}),
 	});
 	const resolvedArgs =
 		disableTools && agent.noToolsArgs?.length

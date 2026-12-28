@@ -96,6 +96,7 @@ const mockApplyOverrides = vi.fn((_agent: unknown, args: string[], _overrides: u
 vi.mock('../../../main/utils/agent-args', () => ({
 	buildAgentArgs: (...args: unknown[]) => mockBuildAgentArgs(...args),
 	applyAgentConfigOverrides: (...args: unknown[]) => mockApplyOverrides(...args),
+	inheritedSpawnEnv: () => ({}),
 }));
 
 // Mock wrapSpawnWithSsh

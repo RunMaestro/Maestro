@@ -159,6 +159,13 @@ export interface AgentConfig extends BaseAgentConfig {
 	stdinPromptMessage?: (prompt: string) => string;
 	noPromptSeparator?: boolean; // If true, don't add '--' before the prompt in batch mode (OpenCode doesn't support it)
 	defaultEnvVars?: Record<string, string>; // Default environment variables for this agent (merged with user customEnvVars)
+	/**
+	 * Args passed only while an env var is on for the turn, for a feature the
+	 * variable alone no longer switches off. `applyAgentConfigOverrides()` emits
+	 * them, so every spawn path gets the same flag, and a user who sets the
+	 * variable to `0` gets neither the variable's effect nor the args.
+	 */
+	envGatedArgs?: { envVar: string; args: string[] };
 	readOnlyEnvOverrides?: Record<string, string>; // Env var overrides applied in read-only mode (replaces keys from defaultEnvVars)
 	batchModeEnvVars?: Record<string, string>; // Env vars applied ONLY to CLI batch spawns (maestro-cli send). Not applied to desktop UI or --live path. Use for settings that only make sense in short-lived non-interactive sessions (e.g., disabling background tasks).
 
@@ -256,9 +263,18 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// `Bash run_in_background` + `Monitor` poll wrapper deadlocks on a self-matching `pgrep -f` when the watched
 		// regex appears in the wrapper's own argv - observed multiple times in long-running desktop tabs, where the
 		// claude process sits forever waiting on a zsh `until` loop that can never satisfy its exit predicate.
-		// Users who need background tasks can override via Shell Configuration or per-agent customEnvVars.
+		// Users who need background tasks can override with `0` in their shell, Shell Configuration or per-agent
+		// customEnvVars.
 		defaultEnvVars: {
 			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+		},
+		// The variable alone no longer covers `Monitor`: claude 2.1.358 still offers it with the variable set. On the
+		// TUI path maestro-p quits claude when the turn ends, which kills the Monitor, so the agent has promised to
+		// watch something that nothing is watching. Deny the tool by name while the variable is on. Keep the `=` form:
+		// `--disallowedTools Monitor` is variadic and swallows a positional prompt that follows it.
+		envGatedArgs: {
+			envVar: 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
+			args: ['--disallowedTools=Monitor'],
 		},
 		configOptions: [
 			{

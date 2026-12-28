@@ -1021,6 +1021,7 @@ Some text with [x] in it that's not a checkbox
 			// then the original headless batch args ending with the prompt positional.
 			expect(String(args[0])).toMatch(/maestro-p\.js$/);
 			expect(args).toContain('--dangerously-skip-permissions');
+			expect(args).toContain('--disallowedTools=Monitor');
 			expect(args).toContain('--');
 			expect(args).toContain('Test prompt');
 			// MAESTRO_CLAUDE_BIN points maestro-p at the real claude binary to drive.
@@ -1716,8 +1717,9 @@ Some text with [x] in it that's not a checkbox
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
 			await new Promise((resolve) => setTimeout(resolve, 0));
 
-			const [, , options] = mockSpawn.mock.calls[0];
+			const [, args, options] = mockSpawn.mock.calls[0];
 			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+			expect(args).toContain('--disallowedTools=Monitor');
 
 			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
 			mockChild.emit('close', 0);
@@ -1730,8 +1732,9 @@ Some text with [x] in it that's not a checkbox
 			});
 			await new Promise((resolve) => setTimeout(resolve, 0));
 
-			const [, , options] = mockSpawn.mock.calls[0];
+			const [, args, options] = mockSpawn.mock.calls[0];
 			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+			expect(args).toContain('--disallowedTools=Monitor');
 
 			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
 			mockChild.emit('close', 0);
@@ -1962,8 +1965,9 @@ Some text with [x] in it that's not a checkbox
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
 			await new Promise((resolve) => setTimeout(resolve, 0));
 
-			const [, , options] = mockSpawn.mock.calls[0];
+			const [, args, options] = mockSpawn.mock.calls[0];
 			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
+			expect(args).not.toContain('--disallowedTools=Monitor');
 
 			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
 			mockChild.emit('close', 0);
@@ -2538,6 +2542,7 @@ Some text with [x] in it that's not a checkbox
 
 			expect(result.success).toBe(true);
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0].args).toContain('--disallowedTools=Monitor');
 			const { command, args } = spawnCall();
 			expect(command).toBe('ssh');
 			expect(args).toEqual(['remotehost', 'claude --print -- hi']);

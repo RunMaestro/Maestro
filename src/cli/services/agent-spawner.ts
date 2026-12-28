@@ -35,7 +35,11 @@ import {
 	noteEffortRejection,
 	parseEffortRejection,
 } from '../../shared/effortRejection';
-import { applyAgentConfigOverrides, buildAdditionalDirArgs } from '../../main/utils/agent-args';
+import {
+	applyAgentConfigOverrides,
+	buildAdditionalDirArgs,
+	inheritedSpawnEnv,
+} from '../../main/utils/agent-args';
 import { buildCliWakaTimeHeartbeat } from './wakatime';
 import {
 	getClaudeTokenMode,
@@ -186,7 +190,8 @@ function resolveAgentOverrides(
 	def: ReturnType<typeof getAgentDefinition>,
 	baseArgs: string[],
 	overrides: SpawnOverrides,
-	readOnlyMode?: boolean
+	readOnlyMode: boolean | undefined,
+	remote: boolean
 ): { args: string[]; userCustomEnvVars?: Record<string, string> } {
 	const agentConfigValues = readAgentConfig(toolType);
 	const result = applyAgentConfigOverrides(def ?? null, baseArgs, {
@@ -197,6 +202,7 @@ function resolveAgentOverrides(
 		sessionCustomEnvVars: overrides.customEnvVars,
 		sessionCyberAccessProgram: overrides.cyberAccessProgram,
 		readOnlyMode,
+		inheritedEnv: inheritedSpawnEnv({ remote }),
 	});
 	const userCustomEnvVars =
 		overrides.customEnvVars ??
@@ -521,7 +527,8 @@ async function spawnClaudeAgent(
 		def,
 		preOverrideArgs,
 		overrides,
-		readOnlyMode
+		readOnlyMode,
+		!!sshRemoteConfig?.enabled
 	);
 
 	// Inject the Maestro system prompt via `--append-system-prompt(-file)`. The
@@ -988,7 +995,8 @@ async function spawnJsonLineAgent(
 		def,
 		preOverrideArgs,
 		overrides,
-		readOnlyMode
+		readOnlyMode,
+		!!sshRemoteConfig?.enabled
 	);
 
 	// Pass only the user-level env (no agent defaults) so shell-provided values

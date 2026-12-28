@@ -168,6 +168,16 @@ describe('agent-definitions', () => {
 			expect(claudeCode?.defaultEnvVars).toBeDefined();
 			expect(claudeCode?.defaultEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
 		});
+
+		it('should deny Monitor to claude-code under the same variable', () => {
+			// The variable alone no longer covers Monitor (claude 2.1.358 still offers it). The `=`
+			// form matters: the space form is variadic and swallows a positional prompt.
+			const claudeCode = AGENT_DEFINITIONS.find((def) => def.id === 'claude-code');
+			expect(claudeCode?.envGatedArgs).toEqual({
+				envVar: 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
+				args: ['--disallowedTools=Monitor'],
+			});
+		});
 	});
 
 	describe('getAgentDefinition', () => {

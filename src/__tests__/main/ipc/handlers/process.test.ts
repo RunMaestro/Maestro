@@ -35,6 +35,7 @@ import {
 	resolveTurnActor,
 	resetTurnActors,
 } from '../../../../main/web-server/auth/turn-attribution';
+import { isolateAgentEnv } from '../../../helpers/agentEnvIsolation';
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
@@ -69,10 +70,15 @@ vi.mock('../../../../main/utils/agent-args', () => ({
 	buildAgentArgs: vi.fn((agent, opts) => opts.baseArgs || []),
 	applyAgentConfigOverrides: vi.fn((agent, args, opts) => ({
 		args,
+		envGatedArgs: [],
 		modelSource: 'none' as const,
 		customArgsSource: 'none' as const,
 		customEnvSource: 'none' as const,
 		effectiveCustomEnvVars: undefined,
+	})),
+	inheritedSpawnEnv: vi.fn((options) => ({
+		...(options.remote ? {} : process.env),
+		...options.globalShellEnvVars,
 	})),
 	getContextWindowValue: vi.fn(() => 0),
 }));
@@ -1114,6 +1120,96 @@ describe('process IPC handlers', () => {
 					})
 				);
 				expect(spawnCall.customEnvVars?.NODE_PATH).toBeUndefined();
+			});
+
+			// claude 2.1.358 still offers Monitor with the background-task variable
+			// set, and maestro-p quits claude at the end of the turn, so a Monitor
+			// started on the TUI path dies with nobody told.
+			describe('Monitor denial', () => {
+				isolateAgentEnv();
+
+				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
+
+				async function spawnClaude(options: {
+					tui: boolean;
+					globalValue?: string;
+				}): Promise<{ args: string[]; customEnvVars?: Record<string, string> }> {
+					const { applyAgentConfigOverrides } = await import('../../../../main/utils/agent-args');
+					const actual = await vi.importActual<typeof import('../../../../main/utils/agent-args')>(
+						'../../../../main/utils/agent-args'
+					);
+					vi.mocked(applyAgentConfigOverrides).mockImplementationOnce(
+						actual.applyAgentConfigOverrides
+					);
+					const { getAgentDefinition } = await import('../../../../main/agents/definitions');
+					mockAgentDetector.getAgent.mockResolvedValue({
+						...getAgentDefinition('claude-code'),
+						path: '/opt/homebrew/bin/claude',
+					});
+					mockProcessManager.spawn.mockReturnValue({ pid: 4248, success: true });
+					mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+						key === 'shellEnvVars' && options.globalValue !== undefined
+							? { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: options.globalValue }
+							: defaultValue
+					);
+					if (options.tui) {
+						mockSessionsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+							key === 'sessions'
+								? [
+										{
+											id: 'session-monitor',
+											enableMaestroP: true,
+											maestroPMode: 'interactive',
+											maestroPPath,
+										},
+									]
+								: defaultValue
+						);
+					}
+					await handlers.get('process:spawn')!({} as any, {
+						sessionId: 'session-monitor-ai-tab-1',
+						toolType: 'claude-code',
+						cwd: '/test',
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'hi',
+					});
+					return mockProcessManager.spawn.mock.calls[0][0];
+				}
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('denies Monitor on the %s path', async (_label, tui) => {
+					const spawnCall = await spawnClaude({ tui });
+					expect(spawnCall.args[0] === maestroPPath).toBe(tui);
+					expect(spawnCall.args).toContain('--disallowedTools=Monitor');
+					expect(spawnCall.customEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
+				});
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('honors a global 0 on the %s path', async (_label, tui) => {
+					const spawnCall = await spawnClaude({ tui, globalValue: '0' });
+					expect(spawnCall.args).not.toContain('--disallowedTools=Monitor');
+					// The agent default must not beat the user's global value in the child.
+					expect(spawnCall.customEnvVars?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
+				});
+
+				it('keeps the denial when a TUI turn replays on the print path', async () => {
+					const registerInteractiveReplay = vi.fn();
+					deps.interactiveReplayController = { registerInteractiveReplay } as any;
+					registerProcessHandlers(deps);
+
+					await spawnClaude({ tui: true });
+
+					expect(registerInteractiveReplay).toHaveBeenCalledTimes(1);
+					const { buildApiSpawnConfig } = registerInteractiveReplay.mock.calls[0][1];
+					const replay = await buildApiSpawnConfig({ prompt: 'hi' });
+					expect(replay.args).toContain('--print');
+					expect(replay.args).toContain('--disallowedTools=Monitor');
+				});
 			});
 
 			// An agent that only ran `claude --print` never saw claude's trust prompt,

@@ -10,7 +10,7 @@
 import * as path from 'path';
 import type { CueExecutionConfig } from './cue-executor';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import {
 	wrapSpawnWithSsh,
 	sshUnresolvedRemoteMessage,
@@ -240,6 +240,7 @@ export async function buildSpawnSpec(
 		sessionCustomArgs: customArgs,
 		sessionCustomEnvVars: customEnvVars,
 		sessionCyberAccessProgram: cyberAccessProgram,
+		inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
 	});
 	finalArgs = configResolution.args;
 

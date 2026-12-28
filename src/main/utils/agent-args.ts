@@ -1,12 +1,13 @@
 import type { AgentConfig, AgentDefinition } from '../agents';
 import type { AdditionalDirectory } from '../../shared/types';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 import { logger } from './logger';
 
 /** Fields applyAgentConfigOverrides actually reads. Accepting this narrower
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
 type AgentConfigOverridable = Pick<
 	AgentConfig,
-	'configOptions' | 'defaultEnvVars' | 'readOnlyArgs' | 'cyberAccessProgramArgs'
+	'configOptions' | 'defaultEnvVars' | 'envGatedArgs' | 'readOnlyArgs' | 'cyberAccessProgramArgs'
 >;
 
 const LOG_CONTEXT = '[AgentArgs]';
@@ -65,6 +66,13 @@ type AgentConfigOverrides = {
 	 */
 	sessionCyberAccessProgram?: string;
 	/**
+	 * The env the process gets beneath the agent's own vars, from
+	 * `inheritedSpawnEnv()`. Read only for the agent's `envGatedArgs` variable, so
+	 * a value the user exported in their shell or set globally beats the agent
+	 * default. Left undefined, only the default and the agent's vars count.
+	 */
+	inheritedEnv?: NodeJS.ProcessEnv;
+	/**
 	 * Whether this spawn is read-only (plan mode). Config options are appended
 	 * AFTER `buildAgentArgs()` has already emitted `readOnlyArgs`, so a config
 	 * option or custom arg repeating one of those flags would win on the CLI and
@@ -76,6 +84,11 @@ type AgentConfigOverrides = {
 
 type AgentConfigResolution = {
 	args: string[];
+	/**
+	 * The `envGatedArgs` this turn earned, already included in `args`. For a
+	 * caller that rebuilds the arg list without these overrides.
+	 */
+	envGatedArgs: string[];
 	effectiveCustomEnvVars?: Record<string, string>;
 	customArgsSource: 'session' | 'agent' | 'none';
 	customEnvSource: 'session' | 'agent' | 'none';
@@ -333,6 +346,23 @@ export function buildAdditionalDirArgs(
 	return agent.additionalDirArgs(dirs);
 }
 
+/**
+ * The env a spawned agent inherits beneath its own vars: this process's env,
+ * then the global Shell Configuration vars. An SSH remote has its own
+ * environment, so only the global vars cross to it.
+ */
+export function inheritedSpawnEnv(options: {
+	remote: boolean;
+	globalShellEnvVars?: Record<string, string>;
+}): NodeJS.ProcessEnv {
+	return { ...(options.remote ? {} : process.env), ...(options.globalShellEnvVars ?? {}) };
+}
+
+/** Whether a CLI reads an on/off env value as on. Unset, blank and `0` are off. */
+function isEnvFlagOn(value: string | undefined): boolean {
+	return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+}
+
 /** Apply agent configuration overrides (custom args, env vars, model selection) to base args. */
 export function applyAgentConfigOverrides(
 	agent: AgentConfigOverridable | AgentDefinition | AgentConfig | null | undefined,
@@ -444,6 +474,26 @@ export function applyAgentConfigOverrides(
 		};
 	}
 
+	// A variable that gates args must agree with them. The merged env above is laid
+	// over the inherited one at spawn, so without this the agent default would beat
+	// a value the user exported or set globally.
+	const gate = agent?.envGatedArgs;
+	let envGatedArgs: string[] = [];
+	if (gate) {
+		const inherited = overrides.inheritedEnv?.[gate.envVar];
+		if (
+			userEnvVars?.[gate.envVar] === undefined &&
+			inherited !== undefined &&
+			!isBlankEnvValue(inherited)
+		) {
+			effectiveCustomEnvVars = { ...effectiveCustomEnvVars, [gate.envVar]: inherited };
+		}
+		if (isEnvFlagOn(effectiveCustomEnvVars?.[gate.envVar])) {
+			envGatedArgs = [...gate.args];
+		}
+	}
+	finalArgs = [...finalArgs, ...envGatedArgs];
+
 	const hasEnvVars = effectiveCustomEnvVars && Object.keys(effectiveCustomEnvVars).length > 0;
 	const customEnvSource: AgentConfigResolution['customEnvSource'] = overrides.sessionCustomEnvVars
 		? 'session'
@@ -453,6 +503,7 @@ export function applyAgentConfigOverrides(
 
 	return {
 		args: finalArgs,
+		envGatedArgs,
 		effectiveCustomEnvVars: hasEnvVars ? effectiveCustomEnvVars : undefined,
 		customArgsSource,
 		customEnvSource: hasEnvVars ? customEnvSource : 'none',

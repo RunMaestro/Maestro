@@ -53,6 +53,7 @@ const mockApplyOverrides = vi.fn((_agent: unknown, args: string[], _overrides: u
 vi.mock('../../../main/utils/agent-args', () => ({
 	buildAgentArgs: (...args: unknown[]) => mockBuildAgentArgs(...args),
 	applyAgentConfigOverrides: (...args: unknown[]) => mockApplyOverrides(...args),
+	inheritedSpawnEnv: (options: { remote: boolean }) => (options.remote ? {} : process.env),
 }));
 
 const mockWrapSpawnWithSsh = vi.fn();
@@ -176,6 +177,32 @@ describe('cue-spawn-builder', () => {
 			if (result.ok) {
 				expect(result.spec.command).toBe('claude');
 				expect(result.spec.cwd).toBe('/projects/test');
+			}
+		});
+
+		// claude 2.1.358 still offers Monitor with the background-task variable set.
+		it.each([
+			['denies Monitor by default', undefined, true],
+			['leaves Monitor alone when the shell sets the variable to 0', '0', false],
+		])('%s', async (_label, shellValue, denied) => {
+			vi.stubEnv('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', shellValue as string);
+			const { getAgentDefinition } = await vi.importActual<
+				typeof import('../../../main/agents/definitions')
+			>('../../../main/agents/definitions');
+			const { applyAgentConfigOverrides } = await vi.importActual<
+				typeof import('../../../main/utils/agent-args')
+			>('../../../main/utils/agent-args');
+			mockGetAgentDefinition.mockReturnValue(getAgentDefinition('claude-code'));
+			mockApplyOverrides.mockImplementationOnce(applyAgentConfigOverrides as never);
+
+			const result = await buildSpawnSpec(createConfig(), 'hello world');
+
+			expect(result.ok).toBe(true);
+			if (result.ok) {
+				const { args, env } = result.spec;
+				expect(args.includes('--disallowedTools=Monitor')).toBe(denied);
+				expect(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe(denied ? '1' : '0');
+				expect(args.slice(-2)).toEqual(['--', 'hello world']);
 			}
 		});
 

@@ -35,6 +35,7 @@ import { isWebContentsAvailable } from '../../../utils/safe-send';
 import {
 	buildAgentArgs,
 	applyAgentConfigOverrides,
+	inheritedSpawnEnv,
 	getContextWindowValue,
 } from '../../../utils/agent-args';
 import { requireProcessManager, requireDependency } from '../../../utils/ipcHandler';
@@ -227,6 +228,7 @@ export async function handleProcessSpawn(
 		sessionCustomArgs: config.sessionCustomArgs,
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
 		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+		inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
 	});
 	finalArgs = configResolution.args;
 
@@ -1166,7 +1168,7 @@ export async function handleProcessSpawn(
 					toolType: originalConfig.toolType,
 					cwd: originalConfig.cwd,
 					command: apiCommandToSpawn,
-					args: apiArgs,
+					args: [...apiArgs, ...configResolution.envGatedArgs],
 					prompt: originalEffectivePrompt,
 					requiresPty: originalAgent.requiresPty,
 					contextWindow: originalContextWindow,

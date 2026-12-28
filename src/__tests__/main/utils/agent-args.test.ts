@@ -9,9 +9,11 @@ import {
 	buildAgentArgs,
 	applyAgentConfigOverrides,
 	getContextWindowValue,
+	inheritedSpawnEnv,
 } from '../../../main/utils/agent-args';
 import { AGENT_DEFINITIONS, getAgentDefinition } from '../../../main/agents/definitions';
 import type { AgentConfig } from '../../../main/agents';
+import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 
 vi.mock('../../../main/utils/logger', () => ({
 	logger: {
@@ -1417,6 +1419,85 @@ describe('applyAgentConfigOverrides', () => {
 
 	// -- readOnlyMode: read-only flags must not be overridable --
 	//
+	describe('env-gated args (Claude Code background tasks)', () => {
+		isolateAgentEnv();
+
+		const KEY = 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS';
+		const DENY = '--disallowedTools=Monitor';
+		const claude = () => getAgentDefinition('claude-code');
+
+		it('denies Monitor while the variable is on', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {});
+			expect(result.args).toEqual(['--print', DENY]);
+			expect(result.envGatedArgs).toEqual([DENY]);
+			expect(result.effectiveCustomEnvVars?.[KEY]).toBe('1');
+		});
+
+		it.each(['0', 'false', ''])(
+			'drops the denial when the agent sets the variable to "%s"',
+			(v) => {
+				const result = applyAgentConfigOverrides(claude(), ['--print'], {
+					sessionCustomEnvVars: { [KEY]: v },
+				});
+				expect(result.args).toEqual(['--print']);
+				expect(result.envGatedArgs).toEqual([]);
+				expect(result.effectiveCustomEnvVars?.[KEY]).toBe(v);
+			}
+		);
+
+		it('drops the denial for a provider-level 0', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				agentConfigValues: { customEnvVars: { [KEY]: '0' } },
+			});
+			expect(result.args).not.toContain(DENY);
+		});
+
+		it('lets an inherited 0 beat the agent default, in the env as well as the args', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '0' },
+			});
+			expect(result.args).not.toContain(DENY);
+			expect(result.effectiveCustomEnvVars?.[KEY]).toBe('0');
+		});
+
+		it("lets the agent's own value beat an inherited one", () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '0' },
+				sessionCustomEnvVars: { [KEY]: '1' },
+			});
+			expect(result.args).toContain(DENY);
+		});
+
+		it('treats a blank inherited value as unset', () => {
+			const result = applyAgentConfigOverrides(claude(), ['--print'], {
+				inheritedEnv: { [KEY]: '' },
+			});
+			expect(result.args).toContain(DENY);
+		});
+
+		it("keeps the user's own --disallowedTools beside it", () => {
+			const { args } = applyAgentConfigOverrides(claude(), ['--print'], {
+				sessionCustomArgs: '--disallowedTools=WebSearch',
+			});
+			expect(args).toEqual(['--print', '--disallowedTools=WebSearch', DENY]);
+		});
+
+		it('emits nothing for an agent without gated args', () => {
+			const result = applyAgentConfigOverrides(getAgentDefinition('codex'), ['exec'], {});
+			expect(result.args).not.toContain(DENY);
+			expect(result.envGatedArgs).toEqual([]);
+		});
+
+		it('never carries the local shell to an SSH remote, only the global vars', () => {
+			process.env[KEY] = '0';
+			expect(inheritedSpawnEnv({ remote: false })[KEY]).toBe('0');
+			expect(inheritedSpawnEnv({ remote: true })[KEY]).toBeUndefined();
+			expect(inheritedSpawnEnv({ remote: true, globalShellEnvVars: { [KEY]: '0' } })[KEY]).toBe(
+				'0'
+			);
+		});
+	});
+
 	// buildAgentArgs emits readOnlyArgs BEFORE these overrides are appended, so
 	// a repeat of the same flag would win on the CLI. OpenCode is the live case:
 	// plan mode is `--agent plan`, and a user selecting an OpenCode agent stores

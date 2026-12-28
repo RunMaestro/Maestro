@@ -43,7 +43,7 @@ import type {
 import { CROSS_AGENT_SESSION_PREFIX } from '../../shared/crossAgentTypes';
 import { spawnGroupChatAgent } from '../group-chat/spawnGroupChatAgent';
 import { extractTextFromStreamJson } from '../group-chat/output-parser';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { logger } from '../utils/logger';
@@ -490,6 +490,7 @@ export async function startCrossAgentRequest(
 		sessionCustomArgs: target.customArgs,
 		sessionCustomEnvVars: target.customEnvVars,
 		sessionCyberAccessProgram: target.cyberAccessProgram,
+		inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
 	});
 
 	const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

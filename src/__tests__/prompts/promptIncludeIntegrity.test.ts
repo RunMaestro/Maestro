@@ -75,6 +75,16 @@ describe('stall avoidance', () => {
 		expect(read('maestro-system-prompt.md')).toMatch(/Finish first, ask last/);
 	});
 
+	test('the main system prompt says nothing started in a turn can wake the agent', () => {
+		const bullet = read('maestro-system-prompt.md')
+			.split('\n')
+			.find((line) => line.startsWith('- **Nothing you start inside a turn can wake you'));
+		expect(bullet).toMatch(/Monitor/);
+		expect(bullet).toMatch(/--notify-on-complete/);
+		// This text ships to users who have Cue off.
+		expect(bullet).not.toMatch(/cue/i);
+	});
+
 	test('the Auto Run executor self-heals and defers before it gates', () => {
 		const prompt = read('autorun-default.md');
 		const selfHeal = prompt.indexOf('**Self-heal');
