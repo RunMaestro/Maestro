@@ -4,7 +4,11 @@ import type { ClientConnection, SessionNotification } from '@agentclientprotocol
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
-import { AcpEventTranslator } from '../../../shared/maestro-lib/harness/acp/events';
+import {
+	AcpAgentEventTranslator,
+	AcpEventTranslator,
+} from '../../../shared/maestro-lib/harness/acp/events';
+import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import {
 	acpAgentSupport,
 	ACP_INITIALIZE_TIMEOUT_MS,
@@ -97,7 +101,10 @@ export class AcpServerSpawner {
 
 abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected readonly logContext = LOG_CONTEXT;
-	protected readonly translator = new AcpEventTranslator();
+	private translator = new AcpEventTranslator();
+	/** What the open session told outside its answers. Only `acp` keeps one. */
+	private record?: AcpSessionRecord;
+	private reported?: AcpSessionRecord['observed'];
 	protected providerSessionId?: string;
 	protected capabilities: HarnessControlCapabilities;
 	/** True for `acp`: a failure ends the turn, because there is no other transport. */
@@ -209,9 +216,20 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected handleSessionUpdate(notification: SessionNotification): void {
 		if (this.isSuperseded() || !this.promptSent) return;
 		if (this.providerSessionId && notification.sessionId !== this.providerSessionId) return;
-		for (const line of this.translator.handle(notification).lines) {
-			this.forwardLine(line);
-		}
+		this.forwardLines(this.translator.handle(notification).lines);
+		this.reportSession();
+	}
+
+	private forwardLines(lines: string[]): void {
+		for (const line of lines) this.forwardLine(line);
+	}
+
+	/** Tell the host what this agent can do, each time its session shows something new. */
+	private reportSession(): void {
+		const observed = this.record?.observed;
+		if (!observed || observed === this.reported) return;
+		this.reported = observed;
+		this.config.onAcpSession?.(this.launch.initialized, observed);
 	}
 
 	protected emitAcpInit(sessionId: string, agentInfo: unknown): void {
@@ -227,15 +245,25 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected async runPrompt(
 		sdk: AcpSdk,
 		connection: ClientConnection,
-		sessionId: string
+		sessionId: string,
+		record?: AcpSessionRecord
 	): Promise<void> {
 		this.promptSent = true;
-		const { event, exitCode } = await submitAcpPrompt(sdk, connection, {
+		if (record) {
+			const translator = new AcpAgentEventTranslator(record, this.config.acpPresetId);
+			this.translator = translator;
+			this.record = record;
+			this.forwardLines(translator.begin(sessionId).lines);
+			this.reportSession();
+		}
+		const { events, exitCode } = await submitAcpPrompt(sdk, connection, {
 			sessionId,
 			prompt: this.promptContent(),
 			translator: this.translator,
+			stopRequested: () => this.cancelled,
 		});
-		this.forwardLine(JSON.stringify(event));
+		this.forwardLines(events.map((event) => JSON.stringify(event)));
+		this.reportSession();
 		this.finish(exitCode);
 	}
 }
@@ -277,6 +305,7 @@ class AcpTurn extends AcpTurnBase {
 		const sdk = await import('@agentclientprotocol/sdk');
 		const { config } = this;
 		const { child } = this.turn;
+		const record = this.nativeOnly ? new AcpSessionRecord(config.agentSessionId) : undefined;
 		this.connection = connectAcpClient(sdk, child, 'maestro', {
 			onPermission: (request) =>
 				askAcpPermission(
@@ -290,7 +319,10 @@ class AcpTurn extends AcpTurnBase {
 					},
 					this.providerSessionId
 				),
-			onSessionUpdate: (notification) => this.handleSessionUpdate(notification),
+			onSessionUpdate: (notification) => {
+				record?.observe(notification);
+				this.handleSessionUpdate(notification);
+			},
 		});
 		const initialized = await initializeAcpAgent(
 			sdk,
@@ -312,18 +344,19 @@ class AcpTurn extends AcpTurnBase {
 		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
 			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
 		}
-		const { sessionId } = await openAcpSession(sdk, this.connection, {
+		const { sessionId, response } = await openAcpSession(sdk, this.connection, {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession,
 			resumeSession: canResume,
 			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
+		record?.open(sessionId, response);
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
 		this.emitAcpInit(sessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
-		await this.runPrompt(sdk, this.connection, sessionId);
+		await this.runPrompt(sdk, this.connection, sessionId, record);
 		child.stdin?.end();
 	}
 
@@ -450,7 +483,7 @@ class WarmAcpTurn extends AcpTurnBase {
 		}
 
 		const sdk = await import('@agentclientprotocol/sdk');
-		await this.runPrompt(sdk, lease.connection, providerSessionId);
+		await this.runPrompt(sdk, lease.connection, providerSessionId, lease.record);
 	}
 
 	/** A resumed turn carries no system prompt, because its conversation already has it. */

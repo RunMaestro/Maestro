@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { PassThrough, Writable } from 'stream';
-import type { StopReason } from '@agentclientprotocol/sdk';
+import type { SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
 
 export type ClientMessage = {
 	id?: number | string;
@@ -31,6 +31,14 @@ export class FakeAcpAgent extends EventEmitter {
 	ignores: string[] = [];
 	/** Answer every request that opens a session with this error. */
 	sessionError?: { code: number; message: string; data?: unknown };
+	/** What it reports while it opens a session: its state, or an old conversation again. */
+	openingUpdates: SessionUpdate[] = [];
+	/** More fields of the answer that opens a session. */
+	sessionFields: Record<string, unknown> = {};
+	/** What it reports during a prompt, after its text. */
+	promptUpdates: SessionUpdate[] = [];
+	/** The unstable `usage` field of its prompt answer. */
+	promptUsage?: unknown;
 	private heldSession?: ClientMessage;
 
 	releaseSession(): void {
@@ -67,6 +75,15 @@ export class FakeAcpAgent extends EventEmitter {
 
 	send(msg: ClientMessage): void {
 		this.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+	}
+
+	update(update: SessionUpdate): void {
+		this.send({ method: 'session/update', params: { sessionId: this.sessionId, update } });
+	}
+
+	private answerPrompt(id: ClientMessage['id']): void {
+		const usage = this.promptUsage === undefined ? {} : { usage: this.promptUsage };
+		this.send({ id, result: { stopReason: this.stopReason, ...usage } });
 	}
 
 	responseTo(id: string | number): ClientMessage | undefined {
@@ -130,24 +147,23 @@ export class FakeAcpAgent extends EventEmitter {
 				this.send({ id: msg.id, error: this.sessionError });
 				return;
 			}
+			for (const update of this.openingUpdates) this.update(update);
 			// ACP answers a load or a resume without a session id.
 			this.send({
 				id: msg.id,
-				result: msg.method === 'session/new' ? { sessionId: this.sessionId } : {},
+				result: {
+					...(msg.method === 'session/new' ? { sessionId: this.sessionId } : {}),
+					...this.sessionFields,
+				},
 			});
 			return;
 		}
 		if (msg.method === 'session/prompt') {
-			this.send({
-				method: 'session/update',
-				params: {
-					sessionId: this.sessionId,
-					update: {
-						sessionUpdate: 'agent_message_chunk',
-						content: { type: 'text', text: 'NATIVE_OK' },
-					},
-				},
+			this.update({
+				sessionUpdate: 'agent_message_chunk',
+				content: { type: 'text', text: 'NATIVE_OK' },
 			});
+			for (const update of this.promptUpdates) this.update(update);
 			if (this.permission) {
 				this.send({
 					id: 'permission-1',
@@ -167,20 +183,18 @@ export class FakeAcpAgent extends EventEmitter {
 					},
 				});
 			} else {
-				this.send({ id: msg.id, result: { stopReason: this.stopReason } });
+				this.answerPrompt(msg.id);
 			}
 			return;
 		}
 		if (msg.id === 'permission-1' && msg.method === undefined) {
-			this.send({
-				method: 'session/update',
-				params: {
-					sessionId: this.sessionId,
-					update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' },
-				},
+			this.update({
+				sessionUpdate: 'tool_call_update',
+				toolCallId: 'call-1',
+				status: 'completed',
 			});
 			const prompt = this.written.find((item) => item.method === 'session/prompt');
-			this.send({ id: prompt?.id, result: { stopReason: this.stopReason } });
+			this.answerPrompt(prompt?.id);
 		}
 	}
 }

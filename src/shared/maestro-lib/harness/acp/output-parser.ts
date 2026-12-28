@@ -1,6 +1,7 @@
 import type { ToolType, AgentError } from '../../../types';
 import type { AgentOutputParser, ParsedEvent } from '../../parsers/agent-output-parser';
 import { BaseOutputParser } from '../../parsers/base-output-parser';
+import type { TurnTerminal } from '../../streaming/turn-outcome';
 
 /** Normalized parser for ACP's translated JSONL, independent of the underlying harness. */
 export class AcpOutputParser implements AgentOutputParser {
@@ -43,6 +44,7 @@ export class AcpOutputParser implements AgentOutputParser {
 					toolCallId: typeof event.toolCallId === 'string' ? event.toolCallId : undefined,
 					toolName: typeof event.toolName === 'string' ? event.toolName : 'tool',
 					toolState: event.state,
+					...(event.changed === true ? { toolStateChanged: true } : {}),
 					raw,
 				};
 			case 'acp.commands':
@@ -85,16 +87,21 @@ export class AcpOutputParser implements AgentOutputParser {
 					raw,
 				};
 			}
-			case 'acp.result':
+			case 'acp.result': {
+				// Set for `acp` only. It says how the turn ended, so a turn that stopped early is
+				// still a result and keeps the answer it has.
+				const terminal = event.terminal as TurnTerminal | undefined;
 				return {
 					type:
-						event.stopReason === 'end_turn' || event.stopReason === 'cancelled'
+						terminal || event.stopReason === 'end_turn' || event.stopReason === 'cancelled'
 							? 'result'
 							: 'error',
 					sessionId,
 					text: typeof event.text === 'string' ? event.text : '',
+					...(terminal ? { terminal } : {}),
 					raw,
 				};
+			}
 			case 'acp.error':
 				return {
 					type: 'error',

@@ -965,6 +965,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
 - **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
 - **What to tell the user when an `acp` turn fails:** `describeAcpFailure()`, `AcpLaunchRecord`, `ACP_NO_COMMAND_MESSAGE` in `src/shared/maestro-lib/harness/acp/failure.ts`
+- **Showing what an ACP agent sends (every update, content type and stop reason):** `AcpAgentEventTranslator`, `acpTurnTokens()` in `src/shared/maestro-lib/harness/acp/events.ts`, over `acpContentText()`, `AcpToolCalls`, `describeAcpStop()` beside it
+- **What an ACP session told outside its answers (commands, title, context, cost):** `AcpSessionRecord` in `src/shared/maestro-lib/harness/acp/session-record.ts`
 - **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`

@@ -1286,7 +1286,11 @@ export class StdoutHandler {
 				(event.toolState as { output?: unknown }).output !== undefined;
 			if (event.toolCallId && toolStatus === 'running') {
 				const emittedToolCallIds = getEmittedToolCallIds(managedProcess);
-				if (emittedToolCallIds.has(event.toolCallId) && !hasStreamingOutput) {
+				if (
+					emittedToolCallIds.has(event.toolCallId) &&
+					!hasStreamingOutput &&
+					!event.toolStateChanged
+				) {
 					return;
 				}
 				emittedToolCallIds.add(event.toolCallId);

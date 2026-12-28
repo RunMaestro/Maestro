@@ -42,7 +42,11 @@ import {
 	AcpLaunchRecord,
 	describeAcpFailure,
 } from '../../shared/maestro-lib/harness/acp/failure';
-import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
+import {
+	AcpAgentEventTranslator,
+	AcpEventTranslator,
+} from '../../shared/maestro-lib/harness/acp/events';
+import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
 import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
 	buildNativeAcpBaseArgs,
@@ -802,11 +806,16 @@ async function spawnAcpNative(
 	const parser = new AcpOutputParser(toolType, fallback);
 	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
-	const translator = new AcpEventTranslator();
+	const record = nativeOnly ? new AcpSessionRecord(agentSessionId) : undefined;
+	const translator = record
+		? new AcpAgentEventTranslator(record, options.acpPresetId)
+		: new AcpEventTranslator();
 	let providerSessionId = agentSessionId;
 	let promptSent = false;
 	let exitCode = 0;
 	let failure: unknown;
+	/** The turn ended, but its answer is not a finished one. */
+	let problem: string | undefined;
 	const sdk = await import('@agentclientprotocol/sdk');
 	const connection = connectAcpClient(sdk, turn.child, 'maestro-cli', {
 		onPermission: (request) =>
@@ -822,6 +831,7 @@ async function spawnAcpNative(
 				providerSessionId
 			),
 		onSessionUpdate: (notification) => {
+			record?.observe(notification);
 			if (!promptSent || (providerSessionId && notification.sessionId !== providerSessionId))
 				return;
 			for (const line of translator.handle(notification).lines) {
@@ -853,13 +863,15 @@ async function spawnAcpNative(
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		assertAcpProtocolVersion(initialized);
 		const { loadSession, resumeSession } = acpAgentSupport(initialized);
-		({ sessionId: providerSessionId } = await openAcpSession(sdk, connection, {
+		const opened = await openAcpSession(sdk, connection, {
 			cwd,
 			resumeSessionId: agentSessionId,
 			loadSession,
 			resumeSession: nativeOnly && resumeSession,
 			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
-		}));
+		});
+		providerSessionId = opened.sessionId;
+		record?.open(opened.sessionId, opened.response);
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		promptSent = true;
@@ -867,9 +879,11 @@ async function spawnAcpNative(
 			sessionId: providerSessionId,
 			prompt: [{ type: 'text', text: prompt }],
 			translator,
+			stopRequested: () => options.signal?.aborted === true,
 		});
-		captureEvent(capture, parser, result.event);
+		for (const event of result.events) captureEvent(capture, parser, event);
 		exitCode = result.exitCode;
+		problem = result.problem;
 	} catch (error) {
 		exitCode = 1;
 		failure = error;
@@ -900,6 +914,10 @@ async function spawnAcpNative(
 	const exit = await turn.done;
 	if (options.signal?.aborted) {
 		return settleNativeResult(toolType, parser, capture, exitCode, failure, true);
+	}
+	if (problem) {
+		// A script or an Auto Run reads the result, not a notice. Never call this one done.
+		return settleNativeResult(toolType, parser, capture, 1, problem);
 	}
 	return settleNativeResult(
 		toolType,

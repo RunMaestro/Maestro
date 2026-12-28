@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import type { StopReason } from '@agentclientprotocol/sdk';
 import { AcpServerSpawner } from '../../../main/process-manager/spawners/AcpServerSpawner';
 import {
 	ACP_IDLE_LIMIT_MS,
@@ -764,5 +765,122 @@ describe('the persistent process of an acp chat tab', () => {
 		expect(['tab-acp', 'tab-qwen'].map(isOpen)).toEqual([true, false]);
 		await warmAcpSessionManager.closePool();
 		expect(isOpen('tab-acp')).toBe(false);
+	});
+
+	it('shows only the new turn after a reopened session sent its old messages again', async () => {
+		const old = new FakeAcpAgent(false);
+		const agent = new FakeAcpAgent(false);
+		agent.openingUpdates = [
+			{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'OLD_QUESTION' } },
+			{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD_ANSWER' } },
+			{ sessionUpdate: 'tool_call', toolCallId: 'old', title: 'OLD_TOOL', status: 'completed' },
+			{
+				sessionUpdate: 'available_commands_update',
+				availableCommands: [{ name: 'review', description: 'Review' }],
+			},
+			{ sessionUpdate: 'usage_update', used: 50, size: 100, cost: { amount: 2, currency: 'USD' } },
+			{ sessionUpdate: 'session_info_update', title: 'Old work' },
+		];
+		const d = desktop(old, agent);
+		const tools = vi.fn();
+		const commands = vi.fn();
+		const usage = vi.fn();
+		d.emitter.on('tool-execution', tools);
+		d.emitter.on('slash-commands', commands);
+		d.emitter.on('usage', usage);
+
+		await d.turn('tab-1');
+		await dieBetweenTurns(old, 'tab-1');
+		d.data.length = 0;
+		await d.turn('tab-1', { agentSessionId: 'acp-session' });
+
+		expect(methods(agent)).toContain('session/load');
+		expect(d.data.join('')).toContain('NATIVE_OK');
+		expect(d.data.join('')).not.toContain('OLD_');
+		expect(tools).not.toHaveBeenCalled();
+		// Its state is news, though: nobody told it yet. What it cost before is not.
+		expect(commands).toHaveBeenCalledWith('agent-1-ai-tab-1', ['/review']);
+		expect(usage).toHaveBeenCalledOnce();
+		expect(usage.mock.calls[0][1]).toMatchObject({
+			totalCostUsd: 0,
+			contextWindow: 100,
+			absoluteUsage: { inputTokens: 50 },
+		});
+		expect(
+			warmAcpSessionManager.getLeaseBySessionOrTab('agent-1-ai-tab-1', 'tab-1')?.liveState
+		).toMatchObject({ sessionTitle: 'Old work' });
+	});
+
+	it('shows a running tool call again when it changes', async () => {
+		const agent = new FakeAcpAgent(false);
+		const call = { toolCallId: 'edit-1', kind: 'edit' } as const;
+		agent.promptUpdates = [
+			{ sessionUpdate: 'tool_call', title: 'Edit', status: 'pending', ...call },
+			{ sessionUpdate: 'tool_call_update', status: 'in_progress', ...call },
+			{ sessionUpdate: 'tool_call_update', locations: [{ path: '/a.ts' }], ...call },
+			{ sessionUpdate: 'tool_call_update', status: 'completed', ...call },
+		];
+		const d = desktop(agent);
+		const tools = vi.fn();
+		d.emitter.on('tool-execution', tools);
+		await d.turn('tab-1');
+
+		expect(tools.mock.calls.map(([, event]) => event.state)).toMatchObject([
+			{ status: 'running', input: {} },
+			{ status: 'running', input: { path: '/a.ts' } },
+			{ status: 'completed', input: { path: '/a.ts' } },
+		]);
+	});
+
+	it('counts the cost and the tokens of two turns once each', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.promptUsage = { totalTokens: 12, inputTokens: 10, outputTokens: 2 };
+		const total = (amount: number) => {
+			agent.promptUpdates = [
+				{ sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount, currency: 'USD' } },
+			];
+		};
+		const d = desktop(agent);
+		const sums = { cost: 0, input: 0 };
+		d.emitter.on('usage', (_sessionId, usage) => {
+			sums.cost += usage.totalCostUsd;
+			sums.input += usage.inputTokens;
+		});
+		total(0.5);
+		await d.turn('tab-1');
+		total(0.75);
+		await d.turn('tab-1', { agentSessionId: 'acp-session' });
+
+		expect(sums.cost).toBeCloseTo(0.75);
+		expect(sums.input).toBe(20);
+	});
+
+	it.each<StopReason>(['max_tokens', 'max_turn_requests', 'refusal', 'cancelled'])(
+		'keeps the answer and says why when the agent ends with %s',
+		async (stopReason) => {
+			const agent = new FakeAcpAgent(false);
+			agent.stopReason = stopReason;
+			const d = desktop(agent);
+			await d.turn('tab-1');
+
+			expect(d.data.join('')).toContain('NATIVE_OK');
+			expect(d.notices).toEqual([expect.stringMatching(/^Gemini CLI /)]);
+			expect(d.errors).toEqual([]);
+		}
+	);
+
+	it('reports what the session shows, at its start and when there is more', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = {
+			modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }] },
+		};
+		agent.promptUpdates = [{ sessionUpdate: 'usage_update', used: 1, size: 100 }];
+		const onAcpSession = vi.fn();
+		await desktop(agent).turn('tab-1', { onAcpSession });
+
+		expect(onAcpSession.mock.calls).toEqual([
+			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'] }],
+			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'], usage: true }],
+		]);
 	});
 });

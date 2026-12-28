@@ -8,6 +8,8 @@ import {
 	handleProcessSpawn,
 	cancelPendingDesktopSpawns,
 } from '../../../../../main/ipc/handlers/process/handle-spawn';
+import { getAcpCapabilityRecord } from '../../../../../main/agents/acp-capabilities';
+import { capabilitySnapshots } from '../../../../../main/agents/capability-snapshot';
 import type { SpawnProcessConfig } from '../../../../../main/ipc/handlers/process/spawn-types';
 import type { ProcessConfig } from '../../../../../main/process-manager/types';
 import { getAgentCapabilities } from '../../../../../shared/maestro-lib/providers/capabilities';
@@ -37,6 +39,7 @@ async function spawnNativeWithResult(
 		opencodeServer?: boolean;
 		shellEnvVars?: Record<string, string>;
 		storedAgent?: boolean;
+		storedFields?: Record<string, unknown>;
 		spawnError?: boolean;
 		spawnRefused?: boolean;
 		cancelPreflight?: boolean;
@@ -75,6 +78,7 @@ async function spawnNativeWithResult(
 					codexTransport: 'app-server',
 					harnessControlMode: 'current',
 					aiTabs: [{ id: 'tab-1' }],
+					...options.storedFields,
 				},
 			]
 		: [];
@@ -228,6 +232,24 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		events.emit('exit', 'agent-1-ai-tab-1');
 		expect(dispose).not.toHaveBeenCalled();
 		expect(() => authority.assertActive()).not.toThrow();
+	});
+
+	it('records what an acp session shows under the saved settings of its agent', async () => {
+		capabilitySnapshots.__resetForTests();
+		const saved = { customPath: '/usr/local/bin/gemini', customArgs: '--acp' };
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true, storedFields: saved }
+		);
+		config?.onAcpSession?.({ agentCapabilities: { loadSession: true } }, { commands: true });
+
+		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
+			supportsResume: true,
+			supportsSlashCommands: true,
+			supportsCostTracking: false,
+		});
 	});
 
 	it.each([

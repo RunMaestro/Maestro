@@ -40,7 +40,9 @@ import {
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
 import { resolveAgentOwnCommand } from '../../../../shared/maestro-lib/launch/agent-binary';
+import type { AcpLaunchSettings } from '../../../../shared/acp/capabilities';
 import { acpPresetIdFor } from '../../../../shared/acp/presets';
+import { recordAcpCapabilities } from '../../../agents/acp-capabilities';
 import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type {
@@ -459,13 +461,14 @@ async function handleProcessSpawnImpl(
 	}
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 	const getStoredSessions = () =>
-		deps.sessionsStore.get('sessions', []) as Array<{
-			id?: string;
-			isPianola?: boolean;
-			acpPresetId?: unknown;
-			providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
-			aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
-		}>;
+		deps.sessionsStore.get('sessions', []) as Array<
+			AcpLaunchSettings & {
+				id?: string;
+				isPianola?: boolean;
+				providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
+				aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
+			}
+		>;
 	const migrationAgentId = config.sessionId.replace(/-ai(?:-.+)?$/, '');
 	const migrationAgent = getStoredSessions().find((s) => s.id === migrationAgentId);
 	// A dormant agent (Pianola with its Encore flag off) never runs: it stays in
@@ -1768,6 +1771,14 @@ async function handleProcessSpawnImpl(
 		ompWorkbenchWarmRpc,
 		persistentNativeProcess,
 		issueProcessCallerProof,
+		// Under the agent's saved settings, because every reader looks its capabilities up by
+		// those. An agent that is not saved yet is recorded on its next turn.
+		onAcpSession:
+			config.toolType === 'acp' && migrationAgent
+				? (initializeResult, observed) => {
+						recordAcpCapabilities(migrationAgent, initializeResult, observed, sshRemoteUsed?.id);
+					}
+				: undefined,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {

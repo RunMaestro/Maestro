@@ -9,7 +9,7 @@
  * command the agent supplied: the only hints are Maestro's own, from the preset.
  */
 
-import type { InitializeResponse } from '@agentclientprotocol/sdk';
+import type { InitializeResponse, StopReason } from '@agentclientprotocol/sdk';
 import { getAcpPreset, type AcpPreset } from '../../../acp/presets';
 import { getErrorPatterns, matchErrorPattern } from '../../../agentErrorPatterns';
 import { agentNotInstalledMessage, classifyMissingBinary } from '../../../agentInstall';
@@ -19,6 +19,7 @@ import { collapseWhitespace, stripAnsiCodes } from '../../../stringUtils';
 import { asRecord, nonEmptyString } from '../../../typeGuards';
 import type { AgentError } from '../../../types';
 import type { TurnExit, TurnHandle } from '../../run/start-turn';
+import type { TurnTerminal } from '../../streaming/turn-outcome';
 import { ACP_PROTOCOL_VERSION, AcpSetupError } from './client';
 
 /** ACP's JSON-RPC error code for "authentication required". */
@@ -36,6 +37,54 @@ export const ACP_NO_COMMAND_MESSAGE =
 export function acpContextLostNotice(presetId?: unknown): string {
 	const name = getAcpPreset(presetId)?.label ?? 'This ACP agent';
 	return `${name} cannot reopen an earlier conversation, and the process that held this one has closed. This message started a new conversation: the agent does not remember anything above.`;
+}
+
+/**
+ * What a turn's stop reason means. `notice` is set when the user must know that the answer
+ * is not a finished one. The agent sends the reason unchecked, so it can be anything.
+ *
+ * The transcript can show the notice before or after the answer, so it says neither.
+ */
+export function describeAcpStop(
+	stopReason: unknown,
+	turn: { stopRequested: boolean; presetId?: unknown }
+): { terminal: TurnTerminal; notice?: string } {
+	const name = getAcpPreset(turn.presetId)?.label ?? 'The ACP agent';
+	const providerStopReason = plainText(String(stopReason), 60);
+	const known = stopReason as StopReason;
+	switch (known) {
+		case 'end_turn':
+			return { terminal: { status: 'success', providerStopReason } };
+		case 'cancelled':
+			return turn.stopRequested
+				? { terminal: { status: 'cancelled', origin: 'user', providerStopReason } }
+				: {
+						terminal: { status: 'cancelled', origin: 'provider', providerStopReason },
+						notice: `${name} cancelled this turn. Nobody asked it to stop, so its answer can be incomplete.`,
+					};
+		case 'max_tokens':
+			return {
+				terminal: { status: 'incomplete', kind: 'limit', providerStopReason },
+				notice: `${name} stopped because its answer grew too long, so the answer is incomplete. Send "continue" to get the rest.`,
+			};
+		case 'max_turn_requests':
+			return {
+				terminal: { status: 'incomplete', kind: 'limit', providerStopReason },
+				notice: `${name} stopped because it made too many model requests in one turn, so its work is incomplete. Send "continue" to go on.`,
+			};
+		case 'refusal':
+			// ACP: the refused prompt and all that follows it are left out of the next prompt.
+			return {
+				terminal: { status: 'refused', origin: 'provider', providerStopReason },
+				notice: `${name} refused to continue. It will not remember this message or its own reply to it.`,
+			};
+		default:
+			known satisfies never;
+			return {
+				terminal: { status: 'incomplete', kind: 'unknown-stop-reason', providerStopReason },
+				notice: `${name} ended this turn for a reason Maestro does not know ("${providerStopReason}"), so its answer can be incomplete.`,
+			};
+	}
 }
 
 /** What one agent process showed, kept to explain a failure. */
@@ -232,7 +281,7 @@ function isStatedError(error: unknown): boolean {
 }
 
 /** Text from another program, safe to quote on one line. */
-function plainText(text: string, limit = QUOTE_LIMIT): string {
+export function plainText(text: string, limit = QUOTE_LIMIT): string {
 	const visible = stripAnsiCodes(text).replace(/[\p{Cc}\p{Cf}]/gu, ' ');
 	return truncateAtWordBoundary(collapseWhitespace(redactSecrets(visible).text), limit);
 }

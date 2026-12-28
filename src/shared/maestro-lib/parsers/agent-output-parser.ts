@@ -174,6 +174,12 @@ export interface ParsedEvent {
 	toolState?: unknown;
 
 	/**
+	 * This report of a running call differs from the one before it. Set by a parser that
+	 * compares them (`acp`), so a repeat is shown again although it has no output yet.
+	 */
+	toolStateChanged?: boolean;
+
+	/**
 	 * Id of the parent tool call that spawned the subagent producing this event.
 	 * Set on every event a subagent emits (tool_use, text, thinking), and
 	 * references the spawning tool_use id (claude-code's Task tool). Absent for

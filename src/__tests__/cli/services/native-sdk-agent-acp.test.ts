@@ -1,3 +1,4 @@
+import type { StopReason } from '@agentclientprotocol/sdk';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
@@ -69,5 +70,53 @@ describe('a failed acp turn in the CLI', () => {
 			expect.objectContaining({ child: agent }),
 			expect.anything()
 		);
+	});
+});
+
+describe('an acp turn that ends in the CLI', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+
+	it('succeeds with the tokens and the cost of the turn', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.promptUpdates = [
+			{
+				sessionUpdate: 'usage_update',
+				used: 90,
+				size: 1000,
+				cost: { amount: 0.1, currency: 'USD' },
+			},
+			{
+				sessionUpdate: 'usage_update',
+				used: 120,
+				size: 1000,
+				cost: { amount: 0.3, currency: 'USD' },
+			},
+		];
+		agent.promptUsage = { totalTokens: 120, inputTokens: 100, outputTokens: 20 };
+
+		const result = await run(agent);
+		expect(result).toMatchObject({
+			success: true,
+			response: 'NATIVE_OK',
+			usageStats: { inputTokens: 100, outputTokens: 20 },
+		});
+		expect(result.usageStats?.totalCostUsd).toBeCloseTo(0.3);
+	});
+
+	// A script reads the result, so an answer that is not finished must not look finished.
+	it.each<[StopReason, string]>([
+		['max_tokens', 'the answer is incomplete'],
+		['max_turn_requests', 'its work is incomplete'],
+		['refusal', 'refused to continue'],
+		['cancelled', 'cancelled this turn'],
+	])('does not call a turn that ended with %s a success', async (stopReason, words) => {
+		const agent = new FakeAcpAgent(false);
+		agent.stopReason = stopReason;
+
+		await expect(run(agent)).resolves.toMatchObject({
+			success: false,
+			error: expect.stringContaining(words),
+		});
 	});
 });

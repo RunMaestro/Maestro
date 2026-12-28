@@ -57,6 +57,25 @@ ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds
 
 Hermes, Copilot, and Antigravity native transports currently accept text-only prompts; image-bearing turns fail explicitly or use the current transport before submission. No attachment is silently dropped.
 
+## What an `acp` agent sends
+
+The `acp` provider handles every ACP v1 session update (`AcpAgentEventTranslator` in `src/shared/maestro-lib/harness/acp/events.ts`). The other ACP providers keep the older `AcpEventTranslator`.
+
+| The agent sends                              | Maestro shows                                                                 |
+| -------------------------------------------- | ----------------------------------------------------------------------------- |
+| Answer and thought text                      | The answer and the thinking text. A new `messageId` starts a new paragraph    |
+| Image, audio, resource, resource link        | Its name, type and size, as a link when it has an address. Never its raw data |
+| Tool call and its updates                    | One tool card with the whole call: status, input, locations, diff and output  |
+| Plan                                         | The agent task list                                                           |
+| Commands                                     | The slash commands of the agent                                               |
+| Usage and cost                               | The context gauge, tokens and cost. Only new cost counts                      |
+| Mode, config options, session title          | Nothing in the transcript. The live state of the tab keeps them               |
+| Notice, finished or failed compaction        | A notice in the transcript. Maestro does not ask agents for these             |
+| The user's own message, a compaction summary | Nothing                                                                       |
+| Old messages, sent again by `session/load`   | Nothing. State that arrives with them counts                                  |
+
+A turn that ends with `max_tokens`, `max_turn_requests`, `refusal`, an unknown reason, or a cancel that nobody asked for keeps its answer. The desktop adds a notice that says why it stopped. `maestro-cli` returns a failed turn with the same text.
+
 ## Persistent `acp` processes
 
 Some ACP agents can reach a conversation only while the process that holds it runs. So each local `acp` chat tab keeps its process between turns, whether the OMP Workbench is on or off (`persistentNativeProcess` in `handle-spawn.ts`, `WarmAcpSessionManager.ts`). Auto Run, synopsis and forced-parallel turns get a process of their own. An `acp` process never feeds the Workbench, and switching the Workbench off does not close it.

@@ -28,6 +28,7 @@ import {
 	askAcpPermission,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
+import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
 import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
@@ -78,6 +79,8 @@ export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	supportsImagePrompts: boolean;
 	supportsFork: boolean;
 	liveState: OmpLiveSessionState;
+	/** What the open session told outside its answers, across turns. Only an `acp` lease has it. */
+	record?: AcpSessionRecord;
 	/** Started for the OMP Workbench, which shows its events and closes it when switched off. */
 	feedsWorkbench: boolean;
 	/** An `acp` process: it has an idle limit and counts toward {@link ACP_MAX_PROCESSES}. */
@@ -438,6 +441,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			onSessionUpdate: (notification) => {
 				const current = leaseHolder.current;
 				if (!current || current.closed) return;
+				current.record?.observe(notification);
 				this.observeNotification(current, notification);
 				current.activeHandlers?.onNotification(notification);
 			},
@@ -520,6 +524,8 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		if (lease.providerSessionId) {
 			return lease.providerSessionId;
 		}
+		// Before the request: an agent can report its state while it opens the session.
+		if (lease.pooled) lease.record = new AcpSessionRecord(config.agentSessionId);
 		const { sessionId, response } = await openAcpSession(acp, lease.connection, {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
@@ -528,6 +534,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			limitMs: lease.pooled ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		lease.providerSessionId = sessionId;
+		lease.record?.open(sessionId, response);
 
 		const bootstrapped = parseAcpSessionBootstrap(response, lease.provider, lease.supportsFork);
 		lease.liveState = { ...lease.liveState, ...bootstrapped };
@@ -655,6 +662,15 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 				timestamp: now,
 				liveState: { currentModeId: modeId },
 			});
+			return;
+		}
+
+		if (kind === 'session_info_update') {
+			// Left out means unchanged. Null means the agent removed the title.
+			if (update.title !== undefined) {
+				const sessionTitle = asNonEmptyString(update.title);
+				lease.liveState = { ...lease.liveState, sessionTitle };
+			}
 			return;
 		}
 

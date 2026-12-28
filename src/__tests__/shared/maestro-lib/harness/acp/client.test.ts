@@ -171,7 +171,7 @@ describe('shared ACP client steps', () => {
 				translator,
 			})
 		).resolves.toEqual({
-			event: { type: 'acp.result', sessionId: 'acp-session', stopReason, text: 'NATIVE_OK' },
+			events: [{ type: 'acp.result', sessionId: 'acp-session', stopReason, text: 'NATIVE_OK' }],
 			exitCode,
 		});
 	});

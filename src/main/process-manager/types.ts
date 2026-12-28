@@ -4,6 +4,7 @@ import type { IPty } from 'node-pty';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { AgentOutputParser, ParsedEvent } from '../parsers';
 import type { AgentError, CallUsage, SshRemoteConfig } from '../../shared/types';
+import type { AcpObservedSession } from '../../shared/acp/capabilities';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
@@ -192,6 +193,9 @@ export interface ProcessConfig extends BaseProcessConfig {
 	/** Prove to the host which agent such a process runs for. Called once as the process
 	 *  starts; its owner disposes the proof when the process ends. */
 	issueProcessCallerProof?: () => { runTokenFile: string; dispose(): void } | undefined;
+	/** An `acp` turn's session opened, or showed something new. Called with its `initialize`
+	 *  answer and everything the session has shown so far. */
+	onAcpSession?: (initializeResult: unknown, observed: AcpObservedSession) => void;
 	effort?: string;
 	/** An app-server turn on an SSH remote: the launch the spawn handler built
 	 *  beside the exec wrapper, set only when the turn wants app-server. The

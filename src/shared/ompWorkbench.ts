@@ -536,6 +536,8 @@ export interface OmpLiveSessionState {
 	tokensPerSecond?: number;
 	todoPhases?: OmpTodoPhase[];
 	sessionFile?: string;
+	/** The name an ACP agent gave its session. */
+	sessionTitle?: string;
 	currentModeId?: string;
 	availableModes?: OmpLiveModeOption[];
 	availableModels?: OmpLiveModelOption[];

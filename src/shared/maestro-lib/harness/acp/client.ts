@@ -28,7 +28,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { createAwakeClock } from '../../../awakeClock';
 import { asRecord, isRecord, nonEmptyString } from '../../../typeGuards';
-import type { AcpEventTranslator } from './events';
+import type { AcpEventTranslator, AcpTurnEnd } from './events';
 import { acpStdioStream } from './stdio';
 
 export type AcpSdk = typeof import('@agentclientprotocol/sdk');
@@ -208,29 +208,26 @@ export function acpStopReasonExitCode(stopReason: StopReason): number {
 	return stopReason === 'end_turn' || stopReason === 'cancelled' ? 0 : 1;
 }
 
-/** The turn's closing event in the vocabulary `AcpOutputParser` reads. */
-export interface AcpResultEvent {
-	type: 'acp.result';
-	sessionId: string;
-	stopReason: StopReason;
-	text: string;
-}
-
-/** Send one prompt and wait for the turn to end. `translator` holds the text it streamed. */
+/**
+ * Send one prompt and wait for the turn to end. `translator` holds the text it streamed,
+ * and says what the answer means. `stopRequested` is asked once the answer is there.
+ */
 export async function submitAcpPrompt(
 	sdk: AcpSdk,
 	connection: ClientConnection,
-	turn: { sessionId: string; prompt: ContentBlock[]; translator: AcpEventTranslator }
-): Promise<{ event: AcpResultEvent; exitCode: number }> {
+	turn: {
+		sessionId: string;
+		prompt: ContentBlock[];
+		translator: AcpEventTranslator;
+		stopRequested?: () => boolean;
+	}
+): Promise<AcpTurnEnd> {
 	const { sessionId, prompt, translator } = turn;
-	const { stopReason } = await connection.agent.request(sdk.methods.agent.session.prompt, {
+	const response = await connection.agent.request(sdk.methods.agent.session.prompt, {
 		sessionId,
 		prompt,
 	});
-	return {
-		event: { type: 'acp.result', sessionId, stopReason, text: translator.finalText },
-		exitCode: acpStopReasonExitCode(stopReason),
-	};
+	return translator.finish(sessionId, response, turn.stopRequested?.() ?? false);
 }
 
 /**
