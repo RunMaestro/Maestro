@@ -63,12 +63,15 @@ type DownloadKind = 'update' | 'rollback';
 interface UpdateCheckModalProps {
 	theme: Theme;
 	onClose: () => void;
+	/** When true, renders docked inline inside the left sidebar rail above SidebarActions. */
+	docked?: boolean;
 }
 
-export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
+export function UpdateCheckModal({ theme, onClose, docked = false }: UpdateCheckModalProps) {
 	const [loading, setLoading] = useState(true);
 	const [result, setResult] = useState<UpdateCheckResult | null>(null);
 	const [expandedReleases, setExpandedReleases] = useState<Set<string>>(new Set());
+	const [showOlderReleases, setShowOlderReleases] = useState(false);
 
 	const { registerLayer, unregisterLayer, updateLayerHandler } = useLayerStack();
 	const onCloseRef = useRef(onClose);
@@ -226,6 +229,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			} else {
 				setExpandedReleases(new Set());
 			}
+			setShowOlderReleases(false);
 		} catch (error) {
 			setResult({
 				currentVersion: __APP_VERSION__,
@@ -584,7 +588,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	// Compact header with refresh and close buttons
 	const customHeader = (
 		<div
-			className="px-3 py-2 border-b flex items-center justify-between shrink-0"
+			className="px-2.5 py-2 border-b flex items-center justify-between shrink-0"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<div className="flex items-center gap-1.5 min-w-0">
@@ -615,106 +619,112 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		</div>
 	);
 
-	return (
+	const latestRelease = result?.releases?.[0] ?? null;
+	const olderReleases = result?.releases ? result.releases.slice(1) : [];
+	const visibleReleases = latestRelease
+		? showOlderReleases
+			? result!.releases
+			: [latestRelease]
+		: [];
+
+	const cardContent = (
 		<div
-			role="dialog"
-			aria-modal="false"
-			aria-label="Check for Updates or Rollback"
-			className="fixed bottom-3 left-3 z-[9999]"
-			data-testid="update-check-floating-card"
+			className={
+				docked
+					? 'w-full border-t flex flex-col max-h-[340px] overflow-hidden'
+					: 'w-[280px] max-w-[calc(100vw-24px)] max-h-[380px] rounded-lg border shadow-2xl overflow-hidden flex flex-col'
+			}
+			style={{
+				backgroundColor: theme.colors.bgSidebar,
+				borderColor: theme.colors.border,
+			}}
 		>
-			<div
-				className="w-[320px] max-w-[calc(100vw-24px)] max-h-[420px] rounded-lg border shadow-2xl overflow-hidden flex flex-col"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-			>
-				{customHeader}
-				<div className="p-3 space-y-2.5 overflow-y-auto scrollbar-thin">
-					{loading ? (
-						<div className="flex flex-col items-center justify-center py-4 gap-2">
-							<Spinner size={20} color={theme.colors.accent} />
-							<span className="text-xs" style={{ color: theme.colors.textDim }}>
-								Checking for updates...
-							</span>
-						</div>
-					) : result?.error ? (
-						<div className="flex flex-col items-center justify-center py-4 gap-2">
-							<AlertCircle className="w-5 h-5" style={{ color: theme.colors.error }} />
-							<span className="text-xs text-center" style={{ color: theme.colors.textDim }}>
-								{result.error}
-							</span>
-							<button
-								onClick={() => openUrl(result.releasesUrl)}
-								className="flex items-center gap-1.5 text-xs hover:underline"
-								style={{ color: theme.colors.accent }}
-							>
-								Check releases manually
-								<ExternalLink className="w-3 h-3" />
-							</button>
-						</div>
-					) : result?.updateAvailable ? (
-						<>
-							{/* Update Available Banner */}
-							<div
-								className="p-2.5 rounded-md border"
-								style={{
-									backgroundColor: `${theme.colors.warning}15`,
-									borderColor: theme.colors.warning,
-								}}
-							>
-								<div className="flex items-start gap-2">
-									<Download
-										className="w-4 h-4 mt-0.5 shrink-0"
-										style={{ color: theme.colors.warning }}
-									/>
-									<div className="flex-1 min-w-0">
-										<div className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-											Update Available!
-										</div>
-										<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-											You are{' '}
-											<span className="font-bold" style={{ color: theme.colors.warning }}>
-												{result.versionsBehind} version{result.versionsBehind !== 1 ? 's' : ''}
-											</span>{' '}
-											behind the latest release.
-										</div>
-										<div
-											className="text-2xs font-mono mt-0.5 truncate"
-											style={{ color: theme.colors.textDim }}
-										>
-											Current: v{result.currentVersion} → Latest: v{result.latestVersion}
-										</div>
-										{resumableCount > 0 && (
-											<div
-												className="flex items-center gap-1 text-2xs mt-1.5"
-												style={{ color: theme.colors.success }}
-												data-testid="update-autorun-resume-note"
-											>
-												<Play className="w-3 h-3 shrink-0" />
-												<span>
-													No need to wait: your{' '}
-													{resumableCount === 1 ? 'Auto Run' : `${resumableCount} Auto Runs`} will
-													pick up where {resumableCount === 1 ? 'it' : 'they'} left off after the
-													update.
-												</span>
-											</div>
-										)}
+			{customHeader}
+			<div className="p-2.5 space-y-2 overflow-y-auto scrollbar-thin">
+				{loading ? (
+					<div className="flex flex-col items-center justify-center py-3 gap-1.5">
+						<Spinner size={18} color={theme.colors.accent} />
+						<span className="text-xs" style={{ color: theme.colors.textDim }}>
+							Checking for updates...
+						</span>
+					</div>
+				) : result?.error ? (
+					<div className="flex flex-col items-center justify-center py-3 gap-1.5">
+						<AlertCircle className="w-5 h-5" style={{ color: theme.colors.error }} />
+						<span className="text-xs text-center" style={{ color: theme.colors.textDim }}>
+							{result.error}
+						</span>
+						<button
+							onClick={() => openUrl(result.releasesUrl)}
+							className="flex items-center gap-1.5 text-xs hover:underline"
+							style={{ color: theme.colors.accent }}
+						>
+							Check releases manually
+							<ExternalLink className="w-3 h-3" />
+						</button>
+					</div>
+				) : result?.updateAvailable ? (
+					<>
+						{/* Update Available Banner */}
+						<div
+							className="p-2 rounded-md border"
+							style={{
+								backgroundColor: `${theme.colors.warning}15`,
+								borderColor: theme.colors.warning,
+							}}
+						>
+							<div className="flex items-start gap-2">
+								<Download
+									className="w-3.5 h-3.5 mt-0.5 shrink-0"
+									style={{ color: theme.colors.warning }}
+								/>
+								<div className="flex-1 min-w-0">
+									<div className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
+										Update Available!
 									</div>
+									<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
+										You are{' '}
+										<span className="font-bold" style={{ color: theme.colors.warning }}>
+											{result.versionsBehind} version{result.versionsBehind !== 1 ? 's' : ''}
+										</span>{' '}
+										behind the latest release.
+									</div>
+									<div
+										className="text-2xs font-mono mt-0.5 truncate"
+										style={{ color: theme.colors.textDim }}
+									>
+										Current: v{result.currentVersion} → Latest: v{result.latestVersion}
+									</div>
+									{resumableCount > 0 && (
+										<div
+											className="flex items-center gap-1 text-2xs mt-1.5"
+											style={{ color: theme.colors.success }}
+											data-testid="update-autorun-resume-note"
+										>
+											<Play className="w-3 h-3 shrink-0" />
+											<span>
+												No need to wait: your{' '}
+												{resumableCount === 1 ? 'Auto Run' : `${resumableCount} Auto Runs`} will
+												pick up where {resumableCount === 1 ? 'it' : 'they'} left off after the
+												update.
+											</span>
+										</div>
+									)}
 								</div>
 							</div>
+						</div>
 
-							{/* Release Notes */}
+						{/* Release Notes (latest release only by default) */}
+						{visibleReleases.length > 0 && (
 							<div>
 								<div
-									className="text-2xs font-bold uppercase tracking-wider mb-1.5"
+									className="text-2xs font-bold uppercase tracking-wider mb-1"
 									style={{ color: theme.colors.textDim }}
 								>
 									Release Notes
 								</div>
-								<div className="space-y-1 max-h-28 overflow-y-auto scrollbar-thin pr-0.5">
-									{result.releases.map((release) => (
+								<div className="space-y-1">
+									{visibleReleases.map((release) => (
 										<UpdateReleaseCard
 											key={release.tag_name}
 											theme={theme}
@@ -724,192 +734,218 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 										/>
 									))}
 								</div>
-							</div>
-
-							{renderDownloadError('update')}
-							{renderDownloadProgress('update', 'Downloading update...')}
-
-							{/* Action Buttons */}
-							<div className="space-y-1">
-								{isUpdateDownloaded ? (
-									renderRestartControls('Restart to Update')
-								) : !result.assetsReady ? (
-									/* Assets not yet available - show building message */
-									<div
-										className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											color: theme.colors.textDim,
-										}}
-									>
-										<Spinner size={14} />
-										Binaries are still building...
-									</div>
-								) : (
+								{olderReleases.length > 0 && (
 									<button
-										onClick={handleDownloadUpdate}
-										disabled={isDownloading}
-										className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-md font-bold text-xs transition-colors hover:opacity-90 disabled:opacity-50"
-										style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+										type="button"
+										onClick={() => setShowOlderReleases((v) => !v)}
+										className="mt-1 text-2xs hover:underline"
+										style={{ color: theme.colors.textDim }}
+										data-testid="toggle-older-releases-btn"
 									>
-										{isDownloading ? (
-											<>
-												<Spinner size={14} />
-												Downloading...
-											</>
-										) : (
-											<>
-												<Download className="w-3.5 h-3.5" />
-												Download and Install Update
-											</>
-										)}
+										{showOlderReleases
+											? 'Hide older releases'
+											: `Show ${olderReleases.length} older release${olderReleases.length !== 1 ? 's' : ''}`}
 									</button>
-								)}
-
-								{/* Fallback link */}
-								<button
-									onClick={() => openUrl(result.releasesUrl)}
-									className="w-full flex items-center justify-center gap-1.5 py-1 rounded text-2xs transition-colors hover:bg-white/5"
-									style={{ color: theme.colors.textDim }}
-								>
-									{result.assetsReady
-										? 'Or download manually from GitHub'
-										: 'Check release page for updates'}
-									<ExternalLink className="w-2.5 h-2.5" />
-								</button>
-							</div>
-						</>
-					) : (
-						<div className="flex flex-col items-center justify-center py-4 gap-2">
-							<CheckCircle2 className="w-8 h-8" style={{ color: theme.colors.success }} />
-							<div className="text-center">
-								<div className="text-xs font-bold mb-0.5" style={{ color: theme.colors.textMain }}>
-									You're up to date!
-								</div>
-								<div className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
-									Maestro v{result?.currentVersion || __APP_VERSION__}
-								</div>
-							</div>
-							<button
-								onClick={() =>
-									openUrl(result?.releasesUrl || 'https://github.com/RunMaestro/Maestro/releases')
-								}
-								className="flex items-center gap-1.5 text-2xs hover:underline"
-								style={{ color: theme.colors.accent }}
-							>
-								View all releases
-								<ExternalLink className="w-2.5 h-2.5" />
-							</button>
-						</div>
-					)}
-
-					{/* Rollback: earlier releases, folded away until asked for */}
-					<div className="border-t pt-2.5" style={{ borderColor: theme.colors.border }}>
-						<button
-							onClick={() => setRollbackOpen((open) => !open)}
-							aria-expanded={showRollback}
-							disabled={activeDownloadKind === 'rollback' && (isDownloading || isDownloaded)}
-							className="w-full flex items-center gap-1.5 text-left text-xs font-bold disabled:cursor-default"
-							style={{ color: theme.colors.textMain }}
-						>
-							{showRollback ? (
-								<ChevronDown
-									className="w-3.5 h-3.5 shrink-0"
-									style={{ color: theme.colors.textDim }}
-								/>
-							) : (
-								<ChevronRight
-									className="w-3.5 h-3.5 shrink-0"
-									style={{ color: theme.colors.textDim }}
-								/>
-							)}
-							<History className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
-							<span className="truncate">Roll back to an earlier version</span>
-						</button>
-						{showRollback && (
-							<div className="space-y-2.5 mt-2">
-								<UpdateRollbackPanel
-									theme={theme}
-									loading={rollbackLoading}
-									result={rollbackResult}
-									activeTag={activeDownloadKind === 'rollback' ? activeDownloadTag : null}
-									downloading={isDownloading}
-									onRollback={handleRollback}
-								/>
-								{renderDownloadError('rollback')}
-								{renderDownloadProgress(
-									'rollback',
-									`Downloading ${activeDownloadTag ?? 'release'}...`
-								)}
-								{isRollbackDownloaded && (
-									<div className="space-y-1.5">
-										{renderRestartControls(
-											`Restart to Roll Back to ${activeDownloadTag ?? 'This Version'}`
-										)}
-										<div className="text-2xs text-center" style={{ color: theme.colors.textDim }}>
-											{activeDownloadTag} is downloaded and installs the next time Maestro restarts
-											or quits.
-										</div>
-									</div>
 								)}
 							</div>
 						)}
-					</div>
 
-					{/* Beta Opt-in Toggle */}
-					<div className="pt-2 border-t" style={{ borderColor: theme.colors.border }}>
-						<label
-							className="flex items-center gap-2 p-2 rounded-md border cursor-pointer transition-colors hover:bg-white/5"
+						{renderDownloadError('update')}
+						{renderDownloadProgress('update', 'Downloading update...')}
+
+						{/* Action Buttons */}
+						<div className="space-y-1">
+							{isUpdateDownloaded ? (
+								renderRestartControls('Restart to Update')
+							) : !result.assetsReady ? (
+								/* Assets not yet available - show building message */
+								<div
+									className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md text-xs"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Spinner size={14} />
+									Binaries are still building...
+								</div>
+							) : (
+								<button
+									onClick={handleDownloadUpdate}
+									disabled={isDownloading}
+									className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md font-bold text-xs transition-colors hover:opacity-90 disabled:opacity-50"
+									style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								>
+									{isDownloading ? (
+										<>
+											<Spinner size={14} />
+											Downloading...
+										</>
+									) : (
+										<>
+											<Download className="w-3.5 h-3.5" />
+											Download and Install Update
+										</>
+									)}
+								</button>
+							)}
+
+							{/* Fallback link */}
+							<button
+								onClick={() => openUrl(result.releasesUrl)}
+								className="w-full flex items-center justify-center gap-1.5 py-0.5 rounded text-2xs transition-colors hover:bg-white/5"
+								style={{ color: theme.colors.textDim }}
+							>
+								{result.assetsReady
+									? 'Or download manually from GitHub'
+									: 'Check release page for updates'}
+								<ExternalLink className="w-2.5 h-2.5" />
+							</button>
+						</div>
+					</>
+				) : (
+					<div className="flex flex-col items-center justify-center py-3 gap-1.5">
+						<CheckCircle2 className="w-7 h-7" style={{ color: theme.colors.success }} />
+						<div className="text-center">
+							<div className="text-xs font-bold mb-0.5" style={{ color: theme.colors.textMain }}>
+								You're up to date!
+							</div>
+							<div className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
+								Maestro v{result?.currentVersion || __APP_VERSION__}
+							</div>
+						</div>
+						<button
+							onClick={() =>
+								openUrl(result?.releasesUrl || 'https://github.com/RunMaestro/Maestro/releases')
+							}
+							className="flex items-center gap-1.5 text-2xs hover:underline"
+							style={{ color: theme.colors.accent }}
+						>
+							View all releases
+							<ExternalLink className="w-2.5 h-2.5" />
+						</button>
+					</div>
+				)}
+
+				{/* Rollback: earlier releases, folded away until asked for */}
+				<div className="border-t pt-2" style={{ borderColor: theme.colors.border }}>
+					<button
+						onClick={() => setRollbackOpen((open) => !open)}
+						aria-expanded={showRollback}
+						disabled={activeDownloadKind === 'rollback' && (isDownloading || isDownloaded)}
+						className="w-full flex items-center gap-1.5 text-left text-xs font-medium disabled:cursor-default"
+						style={{ color: theme.colors.textMain }}
+					>
+						{showRollback ? (
+							<ChevronDown
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.textDim }}
+							/>
+						) : (
+							<ChevronRight
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.textDim }}
+							/>
+						)}
+						<History className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
+						<span className="truncate">Roll back to an earlier version</span>
+					</button>
+					{showRollback && (
+						<div className="space-y-2 mt-2">
+							<UpdateRollbackPanel
+								theme={theme}
+								loading={rollbackLoading}
+								result={rollbackResult}
+								activeTag={activeDownloadKind === 'rollback' ? activeDownloadTag : null}
+								downloading={isDownloading}
+								onRollback={handleRollback}
+							/>
+							{renderDownloadError('rollback')}
+							{renderDownloadProgress(
+								'rollback',
+								`Downloading ${activeDownloadTag ?? 'release'}...`
+							)}
+							{isRollbackDownloaded && (
+								<div className="space-y-1.5">
+									{renderRestartControls(
+										`Restart to Roll Back to ${activeDownloadTag ?? 'This Version'}`
+									)}
+									<div className="text-2xs text-center" style={{ color: theme.colors.textDim }}>
+										{activeDownloadTag} is downloaded and installs the next time Maestro restarts or
+										quits.
+									</div>
+								</div>
+							)}
+						</div>
+					)}
+				</div>
+
+				{/* Compact Beta Opt-in Toggle */}
+				<div className="pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+					<label className="flex items-center gap-2 py-0.5 cursor-pointer">
+						<div
+							className="relative flex items-center justify-center w-3.5 h-3.5 rounded border transition-colors shrink-0"
 							style={{
 								borderColor: enableBetaUpdates ? theme.colors.accent : theme.colors.border,
-								backgroundColor: enableBetaUpdates
-									? `${theme.colors.accent}10`
-									: theme.colors.bgMain,
+								backgroundColor: enableBetaUpdates ? theme.colors.accent : 'transparent',
 							}}
 						>
-							<div
-								className="relative flex items-center justify-center w-4 h-4 rounded border-2 transition-colors shrink-0"
-								style={{
-									borderColor: enableBetaUpdates ? theme.colors.accent : theme.colors.border,
-									backgroundColor: enableBetaUpdates ? theme.colors.accent : 'transparent',
-								}}
-							>
-								{enableBetaUpdates && (
-									<svg
-										className="w-2.5 h-2.5"
-										viewBox="0 0 12 12"
-										fill="none"
-										stroke={theme.colors.bgMain}
-										strokeWidth="2"
-										strokeLinecap="round"
-										strokeLinejoin="round"
-									>
-										<path d="M2 6l3 3 5-6" />
-									</svg>
-								)}
-								<input
-									type="checkbox"
-									checked={enableBetaUpdates}
-									onChange={(e) => setEnableBetaUpdates(e.target.checked)}
-									className="absolute inset-0 opacity-0 cursor-pointer"
-								/>
-							</div>
-							<FlaskConical
-								className="w-3.5 h-3.5 shrink-0"
-								style={{ color: enableBetaUpdates ? theme.colors.accent : theme.colors.textDim }}
+							{enableBetaUpdates && (
+								<svg
+									className="w-2.5 h-2.5"
+									viewBox="0 0 12 12"
+									fill="none"
+									stroke={theme.colors.bgMain}
+									strokeWidth="2"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+								>
+									<path d="M2 6l3 3 5-6" />
+								</svg>
+							)}
+							<input
+								type="checkbox"
+								checked={enableBetaUpdates}
+								onChange={(e) => setEnableBetaUpdates(e.target.checked)}
+								className="absolute inset-0 opacity-0 cursor-pointer"
 							/>
-							<div className="flex-1 min-w-0">
-								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-									Include pre-release updates
-								</div>
-								<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-									Beta and release candidate versions
-								</div>
-							</div>
-						</label>
-					</div>
+						</div>
+						<FlaskConical
+							className="w-3 h-3 shrink-0"
+							style={{ color: enableBetaUpdates ? theme.colors.accent : theme.colors.textDim }}
+						/>
+						<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
+							Include pre-release updates
+						</span>
+					</label>
 				</div>
 			</div>
+		</div>
+	);
+
+	if (docked) {
+		return (
+			<div
+				role="dialog"
+				aria-modal="false"
+				aria-label="Check for Updates or Rollback"
+				className="w-full shrink-0"
+				data-testid="update-check-docked-panel"
+			>
+				{cardContent}
+			</div>
+		);
+	}
+
+	return (
+		<div
+			role="dialog"
+			aria-modal="false"
+			aria-label="Check for Updates or Rollback"
+			className="fixed bottom-3 left-3 z-[9999]"
+			data-testid="update-check-floating-card"
+		>
+			{cardContent}
 		</div>
 	);
 }

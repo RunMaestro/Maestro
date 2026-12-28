@@ -60,7 +60,8 @@ import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { UpdateCheckModal } from '../UpdateCheckModal';
 import { SessionContextMenu } from './SessionContextMenu';
 import {
 	buildGroupWindowMoveTargets,
@@ -287,6 +288,7 @@ function SessionListInner(props: SessionListProps) {
 	const groups = useSessionStore((s) => s.groups);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const updateCheckModalOpen = useModalStore(selectModalOpen('updateCheck'));
 	const activeFocus = useUIStore((s) => s.activeFocus);
 	const selectedSidebarIndex = useUIStore((s) => s.selectedSidebarIndex);
 	// Keyboard cursor when it lands on a Starred / Group Chat row (the non-agent
@@ -2530,6 +2532,15 @@ function SessionListInner(props: SessionListProps) {
 					stuckOutageSignature={stuckOutageSignature}
 					showInitials={showLeftPanelCollapsedInitials}
 					worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
+				/>
+			)}
+
+			{/* DOCKED UPDATE CHECK PANEL INSIDE LEFT RAIL */}
+			{leftSidebarOpen && updateCheckModalOpen && (
+				<UpdateCheckModal
+					theme={theme}
+					docked
+					onClose={() => getModalActions().setUpdateCheckModalOpen(false)}
 				/>
 			)}
 

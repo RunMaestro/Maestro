@@ -16,6 +16,7 @@ import { AboutModal } from '../AboutModal';
 import { FeedbackModal } from '../FeedbackModal';
 import { ShortcutsHelpModal } from '../ShortcutsHelpModal';
 import { UpdateCheckModal } from '../UpdateCheckModal';
+import { useUIStore } from '../../stores/uiStore';
 import { getModalActions } from '../../stores/modalStore';
 
 // Lazy-loaded heavy modals (rarely used, loaded on-demand)
@@ -136,6 +137,9 @@ export const AppInfoModals = memo(function AppInfoModals({
 	agentRunDashboardOpen,
 	onCloseAgentRunDashboard,
 }: AppInfoModalsProps) {
+	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
+	const showFloatingUpdateCheck = updateCheckModalOpen && (!leftSidebarOpen || leftSidebarHidden);
 	return (
 		<>
 			{/* --- SHORTCUTS HELP MODAL --- */}
@@ -180,8 +184,10 @@ export const AppInfoModals = memo(function AppInfoModals({
 				/>
 			)}
 
-			{/* --- UPDATE CHECK MODAL --- */}
-			{updateCheckModalOpen && <UpdateCheckModal theme={theme} onClose={onCloseUpdateCheckModal} />}
+			{/* --- UPDATE CHECK FLOATING FALLBACK (docked in left rail when sidebar is expanded) --- */}
+			{showFloatingUpdateCheck && (
+				<UpdateCheckModal theme={theme} onClose={onCloseUpdateCheckModal} />
+			)}
 
 			{/* --- PROCESS MONITOR (lazy-loaded) --- */}
 			{processMonitorOpen && (

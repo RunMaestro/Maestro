@@ -735,7 +735,7 @@ describe('UpdateCheckModal', () => {
 	// =============================================================================
 
 	describe('multiple releases', () => {
-		it('shows all releases', async () => {
+		it('shows only the latest release by default and reveals older releases on demand', async () => {
 			(window.maestro as any).updates.check.mockResolvedValue(
 				createMockUpdateResult({
 					versionsBehind: 3,
@@ -751,9 +751,21 @@ describe('UpdateCheckModal', () => {
 
 			await waitFor(() => {
 				expect(screen.getByText('v1.3.0')).toBeInTheDocument();
-				expect(screen.getByText('v1.2.0')).toBeInTheDocument();
-				expect(screen.getByText('v1.1.0')).toBeInTheDocument();
 			});
+			expect(screen.queryByText('v1.2.0')).not.toBeInTheDocument();
+			expect(screen.queryByText('v1.1.0')).not.toBeInTheDocument();
+
+			fireEvent.click(screen.getByTestId('toggle-older-releases-btn'));
+
+			expect(screen.getByText('v1.2.0')).toBeInTheDocument();
+			expect(screen.getByText('v1.1.0')).toBeInTheDocument();
+		});
+
+		it('renders docked inside the left rail when docked prop is true', async () => {
+			render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} docked />);
+
+			expect(screen.getByTestId('update-check-docked-panel')).toBeInTheDocument();
+			expect(screen.queryByTestId('update-check-floating-card')).not.toBeInTheDocument();
 		});
 
 		it('keeps all releases collapsed when multiple', async () => {

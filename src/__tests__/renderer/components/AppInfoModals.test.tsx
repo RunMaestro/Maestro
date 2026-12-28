@@ -130,10 +130,17 @@ describe('AppInfoModals', () => {
 		expect(screen.getByTestId('about-modal')).toBeInTheDocument();
 	});
 
-	it('renders UpdateCheckModal when updateCheckModalOpen is true', () => {
-		render(<AppInfoModals {...defaultProps} updateCheckModalOpen={true} />);
+	it('renders UpdateCheckModal floating fallback only when left sidebar is collapsed or hidden', async () => {
+		const { useUIStore } = await import('../../../renderer/stores/uiStore');
+		useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false });
+		const { rerender } = render(<AppInfoModals {...defaultProps} updateCheckModalOpen={true} />);
+		expect(screen.queryByTestId('update-check-modal')).not.toBeInTheDocument();
 
+		useUIStore.setState({ leftSidebarOpen: false, leftSidebarHidden: false });
+		rerender(<AppInfoModals {...defaultProps} updateCheckModalOpen={true} />);
 		expect(screen.getByTestId('update-check-modal')).toBeInTheDocument();
+
+		useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false });
 	});
 
 	it('renders ProcessMonitor when processMonitorOpen is true', async () => {
