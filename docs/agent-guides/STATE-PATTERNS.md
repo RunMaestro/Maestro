@@ -792,7 +792,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Starring a tab (the one write):** `setTabStarred()` in `src/renderer/services/tabStar.ts`; `starHostedTab()` in `src/renderer/services/hostedTurns.ts`
 - **Forcing a tracked sessions flush from outside App's hook tree:** `flushSessionPersistenceNow()`, `registerSessionPersistenceFlush()`, `flushBatchedOutputNow()`, `registerBatchedOutputFlush()` in `src/renderer/services/sessionPersistenceFlush.ts`
 - **Confirming a quit from the renderer:** `saveSessionsAndConfirmQuit()` in `src/renderer/services/confirmQuit.ts` (never `window.maestro.app.confirmQuit()` directly)
-- **Which tab a Quick Chat message goes to:** `decideRoute()`, `parseRouteAnswer()` in `src/shared/quickChatRouting.ts`; `routeQuickChatMessage()`, `reopenClosedConversation()` in `src/renderer/services/quickChatRouter.ts`
+- **Which tab a Quick Chat message goes to:** `createQuickChatRouter()` in `src/shared/maestro-lib/quick-chat/route.ts`, `conversationsFromHistory()` in `src/shared/maestro-lib/quick-chat/conversations.ts`; bound by `routeQuickChatMessage()`, `reopenClosedConversation()` in `src/renderer/services/quickChatRouter.ts`
 - **Naming a tab from the user's message:** `requestTabAutoName()`, `collectNamingPrompt()`, `requestWizardTabAutoName()`, `queuedItemNamingText()` in `src/renderer/services/tabAutoNaming.ts`
 - **Closing a tab while the unread filter is on:** `closeTab()`'s third argument is an OVERRIDE; omit it and `src/renderer/utils/tabHelpers/index.ts` reads `uiStore.showUnreadOnly`
 - **An AI tab's turn state at rest (a stored or saved record):** `withRestingTurnState()`, `withRestingTurnStates()`, `withRestingAiTabs()` in `src/shared/aiTabTurnState.ts`

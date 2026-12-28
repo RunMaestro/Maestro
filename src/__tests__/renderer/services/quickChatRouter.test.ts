@@ -18,12 +18,14 @@ import {
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
-	ROUTE_MODEL_TIMEOUT_MS,
 	reopenClosedConversation,
 	resetQuickChatRouterForTests,
 	routeQuickChatMessage,
-	type RouteContext,
 } from '../../../renderer/services/quickChatRouter';
+import {
+	QUICK_CHAT_MODEL_TIMEOUT_MS,
+	type QuickChatRouteContext,
+} from '../../../shared/maestro-lib/quick-chat/route';
 import type { AITab, LogEntry, Session } from '../../../renderer/types';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { SessionResumeRefusedError } from '../../../renderer/services/resumableSession';
@@ -66,7 +68,7 @@ const nativeBinding = {
 	cwd: '/test/project',
 } as const satisfies NativeSessionBinding;
 
-const noChat: RouteContext = { currentTabId: null, ownedTabIds: new Set() };
+const noChat: QuickChatRouteContext = { currentTabId: null, ownedTabIds: new Set() };
 
 /** One USER history entry of a past conversation. */
 function entry(agentSessionId: string | undefined, summary: string, patch = {}) {
@@ -506,7 +508,7 @@ describe('routeQuickChatMessage', () => {
 	});
 
 	describe('a close call', () => {
-		const inAmazonChat: RouteContext = { currentTabId: 'amazon', ownedTabIds: new Set() };
+		const inAmazonChat: QuickChatRouteContext = { currentTabId: 'amazon', ownedTabIds: new Set() };
 
 		it('asks a cheap, tool-less model with a deadline', async () => {
 			groomContext.mockResolvedValue('1');
@@ -523,7 +525,7 @@ describe('routeQuickChatMessage', () => {
 				cheapTurn: true,
 				readOnly: true,
 				disableTools: true,
-				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				timeoutMs: QUICK_CHAT_MODEL_TIMEOUT_MS,
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			});

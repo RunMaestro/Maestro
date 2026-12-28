@@ -38,7 +38,7 @@ It is not:
 | `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a line break, a `%NAME%` pair or `^`; for the prompt, only when the provider cannot read it from stdin). See [Windows](#windows). |
 | `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                         |
 
-What each provider supports in maestro-lib `0.10.0`:
+What each provider supports in maestro-lib `0.11.0`:
 
 | Agent id        | Name            | Runs a turn | Resume | Read-only |
 | --------------- | --------------- | ----------- | ------ | --------- |
@@ -444,6 +444,7 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Auto Run:** the playbook and goal engines the CLI and the runtime share. See `Plans/maestro-tui-autorun-engine.md`.
 - **Group chat and consults:** the group chat engine, its storage, and the cross-agent consult service.
 - **After a turn (since `0.9.0`):** Auto Drive's loop, decision and filters (`createAutoDriver`, `evaluateAutoDrive`, `createAutoDriveFilters`) and the check for a step the model declined (`checkReplyForRefusal`). Your host lends the models (`HelperModels`, `RefusalCheckModel`).
+- **Quick Chat routing (since `0.11.0`):** `createQuickChatRouter` picks the conversation a message belongs in: an open tab, a past conversation, or a new one. Your host lends the reads and the model (`QuickChatRouterHost`), and reopens the conversation and sends the message itself.
 - **Automatic retries (since `0.10.0`):** `createRetryEngine` holds a failed turn and sends it again: provider outages, a lost link, a full context (compact, then resend) and a refusal (ask the Refusal model). Your host lends the queue, the tabs and the send (`RetryHost`). `decideRefusalSideStep` says whether a refused message can be asked again, and with what.
 - **Auto Drive on a headless runtime (since `0.10.0`):** a runtime made with `mode: 'host'` answers finished turns itself when its settings hold `hostAutoDriveEnabled: true`. It is off by default. `runtime.autoDrives()` reads the state, and `HelperModels` for a host with no model engine is `createRuntimeHelperModels`, which asks providers only.
 - **Turn routing (since `0.9.0`):** `createTurnRouter` decides how much model and effort a turn needs, on routers your host supplies (`TurnRouterHost`), inside a hard timeout.

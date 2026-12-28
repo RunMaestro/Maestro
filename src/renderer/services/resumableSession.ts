@@ -21,7 +21,7 @@ import {
 import { normalizeMessagePins, type MessagePin } from '../../shared/messagePins';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { sessionOriginStoreFor } from '../../shared/sessionOriginStore';
-import type { AITab, LogEntry, Session, ToolType, UsageStats } from '../types';
+import type { LogEntry, Session, ToolType, UsageStats } from '../types';
 import { isSessionIdLabel } from '../utils/tabHelpers';
 import {
 	TRANSCRIPT_RESUME_READ_LIMIT,
@@ -31,7 +31,11 @@ import {
 } from '../utils/transcriptMessages';
 import { logger } from '../utils/logger';
 
-export { matchesNativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
+export {
+	liveTabBinding,
+	matchesNativeSessionBinding,
+	requiresNativeOwnership,
+} from '../../shared/maestro-lib/agents/providerSwap';
 
 export interface LoadResumableSessionOptions {
 	/** Maestro owner whose selected account/host the main process must resolve. */
@@ -143,42 +147,6 @@ export function describeSelectionChange(previousKey: string, session: Session): 
 	const otherVars = changedVars.filter((name) => name !== accountVar);
 	if (otherVars.length) changes.add(`environment (${otherVars.join(', ')})`);
 	return changes.size ? [...changes].join(', ') : 'settings';
-}
-
-/**
- * Whether continuing a conversation must prove who owns its native session
- * (account, host, cwd), not only that its tab is still open. Grok always must;
- * any provider must once a binding has been observed for the conversation.
- *
- * An unscoped conversation follows its tab the way the composer does, even
- * after the agent's settings change: account rebalancing rewrites
- * `CLAUDE_CONFIG_DIR` between turns, and the next message still belongs there.
- */
-export function requiresNativeOwnership(
-	toolType: ToolType,
-	binding: NativeSessionBinding | null | undefined
-): boolean {
-	return toolType === 'grok' || binding !== undefined;
-}
-
-/**
- * The ownership record an open tab can be held to, or undefined when it has none.
- *
- * Provider translation stamps the tab it moves with `unknown`: nobody observed
- * which account owns the new native session. Only Grok turns ever replace that
- * with a bound record, and `matchesNativeSessionBinding` never accepts an
- * unknown one, even against itself. So for any other provider the stamp would
- * refuse the tab for good. It proves nothing, and the tab is followed the way an
- * unscoped one is.
- *
- * For a LIVE tab only. An unknown record on a History entry still refuses.
- */
-export function liveTabBinding(
-	session: Pick<Session, 'toolType'>,
-	tab: Pick<AITab, 'nativeSessionBinding'> | undefined
-): NativeSessionBinding | undefined {
-	const binding = tab?.nativeSessionBinding;
-	return session.toolType !== 'grok' && binding?.state === 'unknown' ? undefined : binding;
 }
 
 /**

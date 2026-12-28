@@ -356,6 +356,10 @@ export * from './refusal/side-step';
 export * from './resilience/outage';
 export * from './resilience/retry-engine';
 
+// Which conversation a Quick Chat message belongs in
+export * from './quick-chat/conversations';
+export * from './quick-chat/route';
+
 // How much model a turn needs
 export * from './routing/route-turn';
 
