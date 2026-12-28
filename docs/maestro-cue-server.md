@@ -336,9 +336,9 @@ docker run --rm --ulimit core=0 --env-file maestro.env \
 docker compose run --rm maestro-cue cue engine check
 ```
 
-- **Secrets in Compose files.** `docker compose run` starts a one-off container with the service's `env_file`, volumes, secrets and `ulimits`, so the check sees the secrets mounted in `/run/secrets` as the engine does. It publishes no ports and gets a name of its own, so it also runs while the engine is up. A plain `docker run` on a Compose install sees none of those files and reports them as missing.
+- **Secrets in Compose files.** `docker compose run` starts a one-off container with the service's `env_file`, volumes, secrets and `ulimits`, so the check sees the secrets mounted in `/run/secrets` as the engine does. It publishes no ports and gets a name of its own, so it also runs while the engine is up. A plain `docker run` on a Compose install does not see those files. It reports a secret that an agent or a webhook needs as missing, unless `maestro.env` also sets the name: then the check uses that value and says nothing about the file. It does not report a missing `GH_TOKEN` or `GITHUB_TOKEN` for GitHub triggers. Use `docker compose run` to check the mounted files.
 
-- **Secrets in credential files.** On a VM, `LoadCredential=` files are visible to the service alone, so a check from a shell reports them as missing. The service runs the same check when it starts (`--require-ready`) and logs every gap it still finds. To run the check with the service's credentials before you start it, use `systemd-run` with the unit's user, env file and one `LoadCredential=` per drop-in line:
+- **Secrets in credential files.** On a VM, `LoadCredential=` files are visible to the service alone, so a check from a shell does not see them and reports them the way the plain `docker run` above does. The service runs the same check when it starts (`--require-ready`) and logs every gap it still finds. To run the check with the service's credentials before you start it, use `systemd-run` with the unit's user, env file and one `LoadCredential=` per drop-in line:
 
   ```bash
   sudo systemd-run --quiet --pipe --wait --collect \
