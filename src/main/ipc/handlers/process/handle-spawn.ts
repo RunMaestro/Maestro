@@ -1,7 +1,6 @@
-import { app, BrowserWindow } from 'electron';
+import { BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import * as os from 'os';
-import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { ProcessManager } from '../../../process-manager';
 import { AgentDetector } from '../../../agents';
@@ -12,10 +11,7 @@ import {
 	getActivePluginManager,
 	isPluginsFeatureEnabled,
 } from '../../../plugins/plugin-manager-singleton';
-import {
-	buildMcpInjection,
-	MCP_CONFIG_BY_AGENT,
-} from '../../../../shared/plugins/mcp-agent-config';
+import { MCP_CONFIG_BY_AGENT } from '../../../../shared/plugins/mcp-agent-config';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type { ProcessConfig as ProcessSpawnConfig } from '../../../process-manager/types';
 import type { AgentConfigsData } from '../../../stores/types';
@@ -30,14 +26,9 @@ import { QUERY_USER_ENV_VAR } from '../../../../shared/webLogin';
 import { getActingUser } from '../../../web-server/auth/acting-user';
 import { noteTurnActor } from '../../../web-server/auth/turn-attribution';
 import { REGEX_AI_SUFFIX } from '../../../constants';
-import { addBreadcrumb, captureException } from '../../../utils/sentry';
+import { addBreadcrumb } from '../../../utils/sentry';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
-import {
-	buildAgentArgs,
-	applyAgentConfigOverrides,
-	inheritedSpawnEnv,
-	getContextWindowValue,
-} from '../../../utils/agent-args';
+import { inheritedSpawnEnv, getContextWindowValue } from '../../../utils/agent-args';
 import { requireProcessManager, requireDependency } from '../../../utils/ipcHandler';
 import { getPrompt } from '../../../prompt-manager';
 import { getWindowsShellForAgentExecution } from '../../../process-manager/utils/shellEscape';
@@ -56,11 +47,11 @@ import { MaestroSettings } from '../persistence';
 import { getDefaultShell } from '../../../stores/defaults';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
 import { resolveClaudeSpawnContext } from './resolve-claude-spawn-context';
-import type { ClaudeSpawnEnvLayers } from '../../../agents/claudeSpawnCore';
+import { isMaestroPBinaryPath, type ClaudeSpawnEnvLayers } from '../../../agents/claudeSpawnCore';
 import { applyLocalInteractiveSpawnDecision } from './apply-local-interactive-spawn';
+import { assembleTurnArgs, type AssembleTurnArgsInput } from './assemble-turn-args';
 import { persistClaudeInteractiveMode } from './persist-claude-interactive-mode';
 import { wrapSpawnForSsh } from './wrap-spawn-for-ssh';
-import { preparePermissionRelayArgs } from '../../../permission-relay';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -80,6 +71,32 @@ export interface SpawnHandlerDependencies {
 	safeSend?: (channel: string, ...args: unknown[]) => void;
 	sessionsStore: Store<{ sessions: unknown[] }>;
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
+}
+
+/**
+ * The full env a local Windows agent is spawned with, so PATH covers every
+ * binary location.
+ *
+ * The expanded env carries every INHERITED variable, and custom vars are applied
+ * after the global shell layer. An inherited copy of a key the global layer sets
+ * would therefore beat it, which no other platform does (and which sent the
+ * API-resume sanitizer, keyed off the global CLAUDE_CONFIG_DIR, to a different
+ * transcript than claude used). Drop those inherited copies so the global value
+ * wins. PATH stays expanded.
+ */
+function expandWindowsAgentEnv(
+	customEnvVars: Record<string, string> | undefined,
+	globalShellEnvVars: Record<string, string>
+): Record<string, string> {
+	const explicitKeys = new Set(Object.keys(customEnvVars ?? {}).map((k) => k.toUpperCase()));
+	const globalKeys = new Set(Object.keys(globalShellEnvVars).map((k) => k.toUpperCase()));
+	return Object.fromEntries(
+		Object.entries(buildExpandedEnv(customEnvVars)).filter(([key, value]) => {
+			if (value === undefined) return false;
+			const upper = key.toUpperCase();
+			return upper === 'PATH' || explicitKeys.has(upper) || !globalKeys.has(upper);
+		})
+	) as Record<string, string>;
 }
 
 /**
@@ -201,36 +218,36 @@ export async function handleProcessSpawn(
 		claudeResolvedMode,
 		resolvedMaestroPBinPath,
 		resolvedConfigDirKey,
-		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
 
-	let finalArgs = buildAgentArgs(agent, {
-		baseArgs: config.args,
-		prompt: config.prompt,
-		cwd: config.cwd,
-		readOnlyMode: config.readOnlyMode,
-		modelId: config.modelId,
-		yoloMode: config.yoloMode,
-		permissionMode: config.permissionMode,
-		agentSessionId: config.agentSessionId,
-		additionalDirectories: config.sessionAdditionalDirectories,
-	});
-
 	// ========================================================================
-	// Apply agent config options and session overrides
-	// Session-level overrides take precedence over agent-level config
+	// CLI arguments. Everything read here is fixed for the turn: a quota replay
+	// may run minutes later and has to be the turn the user sent, not one built
+	// from settings they changed since.
 	// ========================================================================
-	const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
-		agentConfigValues,
-		sessionCustomModel: config.sessionCustomModel,
-		sessionCustomEffort: config.sessionCustomEffort,
-		sessionCustomArgs: config.sessionCustomArgs,
-		sessionCustomEnvVars: config.sessionCustomEnvVars,
-		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
-		inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
-	});
-	finalArgs = configResolution.args;
+	const assembleInput: AssembleTurnArgsInput = {
+		config,
+		agent,
+		claudeContext,
+		overrides: {
+			agentConfigValues,
+			sessionCustomModel: config.sessionCustomModel,
+			sessionCustomEffort: config.sessionCustomEffort,
+			sessionCustomArgs: config.sessionCustomArgs,
+			sessionCustomEnvVars: config.sessionCustomEnvVars,
+			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
+		},
+		pluginToolCount:
+			MCP_CONFIG_BY_AGENT[config.toolType]?.verified && isPluginsFeatureEnabled()
+				? (getActivePluginManager()?.getContributions().tools?.length ?? 0)
+				: 0,
+		getMainWindow,
+	};
+	const assembled = await assembleTurnArgs(assembleInput);
+	if (!assembled) return { success: false, pid: 0 };
+	const { args: finalArgs, configResolution, systemPromptTempFile } = assembled;
 
 	if (configResolution.modelSource === 'session' && config.sessionCustomModel) {
 		logger.debug(`Using session-level model for ${config.toolType}`, LOG_CONTEXT, {
@@ -359,147 +376,15 @@ export async function handleProcessSpawn(
 		}
 	}
 
-	// MCP plugin-tool bridge: when the plugins feature is on, this agent
-	// supports a verified ephemeral MCP config, and at least one plugin tool
-	// is registered, point the agent at `maestro-cli mcp serve` so its model
-	// can call plugin tools (each call risk-gated in the app). Local spawns
-	// only - the bridge reaches the app over a localhost WebSocket + discovery
-	// file an SSH-remote agent cannot see. Best-guess (unverified) agents are
-	// intentionally skipped to avoid breaking their startup with a wrong shape.
-	const mcpCap = MCP_CONFIG_BY_AGENT[config.toolType];
-	if (
-		mcpCap?.verified &&
-		isPluginsFeatureEnabled() &&
-		!config.sessionSshRemoteConfig?.enabled &&
-		// Skip the electron-as-node interactive path (claude maestro-p): there
-		// argv[0] is a script path, so prepending global flags ahead of it would
-		// make Node reject the launch. API-mode/codex spawn the agent binary
-		// directly, where leading flags are valid.
-		!(claudeResolvedMode === 'interactive' && resolvedMaestroPBinPath)
-	) {
-		const mcpTools = getActivePluginManager()?.getContributions().tools ?? [];
-		if (mcpTools.length > 0) {
-			const mcpSpec = {
-				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', baseSessionId],
-				env: {
-					ELECTRON_RUN_AS_NODE: '1',
-					// The agent's MCP client forwards only a sanitized env subset to
-					// the spawned bridge; forward the data-dir overrides the app
-					// itself honors so the bridge resolves the SAME discovery file
-					// (else custom-data-dir / dev installs silently connect nowhere
-					// and advertise zero tools).
-					...(process.env.MAESTRO_USER_DATA
-						? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-						: {}),
-					...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
-				},
-			};
-			// Cheap pure pre-build to learn whether this strategy needs temp
-			// files; only then allocate a unique per-spawn dir (so concurrent
-			// spawns never share/clobber a config) and rebuild with real paths.
-			let mcpInjection = buildMcpInjection(mcpCap, mcpSpec, {
-				tmpDir: os.tmpdir(),
-				join: path.join,
-			});
-			if (mcpInjection.files.length > 0) {
-				const mcpTmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'maestro-mcp-'));
-				mcpInjection = buildMcpInjection(mcpCap, mcpSpec, {
-					tmpDir: mcpTmpDir,
-					join: path.join,
-				});
-				for (const file of mcpInjection.files) {
-					await fsp.writeFile(file.path, file.content, 'utf-8');
-				}
-				setTimeout(() => {
-					fsp.rm(mcpTmpDir, { recursive: true, force: true }).catch((err: unknown) => {
-						if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-							captureException(err instanceof Error ? err : new Error(String(err)), {
-								context: 'mcp config temp dir cleanup',
-								dir: mcpTmpDir,
-							});
-						}
-					});
-				}, 30_000);
-			}
-			finalArgs = [...mcpInjection.globalArgs, ...finalArgs];
-			effectiveCustomEnvVars = {
-				...(effectiveCustomEnvVars || {}),
-				...mcpInjection.env,
-			};
-			logger.debug(
-				`[Plugins] MCP tool bridge enabled for ${config.toolType} (${mcpTools.length} tools)`,
-				LOG_CONTEXT
-			);
-		}
+	// The env this turn runs under, whichever token source it runs on.
+	const turnEnvVars = effectiveCustomEnvVars;
+	if (Object.keys(assembled.mcpEnvVars).length > 0) {
+		effectiveCustomEnvVars = { ...effectiveCustomEnvVars, ...assembled.mcpEnvVars };
 	}
 
 	// ========================================================================
-	// Standard permission mode (Claude Code, API/print path): route tool
-	// permission prompts through the Maestro relay. Without this, Claude
-	// aborts the whole run on the first non-allowed tool call. The relay
-	// injects `--permission-prompt-tool` + `--mcp-config` pointing at a
-	// stdio bridge that dials Maestro's loopback socket for a user
-	// decision. Not applicable to full/read-only modes, non-claude agents,
-	// or the interactive (maestro-p/TUI) path, which renders its own
-	// native prompts.
-	// ========================================================================
-	if (isClaudeCode && claudeResolvedMode === 'api' && config.permissionMode === 'standard') {
-		if (isSshEnabled) {
-			// Fail loud: never silently downgrade to full/unsafe over SSH.
-			// The relay socket is local-only, so it cannot mediate a remote
-			// spawn's tool calls; running standard mode remotely without it
-			// would leave the agent unable to act. Matches the SSH fail-loud
-			// convention (see CLAUDE.md / agent-spawner sshUnresolvedFailure).
-			logger.error('Claude Code standard permission mode is not supported over SSH', LOG_CONTEXT, {
-				sessionId: config.sessionId,
-			});
-			const win = getMainWindow();
-			if (win && isWebContentsAvailable(win)) {
-				win.webContents.send(
-					'process:data',
-					config.sessionId,
-					'\r\n[Maestro] Standard permission mode is not available for Claude Code over SSH. ' +
-						'Switch this agent to Full Access or Read-Only, or disable SSH.\r\n'
-				);
-			}
-			return { success: false, pid: 0 };
-		}
-		try {
-			const relayArgs = await preparePermissionRelayArgs({
-				sessionId: config.sessionId,
-				tabId: config.tabId,
-				userDataDir: app.getPath('userData'),
-				execPath: process.execPath,
-			});
-			finalArgs = [...finalArgs, ...relayArgs];
-		} catch (e) {
-			// Fail loud: don't spawn standard mode without the relay (it would
-			// abort on the first tool call).
-			logger.error('Failed to prepare permission relay', LOG_CONTEXT, {
-				sessionId: config.sessionId,
-				error: e instanceof Error ? e.message : String(e),
-			});
-			const win = getMainWindow();
-			if (win && isWebContentsAvailable(win)) {
-				win.webContents.send(
-					'process:data',
-					config.sessionId,
-					'\r\n[Maestro] Could not start the permission relay for Standard mode. ' +
-						'Switch to Full Access or Read-Only to continue.\r\n'
-				);
-			}
-			return { success: false, pid: 0 };
-		}
-	}
-
-	// ========================================================================
-	// System prompt delivery: use --append-system-prompt for supported agents,
-	// otherwise embed in the user prompt as fallback.
-	// On Windows local execution, use --append-system-prompt-file with a temp
-	// file to avoid exceeding the ~32K CreateProcess command-line length limit.
-	// SSH sessions are exempt (the command runs inside a stdin script, not the
-	// OS command line) and always use inline --append-system-prompt.
+	// System prompt fallback: assembleTurnArgs() already passed it by flag to the
+	// agents that support one; the rest get it embedded in the user prompt.
 	//
 	// Resume behavior: for agents WITHOUT native --append-system-prompt support,
 	// the fallback path embeds the system prompt into the first user turn. That
@@ -511,56 +396,9 @@ export async function handleProcessSpawn(
 	// every turn because it isn't persisted into the session transcript.
 	// ========================================================================
 	let effectivePrompt = config.prompt;
-	let systemPromptTempFile: string | undefined;
-	const isSshSession = config.sessionSshRemoteConfig?.enabled;
 	const isResume = !!config.agentSessionId;
-	if (config.appendSystemPrompt) {
-		if (agent?.capabilities?.supportsAppendSystemPrompt) {
-			if (isWindows() && !isSshSession) {
-				// Windows local: write to temp file to avoid CLI length limits
-				const tmpDir = os.tmpdir();
-				systemPromptTempFile = path.join(
-					tmpDir,
-					`maestro-sysprompt-${config.sessionId}-${Date.now()}.txt`
-				);
-				await fsp.writeFile(systemPromptTempFile, config.appendSystemPrompt, 'utf-8');
-				// Schedule cleanup early so the file is removed even if spawn fails.
-				// 30s gives the agent plenty of time to read it after spawning.
-				// Fire-and-forget unlink mirrors process-manager/utils/imageUtils.cleanupTempFiles:
-				// silence ENOENT (file already gone), capture other codes via Sentry.
-				const tempFileToClean = systemPromptTempFile;
-				setTimeout(() => {
-					fsp.unlink(tempFileToClean).catch((cleanupErr: unknown) => {
-						if ((cleanupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
-							captureException(
-								cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr)),
-								{
-									context: 'systemPromptTempFile cleanup (safety)',
-									file: tempFileToClean,
-								}
-							);
-						}
-					});
-				}, 30_000);
-				finalArgs = [...finalArgs, '--append-system-prompt-file', systemPromptTempFile];
-				logger.debug(
-					'Using --append-system-prompt-file for system prompt delivery (Windows)',
-					LOG_CONTEXT,
-					{
-						agentId: agent?.id,
-						systemPromptLength: config.appendSystemPrompt.length,
-						tempFile: systemPromptTempFile,
-					}
-				);
-			} else {
-				// Non-Windows or SSH: pass inline (no command-line length concern)
-				finalArgs = [...finalArgs, '--append-system-prompt', config.appendSystemPrompt];
-				logger.debug('Using --append-system-prompt for system prompt delivery', LOG_CONTEXT, {
-					agentId: agent?.id,
-					systemPromptLength: config.appendSystemPrompt.length,
-				});
-			}
-		} else if (isResume) {
+	if (config.appendSystemPrompt && !agent?.capabilities?.supportsAppendSystemPrompt) {
+		if (isResume) {
 			// Resume path for agents without native --append-system-prompt:
 			// the system prompt was embedded in the first user turn at initial
 			// spawn and is preserved in the agent's session transcript. Skip
@@ -789,26 +627,9 @@ export async function handleProcessSpawn(
 	// On Windows (except SSH), always use shell execution for agents
 	// This avoids cmd.exe command line length limits (~8191 chars) which can cause
 	// "Die Befehlszeile ist zu lang" errors with long prompts
-	if (isWindows() && !config.sessionSshRemoteConfig?.enabled) {
-		// Use expanded environment with custom env vars to ensure PATH includes all binary locations
-		const expandedEnv = buildExpandedEnv(customEnvVarsToPass);
-		// The expanded env carries every INHERITED variable, and custom vars are
-		// applied after the global shell layer. An inherited copy of a key the
-		// global layer sets would therefore beat it, which no other platform
-		// does (and which sent the API-resume sanitizer, keyed off the global
-		// CLAUDE_CONFIG_DIR, to a different transcript than claude used). Drop
-		// those inherited copies so the global value wins. PATH stays expanded.
-		const explicitKeys = new Set(
-			Object.keys(customEnvVarsToPass ?? {}).map((k) => k.toUpperCase())
-		);
-		const globalKeys = new Set(Object.keys(globalShellEnvVars).map((k) => k.toUpperCase()));
-		customEnvVarsToPass = Object.fromEntries(
-			Object.entries(expandedEnv).filter(([key, value]) => {
-				if (value === undefined) return false;
-				const upper = key.toUpperCase();
-				return upper === 'PATH' || explicitKeys.has(upper) || !globalKeys.has(upper);
-			})
-		) as Record<string, string>;
+	const isLocalWindows = isWindows() && !config.sessionSshRemoteConfig?.enabled;
+	if (isLocalWindows) {
+		customEnvVarsToPass = expandWindowsAgentEnv(customEnvVarsToPass, globalShellEnvVars);
 
 		// Get the preferred shell for Windows (custom -> current -> PowerShell)
 		// PowerShell is preferred over cmd.exe to avoid command line length limits
@@ -987,7 +808,7 @@ export async function handleProcessSpawn(
 		}
 	}
 
-	const result = processManager.spawn({
+	const spawnConfig: ProcessSpawnConfig = {
 		...config,
 		command: commandToSpawn,
 		args: argsToSpawn,
@@ -1026,7 +847,8 @@ export async function handleProcessSpawn(
 		sshRemoteCommand,
 		// Extra dirs to prepend to spawn PATH (local non-SSH only)
 		extraPathDirs: localAgentBinDir ? [localAgentBinDir] : undefined,
-	});
+	};
+	const result = processManager.spawn(spawnConfig);
 
 	// The prime outran the spawn cap, so the process started without a usable
 	// catalog and its first usage event carries the 200k fallback. Close the loop:
@@ -1093,25 +915,21 @@ export async function handleProcessSpawn(
 		deps.interactiveReplayController &&
 		agent
 	) {
-		const replayPrompt = config.prompt ?? '';
-		const originalConfig = config;
-		const originalAgent = agent;
-		const originalEffectivePrompt = effectivePrompt;
-		const originalCustomEnvVars = effectiveCustomEnvVars;
-		const originalContextWindow = contextWindow;
-		// Snapshot the global shell vars at registration time so the replay
-		// spawn uses the same environment as the original turn even if settings
-		// change before the quota retry fires.
-		const originalGlobalShellEnvVars = globalShellEnvVars;
+		// maestro-p's claude, so the rerun is the same binary. Only a setup whose
+		// every path points at maestro-p leaves that name here.
+		const headlessCommand =
+			interactiveClaudeBinPath && !isMaestroPBinaryPath(interactiveClaudeBinPath)
+				? interactiveClaudeBinPath
+				: (agent.apiCommand ?? 'claude');
 
 		deps.interactiveReplayController.registerInteractiveReplay(config.sessionId, {
 			configDirKey: resolvedConfigDirKey,
-			prompt: replayPrompt,
-			buildApiSpawnConfig: async ({ prompt }): Promise<ProcessSpawnConfig | null> => {
+			prompt: config.prompt ?? '',
+			buildApiSpawnConfig: async (): Promise<ProcessSpawnConfig | null> => {
 				// Pull the freshest agentSessionId for this session/tab off the
 				// sessions store - maestro-p's session-id watcher may have stamped
 				// one between spawn and exit.
-				let freshAgentSessionId: string | undefined = originalConfig.agentSessionId;
+				let freshAgentSessionId: string | undefined = config.agentSessionId;
 				try {
 					const sessions = deps.sessionsStore.get('sessions', []) as Array<{
 						id?: string;
@@ -1121,9 +939,9 @@ export async function handleProcessSpawn(
 					// replay config carries the `{agentId}-ai-{tabId}` spawn id, but
 					// sessions are keyed by the bare agent id. Strip the suffix or the
 					// owner lookup misses and we never pick up the fresh agentSessionId.
-					const ownerSessionId = originalConfig.sessionId.replace(REGEX_AI_SUFFIX, '');
+					const ownerSessionId = config.sessionId.replace(REGEX_AI_SUFFIX, '');
 					const ownerSession = sessions.find((s) => s?.id === ownerSessionId);
-					const targetTab = ownerSession?.aiTabs?.find((t) => t?.id === originalConfig.tabId);
+					const targetTab = ownerSession?.aiTabs?.find((t) => t?.id === config.tabId);
 					if (targetTab?.agentSessionId) {
 						freshAgentSessionId = targetTab.agentSessionId;
 					}
@@ -1137,50 +955,39 @@ export async function handleProcessSpawn(
 				if (freshAgentSessionId) {
 					await sanitizeClaudeTranscriptBeforeApiResume({
 						configDirKey: resolvedConfigDirKey,
-						cwd: originalConfig.cwd,
+						cwd: config.cwd,
 						agentSessionId: freshAgentSessionId,
-						sessionId: originalConfig.sessionId,
+						sessionId: config.sessionId,
 					});
 				}
 
-				const apiArgs = buildAgentArgs(originalAgent, {
-					baseArgs: originalAgent.apiModeArgs ?? originalConfig.args,
-					prompt,
-					cwd: originalConfig.cwd,
-					readOnlyMode: originalConfig.readOnlyMode,
-					modelId: originalConfig.modelId,
-					yoloMode: originalConfig.yoloMode,
-					permissionMode: originalConfig.permissionMode,
-					agentSessionId: freshAgentSessionId,
-					additionalDirectories: originalConfig.sessionAdditionalDirectories,
+				const replay = await assembleTurnArgs({
+					...assembleInput,
+					config: { ...config, agentSessionId: freshAgentSessionId },
+					claudeContext: {
+						...claudeContext,
+						claudeResolvedMode: 'api',
+						resolvedMaestroPBinPath: null,
+					},
 				});
+				if (!replay) return null;
 
-				const replayEnv = originalCustomEnvVars ? { ...originalCustomEnvVars } : undefined;
-				if (replayEnv) {
-					delete replayEnv.MAESTRO_CLAUDE_BIN;
-				}
+				// Built from the turn's env, not the spawned one: that carries what
+				// maestro-p needs (Electron as Node, its claude pointer).
+				const replayEnv = { ...turnEnvVars, ...replay.mcpEnvVars };
+				const customEnvVars = isLocalWindows
+					? expandWindowsAgentEnv(replayEnv, globalShellEnvVars)
+					: replayEnv;
+				delete customEnvVars.MAESTRO_CLAUDE_BIN;
 
-				const apiCommand = originalAgent.apiCommand ?? 'claude';
-				const apiCommandToSpawn = originalConfig.sessionCustomPath || apiCommand;
-
+				// The original spawn with the token source swapped. Anything else that
+				// spawn carries (images, stdin delivery, shell, PATH) comes along.
 				return {
-					sessionId: originalConfig.sessionId,
-					toolType: originalConfig.toolType,
-					cwd: originalConfig.cwd,
-					command: apiCommandToSpawn,
-					args: [...apiArgs, ...configResolution.envGatedArgs],
-					prompt: originalEffectivePrompt,
-					requiresPty: originalAgent.requiresPty,
-					contextWindow: originalContextWindow,
-					customEnvVars: replayEnv,
-					imageArgs: originalAgent.imageArgs,
-					imagePromptBuilder: originalAgent.imagePromptBuilder,
-					promptArgs: originalAgent.promptArgs,
-					noPromptSeparator: originalAgent.noPromptSeparator,
-					projectPath: originalConfig.cwd,
-					querySource: originalConfig.querySource,
-					shellEnvVars: originalGlobalShellEnvVars,
-					tabId: originalConfig.tabId,
+					...spawnConfig,
+					command: headlessCommand,
+					args: replay.args,
+					customEnvVars,
+					agentSessionId: freshAgentSessionId,
 				};
 			},
 		});

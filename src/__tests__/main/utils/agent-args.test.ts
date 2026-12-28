@@ -1429,7 +1429,6 @@ describe('applyAgentConfigOverrides', () => {
 		it('denies Monitor while the variable is on', () => {
 			const result = applyAgentConfigOverrides(claude(), ['--print'], {});
 			expect(result.args).toEqual(['--print', DENY]);
-			expect(result.envGatedArgs).toEqual([DENY]);
 			expect(result.effectiveCustomEnvVars?.[KEY]).toBe('1');
 		});
 
@@ -1440,7 +1439,6 @@ describe('applyAgentConfigOverrides', () => {
 					sessionCustomEnvVars: { [KEY]: v },
 				});
 				expect(result.args).toEqual(['--print']);
-				expect(result.envGatedArgs).toEqual([]);
 				expect(result.effectiveCustomEnvVars?.[KEY]).toBe(v);
 			}
 		);
@@ -1485,7 +1483,6 @@ describe('applyAgentConfigOverrides', () => {
 		it('emits nothing for an agent without gated args', () => {
 			const result = applyAgentConfigOverrides(getAgentDefinition('codex'), ['exec'], {});
 			expect(result.args).not.toContain(DENY);
-			expect(result.envGatedArgs).toEqual([]);
 		});
 
 		it('never carries the local shell to an SSH remote, only the global vars', () => {

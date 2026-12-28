@@ -251,6 +251,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Prefixing an agent's New Session Message:** `prependNewSessionMessageOnFirstTurn(prompt, message, agentSessionId)` for a turn that may be RESUMING, `prependNewSessionMessage(prompt, message)` for a spawn that is always a new provider session, both in `src/shared/newSessionMessage.ts`.
 - **Who SENT this turn (Web Login attribution):** `getActingUser()` in `src/main/web-server/auth/acting-user.ts`, `noteTurnActor()` / `resolveTurnActor()` / `forgetAgentActors()` in `src/main/web-server/auth/turn-attribution.ts`.
 - **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, applied by `applyAgentConfigOverrides()` over `inheritedSpawnEnv()` in `src/main/utils/agent-args.ts`.
+- **Every CLI argument of one desktop agent turn (first spawn and quota replay):** `assembleTurnArgs()` in `src/main/ipc/handlers/process/assemble-turn-args.ts`.
 - **An agent's effective environment:** `resolveAgentEnvironment()`, `isSecretEnvKey()`, `maskEnvValue()`, `envSourceLabel()` in `src/shared/agentEnvironment.ts`, rendered by `<EnvVarList>` in `src/renderer/components/ui/EnvVarList.tsx`.
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`.
 - **"How this works" text for a surface (never a permanent footer paragraph):** `<HelpHoverIcon>` in `src/renderer/components/ui/HelpHoverIcon.tsx`.

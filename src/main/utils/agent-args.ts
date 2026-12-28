@@ -84,11 +84,6 @@ type AgentConfigOverrides = {
 
 type AgentConfigResolution = {
 	args: string[];
-	/**
-	 * The `envGatedArgs` this turn earned, already included in `args`. For a
-	 * caller that rebuilds the arg list without these overrides.
-	 */
-	envGatedArgs: string[];
 	effectiveCustomEnvVars?: Record<string, string>;
 	customArgsSource: 'session' | 'agent' | 'none';
 	customEnvSource: 'session' | 'agent' | 'none';
@@ -478,7 +473,6 @@ export function applyAgentConfigOverrides(
 	// over the inherited one at spawn, so without this the agent default would beat
 	// a value the user exported or set globally.
 	const gate = agent?.envGatedArgs;
-	let envGatedArgs: string[] = [];
 	if (gate) {
 		const inherited = overrides.inheritedEnv?.[gate.envVar];
 		if (
@@ -489,10 +483,9 @@ export function applyAgentConfigOverrides(
 			effectiveCustomEnvVars = { ...effectiveCustomEnvVars, [gate.envVar]: inherited };
 		}
 		if (isEnvFlagOn(effectiveCustomEnvVars?.[gate.envVar])) {
-			envGatedArgs = [...gate.args];
+			finalArgs = [...finalArgs, ...gate.args];
 		}
 	}
-	finalArgs = [...finalArgs, ...envGatedArgs];
 
 	const hasEnvVars = effectiveCustomEnvVars && Object.keys(effectiveCustomEnvVars).length > 0;
 	const customEnvSource: AgentConfigResolution['customEnvSource'] = overrides.sessionCustomEnvVars
@@ -503,7 +496,6 @@ export function applyAgentConfigOverrides(
 
 	return {
 		args: finalArgs,
-		envGatedArgs,
 		effectiveCustomEnvVars: hasEnvVars ? effectiveCustomEnvVars : undefined,
 		customArgsSource,
 		customEnvSource: hasEnvVars ? customEnvSource : 'none',
