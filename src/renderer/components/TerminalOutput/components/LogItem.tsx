@@ -124,13 +124,15 @@ function LogTimestamp({ timestamp }: { timestamp: number }): React.ReactElement 
  * Shared row shell for non-bubble transcript cards (shell commands, snooze
  * returns, delegations, dispatch callbacks, context compactions, retry status)
  * so every card aligns with the message gutter and carries the same
- * `data-log-*` attributes and content-visibility hint.
+ * `data-log-*` attributes and content-visibility hint. `reversed` mirrors the
+ * row, gutter on the right, the way a reversed message bubble does.
  */
 function LogCardRow({
 	rowRef,
 	index,
 	logId,
 	compact = false,
+	reversed = false,
 	contentVisibility,
 	timestamp,
 	timestampTestId,
@@ -142,6 +144,7 @@ function LogCardRow({
 	index: number;
 	logId: string;
 	compact?: boolean;
+	reversed?: boolean;
 	contentVisibility?: React.CSSProperties;
 	timestamp?: number;
 	timestampTestId?: string;
@@ -152,14 +155,14 @@ function LogCardRow({
 	return (
 		<div
 			ref={rowRef}
-			className={`flex gap-4 px-3 sm:px-6 ${compact ? 'py-1.5' : 'py-2'}`}
+			className={`flex gap-4 px-3 sm:px-6 ${reversed ? 'sm:flex-row-reverse' : ''} ${compact ? 'py-1.5' : 'py-2'}`}
 			data-log-index={index}
 			data-log-id={logId}
 			style={contentVisibility}
 		>
 			{timestamp !== undefined ? (
 				<div
-					className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
+					className={`hidden sm:block w-20 shrink-0 text-2xs sm:pt-1 ${reversed ? 'text-right' : 'text-left'}`}
 					style={{ fontFamily, color: textDim, opacity: 0.6 }}
 					data-testid={timestampTestId}
 				>
@@ -464,9 +467,11 @@ const LogItemInner = memo(
 				: undefined;
 
 		const isUserMessage = log.source === 'user';
-		const isReversed = isUserMessage
-			? userMessageAlignment === 'left'
-			: userMessageAlignment === 'right';
+		// Which way a row on the agent's side runs. The delegation cards use this
+		// directly: a dispatch callback is stored as a user message, but it is the
+		// agent's own hand-off coming back.
+		const isAgentSideReversed = userMessageAlignment === 'right';
+		const isReversed = isUserMessage ? userMessageAlignment === 'left' : isAgentSideReversed;
 		// A message steered into a turn that was already running wears a header
 		// saying so. One the turn took (or may yet take) is also stitched to the
 		// entry above it; one taken as a follow-up stands alone.
@@ -596,6 +601,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
+					reversed={isAgentSideReversed}
 					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					timestampTestId="agent-delegation-timestamp"
@@ -621,6 +627,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
+					reversed={isAgentSideReversed}
 					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					fontFamily={fontFamily}
