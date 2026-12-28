@@ -701,4 +701,93 @@ describe('runtime/pianola', () => {
 
 		pianola.dispose();
 	});
+
+	it('retains a newer completion event that arrives during an active read and evaluates it next', async () => {
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'First request' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'First reply?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		let releaseFirstRead!: () => void;
+		const firstReadStarted = new Promise<void>((resolve) => {
+			// resolved inside readTurn call #1
+			releaseFirstRead = resolve;
+		});
+		let finishFirstRead!: (reading: TurnReading) => void;
+		const readTurn = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise<TurnReading>((resolve) => {
+						releaseFirstRead();
+						finishFirstRead = resolve;
+					})
+			)
+			.mockResolvedValueOnce(makeReading({ message: 'Continue with turn B.' }));
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn },
+		});
+
+		// Turn A completes and starts reading
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+		await firstReadStarted;
+
+		// While Turn A is still in flight, user sends Turn B and Turn B completes
+		tab.logs!.push(
+			{ id: 'u2', timestamp: 2500, source: 'user', text: 'Second request' },
+			{ id: 'a2', timestamp: 3000, source: 'stdout', text: 'Second reply?' }
+		);
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 3000 },
+		});
+		// Let the setImmediate for Turn B hit the inFlight guard
+		await new Promise((r) => setTimeout(r, 15));
+
+		// Finish Turn A's read: Turn A is discarded (tab moved on), and Turn B is immediately evaluated
+		finishFirstRead(makeReading({ message: 'Stale reply for turn A.' }));
+
+		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+		expect(readTurn).toHaveBeenCalledTimes(2);
+		expect(send).toHaveBeenCalledWith(
+			'agent-1',
+			'tab-1',
+			expect.objectContaining({
+				text: 'Continue with turn B.',
+				expectedLastMessageId: 'a2',
+			})
+		);
+
+		pianola.dispose();
+	});
 });
