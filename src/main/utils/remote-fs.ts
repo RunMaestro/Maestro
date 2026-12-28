@@ -620,6 +620,57 @@ export async function listDirWithStatsRemote(
 	return { success: true, data: entries };
 }
 
+/** One file pair read by {@link readMetaFilesRemote}. */
+export interface RemoteMetaFile {
+	/** The meta file's name without its suffix. */
+	stem: string;
+	/** The meta file's text. */
+	meta: string;
+	/** Matches of the caller's patterns in the companion file, in the order asked for. */
+	matches: string[];
+}
+
+/**
+ * Read every small `<stem><metaSuffix>` file of a remote folder, with a few pattern
+ * matches out of its large companion `<stem><dataSuffix>`, in ONE SSH call. The
+ * companions can be megabytes each, so `grep` runs on the remote and only the first
+ * and last match of `edgePattern` and the last two of `tailPattern` come back.
+ *
+ * A folder that does not exist answers an empty list. A folder that cannot be
+ * entered, or a host that cannot be reached, is a failure and never an empty list.
+ */
+export async function readMetaFilesRemote(
+	dirPath: string,
+	sshRemote: SshRemoteConfig,
+	options: { metaSuffix: string; dataSuffix: string; edgePattern: string; tailPattern: string },
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<RemoteMetaFile[]>> {
+	const dir = shellEscapeRemotePath(dirPath);
+	const metaSuffix = shellEscape(options.metaSuffix);
+	const dataFile = `"$__s"${shellEscape(options.dataSuffix)}`;
+	const remoteCommand =
+		`[ -d ${dir} ] || exit 0; cd ${dir} || exit 1; ` +
+		`for __f in *${metaSuffix}; do [ -f "$__f" ] || continue; __s="\${__f%${metaSuffix}}"; ` +
+		`printf '\\036%s\\037' "$__s"; cat "$__f"; printf '\\037'; ` +
+		`grep -oE ${shellEscape(options.edgePattern)} ${dataFile} 2>/dev/null | sed -n '1p;$p'; ` +
+		`grep -oE ${shellEscape(options.tailPattern)} ${dataFile} 2>/dev/null | tail -n 2; done; exit 0`;
+
+	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
+		retryOnStale: true,
+	});
+	if (result.exitCode !== 0) {
+		return { success: false, error: result.stderr || `Failed to read directory: ${dirPath}` };
+	}
+	const files = result.stdout
+		.split('\x1e')
+		.slice(1)
+		.map((block) => {
+			const [stem, meta = '', matches = ''] = block.split('\x1f');
+			return { stem, meta, matches: matches.split('\n').filter(Boolean) };
+		});
+	return { success: true, data: files };
+}
+
 /**
  * Bulk-stat a fixed file name within every immediate subdirectory of
  * `parentDir`, in a single SSH round-trip.

@@ -15,6 +15,7 @@
  */
 
 import type { ToolType, SshRemoteConfig, UsageAccounting } from '../../shared/types';
+import type { SubagentDetail, SubagentRecord } from '../../shared/subagents/types';
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
 import type { TokenSpeedBucket } from '../../shared/tokenSpeed';
 import type { NativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
@@ -384,6 +385,32 @@ export interface AgentSessionStorage {
 		sshConfig?: SshRemoteConfig,
 		accountDir?: string
 	): Promise<DeleteMessagePairResult>;
+
+	/**
+	 * The subagents a session started, from the provider's own files. Only a storage
+	 * whose agent declares `subagentLineage: 'transcript'` implements it.
+	 *
+	 * A session that started none answers an empty list. Files or a host that cannot
+	 * be read reject: the caller must be able to tell the two apart.
+	 */
+	listSubagents?(
+		projectPath: string,
+		sessionId: string,
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<SubagentRecord[]>;
+
+	/**
+	 * One subagent's prompt, steps and answer, by the tool call that started it.
+	 * Null when the session has no such subagent; rejects as {@link listSubagents} does.
+	 */
+	readSubagent?(
+		projectPath: string,
+		sessionId: string,
+		toolCallId: string,
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<SubagentDetail | null>;
 }
 
 /**

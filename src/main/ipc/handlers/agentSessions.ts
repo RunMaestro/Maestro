@@ -14,6 +14,7 @@
  * - window.maestro.agentSessions.getGlobalStats() - aggregates from all providers
  */
 
+import type { SubagentDetail, SubagentRecord } from '../../../shared/subagents/types';
 import { ipcMain, BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import path from 'path';
@@ -675,6 +676,46 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				sshRemoteId?: string
 			): Promise<SessionMessagesResult> =>
 				readOwnedAgentSessionMessages(agentId, projectPath, sessionId, options, sshRemoteId)
+		)
+	);
+
+	// ============ Subagents ============
+
+	// The session's owner selects the account and the SSH host, as for `read`.
+	ipcMain.handle(
+		'agentSessions:listSubagents',
+		withIpcErrorLogging(
+			handlerOpts('listSubagents'),
+			async (
+				agentId: string,
+				projectPath: string,
+				sessionId: string,
+				ownerAgentId: string
+			): Promise<SubagentRecord[]> => {
+				const storage = getSessionStorage(agentId);
+				if (!storage?.listSubagents) return [];
+				const { sshConfig, configDir } = resolveHistoryScope(agentId, undefined, ownerAgentId);
+				return storage.listSubagents(projectPath, sessionId, sshConfig, configDir);
+			}
+		)
+	);
+
+	ipcMain.handle(
+		'agentSessions:readSubagent',
+		withIpcErrorLogging(
+			handlerOpts('readSubagent'),
+			async (
+				agentId: string,
+				projectPath: string,
+				sessionId: string,
+				toolCallId: string,
+				ownerAgentId: string
+			): Promise<SubagentDetail | null> => {
+				const storage = getSessionStorage(agentId);
+				if (!storage?.readSubagent) return null;
+				const { sshConfig, configDir } = resolveHistoryScope(agentId, undefined, ownerAgentId);
+				return storage.readSubagent(projectPath, sessionId, toolCallId, sshConfig, configDir);
+			}
 		)
 	);
 

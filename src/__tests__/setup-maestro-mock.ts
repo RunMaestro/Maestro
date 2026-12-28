@@ -351,6 +351,8 @@ export function createMockMaestro() {
 				total: 0,
 				hasMore: false,
 			}),
+			listSubagents: vi.fn().mockResolvedValue([]),
+			readSubagent: vi.fn().mockResolvedValue(null),
 			search: vi.fn().mockResolvedValue([]),
 			searchSessions: vi.fn().mockResolvedValue([]),
 			getPath: vi.fn().mockResolvedValue(null),

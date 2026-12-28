@@ -50,6 +50,8 @@ import type {
 	SessionMessage,
 	DeleteMessagePairResult,
 } from '../agents';
+import type { SubagentDetail, SubagentRecord } from '../../shared/subagents/types';
+import { listClaudeSubagents, readClaudeSubagent } from './claude-subagents';
 import { MESSAGE_NOT_IN_TRANSCRIPT } from '../agents/session-storage';
 import type { SessionListObserver } from '../agents/session-storage';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
@@ -943,6 +945,39 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		return path.join(projectDir, `${sessionId}.jsonl`);
 	}
 
+	/** The transcript of a session on the machine it ran on. */
+	private async resolveSessionFile(
+		projectPath: string,
+		sessionId: string,
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<string> {
+		return sshConfig
+			? `${this.getRemoteEncodedProjectDir(projectPath, accountDir)}/${sessionId}.jsonl`
+			: this.locateLocalSessionFile(projectPath, sessionId, accountDir);
+	}
+
+	async listSubagents(
+		projectPath: string,
+		sessionId: string,
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<SubagentRecord[]> {
+		const file = await this.resolveSessionFile(projectPath, sessionId, sshConfig, accountDir);
+		return listClaudeSubagents(file, sshConfig);
+	}
+
+	async readSubagent(
+		projectPath: string,
+		sessionId: string,
+		toolCallId: string,
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<SubagentDetail | null> {
+		const file = await this.resolveSessionFile(projectPath, sessionId, sshConfig, accountDir);
+		return readClaudeSubagent(file, toolCallId, sshConfig);
+	}
+
 	async deleteMessagePair(
 		projectPath: string,
 		sessionId: string,
@@ -952,9 +987,12 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		accountDir?: string
 	): Promise<DeleteMessagePairResult> {
 		try {
-			const sessionFile = sshConfig
-				? `${this.getRemoteEncodedProjectDir(projectPath, accountDir)}/${sessionId}.jsonl`
-				: await this.locateLocalSessionFile(projectPath, sessionId, accountDir);
+			const sessionFile = await this.resolveSessionFile(
+				projectPath,
+				sessionId,
+				sshConfig,
+				accountDir
+			);
 
 			let content: string;
 			if (sshConfig) {
