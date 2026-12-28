@@ -1,0 +1,157 @@
+import { EventEmitter } from 'events';
+import { PassThrough, Writable } from 'stream';
+import type { StopReason } from '@agentclientprotocol/sdk';
+
+export type ClientMessage = {
+	id?: number | string;
+	method?: string;
+	params?: Record<string, unknown>;
+	result?: unknown;
+	error?: unknown;
+};
+
+/** An ACP v1 agent in this process, shaped like the child `spawn()` returns. */
+export class FakeAcpAgent extends EventEmitter {
+	pid = 4242;
+	exitCode: number | null = null;
+	signalCode: NodeJS.Signals | null = null;
+	stdout = new PassThrough();
+	stderr = new PassThrough();
+	stdin: Writable;
+	written: ClientMessage[] = [];
+	holdSession = false;
+	protocolVersion = 1;
+	stopReason: StopReason = 'end_turn';
+	private heldSession?: ClientMessage;
+
+	releaseSession(): void {
+		if (!this.heldSession) return;
+		const request = this.heldSession;
+		this.heldSession = undefined;
+		this.send({ id: request.id, result: { sessionId: 'acp-session' } });
+	}
+
+	constructor(
+		private readonly permission = true,
+		private readonly loadSession = true
+	) {
+		super();
+		let pending = '';
+		this.stdin = new Writable({
+			write: (chunk, _encoding, callback) => {
+				pending += chunk.toString();
+				let index = pending.indexOf('\n');
+				while (index !== -1) {
+					const line = pending.slice(0, index);
+					pending = pending.slice(index + 1);
+					if (line.trim()) this.handle(JSON.parse(line));
+					index = pending.indexOf('\n');
+				}
+				callback();
+			},
+			final: (callback) => {
+				callback();
+				this.exit(0);
+			},
+		});
+	}
+
+	send(msg: ClientMessage): void {
+		this.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+	}
+
+	responseTo(id: string | number): ClientMessage | undefined {
+		return this.written.find((msg) => msg.id === id && msg.method === undefined);
+	}
+
+	/** The requests and notifications the client sent, without JSON-RPC ids. */
+	sentCalls(): Array<Pick<ClientMessage, 'method' | 'params'>> {
+		return this.written
+			.filter((msg) => msg.method !== undefined)
+			.map(({ method, params }) => ({ method, params }));
+	}
+
+	exit(code: number): void {
+		if (this.exitCode !== null) return;
+		this.exitCode = code;
+		this.stdout.end();
+		this.stderr.end();
+		setImmediate(() => this.emit('close', code, null));
+	}
+
+	private handle(msg: ClientMessage): void {
+		this.written.push(msg);
+		if (msg.method === 'initialize') {
+			this.send({
+				id: msg.id,
+				result: {
+					protocolVersion: this.protocolVersion,
+					agentCapabilities: { loadSession: this.loadSession, promptCapabilities: { image: true } },
+					agentInfo: { name: 'fixture-acp', version: '1.0.0' },
+					authMethods: [],
+				},
+			});
+			return;
+		}
+		if (msg.method === 'session/new' || msg.method === 'session/load') {
+			if (!Array.isArray(msg.params?.mcpServers)) {
+				throw new Error('mcpServers is required');
+			}
+			if (this.holdSession) {
+				this.heldSession = msg;
+				return;
+			}
+			// ACP answers a load without a session id.
+			this.send({
+				id: msg.id,
+				result: msg.method === 'session/new' ? { sessionId: 'acp-session' } : {},
+			});
+			return;
+		}
+		if (msg.method === 'session/prompt') {
+			this.send({
+				method: 'session/update',
+				params: {
+					sessionId: 'acp-session',
+					update: {
+						sessionUpdate: 'agent_message_chunk',
+						content: { type: 'text', text: 'NATIVE_OK' },
+					},
+				},
+			});
+			if (this.permission) {
+				this.send({
+					id: 'permission-1',
+					method: 'session/request_permission',
+					params: {
+						sessionId: 'acp-session',
+						toolCall: {
+							toolCallId: 'call-1',
+							title: 'Run tests?',
+							name: 'Bash',
+							status: 'pending',
+						},
+						options: [
+							{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+							{ optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+						],
+					},
+				});
+			} else {
+				this.send({ id: msg.id, result: { stopReason: this.stopReason } });
+			}
+			return;
+		}
+		if (msg.id === 'permission-1' && msg.method === undefined) {
+			this.send({
+				method: 'session/update',
+				params: {
+					sessionId: 'acp-session',
+					update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' },
+				},
+			});
+			const prompt = this.written.find((item) => item.method === 'session/prompt');
+			this.send({ id: prompt?.id, result: { stopReason: this.stopReason } });
+		}
+	}
+}

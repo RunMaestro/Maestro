@@ -1,0 +1,129 @@
+import type { ChildProcess } from 'child_process';
+import * as sdk from '@agentclientprotocol/sdk';
+import type { StopReason } from '@agentclientprotocol/sdk';
+import { describe, expect, it, vi } from 'vitest';
+import {
+	acpAgentSupport,
+	assertAcpProtocolVersion,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	openAcpSession,
+	submitAcpPrompt,
+} from '../../../../../shared/maestro-lib/harness/acp/client';
+import { AcpEventTranslator } from '../../../../../shared/maestro-lib/harness/acp/events';
+import { FakeAcpAgent } from '../../../../fixtures/fake-acp-agent';
+
+const CLIENT = { name: 'maestro-test', version: '1' };
+
+function connect(agent: FakeAcpAgent) {
+	const translator = new AcpEventTranslator();
+	const connection = connectAcpClient(sdk, agent as unknown as ChildProcess, CLIENT.name, {
+		onPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+		onSessionUpdate: (notification) => void translator.handle(notification),
+	});
+	return { connection, translator };
+}
+
+describe('shared ACP client steps', () => {
+	it('starts a new session when no conversation is given', async () => {
+		const agent = new FakeAcpAgent(false);
+		const { connection } = connect(agent);
+		const initialized = await initializeAcpAgent(sdk, connection, CLIENT);
+		assertAcpProtocolVersion(initialized);
+		const { loadSession, imagePrompts } = acpAgentSupport(initialized);
+		const opened = await openAcpSession(sdk, connection, { cwd: '/repo', loadSession });
+
+		expect({ loadSession, imagePrompts }).toEqual({ loadSession: true, imagePrompts: true });
+		expect(opened.sessionId).toBe('acp-session');
+		expect(agent.sentCalls()).toEqual([
+			{
+				method: 'initialize',
+				params: {
+					protocolVersion: 1,
+					clientCapabilities: {
+						fs: { readTextFile: false, writeTextFile: false },
+						terminal: false,
+					},
+					clientInfo: CLIENT,
+				},
+			},
+			{ method: 'session/new', params: { cwd: '/repo', mcpServers: [] } },
+		]);
+	});
+
+	it('keeps the requested id when a load answers without one', async () => {
+		const agent = new FakeAcpAgent(false);
+		const { connection } = connect(agent);
+		const opened = await openAcpSession(sdk, connection, {
+			cwd: '/repo',
+			resumeSessionId: 'earlier',
+			loadSession: true,
+		});
+
+		expect(opened.sessionId).toBe('earlier');
+		expect(agent.sentCalls()).toEqual([
+			{
+				method: 'session/load',
+				params: { sessionId: 'earlier', cwd: '/repo', mcpServers: [] },
+			},
+		]);
+	});
+
+	it('refuses a resume the agent cannot do instead of starting a new conversation', async () => {
+		const agent = new FakeAcpAgent(false, false);
+		const { connection } = connect(agent);
+
+		await expect(
+			openAcpSession(sdk, connection, {
+				cwd: '/repo',
+				resumeSessionId: 'earlier',
+				loadSession: false,
+			})
+		).rejects.toThrow('does not support resume');
+		expect(agent.sentCalls()).toEqual([]);
+	});
+
+	it('refuses a protocol version Maestro does not speak', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.protocolVersion = 2;
+		const initialized = await initializeAcpAgent(sdk, connect(agent).connection, CLIENT);
+
+		expect(() => assertAcpProtocolVersion(initialized)).toThrow('unsupported protocol version 2');
+	});
+
+	it.each<[StopReason, number]>([
+		['end_turn', 0],
+		['cancelled', 0],
+		['max_tokens', 1],
+		['max_turn_requests', 1],
+		['refusal', 1],
+	])('ends a turn that stopped with %s with exit code %i', async (stopReason, exitCode) => {
+		const agent = new FakeAcpAgent(false);
+		agent.stopReason = stopReason;
+		const { connection, translator } = connect(agent);
+
+		await expect(
+			submitAcpPrompt(sdk, connection, {
+				sessionId: 'acp-session',
+				prompt: [{ type: 'text', text: 'hello' }],
+				translator,
+			})
+		).resolves.toEqual({
+			event: { type: 'acp.result', sessionId: 'acp-session', stopReason, text: 'NATIVE_OK' },
+			exitCode,
+		});
+	});
+
+	it('cancels with a notification, which has no id and gets no answer', async () => {
+		const agent = new FakeAcpAgent(false);
+		await cancelAcpPrompt(sdk, connect(agent).connection, 'acp-session');
+
+		await vi.waitFor(() => expect(agent.written).toHaveLength(1), { interval: 5 });
+		expect(agent.written[0]).toEqual({
+			jsonrpc: '2.0',
+			method: 'session/cancel',
+			params: { sessionId: 'acp-session' },
+		});
+	});
+});

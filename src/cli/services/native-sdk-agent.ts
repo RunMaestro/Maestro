@@ -26,12 +26,17 @@ import { readAgentConfig } from './storage';
 import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/providers/copilot-runtime';
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
-import { acpStdioStream } from '../../main/process-manager/spawners/acp-stdio';
-import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
 import {
-	acpPermissionOpenRequest,
-	acpPermissionResponse,
-} from '../../shared/maestro-lib/harness/acp/interactions';
+	acpAgentSupport,
+	assertAcpProtocolVersion,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	openAcpSession,
+	submitAcpPrompt,
+} from '../../shared/maestro-lib/harness/acp/client';
+import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
+import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
@@ -790,13 +795,30 @@ async function spawnAcpNative(
 	let promptSent = false;
 	let exitCode = 0;
 	let failure: unknown;
-	const acp = await import('@agentclientprotocol/sdk');
+	const sdk = await import('@agentclientprotocol/sdk');
+	const connection = connectAcpClient(sdk, turn.child, 'maestro-cli', {
+		onPermission: (request) =>
+			askAcpPermission(
+				broker,
+				request,
+				{
+					sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
+					tabId: options.nativeTabId,
+					spawnGeneration: 1,
+					provider: toolType,
+				},
+				providerSessionId
+			),
+		onSessionUpdate: (notification) => {
+			if (!promptSent || (providerSessionId && notification.sessionId !== providerSessionId))
+				return;
+			for (const line of translator.handle(notification).lines) {
+				captureEvent(capture, parser, JSON.parse(line));
+			}
+		},
+	});
 	const abort = () => {
-		if (providerSessionId) {
-			void connection.agent.notify(acp.methods.agent.session.cancel, {
-				sessionId: providerSessionId,
-			});
-		}
+		if (providerSessionId) void cancelAcpPrompt(sdk, connection, providerSessionId);
 		stopProcess(
 			{ child: turn.child },
 			{
@@ -806,69 +828,30 @@ async function spawnAcpNative(
 			}
 		);
 	};
-	const app = acp
-		.client({ name: 'maestro-cli' })
-		.onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
-			if (providerSessionId && params.sessionId !== providerSessionId) {
-				return { outcome: { outcome: 'cancelled' as const } };
-			}
-			const opened = broker.open(
-				acpPermissionOpenRequest(params, {
-					sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
-					tabId: options.nativeTabId,
-					spawnGeneration: 1,
-					provider: toolType,
-				})
-			);
-			return acpPermissionResponse(await opened.completion);
-		})
-		.onNotification(acp.methods.client.session.update, ({ params }) => {
-			if (!promptSent || (providerSessionId && params.sessionId !== providerSessionId)) return;
-			for (const line of translator.handle(params).lines) {
-				captureEvent(capture, parser, JSON.parse(line));
-			}
-		});
-	const stream = acpStdioStream(turn.child);
-	const connection = app.connect(acp.ndJsonStream(stream.writable, stream.readable));
 	options.signal?.addEventListener('abort', abort, { once: true });
 	if (options.signal?.aborted) abort();
 	try {
-		const initialized = await connection.agent.request(acp.methods.agent.initialize, {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: 'maestro-cli', version: '1' },
+		const initialized = await initializeAcpAgent(sdk, connection, {
+			name: 'maestro-cli',
+			version: '1',
 		});
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
-		if (initialized.protocolVersion !== 1) {
-			throw new Error(`ACP selected unsupported version ${initialized.protocolVersion}`);
-		}
-		if (agentSessionId && !initialized.agentCapabilities?.loadSession) {
-			throw new Error('ACP agent does not support resume');
-		}
-		const session = (await connection.agent.request(
-			agentSessionId && initialized.agentCapabilities?.loadSession
-				? acp.methods.agent.session.load
-				: acp.methods.agent.session.new,
-			agentSessionId && initialized.agentCapabilities?.loadSession
-				? { sessionId: agentSessionId, cwd, mcpServers: [] }
-				: { cwd, mcpServers: [] }
-		)) as { sessionId?: string };
-		providerSessionId = session.sessionId ?? agentSessionId;
-		if (!providerSessionId) throw new Error('ACP session returned no session id');
+		assertAcpProtocolVersion(initialized);
+		({ sessionId: providerSessionId } = await openAcpSession(sdk, connection, {
+			cwd,
+			resumeSessionId: agentSessionId,
+			loadSession: acpAgentSupport(initialized).loadSession,
+		}));
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		promptSent = true;
-		const result = (await connection.agent.request(acp.methods.agent.session.prompt, {
+		const result = await submitAcpPrompt(sdk, connection, {
 			sessionId: providerSessionId,
 			prompt: [{ type: 'text', text: prompt }],
-		})) as { stopReason: string };
-		captureEvent(capture, parser, {
-			type: 'acp.result',
-			sessionId: providerSessionId,
-			stopReason: result.stopReason,
-			text: translator.finalText,
+			translator,
 		});
-		exitCode = result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1;
+		captureEvent(capture, parser, result.event);
+		exitCode = result.exitCode;
 	} catch (error) {
 		exitCode = 1;
 		failure = error;

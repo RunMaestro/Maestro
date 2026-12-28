@@ -963,6 +963,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **A provider that belongs to an Encore Feature (`acp`):** `enabledProviderIds()`, `enabledProviders()`, `isProviderEnabled()`, `providerDisabledReason()` in `src/shared/providerEncoreGate.ts`; `usePickableProviderIds()` in `src/renderer/hooks/agent/usePickableProviderIds.ts`
 - **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
+- **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
 - **What one ACP agent can do (negotiated capabilities):** `deriveAcpCapabilities()`, `mergeAgentCapabilities()`, `acpLaunchId()` in `src/shared/acp/capabilities.ts`; `recordAcpCapabilities()`, `getAcpCapabilityRecord()` in `src/main/agents/acp-capabilities.ts`
 - **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
 - **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`

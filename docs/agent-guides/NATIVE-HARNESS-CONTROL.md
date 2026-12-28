@@ -44,7 +44,7 @@ A native turn that fails before its prompt is sent runs on the current transport
 
 ACP v1 does not define portable mid-turn steering. No provider gains that capability merely by appearing in the ACP catalog.
 
-ACP turns share one adapter (`AcpServerSpawner.ts`, `src/shared/maestro-lib/harness/acp/`). It advertises no client file system and no client terminal, passes no MCP servers, needs `loadSession` to resume, and sends images only when the agent advertises them. With the OMP Workbench on, a warm process per tab (`WarmAcpSessionManager.ts`) replaces the process per turn.
+ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds the protocol steps (connect, `initialize`, version check, new or load, prompt, cancel, stop reason). `AcpServerSpawner.ts`, `WarmAcpSessionManager.ts` and `src/cli/services/native-sdk-agent.ts` call it, and each keeps its own process ownership. Grok's own client (`src/shared/maestro-lib/grok/acp-*.ts`) stays separate. The shared client advertises no client file system and no client terminal, passes no MCP servers, needs `loadSession` to resume, and sends images only when the agent advertises them. With the OMP Workbench on, a warm process per tab (`WarmAcpSessionManager.ts`) replaces the process per turn.
 
 **Planned, not built:** a generic `acp` provider that runs any ACP agent from a command or a preset, with no CLI fallback. See [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers).
 

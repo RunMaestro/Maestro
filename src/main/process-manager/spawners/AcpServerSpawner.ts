@@ -1,20 +1,22 @@
 import { EventEmitter } from 'events';
-import { acpStdioStream } from './acp-stdio';
 import type * as acp from '@agentclientprotocol/sdk';
-import type {
-	ClientConnection,
-	InitializeResponse,
-	PromptResponse,
-	SessionNotification,
-} from '@agentclientprotocol/sdk';
+import type { ClientConnection, SessionNotification } from '@agentclientprotocol/sdk';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import { AcpEventTranslator } from '../../../shared/maestro-lib/harness/acp/events';
 import {
-	acpPermissionOpenRequest,
-	acpPermissionResponse,
-} from '../../../shared/maestro-lib/harness/acp/interactions';
+	acpAgentSupport,
+	assertAcpProtocolVersion,
+	assertAcpResumeSupported,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	openAcpSession,
+	submitAcpPrompt,
+	type AcpSdk,
+} from '../../../shared/maestro-lib/harness/acp/client';
+import { askAcpPermission } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
@@ -143,28 +145,19 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		);
 	}
 
-	protected async submitAcpPrompt(
-		acpMod: typeof acp,
+	protected async runPrompt(
+		sdk: AcpSdk,
 		connection: ClientConnection,
 		sessionId: string
 	): Promise<void> {
 		this.promptSent = true;
-		const result: PromptResponse = await connection.agent.request(
-			acpMod.methods.agent.session.prompt,
-			{
-				sessionId,
-				prompt: this.promptContent(),
-			}
-		);
-		this.forwardLine(
-			JSON.stringify({
-				type: 'acp.result',
-				sessionId,
-				stopReason: result.stopReason,
-				text: this.translator.finalText,
-			})
-		);
-		this.finish(result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1);
+		const { event, exitCode } = await submitAcpPrompt(sdk, connection, {
+			sessionId,
+			prompt: this.promptContent(),
+			translator: this.translator,
+		});
+		this.forwardLine(JSON.stringify(event));
+		this.finish(exitCode);
 	}
 }
 
@@ -195,83 +188,51 @@ class AcpTurn extends AcpTurnBase {
 	}
 
 	private async run(): Promise<void> {
-		const acpMod = await import('@agentclientprotocol/sdk');
+		const sdk = await import('@agentclientprotocol/sdk');
 		const { config } = this;
-		const child = this.turn.child;
-		if (!child.stdin || !child.stdout) throw new Error('ACP child requires stdin and stdout');
-		const stream = acpStdioStream(child);
-		const connectionStream = acpMod.ndJsonStream(stream.writable, stream.readable);
-		const app = acpMod
-			.client({ name: 'maestro' })
-			.onRequest(acpMod.methods.client.session.requestPermission, async ({ params }) => {
-				if (this.providerSessionId && params.sessionId !== this.providerSessionId) {
-					return { outcome: { outcome: 'cancelled' as const } };
-				}
-				const opened = harnessInteractionBroker.open(
-					acpPermissionOpenRequest(params, {
+		const { child } = this.turn;
+		this.connection = connectAcpClient(sdk, child, 'maestro', {
+			onPermission: (request) =>
+				askAcpPermission(
+					harnessInteractionBroker,
+					request,
+					{
 						sessionId: config.sessionId,
 						tabId: config.tabId,
 						spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
 						provider: config.toolType,
-					})
-				);
-				return acpPermissionResponse(await opened.completion);
-			})
-			.onNotification(acpMod.methods.client.session.update, ({ params }) => {
-				this.handleSessionUpdate(params);
-			});
-		this.connection = app.connect(connectionStream);
-		const initialized = await this.connection.agent.request(acpMod.methods.agent.initialize, {
-			protocolVersion: acpMod.PROTOCOL_VERSION,
-			clientCapabilities: {
-				fs: { readTextFile: false, writeTextFile: false },
-				terminal: false,
-			},
-			clientInfo: { name: 'maestro', version: this.ctx.clientVersion },
+					},
+					this.providerSessionId
+				),
+			onSessionUpdate: (notification) => this.handleSessionUpdate(notification),
+		});
+		const initialized = await initializeAcpAgent(sdk, this.connection, {
+			name: 'maestro',
+			version: this.ctx.clientVersion,
 		});
 		if (this.finishIfCancelled()) return;
-		if (initialized.protocolVersion !== 1) {
-			throw new Error(
-				`ACP agent selected unsupported protocol version ${initialized.protocolVersion}`
-			);
-		}
-		this.applyCapabilities(initialized);
-		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
-			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
-		}
-		if (config.agentSessionId && initialized.agentCapabilities?.loadSession !== true) {
-			throw new Error('ACP agent does not support resume; use the current transport');
-		}
-		const session = (
-			config.agentSessionId && initialized.agentCapabilities?.loadSession === true
-				? await this.connection.agent.request(acpMod.methods.agent.session.load, {
-						sessionId: config.agentSessionId,
-						cwd: config.cwd,
-						mcpServers: [],
-					})
-				: await this.connection.agent.request(acpMod.methods.agent.session.new, {
-						cwd: config.cwd,
-						mcpServers: [],
-					})
-		) as {
-			sessionId?: string;
-		};
-		if (this.finishIfCancelled()) return;
-		this.providerSessionId = session?.sessionId ?? config.agentSessionId;
-		if (!this.providerSessionId) throw new Error('ACP session did not return a session id');
-		this.emitAcpInit(this.providerSessionId, initialized.agentInfo);
-		if (this.finishIfCancelled()) return;
-		await this.submitAcpPrompt(acpMod, this.connection, this.providerSessionId);
-		child.stdin.end();
-	}
-
-	private applyCapabilities(initialized: InitializeResponse): void {
+		assertAcpProtocolVersion(initialized);
+		const { loadSession, imagePrompts } = acpAgentSupport(initialized);
 		this.capabilities = {
 			...this.capabilities,
 			agentVersion: initialized.agentInfo?.version,
-			resume: initialized.agentCapabilities?.loadSession === true,
-			imagePrompts: initialized.agentCapabilities?.promptCapabilities?.image === true,
+			resume: loadSession,
+			imagePrompts,
 		};
+		if ((config.sessionAdditionalDirectories?.length ?? 0) > 0) {
+			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
+		}
+		const { sessionId } = await openAcpSession(sdk, this.connection, {
+			cwd: config.cwd,
+			resumeSessionId: config.agentSessionId,
+			loadSession,
+		});
+		if (this.finishIfCancelled()) return;
+		this.providerSessionId = sessionId;
+		this.emitAcpInit(sessionId, initialized.agentInfo);
+		if (this.finishIfCancelled()) return;
+		await this.runPrompt(sdk, this.connection, sessionId);
+		child.stdin?.end();
 	}
 
 	protected override async interrupt(): Promise<void> {
@@ -289,10 +250,8 @@ class AcpTurn extends AcpTurnBase {
 	private async cancelNative(): Promise<void> {
 		if (!this.connection || !this.providerSessionId) return;
 		try {
-			const acpMod = await import('@agentclientprotocol/sdk');
-			await this.connection.agent.notify(acpMod.methods.agent.session.cancel, {
-				sessionId: this.providerSessionId,
-			});
+			const sdk = await import('@agentclientprotocol/sdk');
+			await cancelAcpPrompt(sdk, this.connection, this.providerSessionId);
 		} catch {
 			// The process stop ladder remains authoritative after a transport failure.
 		}
@@ -365,9 +324,7 @@ class WarmAcpTurn extends AcpTurnBase {
 		}
 		const needsLoadSession =
 			Boolean(config.agentSessionId) && lease.providerSessionId !== config.agentSessionId;
-		if (needsLoadSession && !lease.supportsLoadSession) {
-			throw new Error('ACP agent does not support resume; use the current transport');
-		}
+		if (needsLoadSession) assertAcpResumeSupported(lease.supportsLoadSession);
 
 		const providerSessionId = await warmAcpSessionManager.ensureSession(lease, config);
 		if (await this.cleanupIfCancelled()) return;
@@ -378,8 +335,8 @@ class WarmAcpTurn extends AcpTurnBase {
 
 		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
 
-		const acpMod = await import('@agentclientprotocol/sdk');
-		await this.submitAcpPrompt(acpMod, lease.connection, providerSessionId);
+		const sdk = await import('@agentclientprotocol/sdk');
+		await this.runPrompt(sdk, lease.connection, providerSessionId);
 	}
 
 	private async cleanupIfCancelled(): Promise<boolean> {

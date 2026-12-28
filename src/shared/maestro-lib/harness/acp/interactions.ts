@@ -12,10 +12,25 @@ const OPTION_KINDS: Record<string, HarnessInteractionOptionKind> = {
 	reject_always: 'reject-always',
 };
 
+/** Who a permission request is shown to. */
+export interface AcpPermissionOwner {
+	sessionId: string;
+	tabId?: string;
+	spawnGeneration: number;
+	provider: string;
+}
+
+/** The part of `InteractionBroker` a permission request needs. */
+export interface AcpPermissionBroker {
+	open(request: HarnessInteractionOpenRequest): {
+		completion: Promise<HarnessInteractionResolution>;
+	};
+}
+
 /** Convert ACP tool-call permission options without losing their stable protocol IDs. */
 export function acpPermissionOpenRequest(
 	request: RequestPermissionRequest,
-	context: { sessionId: string; tabId?: string; spawnGeneration: number; provider: string }
+	context: AcpPermissionOwner
 ): HarnessInteractionOpenRequest {
 	return {
 		sessionId: context.sessionId,
@@ -43,4 +58,22 @@ export function acpPermissionResponse(
 		return { outcome: { outcome: 'selected', optionId: resolution.optionId } };
 	}
 	return { outcome: { outcome: 'cancelled' } };
+}
+
+/**
+ * Ask the owner about one permission request and answer with the exact option they chose.
+ * A request with no owner, or from another session than the open one, is cancelled.
+ */
+export async function askAcpPermission(
+	broker: AcpPermissionBroker,
+	request: RequestPermissionRequest,
+	owner: AcpPermissionOwner | undefined,
+	openSessionId: string | undefined
+): Promise<RequestPermissionResponse> {
+	if (!owner || (openSessionId && request.sessionId !== openSessionId)) {
+		return acpPermissionResponse({ outcome: 'cancelled', reason: 'cancelled' });
+	}
+	return acpPermissionResponse(
+		await broker.open(acpPermissionOpenRequest(request, owner)).completion
+	);
 }

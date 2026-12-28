@@ -4,14 +4,21 @@ import type {
 	InitializeResponse,
 	SessionNotification,
 } from '@agentclientprotocol/sdk';
-import { acpStdioStream } from './acp-stdio';
 import { logger } from '../../utils/logger';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
 import type { ProcessConfig } from '../types';
 import {
-	acpPermissionOpenRequest,
+	acpAgentSupport,
+	assertAcpProtocolVersion,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	openAcpSession,
+} from '../../../shared/maestro-lib/harness/acp/client';
+import {
 	acpPermissionResponse,
+	askAcpPermission,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
@@ -328,41 +335,29 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			leaseHolder
 		);
 
-		const child = turn.child;
-		if (!child.stdin || !child.stdout) {
-			throw new Error('Warm ACP child requires stdin and stdout');
-		}
-		const stream = acpStdioStream(child);
-		const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
-
-		const app = acp
-			.client({ name: 'maestro' })
-			.onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
+		const connection = connectAcpClient(acp, turn.child, 'maestro', {
+			onPermission: (request) => {
 				const current = leaseHolder.current;
-				if (!current || current.closed || !current.activeHandlers) {
-					return { outcome: { outcome: 'cancelled' as const } };
-				}
-				if (current.providerSessionId && params.sessionId !== current.providerSessionId) {
-					return { outcome: { outcome: 'cancelled' as const } };
-				}
-				const opened = harnessInteractionBroker.open(
-					acpPermissionOpenRequest(params, {
-						sessionId: current.activeHandlers.sessionId,
-						tabId: current.activeHandlers.tabId,
-						spawnGeneration: current.activeHandlers.spawnGeneration,
-						provider: current.activeHandlers.toolType,
-					})
+				const owner = current && !current.closed ? current.activeHandlers : undefined;
+				return askAcpPermission(
+					harnessInteractionBroker,
+					request,
+					owner && {
+						sessionId: owner.sessionId,
+						tabId: owner.tabId,
+						spawnGeneration: owner.spawnGeneration,
+						provider: owner.toolType,
+					},
+					current?.providerSessionId
 				);
-				return acpPermissionResponse(await opened.completion);
-			})
-			.onNotification(acp.methods.client.session.update, ({ params }) => {
+			},
+			onSessionUpdate: (notification) => {
 				const current = leaseHolder.current;
 				if (!current || current.closed) return;
-				this.observeNotification(current, params);
-				current.activeHandlers?.onNotification(params);
-			});
-
-		const connection = app.connect(connectionStream);
+				this.observeNotification(current, notification);
+				current.activeHandlers?.onNotification(notification);
+			},
+		});
 
 		const lease: WarmAcpLease = {
 			ownerKey,
@@ -391,27 +386,24 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			this.handleChildExit(lease, exit);
 		});
 
-		const initialized = await connection.agent.request(acp.methods.agent.initialize, {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: {
-				fs: { readTextFile: false, writeTextFile: false },
-				terminal: false,
-			},
-			clientInfo: { name: 'maestro', version: clientVersion },
+		const initialized = await initializeAcpAgent(acp, connection, {
+			name: 'maestro',
+			version: clientVersion,
 		});
-		if (initialized.protocolVersion !== 1) {
+		try {
+			assertAcpProtocolVersion(initialized);
+		} catch (error) {
 			await this.closeLease(lease, { reason: 'unsupported-version' });
-			throw new Error(
-				`ACP agent selected unsupported protocol version ${initialized.protocolVersion}`
-			);
+			throw error;
 		}
 		lease.initialized = initialized;
 		const caps = initialized.agentCapabilities as Record<string, unknown> | undefined;
 		const sessionCaps = (caps?.sessionCapabilities ?? caps?.session_capabilities) as
 			| Record<string, unknown>
 			| undefined;
-		lease.supportsLoadSession = initialized.agentCapabilities?.loadSession === true;
-		lease.supportsImagePrompts = initialized.agentCapabilities?.promptCapabilities?.image === true;
+		const support = acpAgentSupport(initialized);
+		lease.supportsLoadSession = support.loadSession;
+		lease.supportsImagePrompts = support.imagePrompts;
 		lease.supportsFork = Boolean(sessionCaps && 'fork' in sessionCaps);
 
 		ompWorkbenchRuntime.emit({
@@ -430,29 +422,14 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		if (lease.providerSessionId) {
 			return lease.providerSessionId;
 		}
-		const useLoad = Boolean(config.agentSessionId && lease.supportsLoadSession);
-		const rawSession = useLoad
-			? await lease.connection.agent.request(acp.methods.agent.session.load, {
-					sessionId: config.agentSessionId!,
-					cwd: config.cwd,
-					mcpServers: [],
-				})
-			: await lease.connection.agent.request(acp.methods.agent.session.new, {
-					cwd: config.cwd,
-					mcpServers: [],
-				});
-
-		const sessionObj = (rawSession && typeof rawSession === 'object' ? rawSession : {}) as Record<
-			string,
-			unknown
-		>;
-		const sessionId = asNonEmptyString(sessionObj.sessionId) ?? config.agentSessionId;
-		if (!sessionId) {
-			throw new Error('ACP session did not return a sessionId');
-		}
+		const { sessionId, response } = await openAcpSession(acp, lease.connection, {
+			cwd: config.cwd,
+			resumeSessionId: config.agentSessionId,
+			loadSession: lease.supportsLoadSession,
+		});
 		lease.providerSessionId = sessionId;
 
-		const bootstrapped = parseAcpSessionBootstrap(rawSession, lease.provider, lease.supportsFork);
+		const bootstrapped = parseAcpSessionBootstrap(response, lease.provider, lease.supportsFork);
 		lease.liveState = { ...lease.liveState, ...bootstrapped };
 		if (bootstrapped.modelId) {
 			lease.defaultModelId ??= bootstrapped.modelId;
@@ -725,9 +702,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 	}
 
 	protected override async sendTurnAbort(lease: WarmAcpLease): Promise<void> {
-		await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
-			sessionId: lease.providerSessionId!,
-		});
+		await cancelAcpPrompt(acp, lease.connection, lease.providerSessionId!);
 	}
 
 	async setMode(lease: WarmAcpLease, modeId: string): Promise<unknown> {
@@ -880,9 +855,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 				return this.forkSession(lease);
 			case 'abort':
 				if (!lease.providerSessionId) return { ok: true };
-				await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
-					sessionId: lease.providerSessionId,
-				});
+				await cancelAcpPrompt(acp, lease.connection, lease.providerSessionId);
 				ompWorkbenchRuntime.markAllRunningCancelled(lease.lastSessionId);
 				return { ok: true };
 			default:
@@ -917,35 +890,21 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 					if (postSessionTimeout) clearTimeout(postSessionTimeout);
 				});
 
-				const stream = acpStdioStream(ctx.turn.child);
-				const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
-				const app = acp
-					.client({ name: 'maestro' })
-					.onRequest(acp.methods.client.session.requestPermission, async () => ({
-						outcome: { outcome: 'cancelled' as const },
-					}))
-					.onNotification(acp.methods.client.session.update, ({ params }) => {
-						const upd = params.update as unknown as Record<string, unknown>;
-						if (upd?.sessionUpdate === 'available_commands_update') {
-							const commands = parseAcpAvailableCommands(upd.availableCommands);
-							if (commands.length > 0) {
-								ctx.finish(commands);
-							}
-						}
-					});
-				const connection = app.connect(connectionStream);
+				const connection = connectAcpClient(acp, ctx.turn.child, 'maestro', {
+					onPermission: async () =>
+						acpPermissionResponse({ outcome: 'cancelled', reason: 'cancelled' }),
+					onSessionUpdate: ({ update }) => {
+						if (update.sessionUpdate !== 'available_commands_update') return;
+						const commands = parseAcpAvailableCommands(update.availableCommands);
+						if (commands.length > 0) ctx.finish(commands);
+					},
+				});
 
 				const initOk = await Promise.race([
-					connection.agent
-						.request(acp.methods.agent.initialize, {
-							protocolVersion: acp.PROTOCOL_VERSION,
-							clientCapabilities: {
-								fs: { readTextFile: false, writeTextFile: false },
-								terminal: false,
-							},
-							clientInfo: { name: 'maestro', version: options.clientVersion ?? '0.0.0' },
-						})
-						.then(() => true),
+					initializeAcpAgent(acp, connection, {
+						name: 'maestro',
+						version: options.clientVersion ?? '0.0.0',
+					}).then(() => true),
 					ctx.deadlinePromise.then(() => false),
 				]);
 				if (!initOk || ctx.isTimedOut()) return [];
