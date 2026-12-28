@@ -1902,6 +1902,7 @@ export const ACP_AGENTS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 			'Maestro shows the permission requests that the agent sends. It cannot stop an action that the agent takes without asking.',
 			'Turning this off keeps your ACP agents in the Left Bar, but they do not run until you turn it on again.',
 		],
+		docsSlug: 'acp-agents',
 	},
 };
 

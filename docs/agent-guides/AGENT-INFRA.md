@@ -960,7 +960,7 @@ The preload API is `src/main/preload/process.ts`.
 - `args` is final. Resume, model, read-only and custom-path handling happen in `handle-spawn.ts` before the config reaches `ProcessManager.spawn()`.
 - `harnessControlMode`, `nativeAcpArgs` and `nativeRpcProtocol` / `nativeRpcArgs` select a native transport. `ProcessManager` keeps `args` beside them because a failed native setup can fall back to the CLI (see [Native Harness Control](NATIVE-HARNESS-CONTROL.md)).
 
-## Commonly-reimplemented functions: Codex and Antigravity
+## Commonly-reimplemented functions: ACP, Codex and Antigravity
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
@@ -993,6 +993,13 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Why an `acp` agent has no session list, and who to name in a history read:** `acpHistoryGap()`, `acpHistoryOwner()`, `opensAgentSessions()` in `src/shared/acp/history.ts`; `useAcpHistoryGap()` in `src/renderer/hooks/agent/useAcpHistoryGap.ts`
 - **What one ACP agent can do (negotiated capabilities):** `deriveAcpCapabilities()`, `mergeAgentCapabilities()`, `acpLaunchId()` in `src/shared/acp/capabilities.ts`; `recordAcpCapabilities()`, `getAcpCapabilityRecord()` in `src/main/agents/acp-capabilities.ts`
 - **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
+- **Which usage figures an ACP agent gave, and the words for one it did not:** `reportedUsage()`, `orNotReported()`, `NOT_REPORTED` in `src/shared/acp/usage-display.ts`; `usageFigureNote()` in `src/renderer/components/UsageDashboard/usageCoverage.ts`; `canEstimateCost()` in `src/shared/modelPricing.ts`
+- **Refusing an image for an ACP agent that reads none:** `refuseAcpAgentImage()` in `src/renderer/components/ChatComposer/capabilities.ts`
+- **The MCP servers and directories of an ACP session:** `openAcpMcpServers()` in `src/main/agents/acp-mcp-servers.ts`; `assertAcpDirectoryRoots()`, `reachableAcpMcpServers()`, `acpStdioMcpServer()` in `src/shared/maestro-lib/harness/acp/workspace.ts`
+- **The launch line of the plugin tool bridge (every transport):** `pluginBridgeServerSpec()` in `src/shared/plugins/mcp-agent-config.ts`; `hostPluginBridge()` in `src/cli/services/plugin-bridge.ts`
+- **Whether an agent's provider can start on this machine (CLI):** `localProviderProblem()` in `src/cli/services/local-provider.ts`
+- **A synopsis prompt that carries the conversation:** `synopsisPromptWithTranscript()` in `src/shared/synopsis.ts`
+- **Running the Cue turn of an `acp` agent without the desktop:** `runCueAcpTurn()` in `src/cli/services/cue-acp-run.ts`
 - **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`
 - **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
 - **Whether a provider can be started on this machine:** `canStartProvider()` in `src/shared/maestro-lib/providers/native-control.ts`
