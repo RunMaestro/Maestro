@@ -2427,39 +2427,61 @@ function SessionListInner(props: SessionListProps) {
 									setActiveSessionId={setActiveSessionId}
 								/>
 							)}
+							{!showUnreadAgentsOnly && !isSecondaryWindow && (
+								<div className="mt-3 px-3">
+									<button
+										onClick={() => addNewSession()}
+										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
+										style={{
+											backgroundColor: theme.colors.accent + '20',
+											color: theme.colors.accent,
+											border: `1px solid ${theme.colors.accent}40`,
+										}}
+										title="Create new agent"
+									>
+										<Plus className="w-3 h-3" />
+										<span>New Agent</span>
+									</button>
+								</div>
+							)}
 						</div>
-					) : !activeVirtualGrouping &&
-					  !isSecondaryWindow &&
-					  groups.length > 0 &&
-					  !showUnreadAgentsOnly ? (
-						/* NO UNGROUPED AGENTS - Show drop zone for ungrouping + New Group button */
+					) : !isSecondaryWindow && !showUnreadAgentsOnly ? (
+						/* NO UNGROUPED AGENTS (or empty sidebar) - Show optional ungroup drop zone + New Agent button */
 						<div
 							className="mt-4 px-3"
-							onDragOver={handleDragOver}
-							onDragEnter={() => handleDropTargetEnter(UNGROUPED_DROP_TARGET)}
-							onDragLeave={handleDropTargetLeave}
-							onDrop={handleUngroupedDrop}
+							onDragOver={!activeVirtualGrouping && groups.length > 0 ? handleDragOver : undefined}
+							onDragEnter={
+								!activeVirtualGrouping && groups.length > 0
+									? () => handleDropTargetEnter(UNGROUPED_DROP_TARGET)
+									: undefined
+							}
+							onDragLeave={
+								!activeVirtualGrouping && groups.length > 0 ? handleDropTargetLeave : undefined
+							}
+							onDrop={!activeVirtualGrouping && groups.length > 0 ? handleUngroupedDrop : undefined}
 						>
 							{/* Drop zone indicator when dragging - intensifies on hover so the
 							    drop destination is obvious, matching the group-header affordance. */}
-							{(draggingSessionId || draggingGroupId) && (
-								<div
-									className="mb-2 px-3 py-2 rounded border-2 border-dashed text-center text-xs transition-colors"
-									style={{
-										borderColor: theme.colors.accent,
-										color:
-											dragOverTarget === UNGROUPED_DROP_TARGET
-												? theme.colors.textMain
-												: theme.colors.textDim,
-										backgroundColor:
-											dragOverTarget === UNGROUPED_DROP_TARGET
-												? `${theme.colors.accent}33`
-												: theme.colors.accent + '10',
-									}}
-								>
-									Drop here to ungroup
-								</div>
-							)}
+							{!activeVirtualGrouping &&
+								groups.length > 0 &&
+								(draggingSessionId || draggingGroupId) && (
+									<div
+										className="mb-2 px-3 py-2 rounded border-2 border-dashed text-center text-xs transition-colors"
+										style={{
+											borderColor: theme.colors.accent,
+											color:
+												dragOverTarget === UNGROUPED_DROP_TARGET
+													? theme.colors.textMain
+													: theme.colors.textDim,
+											backgroundColor:
+												dragOverTarget === UNGROUPED_DROP_TARGET
+													? `${theme.colors.accent}33`
+													: theme.colors.accent + '10',
+										}}
+									>
+										Drop here to ungroup
+									</div>
+								)}
 							<button
 								onClick={() => addNewSession()}
 								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"

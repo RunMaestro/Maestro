@@ -1,12 +1,5 @@
 import { memo } from 'react';
-import {
-	PanelLeftClose,
-	PanelLeftOpen,
-	Bell,
-	Bot,
-	FolderPlus,
-	MessageSquarePlus,
-} from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, Bell, FolderPlus, MessageSquarePlus } from 'lucide-react';
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
@@ -21,8 +14,8 @@ interface SidebarActionsProps {
 	shortcuts: Record<string, Shortcut>;
 	showUnreadAgentsOnly: boolean;
 	hasUnreadAgents: boolean;
-	sidebarWidth: number;
-	addNewSession: () => void;
+	sidebarWidth?: number;
+	addNewSession?: () => void;
 	createNewGroup?: () => void;
 	openFeedback?: () => void;
 	toggleShowUnreadAgentsOnly: () => void;
@@ -35,13 +28,10 @@ export const SidebarActions = memo(function SidebarActions({
 	shortcuts,
 	showUnreadAgentsOnly,
 	hasUnreadAgents,
-	sidebarWidth,
-	addNewSession,
 	createNewGroup,
 	openFeedback,
 	toggleShowUnreadAgentsOnly,
 }: SidebarActionsProps) {
-	const compact = sidebarWidth < 320;
 	const feedbackMinimized = useFeedbackDraftStore((s) => s.isMinimized);
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const toggleSidebarShortcutLabel = shortcuts.toggleSidebar?.keys?.length
@@ -53,7 +43,7 @@ export const SidebarActions = memo(function SidebarActions({
 
 	return (
 		<div
-			className="p-2 border-t flex gap-2 items-center shrink-0"
+			className="p-2 border-t flex gap-1.5 items-center shrink-0"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<PluginUiItemsSlot surface="sidebar" />
@@ -78,44 +68,30 @@ export const SidebarActions = memo(function SidebarActions({
 				)}
 			</button>
 
+			{leftSidebarOpen && <div className="flex-1" />}
+
+			{/* Feedback icon button */}
 			{leftSidebarOpen && (
-				<div
-					className="flex-1 grid gap-2"
-					style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
-				>
+				<div className="relative shrink-0">
 					<button
 						type="button"
-						onClick={addNewSession}
-						className="flex items-center justify-center gap-2 py-2 rounded text-xs font-bold transition-colors hover:opacity-90 whitespace-nowrap overflow-hidden"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+						onClick={openFeedback}
+						disabled={!openFeedback}
+						data-feedback-button="true"
+						aria-label={feedbackMinimized ? 'Resume feedback draft' : 'Send product feedback'}
+						className="flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5 disabled:opacity-30 disabled:cursor-not-allowed"
+						title={feedbackMinimized ? 'Resume feedback draft' : 'Send product feedback'}
 					>
-						{!compact && <Bot className="w-3 h-3 shrink-0" />} New Agent
+						<MessageSquarePlus className="w-4 h-4 opacity-60" />
 					</button>
-
-					<div className="relative">
-						<button
-							type="button"
-							onClick={openFeedback}
-							disabled={!openFeedback}
-							data-feedback-button="true"
-							className="w-full flex items-center justify-center gap-2 py-2 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap overflow-hidden"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-							title={feedbackMinimized ? 'Resume feedback draft' : 'Send product feedback'}
-						>
-							{!compact && <MessageSquarePlus className="w-3 h-3 shrink-0" />} Feedback
-						</button>
-						{feedbackMinimized && (
-							<CornerDot
-								color="#ef4444"
-								size="md"
-								ringColor={theme.colors.bgSidebar}
-								title="Feedback draft in progress"
-							/>
-						)}
-					</div>
+					{feedbackMinimized && (
+						<CornerDot
+							color="#ef4444"
+							size="md"
+							ringColor={theme.colors.bgSidebar}
+							title="Feedback draft in progress"
+						/>
+					)}
 				</div>
 			)}
 

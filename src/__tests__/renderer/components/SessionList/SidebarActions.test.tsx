@@ -32,43 +32,48 @@ beforeEach(() => {
 });
 
 describe('SidebarActions', () => {
-	it('renders collapse button, New Agent, and Feedback when sidebar is open', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
-
-		expect(screen.getByText('New Agent')).toBeTruthy();
-		expect(screen.getByText('Feedback')).toBeTruthy();
-	});
-
-	it('hides New Agent, Feedback, and unread filter when sidebar is collapsed', () => {
-		render(<SidebarActions {...createProps({ leftSidebarOpen: false })} />);
+	it('renders collapse button, Feedback icon button, and unread filter when sidebar is open', () => {
+		render(<SidebarActions {...createProps({ openFeedback: vi.fn(), createNewGroup: vi.fn() })} />);
 
 		expect(screen.queryByText('New Agent')).toBeNull();
-		expect(screen.queryByText('Feedback')).toBeNull();
+		expect(screen.getByRole('button', { name: /feedback/i })).toBeTruthy();
+		expect(screen.getByTestId('sidebar-new-group-btn')).toBeTruthy();
+		expect(screen.getByTitle(/Filter unread agents/)).toBeTruthy();
+	});
+
+	it('hides Feedback, New Group, and unread filter when sidebar is collapsed', () => {
+		render(
+			<SidebarActions
+				{...createProps({ leftSidebarOpen: false, openFeedback: vi.fn(), createNewGroup: vi.fn() })}
+			/>
+		);
+
+		expect(screen.queryByRole('button', { name: /feedback/i })).toBeNull();
+		expect(screen.queryByTestId('sidebar-new-group-btn')).toBeNull();
 		expect(screen.queryByTitle(/Filter unread agents/)).toBeNull();
 		expect(screen.queryByTitle(/Showing unread agents only/)).toBeNull();
 	});
 
-	it('disables Feedback button when openFeedback is undefined', () => {
+	it('disables Feedback icon button when openFeedback is undefined', () => {
 		render(<SidebarActions {...createProps({ openFeedback: undefined })} />);
 
-		expect(screen.getByText('New Agent')).toBeTruthy();
-		const feedbackBtn = screen.getByText('Feedback').closest('button');
-		expect(feedbackBtn?.disabled).toBe(true);
+		const feedbackBtn = screen.getByRole('button', { name: /feedback/i }) as HTMLButtonElement;
+		expect(feedbackBtn.disabled).toBe(true);
 	});
 
-	it('calls addNewSession when New Agent is clicked', () => {
-		const addNewSession = vi.fn();
-		render(<SidebarActions {...createProps({ addNewSession })} />);
+	it('calls createNewGroup when New Group icon is clicked', () => {
+		const createNewGroup = vi.fn();
+		render(<SidebarActions {...createProps({ createNewGroup })} />);
 
-		fireEvent.click(screen.getByText('New Agent'));
-		expect(addNewSession).toHaveBeenCalledOnce();
+		fireEvent.click(screen.getByTestId('sidebar-new-group-btn'));
+		expect(createNewGroup).toHaveBeenCalledOnce();
 	});
 
-	it('calls openFeedback when Feedback is clicked', () => {
+	it('calls openFeedback when Feedback icon is clicked', () => {
 		const openFeedback = vi.fn();
 		render(<SidebarActions {...createProps({ openFeedback })} />);
 
-		fireEvent.click(screen.getByText('Feedback'));
+		fireEvent.click(screen.getByRole('button', { name: /feedback/i }));
 		expect(openFeedback).toHaveBeenCalledOnce();
 	});
 
@@ -116,25 +121,5 @@ describe('SidebarActions', () => {
 	it('shows active state when showUnreadAgentsOnly is true', () => {
 		render(<SidebarActions {...createProps({ showUnreadAgentsOnly: true })} />);
 		expect(screen.getByTitle(/Showing unread agents only/)).toBeTruthy();
-	});
-
-	it('renders two-column grid layout', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
-
-		const newAgentBtn = screen.getByText('New Agent');
-		const grid = newAgentBtn.closest('div[style]');
-		expect(grid?.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))');
-	});
-
-	it('prevents text wrapping in action buttons', () => {
-		render(<SidebarActions {...createProps({ openFeedback: vi.fn() })} />);
-
-		const newAgentBtn = screen.getByText('New Agent').closest('button');
-		const feedbackBtn = screen.getByText('Feedback').closest('button');
-
-		expect(newAgentBtn?.className).toContain('whitespace-nowrap');
-		expect(feedbackBtn?.className).toContain('whitespace-nowrap');
-		expect(newAgentBtn?.className).toContain('overflow-hidden');
-		expect(feedbackBtn?.className).toContain('overflow-hidden');
 	});
 });

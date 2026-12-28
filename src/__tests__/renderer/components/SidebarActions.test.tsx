@@ -34,7 +34,7 @@ describe('SidebarActions', () => {
 		useFeedbackDraftStore.getState().reset();
 	});
 
-	it('renders feedback button next to new agent when sidebar is open', () => {
+	it('renders feedback icon button without New Agent when sidebar is open', () => {
 		render(
 			<SidebarActions
 				theme={theme}
@@ -43,14 +43,12 @@ describe('SidebarActions', () => {
 				shortcuts={shortcuts}
 				showUnreadAgentsOnly={false}
 				hasUnreadAgents={false}
-				addNewSession={vi.fn()}
 				openFeedback={vi.fn()}
-				setLeftSidebarOpen={vi.fn()}
 				toggleShowUnreadAgentsOnly={vi.fn()}
 			/>
 		);
 
-		expect(screen.getByRole('button', { name: /new agent/i })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: /new agent/i })).not.toBeInTheDocument();
 		expect(screen.getByRole('button', { name: /feedback/i })).toBeInTheDocument();
 	});
 
