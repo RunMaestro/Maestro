@@ -41,6 +41,9 @@ import { isolateAgentEnv } from '../../../helpers/agentEnvIsolation';
 import { preparePermissionRelayArgs } from '../../../../main/permission-relay';
 import { setActivePluginManager } from '../../../../main/plugins/plugin-manager-singleton';
 import { createInteractiveReplayController } from '../../../../main/agents/claude-interactive-replay';
+import { spawnTurn } from '../../../../main/ipc/handlers/process/spawn-turn';
+import { powerManager } from '../../../../main/power-manager';
+import { setupExitListener } from '../../../../main/process-listeners/exit-listener';
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
@@ -1351,7 +1354,7 @@ describe('process IPC handlers', () => {
 						updateSessionInteractive: vi.fn(),
 						emitModeResolved: vi.fn(),
 						spawnReplay: (_sessionId, config) => {
-							mockProcessManager.spawn(config);
+							spawnTurn(mockProcessManager as any, config);
 						},
 					});
 					registerProcessHandlers(deps);
@@ -1484,6 +1487,75 @@ describe('process IPC handlers', () => {
 						expect(customEnvVars).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
 					}
 				);
+
+				describe('sleep protection', () => {
+					const held = () => powerManager.getStatus().reasons.includes(`session:${spawnId}`);
+
+					beforeEach(() => {
+						// The app attaches its exit listener at startup, ahead of any turn's
+						// replay handler, and both run on the same exit.
+						setupExitListener(
+							emitter as any,
+							{ powerManager, safeSend: vi.fn(), getWebServer: () => null, patterns: {} } as any
+						);
+					});
+
+					afterEach(() => powerManager.clearAllReasons());
+
+					it('holds the block while the rerun works and releases it on its exit', async () => {
+						await runTurnIntoQuota({}, () => expect(held()).toBe(true));
+						expect(held()).toBe(true);
+
+						emitter.emit('exit', spawnId, 0);
+						expect(held()).toBe(false);
+					});
+
+					it.each([
+						['is refused', () => ({ pid: -1, success: false })],
+						[
+							'throws',
+							() => {
+								throw new Error('spawn failed');
+							},
+						],
+					])('leaves no block when the rerun %s', async (_label, spawnReplay) => {
+						await runTurnIntoQuota({}, () =>
+							mockProcessManager.spawn.mockImplementation(spawnReplay)
+						);
+						expect(held()).toBe(false);
+					});
+
+					it('leaves no block when the rerun cannot be built', async () => {
+						vi.mocked(preparePermissionRelayArgs).mockRejectedValue(new Error('no bridge'));
+						await expect(runTurnIntoQuota({ permissionMode: 'standard' })).rejects.toThrow();
+						expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+						expect(held()).toBe(false);
+					});
+
+					it('leaves no block when the first spawn is refused', async () => {
+						mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+						await runTurnIntoQuota({}, () => {
+							// A refused spawn emits no exit, so nothing else would release it.
+							expect(held()).toBe(false);
+						});
+					});
+
+					it('keeps the block of a live turn when a second spawn for it is refused', () => {
+						const config = { sessionId: spawnId, toolType: 'claude-code' } as any;
+						spawnTurn(mockProcessManager as any, config);
+						mockProcessManager.spawn.mockReturnValue({ pid: -1, success: false });
+						spawnTurn(mockProcessManager as any, config);
+						expect(held()).toBe(true);
+					});
+
+					it('does not hold a block for a terminal', () => {
+						spawnTurn(
+							mockProcessManager as any,
+							{ sessionId: spawnId, toolType: 'terminal' } as any
+						);
+						expect(held()).toBe(false);
+					});
+				});
 
 				it('resumes the session id the turn ended on, once', async () => {
 					const { turn, replay } = await runTurnIntoQuota({}, () => {

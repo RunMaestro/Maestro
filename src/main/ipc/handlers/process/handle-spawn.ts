@@ -42,7 +42,6 @@ import {
 	createSshRemoteStoreAdapter,
 } from '../../../utils/ssh-remote-resolver';
 import { sshUnresolvedRemoteMessage } from '../../../utils/ssh-spawn-wrapper';
-import { powerManager } from '../../../power-manager';
 import { MaestroSettings } from '../persistence';
 import { getDefaultShell } from '../../../stores/defaults';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
@@ -51,6 +50,7 @@ import { isMaestroPBinaryPath, type ClaudeSpawnEnvLayers } from '../../../agents
 import { applyLocalInteractiveSpawnDecision } from './apply-local-interactive-spawn';
 import { assembleTurnArgs, type AssembleTurnArgsInput } from './assemble-turn-args';
 import { persistClaudeInteractiveMode } from './persist-claude-interactive-mode';
+import { spawnTurn } from './spawn-turn';
 import { wrapSpawnForSsh } from './wrap-spawn-for-ssh';
 import {
 	primeOmpModelCatalog,
@@ -849,7 +849,7 @@ export async function handleProcessSpawn(
 		// Extra dirs to prepend to spawn PATH (local non-SSH only)
 		extraPathDirs: localAgentBinDir ? [localAgentBinDir] : undefined,
 	};
-	const result = processManager.spawn(spawnConfig);
+	const result = spawnTurn(processManager, spawnConfig);
 
 	// The prime outran the spawn cap, so the process started without a usable
 	// catalog and its first usage event carries the 200k fallback. Close the loop:
@@ -996,12 +996,6 @@ export async function handleProcessSpawn(
 
 	// Temp file cleanup is scheduled at creation time (30s safety net)
 	// so it's cleaned up even if spawn fails above.
-
-	// Add power block reason for AI sessions (not terminals)
-	// This prevents system sleep while AI is processing
-	if (config.toolType !== 'terminal') {
-		powerManager.addBlockReason(`session:${config.sessionId}`);
-	}
 
 	// Emit SSH remote status event for renderer to update session state
 	// This is emitted for all spawns (sshRemote will be null for local execution)

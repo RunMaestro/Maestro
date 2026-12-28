@@ -225,6 +225,7 @@ import {
 	type InteractiveReplayController,
 } from './agents/claude-interactive-replay';
 import { writeClaudeInteractiveState } from './ipc/handlers/process/persist-claude-interactive-mode';
+import { spawnTurn } from './ipc/handlers/process/spawn-turn';
 import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
 import {
 	getStoredExplicitConfigDir,
@@ -1144,7 +1145,7 @@ app
 				safeSend('process:claude-mode-resolved', sessionId, resolution);
 			},
 			spawnReplay: (_sessionId, replayConfig) => {
-				processManager?.spawn(replayConfig);
+				if (processManager) spawnTurn(processManager, replayConfig);
 			},
 			logger: {
 				debug: (message, ...args) =>
