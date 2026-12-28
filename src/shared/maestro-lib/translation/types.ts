@@ -151,11 +151,24 @@ export interface ResourceProjection extends OwnedTranslationWrite {
 	expectedHash: string | null;
 }
 
+export interface TranslationVersionSupport {
+	minVersion: string;
+	/** Schema versions exercised by synthetic cases, not native resume certification. */
+	testedVersions: readonly string[];
+	/**
+	 * Only the tested versions have a schema mapping: any other version blocks instead of
+	 * warning as untested. For a provider whose native schema is pinned, not versioned.
+	 */
+	exactVersionsOnly?: boolean;
+}
+
 export interface TranslationDirection {
 	source: TranslationIdentity['provider'];
 	destination: TranslationIdentity['provider'];
-	sourceVersions: readonly string[];
-	destinationVersions: readonly string[];
+	sourceMinVersion: string;
+	destinationMinVersion: string;
+	sourceTestedVersions: readonly string[];
+	destinationTestedVersions: readonly string[];
 	verification: 'unverified' | 'verified';
 	/** Verified declarations require recorded native reload, round-trip and capability evidence. */
 	evidence?: {
@@ -250,10 +263,8 @@ export class NativeSessionMissingError extends Error {
 	}
 }
 
-export interface TranslationAdapter {
+export interface TranslationAdapter extends TranslationVersionSupport {
 	provider: ToolType;
-	/** Schema versions exercised by synthetic cases, not native resume certification. */
-	versions: readonly string[];
 	extract(
 		identity: TranslationIdentity,
 		tabId: string,

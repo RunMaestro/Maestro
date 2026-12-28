@@ -384,12 +384,25 @@ started on one account is intelligible to the other, and in Claude Code's case
 directly resumable.
 
 Different providers use different native formats. Maestro provides preview
-conversion between **Claude Code 2.1.296/2.1.302** and **Codex 0.162.1/0.163.0**,
-in both directions, for session history and project memory. Live checks on
-2.1.302/0.163.0 verified native conversation recall and carried project resource
-reads. Both directions remain unverified overall; execution continuity and
-repeated incremental synchronization are not certified. Other provider/version
-combinations have no supported converter.
+conversion of session history and project memory between three providers:
+
+| Provider        | Versions accepted | Tested versions                    |
+| --------------- | ----------------- | ---------------------------------- |
+| **Claude Code** | 2.1.296 or newer  | 2.1.296, 2.1.302, 2.1.351, 2.1.358 |
+| **Codex**       | 0.162.1 or newer  | 0.162.1, 0.163.0, 0.178.0, 0.180.0 |
+| **Grok**        | 1.0.70 only       | 1.0.70                             |
+
+Claude Code and Codex convert in both directions, and each converts to and from
+Grok. A Claude Code or Codex version at or above the minimum that is not in the
+tested list shows an `untested-version` warning naming the installed and tested
+versions. Grok accepts only the exact version listed. Any other Grok version,
+an unreadable or older version, and a provider without a converter are blocked
+by preflight.
+
+Every direction is **unverified**. Live checks between Claude Code 2.1.358 and
+Codex 0.180.0 verified native conversation recall and carried project memory;
+execution continuity and repeated incremental synchronization are not certified.
+Blocking history or resource limitations prevent conversion on any version.
 
 Changing the provider in **Edit Agent** is a plain switch by default: tabs and
 transcripts stay, each tab starts a fresh conversation on the new provider, and
