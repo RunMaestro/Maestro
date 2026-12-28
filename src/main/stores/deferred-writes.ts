@@ -286,6 +286,32 @@ export function onDeferredStoreWrite(store: unknown, listener: () => void): (() 
 }
 
 /**
+ * Wrap a store's `deserialize` so the document its constructor parses can seed
+ * {@link deferStoreWrites}. `take` hands that document over once and lets go of it: conf keeps
+ * `deserialize` for the life of the store, so a document left here stays in memory as loaded at
+ * launch, with every row a tab parks later.
+ */
+export function captureParsedDocument<T extends object>(
+	deserialize: (value: string) => T
+): { deserialize: (value: string) => T; take: () => T | null } {
+	let captured: T | null = null;
+	let active = true;
+	return {
+		deserialize: (value) => {
+			const parsed = deserialize(value);
+			if (active) captured = parsed;
+			return parsed;
+		},
+		take: () => {
+			const document = captured;
+			captured = null;
+			active = false;
+			return document;
+		},
+	};
+}
+
+/**
  * Patch `store` so reads are served from memory and writes are batched to disk
  * asynchronously.
  *
@@ -629,6 +655,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	});
 
 	patch('has', (key: string) => key in document);
+
+	// conf's `onDidChange` reads the value once as a baseline and keeps it until its `change` event.
+	// The patched `set` never emits that event, so conf's version would never call back and would pin
+	// the document loaded at launch: every row of every tab, and the byte memo of every agent version
+	// a tab of it was encoded in. Keep that silence without the baseline. To hear about writes, use
+	// `onDeferredStoreWrite`.
+	patch('onDidChange', () => () => {});
 
 	return {
 		store,

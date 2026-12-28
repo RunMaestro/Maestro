@@ -32,6 +32,7 @@ vi.mock('../../../main/utils/sentry', () => ({
 import {
 	MAX_STALLED_WRITES,
 	WRITE_STALL_MS,
+	captureParsedDocument,
 	deferStoreWrites,
 	serializeWithMemoizedArray,
 	sweepOrphanTempFiles,
@@ -259,6 +260,20 @@ describe('createMemoizedArrayEncoder with a nested memo', () => {
 	});
 });
 
+describe('captureParsedDocument', () => {
+	it('hands the parsed document over once and keeps nothing after that', () => {
+		const capture = captureParsedDocument((value: string) => JSON.parse(value) as object);
+
+		const parsed = capture.deserialize('{"sessions":[]}');
+		expect(capture.take()).toBe(parsed);
+		expect(capture.take()).toBeNull();
+
+		// conf goes on calling `deserialize` for every later read of the file.
+		expect(capture.deserialize('{"sessions":[1]}')).toEqual({ sessions: [1] });
+		expect(capture.take()).toBeNull();
+	});
+});
+
 describe('deferStoreWrites', () => {
 	let dir: string;
 	let filePath: string;
@@ -308,6 +323,20 @@ describe('deferStoreWrites', () => {
 		expect(writer.store.get('sessions', [])).toEqual([{ id: 'a' }]);
 		expect(writer.store.get('activeSessionId')).toBe('a');
 		expect(writer.store.get('missing', 'fallback')).toBe('fallback');
+	});
+
+	it('does not let a change listener keep the document from launch', () => {
+		const store = makeStore({ sessions: [{ id: 'a' }] });
+		// conf reads a baseline here and holds it until a `change` event that `set` never emits.
+		const confOnDidChange = vi.fn(() => () => {});
+		(store as unknown as { onDidChange: unknown }).onDidChange = confOnDidChange;
+		const writer = deferStoreWrites(store, 'sessions');
+
+		const unsubscribe = writer.store.onDidChange('sessions', () => {});
+
+		expect(confOnDidChange).not.toHaveBeenCalled();
+		expect(unsubscribe).toBeTypeOf('function');
+		unsubscribe();
 	});
 
 	it('writes conf-identical bytes with a nested memo key', async () => {
