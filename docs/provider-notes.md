@@ -137,7 +137,7 @@ Thinking off, in dark and light themes:
 | ------------------ | ------------------------------ |
 | Image attachments  | ✅ New and resumed sessions    |
 | Session resume     | ✅ `--session` flag            |
-| Read-only mode     | ✅ `--agent plan`              |
+| Read-only mode     | ✅ `--agent plan`, shell off   |
 | Slash commands     | ❌ Not supported               |
 | Cost tracking      | ✅ Per-step costs              |
 | Model selection    | ✅ `--model provider/model`    |
@@ -151,20 +151,20 @@ Thinking off, in dark and light themes:
 
 ## Factory Droid
 
-| Feature            | Support                       |
-| ------------------ | ----------------------------- |
-| Image attachments  | ✅ New and resumed sessions   |
-| Session resume     | ✅ `-s, --session-id` flag    |
-| Read-only mode     | ✅ Default mode (no `--auto`) |
-| Slash commands     | ❌ Not supported              |
-| Cost tracking      | ❌ Token counts only          |
-| Model selection    | ✅ `-m, --model` flag         |
-| Context operations | ✅ Merge and transfer         |
-| Thinking display   | ✅ Emits thinking content     |
+| Feature            | Support                     |
+| ------------------ | --------------------------- |
+| Image attachments  | ✅ New and resumed sessions |
+| Session resume     | ✅ `-s, --session-id` flag  |
+| Read-only mode     | ✅ Default mode, shell off  |
+| Slash commands     | ❌ Not supported            |
+| Cost tracking      | ❌ Token counts only        |
+| Model selection    | ✅ `-m, --model` flag       |
+| Context operations | ✅ Merge and transfer       |
+| Thinking display   | ✅ Emits thinking content   |
 
 **Notes**:
 
-- Maestro drives Factory Droid through its `droid exec` batch subcommand with `-o stream-json` output. Read-only agents run in the default mode with no auto-approval flags.
+- Maestro drives Factory Droid through its `droid exec` batch subcommand with `-o stream-json` output. Read-only agents run in the default mode with no auto-approval flags and with the shell tool (`Execute`) off, so they read and search but do not run commands such as `git log`.
 
 ## Copilot-CLI
 
@@ -224,7 +224,7 @@ Thinking off, in dark and light themes:
 | ------------------ | ------------------------- |
 | Image attachments  | ❌ Not wired              |
 | Session resume     | ✅ `--resume` flag        |
-| Read-only mode     | ⚠️ Prompt-only (via `-y`) |
+| Read-only mode     | ✅ `--approval-mode plan` |
 | Slash commands     | ❌ Not supported          |
 | Cost tracking      | ❌ Not supported          |
 | Model selection    | ✅ `-m` flag              |
@@ -251,4 +251,4 @@ Thinking off, in dark and light themes:
 **Notes**:
 
 - [Oh My Pi](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent) is a multi-model coding agent, invoked via the `omp` CLI.
-- **OpenCode Agent** (in an agent's settings) picks the primary OpenCode agent for that Maestro agent, running it as `opencode run --agent <name>`. Use it to keep an agent pinned to a specific persona, model, and instruction set: point one Maestro agent at `build`, another at a plugin-provided agent, then group chat across them. Plugin agents (for example the ones oh-my-opencode registers) work even though `opencode agent list` doesn't print them, since OpenCode resolves the name at run time. The value is stored in that agent's Custom Arguments, so it is per-agent rather than shared across every OpenCode agent. Plan mode still forces `--agent plan` and ignores the selection for that turn.
+- **OpenCode Agent** (in an agent's settings) picks the primary OpenCode agent for that Maestro agent, running it as `opencode run --agent <name>`. Use it to keep an agent pinned to a specific persona, model, and instruction set: point one Maestro agent at `build`, another at a plugin-provided agent, then group chat across them. Plugin agents (for example the ones oh-my-opencode registers) work even though `opencode agent list` doesn't print them, since OpenCode resolves the name at run time. The value is stored in that agent's Custom Arguments, so it is per-agent rather than shared across every OpenCode agent. Plan mode still forces `--agent plan` and ignores the selection for that turn; the shell, file edits and subagents are off for it, while reading, searching and web fetches still work.

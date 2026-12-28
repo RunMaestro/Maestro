@@ -12,7 +12,10 @@ import type {
 } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
 import { codexCyberAccessArgs } from '../../shared/codexCyberAccess';
-import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
+} from '../../shared/opencodePermissions';
 import {
 	dirsWithAnyAccess,
 	dirsWithWriteAccess,
@@ -555,12 +558,19 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		batchModeArgs: ['-y'],
 		jsonOutputArgs: ['--output-format', 'stream-json'],
 		resumeArgs: (sessionId: string) => ['--resume', sessionId],
-		// Qwen Code (qwen-code v0.19.x) ships a first-class `--approval-mode plan` that denies
-		// write/shell/edit tools in non-interactive mode (read-only analysis). It does not need
-		// `-y` to avoid hangs (non-interactive plan/default denies tools rather than prompting),
-		// and `-y` (YOLO) would auto-approve writes, defeating read-only intent.
-		readOnlyArgs: ['--approval-mode', 'plan'],
-		readOnlyCliEnforced: true, // CLI enforces read-only via --approval-mode plan
+		// `--approval-mode plan` blocks shell commands that change state, but its file tools
+		// still run when the user's settings pre-approve them, so those are excluded by name
+		// (checked with qwen-code 0.33.1). Plan mode does not need `-y` to avoid hangs
+		// (non-interactive runs decline a tool rather than prompt), and `-y` (YOLO) would
+		// auto-approve writes. `--exclude-tools` takes a list, so keep a flag after the last one.
+		readOnlyArgs: [
+			'--exclude-tools=write_file',
+			'--exclude-tools=edit',
+			'--exclude-tools=notebook_edit',
+			'--approval-mode',
+			'plan',
+		],
+		readOnlyCliEnforced: true, // CLI enforces read-only via plan mode plus the excluded file tools
 		yoloModeArgs: ['-y'],
 		workingDirArgs: (dir: string) => ['--include-directories', dir],
 		imageArgs: undefined,
@@ -709,7 +719,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		jsonOutputArgs: ['--format', 'json', '--thinking'],
 		resumeArgs: (sessionId: string) => ['--session', sessionId], // Resume with session ID
 		readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
-		readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan
+		readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan and its deny rules in OPENCODE_CONFIG_CONTENT
 		modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
 		imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
 		// Use '--' separator before prompt to prevent yargs from misinterpreting
@@ -726,10 +736,11 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 			OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
 		// In read-only mode, keep blanket permission grants to prevent stdin prompts that hang batch mode.
-		// Read-only enforcement comes from --agent plan (readOnlyArgs), not env config.
+		// Read-only enforcement is --agent plan (readOnlyArgs) plus the rules this config sets on
+		// the plan agent; the blanket allow would otherwise replace plan's own rules.
 		// Keep question tool disabled to prevent stdin hangs in batch mode.
 		readOnlyEnvOverrides: {
-			OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+			OPENCODE_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT,
 		},
 		// Agent-specific configuration options shown in UI
 		configOptions: [
@@ -778,9 +789,12 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// Session resume: -s <id> (requires a prompt)
 		resumeArgs: (sessionId: string) => ['-s', sessionId],
 
-		// Read-only mode is DEFAULT in droid exec (no flag needed)
-		readOnlyArgs: [],
-		readOnlyCliEnforced: true, // exec is read-only by default (no flag needed)
+		// droid exec offers no file-writing tools by default. Its shell tool stays on and relies
+		// on a risk label and the user's commandAllowlist, so it is disabled here. droid 1.42
+		// lists this flag as --remove-tools and still accepts --disabled-tools; 0.170 accepts only
+		// --disabled-tools. The `=` form keeps a user's own --disabled-tools, which adds to it.
+		readOnlyArgs: ['--disabled-tools=Execute'],
+		readOnlyCliEnforced: true, // exec default plus the disabled shell tool
 
 		// YOLO mode (same as batchModeArgs, kept for explicit yoloMode requests)
 		yoloModeArgs: ['--skip-permissions-unsafe'],

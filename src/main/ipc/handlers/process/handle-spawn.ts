@@ -226,6 +226,13 @@ export async function handleProcessSpawn(
 	// may run minutes later and has to be the turn the user sent, not one built
 	// from settings they changed since.
 	// ========================================================================
+	// Derive effective read-only state, honoring the legacy boolean flag only
+	// when permissionMode wasn't explicitly set (back-compat for older configs).
+	const hasExplicitPermissionMode = config.permissionMode !== undefined;
+	const isReadOnly =
+		config.permissionMode === 'readonly' ||
+		(!hasExplicitPermissionMode && config.readOnlyMode === true);
+
 	const assembleInput: AssembleTurnArgsInput = {
 		config,
 		agent,
@@ -237,6 +244,7 @@ export async function handleProcessSpawn(
 			sessionCustomArgs: config.sessionCustomArgs,
 			sessionCustomEnvVars: config.sessionCustomEnvVars,
 			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+			readOnlyMode: isReadOnly,
 			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
 		},
 		pluginToolCount:
@@ -287,13 +295,6 @@ export async function handleProcessSpawn(
 		hostDeliversPromptViaStdin && supportsStreamJsonInput && promptHasImages;
 	const sendPromptViaStdinRaw =
 		hostDeliversPromptViaStdin && (!supportsStreamJsonInput || !promptHasImages);
-
-	// Derive effective read-only state, honoring the legacy boolean flag only
-	// when permissionMode wasn't explicitly set (back-compat for older configs).
-	const hasExplicitPermissionMode = config.permissionMode !== undefined;
-	const isReadOnly =
-		config.permissionMode === 'readonly' ||
-		(!hasExplicitPermissionMode && config.readOnlyMode === true);
 
 	// In read-only mode, apply agent-specific env var overrides to strip blanket
 	// permission grants.

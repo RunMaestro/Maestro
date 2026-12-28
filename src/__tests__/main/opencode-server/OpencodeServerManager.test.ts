@@ -29,6 +29,11 @@ import {
 	buildCallerIdentityEnv,
 } from '../../../shared/agentDelegation';
 import { QUERY_USER_ENV_VAR } from '../../../shared/webLogin';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
+	isOpencodeReadOnlyConfig,
+} from '../../../shared/opencodePermissions';
 
 /** A fake `opencode serve` child that prints its readiness banner. */
 function fakeServer(port: number) {
@@ -90,6 +95,16 @@ describe('OpencodeServerManager server key (#2335)', () => {
 		expect(env[CALLER_AGENT_ID_ENV_VAR]).toBeUndefined();
 		expect(env[CALLER_TAB_ID_ENV_VAR]).toBeUndefined();
 		expect(env[QUERY_USER_ENV_VAR]).toBeUndefined();
+	});
+
+	it('gives read-only turns a server of their own that keeps the read-only config', async () => {
+		await ensure({ OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT });
+		await ensure({ OPENCODE_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT });
+
+		const configs = spawnMock.mock.calls.map(
+			([, , options]) => (options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT
+		);
+		expect(configs.map(isOpencodeReadOnlyConfig)).toEqual([false, true]);
 	});
 
 	it('still gives a different configuration its own server', async () => {

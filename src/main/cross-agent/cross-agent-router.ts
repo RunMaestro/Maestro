@@ -490,6 +490,7 @@ export async function startCrossAgentRequest(
 		sessionCustomArgs: target.customArgs,
 		sessionCustomEnvVars: target.customEnvVars,
 		sessionCyberAccessProgram: target.cyberAccessProgram,
+		readOnlyMode: !writable,
 		inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
 	});
 

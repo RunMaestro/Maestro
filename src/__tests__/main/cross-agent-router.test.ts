@@ -14,6 +14,7 @@ import type {
 } from '../../shared/crossAgentTypes';
 import { spawnGroupChatAgent } from '../../main/group-chat/spawnGroupChatAgent';
 import { getAgentDefinition } from '../../main/agents/definitions';
+import { isOpencodeReadOnlyConfig } from '../../shared/opencodePermissions';
 
 // The router's spawn + output-parse collaborators are mocked so these tests
 // exercise the dispatch lifecycle (timers, settlement, spawn-failure) rather
@@ -261,8 +262,10 @@ function harness(
 	overrides: {
 		getTargetSession?: () => CrossAgentTargetSession | null;
 		writable?: boolean;
+		agentId?: 'claude-code' | 'opencode';
 	} = {}
 ) {
+	const definition = getAgentDefinition(overrides.agentId ?? 'claude-code')!;
 	const processManager = new FakeProcessManager();
 	const chunks: CrossAgentResponseChunk[] = [];
 	const dispatch = () =>
@@ -280,7 +283,9 @@ function harness(
 					// have to be present or `buildAgentArgs` emits nothing either way
 					// and the flag assertions below silently pass on any input.
 					fullAccessArgs: ['--dangerously-skip-permissions'],
-					readOnlyArgs: getAgentDefinition('claude-code')!.readOnlyArgs,
+					readOnlyArgs: definition.readOnlyArgs,
+					defaultEnvVars: definition.defaultEnvVars,
+					readOnlyEnvOverrides: definition.readOnlyEnvOverrides,
 					readOnlyCliEnforced: true,
 				}),
 			} as never,
@@ -331,6 +336,28 @@ describe('startCrossAgentRequest dispatch lifecycle', () => {
 			expect.arrayContaining(['--permission-mode', 'plan', '--disallowedTools=Bash'])
 		);
 		expect(config.maxWaitSeconds).toBe(IDLE_MS / 1000);
+	});
+
+	it.each([
+		['read-only consult', false, 'plan'],
+		['writable delegation', true, 'build'],
+	])('runs a %s to an OpenCode target on the right agent', async (_label, writable, agentName) => {
+		const { dispatch } = harness({
+			agentId: 'opencode',
+			writable,
+			getTargetSession: () => ({
+				...targetSession(),
+				toolType: 'opencode',
+				customArgs: '--agent build',
+				customEnvVars: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
+			}),
+		});
+		await dispatch();
+
+		const config = vi.mocked(spawnGroupChatAgent).mock.calls[0][0];
+		const agents = config.args.filter((_arg, i) => config.args[i - 1] === '--agent');
+		expect(agents).toEqual([agentName]);
+		expect(isOpencodeReadOnlyConfig(config.customEnvVars?.OPENCODE_CONFIG_CONTENT)).toBe(!writable);
 	});
 
 	it('spawns a writable delegation with FULL access, not merely "not read-only"', async () => {

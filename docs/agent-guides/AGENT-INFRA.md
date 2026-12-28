@@ -244,7 +244,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModePrefix: `['run']`
 - jsonOutputArgs: `['--format', 'json']`
 - resumeArgs: `(id) => ['--session', id]`
-- readOnlyArgs: `['--agent', 'plan']`
+- readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
 - imageArgs: `(path) => ['-f', path]`
 - Note: No `promptArgs` - prompt is positional. `noPromptSeparator` is NOT set on OpenCode (it uses the default `--` separator; see comment in definitions.ts)
@@ -255,7 +255,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModeArgs: `['--skip-permissions-unsafe']`
 - jsonOutputArgs: `['-o', 'stream-json']`
 - resumeArgs: `(id) => ['-s', id]`
-- readOnlyArgs: `[]` (exec is read-only by default)
+- readOnlyArgs: `['--disabled-tools=Execute']` (exec has no file-writing tools by default; this turns the shell off)
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-f', path]`
 - workingDirArgs: `(dir) => ['--cwd', dir]`

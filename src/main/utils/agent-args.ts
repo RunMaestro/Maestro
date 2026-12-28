@@ -7,7 +7,12 @@ import { logger } from './logger';
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
 type AgentConfigOverridable = Pick<
 	AgentConfig,
-	'configOptions' | 'defaultEnvVars' | 'envGatedArgs' | 'readOnlyArgs' | 'cyberAccessProgramArgs'
+	| 'configOptions'
+	| 'defaultEnvVars'
+	| 'envGatedArgs'
+	| 'readOnlyArgs'
+	| 'readOnlyEnvOverrides'
+	| 'cyberAccessProgramArgs'
 >;
 
 const LOG_CONTEXT = '[AgentArgs]';
@@ -467,6 +472,12 @@ export function applyAgentConfigOverrides(
 			...(agentDefaultEnvVars || {}),
 			...(userEnvVars || {}),
 		};
+	}
+
+	// Read-only values come last, as at the desktop and CLI spawns: a user var must
+	// not replace the config that keeps the turn read-only.
+	if (overrides.readOnlyMode && agent?.readOnlyEnvOverrides) {
+		effectiveCustomEnvVars = { ...effectiveCustomEnvVars, ...agent.readOnlyEnvOverrides };
 	}
 
 	// A variable that gates args must agree with them. The merged env above is laid

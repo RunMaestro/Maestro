@@ -132,7 +132,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `--format json --thinking` (`--thinking` is what makes `run` emit `reasoning` events; it rides `jsonOutputArgs` so read-only runs keep it)
 - **Batch Mode:** `run` subcommand
 - **Resume:** `--session <session-id>`
-- **Read-only:** `--agent plan` (CLI-enforced)
+- **Read-only:** `--agent plan` (CLI-enforced), plus deny rules for that agent's shell, edits and subagents in `OPENCODE_CONFIG_CONTENT`
 - **YOLO Mode:** No flag; `OPENCODE_CONFIG_CONTENT` env var (`"permission":{"*":"allow",...}`, question tool disabled) is set on every spawn, read-only included, so batch mode never blocks on a stdin prompt
 - **Session Storage:** SQLite `opencode.db` (v1.2+) with a fallback to the older `storage/` JSON folder, under `$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, or `%APPDATA%\opencode`
 - **Server transport:** opt-in `opencode serve` SDK path (`OpencodeServerSpawner`) behind the `encoreFeatures.opencodeServer` Encore gate, off by default, local + interactive + text prompts only; everything else stays on the CLI path
@@ -178,7 +178,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `-o stream-json`
 - **Batch Mode:** `exec` subcommand with `--skip-permissions-unsafe`
 - **Resume:** `-s <session-id>` (requires a prompt)
-- **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
+- **Read-only:** `--disabled-tools=Execute` on top of the `exec` default (CLI-enforced)
 - **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
 - **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
 
@@ -198,7 +198,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **JSON Output:** `--output-format stream-json`
 - **Batch Mode:** `-y` (no subcommand)
 - **Resume:** `--resume <session-id>`
-- **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
+- **Read-only:** `--approval-mode plan` plus `--exclude-tools=` for the file-writing tools (`readOnlyCliEnforced: true` in definitions)
 - **YOLO Mode:** `-y`
 - **Working Directory:** `--include-directories <dir>`
 - **Login:** bare `qwen`, then `/auth` (the binary in `AGENT_LOGIN_COMMANDS` must equal the definition's `binaryName`; `definitions.test.ts` enforces that and the read-only parity for every agent)

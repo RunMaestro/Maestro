@@ -21,6 +21,7 @@ import {
 	ProcessHandlerDependencies,
 } from '../../../../main/ipc/handlers/process';
 import { getDefaultShell } from '../../../../main/stores/defaults';
+import { isOpencodeReadOnlyConfig } from '../../../../shared/opencodePermissions';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
 import { checkCustomPath } from '../../../../main/agents/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
@@ -1198,6 +1199,33 @@ describe('process IPC handlers', () => {
 					});
 					return mockProcessManager.spawn.mock.calls[0][0];
 				}
+
+				it.each([
+					['read-only', true, 'plan'],
+					['ordinary', undefined, 'build'],
+				])('runs a %s OpenCode turn on the right agent', async (_label, readOnly, agentName) => {
+					await useRealOverridesOnce();
+					const { getAgentDefinition } = await import('../../../../main/agents/definitions');
+					mockAgentDetector.getAgent.mockResolvedValue(getAgentDefinition('opencode'));
+					mockProcessManager.spawn.mockReturnValue({ pid: 4249, success: true });
+
+					await handlers.get('process:spawn')!({} as any, {
+						sessionId: 'session-opencode-ai-tab-1',
+						toolType: 'opencode',
+						cwd: '/test',
+						command: 'opencode',
+						args: [],
+						prompt: 'hi',
+						sessionCustomArgs: '--agent build',
+						...(readOnly && { permissionMode: 'readonly', readOnlyMode: true }),
+					});
+
+					const { args, customEnvVars } = mockProcessManager.spawn.mock.calls[0][0];
+					expect(args.filter((_arg: string, i: number) => args[i - 1] === '--agent')).toEqual([
+						agentName,
+					]);
+					expect(isOpencodeReadOnlyConfig(customEnvVars.OPENCODE_CONFIG_CONTENT)).toBe(!!readOnly);
+				});
 
 				it.each([
 					['print', false],

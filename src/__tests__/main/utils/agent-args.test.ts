@@ -657,6 +657,41 @@ describe('buildAgentArgs', () => {
 		).toEqual(['--model', 'gpt-5']);
 	});
 
+	it('keeps an OpenCode turn read-only over a pinned agent and a custom inline config', () => {
+		const opencode = AGENT_DEFINITIONS.find((agent) => agent.id === 'opencode')!;
+		const resolve = (readOnlyMode: boolean) =>
+			applyAgentConfigOverrides(
+				opencode,
+				buildAgentArgs(opencode, { baseArgs: [], prompt: 'hi', readOnlyMode }),
+				{
+					sessionCustomArgs: '--agent build',
+					sessionCustomEnvVars: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
+					readOnlyMode,
+				}
+			);
+
+		const readOnly = resolve(true);
+		expect(readOnly.args.join(' ')).toContain('--agent plan');
+		expect(readOnly.args).not.toContain('build');
+		expect(readOnly.effectiveCustomEnvVars).toMatchObject(opencode.readOnlyEnvOverrides!);
+
+		const ordinary = resolve(false);
+		expect(ordinary.args.join(' ')).toContain('--agent build');
+		expect(ordinary.effectiveCustomEnvVars?.OPENCODE_CONFIG_CONTENT).toBe('{"permission":"allow"}');
+	});
+
+	it('keeps a user --disabled-tools list next to the Droid read-only one', () => {
+		const droid = AGENT_DEFINITIONS.find((agent) => agent.id === 'factory-droid')!;
+		const { args } = applyAgentConfigOverrides(
+			droid,
+			buildAgentArgs(droid, { baseArgs: [], prompt: 'hi', readOnlyMode: true }),
+			{ sessionCustomArgs: '--disabled-tools WebSearch', readOnlyMode: true }
+		);
+		expect(args).toContain('--disabled-tools=Execute');
+		expect(args).toContain('WebSearch');
+		expect(args).not.toContain('--skip-permissions-unsafe');
+	});
+
 	it('builds Qwen read-only args with --approval-mode plan and never -y', () => {
 		const qwen = AGENT_DEFINITIONS.find((agent) => agent.id === 'qwen3-coder');
 		expect(qwen).toBeDefined();
