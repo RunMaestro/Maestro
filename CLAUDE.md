@@ -61,6 +61,8 @@ None of these load automatically. Read the one that matches the task before you 
 | Agent or tab setting, or an action on an agent                  | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
 | Claude TUI dialog rule or harness rules pack                    | [HARNESS-RULES.md](docs/agent-guides/HARNESS-RULES.md)           |
 
+**Whole features count too.** Before building one, read the plugin list, `FIRST_PARTY_PLUGIN_DEFINITIONS` in `src/shared/plugins/first-party.ts`. If a plugin already does part of the job, extend it. If the feature still needs to be separate, name the closest plugins in the PR and say why they do not fit.
+
 ### Commonly-reimplemented functions (do NOT add new copies)
 
 More than 1,000 canonical utilities are indexed. This file holds only the ones agents rewrite most often; the rest are one line each in the guides. **Search the index before you write a helper, hook, component, type, or constant:**
@@ -132,10 +134,21 @@ The tracker at [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md) lists all 
 **Non-negotiable.** Every action a person can take in Maestro's UI (a button, a checkbox, a palette command, a context-menu item, a shortcut, a modal flow) MUST have a `maestro-cli` path that does the same thing, reaches the same code, and reports the result back to the caller. Agents drive Maestro through the CLI. An action they cannot reach there is an action they cannot take for the user.
 
 - **Ship both together.** A new UI action without its CLI verb is incomplete, the same way a feature without its tests is incomplete. Do not defer it to "later".
-- **One implementation.** The UI and the CLI call the same main-process function. Pull the logic out of the IPC handler into a service module the WS bridge also calls (see `src/main/feedback/` and `generateDebugPackage`). Never write a second copy for the CLI.
+- **One implementation.** The UI and the CLI call the same function. Feature logic goes in `maestro-lib` (next section). Work only the desktop can do goes in a main-process service module that the IPC handler and the WS bridge both call (see `src/main/feedback/` and `generateDebugPackage`). Never write a second copy for the CLI.
 - **No dialogs on the CLI path.** Where the UI raises a save or open dialog, the CLI takes the path as a flag (`--output`, `--attach`) and resolves it with `resolveCliPath()`.
 - **Every write has a read.** A verb whose result an agent cannot verify is a verb it has to guess about.
 - **Record the parity.** Add the row to the Covered table in [CLI-UI-PARITY.md](docs/agent-guides/CLI-UI-PARITY.md). A gap you cannot close in the same change goes in its Open gaps list, with the reason.
+
+---
+
+## Constitution: New Feature Logic Goes in `maestro-lib`
+
+Maestro also runs with no desktop (`maestro-cli host`). The host cannot use logic in `src/renderer/`, and the library may not import `src/main/`, so a feature built in either place needs a second copy to run there. The rules of a feature, the order of its steps, and what each outcome means go in `src/shared/maestro-lib/`.
+
+- **The app passes in what only it has.** Reading a tab, asking a model, sending a message, and showing a notice are functions the caller supplies. Follow `src/shared/maestro-lib/auto-drive/drive.ts`: the desktop binds it in `src/renderer/services/autoDrive.ts`, the host in `src/shared/maestro-lib/runtime/auto-drive.ts`.
+- **What stays in the app.** Windows, audio, canvases, and anything else only a desktop has. A pure rule module in `src/shared/` that the library can import is fine where it is.
+- **A feature that is still outside.** Fix a bug where the code is. Put a new rule in the library when it can stand on its own, so the later move gets smaller.
+- **Record it.** Add or update the feature's row in [maestro-lib-feature-audit.md](Plans/maestro-lib-feature-audit.md) in the same change. A first-party plugin with no row fails `src/__tests__/shared/plugins/first-party-library-audit.test.ts`.
 
 ---
 
