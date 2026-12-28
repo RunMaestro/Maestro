@@ -240,6 +240,7 @@ export class BridgeConnection {
 		let url: string;
 		const headers: Record<string, string> = {};
 		const secretToRedact = paired?.credential;
+		let proofUnavailable = false;
 
 		if (paired) {
 			this.hostKind = paired.hostKind;
@@ -321,8 +322,9 @@ export class BridgeConnection {
 					if (!/^[0-9a-f]{64}$/.test(proof)) throw new Error('Invalid proof');
 					headers[CALLER_RUN_PROOF_HEADER] = proof;
 				} catch {
-					// Never expose the delivery path, file contents or OS error.
-					throw new CallerRunUnavailableError();
+					// Refused once the app answers, below: a crashed app leaves its discovery file, and
+					// the pid in it can belong to another process by now.
+					proofUnavailable = true;
 				}
 			}
 		}
@@ -331,6 +333,10 @@ export class BridgeConnection {
 
 		return new Promise<void>((resolve, reject) => {
 			let settled = false;
+			// Without the proof an app that answers is refused, whatever it answers. The error never
+			// exposes the proof's path, contents or OS error.
+			const rejectAnswered = (error: Error) =>
+				reject(proofUnavailable ? new CallerRunUnavailableError() : error);
 
 			// The per-boot secret is what admits the CLI when Web Login is on; the
 			// server never exempts a caller by address (the tunnel is loopback too).
@@ -340,7 +346,7 @@ export class BridgeConnection {
 				if (!settled) {
 					settled = true;
 					ws.close();
-					reject(new MaestroNotRunningError('connect-timeout'));
+					rejectAnswered(new MaestroNotRunningError('connect-timeout'));
 				}
 			}, CONNECT_TIMEOUT_MS);
 
@@ -369,7 +375,7 @@ export class BridgeConnection {
 						return;
 					}
 				}
-				reject(
+				rejectAnswered(
 					new Error(
 						`Failed to connect to Maestro: unexpected server response: ${statusCode ?? 'unknown'}`
 					)
@@ -383,6 +389,11 @@ export class BridgeConnection {
 				}
 				settled = true;
 				clearTimeout(timeout);
+				if (proofUnavailable) {
+					ws.close();
+					reject(new CallerRunUnavailableError());
+					return;
+				}
 				this.ws = ws;
 				this.setupMessageHandler();
 				resolve();
@@ -399,7 +410,7 @@ export class BridgeConnection {
 				if ((err as NodeJS.ErrnoException).code) {
 					reject(new MaestroNotRunningError('connect-failed', safeMessage));
 				} else {
-					reject(new Error(`Failed to connect to Maestro: ${safeMessage}`));
+					rejectAnswered(new Error(`Failed to connect to Maestro: ${safeMessage}`));
 				}
 			});
 		});
