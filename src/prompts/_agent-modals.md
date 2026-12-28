@@ -37,7 +37,7 @@ A modal takes the user's attention, so it must earn it. One per task is usual. N
 - **Content:** exactly one of `--body` / `--body-file` (blocks, as JSON), `--markdown` / `--markdown-file`, or `--html-file`.
 - **Size:** `--size sm|md|lg|xl|full`. The default is `md`. The height follows the content. A short form is `sm`; a table or a chart grid is `lg`.
 - **Buttons:** `--action id:Label[:tone]`, up to five, with a tone of `primary`, `neutral`, or `danger`. The first one is primary unless you say otherwise. A `neutral` button skips validation, so use it for "Skip". Without any, a form gets Submit and a report gets Done. Name the outcome: "Use Postgres" is better than "OK".
-- **It waits its turn.** A modal never covers another one and never comes up while the user is typing. Until then the user sees a notice they can click.
+- **It waits its turn.** A modal never covers another one and never comes up while the user is typing. Until then the user sees a notice they can click. If they dismiss the notice or set the modal aside, it stays open and is counted in the Left Bar.
 
 ### Getting the answer
 

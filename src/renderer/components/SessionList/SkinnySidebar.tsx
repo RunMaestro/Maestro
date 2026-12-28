@@ -5,6 +5,7 @@ import type { Session, Group, Theme } from '../../types';
 import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
 import { SessionTooltipContent } from './SessionTooltipContent';
+import { AgentModalPill } from '../AgentModal/AgentModalPill';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
 import { Spinner } from '../ui/Spinner';
@@ -169,6 +170,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 
 	return (
 		<div className="flex-1 min-h-0 flex flex-col items-center py-4 gap-2 overflow-y-auto overflow-x-visible no-scrollbar">
+			<AgentModalPill theme={theme} />
 			<PluginUiItemsSlot surface="activity-bar" />
 			{visibleSessions.map((session, index) => {
 				const isInBatch = activeBatchSessionIds.includes(session.id);
