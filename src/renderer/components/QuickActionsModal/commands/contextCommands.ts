@@ -1,6 +1,8 @@
 import type React from 'react';
 import { buildSessionDeepLink } from '../../../../shared/deep-link-urls';
+import { starTabThroughDesktop } from '../../../services/desktopTabEdit';
 import { requestFileDeletion } from '../../../services/fileDeletion';
+import { isWebDesktop } from '../../../utils/runtimeContext';
 import {
 	BROWSER_VIEWPORT_PRESETS,
 	DEFAULT_BROWSER_VIEWPORT_PRESET,
@@ -217,6 +219,11 @@ export function buildActiveTabContextCommands({
 			label: activeTab.starred ? 'Unstar Session' : 'Star Session',
 			shortcut: toggleTabStarShortcut,
 			action: () => {
+				if (isWebDesktop()) {
+					void starTabThroughDesktop(activeSessionId, activeTab.id, !activeTab.starred);
+					setQuickActionOpen(false);
+					return;
+				}
 				setSessions((prev) =>
 					prev.map((session) => {
 						if (session.id !== activeSessionId) return session;

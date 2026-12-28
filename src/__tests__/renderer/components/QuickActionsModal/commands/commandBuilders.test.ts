@@ -31,6 +31,12 @@ import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useTabStore } from '../../../../../renderer/stores/tabStore';
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 const noop = () => {};
 const setSessions = vi.fn();
 const close = vi.fn();
@@ -484,6 +490,33 @@ describe('QuickActions command builders', () => {
 
 			expect(commands.some((a) => a.id.startsWith('browserViewport-'))).toBe(false);
 		});
+	});
+
+	it('stars through the desktop in the browser', async () => {
+		runtimeMocks.isWebDesktop.mockReturnValueOnce(true);
+		const requestStarTab = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { requestStarTab });
+		const session = createMockSession({
+			id: 's1',
+			activeTabId: 'tab-1',
+			aiTabs: [createMockAITab({ id: 'tab-1', agentSessionId: 'p1' })],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 's1' });
+		const setSessionsHere = vi.fn();
+		const commands = buildActiveTabContextCommands({
+			activeSession: session,
+			activeSessionId: 's1',
+			activeTabType: 'ai',
+			setSessions: setSessionsHere,
+			setQuickActionOpen: close,
+			safeClipboardWrite: async () => true,
+			flashCopiedToClipboard: vi.fn(),
+		});
+
+		await commands.find((a) => a.id === 'toggleStarTab')!.action();
+
+		expect(requestStarTab).toHaveBeenCalledWith('s1', 'tab-1', true);
+		expect(setSessionsHere).not.toHaveBeenCalled();
 	});
 
 	it('builds tab-type-aware Context / Buffer / Content commands', () => {

@@ -40,6 +40,8 @@ import { resolveActiveNavTab } from './useNavigationHistory';
 import type { NavHistoryEntry } from './useNavigationHistory';
 import { captureException } from '../../utils/sentry';
 import { persistTabStarred } from '../../utils/starredSessions';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { renameTabThroughDesktop, starTabThroughDesktop } from '../../services/desktopTabEdit';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
 import {
 	withWorkingDirectory,
@@ -352,6 +354,11 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				return;
 			}
 
+			if (isWebDesktop()) {
+				void renameTabThroughDesktop(activeSession.id, renameTabId, newName);
+				return;
+			}
+
 			updateSessionWith(activeSession.id, (s) => {
 				// Find the tab to get its agentSessionId for persistence
 				const tab = s.aiTabs.find((t) => t.id === renameTabId);
@@ -557,6 +564,10 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 		if (!tab) return;
 
 		const newStarred = !tab.starred;
+		if (isWebDesktop()) {
+			void starTabThroughDesktop(session.id, tab.id, newStarred);
+			return;
+		}
 		updateSessionWith(session.id, (s) => {
 			// Persist starred status to session metadata (async) and broadcast the
 			// change so the Left Bar's starred-sessions cache refreshes. Uses

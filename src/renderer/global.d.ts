@@ -1405,6 +1405,16 @@ interface MaestroAPI {
 		releaseAutoRunStartClaim: (sessionId: string) => Promise<boolean>;
 		requestNewTab: (sessionId: string, background?: boolean) => Promise<{ tabId: string } | null>;
 		requestCloseTab: (sessionId: string, tabId: string) => Promise<boolean>;
+		requestRenameTab: (
+			sessionId: string,
+			tabId: string,
+			newName: string
+		) => Promise<{ success: boolean; error?: string }>;
+		requestStarTab: (
+			sessionId: string,
+			tabId: string,
+			starred: boolean
+		) => Promise<{ success: boolean; error?: string }>;
 		broadcastUserInput: (
 			sessionId: string,
 			command: string,

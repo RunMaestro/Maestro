@@ -42,6 +42,8 @@ import {
 	requestWizardTabAutoName,
 	WIZARD_TAB_PLACEHOLDER_NAME,
 } from '../../services/tabAutoNaming';
+import { renameTabThroughDesktop } from '../../services/desktopTabEdit';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { generateId } from '../../utils/ids';
 import { getSlashCommandDescription } from '../../constants/app';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -1047,6 +1049,13 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			const subfolderPath = wizState.subfolderPath;
 			const shouldPointAutoRun = opts.startAutoRun && !!subfolderPath;
 			const firstDocBase = generatedDocs[0]?.filename.replace(/\.md$/i, '');
+
+			// Before the update below, so a refusal restores the name the tab had.
+			if (isWebDesktop() && subfolderName) {
+				void renameTabThroughDesktop(currentSession.id, activeTabId, subfolderName, {
+					automatic: true,
+				});
+			}
 
 			updateSessionWith(currentSession.id, (s) => {
 				const updatedTabs = s.aiTabs.map((tab) => {

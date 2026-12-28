@@ -72,6 +72,8 @@ import { LiveSessionManager, CallbackRegistry } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
 import { plainClientError, tokenlessFrameworkErrors, tokenlessPathHook } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
+import { normalizeRenameTabResult, type RenameTabResult } from './types';
+import type { StarTabResult } from '../../shared/starTab';
 
 // Import shared types from canonical location
 import type {
@@ -1625,6 +1627,20 @@ export class WebServer {
 
 	requestCloseTab(sessionId: string, tabId: string): Promise<boolean> {
 		return this.callbackRegistry.closeTab(sessionId, tabId);
+	}
+
+	async requestRenameTab(
+		sessionId: string,
+		tabId: string,
+		newName: string
+	): Promise<RenameTabResult> {
+		return normalizeRenameTabResult(
+			await this.callbackRegistry.renameTab(sessionId, tabId, newName)
+		);
+	}
+
+	requestStarTab(sessionId: string, tabId: string, starred: boolean): Promise<StarTabResult> {
+		return this.callbackRegistry.starTab(sessionId, tabId, starred);
 	}
 
 	broadcastThemeChange(theme: Theme): void {

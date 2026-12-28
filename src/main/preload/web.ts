@@ -72,6 +72,16 @@ export function createWebApi() {
 			} | null>,
 		requestCloseTab: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('web:requestCloseTab', sessionId, tabId) as Promise<boolean>,
+		requestRenameTab: (sessionId: string, tabId: string, newName: string) =>
+			ipcRenderer.invoke('web:requestRenameTab', sessionId, tabId, newName) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
+		requestStarTab: (sessionId: string, tabId: string, starred: boolean) =>
+			ipcRenderer.invoke('web:requestStarTab', sessionId, tabId, starred) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
 
 		// Broadcast user input to web clients (for keeping web interface in sync)
 		broadcastUserInput: (sessionId: string, command: string, inputMode: 'ai' | 'terminal') =>

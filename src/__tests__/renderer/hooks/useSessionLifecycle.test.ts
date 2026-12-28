@@ -31,6 +31,12 @@ import { notifyToast } from '../../../renderer/stores/notificationStore';
 
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 // ============================================================================
 // Test Helpers
 // ============================================================================
@@ -90,6 +96,7 @@ function createDeps(overrides: Partial<SessionLifecycleDeps> = {}): SessionLifec
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	runtimeMocks.isWebDesktop.mockReturnValue(false);
 	vi.useFakeTimers();
 
 	// Reset stores
@@ -573,6 +580,26 @@ describe('useSessionLifecycle', () => {
 				'agent-123',
 				'New Tab Name'
 			);
+		});
+
+		it('sends a rename made in the browser to the desktop, which writes the records', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+			(window as any).maestro.web = { requestRenameTab };
+			const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'agent-123', name: 'Old' });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			useModalStore.getState().openModal('renameTab', { tabId: 'tab-1', initialName: 'Old' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				result.current.handleRenameTab('New Tab Name');
+			});
+
+			expect(requestRenameTab).toHaveBeenCalledWith('session-1', 'tab-1', 'New Tab Name');
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('New Tab Name');
+			expect(window.maestro.claude.updateSessionName).not.toHaveBeenCalled();
+			expect(window.maestro.history.updateSessionName).not.toHaveBeenCalled();
 		});
 
 		// A terminal tile inside a tiled group renames through this same modal, so the
@@ -1189,6 +1216,24 @@ describe('useSessionLifecycle', () => {
 				'ag-1',
 				true
 			);
+		});
+
+		it('sends a star made in the browser to the desktop, which writes the record', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValue(true);
+			const requestStarTab = vi.fn().mockResolvedValue({ success: true });
+			(window as any).maestro.web = { requestStarTab };
+			const tab = createMockAITab({ id: 'tab-1', starred: false, agentSessionId: 'ag-1' });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				result.current.toggleTabStar();
+			});
+
+			expect(requestStarTab).toHaveBeenCalledWith('session-1', 'tab-1', true);
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(true);
+			expect(window.maestro.claude.updateSessionStarred).not.toHaveBeenCalled();
 		});
 
 		it('toggles starred from true to false', () => {

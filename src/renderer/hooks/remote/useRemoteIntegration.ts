@@ -26,6 +26,8 @@ import {
 	hasActiveWizard,
 	moveUnifiedTabToTarget,
 } from '../../utils/tabHelpers';
+import { reconcileTabInventory } from '../../utils/tabHelpers/inventorySync';
+import type { AITabData } from '../../../main/web-server/types';
 import { logger } from '../../utils/logger';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { runCrossAgentAsk } from '../../services/crossAgentAsk';
@@ -338,6 +340,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		defaultShowThinking,
 	} = deps;
 
+	// The last tab inventory frame received for each agent, by agent id. The next
+	// frame is compared with it to tell a desktop change from a repeated value.
+	const lastTabFramesRef = useRef(new Map<string, AITabData[]>());
+
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
@@ -592,12 +598,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// The legacy `tabs_changed` web packet carries the complete desktop tab
 				// inventory as its third argument. Reconcile that snapshot here so the
 				// browser adds and removes tabs instead of only following an ID it may not
-				// have. Existing tabs retain renderer-only data such as logs and drafts.
+				// have. Existing tabs retain renderer-only data such as logs and drafts,
+				// and what this client's user changed since the last frame.
+				const lastFrame = lastTabFramesRef.current.get(sessionId);
+				if (isInventorySync) lastTabFramesRef.current.set(sessionId, remoteTabs);
 				updateSessionWith(sessionId, (s) => {
 					let updatedSession = s;
 					if (isInventorySync) {
+						const settledTabs = reconcileTabInventory(s, remoteTabs, {
+							lastFrame,
+							isActiveAgent: currentActiveId === sessionId,
+						});
 						const existingById = new Map(s.aiTabs.map((tab) => [tab.id, tab]));
-						const aiTabs = remoteTabs.map((remoteTab) => {
+						const aiTabs = settledTabs.map((remoteTab) => {
 							const existing = existingById.get(remoteTab.id);
 							const syncedFields = {
 								id: remoteTab.id,

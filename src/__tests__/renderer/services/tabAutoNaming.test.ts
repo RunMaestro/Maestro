@@ -24,6 +24,12 @@ import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession, createMockAITab } from '../../helpers';
 import type { Session } from '../../../renderer/types';
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
 
 function seedStore(session: Session): void {
@@ -34,6 +40,7 @@ function seedStore(session: Session): void {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
+	runtimeMocks.isWebDesktop.mockReturnValue(false);
 	generateTabName.mockReset();
 	generateTabName.mockResolvedValue('Ingest Pipeline');
 	window.maestro = {
@@ -77,6 +84,27 @@ describe('requestTabAutoName', () => {
 		expect(generateTabName).toHaveBeenCalledTimes(1);
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Ingest Pipeline');
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].isGeneratingName).toBe(false);
+	});
+
+	it('sends a name generated in the browser to the desktop', async () => {
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+		window.maestro = {
+			...window.maestro,
+			web: { ...window.maestro.web, requestRenameTab },
+		} as typeof window.maestro;
+		const tab = createMockAITab({ id: 'tab-1', name: null });
+		const session = createMockSession({ aiTabs: [tab], activeTabId: tab.id });
+		seedStore(session);
+
+		requestTabAutoName({ session, tabId: tab.id, prompt: 'wire up the ingest pipeline' });
+		await flush();
+
+		expect(requestRenameTab).toHaveBeenCalledWith(session.id, 'tab-1', 'Ingest Pipeline');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+			name: 'Ingest Pipeline',
+			isGeneratingName: false,
+		});
 	});
 
 	it('skips a tab that already has a name', () => {

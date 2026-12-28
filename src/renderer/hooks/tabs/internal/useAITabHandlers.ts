@@ -13,6 +13,7 @@ import { logger } from '../../../utils/logger';
 import { canStarTab, persistTabStarred } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose } from '../../../services/desktopTabClose';
+import { renameTabThroughDesktop, starTabThroughDesktop } from '../../../services/desktopTabEdit';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
@@ -306,6 +307,19 @@ export function useAITabHandlers(
 	const handleUpdateTabByClaudeSessionId = useCallback(
 		(agentSessionId: string, updates: { name?: string | null; starred?: boolean }) => {
 			const { activeSessionId } = useSessionStore.getState();
+			if (isWebDesktop()) {
+				const session = selectActiveSession(useSessionStore.getState());
+				for (const tab of session?.aiTabs ?? []) {
+					if (tab.agentSessionId !== agentSessionId) continue;
+					if (updates.name !== undefined) {
+						void renameTabThroughDesktop(activeSessionId, tab.id, updates.name);
+					}
+					if (updates.starred !== undefined) {
+						void starTabThroughDesktop(activeSessionId, tab.id, updates.starred);
+					}
+				}
+				return;
+			}
 			updateSessionWith(activeSessionId, (s) => {
 				const tabIndex = s.aiTabs.findIndex((tab) => tab.agentSessionId === agentSessionId);
 				if (tabIndex === -1) return s;
@@ -332,6 +346,10 @@ export function useAITabHandlers(
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
 		if (!tabToStar || !canStarTab(tabToStar)) return;
 
+		if (isWebDesktop()) {
+			void starTabThroughDesktop(session.id, tabId, starred);
+			return;
+		}
 		persistTabStarred(session, tabToStar, starred);
 		updateAiTab(session.id, tabId, (t) => ({ ...t, starred }));
 	}, []);

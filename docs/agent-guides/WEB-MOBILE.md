@@ -148,6 +148,17 @@ These rules keep the clients in sync:
   leaves the desktop free to save the conversation again, and closing the last
   tab in both clients would mint two different replacement ids. Failed delivery
   preserves the browser tab and draft and shows a retryable error.
+- **A name or star made in the browser goes through the desktop too.**
+  `renameTabThroughDesktop()` and `starTabThroughDesktop()`
+  (`src/renderer/services/desktopTabEdit.ts`) show the edit at once, send it
+  through `web.requestRenameTab` / `web.requestStarTab`, and put the old value
+  back if the desktop refuses. Automatic tab names use the same path. A snooze
+  does NOT reach the desktop, so its tab comes back with the next frame.
+- **A `tabs_changed` frame is the whole inventory, not a list of changes.** It is
+  sent when any tab of the agent changes, so `reconcileTabInventory()`
+  (`src/renderer/utils/tabHelpers/inventorySync.ts`) compares it with the last
+  frame, and keeps this client's read state, names and stars when the desktop
+  only repeated its old values.
 - **Focus the composer INSIDE the tap, never when the round trip answers.** iOS
   raises the on-screen keyboard only for a `focus()` that runs in the user
   gesture's own call stack. Deferred into a `.then()`, the caret moves and the

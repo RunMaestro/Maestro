@@ -24,6 +24,12 @@ import { renderHook, act, cleanup } from '@testing-library/react';
 // Mocks
 // ============================================================================
 
+const runtimeMocks = vi.hoisted(() => ({ isWebDesktop: vi.fn(() => false) }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...runtimeMocks,
+}));
+
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: {
 		isRepo: vi.fn().mockResolvedValue(false),
@@ -1897,6 +1903,39 @@ describe('useWizardHandlers', () => {
 			// Should refresh auto run and clear input
 			expect(deps.handleAutoRunRefreshRef.current).toHaveBeenCalled();
 			expect(deps.setInputValueRef.current).toHaveBeenCalledWith('');
+		});
+
+		it('sends the playbook name to the desktop when it completes in the browser', async () => {
+			runtimeMocks.isWebDesktop.mockReturnValueOnce(true);
+			const requestRenameTab = vi.fn().mockResolvedValue({ success: true });
+			window.maestro = {
+				...window.maestro,
+				web: { ...window.maestro.web, requestRenameTab },
+			} as typeof window.maestro;
+			const wizState = {
+				isActive: true,
+				mode: 'new',
+				conversationHistory: [],
+				generatedDocuments: [],
+				subfolderName: 'api-project',
+			};
+			const tab = createMockTab({ wizardState: wizState as any });
+			const session = createMockSession({ aiTabs: [tab] });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			const deps = createMockDeps({
+				inlineWizardContext: {
+					...createMockDeps().inlineWizardContext,
+					getStateForTab: vi.fn().mockReturnValue(createMatchingInlineWizardTabState(wizState)),
+				} as any,
+			});
+			const { result } = renderHook(() => useWizardHandlers(deps));
+
+			await act(async () => {
+				result.current.handleWizardComplete();
+			});
+
+			expect(requestRenameTab).toHaveBeenCalledWith('session-1', tab.id, 'api-project');
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('api-project');
 		});
 
 		it('preserves agentSessionId from wizard state', () => {

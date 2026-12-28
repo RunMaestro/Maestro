@@ -1148,6 +1148,7 @@ describe('useRemoteIntegration', () => {
 			renderHook(() => useRemoteIntegration(deps));
 
 			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [tab]);
 				onRemoteSelectTabHandler?.('session-1', 'tab-1', [
 					{
 						...tab,
@@ -1311,6 +1312,50 @@ describe('useRemoteIntegration', () => {
 				activeTabId: 'tab-1',
 				activeTerminalTabId: 'term-1',
 				inputMode: 'terminal',
+			});
+		});
+
+		it('keeps what the browser user changed when a frame repeats the old values', () => {
+			const tabs = ['tab-1', 'tab-2'].map((id) =>
+				createMockTab({ id, name: `Name ${id}`, hasUnread: id === 'tab-2' })
+			);
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: tabs,
+				activeTabId: 'tab-1',
+				unifiedTabOrder: tabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', tabs);
+			});
+			// The browser user reads, renames and stars tab-2.
+			act(() => {
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((s) => ({
+						...s,
+						aiTabs: s.aiTabs.map((tab) =>
+							tab.id === 'tab-2'
+								? { ...tab, name: 'Renamed here', starred: true, hasUnread: false }
+								: tab
+						),
+					})),
+				}));
+			});
+			// Another tab starts a turn on the desktop, which sends every tab again.
+			act(() => {
+				onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], state: 'busy' }, tabs[1]]);
+			});
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.aiTabs.map((tab) => tab.id)).toEqual(['tab-1', 'tab-2']);
+			expect(updated.aiTabs[0].state).toBe('busy');
+			expect(updated.aiTabs[1]).toMatchObject({
+				name: 'Renamed here',
+				starred: true,
+				hasUnread: false,
 			});
 		});
 	});

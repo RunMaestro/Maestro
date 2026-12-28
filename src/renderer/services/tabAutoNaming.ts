@@ -19,7 +19,9 @@ import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import { useSessionStore, selectSessionById, updateAiTab } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName, isAiTabHidden } from '../utils/tabHelpers';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { captureException } from '../utils/sentry';
+import { renameTabThroughDesktop } from './desktopTabEdit';
 import type { AITab, Session } from '../types';
 
 /**
@@ -162,7 +164,11 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			return;
 		}
 		const name = `${prefix}${generatedName}`;
-		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		if (isWebDesktop()) {
+			void renameTabThroughDesktop(sessionId, tabId, name, { automatic: !force });
+		} else {
+			updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		}
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {
 			tabId,
 			sessionId,

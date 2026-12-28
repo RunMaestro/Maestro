@@ -55,6 +55,9 @@ const SERVER_STARTUP_TIMEOUT_MS = 5000;
  */
 const SERVER_STARTUP_POLL_INTERVAL_MS = 100;
 
+/** Answer to a browser's tab edit when no web server is running to pass it on. */
+const WEB_SERVER_UNAVAILABLE = { success: false, error: 'The web server is not running' };
+
 /**
  * Dependencies required for web handlers. Same shape as the Live Mode
  * service's deps, since most of what these handlers do is call it.
@@ -194,6 +197,16 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	ipcMain.handle('web:requestCloseTab', async (_, sessionId: string, tabId: string) => {
 		return getWebServer()?.requestCloseTab(sessionId, tabId) ?? false;
 	});
+	ipcMain.handle(
+		'web:requestRenameTab',
+		async (_, sessionId: string, tabId: string, newName: string) =>
+			getWebServer()?.requestRenameTab(sessionId, tabId, newName) ?? WEB_SERVER_UNAVAILABLE
+	);
+	ipcMain.handle(
+		'web:requestStarTab',
+		async (_, sessionId: string, tabId: string, starred: boolean) =>
+			getWebServer()?.requestStarTab(sessionId, tabId, starred) ?? WEB_SERVER_UNAVAILABLE
+	);
 
 	ipcMain.handle(
 		'web:broadcastTabsChange',

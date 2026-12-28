@@ -70,6 +70,24 @@ describe('Web Preload API', () => {
 			});
 		});
 
+		describe('requestRenameTab and requestStarTab', () => {
+			it('forward the edit to the desktop and return its answer', async () => {
+				const answer = { success: false, error: 'Tab not found: tab-1' };
+				mockInvoke.mockResolvedValue(answer);
+
+				await expect(api.requestRenameTab('session-123', 'tab-1', 'New')).resolves.toBe(answer);
+				await expect(api.requestStarTab('session-123', 'tab-1', true)).resolves.toBe(answer);
+
+				expect(mockInvoke).toHaveBeenCalledWith(
+					'web:requestRenameTab',
+					'session-123',
+					'tab-1',
+					'New'
+				);
+				expect(mockInvoke).toHaveBeenCalledWith('web:requestStarTab', 'session-123', 'tab-1', true);
+			});
+		});
+
 		describe('broadcastUserInput', () => {
 			it('should invoke web:broadcastUserInput with correct parameters', async () => {
 				mockInvoke.mockResolvedValue(undefined);

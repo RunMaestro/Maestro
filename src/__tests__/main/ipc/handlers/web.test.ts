@@ -102,6 +102,8 @@ describe('web handlers', () => {
 			broadcastTabsChange: vi.fn(),
 			requestNewTab: vi.fn().mockResolvedValue({ tabId: 'tab-2' }),
 			requestCloseTab: vi.fn().mockResolvedValue(true),
+			requestRenameTab: vi.fn().mockResolvedValue({ success: true }),
+			requestStarTab: vi.fn().mockResolvedValue({ success: true }),
 			broadcastSessionStateChange: vi.fn(),
 			getWebClientCount: vi.fn().mockReturnValue(1),
 			getSecurityToken: vi.fn().mockReturnValue('mock-security-token'),
@@ -216,6 +218,28 @@ describe('web handlers', () => {
 			const handler = registeredHandlers.get('web:requestNewTab');
 
 			expect(await handler!({}, 'session-123', false)).toBeNull();
+		});
+	});
+
+	describe.each([
+		['web:requestRenameTab', 'requestRenameTab', 'New name'],
+		['web:requestStarTab', 'requestStarTab', true],
+	] as const)('%s', (channel, method, value) => {
+		it('returns the answer of the desktop, a refusal included', async () => {
+			const handler = registeredHandlers.get(channel);
+			expect(await handler!({}, 'session-123', 'tab-1', value)).toEqual({ success: true });
+			expect(mockWebServer[method]).toHaveBeenCalledWith('session-123', 'tab-1', value);
+
+			const refusal = { success: false, error: 'Tab not found: tab-1' };
+			mockWebServer[method].mockResolvedValue(refusal);
+			expect(await handler!({}, 'session-123', 'tab-1', value)).toEqual(refusal);
+		});
+
+		it('fails when no web server is running', async () => {
+			webServerRef.current = null;
+			expect(
+				await registeredHandlers.get(channel)!({}, 'session-123', 'tab-1', value)
+			).toMatchObject({ success: false });
 		});
 	});
 
