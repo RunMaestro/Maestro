@@ -1,7 +1,7 @@
 /**
  * Agent settings the Edit Agent dialog writes and `maestro-cli update-agent`
- * did not reach: the Agent Resilience switches, the Codex auto reset, the
- * Additional Directories list, and parking an environment variable.
+ * did not reach: the Agent Resilience switches, the Codex auto reset and
+ * keep-alive, the Additional Directories list, and parking an environment variable.
  *
  * Two halves, both pure:
  *
@@ -30,6 +30,7 @@ export const AGENT_SWITCH_KEYS = [
 	'retryOnAvailabilityErrors',
 	'retryOnTokenExhaustion',
 	'codexAutoResetOnExhaustion',
+	'codexKeepAlive',
 ] as const;
 export type AgentSwitchKey = (typeof AGENT_SWITCH_KEYS)[number];
 
@@ -47,6 +48,7 @@ export interface AgentConfigExtrasFields {
 	retryOnAvailabilityErrors?: boolean;
 	retryOnTokenExhaustion?: boolean;
 	codexAutoResetOnExhaustion?: boolean;
+	codexKeepAlive?: boolean;
 	additionalDirectories?: AdditionalDirectory[];
 	customEnvVars?: Record<string, string>;
 	customEnvVarsDisabled?: Record<string, string>;
@@ -111,7 +113,7 @@ export function applyAgentConfigExtras(
 	}
 
 	// A switch is on, off, or back to its default (`null`). The default is on
-	// for the two retries (`resilienceEnabled`), which is why clearing is not
+	// for the two retries (`resilienceEnabled`) and the Codex keep-alive, which is why clearing is not
 	// the same as `false`.
 	for (const key of AGENT_SWITCH_KEYS) {
 		if (!(key in patch)) continue;

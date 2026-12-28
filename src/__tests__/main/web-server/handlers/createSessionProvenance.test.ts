@@ -203,6 +203,7 @@ describe('handleCreateSession - duplicate-agent fields', () => {
 			retryOnAvailabilityErrors: false,
 			retryOnTokenExhaustion: true,
 			codexAutoResetOnExhaustion: true,
+			codexKeepAlive: false,
 			codexTransport: 'app-server',
 		});
 
@@ -214,6 +215,7 @@ describe('handleCreateSession - duplicate-agent fields', () => {
 			retryOnAvailabilityErrors: false,
 			retryOnTokenExhaustion: true,
 			codexAutoResetOnExhaustion: true,
+			codexKeepAlive: false,
 			codexTransport: 'app-server',
 		});
 	});
@@ -225,6 +227,7 @@ describe('handleCreateSession - duplicate-agent fields', () => {
 			maestroPMode: 'always',
 			retryOnAvailabilityErrors: 0,
 			codexAutoResetOnExhaustion: false,
+			codexKeepAlive: true,
 			codexTransport: 'grpc',
 		});
 

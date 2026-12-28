@@ -670,6 +670,9 @@ export interface AgentConfigPanelProps extends Pick<
 	 */
 	codexAutoResetOnExhaustion?: boolean;
 	onCodexAutoResetChange?: (value: boolean) => void;
+	/** Renew this agent's Codex login while it sits idle. On by default. */
+	codexKeepAlive?: boolean;
+	onCodexKeepAliveChange?: (value: boolean) => void;
 	/**
 	 * How this agent's chat turns reach Codex. `undefined` means `exec`, the
 	 * default. Rendered beside the Claude Token Source slot (the two are never
@@ -750,6 +753,8 @@ export function AgentConfigPanel({
 	detectedMaestroPPath,
 	codexAutoResetOnExhaustion = false,
 	onCodexAutoResetChange,
+	codexKeepAlive = true,
+	onCodexKeepAliveChange,
 	codexTransport = CODEX_DEFAULT_TRANSPORT,
 	onCodexTransportChange,
 	harnessControlMode = 'current',
@@ -1290,6 +1295,40 @@ export function AgentConfigPanel({
 				</div>
 			)}
 
+			{/* Keep the login alive - Codex only, and only on a form that saves it. */}
+			{agent.id === 'codex' && onCodexKeepAliveChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="codex-keep-alive-option"
+				>
+					<label className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
+						Keep Alive
+						<FederationFieldBadge field="codexKeepAlive" className="ml-2" />
+					</label>
+					<label
+						className="flex items-center gap-2 cursor-pointer"
+						onClick={(e) => e.stopPropagation()}
+					>
+						<input
+							type="checkbox"
+							checked={codexKeepAlive}
+							onChange={(e) => onCodexKeepAliveChange(e.target.checked)}
+							className="w-4 h-4"
+							style={{ accentColor: theme.colors.accent }}
+							aria-label="Keep this agent's Codex login alive while it is idle"
+						/>
+						<span className="text-xs" style={{ color: theme.colors.textMain }}>
+							Keep this agent&apos;s Codex login alive while it is idle
+						</span>
+					</label>
+					<p className="text-xs opacity-50 mt-2">
+						On by default. Maestro checks the login once a day where the agent runs, asks Codex to
+						renew it when it is a week old, and tells you if it has ended. This uses none of your
+						plan. Agents that share the login keep it alive for each other.
+					</p>
+				</div>
+			)}
 			{/* Automatic usage resets - Codex only, and last, so it sits directly
 			    under Reasoning Effort where the Codex settings end.
 

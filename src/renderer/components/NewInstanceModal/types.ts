@@ -84,6 +84,7 @@ export type AgentSeed = Partial<
 		| 'retryOnAvailabilityErrors'
 		| 'retryOnTokenExhaustion'
 		| 'codexAutoResetOnExhaustion'
+		| 'codexKeepAlive'
 		| 'cyberAccessProgram'
 		| 'harnessControlMode'
 		| 'codexTransport'
@@ -135,7 +136,9 @@ export interface NewInstanceModalProps {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
-		autoDrive?: AutoDriveSettings
+		autoDrive?: AutoDriveSettings,
+		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+		codexKeepAlive?: boolean
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -196,7 +199,9 @@ export interface EditAgentModalProps {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
-		autoDrive?: AutoDriveSettings
+		autoDrive?: AutoDriveSettings,
+		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+		codexKeepAlive?: boolean
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -247,6 +252,7 @@ export const EDIT_AGENT_SAVE_ARG_NAMES = [
 	'harnessControlMode',
 	'cyberAccessProgram',
 	'autoDrive',
+	'codexKeepAlive',
 ] as const satisfies { readonly length: Required<EditAgentSaveArgs>['length'] };
 
 type SaveArgNames = typeof EDIT_AGENT_SAVE_ARG_NAMES;
@@ -353,6 +359,9 @@ export interface AgentPickerGridProps {
 	/** Codex automatic usage resets, per agent id. Defaults off when absent. */
 	codexAutoResetByAgent?: Record<string, boolean>;
 	onCodexAutoResetChange?: (agentId: string, value: boolean) => void;
+	/** Renew this agent's idle Codex login, per agent id. On when absent. */
+	codexKeepAliveByAgent?: Record<string, boolean>;
+	onCodexKeepAliveChange?: (agentId: string, value: boolean) => void;
 	/** Codex transport, per agent id. Absent means the default (app-server). */
 	codexTransportByAgent?: Partial<Record<string, CodexTransport>>;
 	onCodexTransportChange?: (agentId: string, value: CodexTransport) => void;

@@ -111,7 +111,7 @@ export async function accountHosts(options: AccountHostsOptions): Promise<void> 
 function resolveTarget(options: AccountHostOptions): SignInTarget {
 	const { provider, account } = options;
 	if (!isSignInProvider(provider)) {
-		return failCommand(`--provider must be ${SIGN_IN_PROVIDERS.join(' or ')}`, options.json);
+		return failCommand(`--provider must be ${SIGN_IN_PROVIDERS.join(', ')}`, options.json);
 	}
 	if (!isSignInAccountName(provider, account)) {
 		return failCommand(

@@ -995,9 +995,11 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 			ack.mockClear();
 			const explicitExec = await create('codex', {
 				codexAutoResetOnExhaustion: false,
+				codexKeepAlive: false,
 				codexTransport: 'exec',
 			});
 			expect('codexAutoResetOnExhaustion' in explicitExec).toBe(false);
+			expect(explicitExec.codexKeepAlive).toBe(false);
 			expect(explicitExec.codexTransport).toBe('exec');
 
 			ack.mockClear();

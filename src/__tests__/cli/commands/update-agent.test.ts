@@ -2250,6 +2250,7 @@ describe('update-agent command: the rest of the Edit Agent dialog', () => {
 			retryOnAvailability: 'false',
 			retryOnTokenExhaustion: 'default',
 			codexAutoReset: 'on',
+			codexKeepAlive: 'off',
 		});
 
 		// The two retries are on by default, so dropping the choice (null) is not
@@ -2258,6 +2259,7 @@ describe('update-agent command: the rest of the Edit Agent dialog', () => {
 			retryOnAvailabilityErrors: false,
 			retryOnTokenExhaustion: null,
 			codexAutoResetOnExhaustion: true,
+			codexKeepAlive: false,
 		});
 	});
 

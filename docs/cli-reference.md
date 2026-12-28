@@ -977,12 +977,12 @@ maestro-cli account hosts --check
 
 Turn an account of this computer on for an SSH host, so its login there is checked
 
-| Option            | Description                                        | Default |
-| ----------------- | -------------------------------------------------- | ------- |
-| `--provider <id>` | Provider: claude-code or codex                     | -       |
-| `--account <dir>` | Account directory name, such as .claude-work       | -       |
-| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
-| `--json`          | Output as JSON                                     | -       |
+| Option            | Description                                                            | Default |
+| ----------------- | ---------------------------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code, codex or antigravity                            | -       |
+| `--account <dir>` | Account directory name, such as .claude-work (.gemini for antigravity) | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`)                     | -       |
+| `--json`          | Output as JSON                                                         | -       |
 
 ```bash
 maestro-cli account host-add --provider claude-code --account .claude-work --host devbox
@@ -992,12 +992,12 @@ maestro-cli account host-add --provider claude-code --account .claude-work --hos
 
 Turn an account off for an SSH host (the login on the host stays as it is)
 
-| Option            | Description                                        | Default |
-| ----------------- | -------------------------------------------------- | ------- |
-| `--provider <id>` | Provider: claude-code or codex                     | -       |
-| `--account <dir>` | Account directory name, such as .claude-work       | -       |
-| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`) | -       |
-| `--json`          | Output as JSON                                     | -       |
+| Option            | Description                                                            | Default |
+| ----------------- | ---------------------------------------------------------------------- | ------- |
+| `--provider <id>` | Provider: claude-code, codex or antigravity                            | -       |
+| `--account <dir>` | Account directory name, such as .claude-work (.gemini for antigravity) | -       |
+| `--host <remote>` | SSH remote, by name or id (see `list ssh-remotes`)                     | -       |
+| `--json`          | Output as JSON                                                         | -       |
 
 ```bash
 maestro-cli account host-remove --provider claude-code --account .claude-work --host devbox
@@ -4673,6 +4673,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                      | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                        | -       |
+| `--codex-keep-alive <bool>`             | Renew this agent's Codex login while it is idle (true/false; "default" drops the choice, which is on; Codex only)                                                                                                                                                                                                                                             | -       |
 | `--additional-dir <path[:access]>`      | A directory outside the working directory the agent may use (repeatable; replaces the list): &lt;path> is read-only, &lt;path>:rw adds write                                                                                                                                                                                                                  | `[]`    |
 | `--clear-additional-dirs`               | Remove every additional directory                                                                                                                                                                                                                                                                                                                             | -       |
 | `--env-park <KEY>`                      | Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with                                                                                                                                                                                                                                                    | `[]`    |
@@ -8146,7 +8147,7 @@ maestro-cli models server key
 
 ## `maestro-cli models pool`
 
-The Maestro Pool: your own computers running background text tasks for each other on the same local model
+The Maestro Pool: your own computers running local models for each other
 
 ## `maestro-cli models pool status`
 

@@ -346,6 +346,9 @@ function pickCreateSessionExtras(
 	if (config.codexAutoResetOnExhaustion === true) {
 		extras.codexAutoResetOnExhaustion = true;
 	}
+	if (config.codexKeepAlive === false) {
+		extras.codexKeepAlive = false;
+	}
 	if (isCodexTransport(config.codexTransport)) {
 		extras.codexTransport = config.codexTransport;
 	}

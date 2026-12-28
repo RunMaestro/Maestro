@@ -880,7 +880,7 @@ The rest of the Models tab, and the settings the Edit Agent form groups under Re
 - `--tier <low|medium|high>=<target>` repeats, one per tier. A target is `<source id>:<model>`, `provider` (the agent's own model), `provider:<model>`, or `default` to follow the harness default again. `models tiers options <harness>` lists what a harness can launch a tier on. `show agent --json` reports each tier with the layer it came from (`agent`, `harness-default` or `built-in`). See [Local Models](/local-models#tiers).
 - `--model auto` sends each turn on the Auto model: the router picks the tier and effort per turn, and the transcript labels the turn with what it chose. Dry-run a prompt with `maestro-cli s1 route "<prompt>"`.
 - `--background-requests` and `--system-one` change one agent only. `--system-one off` makes that agent's `s1` verbs refuse, and its system prompt stops mentioning them; `on` returns it to the global "Let agents use System One" switch.
-- `--retry-on-availability`, `--retry-on-token-exhaustion` and `--codex-auto-reset` take `true`, `false` or `default`. `default` removes the agent's own choice so the app default applies again. The two retries are on by default, so `default` and `false` differ.
+- `--retry-on-availability`, `--retry-on-token-exhaustion`, `--codex-auto-reset` and `--codex-keep-alive` take `true`, `false` or `default`. `default` removes the agent's own choice so the app default applies again. The two retries are on by default, so `default` and `false` differ.
 - `--additional-dir` replaces the whole list (repeat it for several directories) and `--clear-additional-dirs` empties it.
 - `--env-park KEY` keeps the variable in the agent's settings and stops spawning with it, the Edit Agent toggle for the same thing. `--env-unpark KEY` reverses it. Neither is for `--clear-env`, which deletes. `show agent` lists parked variables apart from the effective environment.
 - `--share-history-to-project-dir` is for an agent whose project another Maestro install controls: it mirrors History entries into the project's `.maestro/history/` folder. The agent must be stopped.
@@ -945,6 +945,7 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded. `default` drops the choice, which is on                                                                                     | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets. `default` drops the choice, which is on                                                                               | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted. `default` drops the choice. Codex agents only                                                                                | -       |
+| `--codex-keep-alive <bool>`             | Renew the agent's Codex login while it is idle. On by default; `default` drops the choice. Codex agents only                                                                                    |
 | `--additional-dir <path[:access]>`      | A directory outside the working directory the agent may use (repeatable; replaces the list): `<path>` is read-only, `<path>:rw` adds write                                                      | -       |
 | `--clear-additional-dirs`               | Remove every additional directory                                                                                                                                                               | -       |
 | `--env-park <KEY>`                      | Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with                                                                                      | -       |
@@ -1325,10 +1326,9 @@ maestro-cli models run tab-naming --input "Name this tab: fix the login redirect
 maestro-cli models server start
 maestro-cli models server status --json
 
-# Let your plugged-in desktop write git drafts for this laptop (sharing must be on there)
+# Let your plugged-in desktop run local models for this laptop (sharing must be on there)
 maestro-cli models pool add <ssh-host>
 maestro-cli models pool status
-maestro-cli models assign git-drafts endpoint:maestro-pool:<model-id>
 
 # Use an Ollama you already run
 maestro-cli models endpoints add --kind ollama

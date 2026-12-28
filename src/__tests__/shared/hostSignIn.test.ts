@@ -18,6 +18,7 @@ const claude = (account: string): SignInTarget => ({
 	remoteId: 'r1',
 });
 const codex = (account: string): SignInTarget => ({ toolType: 'codex', account, remoteId: 'r1' });
+const agy: SignInTarget = { toolType: 'antigravity', account: '.gemini', remoteId: 'r1' };
 
 /** What a host prints, one block per target. */
 function hostOutput(blocks: string[], finished = true): string {
@@ -41,6 +42,8 @@ describe('sign-in targets', () => {
 			expect(parseSignInTarget(claude(account)), account).toBeNull();
 		}
 		expect(parseSignInTarget(claude('.claude-work'))).toEqual(claude('.claude-work'));
+		expect(parseSignInTarget(agy)).toEqual(agy);
+		expect(parseSignInTarget({ ...agy, account: '.gemini-work' })).toBeNull();
 	});
 
 	it('refuses a provider with no status command, and a missing host', () => {
@@ -114,6 +117,21 @@ describe('readSignInCheck', () => {
 		expect(states).toEqual(['signed-in', 'signed-out', 'unknown']);
 	});
 
+	it('reads who agy is signed in as, and an agy too old to say as unknown', () => {
+		const read = (block: string, expected?: string) =>
+			readSignInCheck([agy], hostOutput([block]), [expected])[0];
+		const signedIn = 'ran-0 /c\nSigned in as a@example.com (Google OAuth).';
+		expect(read(signedIn, 'a@example.com')).toMatchObject({
+			state: 'signed-in',
+			email: 'a@example.com',
+		});
+		expect(read(signedIn, 'b@example.com').state).toBe('other-account');
+		expect(read("ran-1 /c\nError: not signed in; run 'agy login' to sign in").state).toBe(
+			'signed-out'
+		);
+		expect(read('ran-2 /c\nflag provided but not defined: -status').state).toBe('unknown');
+	});
+
 	it('reports a missing CLI and a missing account directory', () => {
 		const states = readSignInCheck(
 			[claude('.claude'), claude('.claude-work')],
@@ -177,6 +195,10 @@ describe('buildHostLoginCommand', () => {
 			'exec env -u CODEX_HOME codex login --device-auth'
 		);
 	});
+
+	it('sets no account variable for Antigravity, which has none', () => {
+		expect(buildHostLoginCommand(agy)).toBe('exec env agy login --no-browser');
+	});
 });
 
 describe('isProviderSignInUrl', () => {
@@ -196,6 +218,16 @@ describe('isProviderSignInUrl', () => {
 			'not a url',
 		]) {
 			expect(isProviderSignInUrl('claude-code', url), url).toBe(false);
+		}
+	});
+
+	it("opens Google's shared sign-in page only when it returns to Antigravity", () => {
+		const page = 'https://accounts.google.com/o/oauth2/auth?client_id=x';
+		const back = `&redirect_uri=${encodeURIComponent('https://antigravity.google/oauth-callback')}`;
+		const evil = `&redirect_uri=${encodeURIComponent('https://evil.example/cb')}`;
+		expect(isProviderSignInUrl('antigravity', page + back)).toBe(true);
+		for (const query of ['', evil, back + evil, evil + back]) {
+			expect(isProviderSignInUrl('antigravity', page + query), query).toBe(false);
 		}
 	});
 });

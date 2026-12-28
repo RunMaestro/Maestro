@@ -2211,6 +2211,11 @@ export interface Session {
 	// narrow) conditions under which the automation actually fires.
 	codexAutoResetOnExhaustion?: boolean;
 
+	// Codex only. Renew this agent's login while it sits idle (on this computer or
+	// on its SSH host), so it does not end. Defaults ON: only `false` is stored.
+	// See `codexKeepAliveEnabled` in shared/codexKeepAlive.
+	codexKeepAlive?: boolean;
+
 	// Codex only. The Cyber access program (Daybreak) every turn of this agent
 	// requests, sent as `--cyber-access-program`. Unset is Off: the flag is
 	// omitted and the server default applies. Only some models accept a

@@ -589,6 +589,12 @@ export interface SessionInfo {
 	 */
 	codexAutoResetOnExhaustion?: boolean;
 	/**
+	 * Codex only: renew this agent's login while it sits idle, so it does not end.
+	 * Defaults ON: only `false` is stored. See `codexKeepAliveEnabled` in
+	 * shared/codexKeepAlive.
+	 */
+	codexKeepAlive?: boolean;
+	/**
 	 * Codex only: the Cyber access program (Daybreak) every turn requests, sent
 	 * as `--cyber-access-program`. Unset is Off (server default). Only some
 	 * models accept a program; see shared/codexCyberAccess.

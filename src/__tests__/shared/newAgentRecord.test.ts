@@ -148,6 +148,13 @@ describe('buildDuplicateAgentInput', () => {
 		});
 	});
 
+	it('carries a Codex keep-alive opt-out, and leaves the default unset', () => {
+		const copy = (codexKeepAlive?: boolean) =>
+			buildDuplicateAgentInput({ name: 'B', toolType: 'codex', cwd: '/p', codexKeepAlive });
+		expect(copy(false).codexKeepAlive).toBe(false);
+		expect('codexKeepAlive' in copy(true)).toBe(false);
+	});
+
 	it('clones additional directories and env vars instead of aliasing them', () => {
 		const input = buildDuplicateAgentInput(source);
 		expect(input.additionalDirectories[0]).not.toBe(source.additionalDirectories![0]);

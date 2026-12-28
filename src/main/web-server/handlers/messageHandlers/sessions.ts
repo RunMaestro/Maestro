@@ -164,6 +164,7 @@ export function handleCreateSession(
 		config.retryOnTokenExhaustion = message.retryOnTokenExhaustion;
 	}
 	if (message.codexAutoResetOnExhaustion === true) config.codexAutoResetOnExhaustion = true;
+	if (message.codexKeepAlive === false) config.codexKeepAlive = false;
 	if (message.codexTransport === 'app-server' || message.codexTransport === 'exec') {
 		config.codexTransport = message.codexTransport;
 	}

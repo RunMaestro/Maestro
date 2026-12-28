@@ -72,6 +72,7 @@ describe('applyAgentConfigExtras', () => {
 			'retryOnAvailabilityErrors',
 			'retryOnTokenExhaustion',
 			'codexAutoResetOnExhaustion',
+			'codexKeepAlive',
 			'additionalDirectories',
 			'peerDescription',
 			'envParkEdits',
@@ -83,6 +84,7 @@ describe('applyAgentConfigExtras', () => {
 			retryOnAvailabilityErrors: false,
 			retryOnTokenExhaustion: null,
 			codexAutoResetOnExhaustion: true,
+			codexKeepAlive: false,
 		});
 		expect(result).toEqual({
 			ok: true,
@@ -90,6 +92,7 @@ describe('applyAgentConfigExtras', () => {
 				retryOnAvailabilityErrors: false,
 				retryOnTokenExhaustion: undefined,
 				codexAutoResetOnExhaustion: true,
+				codexKeepAlive: false,
 			},
 		});
 		// Cleared is present as a key, so the write removes the stored choice.

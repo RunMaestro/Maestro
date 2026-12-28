@@ -8,6 +8,7 @@
  *   --system-one, --model, --effort, --cyber-access-program, --context-window, --token-source,
  *   --maestro-p-path, --codex-transport, --bookmark, --kind, --archive, --unarchive,
  *   --retry-on-availability, --retry-on-token-exhaustion, --codex-auto-reset,
+ *   --codex-keep-alive,
  *   --additional-dir, --clear-additional-dirs, --env-park, --env-unpark
  *   --ssh-remote, --ssh-cwd, --sync-history-to-remote,
  *   --share-history-to-project-dir  (the SSH patch)
@@ -65,6 +66,7 @@ export interface AgentSettingFlagOptions {
 	retryOnAvailability?: string;
 	retryOnTokenExhaustion?: string;
 	codexAutoReset?: string;
+	codexKeepAlive?: string;
 	additionalDir?: string[];
 	clearAdditionalDirs?: boolean;
 	envPark?: string[];
@@ -338,13 +340,14 @@ export function buildConfigPatch(
 		patch.codexTransport = transport;
 	}
 
-	// The Agent Resilience switches and the Codex auto reset: on, off, or
-	// `default` to drop the choice (`null` on the wire). The two retries are on
-	// by default, so `default` and `false` are different things.
+	// The Agent Resilience switches, the Codex auto reset and keep-alive: on, off,
+	// or `default` to drop the choice (`null` on the wire). All but the auto reset
+	// are on by default, so `default` and `false` are different things.
 	for (const [value, flag, key] of [
 		[options.retryOnAvailability, '--retry-on-availability', 'retryOnAvailabilityErrors'],
 		[options.retryOnTokenExhaustion, '--retry-on-token-exhaustion', 'retryOnTokenExhaustion'],
 		[options.codexAutoReset, '--codex-auto-reset', 'codexAutoResetOnExhaustion'],
+		[options.codexKeepAlive, '--codex-keep-alive', 'codexKeepAlive'],
 	] as const) {
 		if (value === undefined) continue;
 		patch[key] = isInheritValue(value.trim().toLowerCase()) ? null : parseCliBool(value, flag);

@@ -123,7 +123,9 @@ export interface UseSessionCrudReturn {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
-		autoDrive?: AutoDriveSettings
+		autoDrive?: AutoDriveSettings,
+		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+		codexKeepAlive?: boolean
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -234,7 +236,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 			cyberAccessProgram?: CodexCyberAccessProgram,
 			/** What Auto Drive answers when a turn ends. `undefined` is off. */
-			autoDrive?: AutoDriveSettings
+			autoDrive?: AutoDriveSettings,
+			/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+			codexKeepAlive?: boolean
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -338,6 +342,8 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// value already means off and storing `false` on every non-Codex
 					// agent would be noise in every session record.
 					codexAutoResetOnExhaustion: codexAutoResetOnExhaustion === true ? true : undefined,
+					// The opposite default: absent means on, so only the opt-out is stored.
+					codexKeepAlive: codexKeepAlive === false ? false : undefined,
 					// An explicit choice is stored as given, exec included: an absent value now
 					// means the default (app-server), so `exec` must not be dropped here.
 					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,

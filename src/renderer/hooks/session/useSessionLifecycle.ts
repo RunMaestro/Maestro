@@ -150,7 +150,9 @@ export interface SessionLifecycleReturn {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** What Auto Drive answers when a turn ends. `undefined` is off. */
-		autoDrive?: AutoDriveSettings
+		autoDrive?: AutoDriveSettings,
+		/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+		codexKeepAlive?: boolean
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -263,7 +265,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 			cyberAccessProgram?: CodexCyberAccessProgram,
 			/** What Auto Drive answers when a turn ends. `undefined` is off. */
-			autoDrive?: AutoDriveSettings
+			autoDrive?: AutoDriveSettings,
+			/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+			codexKeepAlive?: boolean
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -364,6 +368,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// the preference so moving back does not silently lose it, and the
 					// flag is inert for any provider without reset credits.
 					codexAutoResetOnExhaustion,
+					// Same provider-switch rule: kept, and inert off Codex.
+					codexKeepAlive: codexKeepAlive === false ? false : undefined,
 					// Same provider-switch rule as the reset flag: kept, and inert off
 					// Codex because `resolveCodexTransport` ignores it there. Store both
 					// valid values so an explicit `exec` opt-out is never collapsed to

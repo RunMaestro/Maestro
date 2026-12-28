@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	remotes: [] as Array<Record<string, unknown>>,
 	accountDirs: vi.fn(),
 	exec: vi.fn(),
+	execLocal: vi.fn(),
 }));
 
 vi.mock('../../../main/stores/getters', () => ({
@@ -23,6 +24,7 @@ vi.mock('../../../main/utils/app-user-data', () => ({
 }));
 vi.mock('../../../main/utils/cliDetection', () => ({ resolveSshPath: async () => 'ssh' }));
 vi.mock('../../../main/utils/ssh-command-builder', () => ({ execSshCommand: mocks.exec }));
+vi.mock('../../../main/utils/execFile', () => ({ execFileNoThrow: mocks.execLocal }));
 vi.mock('../../../main/agents/provider-account-dirs', () => ({
 	getProviderAccountDirs: mocks.accountDirs,
 }));
@@ -61,7 +63,8 @@ beforeEach(async () => {
 	vi.clearAllMocks();
 	mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-host-sign-in-'));
 	mocks.remotes = [remote('one'), remote('two'), remote('off', false)];
-	const home = path.resolve(os.homedir());
+	const home = path.join(mocks.userData, 'home');
+	vi.spyOn(os, 'homedir').mockReturnValue(home);
 	mocks.accountDirs.mockImplementation(async (toolType: string) =>
 		toolType === 'claude-code'
 			? [
@@ -75,6 +78,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	fs.rmSync(mocks.userData, { recursive: true, force: true });
 });
 
@@ -88,6 +92,29 @@ describe('getSignInOverview', () => {
 		]);
 		expect(overview.targets).toEqual([]);
 		expect(mocks.accountDirs).toHaveBeenCalledWith('claude-code', { separateSharedPools: true });
+	});
+});
+
+describe('Antigravity, which keeps one account per computer', () => {
+	it('is offered when it has run here, as whoever its CLI names', async () => {
+		fs.mkdirSync(path.join(os.homedir(), '.gemini', 'antigravity-cli'), { recursive: true });
+		mocks.execLocal.mockResolvedValue({
+			exitCode: 0,
+			stdout: 'Signed in as g@example.com (Google OAuth).',
+			stderr: '',
+		});
+		expect((await getSignInOverview()).accounts).toContainEqual({
+			toolType: 'antigravity',
+			account: '.gemini',
+			email: 'g@example.com',
+		});
+	});
+
+	it('is not offered for a home folder that only the Gemini CLI used', async () => {
+		fs.mkdirSync(path.join(os.homedir(), '.gemini'), { recursive: true });
+		const { accounts } = await getSignInOverview();
+		expect(accounts.map((account) => account.toolType)).not.toContain('antigravity');
+		expect(mocks.execLocal).not.toHaveBeenCalled();
 	});
 });
 

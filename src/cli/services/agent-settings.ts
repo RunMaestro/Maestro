@@ -7,6 +7,7 @@
 
 import type { SessionInfo } from '../../shared/types';
 import { parseAutoDriveSettings } from '../../shared/autoDrive';
+import { codexKeepAliveEnabled } from '../../shared/codexKeepAlive';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import { hostedAgentsEnabled, turnsRunOverSsh } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -51,6 +52,8 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		// reads, plus the raw stored field. Null for non-Codex agents.
 		codexTransport: agent.toolType === 'codex' ? resolveCodexTransport(agent) : null,
 		codexTransportStored: agent.codexTransport ?? null,
+		// Whether Maestro renews this agent's idle Codex login. Null for non-Codex agents.
+		codexKeepAlive: agent.toolType === 'codex' ? codexKeepAliveEnabled(agent) : null,
 		// Control Mode (current | native) as the spawner resolves it. Null for a
 		// provider without native control, where Edit Agent does not offer it.
 		harnessControlMode: supportsNativeControl(agent.toolType)
@@ -112,6 +115,10 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	codexTransportStored: {
 		description: 'Stored Codex transport opt-in; unset means exec.',
 		type: 'string',
+	},
+	codexKeepAlive: {
+		description: 'Whether the idle Codex login is renewed (on by default). Codex only.',
+		type: 'boolean',
 	},
 	harnessControlMode: {
 		description:

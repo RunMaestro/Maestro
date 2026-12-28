@@ -24,8 +24,8 @@ import { getAgentLoginCommand } from './agentMetadata';
 import { shellEscape } from './maestro-lib/launch/shell-escape';
 import { CLAUDE_TOKEN_FILE, buildClaudeTokenCheck } from './claudeTokenFile';
 
-/** Providers with both an account directory and a status command to ask. */
-export const SIGN_IN_PROVIDERS = ['claude-code', 'codex'] as const;
+/** Providers whose CLI has both a status command to ask and a login that works over SSH. */
+export const SIGN_IN_PROVIDERS = ['claude-code', 'codex', 'antigravity'] as const;
 export type SignInProvider = (typeof SIGN_IN_PROVIDERS)[number];
 
 interface SignInProviderSpec {
@@ -35,6 +35,17 @@ interface SignInProviderSpec {
 	loginArgs: (email: string | undefined) => string;
 	/** The provider's sign-in pages, as host and path. Nothing else opens by itself. */
 	loginPages: readonly string[];
+	/**
+	 * Where a sign-in page must send its result, when {@link loginPages} is shared
+	 * with every other app (Google's is). Without it, a host could open a Google
+	 * consent page for an app of its own.
+	 */
+	loginRedirect?: string;
+	/**
+	 * The one directory of a provider that keeps a single account per computer and
+	 * has no variable to choose another. Others name theirs in `providerProfiles.ts`.
+	 */
+	onlyAccount?: string;
 }
 
 const PROVIDER_SPECS: Record<SignInProvider, SignInProviderSpec> = {
@@ -58,7 +69,21 @@ const PROVIDER_SPECS: Record<SignInProvider, SignInProviderSpec> = {
 		loginArgs: () => getAgentLoginCommand('codex', undefined, { remote: true })?.args ?? 'login',
 		loginPages: ['auth.openai.com/codex/device', 'auth.openai.com/oauth/authorize'],
 	},
+	antigravity: {
+		binary: 'agy',
+		statusCommand: 'agy login --status 2>&1',
+		loginArgs: () =>
+			getAgentLoginCommand('antigravity', undefined, { remote: true })?.args ?? 'login',
+		loginPages: ['accounts.google.com/o/oauth2/auth', 'accounts.google.com/o/oauth2/v2/auth'],
+		loginRedirect: 'https://antigravity.google/oauth-callback',
+		onlyAccount: '.gemini',
+	},
 };
+
+/** The account directory a provider uses with no variable set. */
+function defaultSignInAccount(toolType: SignInProvider): string | undefined {
+	return PROVIDER_SPECS[toolType].onlyAccount ?? getProviderProfileConfig(toolType)?.defaultSubdir;
+}
 
 /** One account on one host: the unit the user turns on, checks and signs in. */
 export interface SignInTarget {
@@ -141,6 +166,8 @@ export function isSignInProvider(value: unknown): value is SignInProvider {
  * written into scripts that run on another computer.
  */
 export function isSignInAccountName(toolType: SignInProvider, account: unknown): account is string {
+	const { onlyAccount } = PROVIDER_SPECS[toolType];
+	if (onlyAccount) return account === onlyAccount;
 	const config = getProviderProfileConfig(toolType);
 	return (
 		!!config &&
@@ -213,13 +240,14 @@ export const HOST_SIGN_IN_LABELS: Record<HostSignInState, string> = {
  * `NAME="$HOME/<dir>"` for a named account, or `-u NAME` for the default one, as
  * `env` arguments. The default must stay UNSET: Claude Code keeps the login of
  * an explicit `CLAUDE_CONFIG_DIR=~/.claude` in a different Keychain slot from
- * the one an agent with no variable reads.
+ * the one an agent with no variable reads. Empty for a provider with one account.
  */
 function accountEnvArgs(target: Pick<SignInTarget, 'toolType' | 'account'>): string {
-	const config = getProviderProfileConfig(target.toolType)!;
+	const config = getProviderProfileConfig(target.toolType);
+	if (!config) return '';
 	return target.account === config.defaultSubdir
-		? `-u ${config.envVar}`
-		: `${config.envVar}="$HOME/${target.account}"`;
+		? `-u ${config.envVar} `
+		: `${config.envVar}="$HOME/${target.account}" `;
 }
 
 const CHECK_MARKER = '@@maestro-sign-in';
@@ -269,7 +297,7 @@ export function buildSignInCheckScript(
 			`if [ -z "$_b" ]; then ${mark('not-installed')}; ` +
 			`elif [ -n "$_mt_s" ]; then ${mark('$_mt_s $_b')}; ` +
 			`elif [ ! -d "$HOME/${target.account}" ]; then ${mark('not-set-up $_b')}; ` +
-			`else _o=$(env ${accountEnvArgs(target)} ${spec.statusCommand} </dev/null); ` +
+			`else _o=$(env ${accountEnvArgs(target)}${spec.statusCommand} </dev/null); ` +
 			`_c=$?; ${mark('ran-$_c $_b')}; printf '%s\\n' "$_o"; ` +
 			`${isClaude ? `${keychainLockedCheck(target.account)}; ` : ''}fi`
 		);
@@ -349,6 +377,27 @@ function readCodexStatus(output: string, exitCode: number): StatusReading {
 	return { state: 'unknown', detail: 'Codex did not report a status.' };
 }
 
+/** The email in `Signed in as a@b.c (Google OAuth).`, which is all `agy` says about the account. */
+export function readAntigravityEmail(output: string): string | undefined {
+	return cleanSignInEmail(/^Signed in as (\S+)/m.exec(output)?.[1]);
+}
+
+function readAntigravityStatus(output: string, exitCode: number): StatusReading {
+	if (exitCode === 0) {
+		const email = readAntigravityEmail(output);
+		return { state: 'signed-in', ...(email ? { email } : {}) };
+	}
+	if (/not signed in/i.test(output)) return { state: 'signed-out' };
+	return { state: 'unknown', detail: 'Antigravity did not report a status. Update agy there.' };
+}
+
+const STATUS_READERS: Record<SignInProvider, (output: string, exitCode: number) => StatusReading> =
+	{
+		'claude-code': readClaudeStatus,
+		codex: readCodexStatus,
+		antigravity: readAntigravityStatus,
+	};
+
 /**
  * Read what {@link buildSignInCheckScript} printed. `expectedEmails` is parallel
  * to `targets`: who this computer's account of the same name is signed in as.
@@ -383,10 +432,7 @@ export function readSignInCheck(
 				detail: `Other users on the host can read ${CLAUDE_TOKEN_FILE}, so it is not used. Run chmod 600 on it there.`,
 			};
 		}
-		const reading =
-			target.toolType === 'codex'
-				? readCodexStatus(output, Number(outcome.slice('ran-'.length)))
-				: readClaudeStatus(output);
+		const reading = STATUS_READERS[target.toolType](output, Number(outcome.slice('ran-'.length)));
 		const expected = expectedEmails[index];
 		if (
 			reading.state === 'signed-in' &&
@@ -411,9 +457,9 @@ export function buildHostLoginCommand(
 	options: { email?: string; binaryPath?: string } = {}
 ): string {
 	const spec = PROVIDER_SPECS[target.toolType];
-	const isDefault = target.account === getProviderProfileConfig(target.toolType)?.defaultSubdir;
+	const isDefault = target.account === defaultSignInAccount(target.toolType);
 	const binary = options.binaryPath ? shellEscape(options.binaryPath) : spec.binary;
-	const login = `exec env ${accountEnvArgs(target)} ${binary} ${spec.loginArgs(options.email)}`;
+	const login = `exec env ${accountEnvArgs(target)}${binary} ${spec.loginArgs(options.email)}`;
 	return isDefault ? login : `mkdir -p "$HOME/${target.account}" && ${login}`;
 }
 
@@ -425,9 +471,13 @@ export function buildHostLoginCommand(
  */
 export function isProviderSignInUrl(toolType: SignInProvider, url: string): boolean {
 	try {
-		const { protocol, host, pathname, username, password } = new URL(url);
+		const { protocol, host, pathname, username, password, searchParams } = new URL(url);
 		if (protocol !== 'https:' || username || password) return false;
-		return PROVIDER_SPECS[toolType].loginPages.includes(`${host}${pathname}`);
+		const { loginPages, loginRedirect } = PROVIDER_SPECS[toolType];
+		if (!loginPages.includes(`${host}${pathname}`)) return false;
+		if (!loginRedirect) return true;
+		const redirects = searchParams.getAll('redirect_uri');
+		return redirects.length === 1 && redirects[0] === loginRedirect;
 	} catch {
 		return false;
 	}
@@ -457,7 +507,7 @@ export function parseHostSignInCommand(
 		if (target) return { ok: true, request: { action, target } };
 		return {
 			ok: false,
-			error: `Name a provider (${SIGN_IN_PROVIDERS.join(' or ')}), one of its account directories (such as .claude-work), and an SSH remote`,
+			error: `Name a provider (${SIGN_IN_PROVIDERS.join(', ')}), one of its account directories (such as .claude-work), and an SSH remote`,
 		};
 	}
 	return { ok: false, error: `Unknown host sign-in action: ${String(action)}` };

@@ -82,7 +82,9 @@ export type CreateSessionHandler = (
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 	cyberAccessProgram?: CodexCyberAccessProgram,
 	/** What Auto Drive answers when a turn ends. `undefined` is off. */
-	autoDrive?: AutoDriveSettings
+	autoDrive?: AutoDriveSettings,
+	/** Codex only: `false` stops renewing this agent's idle login. `undefined` is on. */
+	codexKeepAlive?: boolean
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */

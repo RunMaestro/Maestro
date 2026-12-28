@@ -697,6 +697,10 @@ export const CONDUCTOR_ONLY_SETTINGS = {
 		scope: 'machine',
 		why: "Governs System One requests made on this machine; a hosted agent's turns ask the host.",
 	},
+	codexKeepAlive: {
+		scope: 'machine',
+		why: 'Each Maestro renews the Codex logins its own agents use; the host decides for its own.',
+	},
 	voiceWakePhrase: {
 		scope: 'machine',
 		why: "Heard by this machine's microphone.",

@@ -328,7 +328,7 @@ export function SignInEverywhereModal({
 					<p className="py-12 text-center text-sm" style={{ color: theme.colors.textDim }}>
 						{hosts.length === 0
 							? 'No SSH remotes. Add one in Settings, SSH Hosts.'
-							: 'No Claude Code or Codex account on this computer.'}
+							: 'No Claude Code, Codex or Antigravity account on this computer.'}
 					</p>
 				) : (
 					<table className="text-xs border-collapse min-w-full">

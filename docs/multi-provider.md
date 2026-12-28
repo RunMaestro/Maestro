@@ -160,8 +160,8 @@ each account needs a login on each host. **Sign in Everywhere** shows which
 ones have it and runs the logins that are missing. Open it from the main menu,
 from `Cmd+K` / `Ctrl+K`, or with a shortcut of your own (it ships unbound).
 
-The grid has a row per SSH host and a column per Claude Code or Codex account
-on this computer. Every pair starts off, because a host may be shared: click
+The grid has a row per SSH host and a column per Claude Code, Codex or
+Antigravity account on this computer (Antigravity keeps one per computer). Every pair starts off, because a host may be shared: click
 **+** to turn an account on for a host. Maestro connects only to hosts where
 you turned something on, when you open the window, click **Check Again**, or
 run `maestro-cli account hosts --check`.
@@ -181,8 +181,8 @@ run `maestro-cli account hosts --check`.
 
 **Sign In** takes every **Signed out** and **Not set up** pair in turn. It runs
 the provider's own login on the host and opens the sign-in page in your
-browser. Approve it as the account named in the window; Codex also asks for the
-code shown in the terminal. When the host confirms the login, the next one
+browser. Approve it as the account named in the window. Codex also asks for the
+code shown in the terminal, and Antigravity shows a code to paste into it. When the host confirms the login, the next one
 starts. Click a status to sign in only that pair, which is also how you replace
 an **Other account** login.
 
@@ -194,6 +194,24 @@ The status is what the host's CLI reports from its own files, so a login the
 provider revoked can still read **Signed in** until an agent uses it. Hosts
 must run macOS or Linux. Hosts linked without SSH sign in on their own screen,
 and the window is in the desktop app only.
+
+#### Keeping Codex Logins Alive
+
+Codex renews a login only when it runs, so one that sits idle can end. **Keep
+Alive** prevents that. It is a checkbox in New Agent and Edit Agent for Codex
+agents, and it is on by default.
+
+Once a day while Maestro is open, it checks the login of each Codex account
+your agents use, where the agent runs: on this computer or on its SSH host.
+Codex accounts you turned on for a host in Sign in Everywhere are checked too.
+A login a week old is renewed. If OpenAI ended the login, Maestro names the
+account and the computer in a notification, because only you can sign in again.
+
+Codex does the renewal itself, with no model turn, so it uses none of your plan.
+Maestro looks at the age of `auth.json` and never at what is in it. Agents that
+share a login keep it alive for each other: to stop, switch the checkbox off on
+all of them. From a script, use
+`maestro-cli update-agent <agent-id> --codex-keep-alive false`.
 
 #### Many Hosts: One Claude Token per Account
 

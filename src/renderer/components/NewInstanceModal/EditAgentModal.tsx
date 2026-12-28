@@ -242,6 +242,7 @@ export function EditAgentModal({
 	// on Session for why this one does NOT follow the resilience flags' default-on
 	// rule: reset credits are finite and irreversible.
 	const [codexAutoReset, setCodexAutoReset] = useState(false);
+	const [codexKeepAlive, setCodexKeepAlive] = useState(true);
 	// Codex transport. `exec` is the default; app-server is an experimental opt-in.
 	const [codexTransport, setCodexTransport] = useState<CodexTransport | undefined>(undefined);
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
@@ -609,6 +610,7 @@ export function EditAgentModal({
 		setRetryOnAvailabilityErrors(resilienceEnabled(session.retryOnAvailabilityErrors));
 		setRetryOnTokenExhaustion(resilienceEnabled(session.retryOnTokenExhaustion));
 		setCodexAutoReset(session.codexAutoResetOnExhaustion === true);
+		setCodexKeepAlive(session.codexKeepAlive !== false);
 		// When Codex is selected (including switching a non-Codex agent to Codex),
 		// resolve an unset value to the Codex default (`app-server`). For other
 		// providers, keep any stored Codex preference intact and leave unset as
@@ -1147,6 +1149,7 @@ export function EditAgentModal({
 			if (cyberAccessProgram) saveArguments[33] = cyberAccessProgram;
 			const savedAutoDrive = parseAutoDriveSettings(autoDrive);
 			if (savedAutoDrive) saveArguments[34] = savedAutoDrive;
+			if (!codexKeepAlive) saveArguments[35] = false;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			onClose();
@@ -1195,6 +1198,7 @@ export function EditAgentModal({
 		retryOnAvailabilityErrors,
 		retryOnTokenExhaustion,
 		codexAutoReset,
+		codexKeepAlive,
 		codexTransport,
 		harnessControlMode,
 		cyberAccessProgram,
@@ -1877,6 +1881,8 @@ export function EditAgentModal({
 												detectedMaestroPPath={detectedMaestroPPath}
 												codexAutoResetOnExhaustion={codexAutoReset}
 												onCodexAutoResetChange={setCodexAutoReset}
+												codexKeepAlive={codexKeepAlive}
+												onCodexKeepAliveChange={setCodexKeepAlive}
 												codexTransport={codexTransport}
 												harnessControlMode={harnessControlMode}
 												onHarnessControlModeChange={setHarnessControlMode}

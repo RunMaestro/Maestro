@@ -191,6 +191,7 @@ import type { MaestroCliManager } from './maestro-cli-manager';
 import type { InteractiveReplayController } from './agents/claude-interactive-replay';
 import type { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
 import type { ClaudeTuiCanary } from './agents/claude-tui-canary';
+import type { CodexKeepAlive } from './agents/codex-keep-alive';
 import type { HarnessRulesService } from './harness-rules/harness-rules-service';
 import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
 import { HARNESS_RULES_DIR_NAME } from '../shared/harness-rules/contract';
@@ -685,6 +686,7 @@ let confirmQueueItemInPersistence: ConfirmQueueItem | null = null;
 let noteSessionActivatedInPersistence: ((sessionId: string) => void) | null = null;
 let usageRefreshScheduler: UsageRefreshScheduler | null = null;
 let claudeTuiCanary: ClaudeTuiCanary | null = null;
+let codexKeepAlive: CodexKeepAlive | null = null;
 let harnessRulesService: HarnessRulesService | null = null;
 let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig> | null = null;
 let cliWatcher: CliWatcher | null = null;
@@ -1430,6 +1432,7 @@ app
 				// Tear down the background quota refresh timers.
 				usageRefreshScheduler?.stop();
 				claudeTuiCanary?.stop();
+				codexKeepAlive?.stop();
 				harnessRulesService?.stop();
 			},
 			stopSettingsWatcher: () => {
@@ -1986,6 +1989,15 @@ app
 				ensureUsageRefreshScheduler().start();
 			}
 			ensureClaudeTuiCanary().start();
+			if (!codexKeepAlive) {
+				const { CodexKeepAlive: KeepAlive } =
+					require('./agents/codex-keep-alive') as typeof import('./agents/codex-keep-alive');
+				codexKeepAlive = new KeepAlive({
+					agentDetector: agentDetector!,
+					notifyToast: (toast) => safeSend('remote:notifyToast', toast),
+				});
+			}
+			codexKeepAlive.start();
 			ensureHarnessRulesService().start();
 
 			const { runStartupUsageSampling } =

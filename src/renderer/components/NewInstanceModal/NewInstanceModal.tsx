@@ -223,6 +223,8 @@ export function NewInstanceModal({
 	// Codex automatic usage resets, per provider. Defaults OFF - unlike the
 	// resilience toggles above, spending a reset credit is irreversible.
 	const [codexAutoResetByAgent, setCodexAutoResetByAgent] = useState<Record<string, boolean>>({});
+	// Codex login keep-alive, per provider. Absent means the default (on).
+	const [codexKeepAliveByAgent, setCodexKeepAliveByAgent] = useState<Record<string, boolean>>({});
 	// Codex transport, per provider. Absent means the default (app-server).
 	const [codexTransportByAgent, setCodexTransportByAgent] = useState<
 		Partial<Record<string, CodexTransport>>
@@ -807,6 +809,10 @@ export function NewInstanceModal({
 					setCodexAutoResetByAgent((prev) => ({
 						...prev,
 						[seedProvider]: source.codexAutoResetOnExhaustion === true,
+					}));
+					setCodexKeepAliveByAgent((prev) => ({
+						...prev,
+						[seedProvider]: source.codexKeepAlive !== false,
 					}));
 					// A copy runs its chat turns on the same transport as the original. An
 					// unset transport stays unset: it means the default (app-server).
@@ -1410,15 +1416,17 @@ export function NewInstanceModal({
 			AITab['permissionMode']?,
 			CodexCyberAccessProgram?,
 			AutoDriveSettings?,
-		] = newAutoDrive
-			? [nativeControl, permissionMode, cyberAccessProgram, newAutoDrive]
-			: cyberAccessProgram !== undefined
-				? [nativeControl, permissionMode, cyberAccessProgram]
-				: permissionMode !== undefined
-					? [nativeControl, permissionMode]
-					: nativeControl
-						? [nativeControl]
-						: [];
+			boolean?,
+		] = [
+			nativeControl,
+			permissionMode,
+			cyberAccessProgram,
+			newAutoDrive,
+			codexKeepAliveByAgent[selectedAgent] === false ? false : undefined,
+		];
+		while (trailingArgs.length > 0 && trailingArgs[trailingArgs.length - 1] === undefined) {
+			trailingArgs.pop();
+		}
 		onCreate(
 			selectedAgent,
 			effectiveWorkingDir,
@@ -1548,6 +1556,7 @@ export function NewInstanceModal({
 		retryAvailabilityByAgent,
 		retryTokenByAgent,
 		codexAutoResetByAgent,
+		codexKeepAliveByAgent,
 		harnessControlModeByAgent,
 		codexTransportByAgent,
 		gatewayUrlByAgent,
@@ -2731,6 +2740,10 @@ export function NewInstanceModal({
 											codexAutoResetByAgent={codexAutoResetByAgent}
 											onCodexAutoResetChange={(agentId, value) =>
 												setCodexAutoResetByAgent((prev) => ({ ...prev, [agentId]: value }))
+											}
+											codexKeepAliveByAgent={codexKeepAliveByAgent}
+											onCodexKeepAliveChange={(agentId, value) =>
+												setCodexKeepAliveByAgent((prev) => ({ ...prev, [agentId]: value }))
 											}
 											codexTransportByAgent={codexTransportByAgent}
 											onCodexTransportChange={(agentId, value) =>

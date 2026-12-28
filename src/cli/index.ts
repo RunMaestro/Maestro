@@ -960,8 +960,8 @@ registerGroup(
 
 /** The pair `account host-add` and `account host-remove` act on. */
 const HOST_SIGN_IN_FLAGS = {
-	'!--provider <id>': 'Provider: claude-code or codex',
-	'!--account <dir>': 'Account directory name, such as .claude-work',
+	'!--provider <id>': 'Provider: claude-code, codex or antigravity',
+	'!--account <dir>': 'Account directory name, such as .claude-work (.gemini for antigravity)',
 	'!--host <remote>': 'SSH remote, by name or id (see `list ssh-remotes`)',
 };
 registerGroup(
@@ -3434,6 +3434,8 @@ registerSubcommands(
 					'Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)',
 				'--codex-auto-reset <bool>':
 					'Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)',
+				'--codex-keep-alive <bool>':
+					'Renew this agent\'s Codex login while it is idle (true/false; "default" drops the choice, which is on; Codex only)',
 				'+--additional-dir <path[:access]>':
 					'A directory outside the working directory the agent may use (repeatable; replaces the list): <path> is read-only, <path>:rw adds write',
 				'--clear-additional-dirs': 'Remove every additional directory',
@@ -5706,9 +5708,7 @@ modelServer
 
 const modelPool = models
 	.command('pool')
-	.description(
-		'The Maestro Pool: your own computers running background text tasks for each other on the same local model'
-	);
+	.description('The Maestro Pool: your own computers running local models for each other');
 
 modelPool
 	.command('status')

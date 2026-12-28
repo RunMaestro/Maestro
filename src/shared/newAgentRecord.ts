@@ -163,6 +163,7 @@ export interface DuplicateAgentSource {
 	retryOnAvailabilityErrors?: boolean;
 	retryOnTokenExhaustion?: boolean;
 	codexAutoResetOnExhaustion?: boolean;
+	codexKeepAlive?: boolean;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig?: {
@@ -209,6 +210,8 @@ export interface DuplicateAgentInput {
 	retryOnAvailabilityErrors: boolean;
 	retryOnTokenExhaustion: boolean;
 	codexAutoResetOnExhaustion: boolean;
+	/** Only `false` is carried; absent means on. */
+	codexKeepAlive?: false;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig:
@@ -286,6 +289,7 @@ export function buildDuplicateAgentInput(
 		retryOnTokenExhaustion: resilienceEnabled(source.retryOnTokenExhaustion),
 		// A copy must not start spending reset credits the original never did.
 		codexAutoResetOnExhaustion: source.codexAutoResetOnExhaustion === true,
+		...(source.codexKeepAlive === false ? { codexKeepAlive: false as const } : {}),
 		// A stored choice is carried; an unset one stays unset, which is the default for a Codex copy.
 		codexTransport: isCodexTransport(source.codexTransport) ? source.codexTransport : undefined,
 		...(source.harnessControlMode === 'native' ? { harnessControlMode: 'native' as const } : {}),

@@ -270,6 +270,9 @@ describe('agentMetadata', () => {
 
 		it('uses the device-code flow for a codex login on an SSH remote', () => {
 			expect(getAgentLoginCommand('codex')?.args).toBe('login');
+			expect(getAgentLoginCommand('antigravity', undefined, { remote: true })?.args).toBe(
+				'login --no-browser'
+			);
 			expect(getAgentLoginCommand('codex', undefined, { remote: true })?.args).toBe(
 				'login --device-auth'
 			);

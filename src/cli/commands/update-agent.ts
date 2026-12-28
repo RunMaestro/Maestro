@@ -163,6 +163,11 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	if (options.cyberAccessProgram !== undefined) {
 		refused.push('--cyber-access-program (a host does not take the Codex program over Federation)');
 	}
+	if (options.codexKeepAlive !== undefined) {
+		refused.push(
+			"--codex-keep-alive (each Maestro renews its own agents' logins; set it on the host)"
+		);
+	}
 	if (options.autoDrive !== undefined || options.autoDriveModel !== undefined) {
 		refused.push(
 			"--auto-drive / --auto-drive-model (this Maestro answers for you, so set them on the agent's own Left Bar row, by its local id)"
@@ -405,6 +410,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		retryOnAvailabilityErrors: 'Retry on availability errors',
 		retryOnTokenExhaustion: 'Retry on token exhaustion',
 		codexAutoResetOnExhaustion: 'Codex auto reset',
+		codexKeepAlive: 'Codex keep alive',
 		additionalDirectories: 'Additional directories',
 		harnessControlMode: 'Control mode',
 	};

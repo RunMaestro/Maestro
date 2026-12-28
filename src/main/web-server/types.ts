@@ -1696,6 +1696,7 @@ export interface CreateSessionConfig {
 	retryOnTokenExhaustion?: boolean;
 	/** Codex only: spend a reset credit on quota exhaustion. Absent means off. */
 	codexAutoResetOnExhaustion?: boolean;
+	codexKeepAlive?: boolean;
 	/** Codex only: chat-turn transport. Absent means `exec`. */
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Absent means current. */

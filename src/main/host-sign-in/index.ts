@@ -8,6 +8,7 @@
  * moved, are in `src/shared/hostSignIn.ts`.
  */
 
+import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -24,6 +25,7 @@ import {
 	cleanSignInEmail,
 	isSignInAccountName,
 	parseSignInTargets,
+	readAntigravityEmail,
 	readSignInCheck,
 	signInTargetKey,
 	type HostSignInCommandRequest,
@@ -39,10 +41,12 @@ import type { SshRemoteConfig } from '../../shared/types';
 import { readClaudeAccountIdentity } from '../agents/claude-account-identity';
 import { readCodexAuth } from '../agents/codex-auth';
 import { getProviderAccountDirs } from '../agents/provider-account-dirs';
+import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
 import { getSettingsStore } from '../stores/getters';
 import { getAppUserDataDir } from '../utils/app-user-data';
 import { resolveSshPath } from '../utils/cliDetection';
 import { mapWithConcurrency } from '../utils/concurrency';
+import { execFileNoThrow } from '../utils/execFile';
 import { createJsonStoreFile } from '../utils/json-store-file';
 import { execSshCommand } from '../utils/ssh-command-builder';
 
@@ -71,8 +75,19 @@ function enabledRemotes(): SshRemoteConfig[] {
 		: [];
 }
 
+/** Longest `agy` may take to say who is signed in here. */
+const LOCAL_STATUS_TIMEOUT_MS = 10_000;
+
 /** Who is signed in to a local account directory. Never returns a token. */
 async function localEmail(toolType: SignInProvider, dir: string): Promise<string | undefined> {
+	if (toolType === 'antigravity') {
+		// Its login is in the OS keyring, so only the CLI can say.
+		const status = await execFileNoThrow('agy', ['login', '--status'], os.homedir(), {
+			timeout: LOCAL_STATUS_TIMEOUT_MS,
+			env: buildChildProcessEnv(),
+		});
+		return readAntigravityEmail(status.stdout);
+	}
 	if (toolType === 'codex') return cleanSignInEmail((await readCodexAuth(dir)).email);
 	// With no CLAUDE_CONFIG_DIR, Claude Code keeps `.claude.json` beside `~/.claude`.
 	const isDefault = path.basename(dir) === getProviderProfileConfig(toolType)?.defaultSubdir;
@@ -81,12 +96,26 @@ async function localEmail(toolType: SignInProvider, dir: string): Promise<string
 	);
 }
 
+/** The directories a provider keeps an account in on this computer. */
+async function localAccountDirs(toolType: SignInProvider, home: string): Promise<string[]> {
+	if (toolType !== 'antigravity') {
+		return getProviderAccountDirs(toolType, { separateSharedPools: true });
+	}
+	// `~/.gemini` alone may be the older Gemini CLI's.
+	const dir = path.join(home, '.gemini');
+	const used = await fs.stat(path.join(dir, 'antigravity-cli')).then(
+		(stat) => stat.isDirectory(),
+		() => false
+	);
+	return used ? [dir] : [];
+}
+
 /** This computer's accounts. One outside the home folder has no counterpart on a host. */
 async function listAccounts(): Promise<SignInAccount[]> {
 	const home = path.resolve(os.homedir());
 	const perProvider = await Promise.all(
 		SIGN_IN_PROVIDERS.map(async (toolType) => {
-			const dirs = await getProviderAccountDirs(toolType, { separateSharedPools: true });
+			const dirs = await localAccountDirs(toolType, home);
 			const portable = dirs.filter(
 				(dir) => path.dirname(dir) === home && isSignInAccountName(toolType, path.basename(dir))
 			);
@@ -102,11 +131,13 @@ async function listAccounts(): Promise<SignInAccount[]> {
 	return perProvider.flat();
 }
 
+/** Every pair the user turned on, without dialing a host or asking any CLI. */
+export function getSignInTargets(): Promise<SignInTarget[]> {
+	return targetFile.read((store) => store.targets);
+}
+
 export async function getSignInOverview(): Promise<SignInOverview> {
-	const [accounts, targets] = await Promise.all([
-		listAccounts(),
-		targetFile.read((store) => store.targets),
-	]);
+	const [accounts, targets] = await Promise.all([listAccounts(), getSignInTargets()]);
 	const hosts = enabledRemotes().map((remote) => ({
 		remoteId: remote.id,
 		name: sshRemoteLabel(remote),

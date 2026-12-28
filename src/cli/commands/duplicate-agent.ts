@@ -101,6 +101,7 @@ export async function duplicateAgent(
 		retryOnAvailabilityErrors: input.retryOnAvailabilityErrors,
 		retryOnTokenExhaustion: input.retryOnTokenExhaustion,
 		codexAutoResetOnExhaustion: input.codexAutoResetOnExhaustion,
+		codexKeepAlive: input.codexKeepAlive,
 		codexTransport: input.codexTransport,
 		// Duplicate in the New Agent dialog keeps the source's Control Mode.
 		harnessControlMode: input.harnessControlMode,

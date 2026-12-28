@@ -324,9 +324,7 @@ const AGENT_LOGIN_COMMANDS: Record<AgentId, AgentLoginCommand | null> = {
 	kilo: { binary: 'kilo', args: 'auth login' },
 	'factory-droid': { binary: 'droid', args: '', followUp: '/login' },
 	'copilot-cli': { binary: 'copilot', args: 'login' },
-	// Antigravity has no login subcommand: headless runs reuse the credentials
-	// cached by one interactive sign-in, so the bare TUI is the whole flow.
-	antigravity: { binary: 'agy', args: '' },
+	antigravity: { binary: 'agy', args: 'login', remoteArgs: 'login --no-browser' },
 	grok: { binary: 'grok', args: 'login', remoteArgs: 'login --device-auth' },
 	hermes: null,
 	pi: null,
