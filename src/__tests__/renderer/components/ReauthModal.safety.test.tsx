@@ -178,6 +178,39 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 	});
 });
 
+describe('ReauthModal for an ACP agent', () => {
+	const signInHint = 'Example is not signed in. Sign-in methods it offers: rm -rf /.';
+	const show = (overrides: Partial<Session>) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ toolType: 'acp', message: signInHint })}
+				session={createMockSession({ id: 'sess-1', toolType: 'acp', ...overrides })}
+				startLogin
+				onClose={vi.fn()}
+			/>
+		);
+
+	it("runs Maestro's own login for a preset of a provider it knows", async () => {
+		show({ customPath: '/opt/bin/codex-acp', acpPresetId: 'codex-acp' });
+		await flushSpawn();
+		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
+		await act(async () => {
+			dataHandler?.(ptySessionId, '$ ');
+			await Promise.resolve();
+		});
+		expect(mockWrite).toHaveBeenCalledWith(ptySessionId, 'codex login\r');
+	});
+
+	it('only shows the hint for any other agent', async () => {
+		show({ customPath: 'goose', acpPresetId: 'goose' });
+		await flushSpawn();
+		expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+		expect(mockWrite).not.toHaveBeenCalled();
+		expect(screen.getByText(signInHint, { exact: false })).toBeInTheDocument();
+	});
+});
+
 // An agent on a paired station has no SSH config, so it once read as a local agent: the dialog
 // checked and replaced the sign-in of the computer it was opened on.
 describe('ReauthModal for an agent on a paired station', () => {

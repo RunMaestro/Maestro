@@ -99,7 +99,10 @@ import {
 } from '../../../../main/ipc/handlers/process';
 import { getDefaultShell } from '../../../../main/stores/defaults';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
-import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prober';
+import {
+	checkBinaryExists,
+	checkCustomPath,
+} from '../../../../shared/maestro-lib/launch/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
 import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
 import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
@@ -132,6 +135,7 @@ vi.mock('../../../../main/ssh-reachability', () => ({
 
 vi.mock('../../../../shared/maestro-lib/launch/path-prober', () => ({
 	checkCustomPath: vi.fn(async (customPath: string) => ({ exists: true, path: customPath })),
+	checkBinaryExists: vi.fn(async () => ({ exists: false })),
 }));
 
 // Keep real Grok launch validation while mocking the argument builders.
@@ -1649,6 +1653,30 @@ describe('process IPC handlers', () => {
 				})
 			).rejects.toThrow(/ACP Agents is turned off/);
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			[{ exists: true, path: '/usr/local/bin/gemini' }, '/usr/local/bin/gemini'],
+			// Kept, so the failure names what the user typed.
+			[{ exists: false }, 'gemini'],
+		])('runs the command an ACP agent names (%o)', async (found, command) => {
+			vi.mocked(checkBinaryExists).mockResolvedValueOnce(found);
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'acp', requiresPty: false });
+			mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+			setSessions([{ id: 'acp-1', toolType: 'acp', acpPresetId: 'gemini-cli' }]);
+			setSettings({ encoreFeatures: { acpAgents: true } });
+			await invokeSpawn({
+				sessionId: 'acp-1-ai-tab1',
+				toolType: 'acp',
+				cwd: '/home/user',
+				command: '',
+				args: [],
+				prompt: 'hello',
+				sessionCustomPath: 'gemini',
+			});
+			expect(mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ command, acpPresetId: 'gemini-cli' })
+			);
 		});
 
 		it('gives an ordinary agent that judges for Pianola the CLI path its hand-over names', async () => {

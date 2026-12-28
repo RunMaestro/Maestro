@@ -9,6 +9,8 @@ import { canonicalJson } from '../../../shared/canonicalJson';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
 import type { ProcessConfig } from '../types';
 import {
+	ACP_INITIALIZE_TIMEOUT_MS,
+	ACP_SESSION_TIMEOUT_MS,
 	acpAgentSupport,
 	assertAcpProtocolVersion,
 	cancelAcpPrompt,
@@ -20,6 +22,8 @@ import {
 	acpPermissionResponse,
 	askAcpPermission,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
+import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../../shared/maestro-lib/providers/definitions';
@@ -46,10 +50,13 @@ const LOG_CONTEXT = 'WarmAcp';
 
 export interface WarmAcpLeaseHandlers extends WarmLeaseHandlersBase {
 	onNotification: (notification: SessionNotification) => void;
+	/** Filled as a new process starts, so the turn can explain a failure before it has a lease. */
+	launch?: AcpLaunchRecord;
 }
 
 export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	connection: ClientConnection;
+	launch: AcpLaunchRecord;
 	initialized?: InitializeResponse;
 	defaultModelId?: string;
 	defaultEffort?: string;
@@ -334,6 +341,8 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			`warm-acp-${config.toolType}`,
 			leaseHolder
 		);
+		const launch = handlers.launch ?? new AcpLaunchRecord();
+		launch.observe(turn);
 
 		const connection = connectAcpClient(acp, turn.child, 'maestro', {
 			onPermission: (request) => {
@@ -366,6 +375,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			identity,
 			turn,
 			connection,
+			launch,
 			supportsLoadSession: false,
 			supportsImagePrompts: false,
 			supportsFork: false,
@@ -386,14 +396,22 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			this.handleChildExit(lease, exit);
 		});
 
-		const initialized = await initializeAcpAgent(acp, connection, {
-			name: 'maestro',
-			version: clientVersion,
-		});
+		const nativeOnly = isNativeOnlyProvider(config.toolType);
+		let initialized: InitializeResponse;
 		try {
+			initialized = await initializeAcpAgent(
+				acp,
+				connection,
+				{ name: 'maestro', version: clientVersion },
+				nativeOnly ? ACP_INITIALIZE_TIMEOUT_MS : undefined
+			);
+			launch.initialized = initialized;
 			assertAcpProtocolVersion(initialized);
 		} catch (error) {
-			await this.closeLease(lease, { reason: 'unsupported-version' });
+			// The caller gets no lease, so nothing else would stop this process. Read how a
+			// dying one ended first: stopping it would hide that.
+			if (nativeOnly) await launch.awaitExit(error);
+			await this.closeLease(lease, { reason: 'handshake-failed' });
 			throw error;
 		}
 		lease.initialized = initialized;
@@ -426,6 +444,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession: lease.supportsLoadSession,
+			limitMs: isNativeOnlyProvider(config.toolType) ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		lease.providerSessionId = sessionId;
 

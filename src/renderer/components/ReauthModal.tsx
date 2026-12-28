@@ -58,6 +58,7 @@ import {
 	getAgentLoginCommand,
 	loginShellSyntaxFor,
 } from '../../shared/agentMetadata';
+import { agentLoginProvider } from '../../shared/acp/presets';
 import { resolveAgentEnvironment, type ResolvedEnvVar } from '../../shared/agentEnvironment';
 import {
 	effectiveAgentCustomEnvVars,
@@ -125,6 +126,8 @@ export function ReauthModal({
 	const [providerEnv, setProviderEnv] = useState<Record<string, string> | null>(null);
 
 	const agentName = getAgentDisplayName(outage.toolType);
+	const isAcp = session.toolType === 'acp';
+	const loginProvider = agentLoginProvider(session);
 
 	// Names of the blocked agents, resolved live: more of them can fail while
 	// this dialog is open, and each one joins the outage rather than raising a
@@ -202,8 +205,8 @@ export function ReauthModal({
 			...session.hostEnv,
 			...Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value])),
 		};
-		return credentialKindBlocksLogin(classifyCredentialKind(session.toolType, env), agentName);
-	}, [providerEnv, effectiveEnv, session.toolType, session.hostEnv, agentName]);
+		return credentialKindBlocksLogin(classifyCredentialKind(loginProvider, env), agentName);
+	}, [providerEnv, effectiveEnv, loginProvider, session.hostEnv, agentName]);
 
 	// An agent that runs on a remote host must re-authenticate on that host, not on this laptop.
 	const sshConfig = useMemo(
@@ -222,10 +225,11 @@ export function ReauthModal({
 	// so providers with a device-code flow switch to it over SSH, and on a paired station.
 	const login = useMemo(
 		() =>
-			getAgentLoginCommand(session.toolType, session.customPath, {
+			// An `acp` agent's own command starts the protocol server, not the login.
+			getAgentLoginCommand(loginProvider, isAcp ? undefined : session.customPath, {
 				remote: onStation || Boolean(sshConfig?.enabled),
 			}),
-		[session.toolType, session.customPath, onStation, sshConfig?.enabled]
+		[loginProvider, isAcp, session.customPath, onStation, sshConfig?.enabled]
 	);
 
 	const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);

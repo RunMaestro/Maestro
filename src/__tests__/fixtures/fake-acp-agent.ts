@@ -22,6 +22,11 @@ export class FakeAcpAgent extends EventEmitter {
 	holdSession = false;
 	protocolVersion = 1;
 	stopReason: StopReason = 'end_turn';
+	authMethods: unknown[] = [];
+	/** The requests this agent never answers. */
+	ignores: string[] = [];
+	/** Answer `session/new` and `session/load` with this error. */
+	sessionError?: { code: number; message: string; data?: unknown };
 	private heldSession?: ClientMessage;
 
 	releaseSession(): void {
@@ -71,6 +76,13 @@ export class FakeAcpAgent extends EventEmitter {
 			.map(({ method, params }) => ({ method, params }));
 	}
 
+	/** What Node reports for an executable that is not there: no process, only an error. */
+	failToStart(command: string): void {
+		this.emit('error', Object.assign(new Error(`spawn ${command} ENOENT`), { code: 'ENOENT' }));
+		this.stdout.end();
+		this.stderr.end();
+	}
+
 	exit(code: number): void {
 		if (this.exitCode !== null) return;
 		this.exitCode = code;
@@ -81,6 +93,7 @@ export class FakeAcpAgent extends EventEmitter {
 
 	private handle(msg: ClientMessage): void {
 		this.written.push(msg);
+		if (msg.method && this.ignores.includes(msg.method)) return;
 		if (msg.method === 'initialize') {
 			this.send({
 				id: msg.id,
@@ -88,7 +101,7 @@ export class FakeAcpAgent extends EventEmitter {
 					protocolVersion: this.protocolVersion,
 					agentCapabilities: { loadSession: this.loadSession, promptCapabilities: { image: true } },
 					agentInfo: { name: 'fixture-acp', version: '1.0.0' },
-					authMethods: [],
+					authMethods: this.authMethods,
 				},
 			});
 			return;
@@ -99,6 +112,10 @@ export class FakeAcpAgent extends EventEmitter {
 			}
 			if (this.holdSession) {
 				this.heldSession = msg;
+				return;
+			}
+			if (this.sessionError) {
+				this.send({ id: msg.id, error: this.sessionError });
 				return;
 			}
 			// ACP answers a load without a session id.

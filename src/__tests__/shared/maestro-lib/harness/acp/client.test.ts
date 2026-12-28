@@ -1,8 +1,9 @@
 import type { ChildProcess } from 'child_process';
 import * as sdk from '@agentclientprotocol/sdk';
 import type { StopReason } from '@agentclientprotocol/sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	ACP_INITIALIZE_TIMEOUT_MS,
 	acpAgentSupport,
 	assertAcpProtocolVersion,
 	cancelAcpPrompt,
@@ -26,6 +27,42 @@ function connect(agent: FakeAcpAgent) {
 }
 
 describe('shared ACP client steps', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it.each([
+		[
+			'initialize',
+			(connection: ReturnType<typeof connect>['connection']) =>
+				initializeAcpAgent(sdk, connection, CLIENT, ACP_INITIALIZE_TIMEOUT_MS),
+		],
+		[
+			'session/new',
+			(connection: ReturnType<typeof connect>['connection']) =>
+				openAcpSession(sdk, connection, {
+					cwd: '/repo',
+					loadSession: true,
+					limitMs: ACP_INITIALIZE_TIMEOUT_MS,
+				}),
+		],
+	] as const)('gives up on an agent that never answers %s', async (method, request) => {
+		vi.useFakeTimers();
+		const agent = new FakeAcpAgent(false);
+		agent.ignores = [method];
+		const failed = expect(request(connect(agent).connection)).rejects.toMatchObject({
+			problem: 'timeout',
+			message: `no answer to ${method} within 60 seconds`,
+		});
+		await vi.advanceTimersByTimeAsync(ACP_INITIALIZE_TIMEOUT_MS);
+		await failed;
+	});
+
+	it('leaves no timer behind when the agent answers in time', async () => {
+		vi.useFakeTimers();
+		const { connection } = connect(new FakeAcpAgent(false));
+		await initializeAcpAgent(sdk, connection, CLIENT, ACP_INITIALIZE_TIMEOUT_MS);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	it('starts a new session when no conversation is given', async () => {
 		const agent = new FakeAcpAgent(false);
 		const { connection } = connect(agent);

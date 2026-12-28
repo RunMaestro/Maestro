@@ -607,6 +607,7 @@ export async function send(
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,
+					acpPresetId: agent.acpPresetId,
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
 					requiredSecrets: agent.requiredSecrets,

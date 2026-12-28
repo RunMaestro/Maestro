@@ -7,6 +7,8 @@ import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import { AcpEventTranslator } from '../../../shared/maestro-lib/harness/acp/events';
 import {
 	acpAgentSupport,
+	ACP_INITIALIZE_TIMEOUT_MS,
+	ACP_SESSION_TIMEOUT_MS,
 	assertAcpProtocolVersion,
 	assertAcpResumeSupported,
 	cancelAcpPrompt,
@@ -16,6 +18,17 @@ import {
 	submitAcpPrompt,
 	type AcpSdk,
 } from '../../../shared/maestro-lib/harness/acp/client';
+import {
+	ACP_NO_COMMAND_MESSAGE,
+	AcpLaunchRecord,
+	describeAcpFailure,
+} from '../../../shared/maestro-lib/harness/acp/failure';
+import {
+	cliTransportRefusal,
+	isNativeOnlyProvider,
+} from '../../../shared/maestro-lib/providers/native-control';
+import type { AgentError } from '../../../shared/types';
+import { appendToBuffer } from '../utils/bufferUtils';
 import { askAcpPermission } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
@@ -26,6 +39,7 @@ import {
 	createNativeTurnContext,
 	spawnWithStandardFallback,
 	type NativeTurnContext,
+	type RunErrorReport,
 } from './NativeTurnBase';
 
 const LOG_CONTEXT = 'AcpServer';
@@ -51,13 +65,31 @@ export class AcpServerSpawner {
 	}
 
 	spawn(config: ProcessConfig): SpawnResult {
-		if (!config.nativeAcpArgs) return this.fallbackToCli(config);
+		if (!config.nativeAcpArgs) {
+			const refusal = cliTransportRefusal(config.toolType);
+			return refusal ? { pid: -1, success: false, error: refusal } : this.fallbackToCli(config);
+		}
+		if (isNativeOnlyProvider(config.toolType) && !config.command.trim()) {
+			return this.refuseWithoutCommand(config);
+		}
 		return spawnWithStandardFallback(config, 'ACP Standard mode', this.fallbackToCli, () => {
 			if (config.ompWorkbenchWarmRpc === true) {
 				return new WarmAcpTurn(this.context, config).start();
 			}
 			return new AcpTurn(this.context, config).start();
 		});
+	}
+
+	private refuseWithoutCommand(config: ProcessConfig): SpawnResult {
+		this.context.emitter.emit('agent-error', config.sessionId, {
+			type: 'unknown',
+			message: ACP_NO_COMMAND_MESSAGE,
+			recoverable: true,
+			agentId: config.toolType,
+			sessionId: config.sessionId,
+			timestamp: Date.now(),
+		} satisfies AgentError);
+		return { pid: -1, success: false };
 	}
 }
 
@@ -66,6 +98,10 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	protected readonly translator = new AcpEventTranslator();
 	protected providerSessionId?: string;
 	protected capabilities: HarnessControlCapabilities;
+	/** True for `acp`: a failure ends the turn, because there is no other transport. */
+	protected readonly nativeOnly: boolean;
+	/** What the agent's process showed. Explains a failure. */
+	protected launch = new AcpLaunchRecord();
 
 	constructor(
 		ctx: AcpTurnContext,
@@ -73,6 +109,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		capabilityOverrides?: Pick<HarnessControlCapabilities, 'modelSwitch' | 'modeSwitch'>
 	) {
 		super(ctx, config);
+		this.nativeOnly = isNativeOnlyProvider(config.toolType);
 		this.capabilities = {
 			protocol: 'acp',
 			protocolVersion: '1',
@@ -105,6 +142,42 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 				close: async (options) => this.kill(options),
 			},
 		});
+	}
+
+	protected abstract onRunError(error: unknown): void;
+
+	protected override describeRunError(error: unknown, prefix: string): RunErrorReport {
+		if (!this.nativeOnly) return super.describeRunError(error, prefix);
+		return describeAcpFailure(error, this.launch, {
+			command: this.config.command,
+			presetId: this.config.acpPresetId,
+		});
+	}
+
+	/** End a turn whose steps threw. */
+	protected async failRun(error: unknown): Promise<void> {
+		if (this.nativeOnly) await this.launch.awaitExit(error);
+		this.onRunError(error);
+	}
+
+	/**
+	 * End an `acp` turn whose process is gone. An answer the process sent just before it
+	 * ended can still be on its way through the reader, so that answer goes first.
+	 */
+	protected failOnExit(exit: TurnExit): void {
+		setImmediate(() => this.onRunError(exit.spawnError ?? new Error('ACP process ended')));
+	}
+
+	/**
+	 * ACP agents log to stderr. For a provider known only by its command, a log line is
+	 * never an error by itself: the protocol reports errors.
+	 */
+	protected handleStderr(text: string): void {
+		if (!this.nativeOnly) {
+			this.ctx.stderrHandler.handleData(this.config.sessionId, text);
+			return;
+		}
+		this.managedProcess.stderrBuffer = appendToBuffer(this.managedProcess.stderrBuffer ?? '', text);
 	}
 
 	protected abstract interrupt(): Promise<void>;
@@ -174,16 +247,23 @@ class AcpTurn extends AcpTurnBase {
 			command: this.config.command,
 			args: this.config.nativeAcpArgs!,
 			label: 'acp',
+			onStderr: (text) => this.handleStderr(text),
 		});
+		this.launch.observe(this.turn);
 		this.registerProcess();
-		void this.turn.done.then((exit) =>
+		void this.turn.done.then((exit) => {
+			if (this.nativeOnly) {
+				this.closed.resolve();
+				this.failOnExit(exit);
+				return;
+			}
 			this.handleChildExit(exit, {
 				onBeforeExit: () => this.connection?.close(),
 				prePromptErrorLabel: 'ACP child',
 				onPrePromptExit: (error) => this.onRunError(error),
-			})
-		);
-		void this.run().catch((error) => this.onRunError(error));
+			});
+		});
+		void this.run().catch((error) => this.failRun(error));
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
@@ -206,10 +286,13 @@ class AcpTurn extends AcpTurnBase {
 				),
 			onSessionUpdate: (notification) => this.handleSessionUpdate(notification),
 		});
-		const initialized = await initializeAcpAgent(sdk, this.connection, {
-			name: 'maestro',
-			version: this.ctx.clientVersion,
-		});
+		const initialized = await initializeAcpAgent(
+			sdk,
+			this.connection,
+			{ name: 'maestro', version: this.ctx.clientVersion },
+			this.nativeOnly ? ACP_INITIALIZE_TIMEOUT_MS : undefined
+		);
+		this.launch.initialized = initialized;
 		if (this.finishIfCancelled()) return;
 		assertAcpProtocolVersion(initialized);
 		const { loadSession, imagePrompts } = acpAgentSupport(initialized);
@@ -226,6 +309,7 @@ class AcpTurn extends AcpTurnBase {
 			cwd: config.cwd,
 			resumeSessionId: config.agentSessionId,
 			loadSession,
+			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
@@ -257,7 +341,7 @@ class AcpTurn extends AcpTurnBase {
 		}
 	}
 
-	private onRunError(error: unknown): void {
+	protected override onRunError(error: unknown): void {
 		this.handleRunError(error, {
 			errorPrefix: 'ACP transport error',
 			onBeforeFallback: () => this.stopChildForTerminate('fallback'),
@@ -287,7 +371,7 @@ class WarmAcpTurn extends AcpTurnBase {
 
 	start(): SpawnResult {
 		this.registerProcess();
-		void this.run().catch((error) => this.onRunError(error));
+		void this.run().catch((error) => this.failRun(error));
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
@@ -301,12 +385,14 @@ class WarmAcpTurn extends AcpTurnBase {
 				spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
 				toolType: config.toolType,
 				onNotification: (notification) => this.handleSessionUpdate(notification),
-				onStderr: (text) => this.ctx.stderrHandler.handleData(config.sessionId, text),
+				onStderr: (text) => this.handleStderr(text),
 				onChildExit: (exit) => this.onWarmChildExit(exit),
+				launch: this.launch,
 			},
 			this.ctx.clientVersion
 		);
 		this.lease = lease;
+		this.launch = lease.launch;
 		this.managedProcess.pid = lease.turn.pid ?? -1;
 		this.capabilities = {
 			...this.capabilities,
@@ -386,7 +472,7 @@ class WarmAcpTurn extends AcpTurnBase {
 		}
 	}
 
-	private onRunError(error: unknown): void {
+	protected override onRunError(error: unknown): void {
 		const closeOpenLease = () => {
 			if (this.lease && !this.lease.closed) {
 				void warmAcpSessionManager.closeLease(this.lease, { reason: 'run-error' });
@@ -407,6 +493,10 @@ class WarmAcpTurn extends AcpTurnBase {
 
 	private onWarmChildExit(exit: TurnExit): void {
 		if (this.finished || this.isSuperseded()) return;
+		if (this.nativeOnly) {
+			this.failOnExit(exit);
+			return;
+		}
 		if (!this.promptSent) {
 			this.onRunError(
 				exit.spawnError ?? new Error(`Warm ACP child exited with code ${exit.exitCode}`)

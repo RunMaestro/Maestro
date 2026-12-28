@@ -40,6 +40,7 @@ function autoRunTurnOptions(session: SessionInfo): SpawnAgentOptions {
 	return {
 		customArgs: session.customArgs,
 		sessionCustomPath: session.customPath,
+		acpPresetId: session.acpPresetId,
 		additionalDirectories: session.additionalDirectories,
 		customEnvVars: session.customEnvVars,
 		requiredSecrets: session.requiredSecrets,
@@ -60,6 +61,7 @@ function goalTurnOptions(session: SessionInfo): SpawnAgentOptions {
 	return {
 		customArgs: session.customArgs,
 		sessionCustomPath: session.customPath,
+		acpPresetId: session.acpPresetId,
 		customEnvVars: session.customEnvVars,
 		requiredSecrets: session.requiredSecrets,
 		sshRemoteConfig: session.sessionSshRemoteConfig,

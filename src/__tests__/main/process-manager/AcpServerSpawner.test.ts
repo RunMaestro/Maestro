@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { AcpServerSpawner } from '../../../main/process-manager/spawners/AcpServerSpawner';
 import { warmAcpSessionManager } from '../../../main/process-manager/spawners/WarmAcpSessionManager';
@@ -10,6 +10,7 @@ import {
 	initHarnessControl,
 } from '../../../main/harness-control/integration';
 import type { HarnessInteractionRequest } from '../../../shared/harness-control/types';
+import { ACP_INITIALIZE_TIMEOUT_MS } from '../../../shared/maestro-lib/harness/acp/client';
 import { FakeAcpAgent, type ClientMessage } from '../../fixtures/fake-acp-agent';
 
 const mockSpawn = vi.fn();
@@ -304,5 +305,172 @@ describe('AcpServerSpawner', () => {
 			).toBeUndefined()
 		);
 		expect(mockStopProcess).toHaveBeenCalled();
+	});
+});
+
+// `acp` has no other transport, so every failure must end the turn, say why, and leave no process.
+describe.each([
+	['a process per turn', false],
+	['a warm process', true],
+])('a failed acp turn on %s', (_label, warm) => {
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		mockStopProcess.mockClear();
+		harnessInteractionBroker.closeAll();
+	});
+	afterEach(async () => {
+		vi.useRealTimers();
+		await warmAcpSessionManager.closeAll();
+	});
+
+	function start(agent: FakeAcpAgent, overrides: Partial<ProcessConfig> = {}) {
+		const h = harness(agent);
+		h.spawner.spawn(
+			h.config({
+				toolType: 'acp',
+				command: 'gemini',
+				acpPresetId: 'gemini-cli',
+				permissionMode: 'full',
+				ompWorkbenchWarmRpc: warm,
+				tabId: 'tab-acp-failure',
+				...overrides,
+			})
+		);
+		return h;
+	}
+
+	async function expectFailure(
+		h: ReturnType<typeof start>,
+		error: { type: string; message: unknown }
+	) {
+		await expect(h.exited).resolves.toBe(1);
+		expect(h.errors).toEqual([expect.objectContaining({ ...error, agentId: 'acp' })]);
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
+		expect(h.processes.size).toBe(0);
+	}
+
+	function expectChildStopped(agent: FakeAcpAgent) {
+		expect(mockStopProcess).toHaveBeenCalledWith(
+			expect.objectContaining({ child: agent }),
+			expect.anything()
+		);
+	}
+
+	it.each(['full', 'standard'] as const)(
+		'ends the turn on a setup error in %s permission mode',
+		async (permissionMode) => {
+			const agent = new FakeAcpAgent(false);
+			agent.sessionError = { code: -32603, message: 'Internal error', data: 'boom' };
+			const h = start(agent, { permissionMode });
+
+			await expectFailure(h, {
+				type: 'agent_crashed',
+				message: expect.stringContaining('Internal error: boom'),
+			});
+			expectChildStopped(agent);
+		}
+	);
+
+	it('names the missing command and how to install it', async () => {
+		const agent = new FakeAcpAgent(false);
+		const h = start(agent);
+		await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
+		agent.failToStart('gemini');
+
+		await expectFailure(h, {
+			type: 'agent_not_installed',
+			message:
+				'Maestro could not find "gemini" on this machine. Run `npm install -g @google/gemini-cli`.',
+		});
+	});
+
+	it('shows the text of a program that does not speak ACP', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.ignores = ['initialize'];
+		const h = start(agent);
+		await vi.waitFor(() => expect(agent.written).toHaveLength(1));
+		agent.stdout.write('Welcome to the interactive prompt\n');
+		agent.exit(0);
+
+		await expectFailure(h, {
+			type: 'agent_crashed',
+			message: expect.stringMatching(
+				/printed ordinary text instead of ACP messages: "Welcome to the interactive prompt".*`gemini --acp`/
+			),
+		});
+	});
+
+	it('refuses another protocol version', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.protocolVersion = 2;
+		const h = start(agent);
+
+		await expectFailure(h, {
+			type: 'agent_crashed',
+			message: expect.stringContaining('unsupported protocol version 2'),
+		});
+		expect(agent.sentCalls().map((call) => call.method)).toEqual(['initialize']);
+		expectChildStopped(agent);
+	});
+
+	it('stops an agent that never answers the handshake', async () => {
+		vi.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+		});
+		const agent = new FakeAcpAgent(false);
+		agent.ignores = ['initialize'];
+		const h = start(agent);
+		await vi.waitFor(() => expect(agent.written).toHaveLength(1));
+		await vi.advanceTimersByTimeAsync(ACP_INITIALIZE_TIMEOUT_MS);
+
+		await expectFailure(h, {
+			type: 'agent_crashed',
+			message: expect.stringContaining('no answer to initialize within 60 seconds'),
+		});
+		expectChildStopped(agent);
+	});
+
+	it('reports a sign-in the agent needs, with its methods and the login hint', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.authMethods = [{ id: 'oauth', name: 'Log in with Google' }];
+		agent.sessionError = { code: -32000, message: 'Authentication required' };
+		const h = start(agent);
+
+		await expectFailure(h, {
+			type: 'auth_expired',
+			message:
+				'Gemini CLI is not signed in. Sign-in methods it offers: Log in with Google. Run `gemini` in a terminal and sign in. Then send the message again.',
+		});
+		expect(agent.sentCalls().map((call) => call.method)).not.toContain('authenticate');
+		expectChildStopped(agent);
+	});
+
+	it('does not call an agent that quits during the turn a success', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.ignores = ['session/prompt'];
+		const h = start(agent);
+		await vi.waitFor(() =>
+			expect(agent.sentCalls().map((call) => call.method)).toContain('session/prompt')
+		);
+		agent.exit(0);
+
+		await expectFailure(h, {
+			type: 'agent_crashed',
+			message: expect.stringContaining('stopped before it finished the turn (exit code 0)'),
+		});
+	});
+
+	it('starts nothing for an agent with no command', () => {
+		const h = harness(new FakeAcpAgent(false));
+		const result = h.spawner.spawn(
+			h.config({ toolType: 'acp', command: ' ', ompWorkbenchWarmRpc: warm })
+		);
+
+		expect(result.success).toBe(false);
+		expect(h.errors).toEqual([
+			expect.objectContaining({ message: expect.stringContaining('has no command') }),
+		]);
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
 	});
 });

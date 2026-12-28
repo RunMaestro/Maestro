@@ -27,6 +27,8 @@ import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/provid
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
 import {
+	ACP_INITIALIZE_TIMEOUT_MS,
+	ACP_SESSION_TIMEOUT_MS,
 	acpAgentSupport,
 	assertAcpProtocolVersion,
 	cancelAcpPrompt,
@@ -35,11 +37,17 @@ import {
 	openAcpSession,
 	submitAcpPrompt,
 } from '../../shared/maestro-lib/harness/acp/client';
+import {
+	ACP_NO_COMMAND_MESSAGE,
+	AcpLaunchRecord,
+	describeAcpFailure,
+} from '../../shared/maestro-lib/harness/acp/failure';
 import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
 import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
+	isNativeOnlyProvider,
 	nativeRpcProtocol,
 	supportsAcpNativeControl,
 } from '../../shared/maestro-lib/providers/native-control';
@@ -750,6 +758,8 @@ async function spawnAcpNative(
 	command: string,
 	nativeEnv: NodeJS.ProcessEnv
 ): Promise<AgentResult> {
+	const nativeOnly = isNativeOnlyProvider(toolType);
+	if (nativeOnly && !command.trim()) return spawnFailureResult(ACP_NO_COMMAND_MESSAGE);
 	const definition = getAgentDefinition(toolType);
 	const fallback = createOutputParser(toolType);
 	if (!definition || !fallback) return spawnFailureResult(`No ACP integration for ${toolType}`);
@@ -787,6 +797,8 @@ async function spawnAcpNative(
 			label: 'cli-acp',
 		}
 	);
+	const launch = new AcpLaunchRecord();
+	launch.observe(turn);
 	const parser = new AcpOutputParser(toolType, fallback);
 	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
@@ -831,16 +843,20 @@ async function spawnAcpNative(
 	options.signal?.addEventListener('abort', abort, { once: true });
 	if (options.signal?.aborted) abort();
 	try {
-		const initialized = await initializeAcpAgent(sdk, connection, {
-			name: 'maestro-cli',
-			version: '1',
-		});
+		const initialized = await initializeAcpAgent(
+			sdk,
+			connection,
+			{ name: 'maestro-cli', version: '1' },
+			nativeOnly ? ACP_INITIALIZE_TIMEOUT_MS : undefined
+		);
+		launch.initialized = initialized;
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		assertAcpProtocolVersion(initialized);
 		({ sessionId: providerSessionId } = await openAcpSession(sdk, connection, {
 			cwd,
 			resumeSessionId: agentSessionId,
 			loadSession: acpAgentSupport(initialized).loadSession,
+			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		}));
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
@@ -855,6 +871,14 @@ async function spawnAcpNative(
 	} catch (error) {
 		exitCode = 1;
 		failure = error;
+		if (nativeOnly && !options.signal?.aborted) {
+			// Before the stop below: that would hide how a dying process ended.
+			await launch.awaitExit(error);
+			failure = describeAcpFailure(error, launch, {
+				command,
+				presetId: options.acpPresetId,
+			}).message;
+		}
 	} finally {
 		options.signal?.removeEventListener('abort', abort);
 		connection.close();

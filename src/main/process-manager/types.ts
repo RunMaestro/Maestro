@@ -181,6 +181,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	permission?: LaunchPermissionDecision;
 	/** Independently built ACP launch args for opt-in native protocol mode. */
 	nativeAcpArgs?: string[];
+	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
+	acpPresetId?: string;
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */

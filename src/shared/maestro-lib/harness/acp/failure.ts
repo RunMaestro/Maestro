@@ -1,0 +1,232 @@
+/**
+ * What to tell the user when an `acp` turn fails.
+ *
+ * The provider runs a program the user chose and has no other transport, so the message
+ * must name what went wrong with that program. The desktop turns and `maestro-cli` both
+ * describe a failure here.
+ *
+ * Everything the agent sent is quoted as short plain text. Nothing here offers to run a
+ * command the agent supplied: the only hints are Maestro's own, from the preset.
+ */
+
+import type { InitializeResponse } from '@agentclientprotocol/sdk';
+import { getAcpPreset, type AcpPreset } from '../../../acp/presets';
+import { getErrorPatterns, matchErrorPattern } from '../../../agentErrorPatterns';
+import { agentNotInstalledMessage, classifyMissingBinary } from '../../../agentInstall';
+import { truncateAtWordBoundary } from '../../../formatters';
+import { redactSecrets } from '../../../redactSecrets';
+import { collapseWhitespace, stripAnsiCodes } from '../../../stringUtils';
+import { asRecord, nonEmptyString } from '../../../typeGuards';
+import type { AgentError } from '../../../types';
+import type { TurnExit, TurnHandle } from '../../run/start-turn';
+import { ACP_PROTOCOL_VERSION, AcpSetupError } from './client';
+
+/** ACP's JSON-RPC error code for "authentication required". */
+const AUTH_REQUIRED_CODE = -32000;
+const OUTPUT_LIMIT = 4_096;
+const QUOTE_LIMIT = 300;
+const MAX_AUTH_METHODS = 5;
+/** A dead process closes its pipes first. Its exit follows within this time. */
+const EXIT_GRACE_MS = 1_000;
+
+export const ACP_NO_COMMAND_MESSAGE =
+	'This ACP agent has no command. Edit the agent, set the command that starts it, then send the message again.';
+
+/** What one agent process showed, kept to explain a failure. */
+export class AcpLaunchRecord {
+	/** The `initialize` answer. Until it is set, stdout is kept as a possible explanation. */
+	initialized?: InitializeResponse;
+	/** Set once the process ended, or could not start. */
+	exit?: TurnExit;
+	/** The end of what the agent logged. */
+	stderr = '';
+	private stdout = '';
+	private ended?: Promise<unknown>;
+
+	/** Watch a process from the moment it starts. Reads its output and changes nothing. */
+	observe(turn: Pick<TurnHandle, 'child' | 'done'>): void {
+		turn.child.stdout?.on('data', (chunk: unknown) => {
+			if (this.initialized || this.stdout.length >= OUTPUT_LIMIT) return;
+			this.stdout = (this.stdout + String(chunk)).slice(0, OUTPUT_LIMIT);
+		});
+		turn.child.stderr?.on('data', (chunk: unknown) => {
+			this.stderr = (this.stderr + String(chunk)).slice(-OUTPUT_LIMIT);
+		});
+		this.ended = turn.done.then((exit) => {
+			this.exit = exit;
+		});
+	}
+
+	/** Text the agent printed where only protocol messages belong. */
+	get strayOutput(): string {
+		if (this.initialized) return '';
+		return plainText(
+			this.stdout
+				.split('\n')
+				.filter((line) => !line.includes('"jsonrpc"'))
+				.join('\n')
+		);
+	}
+
+	/**
+	 * Give a closing process a moment to report how it ended, because a closed pipe alone
+	 * explains nothing. An error the agent or Maestro stated needs no wait.
+	 */
+	async awaitExit(error: unknown): Promise<void> {
+		if (this.exit || !this.ended || isStatedError(error)) return;
+		const grace = Promise.withResolvers<void>();
+		const timer = setTimeout(grace.resolve, EXIT_GRACE_MS);
+		await Promise.race([this.ended, grace.promise]);
+		clearTimeout(timer);
+	}
+}
+
+export type AcpFailure = Pick<AgentError, 'type' | 'message' | 'recoverable' | 'raw'> & {
+	/** False for a fault of Maestro's own, which is worth a crash report. */
+	expected: boolean;
+};
+
+export function describeAcpFailure(
+	error: unknown,
+	launch: AcpLaunchRecord,
+	agent: { command: string; presetId?: unknown }
+): AcpFailure {
+	const { exit, stderr } = launch;
+	const stoppedEarly = exit !== undefined && !launch.initialized;
+	const command = agent.command.trim();
+	const preset = getAcpPreset(agent.presetId);
+	const name = preset?.label ?? 'The ACP agent';
+	const failure = (
+		message: string,
+		type: AgentError['type'] = 'agent_crashed',
+		expected = true
+	): AcpFailure => ({
+		type,
+		message,
+		recoverable: true,
+		raw: { command, exitCode: exit?.exitCode ?? undefined, stderr: stderr || undefined },
+		expected,
+	});
+
+	const missing = stoppedEarly
+		? classifyMissingBinary({
+				errorCode: (exit.spawnError as NodeJS.ErrnoException | undefined)?.code,
+				exitCode: exit.exitCode,
+				stderr,
+				command,
+			})
+		: null;
+	if (missing?.reason === 'runtime-missing') {
+		return failure(
+			agentNotInstalledMessage('acp', missing.reason, undefined, missing.runtime),
+			'agent_not_installed'
+		);
+	}
+	if (missing) {
+		return failure(
+			`Maestro could not find "${plainText(command)}" on this machine. ${
+				preset?.installHint ?? "Install it, or correct the command in this agent's settings."
+			}`,
+			'agent_not_installed'
+		);
+	}
+	if (exit?.spawnError) {
+		return failure(`${name} could not start: ${plainText(exit.spawnError.message)}`);
+	}
+
+	// The agent's own words: its JSON-RPC error, or what it logged when it never got as far
+	// as speaking. A later log line can be about anything, such as one of its tools.
+	const code = rpcErrorCode(error);
+	const stated = code !== undefined ? rpcErrorText(error) : stoppedEarly ? stderr : '';
+	const known = matchErrorPattern(getErrorPatterns('acp'), stated, { minLength: 0 });
+	if (known ? known.type === 'auth_expired' : code === AUTH_REQUIRED_CODE) {
+		return failure(signInMessage(name, preset, launch.initialized), 'auth_expired');
+	}
+	if (code !== undefined) {
+		const detail = plainText(stated) || `error ${code}`;
+		return known
+			? failure(`${known.message} The agent said: ${detail}`, known.type)
+			: failure(`${name} reported an error: ${detail}`);
+	}
+
+	const stray = launch.strayOutput;
+	if (stray) {
+		return failure(
+			`${name} printed ordinary text instead of ACP messages: "${stray}". ${launchHint(preset)}`
+		);
+	}
+	if (error instanceof AcpSetupError) {
+		switch (error.problem) {
+			case 'timeout':
+				return failure(`${name} gave ${error.message}. ${launchHint(preset)}`);
+			case 'unsupported-version':
+				return failure(
+					`${plainText(error.message)}. Maestro speaks version ${ACP_PROTOCOL_VERSION}. Install a version of the agent that supports it.`
+				);
+			case 'resume-unsupported':
+				return failure(
+					`${name} cannot reopen an earlier conversation, so this message was not sent. Open a new tab to start a new one.`
+				);
+		}
+	}
+	if (exit) {
+		const point = launch.initialized ? 'finished the turn' : 'answered the first request';
+		const how = exit.exitCode === null ? '' : ` (exit code ${exit.exitCode})`;
+		const logged = plainText(stderr.trimEnd().split('\n').pop() ?? '');
+		return failure(
+			`${name} stopped before it ${point}${how}.${logged ? ` It logged: "${logged}"` : ''}`,
+			known?.type
+		);
+	}
+	const reason = error instanceof Error ? error.message : String(error);
+	return failure(`${name} could not run this turn: ${plainText(reason)}`, 'agent_crashed', false);
+}
+
+function signInMessage(
+	name: string,
+	preset: AcpPreset | undefined,
+	initialized: InitializeResponse | undefined
+): string {
+	const offered: unknown = initialized?.authMethods;
+	const methods = (Array.isArray(offered) ? offered : [])
+		.map((method) => plainText(nonEmptyString(asRecord(method)?.name) ?? '', 60))
+		.filter(Boolean)
+		.slice(0, MAX_AUTH_METHODS);
+	return [
+		`${name} is not signed in.`,
+		methods.length > 0 ? `Sign-in methods it offers: ${methods.join(', ')}.` : '',
+		preset?.loginHint ?? "Sign in with the agent's own command in a terminal.",
+		'Then send the message again.',
+	]
+		.filter(Boolean)
+		.join(' ');
+}
+
+function launchHint(preset: AcpPreset | undefined): string {
+	return preset
+		? `Its ACP command is \`${[preset.command, ...preset.args].join(' ')}\`. Check this agent's command and launch arguments.`
+		: "Check this agent's command and launch arguments. Many agents need one, such as `acp` or `--acp`.";
+}
+
+/** The code of an error the agent answered with. Node's own error codes are strings. */
+function rpcErrorCode(error: unknown): number | undefined {
+	const code = asRecord(error)?.code;
+	return typeof code === 'number' ? code : undefined;
+}
+
+/** An agent often sends "Internal error" and puts the reason in `data`. */
+function rpcErrorText(error: unknown): string {
+	const { message, data } = asRecord(error) ?? {};
+	const detail = nonEmptyString(data) ?? nonEmptyString(asRecord(data)?.details);
+	return [nonEmptyString(message), detail].filter(Boolean).join(': ');
+}
+
+function isStatedError(error: unknown): boolean {
+	return error instanceof AcpSetupError || rpcErrorCode(error) !== undefined;
+}
+
+/** Text from another program, safe to quote on one line. */
+function plainText(text: string, limit = QUOTE_LIMIT): string {
+	const visible = stripAnsiCodes(text).replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+	return truncateAtWordBoundary(collapseWhitespace(redactSecrets(visible).text), limit);
+}

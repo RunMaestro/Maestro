@@ -77,6 +77,7 @@ export async function requestCliSynopsis(
 					customEffort: turn.effort,
 					customArgs: session.customArgs,
 					sessionCustomPath: session.customPath,
+					acpPresetId: session.acpPresetId,
 					additionalDirectories: session.additionalDirectories,
 					customEnvVars: session.customEnvVars,
 					requiredSecrets: session.requiredSecrets,

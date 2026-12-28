@@ -6,6 +6,9 @@
  * Only the protocol lives here. The caller owns the child process, its lease, its
  * emitters, and when a cancelled turn stops between two steps.
  *
+ * A provider with a CLI transport passes no handshake limit, so it behaves as it always
+ * did. A provider with no other transport passes one: nothing else would end its turn.
+ *
  * Each function takes the loaded SDK, so this module never loads it: the CLI keeps the
  * SDK out of every verb that starts no native turn.
  *
@@ -23,6 +26,7 @@ import type {
 	SessionNotification,
 	StopReason,
 } from '@agentclientprotocol/sdk';
+import { createAwakeClock } from '../../../awakeClock';
 import { asRecord, nonEmptyString } from '../../../typeGuards';
 import type { AcpEventTranslator } from './events';
 import { acpStdioStream } from './stdio';
@@ -30,7 +34,48 @@ import { acpStdioStream } from './stdio';
 export type AcpSdk = typeof import('@agentclientprotocol/sdk');
 
 /** The only protocol version Maestro speaks. */
-const ACP_PROTOCOL_VERSION = 1;
+export const ACP_PROTOCOL_VERSION = 1;
+
+/** How long an agent may take to answer `initialize`. Long enough for a slow first start. */
+export const ACP_INITIALIZE_TIMEOUT_MS = 60_000;
+/** How long opening a session may take. A load can read a long conversation from disk. */
+export const ACP_SESSION_TIMEOUT_MS = 120_000;
+
+/** Why a session could not be set up, when Maestro is the one that ended the attempt. */
+export type AcpSetupProblem = 'timeout' | 'unsupported-version' | 'resume-unsupported';
+
+/** Keeps the name `Error`: other providers show `String(error)` to the user. */
+export class AcpSetupError extends Error {
+	constructor(
+		readonly problem: AcpSetupProblem,
+		message: string
+	) {
+		super(message);
+	}
+}
+
+/** Wait for one handshake answer, at most `limitMs` of awake time. No limit waits forever. */
+async function withinHandshakeLimit<T>(
+	method: string,
+	answer: Promise<T>,
+	limitMs: number | undefined
+): Promise<T> {
+	if (limitMs === undefined) return answer;
+	const clock = createAwakeClock();
+	const expired = Promise.withResolvers<never>();
+	clock.setTimeout(
+		() =>
+			expired.reject(
+				new AcpSetupError('timeout', `no answer to ${method} within ${limitMs / 1000} seconds`)
+			),
+		limitMs
+	);
+	try {
+		return await Promise.race([answer, expired.promise]);
+	} finally {
+		clock.stop();
+	}
+}
 
 export interface AcpClientHandlers {
 	onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
@@ -63,21 +108,27 @@ export function connectAcpClient(
 export function initializeAcpAgent(
 	sdk: AcpSdk,
 	connection: ClientConnection,
-	clientInfo: { name: string; version: string }
+	clientInfo: { name: string; version: string },
+	limitMs?: number
 ): Promise<InitializeResponse> {
-	return connection.agent.request(sdk.methods.agent.initialize, {
-		protocolVersion: sdk.PROTOCOL_VERSION,
-		clientCapabilities: {
-			fs: { readTextFile: false, writeTextFile: false },
-			terminal: false,
-		},
-		clientInfo,
-	});
+	const answer: Promise<InitializeResponse> = connection.agent.request(
+		sdk.methods.agent.initialize,
+		{
+			protocolVersion: sdk.PROTOCOL_VERSION,
+			clientCapabilities: {
+				fs: { readTextFile: false, writeTextFile: false },
+				terminal: false,
+			},
+			clientInfo,
+		}
+	);
+	return withinHandshakeLimit('initialize', answer, limitMs);
 }
 
 export function assertAcpProtocolVersion(initialized: InitializeResponse): void {
 	if (initialized.protocolVersion !== ACP_PROTOCOL_VERSION) {
-		throw new Error(
+		throw new AcpSetupError(
+			'unsupported-version',
 			`ACP agent selected unsupported protocol version ${initialized.protocolVersion}`
 		);
 	}
@@ -98,7 +149,10 @@ export function acpAgentSupport(initialized: InitializeResponse): {
 /** Refuse a resume the agent cannot do. A new session would silently lose the conversation. */
 export function assertAcpResumeSupported(loadSession: boolean): void {
 	if (!loadSession) {
-		throw new Error('ACP agent does not support resume; use the current transport');
+		throw new AcpSetupError(
+			'resume-unsupported',
+			'ACP agent does not support resume; use the current transport'
+		);
 	}
 }
 
@@ -112,17 +166,25 @@ export interface OpenedAcpSession {
 export async function openAcpSession(
 	sdk: AcpSdk,
 	connection: ClientConnection,
-	options: { cwd: string; resumeSessionId?: string; loadSession: boolean }
+	options: { cwd: string; resumeSessionId?: string; loadSession: boolean; limitMs?: number }
 ): Promise<OpenedAcpSession> {
-	const { cwd, resumeSessionId } = options;
+	const { cwd, resumeSessionId, limitMs } = options;
 	if (resumeSessionId) assertAcpResumeSupported(options.loadSession);
 	const response: unknown = resumeSessionId
-		? await connection.agent.request(sdk.methods.agent.session.load, {
-				sessionId: resumeSessionId,
-				cwd,
-				mcpServers: [],
-			})
-		: await connection.agent.request(sdk.methods.agent.session.new, { cwd, mcpServers: [] });
+		? await withinHandshakeLimit(
+				'session/load',
+				connection.agent.request(sdk.methods.agent.session.load, {
+					sessionId: resumeSessionId,
+					cwd,
+					mcpServers: [],
+				}),
+				limitMs
+			)
+		: await withinHandshakeLimit(
+				'session/new',
+				connection.agent.request(sdk.methods.agent.session.new, { cwd, mcpServers: [] }),
+				limitMs
+			);
 	// A load answer carries no session id: success confirms the one we asked for.
 	const sessionId = nonEmptyString(asRecord(response)?.sessionId) ?? resumeSessionId;
 	if (!sessionId) throw new Error('ACP session did not return a session id');

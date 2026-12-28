@@ -69,7 +69,10 @@ import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcom
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
 import { getAgentCustomPath, readAgentConfig, readSettingValue, readSshRemotes } from './storage';
 import { providerDisabledReason } from '../../shared/providerEncoreGate';
-import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
+import {
+	resolveAgentBinary,
+	resolveAgentOwnCommand,
+} from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
 import { isWindows } from '../../shared/platformDetection';
@@ -110,6 +113,7 @@ import {
 	type ClaudeSpawnCoreDeps,
 } from '../../shared/maestro-lib/launch/interactive-mode';
 import {
+	isNativeOnlyProvider,
 	resolveHarnessControlMode,
 	type HarnessControlMode,
 } from '../../shared/maestro-lib/providers/native-control';
@@ -962,6 +966,7 @@ async function resolveSessionAgentCommand(
 	toolType: ToolType,
 	sessionCustomPath: string
 ): Promise<string> {
+	if (isNativeOnlyProvider(toolType)) return resolveAgentOwnCommand(sessionCustomPath);
 	const fallback = () => resolveLocalAgentCommand(toolType);
 	const resolved = await resolveAgentBinary({
 		sessionCustomPath,
@@ -1922,6 +1927,8 @@ export interface SpawnAgentOptions {
 	 * back. Ignored when `agentCommand` is set.
 	 */
 	sessionCustomPath?: string;
+	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
+	acpPresetId?: string;
 	/**
 	 * Secret names the agent declared (`SessionInfo.requiredSecrets`, from bundle
 	 * import). Resolved from systemd credentials, `/run/secrets` or the

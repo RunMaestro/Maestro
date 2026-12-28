@@ -254,6 +254,8 @@ export type ReauthHost = Pick<
 	| 'projectRoot'
 	| 'customEnvVars'
 	| 'customPath'
+	| 'customArgs'
+	| 'acpPresetId'
 	| 'sessionSshRemoteConfig'
 	| 'sshRemoteId'
 	| 'remoteCwd'

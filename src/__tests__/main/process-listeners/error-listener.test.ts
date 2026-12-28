@@ -16,6 +16,7 @@ vi.mock('../../../main/agents/capability-snapshot', () => ({
 	capabilitySnapshots: { markAuthRequired: vi.fn() },
 }));
 
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
 import { setupErrorListener } from '../../../main/process-listeners/error-listener';
 import { captureMessage } from '../../../main/utils/sentry';
 import { getEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
@@ -47,6 +48,21 @@ beforeEach(() => {
 
 afterEach(() => {
 	resetEffortRejections();
+});
+
+describe('setupErrorListener: a provider that is signed out', () => {
+	it.each([
+		['codex', 1],
+		// Each ACP agent is its own program: one sign-out says nothing about the others.
+		['acp', 0],
+	])('marks %s signed out %i time(s)', (agentId, times) => {
+		processManager.emit(
+			'agent-error',
+			'agent-1-ai-tab1',
+			refusal('low', { agentId, type: 'auth_expired', message: 'Not signed in' })
+		);
+		expect(capabilitySnapshots.markAuthRequired).toHaveBeenCalledTimes(times);
+	});
 });
 
 describe('setupErrorListener: effort refused by the provider', () => {

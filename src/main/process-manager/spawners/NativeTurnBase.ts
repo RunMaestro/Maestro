@@ -22,7 +22,9 @@ import {
 import { AcpOutputParser } from '../../../shared/maestro-lib/harness/acp/output-parser';
 import { parseBase64DataUrl } from '../../../shared/dataUrl';
 import type { HarnessControlHandle } from '../../../shared/harness-control/types';
-import type { ToolType } from '../../../shared/types';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import type { AgentError, ToolType } from '../../../shared/types';
 
 export interface NativeTurnContext {
 	processes: Map<string, ManagedProcess>;
@@ -49,6 +51,11 @@ export function createNativeTurnContext(
 	};
 }
 
+/**
+ * Start a native turn, and use the CLI transport when it cannot start. A Standard turn
+ * fails instead, because the CLI could not ask for approval. So does a native-only
+ * provider's turn, because it has no CLI transport.
+ */
 export function spawnWithStandardFallback(
 	config: ProcessConfig,
 	label: string,
@@ -58,6 +65,14 @@ export function spawnWithStandardFallback(
 	try {
 		return startFn();
 	} catch (error) {
+		if (isNativeOnlyProvider(config.toolType)) {
+			void captureException(error);
+			return {
+				pid: -1,
+				success: false,
+				error: `${getAgentDisplayName(config.toolType)} could not start: ${String(error)}`,
+			};
+		}
 		if (config.permissionMode === 'standard') {
 			return {
 				pid: -1,
@@ -112,6 +127,11 @@ export function createManagedStreamProcess(
 		...opts.extra,
 	};
 }
+
+/** How a failed turn is reported. `expected` failures are not Maestro's fault. */
+export type RunErrorReport = Pick<AgentError, 'type' | 'message' | 'recoverable' | 'raw'> & {
+	expected: boolean;
+};
 
 export interface HandleRunErrorOptions {
 	errorPrefix: string;
@@ -181,13 +201,25 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 
-	protected emitAgentError(error: unknown, prefix: string): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
+	/** Subclasses override to name a cause the user can act on. */
+	protected describeRunError(error: unknown, prefix: string): RunErrorReport {
+		return {
 			type: 'agent_crashed',
 			message: `${prefix}: ${error instanceof Error ? error.message : String(error)}`,
 			recoverable: true,
+			expected: false,
+		};
+	}
+
+	protected emitAgentError(error: unknown, prefix: string): void {
+		this.emitRunErrorReport(this.describeRunError(error, prefix));
+	}
+
+	private emitRunErrorReport({ expected: _expected, ...report }: RunErrorReport): void {
+		if (this.managedProcess.errorEmitted) return;
+		this.managedProcess.errorEmitted = true;
+		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
+			...report,
 			agentId: this.config.toolType,
 			sessionId: this.config.sessionId,
 			timestamp: Date.now(),
@@ -225,6 +257,7 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 		}
 		const canFallback =
 			opts.allowFallback !== false &&
+			!isNativeOnlyProvider(this.config.toolType) &&
 			!this.promptSent &&
 			(opts.allowStandardFallback === true || this.config.permissionMode !== 'standard');
 		if (canFallback) {
@@ -258,8 +291,9 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 			finishFn(1);
 			return;
 		}
-		void captureException(error);
-		this.emitAgentError(error, opts.errorPrefix);
+		const report = this.describeRunError(error, opts.errorPrefix);
+		if (!report.expected) void captureException(error);
+		this.emitRunErrorReport(report);
 		finishFn(1);
 	}
 

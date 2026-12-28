@@ -26,6 +26,13 @@ Kilo has no native transport.
 
 A native turn that fails before its prompt is sent runs on the current transport instead, with a warning in the log. In Standard permission the turn ends with the error instead, because the CLI could not ask for approval. Claude Code is the exception there: its CLI has a permission relay, so it still falls back. After the prompt is sent there is no fallback, so no prompt runs twice. The rules are `spawnWithStandardFallback()` and `handleRunError()` in `src/main/process-manager/spawners/NativeTurnBase.ts`.
 
+The `acp` provider never falls back: it has no other transport (`isNativeOnlyProvider()`). Every failure ends the turn, stops the agent's process, and shows one message from `describeAcpFailure()` in `src/shared/maestro-lib/harness/acp/failure.ts`. The CLI uses the same function.
+
+- It names these causes: no command set, executable not found, ordinary text instead of protocol messages, an unsupported protocol version, no answer in time, sign-in required, and an agent that stopped early.
+- `initialize` may take 60 seconds and `session/new` or `session/load` 120 seconds of awake time. Only `acp` has these limits.
+- Text from the agent is cleaned, redacted, shortened and quoted. Maestro never runs a command the agent sent. Install and login hints come from the preset.
+- A sign-in failure is an `auth_expired` error, so it opens the usual login dialog. The dialog runs a login only when the preset names a provider Maestro can sign in to (`agentLoginProvider()`). One signed-out `acp` agent does not mark other `acp` agents, unless they share its launch settings.
+
 ## Provider support
 
 | Provider      | Native transport                                                                                                                | Approval and interaction path                                                                                                                         | Steering                                                                                                | Lifecycle and qualification                                                                                                                                                                                                                                                  |
@@ -46,7 +53,7 @@ ACP v1 does not define portable mid-turn steering. No provider gains that capabi
 
 ACP turns share one client: `src/shared/maestro-lib/harness/acp/client.ts` holds the protocol steps (connect, `initialize`, version check, new or load, prompt, cancel, stop reason). `AcpServerSpawner.ts`, `WarmAcpSessionManager.ts` and `src/cli/services/native-sdk-agent.ts` call it, and each keeps its own process ownership. Grok's own client (`src/shared/maestro-lib/grok/acp-*.ts`) stays separate. The shared client advertises no client file system and no client terminal, passes no MCP servers, needs `loadSession` to resume, and sends images only when the agent advertises them. With the OMP Workbench on, a warm process per tab (`WarmAcpSessionManager.ts`) replaces the process per turn.
 
-**Planned, not built:** a generic `acp` provider that runs any ACP agent from a command or a preset, with no CLI fallback. See [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers).
+**In progress:** a generic `acp` provider that runs any ACP agent from a command or a preset, with no CLI fallback. See [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers).
 
 Hermes, Copilot, and Antigravity native transports currently accept text-only prompts; image-bearing turns fail explicitly or use the current transport before submission. No attachment is silently dropped.
 

@@ -39,6 +39,8 @@ import {
 	type NativeMcpConfigFacts,
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
+import { resolveAgentOwnCommand } from '../../../../shared/maestro-lib/launch/agent-binary';
+import { acpPresetIdFor } from '../../../../shared/acp/presets';
 import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type {
@@ -121,6 +123,7 @@ import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
+	isNativeOnlyProvider,
 	nativeRpcProtocol,
 } from '../../../../shared/maestro-lib/providers/native-control';
 import {
@@ -459,6 +462,7 @@ async function handleProcessSpawnImpl(
 		deps.sessionsStore.get('sessions', []) as Array<{
 			id?: string;
 			isPianola?: boolean;
+			acpPresetId?: unknown;
 			providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
 			aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
 		}>;
@@ -494,7 +498,12 @@ async function handleProcessSpawnImpl(
 		);
 	}
 	let invalidLocalCustomPath = false;
-	if (config.sessionCustomPath && !config.sessionSshRemoteConfig?.enabled) {
+	if (isNativeOnlyProvider(config.toolType) && !config.sessionSshRemoteConfig?.enabled) {
+		// The agent's own command is the only program there is, found or not.
+		const command = await resolveAgentOwnCommand(config.sessionCustomPath ?? '');
+		signal.throwIfAborted();
+		config = { ...config, command, sessionCustomPath: command || undefined };
+	} else if (config.sessionCustomPath && !config.sessionSshRemoteConfig?.enabled) {
 		const requestedCustomPath = config.sessionCustomPath;
 		const detection = await checkCustomPath(requestedCustomPath);
 		signal.throwIfAborted();
@@ -1731,6 +1740,7 @@ async function handleProcessSpawnImpl(
 		imagePromptBuilder: promptArtifact ? undefined : agent?.imagePromptBuilder, // Function to embed image refs into prompts (for Copilot)
 		harnessControlMode,
 		nativeAcpArgs,
+		acpPresetId: acpPresetIdFor(config.toolType, migrationAgent?.acpPresetId),
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
 		ompWorkbenchWarmRpc,

@@ -128,6 +128,16 @@ export function isAcpPresetId(value: unknown): value is AcpPresetId {
 	return getAcpPreset(value) !== undefined;
 }
 
+/**
+ * The provider whose login command and credential rules fit this agent. An `acp` agent
+ * set up from a preset can run a program Maestro already knows how to sign in to. Any
+ * other agent answers with its own provider id.
+ */
+export function agentLoginProvider(agent: { toolType: string; acpPresetId?: unknown }): string {
+	if (agent.toolType !== 'acp') return agent.toolType;
+	return getAcpPreset(agent.acpPresetId)?.maestroProvider ?? agent.toolType;
+}
+
 /** What a picker says under a preset's name: the command, and the better choice when there is one. */
 export function acpPresetDescription(preset: AcpPreset): string {
 	const runs = `Runs \`${[preset.command, ...preset.args].join(' ')}\`.`;
