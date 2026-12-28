@@ -257,11 +257,12 @@ export class WebSocketMessageHandler {
 		error: unknown,
 		handler: string,
 		extra: Record<string, unknown>,
-		userMessagePrefix: string
+		userMessagePrefix: string,
+		requestId?: string
 	): void {
 		const err = error instanceof Error ? error : new Error(String(error));
 		captureException(err, { extra: { area: 'web-server', handler, ...extra } });
-		this.sendError(client, `${userMessagePrefix}: ${err.message}`);
+		this.sendError(client, `${userMessagePrefix}: ${err.message}`, { requestId });
 	}
 
 	startQueueHandoffFromMain(
@@ -269,7 +270,7 @@ export class WebSocketMessageHandler {
 			import('../../../pianola/pianola-new-tab-dispatch').PianolaNewTabDispatch['startQueueHandoff']
 		>
 	) {
-		return newTabAdmission(this.ctx).startQueueHandoff(...args);
+		return newTabAdmission(this.contextFor()).startQueueHandoff(...args);
 	}
 
 	prepareQueueSpawnFromMain(
@@ -280,7 +281,7 @@ export class WebSocketMessageHandler {
 		routingConsumer?: { onSettled(progress: ManagedQueueRoutingProgress): void },
 		stepId?: string
 	) {
-		return newTabAdmission(this.ctx).prepareQueueSpawn(
+		return newTabAdmission(this.contextFor()).prepareQueueSpawn(
 			agentId,
 			tabId,
 			itemId,
@@ -290,12 +291,21 @@ export class WebSocketMessageHandler {
 		);
 	}
 
-	private get ctx(): MessageHandlerContext {
+	/**
+	 * Bundles callbacks and the response-sending helpers for the domain handlers.
+	 *
+	 * Built per message so every `error` reply carries the `requestId` of the
+	 * message that caused it. Without the id a client cannot match the refusal
+	 * to its request, and waits for its timeout instead. Work the main process
+	 * starts itself has no request, so it passes none.
+	 */
+	private contextFor(requestId?: string): MessageHandlerContext {
 		return {
 			callbacks: this.callbacks,
 			send: this.send.bind(this),
-			sendError: this.sendError.bind(this),
-			reportHandlerError: this.reportHandlerError.bind(this),
+			sendError: (client, text, extra) => this.sendError(client, text, { requestId, ...extra }),
+			reportHandlerError: (client, error, handler, extra, userMessagePrefix) =>
+				this.reportHandlerError(client, error, handler, extra, userMessagePrefix, requestId),
 		};
 	}
 
@@ -323,7 +333,7 @@ export class WebSocketMessageHandler {
 				this.sendError(client, refusal, { requestId: message.requestId });
 				return;
 			}
-			void HANDLERS[message.type](this.ctx, client, message);
+			void HANDLERS[message.type](this.contextFor(message.requestId), client, message);
 			return;
 		}
 

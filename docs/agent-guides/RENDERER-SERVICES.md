@@ -319,7 +319,7 @@ The one Stop. The desktop Stop pill (`useInterruptHandler`), the REST route `POS
 
 ### draftMessages.ts - the unsent drafts across agents
 
-The Draft Messages review (Cmd+K -> "Send All Draft Messages") and `maestro-cli drafts` both call this module.
+The Draft Messages review (Cmd+K -> "Review All Draft Messages") and `maestro-cli drafts` both call this module.
 
 - `collectDraftMessages(sessions, sessionId?)` - every sendable draft, agent order then tab order, as `DraftMessageSummary` (`src/shared/draftCommands.ts`).
 - `sendDraftMessages(tabIds, sessionId?)` / `deleteDraftMessages(tabIds, sessionId?)` - act on the named tabs, read from the live store at call time; tabs with no sendable draft come back in `missing`.

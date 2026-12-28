@@ -167,7 +167,7 @@ export const DEFAULT_SHORTCUTS = {
 	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
 	sendAllDrafts: {
 		id: 'sendAllDrafts',
-		label: 'Send All Draft Messages',
+		label: 'Review All Draft Messages',
 		keys: ['Alt', 'Meta', 'Shift', 'd'],
 	},
 	editLastQueuedMessage: {

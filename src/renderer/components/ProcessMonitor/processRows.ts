@@ -17,6 +17,7 @@ import {
 	crossAgentRequestIdFromSessionId,
 	isCrossAgentSessionId,
 } from '../../../shared/crossAgentTypes';
+import { REGEX_CUE_ASSIST, isCueAssistSession } from '../../utils/sessionIdParser';
 
 // Parse the base session ID from a process session ID
 // Process session IDs are formatted as:
@@ -25,11 +26,14 @@ import {
 // - {baseSessionId}-terminal
 // - {baseSessionId}-batch-{timestamp}
 // - {baseSessionId}-synopsis-{timestamp}
+// - {baseSessionId}-cue-assist-{timestamp}
 export function parseBaseSessionId(processSessionId: string): string {
 	const batchMatch = processSessionId.match(/^(.+)-batch-\d+$/);
 	if (batchMatch) return batchMatch[1];
 	const synopsisMatch = processSessionId.match(/^(.+)-synopsis-\d+$/);
 	if (synopsisMatch) return synopsisMatch[1];
+	const cueAssistMatch = processSessionId.match(REGEX_CUE_ASSIST);
+	if (cueAssistMatch) return cueAssistMatch[1];
 	const aiTabMatch = processSessionId.match(/^(.+)-ai-.+$/);
 	if (aiTabMatch) return aiTabMatch[1];
 	const terminalTabMatch = processSessionId.match(/^(.+)-terminal-.+$/);
@@ -46,7 +50,16 @@ export function parseBaseSessionId(processSessionId: string): string {
 // Determine process type from session ID
 export function getProcessType(
 	processSessionId: string
-): 'ai' | 'terminal' | 'batch' | 'synopsis' | 'wizard' | 'wizard-gen' | 'cue' | 'consult' {
+):
+	| 'ai'
+	| 'terminal'
+	| 'batch'
+	| 'synopsis'
+	| 'wizard'
+	| 'wizard-gen'
+	| 'cue'
+	| 'cue-assist'
+	| 'consult' {
 	if (processSessionId.startsWith('cue-run-')) return 'cue';
 	// Checked before the suffix tests below: a consult id is `cross-agent-<uuid>`,
 	// which none of them match, so without this it fell through to 'ai' and then
@@ -56,6 +69,7 @@ export function getProcessType(
 		return 'terminal';
 	if (processSessionId.match(/-batch-\d+$/)) return 'batch';
 	if (processSessionId.match(/-synopsis-\d+$/)) return 'synopsis';
+	if (isCueAssistSession(processSessionId)) return 'cue-assist';
 	if (processSessionId.startsWith('inline-wizard-gen-')) return 'wizard-gen';
 	if (processSessionId.startsWith('inline-wizard-')) return 'wizard';
 	return 'ai';
@@ -130,6 +144,8 @@ function agentTaskName(proc: ActiveProcess, type: ProcessTypeTag, tab?: AITab): 
 			return 'Auto Run';
 		case 'synopsis':
 			return 'Synopsis';
+		case 'cue-assist':
+			return 'Cue Assistant';
 		default:
 			return tab ? getTabDisplayName(tab) : 'Closed tab';
 	}
@@ -324,6 +340,7 @@ export const PROCESS_TYPE_LABELS: Record<ProcessTypeTag, string> = {
 	wizard: 'Wizard',
 	'wizard-gen': 'Generating',
 	cue: 'Cue',
+	'cue-assist': 'Cue Assistant',
 	consult: 'Consult',
 	other: 'Other',
 };

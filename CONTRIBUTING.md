@@ -85,8 +85,9 @@ maestro/
 │   ├── shared/            # Shared code across processes
 │   │   ├── theme-types.ts # Theme type definitions
 │   │   └── templateVariables.ts # Template variable system
-│   └── web/               # Web interface (Remote Control)
-│       └── ...            # Mobile-optimized React app
+│   └── web/               # PWA assets and service worker registration
+│       ├── public/        # Manifest, service worker, app icons
+│       └── utils/         # Service worker registration and its logger
 ├── docs/                  # Mintlify documentation (hosted at docs.runmaestro.ai)
 │   ├── docs.json          # Mintlify configuration and navigation
 │   ├── screenshots/       # All documentation screenshots

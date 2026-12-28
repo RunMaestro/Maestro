@@ -598,6 +598,76 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 					</div>
 					<div>
 						<p>
+							<strong style={{ color: theme.colors.textMain }}>Computer Wakes</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								system.wake
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires a few seconds after this computer wakes from a sleep of at least{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								min_sleep_minutes
+							</code>{' '}
+							(default 1). It does not wait for you to come back. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_SLEEP_MINUTES}}'}
+							</code>{' '}
+							and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_SLEPT_AT}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>Agent Idle</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								agent.idle
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires once when the agent has had no turn, Auto Run, queued message or Cue run for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								idle_minutes
+							</code>{' '}
+							(default 1). Work it starts does not fire it again. Exposes{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_IDLE_MINUTES}}'}
+							</code>{' '}
+							and{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_IDLE_SINCE}}'}
+							</code>
+							.
+						</p>
+					</div>
+					<div>
+						<p>
 							<strong style={{ color: theme.colors.textMain }}>Webhook</strong>{' '}
 							<code
 								className="px-1 rounded text-xs"
@@ -869,7 +939,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TYPE}}'}</code> - Event
 							type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed,
 							github.pull_request, github.issue, github.label, task.pending, cli.trigger,
-							presence.return, presence.leave, webhook.received)
+							presence.return, presence.leave, system.wake, agent.idle, webhook.received)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TIMESTAMP}}'}</code> -
@@ -1064,6 +1134,22 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_PRESENCE_REASON}}'}</code> - What
 							marked it: unlock, input, lock, idle, suspend (presence.*)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_SLEEP_MINUTES}}'}</code> - How
+							long the computer slept, in minutes (system.wake)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_SLEPT_AT}}'}</code> - When the
+							computer went to sleep (system.wake)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_IDLE_MINUTES}}'}</code> - How
+							long the agent has been idle, in minutes (agent.idle)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_IDLE_SINCE}}'}</code> - When the
+							agent&apos;s last work ended (agent.idle)
 						</div>
 					</div>
 					<div

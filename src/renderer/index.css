@@ -1958,8 +1958,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
  * ============================================================================
  * Web-desktop mobile groundwork
  * ============================================================================
- * Touch/PWA hardening ported from the legacy mobile app (src/web/index.css
- * ~lines 147-260). Every rule below is scoped under
+ * Touch/PWA hardening ported from the retired mobile app. Every rule below is scoped under
  * html[data-runtime='web-desktop'] (the attribute set by
  * src/web-desktop/bootstrap.ts) so the native Electron desktop app - which
  * loads this same stylesheet but never sets data-runtime - is unaffected.

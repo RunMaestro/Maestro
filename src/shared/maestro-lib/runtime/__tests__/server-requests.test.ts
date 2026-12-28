@@ -551,10 +551,6 @@ function recordingClient(
 				if (agentId !== 'a1') return fail('not-found', `No agent ${agentId}.`);
 				return ok({ removed: entryId === 'h1' });
 			},
-			update: async (agentId: string, entryId: string, updates: unknown) => {
-				note('history.update', agentId, entryId, updates);
-				return ok({ updated: entryId === 'h1' });
-			},
 		},
 		consults: {
 			ask: async (input: unknown) => {
@@ -1102,7 +1098,7 @@ describe('host_capabilities (M16)', () => {
 	});
 });
 
-describe('delete_history_entry and update_history_entry', () => {
+describe('delete_history_entry', () => {
 	it('deletes an entry and answers whether one was removed', async () => {
 		const host = recordingClient();
 		expect(
@@ -1122,29 +1118,6 @@ describe('delete_history_entry and update_history_entry', () => {
 		expect(
 			await host.handle({ type: 'delete_history_entry', sessionId: 'nobody', entryId: 'h1' })
 		).toMatchObject({ type: 'delete_history_entry_result', success: false });
-	});
-
-	it('updates an entry with only a boolean validated', async () => {
-		const host = recordingClient();
-		expect(
-			await host.handle({
-				type: 'update_history_entry',
-				sessionId: 'a1',
-				entryId: 'h1',
-				validated: true,
-			})
-		).toEqual({ type: 'update_history_entry_result', success: true, updated: true });
-		await host.handle({
-			type: 'update_history_entry',
-			sessionId: 'a1',
-			entryId: 'h1',
-			validated: 'yes',
-			summary: 'rewritten',
-		});
-		expect(host.named('history.update').map((call) => call.args)).toEqual([
-			['a1', 'h1', { validated: true }],
-			['a1', 'h1', {}],
-		]);
 	});
 });
 

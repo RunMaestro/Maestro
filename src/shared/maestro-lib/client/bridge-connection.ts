@@ -128,6 +128,17 @@ export class CommandTimeoutError extends Error {
 }
 
 /**
+ * Thrown when the app answered a command with a generic `{ type: 'error',
+ * message }` frame instead of its typed result. The message is the app's own.
+ */
+export class CommandRefusedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CommandRefusedError';
+	}
+}
+
+/**
  * Thrown when the socket ended with a call in flight (`closedByCaller: false`),
  * or when the caller disconnected first (`closedByCaller: true`). The messages
  * are the ones the CLI has always printed.
@@ -546,6 +557,13 @@ export class BridgeConnection {
 			const pending = this.pendingRequests.get(msgRequestId)!;
 			clearTimeout(pending.timeout);
 			this.pendingRequests.delete(msgRequestId);
+			// Reject here, once, so no caller can read a refusal as a typed reply
+			// with its fields missing.
+			if (msgType === 'error') {
+				const text = typeof msg.message === 'string' && msg.message ? msg.message : null;
+				pending.reject(new CommandRefusedError(text ?? 'Command failed'));
+				return true;
+			}
 			pending.resolve(msg);
 			return true;
 		}

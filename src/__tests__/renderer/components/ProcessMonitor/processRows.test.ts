@@ -73,6 +73,10 @@ describe('parseBaseSessionId', () => {
 		expect(parseBaseSessionId('abc-synopsis-1700000000000')).toBe('abc');
 	});
 
+	it('strips the -cue-assist-{timestamp} suffix', () => {
+		expect(parseBaseSessionId('abc-cue-assist-1700000000000')).toBe('abc');
+	});
+
 	it('strips a bare -ai suffix', () => {
 		expect(parseBaseSessionId('abc-ai')).toBe('abc');
 	});
@@ -101,6 +105,9 @@ describe('getProcessType', () => {
 	});
 	it('detects synopsis processes by timestamp suffix', () => {
 		expect(getProcessType('abc-synopsis-1700000000000')).toBe('synopsis');
+	});
+	it('detects the Cue assistant by timestamp suffix', () => {
+		expect(getProcessType('abc-cue-assist-1700000000000')).toBe('cue-assist');
 	});
 	it('detects wizard generation processes', () => {
 		expect(getProcessType('inline-wizard-gen-1700000000000-abc')).toBe('wizard-gen');
@@ -153,6 +160,19 @@ const build = (input: Partial<BuildProcessRowsInput>) =>
 	buildProcessRows({ sessions: [], groups: [], groupChats: [], activeProcesses: [], ...input });
 
 describe('buildProcessRows', () => {
+	it('lists the Cue assistant under the agent it runs for', () => {
+		const [row] = build({
+			sessions: [session({})],
+			activeProcesses: [proc({ sessionId: 'session-1-cue-assist-1700000000000' })],
+		});
+		expect(row).toMatchObject({
+			type: 'cue-assist',
+			agentName: 'Session One',
+			taskName: 'Cue Assistant',
+			sessionId: 'session-1',
+		});
+	});
+
 	it('names an AI process by its agent and tab', () => {
 		const [row] = build({
 			sessions: [

@@ -84,6 +84,15 @@ screens and offers the provider's top tier where `resolveTierModel` knows one.
 The override is scoped to the wizard run and is deliberately NOT copied onto
 the created agent.
 
+#### The interview is read-only
+
+Both interviews (onboarding and inline) spawn with `wizardInterviewSpawnFields(agent)`
+from `src/renderer/utils/wizardInterview.ts`. It sets `readOnlyMode: true`, and the
+main process adds the provider's `readOnlyArgs` and leaves out its `batchModeArgs`.
+Do not add either in the renderer. Hermes and Antigravity enforce no read-only
+mode, so their interviews keep the normal launch and CAN change files. Document
+generation writes files and does not use this.
+
 #### Skipping the playbook
 
 `useSkipPlaybookLaunch` calls the same `onLaunchSession` the final step uses,

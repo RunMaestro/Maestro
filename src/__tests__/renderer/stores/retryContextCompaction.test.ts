@@ -317,12 +317,6 @@ describe('automatic context compaction', () => {
 		expect(pill()).toBeUndefined();
 	});
 
-	it('leaves an Auto Run task to the batch', () => {
-		deferredCompaction();
-		noteDispatch(SESSION, queuedItem('turn-1', 'task'), deps);
-		expect(scheduleRetryForError(SESSION, TAB, contextLimitError(), { batch: true })).toBe(false);
-		expect(pill()).toBeUndefined();
-	});
 	// Parity R49: a kept message waited under the lost link's retry; once the link is back its turn
 	// ends on the context limit. That error replaces the link's retry (`freshOutage`), which was no
 	// recovery of this turn's context: the tab compacts as it would with no retry entry, never a

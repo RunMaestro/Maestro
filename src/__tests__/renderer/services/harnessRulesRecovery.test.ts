@@ -107,7 +107,7 @@ describe('recoverFromHarnessRulesFailure()', () => {
 		await flush();
 
 		expect(scheduleHarnessRulesRetry).toHaveBeenCalledTimes(1);
-		expect(scheduleHarnessRulesRetry).toHaveBeenCalledWith('s1', 't1', error, undefined);
+		expect(scheduleHarnessRulesRetry).toHaveBeenCalledWith('s1', 't1', error);
 	});
 
 	it('does not retry the same tab twice under the same serial, but does under a higher one', async () => {
@@ -123,33 +123,13 @@ describe('recoverFromHarnessRulesFailure()', () => {
 		recoverFromHarnessRulesFailure('s1', 't2', tuiError(envelope()));
 		await flush();
 		expect(scheduleHarnessRulesRetry).toHaveBeenCalledTimes(2);
-		expect(scheduleHarnessRulesRetry).toHaveBeenLastCalledWith(
-			's1',
-			't2',
-			expect.anything(),
-			undefined
-		);
+		expect(scheduleHarnessRulesRetry).toHaveBeenLastCalledWith('s1', 't2', expect.anything());
 
 		recoverFromTuiFailure.mockResolvedValue({ newer: true, serial: 5 });
 		recoverFromHarnessRulesFailure('s1', 't1', tuiError(envelope()));
 		await flush();
 		expect(scheduleHarnessRulesRetry).toHaveBeenCalledTimes(3);
-		expect(scheduleHarnessRulesRetry).toHaveBeenLastCalledWith(
-			's1',
-			't1',
-			expect.anything(),
-			undefined
-		);
-	});
-
-	it('passes the batch flag through to the retry', async () => {
-		recoverFromTuiFailure.mockResolvedValue({ newer: true, serial: 2 });
-		const error = tuiError(envelope({ error: 'ready_timeout' }));
-
-		recoverFromHarnessRulesFailure('s1', 't1', error, { batch: true });
-		await flush();
-
-		expect(scheduleHarnessRulesRetry).toHaveBeenCalledWith('s1', 't1', error, { batch: true });
+		expect(scheduleHarnessRulesRetry).toHaveBeenLastCalledWith('s1', 't1', expect.anything());
 	});
 
 	it('reports an IPC rejection to Sentry instead of throwing', async () => {

@@ -34,6 +34,7 @@ describe('buildTurnArgs', () => {
 			'opus',
 			'--effort',
 			'high',
+			'--disallowedTools=Monitor',
 		]);
 	});
 
@@ -79,7 +80,7 @@ describe('buildTurnArgs', () => {
 			providerConfig: {},
 			sessionCustomArgs: '--foo "two words"',
 		});
-		expect(args.slice(-2)).toEqual(['--foo', 'two words']);
+		expect(args.slice(-3)).toEqual(['--foo', 'two words', '--disallowedTools=Monitor']);
 		expect(resolution.customArgsSource).toBe('session');
 	});
 
@@ -97,8 +98,8 @@ describe('buildTurnArgs', () => {
 		expect(resolution.modelSource).toBe('agent');
 	});
 
-	it('does not hand read-only mode to the overrides (F10)', () => {
-		// OpenCode pins `--agent plan` when read-only; a custom `--agent build` lands later and wins.
+	it('keeps a read-only turn on its pinned flags (F10)', () => {
+		// OpenCode pins `--agent plan` when read-only; a custom `--agent build` must not undo it.
 		const provider = providerFor('opencode');
 		const { args } = buildTurnArgs({
 			provider,
@@ -110,7 +111,8 @@ describe('buildTurnArgs', () => {
 			providerConfig: {},
 			sessionCustomArgs: '--agent build',
 		});
-		expect(args.lastIndexOf('build')).toBeGreaterThan(args.indexOf('plan'));
+		expect(args).toContain('plan');
+		expect(args).not.toContain('build');
 	});
 
 	it('passes the base arguments through for a tool type with no provider', () => {

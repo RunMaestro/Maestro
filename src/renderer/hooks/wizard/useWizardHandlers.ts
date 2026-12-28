@@ -1699,7 +1699,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				throw new Error(`Agent not found: ${selectedAgent}`);
 			}
 
-			const wizardSshRemoteId = sessionSshRemoteConfig?.remoteId || undefined;
+			const wizardSshRemoteId = getSessionSshRemoteId({ sessionSshRemoteConfig });
 			const isGitRepo = await gitService.isRepo(directoryPath, wizardSshRemoteId);
 			let gitBranches: string[] | undefined;
 			let gitTags: string[] | undefined;

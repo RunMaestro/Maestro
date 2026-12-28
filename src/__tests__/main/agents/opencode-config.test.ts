@@ -18,7 +18,10 @@ import {
 	readOpenCodeDenyRules,
 	withOpenCodeUserDenyRules,
 } from '../../../main/agents/opencode-config';
-import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../../shared/opencodePermissions';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	OPENCODE_READ_ONLY_CONFIG_CONTENT,
+} from '../../../shared/opencodePermissions';
 import { logger } from '../../../main/utils/logger';
 
 // Mock fs
@@ -424,6 +427,22 @@ describe('opencode-config', () => {
 				['*', 'allow'],
 				['~/Desktop/**', 'deny'],
 			]);
+		});
+
+		it('adds the deny rules to the read-only config without dropping its agent rules', async () => {
+			serveConfigs({
+				'.config/opencode/opencode.json': {
+					permission: { read: { '*.env': 'deny' } },
+				},
+			});
+
+			const env = await withOpenCodeUserDenyRules({
+				OPENCODE_CONFIG_CONTENT: OPENCODE_READ_ONLY_CONFIG_CONTENT,
+			});
+
+			const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+			expect(config.permission.read).toEqual({ '*.env': 'deny' });
+			expect(config.agent).toEqual(JSON.parse(OPENCODE_READ_ONLY_CONFIG_CONTENT).agent);
 		});
 
 		it('leaves a user-supplied inline config alone and reads no files', async () => {

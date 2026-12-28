@@ -20,6 +20,7 @@ import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
 import type { AutoRunTreeNode } from './useAutoRunHandlers';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ============================================================================
 // Return type
@@ -134,7 +135,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const autoRunSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
 		if (!session || isPairedStationSession(session)) return undefined;
-		return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+		return getSessionSshRemoteId(session);
 	});
 
 	// --- Store actions (stable via getState) ---

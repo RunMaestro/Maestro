@@ -1043,7 +1043,6 @@ export function createMockMaestro() {
 			historyGraph: vi.fn().mockResolvedValue({ buckets: [] }),
 			historyOffset: vi.fn().mockResolvedValue(0),
 			historyDelete: vi.fn().mockResolvedValue(false),
-			historyUpdate: vi.fn().mockResolvedValue(false),
 			reconnect: vi.fn().mockResolvedValue({ ok: false }),
 			act: vi.fn().mockResolvedValue({ ok: false, error: 'not mocked' }),
 			turnStart: vi.fn().mockResolvedValue(undefined),

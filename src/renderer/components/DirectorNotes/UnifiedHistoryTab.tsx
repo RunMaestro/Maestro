@@ -34,7 +34,6 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
-import { hostedTargetOf } from '../../services/hostedTurns';
 import type { TabFocusHandle } from './OverviewTab';
 import { lookbackHoursToDays } from './lookback';
 import { logger } from '../../utils/logger';
@@ -175,7 +174,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			jumpToOffset,
 			jumpToTop,
 			prependLiveEntry,
-			mutateEntries,
 		} = useHistoryPagination<UnifiedHistoryEntry>({
 			pageSize: HISTORY_FEED_PAGE_SIZE,
 			loadPage,
@@ -507,36 +505,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			listRef.current?.focus();
 		}, []);
 
-		// Update a history entry (e.g. toggling validated) via the per-session history API
-		const handleUpdateEntry = useCallback(
-			async (entryId: string, updates: { validated?: boolean }) => {
-				// Find the entry to get its sourceSessionId for the per-session lookup
-				const target = entries.find((e) => e.id === entryId);
-				if (!target) return false;
-				// A hosted agent's entry is edited on its host, and here when it is from before the move.
-				const host = hostedTargetOf(
-					sessionsRef.current.find((s) => s.id === target.sourceSessionId)
-				);
-				const success =
-					host && updates.validated !== undefined
-						? await window.maestro.federation.historyUpdate(
-								host.address ?? host.peerId,
-								host.agentId,
-								entryId,
-								{ validated: updates.validated }
-							)
-						: await window.maestro.history.update(entryId, updates, target.sourceSessionId);
-				if (success) {
-					mutateEntries((prev) => prev.map((e) => (e.id === entryId ? { ...e, ...updates } : e)));
-					setDetailModalEntry((prev) =>
-						prev && prev.id === entryId ? { ...prev, ...updates } : prev
-					);
-				}
-				return success;
-			},
-			[entries, mutateEntries]
-		);
-
 		return (
 			<div className="flex flex-col h-full p-4">
 				{/* Search bar (above filter row) */}
@@ -731,7 +699,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 						onResumeSession={
 							onResumeSession ? () => handleResumeEntry(detailModalEntry) : undefined
 						}
-						onUpdate={handleUpdateEntry}
 						filteredEntries={filteredEntries}
 						currentIndex={selectedIndex}
 						onNavigate={(entry, index) => {

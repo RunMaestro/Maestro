@@ -3,6 +3,7 @@ import path from 'path';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { logger } from '../../../utils/logger';
 import {
+	gitRefArgProblem,
 	isWorktreeAlreadyUsedError,
 	parseWorktreePathForBranch,
 } from '../../../../shared/gitUtils';
@@ -453,6 +454,9 @@ export function registerWorktreeHandlers(deps: GitHandlerDependencies): void {
 			createIfMissing: boolean,
 			sshRemoteId?: string
 		) => {
+			const refProblem = gitRefArgProblem(branchName, 'branch name');
+			if (refProblem) return { success: false, hasUncommittedChanges: false, error: refProblem };
+
 			const { sshRemote: guardRemote, effectiveRemoteCwd } = resolveGitContext(
 				worktreePath,
 				sshRemoteId

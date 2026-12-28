@@ -110,6 +110,7 @@ import {
 	mergeDeferredItems,
 	mergeDeferredLogs,
 } from '../../../shared/deferredSessionContent';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 const CONNECTION_RECONCILE_RETRY_MS = 1000;
 
@@ -844,16 +845,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		return startTranscriptParking((sessionId) => ownedParkingGate.current?.(sessionId) ?? false);
 	}, [ownedParkingGate]);
 	// --- fetchGitInfoInBackground ---
-	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
-		s.sshRemoteId ||
-		(s.sessionSshRemoteConfig?.enabled ? s.sessionSshRemoteConfig.remoteId : undefined) ||
-		undefined;
-
 	const matchesGitTarget = (
 		s: Session,
 		targetCwd: string,
 		targetSshRemoteId: string | undefined
-	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
+	): boolean => s.cwd === targetCwd && getSessionSshRemoteId(s) === targetSshRemoteId;
 
 	const fetchGitInfoInBackground = useCallback(
 		async (
@@ -873,7 +869,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			if (initialSession && isPairedStationSession(initialSession)) return;
 			const expectedCwd = initialSession ? initialSession.cwd : cwd;
 			const expectedSshRemoteId = initialSession
-				? resolveSessionSshRemoteId(initialSession)
+				? getSessionSshRemoteId(initialSession)
 				: sshRemoteId;
 
 			try {
@@ -1095,12 +1091,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// at 0 until the user sends their first message.
 
 			// Get SSH remote ID for remote git operations
-			const sshRemoteId =
-				correctedSession.sshRemoteId ||
-				(correctedSession.sessionSshRemoteConfig?.enabled
-					? correctedSession.sessionSshRemoteConfig.remoteId
-					: undefined) ||
-				undefined;
+			const sshRemoteId = getSessionSshRemoteId(correctedSession);
 
 			const isRemoteSession = !!sshRemoteId;
 			// A dormant Pianola (flag off) runs no git in its folder: it keeps the
@@ -1717,12 +1708,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							if (isAgentDormant(session, encoreFeatures) || isPairedStationSession(session)) {
 								continue;
 							}
-							const sshRemoteId =
-								session.sshRemoteId ||
-								(session.sessionSshRemoteConfig?.enabled
-									? session.sessionSshRemoteConfig.remoteId
-									: undefined) ||
-								undefined;
+							const sshRemoteId = getSessionSshRemoteId(session);
 
 							const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
 							const existingAgent = sessionsByAgentKey.get(agentKey);
@@ -1768,7 +1754,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 											prev.map((s) =>
 												idSet.has(s.id) &&
 												s.toolType === toolType &&
-												resolveSessionSshRemoteId(s) === sshRemoteId
+												getSessionSshRemoteId(s) === sshRemoteId
 													? { ...s, aiPid: -1, state: 'error' as SessionState }
 													: s
 											)

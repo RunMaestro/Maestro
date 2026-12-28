@@ -38,6 +38,8 @@ const FIELD_HOME: Record<keyof CueSubscription, FieldHome> = {
 	self_destruct_on_failure: 'graph',
 	away_minutes: 'graph',
 	settle_minutes: 'graph',
+	min_sleep_minutes: 'graph',
+	idle_minutes: 'graph',
 	watch: 'graph',
 	repo: 'graph',
 	poll_minutes: 'graph',

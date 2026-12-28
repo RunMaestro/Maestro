@@ -58,6 +58,7 @@ import {
 	CallerRunUnavailableError,
 	CommandTimeoutError,
 	ConnectionClosedError,
+	CommandRefusedError,
 	UnsupportedCommandError,
 	withBridgeConnection,
 } from '../bridge-connection';
@@ -574,6 +575,20 @@ describe('BridgeConnection', () => {
 			await expect(commandPromise).rejects.toThrow("does not support the 'brand_new_cmd' command");
 			await expect(commandPromise).rejects.toBeInstanceOf(UnsupportedCommandError);
 			await expect(commandPromise).rejects.toMatchObject({ commandType: 'brand_new_cmd' });
+		});
+
+		it('rejects with the reason when the app answers with an error frame', async () => {
+			const client = await createConnectedClient();
+
+			const commandPromise = client.sendCommand({ type: 'start_goal' }, 'start_goal_result');
+			const sent = lastSentPayload();
+			mockWsInstance.emit(
+				'message',
+				JSON.stringify({ type: 'error', message: 'Missing goal', requestId: sent.requestId })
+			);
+
+			await expect(commandPromise).rejects.toBeInstanceOf(CommandRefusedError);
+			await expect(commandPromise).rejects.toThrow('Missing goal');
 		});
 
 		it('says the headless host does not support the command when the peer is one', async () => {

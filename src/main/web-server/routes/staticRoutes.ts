@@ -439,9 +439,11 @@ export class StaticRoutes {
 			const breachMask = `<!--${randomBytes(Math.ceil(padLen / 2))
 				.toString('hex')
 				.slice(0, padLen)}-->`;
+			// Function replacer prevents `$'`, `` $` ``, and `$&` in displayName
+			// from expanding as String.prototype.replace substitution patterns.
 			const html = baseHtml.replace(
 				'</head>',
-				`${SOCIAL_PREVIEW_TAGS}${configScript}${pwaLinks}${breachMask}</head>`
+				() => `${SOCIAL_PREVIEW_TAGS}${configScript}${pwaLinks}${breachMask}</head>`
 			);
 
 			reply.type('text/html').send(html);

@@ -44,6 +44,45 @@ export const OPENCODE_AUTO_APPROVE_CONFIG_CONTENT = JSON.stringify({
 	tools: OPENCODE_DISABLED_TOOLS,
 });
 
+/**
+ * Rules for OpenCode's `plan` agent, which a read-only turn runs on
+ * (`--agent plan`). The blanket allow above loads after plan's built-in rules
+ * and replaces them; an agent's own rules match after the global ones, so these
+ * win. Sent on read-only turns only: a user can pin `plan` for ordinary turns.
+ *
+ * `bash` also covers v2's `shell`, `edit` covers write and patch, and `task`
+ * covers subagents, which run with their own permissions. `disable: false` keeps
+ * the agent available when a project config turns it off.
+ */
+const OPENCODE_READ_ONLY_AGENTS = Object.freeze({
+	plan: {
+		disable: false,
+		permission: { edit: 'deny', bash: 'deny', task: 'deny' },
+	},
+});
+
+/** {@link OPENCODE_AUTO_APPROVE_CONFIG_CONTENT} for a read-only turn. */
+export const OPENCODE_READ_ONLY_CONFIG_CONTENT = JSON.stringify({
+	permission: OPENCODE_AUTO_APPROVE_PERMISSION,
+	tools: OPENCODE_DISABLED_TOOLS,
+	agent: OPENCODE_READ_ONLY_AGENTS,
+});
+
+/**
+ * Whether an inline config is Maestro's read-only one, with or without the
+ * user's deny rules composed into it.
+ */
+export function isOpencodeReadOnlyConfig(content: string | undefined): boolean {
+	if (!content) return false;
+	try {
+		const agent = (JSON.parse(content) as { agent?: unknown } | null)?.agent;
+		return JSON.stringify(agent) === JSON.stringify(OPENCODE_READ_ONLY_AGENTS);
+	} catch {
+		// A value the user wrote by hand may not be JSON.
+		return false;
+	}
+}
+
 /** One deny rule from a user's OpenCode config: `tool` denied on `pattern`. */
 export interface OpencodeDenyRule {
 	/** The permission key: a tool (`bash`, `edit`, `shell`), `external_directory`, or `*`. */
@@ -100,9 +139,15 @@ export function collectOpencodeDenyRules(config: unknown): OpencodeDenyRule[] {
  * Build the `OPENCODE_CONFIG_CONTENT` value: Maestro's auto-approve, then the
  * user's deny rules after it, so the deny rules match last and win. With no
  * deny rules, returns {@link OPENCODE_AUTO_APPROVE_CONFIG_CONTENT} unchanged.
+ * `readOnly` builds on {@link OPENCODE_READ_ONLY_CONFIG_CONTENT} instead.
  */
-export function composeOpencodeAutoApproveConfig(denyRules: readonly OpencodeDenyRule[]): string {
-	if (denyRules.length === 0) return OPENCODE_AUTO_APPROVE_CONFIG_CONTENT;
+export function composeOpencodeAutoApproveConfig(
+	denyRules: readonly OpencodeDenyRule[],
+	readOnly = false
+): string {
+	if (denyRules.length === 0) {
+		return readOnly ? OPENCODE_READ_ONLY_CONFIG_CONTENT : OPENCODE_AUTO_APPROVE_CONFIG_CONTENT;
+	}
 
 	const permission: Record<string, string | Record<string, string>> = {
 		...OPENCODE_AUTO_APPROVE_PERMISSION,
@@ -129,5 +174,9 @@ export function composeOpencodeAutoApproveConfig(denyRules: readonly OpencodeDen
 		}
 	}
 
-	return JSON.stringify({ permission, tools: OPENCODE_DISABLED_TOOLS });
+	return JSON.stringify({
+		permission,
+		tools: OPENCODE_DISABLED_TOOLS,
+		...(readOnly ? { agent: OPENCODE_READ_ONLY_AGENTS } : {}),
+	});
 }

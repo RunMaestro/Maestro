@@ -76,7 +76,6 @@ import {
 	AutoRunOverallProgress,
 } from './AutoRun/AutoRunRunProgress';
 import { describePendingDelegations } from '../../shared/autoRunDelegation';
-import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
@@ -84,6 +83,7 @@ import {
 } from '../hooks/batch/useAutoRunStateMirror';
 import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 /** The Right Bar views that take the focus when their tab is activated. */
 type FocusableView = 'history' | 'autorun';

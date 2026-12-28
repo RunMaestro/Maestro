@@ -913,18 +913,6 @@ export function createRequestHandler(
 					await client.history.remove(sessionId(message), str(message.entryId) ?? ''),
 					(value) => ({ removed: value.removed })
 				);
-			case 'update_history_entry': {
-				const validated = bool(message.validated);
-				return outcome(
-					'update_history_entry_result',
-					await client.history.update(
-						sessionId(message),
-						str(message.entryId) ?? '',
-						validated !== undefined ? { validated } : {}
-					),
-					(value) => ({ updated: value.updated })
-				);
-			}
 			// What this host does beyond the base protocol; an older host echoes the request.
 			case 'host_capabilities':
 				return {

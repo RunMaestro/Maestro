@@ -1795,8 +1795,7 @@ function MaestroConsoleInner() {
 		handleClearAgentError,
 	});
 
-	// Agent Resilience: give the retry engine a way to resume a parked Auto Run
-	// batch so batch turns can auto-continue after transient upstream/quota errors.
+	// Give the Auto Run auto-resume timers a way to resume a parked run.
 	useEffect(() => {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);

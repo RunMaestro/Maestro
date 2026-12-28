@@ -688,7 +688,7 @@ page beacon its numbers to the serving host; screenshots are not needed for them
 
 ## PWA (Progressive Web App)
 
-The install prompt, offline shell, and app icons come from a small set of static assets that are the only load-bearing part of `src/web/` at runtime.
+The install prompt, offline shell, and app icons come from a small set of static assets in `src/web/`.
 
 ### Assets - `src/web/public/`
 
@@ -699,7 +699,7 @@ src/web/public/
 └── icons/              # icon-72x72 ... icon-512x512 (8 sizes)
 ```
 
-The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the ONLY surviving consumer of `src/web/public/`.
+The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the only consumer of `src/web/public/`.
 
 ### Serving
 
@@ -711,7 +711,7 @@ The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-de
 
 `registerServiceWorker()` (called from `bootstrap.ts`) reads the security token from `window.__MAESTRO_CONFIG__` and registers `/$TOKEN/sw.js` at scope `/$TOKEN/`. It swallows its own failures (unsupported browser, registration error) so it never affects boot. Its only dependency inside `src/web/` is `src/web/utils/logger.ts`.
 
-**Load-bearing subset of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its transitive dep `utils/logger.ts`. Everything else under `src/web/` (`components/`, most of `hooks/` and `utils/`, `constants/`) is orphaned dead code after the legacy mobile retirement; nothing outside `src/web/` imports it. It is a candidate for a future sweep.
+**All of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its dependency `utils/logger.ts`. Do not add browser UI here; it belongs in `src/renderer/`.
 
 ---
 
@@ -764,6 +764,8 @@ Phase 06 retired it in three steps:
 1. **Inventory (step 1):** cataloged every reference to the mobile app outside `src/web/`, with a keep/remove verdict (preserved below).
 2. **Deletion (step 2):** `git rm -r src/web/mobile`; removed the four orphaned hoisted hooks from `src/web/hooks/`; removed the mobile entry points (`src/web/{App.tsx,main.tsx,index.html,index.ts}`); removed npm scripts `dev:web`/`build:web`, dropped `&& npm run build:web` from `build`, and deleted `vite.config.web.mts`; removed the legacy `dist/web/assets/` static mount. To keep the PWA alive, the asset source was repointed: the web-desktop Vite config gained `publicDir: src/web/public`, and `resolveWebAssetsPath()` now probes `manifest.json` in the web-desktop bundle instead of the retired `dist/web` directory.
 3. **Documentation (step 3):** this rewrite.
+
+The leftovers that nothing imported (`src/web/{components,constants,hooks}`, `index.css`, and `utils/{config,cssCustomProperties,index,viewState}.ts`, with their tests) were deleted on 2026-12-28.
 
 ### Retirement inventory (references outside `src/web/`)
 

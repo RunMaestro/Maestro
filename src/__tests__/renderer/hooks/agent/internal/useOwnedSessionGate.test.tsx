@@ -44,9 +44,10 @@ describe('agentIdFromProcessSessionId', () => {
 		expect(agentIdFromProcessSessionId('agent-1-terminal')).toBe('agent-1');
 	});
 
-	it('resolves batch/synopsis ids to the parent agent', () => {
+	it('resolves batch/synopsis/Cue assistant ids to the parent agent', () => {
 		expect(agentIdFromProcessSessionId('agent-1-batch-1700000000000')).toBe('agent-1');
 		expect(agentIdFromProcessSessionId('agent-1-synopsis-1700000000000')).toBe('agent-1');
+		expect(agentIdFromProcessSessionId('agent-1-cue-assist-1700000000000')).toBe('agent-1');
 	});
 
 	it('passes a bare agent id through unchanged', () => {

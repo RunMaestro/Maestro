@@ -22,7 +22,11 @@ import {
 	sessionOwnedByParent,
 } from './worktreeDedup';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
-import { isPairedStationSession, PAIRED_STATION_LOCAL_OP_UNAVAILABLE } from './sessionHelpers';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
 
 /**
@@ -34,17 +38,6 @@ import { runWorktreeSetupScript } from './worktreeSetupScript';
  * outlives the operation it guards.
  */
 const WORKTREE_SETUP_MARK_TTL_MS = 60000;
-
-/**
- * Get the SSH remote ID for a session, checking both runtime and config values.
- *
- * Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH
- * sessions, fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH
- * Remote Sessions".
- */
-function getSshRemoteId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
-}
 
 /**
  * Spawn a worktree agent session and prepare config for dispatch.
@@ -67,7 +60,7 @@ export async function spawnWorktreeAgentAndDispatch(
 		});
 		return null;
 	}
-	const sshRemoteId = getSshRemoteId(parentSession);
+	const sshRemoteId = getSessionSshRemoteId(parentSession);
 	const target = config.worktreeTarget!;
 	let worktreePath: string;
 	let branchName: string;

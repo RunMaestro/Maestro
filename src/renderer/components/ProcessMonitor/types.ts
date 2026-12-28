@@ -47,6 +47,7 @@ export type ProcessTypeTag =
 	| 'wizard'
 	| 'wizard-gen'
 	| 'cue'
+	| 'cue-assist'
 	/** An ephemeral `cross-agent-*` consult spawned by an `@mention`. */
 	| 'consult'
 	/** A process that belongs to no agent, chat or automation the app still knows. */

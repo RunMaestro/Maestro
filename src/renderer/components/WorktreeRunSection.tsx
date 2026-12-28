@@ -6,6 +6,7 @@ import { getStatusColor } from '../utils/theme';
 import { captureException } from '../utils/sentry';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
 import { Checkbox } from './ui/Checkbox';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 interface WorktreeRunSectionProps {
 	theme: Theme;
@@ -43,8 +44,7 @@ export function WorktreeRunSection({
 	const [isScanning, setIsScanning] = useState(false);
 	const [branchLoadError, setBranchLoadError] = useState(false);
 
-	const sshRemoteId =
-		activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(activeSession);
 
 	// Fetch branches (and current branch) when "Create New Worktree" is selected
 	useEffect(() => {

@@ -2,22 +2,18 @@
  * Auto Run auto-resume policy: how long to wait before retrying a paused run,
  * and how many times to try before handing it back to the user.
  *
- * ## Why this exists alongside the two resume paths that came first
+ * ## Why this exists alongside Auto-Resume on Limit
  *
  * An Auto Run that hits an agent error parks on its error-resolution promise
- * and waits for a human to click Resume. Two mechanisms already un-park it
- * automatically, and BOTH are conditional on what went wrong:
- *
- * - **Agent Resilience** (`retryStore` + `classifyRetryableError`) takes over
- *   only when the message classifies as an upstream availability blip or a
- *   quota wall, and then backs off on its own schedule.
- * - **Auto-Resume on Limit** (`useAutoResumeCoordinator`) takes over only for
- *   limit-paused sessions, probing the provider on an hour-scale interval.
+ * and waits for a human to click Resume. **Auto-Resume on Limit**
+ * (`useAutoResumeCoordinator`) un-parks it only for a limit pause, probing the
+ * provider on an hour-scale interval. Agent Resilience (`retryStore`) does not
+ * un-park runs at all: it resends chat turns, and an Auto Run task owns no tab.
  *
  * Everything else - the ordinary mid-run failure that just needs another go -
- * falls through both and sits there until someone notices. This policy is the
- * blanket fallback for that case: wait a fixed few minutes, resume, and give up
- * after a handful of tries rather than hammering a run that is genuinely stuck.
+ * would sit there until someone notices. This policy is the blanket fallback
+ * for that case: wait a fixed few minutes, resume, and give up after a handful
+ * of tries rather than hammering a run that is genuinely stuck.
  *
  * It is deliberately NOT a third `RetryStrategy`. Agent Resilience's strategies
  * carry provider-outage meaning all the way into the transcript card's copy

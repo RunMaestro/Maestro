@@ -1466,7 +1466,8 @@ Respond with ONLY the summary text, no additional commentary.`;
 
 	/**
 	 * Emit live output chunks from a participant to the renderer.
-	 * Called as data streams in from participant processes.
+	 * Called as data streams in from participant processes, and from the
+	 * moderator's under MODERATOR_LIVE_OUTPUT_NAME.
 	 */
 	groupChatEmitters.emitParticipantLiveOutput = (
 		groupChatId: string,

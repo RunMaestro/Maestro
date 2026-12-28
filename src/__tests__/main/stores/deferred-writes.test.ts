@@ -24,8 +24,9 @@ import path from 'path';
 import type Store from 'electron-store';
 
 const captureMessage = vi.fn();
+const captureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
+	captureException: (...args: unknown[]) => captureException(...args),
 	captureMessage: (...args: unknown[]) => captureMessage(...args),
 }));
 
@@ -729,5 +730,48 @@ describe('deferStoreWrites', () => {
 
 		expect(readSpy).not.toHaveBeenCalled();
 		expect(writer.store.get('sessions')).toEqual([{ id: 'boot-1' }]);
+	});
+
+	it('schedules a retry instead of reporting to Sentry on transient Windows EPERM rename lock', async () => {
+		vi.useFakeTimers();
+		captureException.mockClear();
+		const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		const writeFileSpy = vi.spyOn(fsp, 'writeFile');
+		const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+			const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+			err.code = 'EPERM';
+			throw err;
+		});
+		try {
+			const store = makeStore({ sessions: [{ id: 'initial' }] });
+			const writer = deferStoreWrites(store, 'sessions');
+			writer.store.set('sessions', [{ id: 'updated' }]);
+
+			const firstFlush = expect(writer.flushAsync()).rejects.toMatchObject({ code: 'EPERM' });
+			await vi.advanceTimersByTimeAsync(250);
+			await firstFlush;
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'initial' }] });
+			expect(writer.hasPendingWrite()).toBe(true);
+			expect(captureException).not.toHaveBeenCalled();
+
+			// Advance past WRITE_RETRY_MS (5_000ms) so the scheduled retry executes
+			// and persists the updated document without an explicit flushAsync().
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(writeFileSpy).toHaveBeenCalledTimes(2);
+			await writeFileSpy.mock.results[1].value;
+			vi.useRealTimers();
+			await new Promise((resolve) => setImmediate(resolve));
+
+			expect(readFile()).toEqual({ sessions: [{ id: 'updated' }] });
+			expect(writer.hasPendingWrite()).toBe(false);
+			expect(captureException).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+			renameSpy.mockRestore();
+			writeFileSpy.mockRestore();
+			if (originalDescriptor) Object.defineProperty(process, 'platform', originalDescriptor);
+		}
 	});
 });

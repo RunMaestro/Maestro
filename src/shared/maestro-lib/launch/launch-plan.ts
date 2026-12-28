@@ -35,7 +35,9 @@ import {
 	normalizeAdditionalDirectories,
 } from '../../additionalDirectories';
 import {
+	gatedDefaultEnvVars,
 	GrokModelEffortError,
+	inheritedSpawnEnv,
 	resolveGrokModelEffortArgs,
 	type GrokEffortMenu,
 } from './agent-args';
@@ -75,6 +77,7 @@ export interface LaunchPlanAgent extends PromptDeliveryAgent {
 	/** Bare binary name, run on an SSH remote where local paths mean nothing. */
 	binaryName?: string;
 	defaultEnvVars?: Record<string, string>;
+	envGatedArgs?: { envVar: string; args: string[] };
 	batchModeEnvVars?: Record<string, string>;
 	readOnlyEnvOverrides?: Record<string, string>;
 }
@@ -310,7 +313,13 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		}
 	}
 	const layers = {
-		defaultEnvVars: agent?.defaultEnvVars,
+		defaultEnvVars: gatedDefaultEnvVars(
+			agent,
+			inheritedSpawnEnv({
+				remote: target.kind === 'remote',
+				globalShellEnvVars: input.globalShellEnvVars,
+			})
+		),
 		batchModeEnvVars: input.batchMode ? agent?.batchModeEnvVars : undefined,
 		globalShellEnvVars: input.globalShellEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,

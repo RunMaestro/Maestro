@@ -2924,6 +2924,19 @@ describe('Git IPC handlers', () => {
 			}
 			expect(result).toEqual(expected);
 		});
+
+		it('rejects flag-like branch names before invoking git', async () => {
+			const handler = handlers.get('git:worktreeCheckout');
+			const result = await handler!({} as any, '/worktree/path', '--orphan=evil', true);
+
+			expect(result).toEqual({
+				success: false,
+				hasUncommittedChanges: false,
+				error:
+					'Invalid branch name: --orphan=evil (it starts with "-", so git would read it as an option)',
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('git:createPR', () => {

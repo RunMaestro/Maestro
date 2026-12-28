@@ -111,6 +111,20 @@ const TRIGGER_ITEMS: TriggerItem[] = [
 		color: EVENT_COLORS['presence.leave'],
 	},
 	{
+		eventType: 'system.wake',
+		label: 'Computer Wakes',
+		description: 'This computer wakes from sleep',
+		icon: EVENT_ICONS['system.wake'],
+		color: EVENT_COLORS['system.wake'],
+	},
+	{
+		eventType: 'agent.idle',
+		label: 'Agent Idle',
+		description: 'The agent has nothing left to do',
+		icon: EVENT_ICONS['agent.idle'],
+		color: EVENT_COLORS['agent.idle'],
+	},
+	{
 		eventType: 'webhook.received',
 		label: 'Webhook',
 		description: 'HTTP POST from any external service',

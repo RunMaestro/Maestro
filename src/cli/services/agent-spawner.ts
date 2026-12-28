@@ -81,6 +81,7 @@ import {
 import {
 	applyAgentConfigOverrides,
 	buildAdditionalDirArgs,
+	inheritedSpawnEnv,
 } from '../../shared/maestro-lib/launch/agent-args';
 import { superviseAgentProcess, assertHeadlessIdleProfile } from './agent-process-supervisor';
 import {
@@ -576,7 +577,8 @@ function resolveAgentOverrides(
 	def: ReturnType<typeof getAgentDefinition>,
 	baseArgs: string[],
 	overrides: SpawnOverrides,
-	readOnlyMode?: boolean
+	readOnlyMode: boolean | undefined,
+	remote: boolean
 ): {
 	args: string[];
 	userCustomEnvVars?: Record<string, string>;
@@ -591,6 +593,10 @@ function resolveAgentOverrides(
 		sessionCustomEnvVars: overrides.customEnvVars,
 		sessionCyberAccessProgram: overrides.cyberAccessProgram,
 		readOnlyMode,
+		inheritedEnv: inheritedSpawnEnv({
+			remote,
+			globalShellEnvVars: remote ? undefined : overrides.globalEnvVars,
+		}),
 	});
 	const agentCustomEnvVars = agentConfigValues.customEnvVars as Record<string, string> | undefined;
 	const userCustomEnvVars = overrides.customEnvVars ?? agentCustomEnvVars;
@@ -642,6 +648,9 @@ function planCliLaunch(
 		cwd: input.cwd,
 		prompt: input.prompt,
 		promptFileDestination: input.promptFileDestination,
+		// The environment itself is rebuilt below; the plan reads these only to
+		// settle a provider default the user turned off globally.
+		globalShellEnvVars: input.sshRemoteConfig?.enabled ? undefined : input.globalEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 		readOnlyMode: input.readOnlyMode,
@@ -1175,7 +1184,14 @@ async function prepareCliLaunch(input: {
 		args: resolvedArgs,
 		userCustomEnvVars,
 		agentCustomEnvVars,
-	} = resolveAgentOverrides(toolType, def, preOverrideArgs, overrides, readOnlyMode);
+	} = resolveAgentOverrides(
+		toolType,
+		def,
+		preOverrideArgs,
+		overrides,
+		readOnlyMode,
+		!!sshRemoteConfig?.enabled
+	);
 
 	const systemPromptDelivery = cliSystemPromptDelivery(
 		toolType,

@@ -67,7 +67,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
-| Send All Draft Messages       | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
+| Review All Draft Messages     | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
 | Jump to Bottom                | `Cmd+Shift+J`           | `Ctrl+Shift+J`            |
 | Toggle Bookmark               | `Cmd+Shift+B`           | `Ctrl+Shift+B`            |
@@ -665,6 +665,22 @@ The zoom keys are bare, like the ones in [File Preview](#file-preview), so the
 app-wide `Cmd+=` / `Cmd+-` in [Font Size](#font-size) keeps working while the
 organizer is open. They stop firing while the lightbox or the annotator is open
 on top of it.
+
+## Image Lightbox
+
+Opened by clicking an image thumbnail in a chat, the message box, or an Auto Run
+document.
+
+| Action                | macOS        | Windows/Linux |
+| --------------------- | ------------ | ------------- |
+| Zoom in               | `+` or `=`   | `+` or `=`    |
+| Zoom out              | `-` or `_`   | `-` or `_`    |
+| Fit to window         | `0`          | `0`           |
+| Previous / next image | `Left/Right` | `Left/Right`  |
+| Close                 | `Esc`        | `Esc`         |
+
+Pinch or scroll zooms toward the pointer, and dragging pans once the image is
+zoomed. The buttons under the image do the same.
 
 ## Usage Dashboard
 

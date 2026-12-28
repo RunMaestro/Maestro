@@ -664,9 +664,9 @@ The per-task synopsis is pinned to the cheapest model and lowest effort regardle
 
 ## Provider Outages During a Run
 
-A run does not die because the provider had a bad minute. If a task fails on `529 Overloaded` or a spent plan quota, [Agent Resilience](/agent-resilience) parks the loop, waits out the backoff (for a quota failure, until the real reset time), and resumes the run from where it stopped. You get a **Auto Run: retrying** toast and a History entry recording the outage, rather than a run that quietly stalled overnight.
+A run does not die because the provider had a bad minute. If a task fails, Maestro parks the loop and resumes the run from where it stopped: [Auto-Resume on Limit](#auto-resume-on-limit) handles rate limits, overload, and spent quotas, and [Auto-Resume After an Error](#auto-resume-after-an-error) handles the rest. The History entry records what went wrong, and the resume, skip, and abort controls stay available while the run waits.
 
-Cancel the auto-retry from the status card in the transcript and the usual resume, skip, and abort controls come back. Resilience is on by default per agent; batches launched from `maestro-cli` do not auto-retry.
+[Agent Resilience](/agent-resilience) covers chat turns, not Auto Run tasks. If a chat tab fails while a run is active on the same agent, that message is resent on its own and the run is not paused.
 
 ## Stopping the Runner
 
@@ -704,7 +704,7 @@ A provider limit is not the only thing that stops a run. An ordinary mid-run fai
 
 The count is per run, not per error: five failures spread across a long run exhaust it even if each one failed differently. Resolving an error yourself does not buy the run a fresh set of attempts, but it does cancel any resume that was already scheduled.
 
-Quota pauses are deliberately excluded - those belong to [Auto-Resume on Limit](#auto-resume-on-limit), which waits for the window to genuinely reopen instead of spending all five attempts hitting the same wall. Failures that [Agent Resilience](agent-resilience) already recognizes keep their own backoff too; this only picks up what neither of those handles.
+Quota pauses are deliberately excluded - those belong to [Auto-Resume on Limit](#auto-resume-on-limit), which waits for the window to genuinely reopen instead of spending all five attempts hitting the same wall. This picks up everything else.
 
 ### The ERR badge
 

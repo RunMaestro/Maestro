@@ -186,6 +186,8 @@ import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
 import type { WakaTimeManager } from './wakatime-manager';
 import type { MaestroCliManager } from './maestro-cli-manager';
 import type { InteractiveReplayController } from './agents/claude-interactive-replay';
+import { writeClaudeInteractiveState } from './ipc/handlers/process/persist-claude-interactive-mode';
+import { spawnTurn } from './ipc/handlers/process/spawn-turn';
 import type { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
 import type { ClaudeTuiCanary } from './agents/claude-tui-canary';
 import type { HarnessRulesService } from './harness-rules/harness-rules-service';
@@ -1579,31 +1581,13 @@ app
 					rememberQuotaAccounts('claude-code', [snapshot.configDirKey]);
 				}
 			},
-			updateSessionInteractive: (sessionId, update) => {
-				const sessions = sessionsStore.get('sessions', []) as Array<Record<string, unknown>>;
-				let mutated = false;
-				const next = sessions.map((s) => {
-					if (s?.id !== sessionId) return s;
-					mutated = true;
-					return {
-						...s,
-						claudeInteractive: {
-							mode: update.mode,
-							modeReason: update.modeReason,
-							lastUsageSnapshotKey: update.lastUsageSnapshotKey,
-						},
-					};
-				});
-				if (mutated) {
-					sessionsStore.set('sessions', next);
-				}
-			},
+			updateSessionInteractive: (sessionId, update) =>
+				writeClaudeInteractiveState(sessionsStore, sessionId, update),
 			emitModeResolved: (sessionId, resolution) => {
 				safeSend('process:claude-mode-resolved', sessionId, resolution);
 			},
-			spawnReplay: (_sessionId, replayConfig) => {
-				processManager?.spawn(replayConfig);
-			},
+			spawnReplay: (_sessionId, replayConfig) =>
+				processManager ? spawnTurn(processManager, replayConfig) : { success: false },
 			logger: {
 				debug: (message, ...args) =>
 					logger.debug(message, 'ClaudeInteractiveReplay', ...(args as [])),
@@ -2024,6 +2008,22 @@ app
 				// presence.return / presence.leave triggers. Stays inert until a
 				// presence subscription exists.
 				installCuePresenceProvider(createPowerMonitorPresenceProvider(powerMonitor));
+
+				// What an agent is doing or has waiting, for the agent.idle trigger. The
+				// monitor samples it only while an agent.idle subscription exists.
+				const { installCueIdleMonitor } =
+					require('./cue/cue-idle-monitor') as typeof import('./cue/cue-idle-monitor');
+				const { collectAgentWork } =
+					require('./cue/cue-agent-work') as typeof import('./cue/cue-agent-work');
+				installCueIdleMonitor((agentId) =>
+					collectAgentWork(agentId, {
+						processes: processManager?.getAll() ?? [],
+						queuedMessages:
+							sessionsStore.get('sessions', []).find((s) => s.id === agentId)?.executionQueue ?? [],
+						isAutoRunning: getAutoRunStateTracker().isRunning(agentId),
+						cueWork: cueEngine?.getSessionWork(agentId) ?? [],
+					})
+				);
 
 				configureCueTelemetry({
 					getInstallationId: () => store.get('installationId') as string | null,

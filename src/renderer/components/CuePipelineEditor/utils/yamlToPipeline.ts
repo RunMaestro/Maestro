@@ -347,6 +347,14 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			if (sub.source_session != null) config.source_session = sub.source_session;
 			if (sub.source_session_ids != null) config.source_session_ids = sub.source_session_ids;
 			break;
+		case 'system.wake':
+			if (sub.min_sleep_minutes != null) config.min_sleep_minutes = sub.min_sleep_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
+		case 'agent.idle':
+			if (sub.idle_minutes != null) config.idle_minutes = sub.idle_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
 		case 'webhook.received':
 			applyWebhookToTriggerConfig(sub.webhook, config);
 			break;
@@ -411,6 +419,10 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'User Returns';
 		case 'presence.leave':
 			return 'User Leaves';
+		case 'system.wake':
+			return 'Computer Wakes';
+		case 'agent.idle':
+			return 'Agent Idle';
 		case 'webhook.received':
 			return 'Webhook';
 		default:

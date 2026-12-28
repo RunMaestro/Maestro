@@ -87,6 +87,7 @@ import type {
 	DocumentRunOverrides,
 	UseDocumentProcessorReturn,
 } from '../useDocumentProcessor';
+import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
 
 const AUTO_RUN_PROGRESS_POLL_INTERVAL_MS = 20000;
 
@@ -338,8 +339,7 @@ export function useBatchRunner({
 			// having started that long ago. The downtime itself is never counted.
 			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
 			const runStartTime = batchStartTime - carriedElapsedMs;
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			let effectiveCwd = session.cwd;
 			let worktreeActive = false;
 			let worktreePath: string | undefined;
@@ -1861,11 +1861,7 @@ export function useBatchRunner({
 					: undefined;
 				const mainRepoCwd = parentSession?.cwd || session.cwd;
 				// config.worktree never carries the SSH remote; without it the push runs locally
-				const prSshRemoteId =
-					sshRemoteId ||
-					parentSession?.sshRemoteId ||
-					parentSession?.sessionSshRemoteConfig?.remoteId ||
-					undefined;
+				const prSshRemoteId = sshRemoteId || getSessionSshRemoteId(parentSession);
 
 				const prResult = await worktreeManager.createPR({
 					worktreePath,

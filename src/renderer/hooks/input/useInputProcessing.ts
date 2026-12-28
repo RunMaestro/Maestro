@@ -73,7 +73,7 @@ import {
 	getCachedCrewWorkspaceHash,
 	resolveCrewWorkspaceHash,
 } from '../../utils/crewWorkspaceHash';
-import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getSessionSshRemoteId, isSessionRemote } from '../../utils/sessionHelpers';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import {
@@ -234,18 +234,10 @@ function appendUniqueHistory(history: readonly string[] | undefined, entry: stri
 	return Array.from(new Set([...(history || []), entry])).slice(-50);
 }
 
-function isRemoteSession(session: Session): boolean {
-	return !!session.sshRemoteId || !!session.sessionSshRemoteConfig?.enabled;
-}
-
 function getEffectiveTerminalCwd(session: Session): string {
-	return isRemoteSession(session)
+	return isSessionRemote(session)
 		? session.remoteCwd || session.sessionSshRemoteConfig?.workingDirOverride || session.cwd
 		: session.shellCwd || session.cwd;
-}
-
-function getSessionSshId(session: Session): string | undefined {
-	return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 }
 
 function notifyMessageNotSubmitted(message: string): void {
@@ -358,7 +350,7 @@ function resolveTerminalCwdChange(
 	session: Session,
 	trimmedInput: string
 ): TerminalCwdResolution | Promise<TerminalCwdResolution> {
-	const remote = isRemoteSession(session);
+	const remote = isSessionRemote(session);
 	let newShellCwd = session.shellCwd || session.cwd;
 	let newRemoteCwd = session.remoteCwd;
 	let cwdChanged = false;
@@ -412,7 +404,7 @@ function resolveTerminalCwdChange(
 		candidatePath = currentCwd + (currentCwd.endsWith('/') ? '' : '/') + targetPath;
 	}
 
-	return window.maestro.fs.readDir(candidatePath, getSessionSshId(session)).then(
+	return window.maestro.fs.readDir(candidatePath, getSessionSshRemoteId(session)).then(
 		() => {
 			if (remote) {
 				return {
@@ -1716,7 +1708,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if ((cwdChanged || remoteCwdChanged) && !isPairedStationSession(activeSession)) {
 				(async () => {
 					const cwdToCheck = remoteCwdChanged && newRemoteCwd ? newRemoteCwd : newShellCwd;
-					const isGitRepo = await gitService.isRepo(cwdToCheck, getSessionSshId(activeSession));
+					const isGitRepo = await gitService.isRepo(
+						cwdToCheck,
+						getSessionSshRemoteId(activeSession)
+					);
 					updateSessionWith(resolvedSessionId, (s) => ({ ...s, isGitRepo }));
 				})();
 			}

@@ -8,7 +8,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { PanelRightClose } from 'lucide-react';
 import type { Theme, GroupChatParticipant, SessionState, Shortcut } from '../types';
-import type { GroupChatHistoryEntry } from '../../shared/group-chat-types';
+import {
+	MODERATOR_LIVE_OUTPUT_NAME,
+	type GroupChatHistoryEntry,
+} from '../../shared/group-chat-types';
 import { ParticipantCard } from './ParticipantCard';
 import { GroupChatHistoryPanel } from './GroupChatHistoryPanel';
 import { HoverTooltip } from './ui/HoverTooltip';
@@ -358,6 +361,7 @@ export function GroupChatRightPanel({
 						state={moderatorState}
 						color={participantColors['Moderator']}
 						costTitle={describeGroupChatCost(costs, 'Moderator')}
+						liveOutput={participantLiveOutput.get(`${groupChatId}:${MODERATOR_LIVE_OUTPUT_NAME}`)}
 					/>
 
 					{/* Separator between moderator and participants */}

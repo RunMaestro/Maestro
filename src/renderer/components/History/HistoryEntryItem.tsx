@@ -1,9 +1,8 @@
 import { memo } from 'react';
 import { ExternalLink, Check, X, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Theme, HistoryEntry } from '../../types';
-import { getStatusForeground } from '../../../shared/colorContrast';
 import { stripMarkdown } from '../../utils/textProcessing';
-import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './historyConstants';
+import { getPillColor, getEntryIcon, hasRunOutcome } from './historyConstants';
 import { formatCount, formatTimestamp } from '../../../shared/formatters';
 import { humanizeCueEventType } from '../../../shared/cue/cue-summary';
 import { historySummaryPreview } from '../../../shared/history';
@@ -186,35 +185,16 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 							className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0"
 							style={{
 								backgroundColor: entry.success
-									? entry.validated
-										? theme.colors.success
-										: theme.colors.success + '20'
+									? theme.colors.success + '20'
 									: theme.colors.error + '20',
 								border: `1px solid ${
-									entry.success
-										? entry.validated
-											? theme.colors.success
-											: theme.colors.success + '40'
-										: theme.colors.error + '40'
+									entry.success ? theme.colors.success + '40' : theme.colors.error + '40'
 								}`,
 							}}
-							title={
-								entry.success
-									? entry.validated
-										? 'Task completed successfully, and you marked it as checked'
-										: 'Task completed successfully'
-									: 'Task failed'
-							}
+							title={entry.success ? 'Task completed successfully' : 'Task failed'}
 						>
 							{entry.success ? (
-								entry.validated ? (
-									<DoubleCheck
-										className="w-3 h-3"
-										style={{ color: getStatusForeground(theme.colors, 'success') }}
-									/>
-								) : (
-									<Check className="w-3 h-3" style={{ color: theme.colors.success }} />
-								)
+								<Check className="w-3 h-3" style={{ color: theme.colors.success }} />
 							) : (
 								<X className="w-3 h-3" style={{ color: theme.colors.error }} />
 							)}

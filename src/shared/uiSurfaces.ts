@@ -361,7 +361,7 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'draftMessages',
 		description: 'Review, edit, send or delete the unsent drafts across every agent.',
 		shortcutId: 'sendAllDrafts',
-		commandPalette: 'Send All Draft Messages',
+		commandPalette: 'Review All Draft Messages',
 		click: 'Main menu > Draft Messages',
 	},
 	{

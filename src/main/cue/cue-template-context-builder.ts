@@ -231,6 +231,18 @@ function buildPresenceContext(event: CueEvent): Record<string, string> {
 enricherRegistry.set('presence.return', buildPresenceContext);
 enricherRegistry.set('presence.leave', buildPresenceContext);
 
+/** system.wake enricher - how long the computer slept. */
+enricherRegistry.set('system.wake', (event) => ({
+	sleptAt: String(event.payload.slept_at ?? ''),
+	sleepMinutes: String(event.payload.sleep_minutes ?? ''),
+}));
+
+/** agent.idle enricher - how long the agent has had nothing to do. */
+enricherRegistry.set('agent.idle', (event) => ({
+	idleSince: String(event.payload.idle_since ?? ''),
+	idleMinutes: String(event.payload.idle_minutes ?? ''),
+}));
+
 /** Cap on webhook body text injected into a prompt by default. */
 const MAX_WEBHOOK_BODY_CHARS = 10_000;
 /** Hard upper bound for configurable `webhook_body_max_chars`. */

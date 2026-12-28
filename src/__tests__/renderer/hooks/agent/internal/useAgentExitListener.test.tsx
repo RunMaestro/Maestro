@@ -702,7 +702,6 @@ describe('useAgentExitListener', () => {
 						tabId: 'tab-1',
 						key: 'sess-1:tab-1',
 						outageId: 'outage-1',
-						mode: 'resend',
 						status: 'scheduled',
 						attempt: 0,
 						startedAt: 0,

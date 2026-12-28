@@ -22,6 +22,7 @@ import { usePRCreationActive } from '../../stores/prCreationStore';
 import type { GitChangeTotals, GitStreamingOperation } from '../../../shared/gitUtils';
 import type { Session } from '../../types';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 export interface GitAgentActions {
 	/** False for non-git agents - callers should render nothing. */
@@ -90,13 +91,7 @@ export function resolveGitCwd(session: Session): string {
  * field and the per-session config.
  */
 export function resolveGitSshRemoteId(session: Session): string | undefined {
-	return (
-		session.sshRemoteId ||
-		(session.sessionSshRemoteConfig?.enabled
-			? session.sessionSshRemoteConfig.remoteId
-			: undefined) ||
-		undefined
-	);
+	return getSessionSshRemoteId(session);
 }
 
 export function useGitAgentActions(session: Session | null | undefined): GitAgentActions {

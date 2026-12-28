@@ -12,7 +12,7 @@ import type { CueSubscription } from './cue-types';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { SessionInfo } from '../../shared/types';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, inheritedSpawnEnv } from '../utils/agent-args';
 import {
 	wrapSpawnWithSsh,
 	sshUnresolvedRemoteMessage,
@@ -662,6 +662,7 @@ export async function buildSpawnSpec(
 		sessionCustomEnvVars: customEnvVars,
 		readOnlyMode: effectivePermissionMode === 'readonly',
 		sessionCyberAccessProgram: cyberAccessProgram,
+		inheritedEnv: inheritedSpawnEnv({ remote: !!sshRemoteConfig?.enabled }),
 	});
 	finalArgs = configResolution.args;
 

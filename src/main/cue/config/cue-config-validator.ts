@@ -886,6 +886,15 @@ function validateEventSpecificFields(
 				errors.push(`${prefix}: "settle_minutes" must be a number >= 0 for presence.return events`);
 			}
 		}
+	} else if (event === 'system.wake' || event === 'agent.idle') {
+		const field = event === 'system.wake' ? 'min_sleep_minutes' : 'idle_minutes';
+		const value = sub[field];
+		if (
+			value !== undefined &&
+			(typeof value !== 'number' || !Number.isFinite(value) || value < 1)
+		) {
+			errors.push(`${prefix}: "${field}" must be a number >= 1 for ${event} events`);
+		}
 	} else if (event === 'github.pull_request' || event === 'github.issue') {
 		if (sub.repo !== undefined && typeof sub.repo !== 'string') {
 			errors.push(`${prefix}: "repo" must be a string (e.g., "owner/repo") for ${event} events`);

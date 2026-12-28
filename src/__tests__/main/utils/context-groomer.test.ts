@@ -42,6 +42,9 @@ vi.mock('../../../shared/maestro-lib/launch/agent-args', () => ({
 			modelSource: 'default',
 		})
 	),
+	inheritedSpawnEnv: vi.fn((options: { globalShellEnvVars?: Record<string, string> }) => ({
+		...options.globalShellEnvVars,
+	})),
 }));
 
 // Mock platform detection so we can toggle isWindows() per test
@@ -383,6 +386,7 @@ describe('groomContext', () => {
 				prompt: 'summarize',
 				sessionCustomArgs: '--extra',
 				sessionCustomEnvVars: { API_KEY: 'test' },
+				globalShellEnvVars: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0' },
 				agentConfigValues: { model: 'opus' },
 			},
 			mockPM,
@@ -395,6 +399,8 @@ describe('groomContext', () => {
 			sessionCustomEnvVars: { API_KEY: 'test' },
 			// Forwarded so a custom arg can't override a read-only flag
 			readOnlyMode: false,
+			// Forwarded so a value the user set globally can beat the agent default
+			inheritedEnv: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0' },
 		});
 	});
 

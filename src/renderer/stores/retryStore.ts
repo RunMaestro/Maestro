@@ -78,7 +78,6 @@ import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
 import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
-import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
@@ -88,16 +87,6 @@ import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitch
 // ============================================================================
 
 export type RetryStatus = 'scheduled' | 'in-flight';
-
-/**
- * How the retry re-runs the failed work:
- *  - `resend` - interactive turn: replay the snapshotted QueuedItem through
- *    `processQueuedItem`.
- *  - `batch-resume` - an Auto Run batch owns the turn: the batch loop is parked
- *    at its error-resolution await, so we resume it (goal-based or spec-driven
- *    alike) via the registered resumer instead of resending a prompt.
- */
-export type RetryMode = 'resend' | 'batch-resume';
 
 /**
  * What drives an entry: one of the backoff strategies, or `context-compaction`,
@@ -130,7 +119,6 @@ export interface RetryEntry {
 	 */
 	outageId: string;
 	strategy: RetryEntryStrategy;
-	mode: RetryMode;
 	status: RetryStatus;
 	/** 0-indexed count of the NEXT resend (0 = first retry). */
 	attempt: number;
@@ -534,9 +522,6 @@ async function forgetPersistedSnapshot(key: string): Promise<void> {
 	writePersistedSnapshots(next);
 }
 
-/** Re-exported for App and tests that register batch resumers through this module. */
-export { registerBatchResumer };
-
 /** Supplies `ProcessQueuedItemDeps` for replays, registered once by `useQueueProcessing`. */
 let dispatchDepsProvider: (() => ProcessQueuedItemDeps) | null = null;
 
@@ -838,7 +823,6 @@ export function scheduleRetryForError(
 	tabId: string,
 	error: AgentError,
 	opts?: {
-		batch?: boolean;
 		/**
 		 * Replaces the tab's existing retry: ends the prior outage as recovered with this patch
 		 * and starts a fresh outage at attempt 0 in a single write of the retry map.
@@ -846,8 +830,7 @@ export function scheduleRetryForError(
 		freshOutage?: Partial<OutageRecord>;
 	}
 ): boolean {
-	if (!opts?.batch && scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null))
-		return true;
+	if (scheduleContextCompaction(sessionId, tabId, error, opts?.freshOutage ?? null)) return true;
 
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
@@ -863,17 +846,13 @@ function armRetry(
 	tabId: string,
 	error: AgentError,
 	strategy: RetryStrategy,
-	opts?: { batch?: boolean; freshOutage?: Partial<OutageRecord>; delayMs?: number }
+	opts?: { freshOutage?: Partial<OutageRecord>; delayMs?: number }
 ): boolean {
-	const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 	const key = keyFor(sessionId, tabId);
+	const heldSnapshot = snapshots.get(key);
 
-	if (mode === 'resend' && !snapshots.has(key)) {
+	if (!heldSnapshot) {
 		logger.warn('[retry] No prompt snapshot to resend; falling back to modal', undefined, { key });
-		return false;
-	}
-	if (mode === 'batch-resume' && !getBatchResumer()) {
-		logger.warn('[retry] No batch resumer registered; falling back', undefined, { key });
 		return false;
 	}
 
@@ -893,25 +872,23 @@ function armRetry(
 			: computeNextRetryAt(strategy, error, attempt, now);
 
 	clearTimer(key);
-	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
 	const entry: RetryEntry = {
 		sessionId,
 		tabId,
 		key,
 		outageId,
 		strategy,
-		mode,
 		status: 'scheduled',
 		attempt,
 		startedAt,
 		nextRetryAt,
 		lastMessage: error.message,
-		heldItemId: heldSnapshot?.item.id,
+		heldItemId: heldSnapshot.item.id,
 		...(continueAfterSleep && { continueAfterSleep: true }),
 	};
 	setRetry(key, entry);
 
-	if (heldSnapshot) holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
+	holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
 	startProviderWatch(key, sessionId);
 
 	patchOutageRecord(outageId, {
@@ -949,8 +926,7 @@ function armRetry(
 export function scheduleHarnessRulesRetry(
 	sessionId: string,
 	tabId: string,
-	error: AgentError,
-	opts?: { batch?: boolean }
+	error: AgentError
 ): boolean {
 	const existing = getRetry(keyFor(sessionId, tabId));
 	if (existing) {
@@ -958,7 +934,7 @@ export function scheduleHarnessRulesRetry(
 		retryNow(sessionId, tabId);
 		return true;
 	}
-	return armRetry(sessionId, tabId, error, 'availability', { batch: opts?.batch, delayMs: 0 });
+	return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
 }
 
 /**
@@ -1104,18 +1080,11 @@ async function fireRetry(key: string): Promise<void> {
 
 	logger.info('[retry] Re-running failed work', undefined, {
 		key,
-		mode: entry.mode,
 		strategy: entry.strategy,
 		attempt: entry.attempt,
 	});
 
 	try {
-		if (entry.mode === 'batch-resume') {
-			const resumer = getBatchResumer();
-			if (resumer) resumer(entry.sessionId);
-			else removeEntry(key);
-			return;
-		}
 		if (entry.compaction && !entry.compaction.compacted) {
 			const compacted = await compactBeforeResend(key, entry);
 			if (!compacted) return;
@@ -1198,7 +1167,6 @@ function scheduleContextCompaction(
 		key,
 		outageId: generateId(),
 		strategy: 'context-compaction',
-		mode: 'resend',
 		status: 'scheduled',
 		attempt: 0,
 		startedAt: now,

@@ -600,31 +600,6 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		)
 	);
 	ipcMain.handle(
-		'federation:historyUpdate',
-		withIpcErrorLogging(
-			opts('historyUpdate'),
-			async (
-				peerId: unknown,
-				agentId: unknown,
-				entryId: unknown,
-				updates: unknown
-			): Promise<boolean> => {
-				const validated =
-					updates && typeof updates === 'object'
-						? (updates as { validated?: unknown }).validated
-						: undefined;
-				if (typeof validated !== 'boolean') throw new Error('validated must be a boolean');
-				const entry = requireId(entryId, 'entry id');
-				return editHostedHistory(
-					peerId,
-					agentId,
-					(service, peer, agent) => service.historyUpdate(peer, agent, entry, { validated }),
-					(id) => getHistoryManager().updateEntry(id, entry, { validated })
-				);
-			}
-		)
-	);
-	ipcMain.handle(
 		'federation:reconnect',
 		withIpcErrorLogging(
 			opts('reconnect'),

@@ -25,12 +25,11 @@ const retriedWithSerial = new Map<string, number>();
 export function recoverFromHarnessRulesFailure(
 	sessionId: string,
 	tabId: string,
-	error: AgentError,
-	opts?: { batch?: boolean }
+	error: AgentError
 ): boolean {
 	const failure = harnessRulesFailureOf(error.parsedJson);
 	if (!failure) return false;
-	void runRecovery(sessionId, tabId, error, failure.ranWithSerial, opts).catch((err) => {
+	void runRecovery(sessionId, tabId, error, failure.ranWithSerial).catch((err) => {
 		captureException(err, { extra: { context: 'harnessRulesRecovery', code: failure.code } });
 	});
 	return true;
@@ -40,8 +39,7 @@ async function runRecovery(
 	sessionId: string,
 	tabId: string,
 	error: AgentError,
-	ranWithSerial: number | null,
-	opts?: { batch?: boolean }
+	ranWithSerial: number | null
 ): Promise<void> {
 	const { newer, serial } = await window.maestro.harnessRules.recoverFromTuiFailure(ranWithSerial);
 	if (!newer || serial === null) return;
@@ -49,7 +47,7 @@ async function runRecovery(
 	const already = retriedWithSerial.get(key);
 	if (already !== undefined && already >= serial) return;
 	retriedWithSerial.set(key, serial);
-	const armed = scheduleHarnessRulesRetry(sessionId, tabId, error, opts);
+	const armed = scheduleHarnessRulesRetry(sessionId, tabId, error);
 	logger.info(
 		`pack ${serial} applied after a TUI failure; ${armed ? 'retrying the turn once' : 'no turn to retry'}`,
 		'[HarnessRules]',

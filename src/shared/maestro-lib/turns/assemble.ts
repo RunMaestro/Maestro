@@ -22,7 +22,7 @@ import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import { buildSideQuestionPrompt, sideQuestionForkRefusal } from '../../sideQuestion';
 import { substituteTemplateVariables } from '../../templateVariables';
 import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
-import { filterYoloArgs, getContextWindowValue } from '../launch/agent-args';
+import { filterYoloArgs, getContextWindowValue, inheritedSpawnEnv } from '../launch/agent-args';
 import type { AgentLaunchInput } from '../launch/launch-plan';
 import type { SystemPromptDelivery } from '../launch/prompt-delivery';
 import type { AgentConfig } from '../providers/definitions';
@@ -134,6 +134,8 @@ export interface TurnContext {
 	providerConfig: Readonly<Record<string, unknown>>;
 	/** Settings -> Environment (`shellEnvVars`). */
 	globalEnvVars?: Readonly<Record<string, string>>;
+	/** This machine's environment, which a local agent inherits. */
+	processEnv?: Readonly<NodeJS.ProcessEnv>;
 	conductorProfile?: string;
 	prompts: {
 		/** Absent when it could not be loaded: the turn goes without one, as on desktop. */
@@ -381,6 +383,11 @@ export function assembleTurn(
 		sessionCyberAccessProgram: cyberAccessProgram,
 		sessionCustomArgs: agent.customArgs,
 		sessionCustomEnvVars: agent.customEnvVars,
+		inheritedEnv: inheritedSpawnEnv({
+			remote: sshEnabled,
+			globalShellEnvVars: context.globalEnvVars,
+			processEnv: context.processEnv ?? {},
+		}),
 		...(sideQuestion ? { ephemeralFork: true, disableTools: true } : {}),
 	});
 	const placement = applySystemPromptDelivery({

@@ -36,7 +36,7 @@ import type { AgentSshRemoteConfig, ToolType } from '../../types';
 import { createIdleWatchdog, type IdleWatchdog } from '../control/idle-watchdog';
 import type { GroupChatSpawn } from '../groupchat/types';
 import { captureException, logger } from '../host';
-import { applyAgentConfigOverrides, buildAgentArgs } from '../launch/agent-args';
+import { applyAgentConfigOverrides, buildAgentArgs, inheritedSpawnEnv } from '../launch/agent-args';
 import { MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE } from '../launch/interactive-mode';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
@@ -422,6 +422,8 @@ export function createConsultService() {
 			sessionCustomArgs: target.customArgs,
 			sessionCustomEnvVars: target.customEnvVars,
 			sessionCyberAccessProgram: target.cyberAccessProgram,
+			readOnlyMode: !writable,
+			inheritedEnv: inheritedSpawnEnv({ remote: !!target.sshRemoteConfig?.enabled }),
 		});
 
 		const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

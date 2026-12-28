@@ -82,7 +82,6 @@ import type {
 	AgentCreateInput,
 	AgentPatchField,
 	ClientErrorCode,
-	HistoryEntryUpdates,
 	MaestroClient,
 	ProviderInfo,
 	MaestroEvent,
@@ -704,21 +703,6 @@ export class PeerMirrorService {
 		this.forgetHistory(entry, agentId);
 		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
 		return result.value.removed;
-	}
-
-	/** Change one entry of a mirrored agent's History on its host (the History panel's Validate). */
-	async historyUpdate(
-		peer: MirroredPeerAddress,
-		agentId: string,
-		entryId: string,
-		updates: HistoryEntryUpdates
-	): Promise<boolean> {
-		const { entry, client } = this.historyClient(peer);
-		const { peerId } = entry.state;
-		const result = await client.history.update(agentId, entryId, updates);
-		this.forgetHistory(entry, agentId);
-		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
-		return result.value.updated;
 	}
 
 	/**

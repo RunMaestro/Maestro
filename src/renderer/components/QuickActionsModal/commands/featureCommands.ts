@@ -219,7 +219,7 @@ export function buildFeatureCommands({
 	// command hunted for by name has to be findable. The review says when it is empty.
 	commands.push({
 		id: 'sendAllDrafts',
-		label: 'Send All Draft Messages',
+		label: 'Review All Draft Messages',
 		shortcut: shortcuts.sendAllDrafts,
 		subtext: 'Review, edit, send or delete unsent drafts across agents',
 		action: () => {

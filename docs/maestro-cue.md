@@ -340,7 +340,7 @@ Cue is configured via a `.maestro/cue.yaml` file placed inside the `.maestro/` d
 
 ## Event Types
 
-Cue supports fifteen event types that trigger subscriptions:
+Cue supports seventeen event types that trigger subscriptions:
 
 | Event Type            | Trigger                                  | Key Fields                               |
 | --------------------- | ---------------------------------------- | ---------------------------------------- |
@@ -358,6 +358,8 @@ Cue supports fifteen event types that trigger subscriptions:
 | `cli.trigger`         | Manual trigger via `maestro-cli`         | -                                        |
 | `presence.return`     | You come back to the machine             | `away_minutes`, `settle_minutes`         |
 | `presence.leave`      | You step away from the machine           | `away_minutes`                           |
+| `system.wake`         | This computer wakes from sleep           | `min_sleep_minutes`                      |
+| `agent.idle`          | The agent has nothing left to do         | `idle_minutes`                           |
 | `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                                |
 
 See [Event Types](./maestro-cue-events) for detailed documentation and examples for each type.

@@ -48,6 +48,8 @@ export type CueEventType =
 	| 'cli.trigger'
 	| 'presence.return'
 	| 'presence.leave'
+	| 'system.wake'
+	| 'agent.idle'
 	| 'webhook.received'
 	| 'plugin.event';
 
@@ -67,6 +69,8 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'cli.trigger',
 	'presence.return',
 	'presence.leave',
+	'system.wake',
+	'agent.idle',
 	'webhook.received',
 	'plugin.event',
 ];
@@ -153,6 +157,12 @@ export function parseCueAutoRunCompletion(raw: unknown): CueAutoRunCompletion | 
 			: {}),
 	};
 }
+
+/** Default `min_sleep_minutes` for `system.wake` subscriptions that omit it. */
+export const DEFAULT_WAKE_SLEEP_MINUTES = 1;
+
+/** Default `idle_minutes` for `agent.idle` subscriptions that omit it. */
+export const DEFAULT_IDLE_MINUTES = 1;
 
 /**
  * Per-subscription config for `webhook.received` triggers.
@@ -433,6 +443,14 @@ export interface CueSubscription {
 	 *  unlock-glance-lock does not fire and bursty return activity collapses
 	 *  into one event. Minutes, >= 0. */
 	settle_minutes?: number;
+	/** `system.wake` only: the shortest sleep that fires, so closing the lid for
+	 *  a moment does not. Minutes, >= 1. Defaults to
+	 *  {@link DEFAULT_WAKE_SLEEP_MINUTES}. */
+	min_sleep_minutes?: number;
+	/** `agent.idle` only: how long the owning agent must have had nothing running
+	 *  and nothing waiting. Minutes, >= 1. Defaults to
+	 *  {@link DEFAULT_IDLE_MINUTES}. */
+	idle_minutes?: number;
 	/** Toast notification config for `action: 'notify'` subscriptions.
 	 *  Required when `action === 'notify'`. See {@link CueNotifyConfig}. */
 	notify?: CueNotifyConfig;
