@@ -80,6 +80,7 @@ import type { HistoryEntryInput } from '../agent/useAgentSessionManagement';
 import type { AgentSpawnResult } from '../agent/useAgentExecution';
 import { logger } from '../../utils/logger';
 import { getClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ============================================================================
 // Dependencies interface
@@ -1231,7 +1232,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			}
 			const aiPid = 0;
 
-			const wizardSshRemoteId = sessionSshRemoteConfig?.remoteId || undefined;
+			const wizardSshRemoteId = getSessionSshRemoteId({ sessionSshRemoteConfig });
 			const isGitRepo = await gitService.isRepo(directoryPath, wizardSshRemoteId);
 			let gitBranches: string[] | undefined;
 			let gitTags: string[] | undefined;

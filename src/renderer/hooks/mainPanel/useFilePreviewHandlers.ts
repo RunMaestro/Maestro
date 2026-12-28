@@ -3,6 +3,7 @@ import type { Session, FilePreviewTab } from '../../types';
 import { updateFileTab } from '../../stores/sessionStore';
 import { getFileTabFileName } from '../../utils/tabHelpers';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 interface UseFilePreviewHandlersParams {
 	activeSession: Session | null;
@@ -64,20 +65,8 @@ export function useFilePreviewHandlers({
 		[activeFileTabId, onFileTabEditModeChange]
 	);
 
-	// Memoize sshRemoteId to prevent object recreation - defined early so save handler can use it
-	const filePreviewSshRemoteId = useMemo(
-		() =>
-			activeSession?.sshRemoteId ||
-			(activeSession?.sessionSshRemoteConfig?.enabled
-				? activeSession.sessionSshRemoteConfig.remoteId
-				: undefined) ||
-			undefined,
-		[
-			activeSession?.sshRemoteId,
-			activeSession?.sessionSshRemoteConfig?.enabled,
-			activeSession?.sessionSshRemoteConfig?.remoteId,
-		]
-	);
+	// Defined early so the save handler can use it
+	const filePreviewSshRemoteId = getSessionSshRemoteId(activeSession);
 
 	const handleFilePreviewSave = useCallback(
 		async (path: string, content: string): Promise<boolean> => {

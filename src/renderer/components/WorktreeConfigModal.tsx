@@ -10,6 +10,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getParentDir } from '../../shared/formatters';
 import { openUrl } from '../utils/openUrl';
 import { ResizeHandles } from './ui/ResizeHandles';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 interface WorktreeConfigModalProps {
 	isOpen: boolean;
@@ -70,7 +71,7 @@ export function WorktreeConfigModal({
 	// SSH remote awareness - check both runtime sshRemoteId and configured sessionSshRemoteConfig
 	// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
 	// we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 	const isRemoteSession = !!sshRemoteId;
 
 	// Register with layer stack for Escape handling

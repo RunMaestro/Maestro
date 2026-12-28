@@ -43,6 +43,7 @@ import { ExecutionQueueBrowser } from '../ExecutionQueueBrowser';
 import { BatchRunnerModal } from '../BatchRunnerModal';
 import { AutoRunSetupModal } from '../AutoRun/AutoRunSetupModal';
 import { LightboxModal } from '../LightboxModal';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // Lazy-loaded heavy modals (rarely used, loaded on-demand)
 const GitDiffViewer = lazy(() =>
@@ -770,13 +771,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseGitLog}
 						onOpenFile={onOpenGitFile}
 						sshRemoteId={
-							gitLogTarget
-								? gitLogTarget.sshRemoteId
-								: activeSession?.sshRemoteId ||
-									(activeSession?.sessionSshRemoteConfig?.enabled
-										? activeSession.sessionSshRemoteConfig.remoteId
-										: undefined) ||
-									undefined
+							gitLogTarget ? gitLogTarget.sshRemoteId : getSessionSshRemoteId(activeSession)
 						}
 					/>
 				</Suspense>
@@ -790,13 +785,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					onFolderSelected={onAutoRunFolderSelected}
 					currentFolder={activeSession?.autoRunFolderPath}
 					sessionName={activeSession?.name}
-					sshRemoteId={
-						activeSession?.sshRemoteId ||
-						(activeSession?.sessionSshRemoteConfig?.enabled
-							? activeSession.sessionSshRemoteConfig.remoteId
-							: undefined) ||
-						undefined
-					}
+					sshRemoteId={getSessionSshRemoteId(activeSession)}
 					sshRemoteHost={activeSession?.sshRemote?.host}
 				/>
 			)}

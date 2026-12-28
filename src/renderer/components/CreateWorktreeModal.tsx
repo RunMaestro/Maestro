@@ -10,6 +10,7 @@ import { openUrl } from '../utils/openUrl';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
 import { gitService } from '../services/git';
 import { captureException } from '../utils/sentry';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 interface CreateWorktreeModalProps {
 	isOpen: boolean;
@@ -54,7 +55,7 @@ export function CreateWorktreeModal({
 	// Input ref for auto-focus
 	const inputRef = useRef<HTMLInputElement>(null);
 
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 
 	// Check gh CLI status and reset state on open
 	useEffect(() => {

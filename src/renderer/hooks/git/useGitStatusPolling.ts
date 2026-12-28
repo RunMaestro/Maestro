@@ -4,6 +4,7 @@ import { gitService } from '../../services/git';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /**
  * Extended git status data for a session.
@@ -183,8 +184,7 @@ async function detectGitRepoTransitions(sessions: Session[]): Promise<void> {
 	const results = await Promise.allSettled(
 		sessions.map(async (session) => {
 			const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 
 			const isRepo = await gitService.isRepo(cwd, sshRemoteId);
 			if (!isRepo) return;
@@ -367,8 +367,7 @@ export function useGitStatusPolling(
 						// Get SSH remote ID from session for remote git operations
 						// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
 						// we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
-						const sshRemoteId =
-							session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+						const sshRemoteId = getSessionSshRemoteId(session);
 						const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
 
 						// For non-active sessions, just get basic status (file count)

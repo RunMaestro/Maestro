@@ -6,6 +6,7 @@
  * - Clearing stale git status data when no git repos remain
  * - Polling when the document is hidden and pauseWhenHidden is disabled
  * - Demoting a session whose directory stopped being a git repo
+ * - Polling the local machine, not a saved remote, when SSH is switched off
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -279,6 +280,45 @@ describe('useGitStatusPolling', () => {
 			// Exactly one queued pass for both refreshes, nothing for the dropped ticks.
 			expect(callsWhenSettled).toBe(2);
 		});
+	});
+
+	describe('which host a poll goes to', () => {
+		const pollOnce = async (overrides: Partial<Session>) => {
+			vi.mocked(gitService.getStatus).mockResolvedValue({ files: [], branch: 'main' });
+			vi.mocked(gitService.isRepo).mockResolvedValue(false);
+			const session = createMockSession({ id: 'agent', cwd: '/repo', ...overrides });
+			renderHook(() => useGitStatusPolling([session]));
+			const probe = session.isGitRepo ? gitService.getStatus : gitService.isRepo;
+			await waitFor(() => expect(probe).toHaveBeenCalled());
+			return vi.mocked(probe).mock.calls[0];
+		};
+		const sshOff = { enabled: false, remoteId: 'saved-remote' };
+		const sshOn = { enabled: true, remoteId: 'saved-remote' };
+
+		for (const isGitRepo of [true, false]) {
+			const kind = isGitRepo ? 'git agent' : 'non-git agent';
+
+			it(`polls a ${kind} locally when SSH is off but a remote is still saved`, async () => {
+				expect(await pollOnce({ isGitRepo, sessionSshRemoteConfig: sshOff })).toEqual([
+					'/repo',
+					undefined,
+				]);
+			});
+
+			it(`polls a ${kind} on its remote when SSH is on`, async () => {
+				expect(await pollOnce({ isGitRepo, sessionSshRemoteConfig: sshOn })).toEqual([
+					'/repo',
+					'saved-remote',
+				]);
+			});
+
+			it(`polls a ${kind} on its remote when only sshRemoteId is set`, async () => {
+				expect(await pollOnce({ isGitRepo, sshRemoteId: 'live-remote' })).toEqual([
+					'/repo',
+					'live-remote',
+				]);
+			});
+		}
 	});
 
 	describe('when a git agent stops being a repo', () => {

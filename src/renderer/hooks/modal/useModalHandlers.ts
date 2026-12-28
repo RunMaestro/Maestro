@@ -40,6 +40,7 @@ import { quitApp } from '../../services/appQuit';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1005,12 +1006,7 @@ export function useModalHandlers(
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
 				: activeSession.cwd;
-		const sshRemoteId =
-			activeSession.sshRemoteId ||
-			(activeSession.sessionSshRemoteConfig?.enabled
-				? activeSession.sessionSshRemoteConfig.remoteId
-				: undefined) ||
-			undefined;
+		const sshRemoteId = getSessionSshRemoteId(activeSession);
 		const diff = await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 		if (diff.diff) {

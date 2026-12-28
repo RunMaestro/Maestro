@@ -65,6 +65,7 @@ import {
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /**
  * True when `autorun:listDocs` failed because the folder itself is missing,
@@ -277,8 +278,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			else store.openMedia(request);
 			return;
 		}
-		const sshRemoteId =
-			session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+		const sshRemoteId = getSessionSshRemoteId(session);
 		// Three distinct outcomes, because `--no-switch` and `--background` are
 		// different asks and both have to keep working:
 		//
@@ -689,8 +689,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 
 			let listResult: {
 				success: boolean;
@@ -1194,8 +1193,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				window.maestro.process.sendRemoteGetAutoRunDocsResponse(responseChannel, []);
 				return;
 			}
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			const listResult = await window.maestro.autorun.listDocs(
 				session.autoRunFolderPath,
 				sshRemoteId
@@ -1255,8 +1253,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				window.maestro.process.sendRemoteGetAutoRunDocContentResponse(responseChannel, '');
 				return;
 			}
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			const contentResult = await window.maestro.autorun.readDoc(
 				session.autoRunFolderPath,
 				filename,
@@ -1279,8 +1276,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				window.maestro.process.sendRemoteSaveAutoRunDocResponse(responseChannel, false);
 				return;
 			}
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 			const writeResult = await window.maestro.autorun.writeDoc(
 				session.autoRunFolderPath,
 				filename,
@@ -1314,8 +1310,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				window.maestro.process.sendRemoteResetAutoRunDocTasksResponse(responseChannel, false);
 				return;
 			}
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(session);
 
 			const readResult = await window.maestro.autorun.readDoc(
 				session.autoRunFolderPath,

@@ -28,6 +28,7 @@ import {
 	DEFAULT_SSH_REDUCE_ENTRY_CAP_FRACTION,
 	FILE_EXPLORER_MIN_ENTRIES,
 } from '../../stores/settingsStore';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /**
  * Retry delay for file tree errors (20 seconds).
@@ -85,23 +86,9 @@ interface SshContextOptions {
 /**
  * Extract SSH context from session for remote file operations.
  * Returns undefined if no SSH remote is configured.
- *
- * Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
- * we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
  */
 function getSshContext(session: Session, options?: SshContextOptions): SshContext | undefined {
-	// First check if there's a spawned sshRemoteId (set by agent spawn)
-	let sshRemoteId: string | undefined = session.sshRemoteId;
-
-	// Fall back to sessionSshRemoteConfig if enabled and has a valid remoteId
-	// Note: remoteId can be `null` per the type definition, so we explicitly check for truthiness
-	if (
-		!sshRemoteId &&
-		session.sessionSshRemoteConfig?.enabled &&
-		session.sessionSshRemoteConfig?.remoteId
-	) {
-		sshRemoteId = session.sessionSshRemoteConfig.remoteId;
-	}
+	const sshRemoteId = getSessionSshRemoteId(session);
 
 	logger.debug('getSshContext: session.sshRemoteId', 'FileTreeManagement', {
 		sshRemoteId: session.sshRemoteId,

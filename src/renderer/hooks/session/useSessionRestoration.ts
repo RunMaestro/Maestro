@@ -49,6 +49,7 @@ import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
 } from '../../../shared/deferredSessionContent';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 const CONNECTION_RECONCILE_RETRY_MS = 1000;
 
@@ -573,12 +574,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// at 0 until the user sends their first message.
 
 			// Get SSH remote ID for remote git operations
-			const sshRemoteId =
-				correctedSession.sshRemoteId ||
-				(correctedSession.sessionSshRemoteConfig?.enabled
-					? correctedSession.sessionSshRemoteConfig.remoteId
-					: undefined) ||
-				undefined;
+			const sshRemoteId = getSessionSshRemoteId(correctedSession);
 
 			const isRemoteSession = !!sshRemoteId;
 
@@ -878,12 +874,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					// Background tasks: agent validation + SSH git info.
 					// These run after splash hides so they never block startup.
 					for (const session of restoredSessions) {
-						const sshRemoteId =
-							session.sshRemoteId ||
-							(session.sessionSshRemoteConfig?.enabled
-								? session.sessionSshRemoteConfig.remoteId
-								: undefined) ||
-							undefined;
+						const sshRemoteId = getSessionSshRemoteId(session);
 
 						// Validate agent availability in background (SSH-aware)
 						validateAgentInBackground(session.id, session.toolType, sshRemoteId);

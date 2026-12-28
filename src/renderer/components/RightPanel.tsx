@@ -64,6 +64,7 @@ import {
 	useIsMirroredBatchRun,
 } from '../hooks/batch/useAutoRunStateMirror';
 import type { FileLinkClickOptions } from '../utils/fileLinks/clickOptions';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
@@ -468,7 +469,7 @@ export const RightPanel = memo(
 		const autoRunSharedProps = {
 			theme,
 			sessionId: session.id,
-			sshRemoteId: session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined,
+			sshRemoteId: getSessionSshRemoteId(session),
 			folderPath: session.autoRunFolderPath || null,
 			selectedFile: session.autoRunSelectedFile || null,
 			documentList: autoRunDocumentList,

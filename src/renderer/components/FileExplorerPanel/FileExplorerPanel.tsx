@@ -61,6 +61,7 @@ import { useFileOperations } from './hooks/useFileOperations';
 import { useDragToMove } from './hooks/useDragToMove';
 import { useOsFileDragOut } from './hooks/useOsFileDragOut';
 import { useFileContextMenu } from './hooks/useFileContextMenu';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 /** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
 export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
@@ -201,7 +202,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to
 	// sessionSshRemoteConfig (set before spawn). Ensures file ops work for both
 	// AI and terminal-only SSH sessions.
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const sshRemoteId = getSessionSshRemoteId(session);
 
 	// Get current auto-refresh interval (180s default for unmigrated sessions)
 	const autoRefreshInterval = session.fileTreeAutoRefreshInterval ?? 180;

@@ -15,6 +15,7 @@ import { useSessionStore, selectActiveSession } from '../../stores/sessionStore'
 import { useBatchStore } from '../../stores/batchStore';
 import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
 import type { AutoRunTreeNode } from './useAutoRunHandlers';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ============================================================================
 // Return type
@@ -127,7 +128,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const autoRunSelectedFile = useSessionStore((s) => selectActiveSession(s)?.autoRunSelectedFile);
 	const autoRunSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session?.sshRemoteId || session?.sessionSshRemoteConfig?.remoteId || undefined;
+		return getSessionSshRemoteId(session);
 	});
 
 	// --- Store actions (stable via getState) ---

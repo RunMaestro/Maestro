@@ -51,6 +51,7 @@ import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchCont
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { BatchCompleteInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
+import { getSessionSshRemoteId } from '../../../utils/sessionHelpers';
 
 type UpdateBatchStateFn = (
 	sessionId: string,
@@ -752,8 +753,7 @@ export function useGoalRunner({
 				// failed commit (missing git identity, failing hooks) is logged but never
 				// aborts the run. SSH sessions commit on the remote host.
 				if (session.isGitRepo) {
-					const sshRemoteId =
-						session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+					const sshRemoteId = getSessionSshRemoteId(session);
 					const commitRationale = markers.rationale?.trim();
 					const commitMessage = `Maestro Auto Run (goal) iteration ${iteration} - ${
 						commitRationale || `progress ${displayProgress}%`

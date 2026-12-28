@@ -29,6 +29,7 @@ import { getBasename } from '../../../shared/formatters';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
 import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
+import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
 
 // ============================================================================
 // Dependencies interface
@@ -155,8 +156,7 @@ export function useFileExplorerEffects(
 			const filename = getBasename(fullPath);
 
 			// Get SSH remote ID
-			const sshRemoteId =
-				currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.remoteId || undefined;
+			const sshRemoteId = getSessionSshRemoteId(currentSession);
 
 			// Check if file should be opened externally (PDF, etc.)
 			if (!sshRemoteId && shouldOpenExternally(filename)) {

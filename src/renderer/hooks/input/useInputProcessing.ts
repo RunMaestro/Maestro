@@ -55,6 +55,7 @@ import {
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
+import { getSessionSshRemoteId, isSessionRemote } from '../../utils/sessionHelpers';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -1257,8 +1258,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Track shell CWD changes when in terminal mode
 			// For SSH sessions, use remoteCwd; for local sessions, use shellCwd
 			// Check both sshRemoteId (set after spawn) and sessionSshRemoteConfig.enabled (set before spawn)
-			const isRemoteSession =
-				!!activeSession.sshRemoteId || !!activeSession.sessionSshRemoteConfig?.enabled;
+			const isRemoteSession = isSessionRemote(activeSession);
 			let newShellCwd = activeSession.shellCwd || activeSession.cwd;
 			let newRemoteCwd = activeSession.remoteCwd;
 			let cwdChanged = false;
@@ -1337,10 +1337,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// Verify the directory exists before updating CWD
 					// Pass SSH remote ID for remote sessions - use sessionSshRemoteConfig.remoteId as fallback
 					// because sshRemoteId is only set after AI agent spawns, not for terminal-only SSH sessions
-					const sshIdForVerify =
-						activeSession.sshRemoteId ||
-						activeSession.sessionSshRemoteConfig?.remoteId ||
-						undefined;
+					const sshIdForVerify = getSessionSshRemoteId(activeSession);
 					try {
 						await window.maestro.fs.readDir(candidatePath, sshIdForVerify);
 						// Directory exists, update the appropriate CWD
@@ -1455,10 +1452,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				(async () => {
 					const cwdToCheck = remoteCwdChanged && newRemoteCwd ? newRemoteCwd : newShellCwd;
 					// Use sessionSshRemoteConfig.remoteId as fallback for terminal-only SSH sessions
-					const sshIdForGit =
-						activeSession.sshRemoteId ||
-						activeSession.sessionSshRemoteConfig?.remoteId ||
-						undefined;
+					const sshIdForGit = getSessionSshRemoteId(activeSession);
 					const isGitRepo = await gitService.isRepo(cwdToCheck, sshIdForGit);
 					updateSessionWith(resolvedSessionId, (s) => ({ ...s, isGitRepo }));
 				})();
@@ -1769,8 +1763,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// This spawns a fresh shell with -l -c to run the command, ensuring aliases work
 				// When SSH is enabled for the session, the command runs on the remote host
 				// For SSH sessions, use remoteCwd (updated by cd commands); for local, use shellCwd
-				const isRemote =
-					!!activeSession.sshRemoteId || !!activeSession.sessionSshRemoteConfig?.enabled;
+				const isRemote = isSessionRemote(activeSession);
 				const commandCwd = isRemote
 					? activeSession.remoteCwd ||
 						activeSession.sessionSshRemoteConfig?.workingDirOverride ||

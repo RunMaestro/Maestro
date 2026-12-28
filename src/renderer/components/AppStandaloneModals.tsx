@@ -48,6 +48,7 @@ import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
 import { resolveFileReference } from '../utils/fileLinks/resolve';
 import { getBasename } from '../../shared/formatters';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 // Lazy-loaded components (rarely-used heavy modals)
 const SettingsModal = lazy(() =>
@@ -403,11 +404,7 @@ function AppStandaloneModalsInner({
 						onClose={() => setMarketplaceModalOpen(false)}
 						autoRunFolderPath={activeSession.autoRunFolderPath}
 						sessionId={activeSession.id}
-						sshRemoteId={
-							activeSession.sshRemoteId ||
-							activeSession.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={getSessionSshRemoteId(activeSession)}
 						onImportComplete={onMarketplaceImportComplete}
 					/>
 				</Suspense>
@@ -611,10 +608,7 @@ function AppStandaloneModalsInner({
 							const filename = filePath.split('/').pop() || filePath;
 							// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
 							// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-							const sshRemoteId =
-								activeSession?.sshRemoteId ||
-								activeSession?.sessionSshRemoteConfig?.remoteId ||
-								undefined;
+							const sshRemoteId = getSessionSshRemoteId(activeSession);
 							try {
 								// Fetch content and stat in parallel for efficiency
 								const [content, stat] = await Promise.all([
@@ -666,11 +660,7 @@ function AppStandaloneModalsInner({
 						}}
 						// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
 						// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-						sshRemoteId={
-							activeSession?.sshRemoteId ||
-							activeSession?.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={getSessionSshRemoteId(activeSession)}
 					/>
 				</Suspense>
 			)}

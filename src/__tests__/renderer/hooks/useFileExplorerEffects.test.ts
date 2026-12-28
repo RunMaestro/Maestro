@@ -1162,6 +1162,32 @@ describe('useFileExplorerEffects', () => {
 			);
 		});
 
+		it('reads the file locally when SSH is off but a remote is still saved', async () => {
+			const useFileExplorerEffects = await loadHook();
+			const { shouldOpenExternally } = await import('../../../renderer/utils/fileExplorer');
+			vi.mocked(shouldOpenExternally).mockReturnValue(false);
+
+			const session = createMockSession({
+				sessionSshRemoteConfig: { enabled: false, remoteId: 'saved-remote' },
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const deps = createDeps({
+				sessionsRef: { current: [session] },
+				activeSessionIdRef: { current: 'session-1' },
+			});
+			const { result } = renderHook(() => useFileExplorerEffects(deps));
+
+			await act(async () => {
+				await result.current.handleMainPanelFileClick('src/index.ts');
+			});
+
+			expect((window as any).maestro.fs.readFile).toHaveBeenCalledWith(
+				'/test/project/src/index.ts',
+				undefined
+			);
+		});
+
 		it('reads SSH remote ID from sessionSshRemoteConfig when sshRemoteId is not set', async () => {
 			const useFileExplorerEffects = await loadHook();
 			const { shouldOpenExternally } = await import('../../../renderer/utils/fileExplorer');
