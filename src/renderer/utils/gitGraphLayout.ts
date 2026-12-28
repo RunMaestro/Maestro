@@ -237,6 +237,10 @@ const GRAPH_EXTRA_WIDTH = 20;
 // graph scrolls sideways instead of cutting every message to a few letters.
 const MIN_MESSAGE_WIDTH = 240;
 
+// Longer than any pane can show. Git puts no limit on a subject, and one of many
+// megabytes would otherwise be measured and drawn for every commit that has it.
+const MAX_SUBJECT_CHARS = 1000;
+
 /**
  * How wide a commit message may be drawn so the graph ends at the pane's edge.
  * `messageX` is where @gitgraph placed the message, after the lanes and any
@@ -266,8 +270,9 @@ export interface BuildGitGraphCoreOptions<TNode> {
 	 */
 	renderDot?: (commit: GitGraphDotInfo) => TNode;
 	/**
-	 * Draw a commit's message. The core carries the FULL subject and knows nothing
-	 * about the pane, so the view cuts each message to the room it has right now.
+	 * Draw a commit's message. The core carries the subject uncut (up to a safety
+	 * cap) and knows nothing about the pane, so the view cuts each message to
+	 * the room it has right now.
 	 */
 	renderMessage?: (commit: GitGraphMessageInfo) => TNode;
 }
@@ -310,7 +315,7 @@ export function buildGitGraphCore<TNode = SVGElement>(
 		// keeps the hash off the rendered label.
 		const commitOptions = {
 			hash: node.hash,
-			subject: node.subject || '(no message)',
+			subject: node.subject.slice(0, MAX_SUBJECT_CHARS) || '(no message)',
 			author: node.author,
 			// The message is the biggest, most readable target for a commit, so it
 			// selects the same commit the dot does. Without this only the 5px dot is
