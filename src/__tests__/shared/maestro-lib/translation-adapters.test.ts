@@ -760,6 +760,27 @@ describe('Grok native reader, projection and staging', () => {
 		expect(unknown.limitations).toContainEqual(
 			expect.objectContaining({ code: 'unsupported-direction', severity: 'block' })
 		);
+		// Extractors report per record: a long transcript must not make the plan's list as long.
+		const perRecord = (count: number) => ({
+			...claude,
+			limitations: Array.from({ length: count }, (_, i) => ({
+				code: 'opaque-runtime-state',
+				severity: 'warning' as const,
+				tabId: 'tab',
+				message: `Opaque content at line:${i} is archived.`,
+			})),
+		});
+		const opaque = (count: number) =>
+			plan(grok, [perRecord(count)]).limitations.filter((l) => l.code === 'opaque-runtime-state');
+		expect(opaque(5)).toHaveLength(5);
+		expect(opaque(5000)).toEqual([
+			{
+				code: 'opaque-runtime-state',
+				severity: 'warning',
+				tabId: 'tab',
+				message: '5,000 like this, the first: Opaque content at line:0 is archived.',
+			},
+		]);
 		// Grok to Grok on another account has no declared contract.
 		const sameProvider = plan({ ...grok, accountRoot: '/isolated/grok-b' }, [claude], grok);
 		expect(sameProvider.limitations).toContainEqual(

@@ -1,5 +1,6 @@
 import { generateUUID } from '../../uuid';
 import { canonicalJson } from '../../canonicalJson';
+import { formatCount } from '../../formatters';
 import { translationHash } from './identity';
 import { encodeGrokCwdDirname } from './native-records';
 import type {
@@ -13,6 +14,35 @@ import type {
 	TranslationArtifact,
 	PortableRecord,
 } from './types';
+
+/** How many limitations of one kind a plan lists one by one before it states their number instead. */
+const MAX_LISTED_PER_LIMITATION = 5;
+
+/**
+ * The limitations a plan carries: each distinct one once, and a kind that repeats past the cap as
+ * one entry with its count and first example. Extractors report per native record, so a long
+ * transcript yields thousands, and a plan's list is drawn on cards, printed by the CLI and stored
+ * with the agent. Every plan passes here, so no reader has to bound the list itself.
+ */
+function boundedLimitations(
+	limitations: readonly TranslationLimitation[]
+): TranslationLimitation[] {
+	const distinct = new Map(limitations.map((l) => [canonicalJson(l), l])).values();
+	const kinds = new Map<string, TranslationLimitation[]>();
+	for (const limitation of distinct) {
+		const key = canonicalJson([limitation.severity, limitation.code, limitation.tabId ?? null]);
+		const kind = kinds.get(key);
+		if (kind) kind.push(limitation);
+		else kinds.set(key, [limitation]);
+	}
+	return [...kinds.values()].flatMap((kind) => {
+		if (kind.length <= MAX_LISTED_PER_LIMITATION) return kind;
+		const { artifactId: _first, ...shared } = kind[0];
+		return [
+			{ ...shared, message: `${formatCount(kind.length)} like this, the first: ${shared.message}` },
+		];
+	});
+}
 
 /** Records a native stage writes: user and assistant rows, never sidechains. */
 function isProjectedRecord(record: PortableRecord): boolean {
@@ -243,7 +273,7 @@ export function planTranslation(options: {
 				message: `${source.provider} -> ${destination.provider} native resume and repeated round-trip continuity have not been verified.`,
 			});
 	}
-	const unique = [...new Map(limitations.map((l) => [canonicalJson(l), l])).values()];
+	const unique = boundedLimitations(limitations);
 	const artifacts = [...conversations.flatMap((c) => c.artifacts), ...(options.resources ?? [])];
 	return {
 		schemaVersion: 1,
