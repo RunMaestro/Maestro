@@ -1776,7 +1776,10 @@ async function handleProcessSpawnImpl(
 		onAcpSession:
 			config.toolType === 'acp' && migrationAgent
 				? (initializeResult, observed) => {
-						recordAcpCapabilities(migrationAgent, initializeResult, observed, sshRemoteUsed?.id);
+						// The modes would offer Read-Only, and no turn sets that mode yet. Record them
+						// once a read-only turn sets the mode and refuses to run without it.
+						const { modes: _notEnforced, ...enforced } = observed;
+						recordAcpCapabilities(migrationAgent, initializeResult, enforced, sshRemoteUsed?.id);
 					}
 				: undefined,
 		effort: config.sessionCustomEffort,

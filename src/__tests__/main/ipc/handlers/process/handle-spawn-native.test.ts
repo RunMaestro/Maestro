@@ -8,6 +8,7 @@ import {
 	handleProcessSpawn,
 	cancelPendingDesktopSpawns,
 } from '../../../../../main/ipc/handlers/process/handle-spawn';
+import { ACP_PRESETS } from '../../../../../shared/acp/presets';
 import { getAcpCapabilityRecord } from '../../../../../main/agents/acp-capabilities';
 import { capabilitySnapshots } from '../../../../../main/agents/capability-snapshot';
 import type { SpawnProcessConfig } from '../../../../../main/ipc/handlers/process/spawn-types';
@@ -249,6 +250,24 @@ describe('host caller identity spawn wiring with plugins off', () => {
 			supportsResume: true,
 			supportsSlashCommands: true,
 			supportsCostTracking: false,
+		});
+	});
+
+	it('does not offer Read-Only for a mode that no turn sets yet', async () => {
+		capabilitySnapshots.__resetForTests();
+		const preset = ACP_PRESETS.find((candidate) => candidate.readOnlyModeId)!;
+		const saved = { customPath: '/usr/local/bin/agent', acpPresetId: preset.id };
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true, storedFields: saved }
+		);
+		config?.onAcpSession?.({}, { usage: true, modes: [preset.readOnlyModeId!] });
+
+		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
+			supportsUsageStats: true,
+			supportsReadOnlyMode: false,
 		});
 	});
 
