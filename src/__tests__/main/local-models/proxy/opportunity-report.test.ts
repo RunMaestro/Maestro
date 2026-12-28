@@ -36,8 +36,12 @@ vi.mock('../../../../main/local-models/task-notices', () => ({
 const requestStats = vi.hoisted(() => ({
 	recordTokenProxyRequest: vi.fn(),
 	readTokenProxyUsage: vi.fn(() => ({ usage: null, recentCompressions: [] as unknown[] })),
+	readRecordedConversation: vi.fn(() => ({ seen: false, arm: null })),
 }));
 vi.mock('../../../../main/local-models/proxy/request-stats', () => requestStats);
+vi.mock('../../../../main/stores/getters', () => ({
+	getSettingsStore: () => ({ get: () => undefined }),
+}));
 
 import {
 	configureTokenProxy,

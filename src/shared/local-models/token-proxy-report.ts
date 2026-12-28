@@ -87,7 +87,7 @@ export const TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE =
 
 /** Said wherever a saving is shown: money and answer quality have no basis here. */
 export const TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE =
-	'Net dollar saving and answer quality: not evaluated. No counterfactual, quality check or dollar basis exists, so the estimates are not turned into money or into a claim about answers.';
+	'Net dollar saving and answer quality: not evaluated. These figures have no counterfactual, quality check or dollar basis, so the estimates are not turned into money or into a claim about answers. The holdout test measures the difference in provider usage.';
 
 /**
  * Said under the days of a range: a day is a local calendar day with a request,

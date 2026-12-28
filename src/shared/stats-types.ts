@@ -9,6 +9,7 @@ import type {
 	TokenProxyRequestMode,
 	TokenProxySkipReason,
 } from './local-models/token-proxy';
+import type { ProxyHoldoutArm, ProxyHoldoutResult } from './local-models/token-proxy-holdout';
 import type { DurationPercentiles } from './percentiles';
 import type { ModelTier } from './tierLevels';
 import type { PromptCadence } from './promptCadence';
@@ -782,7 +783,7 @@ export interface ProxyRequest {
 	/** Blocks shortened for the first time in this request. */
 	newBlocks?: ProxyCompressedBlock[];
 	/**
-	 * Why the body was forwarded unread in `compress` mode, when it was. One of
+	 * Why the body was forwarded as it arrived in `compress` mode, when it was. One of
 	 * `TOKEN_PROXY_SKIP_REASONS` for a row this build wrote. The column stays
 	 * open text, so a value from another build reads as an unrecognized reason.
 	 */
@@ -825,6 +826,18 @@ export interface ProxyRequest {
 	 * number alone.
 	 */
 	providerUsageReportedness?: ProxyProviderReportedness;
+	/**
+	 * A hash of the id the client gave its conversation. Absent when it gave none,
+	 * when the proxy did not read the body, and on a row that predates it.
+	 */
+	conversationKey?: string;
+	/** The conversation's arm in the holdout test. Absent when it is not in the test. */
+	holdoutArm?: ProxyHoldoutArm;
+	/**
+	 * Whether the request held something the compressor shortened, sent or not.
+	 * Present with `holdoutArm`: it is what makes the two arms comparable.
+	 */
+	holdoutTouched?: boolean;
 }
 
 /**
@@ -1090,6 +1103,8 @@ export interface ProxyRequestUsage {
 	byRoute?: ProxyRouteTotals[];
 	/** Absent from an older desktop. */
 	effectiveness?: ProxyEffectiveness;
+	/** The holdout test, one result per route and mode; empty when no conversation is in it. Absent from an older desktop. */
+	holdout?: ProxyHoldoutResult[];
 }
 
 /** One row of the "Recent compressions" list. */
@@ -1143,4 +1158,4 @@ export interface PianolaEvent {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 28;
+export const STATS_DB_VERSION = 29;

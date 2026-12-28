@@ -22,7 +22,8 @@ import type {
 	StatsTimeRange,
 } from '../../shared/stats-types';
 import { getProxyEffectiveness } from './proxy-effectiveness';
-import { ADD_PROXY_REQUEST_TELEMETRY_COLUMNS } from './schema';
+import { getProxyHoldout } from './proxy-holdout';
+import { ADD_PROXY_REQUEST_HOLDOUT_COLUMNS, ADD_PROXY_REQUEST_TELEMETRY_COLUMNS } from './schema';
 import { generateId, getTimeRangeStart, LOG_CONTEXT, StatementCache } from './utils';
 import { logger } from '../utils/logger';
 
@@ -58,17 +59,21 @@ const REQUEST_COLUMNS = [
 ] as const;
 
 /**
- * Migration v24's telemetry columns, named by the schema's own list: a column
+ * The columns of migrations v24 and v29, named by the schema's own lists: a column
  * added there is a column `recordProxyRequest()` must supply, or it does not
  * compile.
  */
-type TelemetryColumn = (typeof ADD_PROXY_REQUEST_TELEMETRY_COLUMNS)[number]['name'];
-type InsertColumn = (typeof REQUEST_COLUMNS)[number] | TelemetryColumn;
+type AddedColumn = (
+	| typeof ADD_PROXY_REQUEST_TELEMETRY_COLUMNS
+	| typeof ADD_PROXY_REQUEST_HOLDOUT_COLUMNS
+)[number]['name'];
+type InsertColumn = (typeof REQUEST_COLUMNS)[number] | AddedColumn;
 
 /** Every column an INSERT fills, in table order. The placeholders are made from it. */
 const INSERT_COLUMNS: readonly InsertColumn[] = [
 	...REQUEST_COLUMNS,
 	...ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.map((column) => column.name),
+	...ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.map((column) => column.name),
 ];
 
 const INSERT_SQL = `
@@ -138,6 +143,9 @@ export function recordProxyRequest(
 		provider_cache_read_reportedness: reportedness?.cacheRead ?? null,
 		provider_cache_write_reportedness: reportedness?.cacheWrite ?? null,
 		provider_output_reportedness: reportedness?.output ?? null,
+		conversation_key: request.conversationKey ?? null,
+		holdout_arm: request.holdoutArm ?? null,
+		holdout_touched: request.holdoutTouched === undefined ? null : Number(request.holdoutTouched),
 	};
 	stmtCache.get(db, INSERT_SQL).run(...INSERT_COLUMNS.map((column) => values[column]));
 	logger.debug(`Recorded proxy request: ${request.route} (${request.mode})`, LOG_CONTEXT);
@@ -232,7 +240,7 @@ const MODE_ORDER: ReadonlyArray<ProxyEffectiveMode | null> = [
 /**
  * What the proxy carried within the time range: in total, per agent, per
  * effective mode, per route, and its effectiveness (blocks, skips, timing, algorithms,
- * provider classes, the days). Tokens and latency cover only the requests whose
+ * provider classes, the days) and the holdout test. Tokens and latency cover only the requests whose
  * body the proxy read: a passthrough request counts as a request and nothing
  * else.
  *
@@ -297,6 +305,7 @@ export function getProxyRequestUsage(
 		byMode,
 		byRoute,
 		effectiveness: getProxyEffectiveness(db, startTime),
+		holdout: getProxyHoldout(db, startTime),
 	};
 }
 

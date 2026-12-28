@@ -90,6 +90,7 @@ import {
 	getRecentProxyCompressions,
 	clearProxyRequestsCache,
 } from './proxy-requests';
+import { findRecordedProxyConversation } from './proxy-holdout';
 import {
 	insertSystemOneDecision,
 	getSystemOneDecisions,
@@ -1252,6 +1253,12 @@ export class StatsDB {
 
 	getProxyRequestUsage(range: StatsTimeRange): ProxyRequestUsage {
 		return getProxyRequestUsage(this.database, range);
+	}
+
+	findRecordedProxyConversation(
+		conversationKey: string
+	): ReturnType<typeof findRecordedProxyConversation> {
+		return findRecordedProxyConversation(this.database, conversationKey);
 	}
 
 	getRecentProxyCompressions(limit: number): ProxyCompressionEntry[] {

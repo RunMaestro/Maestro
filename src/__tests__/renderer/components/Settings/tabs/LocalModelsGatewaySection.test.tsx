@@ -24,6 +24,12 @@ import {
 	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 } from '../../../../../shared/local-models/token-proxy-report';
+import {
+	compareProxyHoldout,
+	TOKEN_PROXY_HOLDOUT_NEEDS_STATS,
+	TOKEN_PROXY_HOLDOUT_WAITING,
+	type ProxyHoldoutResult,
+} from '../../../../../shared/local-models/token-proxy-holdout';
 import { emptyProxyEffectiveness, proxyReport } from '../../../../helpers/proxyTelemetryFixtures';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -104,6 +110,7 @@ beforeEach(() => {
 		shellEnvVars: {},
 		defaultTokenProxyMode: 'off',
 		federationHostedAgents: false,
+		tokenProxyHoldout: false,
 	});
 	// An install that has synced before: the agents follow Off.
 	settingsFile = new Map<string, unknown>([[TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'off']]);
@@ -1102,5 +1109,57 @@ describe('the Maestro proxy usage', () => {
 			'Stored sumsunknown provenance and coverage for each class, over 12 requests with usage: input 4.0K, cache read 120.0K, cache write 0, output 600'
 		);
 		expect(provider).not.toHaveTextContent('Provider counted');
+	});
+});
+
+describe('holdout test', () => {
+	const result = compareProxyHoldout({
+		route: 'anthropic',
+		mode: 'compress',
+		enrolled: { compressed: 3, 'held-out': 2 },
+		conversations: [],
+	});
+
+	function usageWith(holdout: ProxyHoldoutResult[]): TokenProxyReport['usage'] {
+		return {
+			range: 'month',
+			totals: {
+				requests: 0,
+				compressRequests: 0,
+				originalTokens: 0,
+				sentTokens: 0,
+				tokensSaved: 0,
+				avgAddedLatencyMs: 0,
+			},
+			byAgent: [],
+			holdout,
+		} as unknown as TokenProxyReport['usage'];
+	}
+
+	it('turns the setting on, and says what joins it', async () => {
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
+			runningProxy(['a'], { holdout: { on: true, recording: true }, usage: usageWith([]) })
+		);
+		seed(agent({ id: 'a', name: 'Alpha' }));
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		fireEvent.click(screen.getByRole('switch', { name: 'Holdout test' }));
+
+		expect(useSettingsStore.getState().tokenProxyHoldout).toBe(true);
+		expect(await screen.findByText(TOKEN_PROXY_HOLDOUT_WAITING)).toBeInTheDocument();
+	});
+
+	it('warns when nothing can be recorded, and keeps a result in view with the test off', async () => {
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
+			runningProxy(['a'], { holdout: { on: true, recording: false }, usage: usageWith([result]) })
+		);
+		useSettingsStore.setState({ tokenProxyHoldout: true });
+		seed(agent({ id: 'a', name: 'Alpha' }));
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		expect(await screen.findByText(TOKEN_PROXY_HOLDOUT_NEEDS_STATS)).toBeInTheDocument();
+		act(() => useSettingsStore.setState({ tokenProxyHoldout: false }));
+		expect(screen.getByTestId('token-proxy-holdout-result')).toHaveTextContent(/Collecting: 0/);
+		expect(screen.queryByText(TOKEN_PROXY_HOLDOUT_NEEDS_STATS)).not.toBeInTheDocument();
 	});
 });

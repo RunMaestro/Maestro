@@ -125,7 +125,7 @@ async function startProxy(
 	upstreams: Record<string, string>,
 	extra: Pick<
 		TokenProxyServerOptions,
-		'modeFor' | 'compress' | 'backgroundRouteFor' | 'recoveryFor' | 'observe'
+		'modeFor' | 'compress' | 'backgroundRouteFor' | 'recoveryFor' | 'observe' | 'holdoutFor'
 	> = {}
 ): Promise<RunningProxy> {
 	const logs: TokenProxyRequestLog[] = [];
@@ -1111,6 +1111,44 @@ describe('token proxy server, compress mode', () => {
 		});
 		expect(compress).not.toHaveBeenCalled();
 		expect(recoveryFor).not.toHaveBeenCalled();
+	});
+
+	it('sends a held-out conversation whole, and says what it would have shortened', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		const compress = vi.fn(async () => compressResult(shortened, true));
+		let arm: 'held-out' | 'compressed' | null = 'held-out';
+		const observe = vi.fn();
+		const { port, logs } = await startProxy(
+			{ anthropic: upstream.origin },
+			{
+				modeFor: () => 'compress',
+				compress,
+				observe,
+				holdoutFor: () => ({ conversationKey: 'key', arm }),
+			}
+		);
+		const body = Buffer.from(original);
+		const request = { path: '/agent/a/anthropic/v1/messages', headers: jsonHeaders(body), body };
+
+		await send(port, request);
+		expect(upstream.seen[0].body.equals(body)).toBe(true);
+		await vi.waitFor(() => expect(logs).toHaveLength(1), { interval: 5 });
+		expect(logs[0]).toMatchObject({
+			sentBytes: body.length,
+			holdout: { conversationKey: 'key', arm: 'held-out', touched: true },
+			compression: { skipped: 'held-out', changed: false },
+		});
+		expect(logs[0].compression?.sentTokens).toBe(logs[0].compression?.originalTokens);
+		expect(logs[0].compression).not.toHaveProperty('stats');
+		expect(logs[0].compression).not.toHaveProperty('blocks');
+		expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ forwarded: original }));
+
+		// The other arm, and a conversation outside the test, go out shortened.
+		for (arm of ['compressed', null] as const) {
+			await send(port, request);
+			expect(upstream.seen.at(-1)?.body.toString()).toBe(shortened);
+		}
+		expect(compress).toHaveBeenCalledTimes(3);
 	});
 
 	it('forwards original bytes if host capability resolution fails', async () => {

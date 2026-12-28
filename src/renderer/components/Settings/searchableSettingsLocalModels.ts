@@ -644,6 +644,27 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'local-models-proxy-holdout',
+		...inPanel('gateway'),
+		label: 'Holdout test',
+		description:
+			'Find out whether the token proxy pays: half of new conversations go to the provider unshortened, and what the provider counted for each half is compared',
+		keywords: [
+			'holdout',
+			'held out',
+			'a/b test',
+			'experiment',
+			'control group',
+			'compare',
+			'token proxy',
+			'compression',
+			'shortening',
+			'savings',
+			'prompt cache',
+			'provider usage',
+		],
+	},
+	{
 		id: 'local-models-gateway',
 		...inPanel('gateway'),
 		label: 'Gateway',

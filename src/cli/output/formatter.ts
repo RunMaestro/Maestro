@@ -105,6 +105,14 @@ import {
 	TOKEN_PROXY_TREND_NOTE,
 	type ProxyReportLine,
 } from '../../shared/local-models/token-proxy-report';
+import {
+	describeHoldoutResult,
+	TOKEN_PROXY_HOLDOUT_NEEDS_STATS,
+	TOKEN_PROXY_HOLDOUT_NOTE,
+	TOKEN_PROXY_HOLDOUT_SETTING_KEY,
+	TOKEN_PROXY_HOLDOUT_TITLE,
+	TOKEN_PROXY_HOLDOUT_WAITING,
+} from '../../shared/local-models/token-proxy-holdout';
 import type { DurationPercentiles } from '../../shared/percentiles';
 import { peerAccessLabel, type PeerConfigurationReport } from '../../shared/peerAgents';
 import type { AgentFederationReport } from '../services/federation-fields';
@@ -1500,6 +1508,36 @@ export function formatSemanticIndexPage(modelId: string, page: SemanticIndexPage
 	return lines.join('\n');
 }
 
+/**
+ * The holdout test (`models proxy status`): whether it is on, and one result per
+ * provider route and compress mode. An older desktop does not know the test and
+ * prints nothing here.
+ */
+function proxyHoldoutLines({ holdout, usage }: TokenProxyReport): string[] {
+	if (!holdout) return [];
+	const results = usage?.holdout ?? [];
+	const lines = ['', bold(TOKEN_PROXY_HOLDOUT_TITLE)];
+	if (!holdout.on) {
+		lines.push(
+			dim(
+				`  Off. Turn it on with \`maestro-cli settings set ${TOKEN_PROXY_HOLDOUT_SETTING_KEY} true\`.`
+			)
+		);
+	} else if (!holdout.recording) {
+		lines.push(c('yellow', `  ${TOKEN_PROXY_HOLDOUT_NEEDS_STATS}`));
+	} else if (results.length === 0) {
+		lines.push(dim(`  ${TOKEN_PROXY_HOLDOUT_WAITING}`));
+	}
+	for (const result of results) {
+		lines.push(
+			`  ${describeProxyRoute(result.route)}, ${describeProxyMode(result.mode)}`,
+			...proxyReportRows(describeHoldoutResult(result), '    ')
+		);
+	}
+	if (results.length > 0) lines.push(dim(`  ${TOKEN_PROXY_HOLDOUT_NOTE}`));
+	return lines;
+}
+
 /** `Label  text` rows from the shared report lines, the labels padded to one column. */
 function proxyReportRows(lines: ProxyReportLine[], indent = '  '): string[] {
 	const width = Math.max(...lines.map((line) => line.label.length));
@@ -1661,6 +1699,8 @@ export function formatTokenProxyReport(report: TokenProxyReport): string {
 			...proxyEffectivenessLines(report.usage)
 		);
 	}
+
+	lines.push(...proxyHoldoutLines(report));
 
 	if (report.recentCompressions.length > 0) {
 		lines.push('', bold('Recent compressions'));

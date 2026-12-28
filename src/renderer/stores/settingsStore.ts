@@ -710,6 +710,8 @@ const corePersistedSettings = createPersistedSettings({
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
 	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
 	refusalSideStepEnabled: false,
+	/** The token proxy's holdout test (`shared/local-models/token-proxy-holdout.ts`). */
+	tokenProxyHoldout: false,
 	/** How much of the conversation goes with it (`shared/refusalSideStep.ts`). */
 	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
 		sanitize: asRefusalContextMode,

@@ -228,6 +228,8 @@ export interface MaestroSettings {
 	localModelEndpoints: LocalModelEndpoint[];
 	defaultTokenProxyMode: TokenProxyMode;
 	tokenProxyDefaultApplied: TokenProxyMode | null;
+	// The token proxy's holdout test (shared/local-models/token-proxy-holdout.ts)
+	tokenProxyHoldout: boolean;
 	// Where Local Models downloads model files from (a mirror of Hugging Face
 	// for networks that block it). See shared/local-models/download-base.ts.
 	localModelsDownloadBase: string;

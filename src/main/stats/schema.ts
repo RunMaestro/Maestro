@@ -456,8 +456,10 @@ export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
  * `routed_to` (migration v19) is the Local Models target a background request
  * was sent to in place of the provider, and NULL for every other request. The
  * `provider_*_tokens` columns (migration v23) are what the provider counted.
- * The last fourteen columns (migration v24) are the telemetry facts of the
- * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`.
+ * The next fourteen columns (migration v24) are the telemetry facts of the
+ * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`. The last
+ * three (migration v29) are the holdout test's: see
+ * `ADD_PROXY_REQUEST_HOLDOUT_COLUMNS`.
  */
 export const CREATE_PROXY_REQUESTS_SQL = `
   CREATE TABLE IF NOT EXISTS proxy_requests (
@@ -499,7 +501,10 @@ export const CREATE_PROXY_REQUESTS_SQL = `
     provider_input_reportedness TEXT,
     provider_cache_read_reportedness TEXT,
     provider_cache_write_reportedness TEXT,
-    provider_output_reportedness TEXT
+    provider_output_reportedness TEXT,
+    conversation_key TEXT,
+    holdout_arm TEXT,
+    holdout_touched INTEGER
   )
 `;
 
@@ -569,6 +574,29 @@ export const ADD_PROXY_REQUEST_TELEMETRY_COLUMNS = [
 	{ name: 'provider_cache_write_reportedness', type: 'TEXT' },
 	{ name: 'provider_output_reportedness', type: 'TEXT' },
 ] as const;
+
+/**
+ * Migration v29: the conversation a request belongs to and its place in the
+ * holdout test (`src/shared/local-models/token-proxy-holdout.ts`). NULL on every
+ * earlier row, which reads as "not in the test".
+ *
+ *   - `conversation_key` is a hash of the client's conversation id.
+ *   - `holdout_arm` is `compressed` or `held-out`; NULL outside the test.
+ *   - `holdout_touched` is 1 when the request held something to shorten.
+ */
+export const ADD_PROXY_REQUEST_HOLDOUT_COLUMNS = [
+	{ name: 'conversation_key', type: 'TEXT' },
+	{ name: 'holdout_arm', type: 'TEXT' },
+	{ name: 'holdout_touched', type: 'INTEGER' },
+] as const;
+
+/**
+ * Migration v29. Kept apart from the indexes below, which v18 creates: that
+ * migration must stay valid against a table that has no `conversation_key` yet.
+ */
+export const CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_proxy_requests_conversation ON proxy_requests(conversation_key, started_at)
+`;
 
 export const CREATE_PROXY_REQUESTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_proxy_requests_started ON proxy_requests(started_at);

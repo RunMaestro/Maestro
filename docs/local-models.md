@@ -1583,6 +1583,16 @@ Under the table, the **Maestro token proxy** card (with **Refresh**) shows what 
 
 The card reads the usage statistics database: with usage statistics off it says "Usage statistics are not available.", and the proxy records nothing.
 
+**The holdout test: does shortening pay?** "Tokens saved" counts text the proxy removed. It cannot see a prompt cache your provider had to write again, or the extra requests of an agent that went back for what was cut. The **Holdout test** switch in the Gateway section measures that. It is off by default, and it applies to agents on Compress or Compress early.
+
+- **Half of new conversations are held out.** They go to the provider whole; the other half is shortened as usual. Maestro then compares what the provider itself counted for each half: input, cache reads, cache writes and output, weighted by list-price ratios.
+- **A conversation keeps its half until it ends**, also after you turn the test off. Only a conversation that starts while the test is on joins. One you resume from before does not.
+- **Only conversations with something to shorten are compared**, from the first request where that was so. In both halves Maestro does the shortening work, so a request waits equally long.
+- **There is no verdict before 200 compared conversations in each half**, which can take weeks. Then the card shows the difference in cost for each conversation with a 99% range: shortening pays, costs more than it saves, or shows no clear difference. Each provider route and each mode has its own result.
+- **What it does not measure:** the quality of the answers, and the small cost of the retrieval tool, which both halves have.
+
+It needs usage statistics, and only Claude Code and Codex conversations can join: Maestro knows a conversation by the id those two send, and stores only a hash of it.
+
 The proxy reaches the providers in the first table above: Claude Code, Codex, and OpenCode (for an `anthropic/...` or `openai/...` model; any other model is refused when you pick a mode). It cannot be used by an agent on an SSH remote (the remote host cannot reach this machine's `127.0.0.1`) or by a provider in the second table. The control is disabled for those and says why. A turn started with `maestro-cli send` goes through the proxy unchanged and is counted without an agent name, because only the app tells the proxy which agent a request belongs to.
 
 ```bash
@@ -1590,6 +1600,7 @@ maestro-cli update-agent <agent-id> --proxy-mode compress   # off | passthrough 
 maestro-cli update-agent <agent-id> --proxy-retrieval off    # on (default) | off; only while compressing
 maestro-cli show agent <agent-id> --json                    # tokenProxyMode, tokenProxyRetrieval
 maestro-cli models proxy status                             # the listener, agents, totals by agent, mode and route, what it did, provider usage, recent compressions, recovery, read opportunities
+maestro-cli settings set tokenProxyHoldout true              # the holdout test; its result is in `models proxy status`
 maestro-cli models proxy block <hash>                       # a diff of one shortened block
 maestro-cli models proxy block <hash> --original --lines 10:30
 maestro-cli models proxy cache                              # entries, size, least recent use

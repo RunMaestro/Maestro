@@ -262,8 +262,14 @@ describe('addProxyFigures', () => {
 });
 
 describe('skip reasons', () => {
-	it('names the reasons compress mode forwards a body unread, each with a label', () => {
-		expect([...TOKEN_PROXY_SKIP_REASONS]).toEqual(['encoding', 'not-text', 'too-large', 'failed']);
+	it('names the reasons compress mode forwards a body as it arrived, each with a label', () => {
+		expect([...TOKEN_PROXY_SKIP_REASONS]).toEqual([
+			'encoding',
+			'not-text',
+			'too-large',
+			'failed',
+			'held-out',
+		]);
 		expect(Object.keys(TOKEN_PROXY_SKIP_LABELS).sort()).toEqual(
 			[...TOKEN_PROXY_SKIP_REASONS].sort()
 		);

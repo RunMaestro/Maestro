@@ -29,6 +29,7 @@ import { getSettingsStore } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 import { captureException, captureMessage } from '../../utils/sentry';
 import type { CompressRequestStats } from './compress';
+import type { RecordedConversation } from './holdout';
 import type { TokenProxyRequestLog } from './server';
 
 const LOG_CONTEXT = '[TokenProxy]';
@@ -146,6 +147,14 @@ export function proxyRequestFromLog(entry: TokenProxyRequestLog): Omit<ProxyRequ
 		...(stats ? { compressorCounts: { ...stats.compressors } } : {}),
 		...(newBlocks.length > 0 ? { newBlocks } : {}),
 		...(compression?.skipped ? { skipReason: compression.skipped } : {}),
+		...(entry.holdout
+			? {
+					conversationKey: entry.holdout.conversationKey,
+					...(entry.holdout.arm
+						? { holdoutArm: entry.holdout.arm, holdoutTouched: entry.holdout.touched }
+						: {}),
+				}
+			: {}),
 		// Only the target: why a request stayed on the provider is in the log.
 		...(entry.background?.routedTo ? { routedTo: entry.background.routedTo } : {}),
 		...(entry.providerUsage
@@ -191,6 +200,25 @@ export interface TokenProxyUsage {
 	/** Null when the stats database cannot be read. */
 	usage: ProxyRequestUsage | null;
 	recentCompressions: ProxyCompressionEntry[];
+}
+
+/**
+ * What the recorded requests say about a conversation, or null when nothing is
+ * being recorded: the holdout test then decides nothing, because it could neither
+ * remember the decision nor compare the result. Never throws.
+ */
+export function readRecordedConversation(conversationKey: string): RecordedConversation | null {
+	try {
+		if (!isStatsCollectionEnabled(getSettingsStore())) return null;
+		const db = getStatsDB();
+		return db.isReady() ? db.findRecordedProxyConversation(conversationKey) : null;
+	} catch (error) {
+		logger.warn(`Failed to look up a proxy conversation: ${error}`, LOG_CONTEXT);
+		void captureException(error instanceof Error ? error : new Error(String(error)), {
+			operation: 'tokenProxy:readRecordedConversation',
+		});
+		return null;
+	}
 }
 
 /** What the proxy carried lately, and the blocks it last shortened. Never throws. */

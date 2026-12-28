@@ -42,10 +42,12 @@ import {
 	ADD_AUTO_RUN_SESSION_KIND_COLUMN_SQL,
 	CREATE_LOCAL_MODEL_RUNS_SQL,
 	CREATE_LOCAL_MODEL_RUNS_INDEXES_SQL,
+	CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL,
 	CREATE_PROXY_REQUESTS_SQL,
 	CREATE_PROXY_REQUESTS_INDEXES_SQL,
 	ADD_PROXY_REQUEST_ROUTED_TO_COLUMN_SQL,
 	ADD_PROXY_REQUEST_PROVIDER_USAGE_COLUMNS,
+	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
 	ADD_PROXY_REQUEST_TELEMETRY_COLUMNS,
 	CREATE_S1_DECISIONS_SQL,
 	CREATE_S1_DECISIONS_INDEXES_SQL,
@@ -275,6 +277,15 @@ function getMigrations(): Migration[] {
 			description: 'Add pianola_events table for Pianola turn-driving usage statistics',
 			up: (db) => migrateV28(db),
 			isApplied: (db) => hasTable(db, 'pianola_events'),
+		},
+		{
+			version: 29,
+			description: 'Add the conversation and holdout test columns to proxy_requests',
+			up: (db) => migrateV29(db),
+			isApplied: (db) =>
+				ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.every(({ name }) =>
+					hasColumn(db, 'proxy_requests', name)
+				),
 		},
 	];
 }
@@ -813,6 +824,20 @@ function migrateV28(db: Database.Database): void {
 	runStatements(db, CREATE_PIANOLA_EVENTS_SQL);
 	runStatements(db, CREATE_PIANOLA_EVENTS_INDEXES_SQL);
 	logger.debug('Created pianola_events table', LOG_CONTEXT);
+}
+
+/**
+ * Migration v29: proxy_requests gains the conversation a request belongs to and
+ * its place in the holdout test. Added bare like v24: an earlier row stays NULL,
+ * and no conversation is guessed for it.
+ */
+function migrateV29(db: Database.Database): void {
+	for (const { name, type } of ADD_PROXY_REQUEST_HOLDOUT_COLUMNS) {
+		if (hasColumn(db, 'proxy_requests', name)) continue;
+		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
+	}
+	runStatements(db, CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL);
+	logger.debug('Added holdout columns to proxy_requests', LOG_CONTEXT);
 }
 
 /**

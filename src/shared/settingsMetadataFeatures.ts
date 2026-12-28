@@ -123,6 +123,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'off',
 		category: 'integrations',
 	},
+	tokenProxyHoldout: {
+		description:
+			'Holdout test for the Maestro token proxy: half of new conversations on a compress mode go to the provider unshortened, and `maestro-cli models proxy status` compares what the provider counted for each half. A conversation keeps its half until it ends, also after this is turned off. Needs usage statistics.',
+		type: 'boolean',
+		default: false,
+		category: 'integrations',
+	},
 	tokenProxyDefaultApplied: {
 		description:
 			'The Maestro proxy default the agents last followed (auto-managed). When defaultTokenProxyMode differs from it, the agents still on this one are moved to the new default.',

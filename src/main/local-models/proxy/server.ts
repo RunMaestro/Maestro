@@ -80,6 +80,7 @@ import {
 	type TokenProxyTarget,
 	type TokenProxyUpstreams,
 } from '../../../shared/local-models/token-proxy';
+import type { ProxyHoldoutArm } from '../../../shared/local-models/token-proxy-holdout';
 import { createProviderUsageReader, type ProviderUsageReader } from './response-usage';
 import {
 	planBackgroundRoute,
@@ -101,7 +102,7 @@ import type {
 export const MAX_COMPRESS_BODY_BYTES = 64 * 1024 * 1024;
 
 /**
- * Why a `compress` mode request was forwarded without being read. The reasons
+ * Why a `compress` mode request was forwarded as it arrived. The reasons
  * and their labels are the shared contract's (`TOKEN_PROXY_SKIP_REASONS`), the
  * values the stats row stores:
  *
@@ -109,6 +110,8 @@ export const MAX_COMPRESS_BODY_BYTES = 64 * 1024 * 1024;
  * - `not-text`: the decoded body is not UTF-8 text.
  * - `too-large`: the body is past {@link MAX_COMPRESS_BODY_BYTES}.
  * - `failed`: decoding or the compressor threw.
+ * - `held-out`: the compressor ran and its result was not used, because the
+ *   conversation is in the held-out arm of the holdout test (`holdout.ts`).
  */
 export type TokenProxyCompressionSkip = TokenProxySkipReason;
 
@@ -136,6 +139,20 @@ export interface TokenProxyCompressionLog {
 	 */
 	stats?: CompressRequestStats;
 	blocks?: CompressedBlock[];
+}
+
+/**
+ * The conversation a compress mode request belongs to, and its place in the
+ * holdout test. Kept with the test off too, so a conversation that is already
+ * under way is known as such when it is turned on.
+ */
+export interface TokenProxyHoldoutLog {
+	/** A hash of the client's conversation id, never the id. */
+	conversationKey: string;
+	/** Null when the conversation is not in the test. */
+	arm: ProxyHoldoutArm | null;
+	/** Whether the compressor shortened something, sent or not. */
+	touched: boolean;
 }
 
 /** Why a request of an agent with a background target went to the provider. */
@@ -241,6 +258,8 @@ export interface TokenProxyRequestLog {
 	error?: string;
 	/** Present when the request went down the `compress` path. */
 	compression?: TokenProxyCompressionLog;
+	/** Present when the compressor returned and the client named its conversation. */
+	holdout?: TokenProxyHoldoutLog;
 	/**
 	 * Present for an Anthropic Messages request of an agent that sends its
 	 * background requests somewhere: where this one went, or why it stayed.
@@ -300,6 +319,17 @@ export interface TokenProxyServerOptions {
 		body: string,
 		options: { early: boolean; recovery?: LaunchCapability }
 	) => Promise<CompressRequestResult>;
+	/**
+	 * Which conversation a request belongs to and whether the holdout test keeps it
+	 * whole, or null when the client names no conversation. Asked once per request
+	 * the compressor returned for. It must not throw. Without it nothing is held out.
+	 */
+	holdoutFor?: (request: {
+		route: string;
+		kind: TokenProxyRequestKind;
+		headers: http.IncomingHttpHeaders;
+		body: string;
+	}) => { conversationKey: string; arm: ProxyHoldoutArm | null } | null;
 	/**
 	 * Where one agent's background requests go, or null when they go to the
 	 * provider like everything else. Asked once per Anthropic Messages request,
@@ -884,9 +914,23 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 					});
 					log.originalTokens = estimateTokenCount(read.text);
 					log.sentTokens = log.originalTokens;
-					log.stats = result.stats;
-					log.blocks = result.blocks;
-					if (result.changed) {
+					const holdout = options.holdoutFor?.({
+						route: target.route,
+						kind,
+						headers: req.headers,
+						body: read.text,
+					});
+					if (holdout) entry.holdout = { ...holdout, touched: result.changed };
+					// Shortened like any other and then sent whole, so both arms of the
+					// test are held for the same time and only what goes out differs.
+					const heldOut = holdout?.arm === 'held-out';
+					if (heldOut) {
+						log.skipped = 'held-out';
+					} else {
+						log.stats = result.stats;
+						log.blocks = result.blocks;
+					}
+					if (result.changed && !heldOut) {
 						// The new body goes out as plain UTF-8, so the length and
 						// the encoding the client declared no longer describe it.
 						body = Buffer.from(result.body, 'utf-8');
@@ -907,7 +951,7 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 							route: target.route,
 							agentId,
 							sent: read.text,
-							forwarded: result.body,
+							forwarded: heldOut ? read.text : result.body,
 						};
 					}
 				} catch (error) {
