@@ -27,6 +27,7 @@ import {
 	closeTab,
 	getActiveTab,
 	getRepairedUnifiedTabOrder,
+	getValidTabSelection,
 	focusAiTabInSession,
 	reopenClosedAiTabById,
 	hasActiveWizard,
@@ -34,7 +35,6 @@ import {
 	moveUnifiedTabToTarget,
 	resolveQueuedItemTarget,
 	syncAgentStateToTabs,
-	visibleAiTabs,
 } from '../../utils/tabHelpers';
 import { ownWizardState } from '../../utils/wizardMirror';
 import { logger } from '../../utils/logger';
@@ -1077,14 +1077,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// when the desktop's own selection changed: focus belongs to the
 					// person holding this client, not to whoever is at the desktop.
 
-					// If the browser's remembered AI tab was removed, repair the dormant id
-					// without clearing a currently focused file/terminal/browser surface.
+					// The one exception is a selected AI tab that is gone. This is how a tab
+					// closed in the browser leaves it (the desktop does the close), so focus
+					// moves to the tab next to it, as on the desktop. A file, terminal or
+					// browser tab in front stays there and only the remembered id is repaired.
 					if (!updatedSession.aiTabs.some((tab) => tab.id === updatedSession.activeTabId)) {
-						const visibleTabs = visibleAiTabs(updatedSession.aiTabs);
-						const fallbackTabId = visibleTabs.some((tab) => tab.id === tabId)
-							? tabId
-							: visibleTabs[0]?.id || '';
-						return { ...updatedSession, activeTabId: fallbackTabId };
+						return { ...updatedSession, ...getValidTabSelection(updatedSession, s) };
 					}
 
 					return updatedSession;

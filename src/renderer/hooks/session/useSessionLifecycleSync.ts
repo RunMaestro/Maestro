@@ -218,7 +218,7 @@ export function useSessionLifecycleSync(
 						),
 						session
 					);
-					merged = { ...merged, ...getValidTabSelection(merged) };
+					merged = { ...merged, ...getValidTabSelection(merged, session) };
 					if (isWebDesktop()) {
 						const previousIds = new Set(session.aiTabs.map((tab) => tab.id));
 						const tabIds = [

@@ -233,6 +233,51 @@ describe('tabHelpers', () => {
 			expect(getValidTabSelection(session).activeTabId).toBe('ai-1');
 		});
 
+		// On Web-Desktop the desktop performs every close, so the browser learns of
+		// its own close here. It must land where closeTab() lands on the desktop.
+		describe('when the AI tab in front was closed', () => {
+			const strip = (overrides: Partial<Session> = {}) =>
+				createMockSession({
+					...tabs(),
+					aiTabs: ['a', 'b', 'c', 'd'].map((id) => createMockTab({ id })),
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'a' },
+						{ type: 'ai', id: 'b' },
+						{ type: 'file', id: 'file-1' },
+						{ type: 'ai', id: 'c' },
+						{ type: 'ai', id: 'd' },
+					],
+					inputMode: 'ai',
+					...overrides,
+				});
+			const without = (session: Session, ...ids: string[]): Session => ({
+				...session,
+				aiTabs: session.aiTabs.filter((tab) => !ids.includes(tab.id)),
+			});
+
+			it.each(['a', 'b', 'c', 'd'])('lands where a desktop close of "%s" lands', (id) => {
+				const before = strip({ activeTabId: id });
+				const desktop = closeTab(before, id)!.session;
+				const selection = getValidTabSelection(without(before, id), before);
+
+				expect(selection.activeFileTabId ?? null).toBe(desktop.activeFileTabId ?? null);
+				if (!desktop.activeFileTabId) expect(selection.activeTabId).toBe(desktop.activeTabId);
+				expect(selection.inputMode).toBe(desktop.inputMode);
+			});
+
+			it('skips neighbors that closed in the same update', () => {
+				const before = strip({ activeTabId: 'd', filePreviewTabs: [] });
+
+				expect(getValidTabSelection(without(before, 'c', 'd'), before).activeTabId).toBe('b');
+			});
+
+			it('keeps the file tab in front when only the remembered AI tab closed', () => {
+				const before = strip({ activeTabId: 'd', activeFileTabId: 'file-1' });
+
+				expect(getValidTabSelection(without(before, 'd'), before).activeFileTabId).toBe('file-1');
+			});
+		});
+
 		it('drops a file, browser or terminal selection whose tab is gone', () => {
 			const session = createMockSession({
 				...tabs(),
