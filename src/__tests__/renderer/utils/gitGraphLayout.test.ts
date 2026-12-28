@@ -185,6 +185,14 @@ describe('commit messages use the room the pane has', () => {
 		expect(commit.renderMessage!(commit)).toBe(subject);
 	});
 
+	it('caps a subject no pane could show, which a hostile repository can carry', () => {
+		const core = buildGitGraphCore([{ ...node('c1', 1), subject: 'x'.repeat(1_000_000) }], {
+			template: buildGitGraphTemplate(theme),
+		});
+
+		expect(core.getRenderedData().commits[0].subject.length).toBeLessThanOrEqual(1000);
+	});
+
 	it('gives a wider pane, or an earlier start, exactly that much more room', () => {
 		expect(gitGraphMessageWidth(1200, 100) - gitGraphMessageWidth(800, 100)).toBe(400);
 		expect(gitGraphMessageWidth(800, 100) - gitGraphMessageWidth(800, 250)).toBe(150);
