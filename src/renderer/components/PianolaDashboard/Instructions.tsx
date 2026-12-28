@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
 	draftLines,
 	MAX_INSTRUCTION_CHARS,
+	PIANOLA_INSTRUCTION_PRESETS,
 	readingOf,
 	STARTER_INSTRUCTIONS,
 	unreadTexts,
@@ -178,6 +179,38 @@ export function AllowsNote({
 	);
 }
 
+/** One-click starter templates so the owner does not have to author automation rules from scratch. */
+export function PresetChips({
+	value,
+	disabled,
+	onSelect,
+}: {
+	value: string;
+	disabled?: boolean;
+	onSelect: (text: string) => void;
+}) {
+	const current = value.trim();
+	return (
+		<div className="pnl-actions flex-wrap mb-2" role="group" aria-label="Instruction presets">
+			{PIANOLA_INSTRUCTION_PRESETS.map((preset) => {
+				const active = current === preset.text.trim();
+				return (
+					<PnlButton
+						key={preset.id}
+						kind={active ? 'primary' : 'quiet'}
+						disabled={disabled}
+						title={preset.summary}
+						aria-pressed={active}
+						onClick={() => onSelect(preset.text)}
+					>
+						{preset.label}
+					</PnlButton>
+				);
+			})}
+		</div>
+	);
+}
+
 /** One saved text with its own Save, which only shows while there is something to save. */
 function SavedField({
 	label,
@@ -189,6 +222,7 @@ function SavedField({
 	onRemove,
 	note,
 	unsaved,
+	showPresets,
 }: {
 	label: string;
 	saved: string;
@@ -201,6 +235,8 @@ function SavedField({
 	note?: (text: string) => ReactNode;
 	/** The text is only a proposal so far, and can be saved as it is. */
 	unsaved?: boolean;
+	/** Show curated one-click instruction preset chips above the field. */
+	showPresets?: boolean;
 }) {
 	const [text, setText] = useState(saved);
 	const [saving, setSaving] = useState(false);
@@ -208,6 +244,9 @@ function SavedField({
 	const changed = !!unsaved || text.trim() !== saved.trim();
 	return (
 		<div>
+			{showPresets && !disabled && (
+				<PresetChips value={text} disabled={disabled || saving} onSelect={setText} />
+			)}
 			<InstructionField
 				label={label}
 				value={text}
@@ -305,6 +344,7 @@ export function Instructions({
 					rows={8}
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
+					showPresets
 					onSave={(text) => save('everything', text)}
 					unsaved={saved.everywhere === null}
 					note={(text) => (

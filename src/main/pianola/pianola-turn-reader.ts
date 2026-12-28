@@ -27,6 +27,7 @@ import {
 	type PianolaReaderChoice,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 } from '../../shared/pianola/reader-setting';
 import {
 	describeTurn,
@@ -56,6 +57,7 @@ export {
 	type PianolaReaderChoice,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 };
 
 export interface TurnReaderDeps {
@@ -186,4 +188,46 @@ export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 		});
 		return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
 	};
+}
+
+const READER_PROBE_SYSTEM =
+	'You are verifying a Maestro turn-reader connection. Return one JSON object matching the schema with outcome "done", reason "Reader check passed.", empty strings for unused string fields, empty parts array, repairable false, and repeats false.';
+const READER_PROBE_USER = JSON.stringify({
+	person: { requests: ['Ping check'] },
+	agent: { reply: 'Done.' },
+});
+
+/** Run a single tool-less health probe against the currently configured turn reader. */
+export async function testTurnReader(deps: TurnReaderDeps): Promise<PianolaReaderTestResult> {
+	const choice = deps.choice();
+	const readerName = formatReaderName(choice);
+	if (!choice || !readerName) {
+		return {
+			ok: false,
+			readerName: null,
+			latencyMs: 0,
+			error: "Pianola's agent runs on a CLI that cannot read turns.",
+		};
+	}
+	const startedAt = Date.now();
+	const answer = await askReader(deps, READER_PROBE_SYSTEM, READER_PROBE_USER, TURN_READING_SCHEMA);
+	const latencyMs = Date.now() - startedAt;
+	if (!answer) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: lastProblem ?? `${readerName} did not respond.`,
+		};
+	}
+	const parsed = parseTurnReading(answer.content);
+	if (!parsed) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: `${readerName} responded, but did not return valid turn-reading JSON.`,
+		};
+	}
+	return { ok: true, readerName, latencyMs };
 }

@@ -18,7 +18,10 @@ import type {
 	PianolaSupervisedState,
 } from '../../../main/pianola/pianola-supervisor';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
-import type { PianolaReaderSetting } from '../../../main/pianola/pianola-turn-reader';
+import type {
+	PianolaReaderSetting,
+	PianolaReaderTestResult,
+} from '../../../main/pianola/pianola-turn-reader';
 import type { PianolaJudgeState } from '../../../shared/pianola/judge-answers';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
@@ -107,6 +110,8 @@ export interface PianolaSupervisorState {
 	/** The model that reads finished turns, by name. */
 	reader: PianolaSupervisorSnapshot['reader'];
 	setReader: (setting: PianolaReaderSetting) => Promise<void>;
+	/** Run a tool-less health probe against the currently saved turn reader. */
+	testReader?: () => Promise<PianolaReaderTestResult>;
 	/** Resolves to null when saved. */
 	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
@@ -310,6 +315,21 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		},
 		[mutate]
 	);
+	const readerName = reader?.name ?? null;
+	const testReader = useCallback(async (): Promise<PianolaReaderTestResult> => {
+		try {
+			const result = await window.maestro.pianola.testReader();
+			void load();
+			return result;
+		} catch (err) {
+			return {
+				ok: false,
+				readerName,
+				latencyMs: 0,
+				error: ipcErrorMessage(err),
+			};
+		}
+	}, [load, readerName]);
 	const leaveOut = useCallback(
 		async (subject: { agentId: string } | { groupId: string }, out: boolean) => {
 			await mutate(
@@ -346,6 +366,7 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		judge,
 		reader,
 		setReader,
+		testReader,
 		setJudgeAnswers,
 		saveScope,
 		watched,

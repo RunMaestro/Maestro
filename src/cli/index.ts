@@ -3875,8 +3875,11 @@ registerSubcommands(pianola, {
 		(mode, options) => pianolaManageCmd.pianolaDrive(mode, options),
 	],
 	reader: [
-		'Show which model reads finished turns for Pianola',
-		{ '--json': 'Output as JSON' },
+		'Show or test which model reads finished turns for Pianola',
+		{
+			'--test': 'Run a tool-less health probe against the currently configured reader',
+			'--json': 'Output as JSON',
+		},
 		(options) => pianolaManageCmd.pianolaReader(options),
 	],
 	'set-reader <mode>': [
@@ -3889,14 +3892,28 @@ registerSubcommands(pianola, {
 		},
 		(mode, options) => pianolaManageCmd.pianolaSetReader(mode, options),
 	],
+	presets: [
+		'List built-in plain-English instruction presets for Pianola',
+		{ '--json': 'Output as JSON' },
+		(options) => pianolaManageCmd.pianolaPresets(options),
+	],
 	'instructions [text]': [
 		'Show how Pianola should decide, or replace it (the owner approves the text in the app)',
 		{
+			'--preset <id>': 'Apply a built-in preset (balanced | overnight | cautious | read-only)',
 			'--agent <agent>': 'Only for this agent (name or id)',
 			'--group <group>': 'Only for this group (name or id)',
 			'--json': 'Output as JSON',
 		},
 		(text, options) => pianolaManageCmd.pianolaInstructions(text, options),
+	],
+	stats: [
+		'Show Pianola turn automation statistics (replies sent, answer rate, held, done)',
+		{
+			'--range <range>': 'Time range: day | week | month | year | all (default: week)',
+			'--json': 'Output as JSON',
+		},
+		(options) => pianolaManageCmd.pianolaStats(options),
 	],
 	'leave-out': [
 		'Stop watching one agent or group',

@@ -1370,6 +1370,20 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		const agentNotes = readTurnAgentText(input.agentNotes, 'agentNotes');
 		if (!agentNotes.ok) return fail(method, 'invalid', agentNotes.error);
 		const tabRecord = repository.getTab(agentId, tabId);
+		const checkExpectedLastMessage = (candidateTab: AITabRecord | undefined): string | null => {
+			if (input.expectedLastMessageId === undefined) return null;
+			const queueNow = queues.get(agentId);
+			const tabBusyNow =
+				queueNow?.isTabBusy(tabId) === true ||
+				(queueNow?.items().some((entry) => entry.tabId === tabId) ?? false);
+			const logsNow = (
+				Array.isArray(candidateTab?.logs) ? candidateTab.logs : []
+			) as LogEntryRecord[];
+			if (tabBusyNow || logsNow[logsNow.length - 1]?.id !== input.expectedLastMessageId) {
+				return 'The chat moved on.';
+			}
+			return null;
+		};
 		// Maestro's own commands. `/history` and `/skills` run here for the tab, as a desktop host
 		// runs them for a send it receives; one that needs the typing window's composer is refused,
 		// never handed to the provider as a message. A held send stays a message, as Queue Held keeps
@@ -1384,6 +1398,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				);
 			}
 			if (!tabRecord) return fail(method, 'not-found', `No tab ${tabId}.`);
+			const staleError = checkExpectedLastMessage(tabRecord);
+			if (staleError) return fail(method, 'rejected', staleError);
 			void builtins.run(agentId, tabId, builtin);
 			return ok({ status: 'ran' });
 		}
@@ -1441,15 +1457,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (entryId && (runsNow || (userEntryAnswered(tabLogs, sentEntry) && !orphanedCard))) {
 			return ok({ status: 'answered' });
 		}
-		if (input.expectedLastMessageId !== undefined) {
-			const queueNow = queues.get(agentId);
-			const tabBusyNow =
-				queueNow?.isTabBusy(tabId) === true ||
-				(queueNow?.items().some((entry) => entry.tabId === tabId) ?? false);
-			if (tabBusyNow || tabLogs[tabLogs.length - 1]?.id !== input.expectedLastMessageId) {
-				return fail(method, 'rejected', 'The chat moved on.');
-			}
-		}
+		const staleError = checkExpectedLastMessage(currentTab);
+		if (staleError) return fail(method, 'rejected', staleError);
 
 		const item: TurnItem = {
 			id: ctx.newId(),

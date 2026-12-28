@@ -47,6 +47,13 @@ export interface PianolaReaderState {
 	problem?: string;
 }
 
+export interface PianolaReaderTestResult {
+	ok: boolean;
+	readerName: string | null;
+	latencyMs: number;
+	error?: string;
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 export const isMemoryCliProvider = (value: unknown): value is MemoryCliProvider =>

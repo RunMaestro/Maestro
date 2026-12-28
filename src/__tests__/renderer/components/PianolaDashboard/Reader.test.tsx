@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Reader } from '../../../../renderer/components/PianolaDashboard/Reader';
 import type { PianolaSupervisorState } from '../../../../renderer/components/PianolaDashboard/usePianolaSupervisor';
-import type { PianolaReaderSetting } from '../../../../shared/pianola/reader-setting';
+import type {
+	PianolaReaderSetting,
+	PianolaReaderTestResult,
+} from '../../../../shared/pianola/reader-setting';
 
 function makeSupervisor(
 	setting: PianolaReaderSetting,
-	setReader = vi.fn().mockResolvedValue(undefined)
+	setReader = vi.fn().mockResolvedValue(undefined),
+	testReader?: () => Promise<PianolaReaderTestResult>
 ): PianolaSupervisorState {
 	return {
 		reader: {
@@ -15,6 +19,7 @@ function makeSupervisor(
 			setting,
 		},
 		setReader,
+		...(testReader ? { testReader } : {}),
 		canConfigure: true,
 	} as unknown as PianolaSupervisorState;
 }
@@ -91,5 +96,48 @@ describe('Reader', () => {
 			model: 'llama-3.3',
 			endpoint: 'http://127.0.0.1:1234/v1',
 		});
+	});
+
+	it('runs the Test reader health probe, shows latency or errors, and clears status when reader changes', async () => {
+		const testReader = vi
+			.fn<() => Promise<PianolaReaderTestResult>>()
+			.mockResolvedValueOnce({
+				ok: true,
+				readerName: 'Codex (gpt-5.4)',
+				latencyMs: 1200,
+			})
+			.mockResolvedValueOnce({
+				ok: false,
+				readerName: 'Codex (gpt-5.4)',
+				latencyMs: 300,
+				error: 'Connection refused',
+			});
+
+		const { rerender } = render(
+			<Reader
+				supervisor={makeSupervisor(
+					{ mode: 'custom', provider: 'codex', model: 'gpt-5.4' },
+					vi.fn(),
+					testReader
+				)}
+				decisions={[]}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Test reader' }));
+		await waitFor(() =>
+			expect(screen.getByRole('status')).toHaveTextContent('Codex (gpt-5.4) responded in 1.2s.')
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Test reader' }));
+		await waitFor(() =>
+			expect(screen.getByRole('status')).toHaveTextContent('Test failed: Connection refused')
+		);
+
+		// Switching the saved reader clears stale probe status
+		rerender(
+			<Reader supervisor={makeSupervisor({ mode: 'strong' }, vi.fn(), testReader)} decisions={[]} />
+		);
+		expect(screen.queryByRole('status')).toBeNull();
 	});
 });

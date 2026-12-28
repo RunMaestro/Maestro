@@ -363,6 +363,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 	let on = readHostPianola(paths.settingsFile);
 	let disposed = false;
 	const inFlight = new Set<string>();
+	const pendingRescan = new Set<string>();
 	const pendingUnread = new Map<string, PendingUnread>();
 
 	function clearPendingUnread(key: string): void {
@@ -612,7 +613,10 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 	async function turnFinished(agentId: string, tabId: string): Promise<void> {
 		if (!on || disposed) return;
 		const key = `${agentId}\u0000${tabId}`;
-		if (inFlight.has(key)) return;
+		if (inFlight.has(key)) {
+			pendingRescan.add(key);
+			return;
+		}
 		inFlight.add(key);
 		try {
 			if (options.isTabBusy(agentId, tabId)) return;
@@ -902,6 +906,9 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 			});
 		} finally {
 			inFlight.delete(key);
+			if (pendingRescan.delete(key) && on && !disposed) {
+				setImmediate(() => void turnFinished(agentId, tabId));
+			}
 		}
 	}
 
@@ -911,6 +918,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		if (next === on) return;
 		on = next;
 		if (!on) {
+			pendingRescan.clear();
 			for (const key of [...pendingUnread.keys()]) clearPendingUnread(key);
 		}
 		logger.info(`Pianola on this host is ${on ? 'on' : 'off'}`, LOG_CONTEXT);
@@ -949,6 +957,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		drivesAgent: (agentId: string) => coveringScopeFor(agentId) !== null,
 		dispose() {
 			disposed = true;
+			pendingRescan.clear();
 			for (const key of [...pendingUnread.keys()]) clearPendingUnread(key);
 			unsubscribe();
 		},
