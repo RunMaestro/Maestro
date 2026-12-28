@@ -17,6 +17,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { Readable } from 'node:stream';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
@@ -339,12 +340,15 @@ function collectProfileChunk(profiles, e) {
 // Self-time per JS function from the sampling profiler, plus the share of the
 // window V8 spent idle - the single most useful number for telling "the app is
 // working hard" apart from "the app is redrawing a static screen".
-function analyzeProfile(profile) {
+export function analyzeProfile(profile) {
 	const selfUs = new Map();
 	let sampledUs = 0;
 	let idleUs = 0;
 	const count = Math.min(profile.samples.length, profile.deltas.length);
-	for (let i = 0; i < count; i++) {
+	// Start at 1: timeDeltas[0] runs from the profile's startTime to the first
+	// sample, so it holds the profiler's own startup (731ms in one capture), not
+	// a sampling interval. Charging it would blame whatever that sample hit.
+	for (let i = 1; i < count; i++) {
 		const delta = profile.deltas[i];
 		// A negative or absurd delta means a dropped chunk; charging it to a
 		// function would invent time that was never spent.
@@ -876,7 +880,10 @@ function readSiblingMetadata(inputPath) {
 	return fs.existsSync(sibling) ? fs.readFileSync(sibling, 'utf-8') : '';
 }
 
-main().catch((err) => {
-	console.error(`[analyze-perf-trace] ${err.message}`);
-	process.exit(1);
-});
+// Only when run directly, so tests can import the analysis.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	main().catch((err) => {
+		console.error(`[analyze-perf-trace] ${err.message}`);
+		process.exit(1);
+	});
+}
