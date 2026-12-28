@@ -422,28 +422,32 @@ describe('send', () => {
 		expect(tab('b', 'b-main').logs.at(-1)).toMatchObject({ source: 'user', text: 'any update?' });
 	});
 
-	it('reopens the closed conversation the router picked', async () => {
+	it('reopens the closed conversation the router picked, hidden', async () => {
 		vi.mocked(routeQuickChatMessage).mockResolvedValue({
 			kind: 'closed',
 			agentSessionId: 'old-session',
 			name: 'Tax Questions',
 		});
-		vi.mocked(reopenClosedConversation).mockImplementation(async (sessionId) => {
-			const reopened = createMockAITab({ id: 'reopened', name: 'Tax Questions' });
-			useSessionStore.setState({
-				sessions: useSessionStore
-					.getState()
-					.sessions.map((s) =>
-						s.id === sessionId ? { ...s, aiTabs: [...s.aiTabs, reopened] } : s
-					),
-			});
-			return reopened.id;
-		});
+		vi.mocked(reopenClosedConversation).mockImplementation(
+			async (sessionId, _conversation, _isCurrent, onCreated) => {
+				const reopened = createMockAITab({ id: 'reopened', name: 'Tax Questions' });
+				useSessionStore.setState({
+					sessions: useSessionStore
+						.getState()
+						.sessions.map((s) =>
+							s.id === sessionId ? { ...s, aiTabs: [...s.aiTabs, reopened] } : s
+						),
+				});
+				onCreated?.(reopened.id);
+				return reopened.id;
+			}
+		);
 		const { message } = await send('and the deduction?');
 
 		expect(reopenClosedConversation).toHaveBeenCalledWith(
 			'b',
 			{ kind: 'closed', agentSessionId: 'old-session', name: 'Tax Questions' },
+			expect.any(Function),
 			expect.any(Function)
 		);
 		expect(message.route).toMatchObject({
@@ -452,6 +456,7 @@ describe('send', () => {
 			tabId: 'reopened',
 			tabName: 'Tax Questions',
 		});
+		expect(tab('b', 'reopened')).toMatchObject({ hidden: true, quickChat: true });
 	});
 
 	it('starts a new tab when the closed conversation cannot be read anymore', async () => {
@@ -1810,7 +1815,12 @@ describe('recent chats', () => {
 					new SessionResumeRefusedError('Unknown native ownership')
 				);
 				expect((await send('continue history')).message.route?.status).toBe('failed');
-				expect(reopenClosedConversation).toHaveBeenCalledWith('a', target, expect.any(Function));
+				expect(reopenClosedConversation).toHaveBeenCalledWith(
+					'a',
+					target,
+					expect.any(Function),
+					expect.any(Function)
+				);
 				expect((await send('try again')).message.route?.status).toBe('failed');
 				expect(session('a').aiTabs.map((t) => t.id)).toEqual(['a-main']);
 				expect(session('a').executionQueue).toEqual([]);

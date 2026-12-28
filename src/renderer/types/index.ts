@@ -1090,8 +1090,9 @@ export interface AITab {
 	pendingHostTab?: boolean;
 	/**
 	 * Set on a tab Quick Chat created (the hotkey-summoned floating chat window,
-	 * see src/shared/quickChat.ts). An ephemeral Quick Chat tab is also `hidden`
-	 * and is deleted when the next chat starts; a kept one is an ordinary tab.
+	 * see src/shared/quickChat.ts), or reopened. It is also `hidden` until the
+	 * user keeps or opens it. A hidden one is deleted when the next chat starts,
+	 * except a day's tab (src/shared/quickChatDaily.ts); a kept one is ordinary.
 	 * Replies on these tabs never raise a completion toast: the user is reading
 	 * them in the Quick Chat window.
 	 */

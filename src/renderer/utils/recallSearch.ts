@@ -18,9 +18,10 @@ import type { AITab, LogEntry, Session } from '../types';
 import type { Group } from '../../shared/types';
 import type { HistoryTabSummary } from '../../shared/history';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { isQuickChatDailyTab } from '../../shared/quickChatDaily';
 import { compileSearchRegex } from '../components/FilePreview/search/queryMatch';
 import { searchTabsMessages, type CrossTabSearchMatch } from './crossTabSearch';
-import { visibleAiTabs } from './unifiedTabOrderUtils';
+import { isAiTabHidden } from './unifiedTabOrderUtils';
 import { getTabDisplayName } from './tabHelpers';
 import {
 	RECALL_SCOPES,
@@ -307,8 +308,16 @@ export function speakerOf(source: LogEntry['source']): RecallSpeaker {
 }
 
 /**
- * Build the corpus from the session store. Searches what the user can see:
- * visible AI tabs (hidden consult tabs hold agent-to-agent chatter), plus AI
+ * An agent's open tabs that hold the user's own conversations: every visible one,
+ * and Quick Chat's daily tabs, which stay hidden until the user opens them.
+ */
+export function searchableAiTabs(tabs: AITab[] | undefined): AITab[] {
+	return (tabs ?? []).filter((tab) => !isAiTabHidden(tab) || isQuickChatDailyTab(tab));
+}
+
+/**
+ * Build the corpus from the session store. Searches the user's conversations:
+ * open AI tabs (not hidden consult tabs, which hold agent-to-agent chatter), plus AI
  * tabs in the closed-tab stack (their names always, their messages while they
  * keep them), plus the named conversations History remembers that neither of
  * those holds (`historyTabsFor`, names and synopses only).
@@ -324,7 +333,7 @@ export function buildRecallCorpus(
 ): RecallCorpusAgent[] {
 	const groupNames = new Map(groups.map((g) => [g.id, g.name]));
 	return sessions.map((session) => {
-		const open = visibleAiTabs(session.aiTabs);
+		const open = searchableAiTabs(session.aiTabs);
 		const openIds = new Set((session.aiTabs ?? []).map((t) => t.id));
 		const tabs: RecallCorpusTab[] = open.map((tab) => ({ tab, state: 'open' }));
 		for (const entry of session.unifiedClosedTabHistory ?? []) {

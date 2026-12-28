@@ -9,6 +9,7 @@ import { parseCliBool } from '../utils/parse';
 import { readCliImageFile } from '../utils/imageFiles';
 import {
 	describeQuickChatRoute,
+	isQuickChatDailyTarget,
 	parseQuickChatTabChoice,
 	validateQuickChatBoundsRequest,
 	type QuickChatBoundsRequest,
@@ -181,8 +182,9 @@ function printStatus(status: QuickChatStatus): void {
 	console.log(
 		`Agent: ${snapshot.agentName ?? 'none'}${snapshot.agentId ? ` (${snapshot.agentId})` : ''}`
 	);
+	const hiddenMode = isQuickChatDailyTarget(snapshot.next) ? 'hidden' : 'ephemeral';
 	console.log(
-		`Chat: ${snapshot.tabId ? `tab ${snapshot.tabId}` : 'not started'}, ${snapshot.persistent ? 'kept as a tab' : 'ephemeral'}${snapshot.busy ? ', working' : ''}`
+		`Chat: ${snapshot.tabId ? `tab ${snapshot.tabId}` : 'not started'}, ${snapshot.persistent ? 'kept as a tab' : hiddenMode}${snapshot.busy ? ', working' : ''}`
 	);
 	for (const message of snapshot.messages) {
 		const who = {
