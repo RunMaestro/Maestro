@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from 'react';
 import { Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
 import type { AITab, FilePreviewTab, TerminalTab, Theme, Shortcut, ToolType } from '../types';
+import { isTranscriptParked, tabLastLogAt } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import { fuzzyMatchWithScore } from '../utils/search';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
@@ -94,6 +95,7 @@ interface TabSwitcherModalProps {
  * Get the last activity timestamp from a tab's logs
  */
 function getTabLastActivity(tab: AITab): number | undefined {
+	if (isTranscriptParked(tab)) return tabLastLogAt(tab);
 	if (!tab.logs || tab.logs.length === 0) return undefined;
 	// Get the most recent log entry timestamp
 	return Math.max(...tab.logs.map((log) => log.timestamp));

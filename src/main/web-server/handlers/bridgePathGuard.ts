@@ -52,6 +52,7 @@ import { fileURLToPath } from 'url';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import { COMPUTER_HISTORY_DIR_NAME } from '../../../shared/computer-history/paths';
 import { cliServerInfoPath } from '../../../shared/cli-server-discovery';
+import { PARKED_TRANSCRIPTS_DIR } from '../../../shared/syncPath';
 import { foldPathCase, isPathWithin } from '../../utils/real-path-containment';
 
 export interface BridgeGuardContext {
@@ -100,6 +101,8 @@ const PROTECTED_STORE_FILES = [
 /** Folders of the same kind. */
 const PROTECTED_STORE_DIRS = [
 	COMPUTER_HISTORY_DIR_NAME,
+	// Whole conversations. A tab whose file changed or went away cannot be opened.
+	PARKED_TRANSCRIPTS_DIR,
 	'plugin-tool-run-proofs',
 	'policy-receipts',
 	'Partitions',

@@ -13,6 +13,11 @@ import type { AgentEnvVarChange, AgentEnvVarEntry } from '../../shared/agentEnvV
 import type { Group, ToolType } from '../../shared/types';
 import type { MediaToolStatus } from '../../shared/plugins/media-tools';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
+import type { ParkableRow } from '../../shared/parkedTranscript';
+import type {
+	ParkTranscriptResult,
+	ParkedTranscriptReadResult,
+} from '../storage/parked-transcript-store';
 
 /**
  * Stored session data for persistence.
@@ -54,6 +59,16 @@ export function createSessionsApi() {
 		getBootstrap: () => ipcRenderer.invoke('sessions:getBootstrap'),
 		getDeferredContent: (sessionId: string, tabId: string | null, includeCommands: boolean) =>
 			ipcRenderer.invoke('sessions:getDeferredContent', sessionId, tabId, includeCommands),
+		/** Write an idle hidden tab's rows to a file of their own; the answer names that file. */
+		parkTranscript: (
+			sessionId: string,
+			tabId: string,
+			rows: ParkableRow[]
+		): Promise<ParkTranscriptResult> =>
+			ipcRenderer.invoke('sessions:parkTranscript', sessionId, tabId, rows),
+		/** The rows a tab's `parkedTranscript` marker names, or why they could not be read. */
+		readParkedTranscript: (parkedTranscript: unknown): Promise<ParkedTranscriptReadResult> =>
+			ipcRenderer.invoke('sessions:readParkedTranscript', parkedTranscript),
 		getFileTabContent: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('sessions:getFileTabContent', sessionId, tabId),
 		setAll: (sessions: StoredSession[], baselines?: StoredSession[]) =>

@@ -19,6 +19,7 @@
  * flight wins.
  */
 
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { LogEntry, Session, UnifiedTabRef } from '../types';
 import { updateAiTab, updateFileTab, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
@@ -56,7 +57,7 @@ export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): b
 		// conversation" note into the tab.
 		if (hostedTargetOf(session)) return false;
 		const tab = session.aiTabs?.find((item) => item.id === ref.id);
-		return !!tab && (tab.logs?.length ?? 0) === 0 && !!tab.agentSessionId;
+		return !!tab && !tabHasTranscript(tab) && !!tab.agentSessionId;
 	}
 	if (ref.type === 'file') {
 		const tab = session.filePreviewTabs?.find((item) => item.id === ref.id);
@@ -124,7 +125,7 @@ async function loadAiTranscript(
 	// copy only fills in when it does not (an entry stored before pins existed).
 	const storedPins = resumable?.pinnedMessages ?? [];
 	updateAiTab(sessionId, tabId, (current) => {
-		if (current.logs.length > 0) return current;
+		if (tabHasTranscript(current)) return current;
 		const adoptPins = !current.pinnedMessages?.length && storedPins.length > 0;
 		return { ...current, logs: messages, ...(adoptPins ? { pinnedMessages: storedPins } : {}) };
 	});

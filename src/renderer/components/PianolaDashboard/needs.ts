@@ -24,6 +24,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { stripMarkdown } from '../../../shared/markdown';
 import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 import { visibleAiTabs } from '../../utils/unifiedTabOrderUtils';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { providerKeyForSession } from '../../stores/authOutageStore';
 
 export interface OpenQuestion {
@@ -316,7 +317,7 @@ export function deriveNeeds(
 	const queuedAgentIds = new Set<string>();
 	const unread = new Map<string, UnreadChat>();
 	const withText = (session: Session, tab: AITab): AITab | null => {
-		if (!session.deferredContent?.tabIds.includes(tab.id)) return tab;
+		if (!isTranscriptElsewhere(session, tab)) return tab;
 		const stored = transcripts.get(tab.id);
 		if (stored) return { ...tab, logs: mergeDeferredLogs(stored, tab.logs) };
 		unread.set(tab.id, { agentId: session.id, tabId: tab.id });

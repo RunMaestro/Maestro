@@ -16,6 +16,7 @@ import type {
 } from '../../../shared/pianola/pianola-programs';
 import { stripMarkdown } from '../../../shared/markdown';
 import type { LogEntry, Session } from '../../types';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { isReply, type UnreadChat } from './needs';
 
 export interface PortfolioSnapshot {
@@ -210,7 +211,7 @@ export function derivePortfolio(
 		const session = sessions.find((entry) => entry.id === agentId);
 		const tab = session?.aiTabs?.find((entry) => entry.id === tabId);
 		if (!session || !tab) return undefined;
-		const deferred = session.deferredContent?.tabIds.includes(tab.id);
+		const deferred = isTranscriptElsewhere(session, tab);
 		const stored = deferred ? transcripts.get(tab.id) : [];
 		if (!stored) {
 			unread.push({ agentId: session.id, tabId: tab.id });

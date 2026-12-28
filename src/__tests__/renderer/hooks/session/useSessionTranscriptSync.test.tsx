@@ -169,6 +169,46 @@ describe('owning host transcript identities', () => {
 		}
 	});
 
+	it('never tells a client that parked rows were deleted, and answers a read with all of them', async () => {
+		const rows: LogEntry[] = [
+			{ id: 'ask', source: 'user', text: 'Explain', timestamp: 1 },
+			{ id: 'reply', source: 'stdout', text: 'Done', timestamp: 2 },
+		];
+		const sync = renderHook(() => useSessionTranscriptSync(ready));
+		await act(async () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'host', aiTabs: [createMockAITab({ id: 'tab', logs: rows })] }),
+				],
+			})
+		);
+		published = [];
+		await act(async () =>
+			updateAiTab('host', 'tab', (tab) => ({
+				...tab,
+				logs: [],
+				parkedTranscript: { v: 1 } as never,
+			}))
+		);
+		expect(published.flatMap((patch) => patch.removedIds)).toEqual([]);
+		expect(published.some((patch) => patch.snapshot)).toBe(false);
+
+		const read = vi.fn().mockResolvedValue({ ok: true, rows });
+		window.maestro.sessions.readParkedTranscript = read;
+		const answer = (id: string) =>
+			vi
+				.mocked(window.maestro.sessions.publishTranscript)
+				.mock.calls.find(([, requestId]) => requestId === id)?.[0];
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'whole' }));
+		await vi.waitFor(() => expect(answer('whole')).toBeDefined(), { interval: 5 });
+		expect(answer('whole')?.upserts.map((row) => row.id)).toEqual(['ask', 'reply']);
+
+		read.mockResolvedValue({ ok: false, code: 'missing', message: 'Missing' });
+		await act(async () => request({ sessionId: 'host', tabId: 'tab', requestId: 'unreadable' }));
+		expect(answer('unreadable')).toBeUndefined();
+		sync.unmount();
+	});
+
 	it('publishes ordered native observation commits for same-length rewrites and snooze', async () => {
 		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
 		const session = createMockSession({

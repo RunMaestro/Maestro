@@ -23,6 +23,8 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from '../stores/sessionStore';
+import { isTranscriptParked } from '../../shared/parkedTranscript';
+import { ensureTabTranscript } from './parkedTranscripts';
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
@@ -306,6 +308,13 @@ export function requestTabAutoNameForMessage(
 		const liveSession = getSessionById(session.id) ?? session;
 		const tab = liveSession.aiTabs.find((t) => t.id === tabId);
 		if (!tab || tab.consultOrigin) return;
+		if (isTranscriptParked(tab) && !tab.name) {
+			// The earlier messages are on disk. Name the tab once they are back, or not at all.
+			void ensureTabTranscript(session.id, tabId).then((loaded) => {
+				if (loaded) requestTabAutoNameForMessage(session, tabId, message, label);
+			});
+			return;
+		}
 		wasGenerating = !!tab.isGeneratingName;
 
 		const prior = tab.logs.filter((entry) => entry.source === 'user').map((entry) => entry.text);

@@ -49,6 +49,11 @@ describe('findProtectedPathArg', () => {
 		).not.toBeNull();
 	});
 
+	it('refuses a parked transcript file', () => {
+		const file = path.join(userData, 'parked-transcripts', 'agent', 'tab.0.json');
+		expect(findProtectedPathArg('fs:writeFile', [file, '{}'], ctx)).not.toBeNull();
+	});
+
 	it('sees through nesting, relative segments, file:// URLs, and symlinked parents', () => {
 		const inside = path.join(store(), 'config.json');
 		expect(findProtectedPathArg('x:y', [{ opts: { paths: ['a', inside] } }], ctx)).not.toBeNull();

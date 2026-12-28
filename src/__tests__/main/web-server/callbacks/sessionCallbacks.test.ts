@@ -99,6 +99,14 @@ describe('session history callback', () => {
 		expect(result?.messages.map((m) => m.content)).toEqual(['parked']);
 	});
 
+	it('fails for a parked tab whose file cannot be read, instead of answering no messages', async () => {
+		const getHistory = setup([
+			{ id: 'agent-1', aiTabs: [{ id: 'tab-1', logs: [], parkedTranscript: { v: 99 } }] },
+		]);
+
+		await expect(getHistory('tab-1')).rejects.toThrow(/could not be read/);
+	});
+
 	it('finds an AI tab inside a snoozed group', async () => {
 		const getHistory = setup([
 			{

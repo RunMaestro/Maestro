@@ -72,6 +72,7 @@ describe('resolveMaestroPaths', () => {
 			statsFile: path.join(expectedUserData, 'stats.db'),
 			groupChatsDir: path.join(expectedUserData, 'group-chats'),
 			sessionImagesDir: path.join(expectedUserData, 'session-images'),
+			parkedTranscriptsDir: path.join(expectedUserData, 'parked-transcripts'),
 			cliServerFile: path.join(expectedUserData, 'cli-server.json'),
 		});
 	});
@@ -90,6 +91,7 @@ describe('resolveMaestroPaths', () => {
 		expect(paths.settingsFile).toBe(path.join(syncDir, 'maestro-settings.json'));
 		expect(paths.groupChatsDir).toBe(path.join(syncDir, 'group-chats'));
 		expect(paths.sessionImagesDir).toBe(path.join(syncDir, 'session-images'));
+		expect(paths.parkedTranscriptsDir).toBe(path.join(syncDir, 'parked-transcripts'));
 
 		expect(paths.agentConfigsFile).toBe(path.join(userDataDir, 'maestro-agent-configs.json'));
 		expect(paths.historyDir).toBe(path.join(userDataDir, 'history'));

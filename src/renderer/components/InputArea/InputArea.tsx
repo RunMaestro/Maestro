@@ -76,6 +76,7 @@ import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../sto
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { tabHasTranscript } from '../../../shared/parkedTranscript';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { resolveWorkbenchCommand } from '../../slashCommands';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -998,7 +999,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		studio &&
 		!phone &&
 		session.inputMode === 'ai' &&
-		activeTab?.logs.length === 0 &&
+		!!activeTab &&
+		!tabHasTranscript(activeTab) &&
 		!session.executionQueue?.length &&
 		!session.deferredContent?.tabIds.includes(activeTab.id);
 

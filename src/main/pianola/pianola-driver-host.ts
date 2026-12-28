@@ -16,6 +16,7 @@ import {
 	type PianolaInstructions,
 } from '../../shared/pianola/turn/instructions';
 import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
+import { withStoredTranscriptSync } from '../storage/parked-transcript-store';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
@@ -114,7 +115,7 @@ const chatsOfPianola = (): OutcomeRow[][] =>
 		.filter((agent) => agent.isPianola)
 		.flatMap((agent) =>
 			((agent.aiTabs ?? []) as { id: string; logs?: OutcomeRow[] }[]).map((tab) => {
-				const stored = tab.logs ?? [];
+				const stored = withStoredTranscriptSync(tab).logs ?? [];
 				const live: OutcomeRow[] =
 					callbacks.getStoredSessionHistory?.(tab.id, {
 						currentTurn: true,

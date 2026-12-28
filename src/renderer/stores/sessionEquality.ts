@@ -459,6 +459,7 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.wizardState === b.wizardState &&
 		a.isGeneratingName === b.isGeneratingName &&
 		a.hidden === b.hidden &&
+		a.parkedTranscript === b.parkedTranscript &&
 		a.origin === b.origin &&
 		a.pendingHostTab === b.pendingHostTab &&
 		a.relayConversation === b.relayConversation

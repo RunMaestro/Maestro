@@ -38,6 +38,7 @@ import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
 import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
@@ -1152,7 +1153,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		!input.opening?.has(tab.id) &&
 		!hostListed.has(tab.id) &&
 		!tab.agentSessionId &&
-		(tab.logs?.length ?? 0) === 0 &&
+		!tabHasTranscript(tab) &&
 		!tab.inputValue &&
 		(tab.stagedImages?.length ?? 0) === 0;
 	// Only a host tab this machine will draw replaces it: one closing here is not drawn, so the blank

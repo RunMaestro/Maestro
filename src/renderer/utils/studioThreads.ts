@@ -12,6 +12,7 @@ import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentM
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
 import { humanizeDuration } from '../../shared/duration';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
+import { tabHasTranscript, tabLastLogAt } from '../../shared/parkedTranscript';
 import { isSessionRemote } from './sessionHelpers';
 import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
 
@@ -130,8 +131,7 @@ export function getSessionActivityTimestamp(session: Session): number {
 	let latest = Math.max(session.createdAt || 0, session.deferredContent?.lastActivityAt ?? 0);
 	for (const tab of session.aiTabs ?? []) {
 		if (tab.createdAt && tab.createdAt > latest) latest = tab.createdAt;
-		const lastLog = tab.logs?.[tab.logs.length - 1];
-		if (lastLog?.timestamp && lastLog.timestamp > latest) latest = lastLog.timestamp;
+		latest = Math.max(latest, tabLastLogAt(tab) ?? 0);
 	}
 	return latest;
 }
@@ -147,7 +147,7 @@ export function getSessionOrderTimestamp(session: Session): number {
 		const at =
 			tab.state === 'busy'
 				? (tab.thinkingStartTime ?? session.thinkingStartTime ?? 0)
-				: (tab.logs[tab.logs.length - 1]?.timestamp ?? 0);
+				: (tabLastLogAt(tab) ?? 0);
 		if (at > latest) latest = at;
 	}
 	return latest;
@@ -273,7 +273,7 @@ export function isUntouchedThread(s: Session): boolean {
 		!tab.agentSessionId &&
 		!tab.name &&
 		!tab.starred &&
-		tab.logs.length === 0 &&
+		!tabHasTranscript(tab) &&
 		tab.inputValue.trim().length === 0 &&
 		tab.stagedImages.length === 0 &&
 		!tab.stagedDesignPicks?.length &&

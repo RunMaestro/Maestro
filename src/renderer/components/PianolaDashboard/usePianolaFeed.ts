@@ -12,6 +12,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import type { PianolaDamagedFile } from '../../../main/pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { judgeInUse } from '../../../shared/pianola/judge-answers';
 import { holdsBack } from '../../../shared/pianola/pianola-standing';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
@@ -364,8 +365,12 @@ function publishStatus(): void {
 	const { transcripts } = usePianolaFeedStore.getState();
 	const { sessions } = useSessionStore.getState();
 	// A chat the user opened keeps its own text current; the copy would go stale.
-	const deferred = new Set(sessions.flatMap((session) => session.deferredContent?.tabIds ?? []));
-	const kept = [...transcripts].filter(([tabId]) => deferred.has(tabId));
+	const elsewhereTabs = new Set(
+		sessions.flatMap((session) =>
+			session.aiTabs.filter((tab) => isTranscriptElsewhere(session, tab)).map((tab) => tab.id)
+		)
+	);
+	const kept = [...transcripts].filter(([tabId]) => elsewhereTabs.has(tabId));
 	if (kept.length < transcripts.size) usePianolaFeedStore.setState({ transcripts: new Map(kept) });
 	const unread = [...status.needs.unread, ...status.portfolio.unread];
 	if (unread.length > 0) void fetchTranscripts(unread);

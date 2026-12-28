@@ -32,6 +32,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { notifyToast, showOsNotification } from '../../stores/notificationStore';
 import { useMergeSessionWithSessions } from './useMergeSession';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { useSendToAgentWithSessions } from './useSendToAgent';
 import { captureException } from '../../utils/sentry';
 import {
@@ -421,10 +422,12 @@ export function useMergeTransferHandlers(
 			placement: TransferPlacement = {}
 		): Promise<TransferTabContextResult> => {
 			const background = placement.background === true;
-			const sourceSession = selectSessionById(sourceSessionId)(useSessionStore.getState());
-			if (!sourceSession) {
+			const requestedSource = selectSessionById(sourceSessionId)(useSessionStore.getState());
+			if (!requestedSource) {
 				return { success: false, error: `Agent not found: ${sourceSessionId}` };
 			}
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
+			if (!sourceSession) return { success: false, error: TRANSCRIPT_NOT_LOADED };
 
 			// Find the target session
 			const targetSession = useSessionStore

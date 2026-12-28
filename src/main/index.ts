@@ -147,6 +147,7 @@ import {
 	configureImageStore,
 	parseThumbnailRequest,
 } from './storage/session-image-store';
+import { configureParkedTranscripts } from './storage/parked-transcript-store';
 import { CONCERTO_HTML_SCHEME } from '../shared/concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
 import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
@@ -435,6 +436,8 @@ const { syncPath, bootstrapStore } = initializeStores({ productionDataPath });
 // live alongside the sessions file (in <syncPath>/session-images/) rather than
 // inline as base64 inside maestro-sessions.json.
 configureImageStore(syncPath);
+// The logs of idle hidden tabs live beside it, one file each (<syncPath>/parked-transcripts/).
+configureParkedTranscripts(syncPath);
 
 // Get early settings before Sentry init (for crash reporting and GPU acceleration),
 // reusing the already-initialized settingsStore instead of opening a duplicate Store.

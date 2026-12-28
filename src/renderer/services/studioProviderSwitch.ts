@@ -13,6 +13,11 @@
 
 import type { AgentConfig, AITab, Session, ToolType } from '../types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
+import {
+	isTranscriptParked,
+	readParkedTranscript,
+	tabHasTranscript,
+} from '../../shared/parkedTranscript';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
@@ -64,10 +69,14 @@ export interface InlineProviderSwitchResult {
 }
 
 function hasConversationalTurns(tab: AITab): boolean {
-	return tab.logs.some(
-		(entry) =>
-			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
-			entry.text.trim().length > 0
+	return (
+		// Its rows are on disk. The hand-off that follows makes the tab load them.
+		isTranscriptParked(tab) ||
+		tab.logs.some(
+			(entry) =>
+				(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
+				entry.text.trim().length > 0
+		)
 	);
 }
 
@@ -218,7 +227,10 @@ export function switchSessionProviderInline(
 				tab.pendingProviderHandoff?.toProvider === fromProvider
 					? tab.pendingProviderHandoff
 					: undefined;
-			const lastLog = tab.logs.length > 0 ? tab.logs[tab.logs.length - 1] : undefined;
+			const parked = readParkedTranscript(tab);
+			const lastLog =
+				tab.logs[tab.logs.length - 1] ??
+				(parked ? { id: parked.lastId, timestamp: parked.lastAt } : undefined);
 			return [
 				tab.id,
 				{
@@ -504,7 +516,7 @@ export async function createQuickConversation({
 		const stubTab = reusable.aiTabs[0];
 		if (
 			stubTab &&
-			stubTab.logs.length === 0 &&
+			!tabHasTranscript(stubTab) &&
 			!stubTab.agentSessionId &&
 			stubTab.state === 'idle' &&
 			(stubTab.showThinking ?? 'off') === 'off' &&
@@ -1043,7 +1055,7 @@ export async function changeConversationFolder(
 	if (!trimmed) return false;
 	const current = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!current) return false;
-	const hasStarted = current.aiTabs.some((t) => t.logs.length > 0 || !!t.agentSessionId);
+	const hasStarted = current.aiTabs.some((t) => tabHasTranscript(t) || !!t.agentSessionId);
 	if (hasStarted) {
 		notifyToast({
 			color: 'yellow',
@@ -1072,7 +1084,7 @@ export async function changeConversationFolder(
 	updateSessionWith(sessionId, (s) => {
 		if (
 			workingDirectoryChangeBlocker(s) ||
-			s.aiTabs.some((t) => t.logs.length > 0 || !!t.agentSessionId)
+			s.aiTabs.some((t) => tabHasTranscript(t) || !!t.agentSessionId)
 		) {
 			return s;
 		}

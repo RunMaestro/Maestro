@@ -35,7 +35,11 @@ import { MaestroSettings, SessionsData } from './persistence';
 import { captureException } from '../../utils/sentry';
 import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
-import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
+import {
+	INSTALL_DIR_SYNC_PATH_ERROR,
+	isInsideInstallDir,
+	PARKED_TRANSCRIPTS_DIR,
+} from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
 import { getAppDiagnostics } from '../../utils/app-diagnostics';
@@ -819,6 +823,23 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 				fsSync.mkdirSync(targetPath, { recursive: true });
 			} catch {
 				return { success: false, error: `Cannot create directory: ${targetPath}` };
+			}
+		}
+
+		// Parked transcripts go first, and the move stops when they cannot: a sessions file that
+		// names files its new folder does not hold would show those tabs as unreadable.
+		const parkedSource = path.join(currentPath, PARKED_TRANSCRIPTS_DIR);
+		if (fsSync.existsSync(parkedSource)) {
+			try {
+				fsSync.cpSync(parkedSource, path.join(targetPath, PARKED_TRANSCRIPTS_DIR), {
+					recursive: true,
+				});
+			} catch (error) {
+				logger.error('Failed to copy parked transcripts', 'Sync', error);
+				return {
+					success: false,
+					error: `Failed to copy stored transcripts: ${error instanceof Error ? error.message : String(error)}`,
+				};
 			}
 		}
 

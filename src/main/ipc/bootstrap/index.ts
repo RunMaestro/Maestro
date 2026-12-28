@@ -354,6 +354,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/persistence') as typeof import('../handlers/persistence');
 	const persistenceHandlers = registerPersistenceHandlers({
 		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
+		getProcessManager: deps.getProcessManager,
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
 		groupsStore: deps.groupsStore,

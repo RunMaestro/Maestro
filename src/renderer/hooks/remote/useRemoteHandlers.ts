@@ -39,6 +39,8 @@ import {
 	settleAgentStateFromTabs,
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../../shared/parkedTranscript';
+import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
@@ -473,6 +475,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// guard: it would queue the prompt behind a newer turn. Refuse, never guess.
 				reportDelivery(false, HOST_CANNOT_GUARD_REASON);
 				return;
+			}
+			if (ifLastMessageId !== undefined && targetTab && isTranscriptParked(targetTab)) {
+				// The last message is in the tab's file. Unread, it can prove nothing.
+				if (!(await ensureTabTranscript(sessionId, targetTab.id))) {
+					reportDelivery(false, PARKED_TRANSCRIPT_UNREADABLE);
+					return;
+				}
 			}
 			if (hasMovedOn()) {
 				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);

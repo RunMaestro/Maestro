@@ -31,6 +31,9 @@ import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
+import { readParkedTranscript } from '../../../shared/parkedTranscript';
+import { startTranscriptParking } from '../../services/parkedTranscripts';
+import { useOwnedSideEffectGate } from '../agent/internal/useOwnedSessionGate';
 import { isAgentDormant } from '../../../shared/agentVisibility';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -834,6 +837,12 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (isWebDesktop()) return;
 		return startReopenedTabContentLoader();
 	}, []);
+	// Idle hidden tabs keep their transcript on disk; whatever needs one gets it back from here.
+	const ownedParkingGate = useOwnedSideEffectGate();
+	useEffect(() => {
+		if (isWebDesktop()) return;
+		return startTranscriptParking((sessionId) => ownedParkingGate.current?.(sessionId) ?? false);
+	}, [ownedParkingGate]);
 	// --- fetchGitInfoInBackground ---
 	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
 		s.sshRemoteId ||
@@ -961,6 +970,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const candidates: number[] = [];
 				for (const tab of session.aiTabs ?? []) {
 					if (tab.createdAt) candidates.push(tab.createdAt);
+					const parkedFrom = readParkedTranscript(tab)?.firstAt;
+					if (parkedFrom) candidates.push(parkedFrom);
 					for (const log of tab.logs ?? []) {
 						if (log.timestamp) candidates.push(log.timestamp);
 					}

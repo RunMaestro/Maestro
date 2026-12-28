@@ -25,6 +25,8 @@ import {
 } from '../../utils/wizardMirror';
 import type { PendingPermissionSnapshot } from '../../../shared/pendingPermissions';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
+import { readTabTranscript } from '../../services/parkedTranscripts';
 import {
 	flushBatchedOutputNow,
 	registerSessionTranscriptFlush,
@@ -463,7 +465,8 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 							!(row as AITab).agentSessionId &&
 							consumeEmptyTranscriptCreation(logs) && { emptyCreation: true }),
 					},
-					...(!previous && { snapshot: true }),
+					// A parked tab's rows are not all here, so they are never the whole transcript.
+					...(!previous && !isTranscriptParked(row as AITab) && { snapshot: true }),
 				}),
 				upserts: logs.filter((log) => previousById.get(log.id) !== log),
 				removedIds: previousLogs.filter((log) => !ids.has(log.id)).map((log) => log.id),
@@ -589,8 +592,22 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 					// window's exit listener lands its reply, so a read begun at that end would miss
 					// the reply and the client would drop its live copy for a blank (R29).
 					flushBatchedOutputNow();
-					const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId);
-					const tab = session?.aiTabs.find((item) => item.id === tabId);
+					const find = () => {
+						const session = useSessionStore
+							.getState()
+							.sessions.find((item) => item.id === sessionId);
+						return { session, tab: session?.aiTabs.find((item) => item.id === tabId) };
+					};
+					let { session, tab } = find();
+					// The client gets the whole transcript or no answer (it then reports the failure),
+					// never a parked tab's empty rows. The store changed during the read: look again.
+					while (tab && !metadataOnly && isTranscriptParked(tab)) {
+						const parked = tab;
+						const whole = await readTabTranscript(parked);
+						if (disposed || !ownsTranscript.current?.(sessionId)) return;
+						({ session, tab } = find());
+						if (tab === parked) tab = whole;
+					}
 					if (session && tab)
 						publish(session, tab, undefined, 'logs', tabId, requestId, metadataOnly);
 					else if (session && !tabId)
@@ -715,11 +732,20 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 						);
 				}
 				for (const tab of session.aiTabs) {
-					if (tab !== previousTabs.get(tab.id) || session.toolType !== previous?.toolType)
+					let before = previousTabs.get(tab.id);
+					if (before && isTranscriptParked(tab) && !isTranscriptParked(before)) {
+						// The rows went to disk. They were not deleted, so no client is told to drop them.
+						const tabKey = `${session.id}-ai-${tab.id}`;
+						flushPendingPublish(tabKey);
+						const published = publications.get(tabKey);
+						if (published) publications.set(tabKey, { ...published, logs: tab.logs });
+						before = { ...before, logs: tab.logs };
+					}
+					if (tab !== before || session.toolType !== previous?.toolType)
 						publish(
 							session,
 							tab,
-							previousTabs.get(tab.id),
+							before,
 							'logs',
 							tab.id,
 							undefined,

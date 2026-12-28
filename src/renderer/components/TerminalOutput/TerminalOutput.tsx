@@ -450,6 +450,9 @@ import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
+import { TranscriptLoadNotice } from './components/TranscriptLoadNotice';
+import { ensureTabTranscript, useTranscriptLoadFailure } from '../../services/parkedTranscripts';
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
@@ -676,6 +679,9 @@ export const TerminalOutput = memo(
 		const activeLogs = activeTab?.logs ?? EMPTY_LOGS;
 		const transcriptDeferred =
 			!!activeTab && !!session.deferredContent?.tabIds.includes(activeTab.id);
+		// The rows are in a file on this machine: on their way, or refused with a reason.
+		const transcriptParked = !!activeTab && isTranscriptParked(activeTab);
+		const transcriptFailure = useTranscriptLoadFailure(session.id, activeTab?.id);
 		const activeTabIdForCache = activeTab?.id ?? '';
 		const cacheKey = `${session.id}::${activeTabIdForCache}`;
 		const [cachedPreview, setCachedPreview] = useState<{
@@ -737,7 +743,8 @@ export const TerminalOutput = memo(
 			syncTabKey ? Boolean(s.externalSyncByTab[syncTabKey]?.refreshing) : false
 		);
 		const isConversationLoading =
-			(transcriptDeferred && effectiveLogs.length === 0) ||
+			((transcriptDeferred || (transcriptParked && !transcriptFailure)) &&
+				effectiveLogs.length === 0) ||
 			(externalSyncRefreshing && effectiveLogs.length === 0);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
@@ -1199,7 +1206,7 @@ export const TerminalOutput = memo(
 				expandLogWindow();
 				return;
 			}
-			if (!readOnly && !transcriptDeferred && !isShowingPreview) {
+			if (!readOnly && !transcriptDeferred && !transcriptParked && !isShowingPreview) {
 				handleBeforeBackfill();
 				historyBackfill.loadEarlier();
 			}
@@ -1208,6 +1215,7 @@ export const TerminalOutput = memo(
 			expandLogWindow,
 			readOnly,
 			transcriptDeferred,
+			transcriptParked,
 			isShowingPreview,
 			handleBeforeBackfill,
 			historyBackfill.loadEarlier,
@@ -1286,9 +1294,9 @@ export const TerminalOutput = memo(
 			if (pendingLogJump.sessionId !== session.id) return;
 			// Wait for the tab switch to land before hunting for the entry.
 			if (!activeTab || pendingLogJump.tabId !== activeTab.id) return;
-			// Wait for deferred web-desktop transcript content to load before consuming the jump.
+			// Wait for a transcript that is not here yet (deferred or parked) before consuming the jump.
 			if (
-				session.deferredContent?.tabIds?.includes(activeTab.id) &&
+				(transcriptDeferred || transcriptParked) &&
 				!activeLogs.some((l) => l.id === pendingLogJump.logId)
 			) {
 				return;
@@ -1505,6 +1513,13 @@ export const TerminalOutput = memo(
 							</button>
 						)}
 					</div>
+				)}
+				{transcriptParked && transcriptFailure && activeTab && (
+					<TranscriptLoadNotice
+						theme={theme}
+						reason={transcriptFailure}
+						onRetry={() => void ensureTabTranscript(session.id, activeTab.id)}
+					/>
 				)}
 				{/* Output Search */}
 				{outputSearchOpen && (
@@ -1805,6 +1820,7 @@ export const TerminalOutput = memo(
 						{studio &&
 							session.inputMode === 'ai' &&
 							!isConversationLoading &&
+							!transcriptParked &&
 							filteredLogs.length === 0 &&
 							!session.executionQueue?.length && (
 								<StudioEmptyState

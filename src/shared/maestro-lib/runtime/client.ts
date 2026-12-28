@@ -42,6 +42,7 @@ import { HOST_CAPABILITIES } from '../client/types';
 import { isAgentRunAskerKey } from '../client/agent-run';
 import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../parkedTranscript';
 import type { MaestroPaths } from '../paths/resolve';
 import { readStoreDocument } from '../store/io';
 import type { StoreReadResult } from '../store/read-stores';
@@ -335,6 +336,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					}
 					const tab = repository.getTab(agentId, tabId);
 					if (!tab) return fail('tabs.transcript', 'not-found', `No tab ${tabId}.`);
+					if (isTranscriptParked(tab)) {
+						return fail('tabs.transcript', 'failed', PARKED_TRANSCRIPT_UNREADABLE);
+					}
 					// A copy: the stored entries belong to the repository (R6). An entry's images are
 					// refs into this machine's image store, which the reader cannot open: it gets the
 					// bytes, as a lift sends them (M10).

@@ -105,56 +105,68 @@ describe('messagePins service', () => {
 		const run = (request: Record<string, unknown>) =>
 			runRemoteMessagePinCommand({ sessionId: 'agent-1', tabId: 'tab-1', ...request } as never);
 
-		it('answers an unknown tab instead of throwing', () => {
-			expect(run({ action: 'list', tabId: 'nope' })).toEqual({
+		it('answers an unknown tab instead of throwing', async () => {
+			expect(await run({ action: 'list', tabId: 'nope' })).toEqual({
 				success: false,
 				error: 'AI tab not found: nope',
 			});
 		});
 
-		it('pins the newest agent reply with --last, and reports a repeat as already pinned', () => {
-			const first = run({ action: 'add', last: 'agent' });
+		it('pins the newest agent reply with --last, and reports a repeat as already pinned', async () => {
+			const first = await run({ action: 'add', last: 'agent' });
 			expect(first).toMatchObject({ success: true, pin: { messageId: 'a1', loaded: true } });
-			const again = run({ action: 'add', last: 'agent' });
+			const again = await run({ action: 'add', last: 'agent' });
 			expect(again).toMatchObject({ success: true, alreadyPinned: true });
 			expect(tab().pinnedMessages).toHaveLength(1);
 		});
 
-		it('pins by a raw entry id, folding a later reply chunk into its reply', () => {
-			const result = run({ action: 'add', messageId: 'a2' });
+		it('pins by a raw entry id, folding a later reply chunk into its reply', async () => {
+			const result = await run({ action: 'add', messageId: 'a2' });
 			expect(result).toMatchObject({ success: true, pin: { messageId: 'a1' } });
 		});
 
-		it('refuses a tool entry and an ambiguous prefix', () => {
-			expect(run({ action: 'add', messageId: 't1' })).toMatchObject({ success: false });
-			expect(run({ action: 'add', messageId: 'u' })).toMatchObject({
+		it('refuses a tool entry and an ambiguous prefix', async () => {
+			expect(await run({ action: 'add', messageId: 't1' })).toMatchObject({ success: false });
+			expect(await run({ action: 'add', messageId: 'u' })).toMatchObject({
 				success: false,
 				error: expect.stringContaining('matches 2 messages'),
 			});
 		});
 
-		it('renames and removes by pin id prefix', () => {
-			run({ action: 'add', messageId: 'u1' });
+		it('renames and removes by pin id prefix', async () => {
+			await run({ action: 'add', messageId: 'u1' });
 			const pinId = tab().pinnedMessages![0].id;
-			expect(run({ action: 'rename', pinId: pinId.slice(0, 6), label: 'Start' })).toMatchObject({
+			expect(
+				await run({ action: 'rename', pinId: pinId.slice(0, 6), label: 'Start' })
+			).toMatchObject({
 				success: true,
 				pin: { label: 'Start' },
 			});
-			expect(run({ action: 'remove', pinId })).toMatchObject({ success: true, pins: [] });
+			expect(await run({ action: 'remove', pinId })).toMatchObject({ success: true, pins: [] });
 		});
 
-		it('show focuses the tab and opens its panel, and refuses a tab with no pins', () => {
-			expect(run({ action: 'show' })).toMatchObject({ success: false });
-			run({ action: 'add', messageId: 'u1' });
+		it('show focuses the tab and opens its panel, and refuses a tab with no pins', async () => {
+			expect(await run({ action: 'show' })).toMatchObject({ success: false });
+			await run({ action: 'add', messageId: 'u1' });
 			const selectAgent = vi.fn();
 			expect(
-				runRemoteMessagePinCommand(
+				await runRemoteMessagePinCommand(
 					{ action: 'show', sessionId: 'agent-1', tabId: 'tab-1' },
 					{ selectAgent }
 				)
 			).toMatchObject({ success: true });
 			expect(selectAgent).toHaveBeenCalledWith('agent-1');
 			expect(useUIStore.getState().messagePinsTabId).toBe('tab-1');
+		});
+
+		it('loads a parked transcript first, and changes nothing when it cannot be read', async () => {
+			const read = vi.mocked(window.maestro.sessions.readParkedTranscript);
+			seed({ logs: [], parkedTranscript: { v: 1 } as never });
+			read.mockResolvedValueOnce({ ok: false, code: 'missing', message: 'Missing' });
+			expect(await run({ action: 'add', messageId: 'u1' })).toMatchObject({ success: false });
+			expect(tab().pinnedMessages).toBeUndefined();
+			read.mockResolvedValueOnce({ ok: true, rows: logs });
+			expect(await run({ action: 'add', messageId: 'u1' })).toMatchObject({ success: true });
 		});
 	});
 });

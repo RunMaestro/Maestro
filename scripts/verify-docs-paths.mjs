@@ -51,6 +51,7 @@ export const SPILL_DOCS = [
 	'docs/agent-guides/WEB-MOBILE.md',
 	'docs/agent-guides/AGENT-INFRA.md',
 	'docs/agent-guides/CLI-PLAYBOOKS.md',
+	'docs/agent-guides/PARKED-TRANSCRIPTS.md',
 ];
 /** A spill guide's index section: `## Commonly-reimplemented functions: <domain>`. */
 export const SPILL_HEADING = '## Commonly-reimplemented functions';

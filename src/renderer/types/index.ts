@@ -4,6 +4,7 @@ import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
 } from '../../shared/maestro-lib/translation/types';
+import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import type { SymphonySessionMetadata } from '../../shared/symphony-types';
 import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
@@ -1071,6 +1072,13 @@ export interface AITab {
 	 * drew; on a hosted agent's tab they cover the moment before the host's record names them.
 	 */
 	deletedEntryIds?: string[];
+	/**
+	 * Set while this idle hidden tab's transcript is a file on disk and not in `logs`. Rows in `logs`
+	 * beside it are new ones, never the whole conversation. Read it through
+	 * `isTranscriptParked()` / `tabHasTranscript()`, and bring the rows back with
+	 * `ensureTabTranscript()`. See `docs/agent-guides/PARKED-TRANSCRIPTS.md`.
+	 */
+	parkedTranscript?: ParkedTranscript;
 	/**
 	 * On a hosted agent's tab: opened here while its host was not connected
 	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when

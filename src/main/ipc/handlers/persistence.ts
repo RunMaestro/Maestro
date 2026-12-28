@@ -47,6 +47,17 @@ import type { Group, SessionCliActivity } from '../../../shared/types';
 import type { PluginEvent } from '../../../shared/plugins/events';
 import { buildSessionLifecycleEvents } from './plugin-session-events';
 import { relocateSessionImages, resolveToDataUrl } from '../../storage/session-image-store';
+import {
+	parkTabTranscript,
+	parkedTranscripts,
+	readParkedRows,
+	withParkedTabsForOldClient,
+	type ParkTranscriptResult,
+	type ParkedTranscriptReadResult,
+} from '../../storage/parked-transcript-store';
+import type { ParkableRow, ParkableTab } from '../../../shared/parkedTranscript';
+import { isAiTabProcessActive, type ProcessLivenessProbe } from '../../utils/agent-busy';
+import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { backupGroupsBeforeWipe } from '../../stores/groups-backup';
 import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
@@ -70,6 +81,7 @@ import {
 	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
+	withStoredTabTranscript,
 } from '../../stores/deferred-session-content';
 import { hydrateRemoteSessionLogs } from '../../../shared/deferredSessionContent';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -455,6 +467,8 @@ function senderWebContentsIdOf(event: unknown): number | undefined {
  */
 export interface PersistenceHandlerDependencies {
 	getWindowForSession?: (sessionId: string) => BrowserWindow | null;
+	/** Asked before a tab's transcript is parked: a tab with a running turn keeps its rows. */
+	getProcessManager?: () => ProcessLivenessProbe | null | undefined;
 	cancelQueueItem?: (agentId: string, tabId: string, itemId: string) => void;
 	settingsStore: Store<MaestroSettings>;
 	sessionsStore: Store<SessionsData>;
@@ -1458,7 +1472,13 @@ export function registerPersistenceHandlers(
 		const isFederationPeer =
 			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
 		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
-		return visible.map(projectDesktopSession);
+		const projected = visible.map(projectDesktopSession);
+		if (!isBridgeInvokeEvent(event)) return projected;
+		// Only a client from before parked transcripts asks for whole agents over the bridge (a newer
+		// one asks for `sessions:getBootstrap`). It would draw a marker as an empty chat.
+		const whole: StoredSession[] = [];
+		for (const session of projected) whole.push(await withParkedTabsForOldClient(session));
+		return whole;
 	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
@@ -1855,7 +1875,56 @@ export function registerPersistenceHandlers(
 						})),
 				};
 			}
-			return readDeferredContent(stored, sessionId, tabId, includeCommands);
+			const whole = await withStoredTabTranscript(stored, tabId, (tab) =>
+				parkedTranscripts.unpark(tab as ParkableTab & typeof tab)
+			);
+			return readDeferredContent(whole, sessionId, tabId, includeCommands);
+		}
+	);
+	// Both parked-transcript channels are for the app's own windows. A bridge client has no marker
+	// to send, and one that could write or name these files could change a transcript behind its owner.
+	ipcMain.handle(
+		'sessions:parkTranscript',
+		async (
+			event,
+			sessionId: string,
+			tabId: string,
+			rows: ParkableRow[]
+		): Promise<ParkTranscriptResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only the owning host renderer can park a transcript');
+			}
+			if (!sessionId || !tabId || !Array.isArray(rows) || rows.length === 0) {
+				throw new Error('Refusing to park a transcript with no tab or no rows');
+			}
+			// Asked before and after the write: a turn or a callback can start while it runs.
+			const held = (): string | null => {
+				if (isAiTabProcessActive(deps.getProcessManager?.(), sessionId, tabId, false)) {
+					return 'a turn is running';
+				}
+				if (isAiTabRetryPending(sessionId, tabId)) return 'a retry is pending';
+				const callbacks = getDispatchCallbackRegistry()?.list() ?? [];
+				const processSessionId = `${sessionId}-ai-${tabId}`;
+				return callbacks.some(
+					(entry) => entry.processSessionId === processSessionId || entry.callerTabId === tabId
+				)
+					? 'a dispatch callback is pending'
+					: null;
+			};
+			const before = held();
+			if (before) return { ok: false, held: before };
+			const marker = await parkTabTranscript(sessionId, tabId, rows);
+			const after = held();
+			return after ? { ok: false, held: after } : { ok: true, marker };
+		}
+	);
+	ipcMain.handle(
+		'sessions:readParkedTranscript',
+		async (event, parkedTranscript: unknown): Promise<ParkedTranscriptReadResult> => {
+			if (isBridgeInvokeEvent(event)) {
+				throw new Error('Only a host renderer can read a parked transcript file');
+			}
+			return readParkedRows({ parkedTranscript });
 		}
 	);
 	ipcMain.handle('sessions:getFileTabContent', async (_event, sessionId: string, tabId: string) => {

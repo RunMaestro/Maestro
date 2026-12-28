@@ -19,6 +19,7 @@ import { resolveAgentAccountDir } from '../../agentAccountDir';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { isRunningShellCard, SHELL_DELETE_REFUSAL } from '../../chatShellCommands';
 import { messageDeletionSpan } from '../../messageDeletion';
+import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../parkedTranscript';
 import { encodeClaudeProjectPath } from '../../pathUtils';
 import { asRecord } from '../../typeGuards';
 import type { AgentRepository } from '../agents/repository';
@@ -143,6 +144,7 @@ export function createRuntimeMessageDelete(
 		if (!agent) return fail(METHOD, 'not-found', `No agent ${agentId}.`);
 		const tab = repository.getTab(agentId, tabId);
 		if (!tab) return fail(METHOD, 'not-found', `No tab ${tabId}.`);
+		if (isTranscriptParked(tab)) return fail(METHOD, 'failed', PARKED_TRANSCRIPT_UNREADABLE);
 		const logs = (Array.isArray(tab.logs) ? tab.logs : []) as LogEntryRecord[];
 		const index = logs.findIndex((entry) => entry?.id === messageId);
 		if (index === -1) return fail(METHOD, 'not-found', `No message ${messageId} in this tab.`);

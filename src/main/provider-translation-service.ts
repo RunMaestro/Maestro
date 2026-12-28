@@ -79,6 +79,8 @@ import {
 	TranslationSourceBusyError,
 } from '../shared/maestro-lib/translation/types';
 import { ipcErrorMessage } from '../shared/serializeError';
+import { isTranscriptParked } from '../shared/parkedTranscript';
+import { withStoredTranscriptSync } from './storage/parked-transcript-store';
 
 export interface ProviderTranslationDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -369,9 +371,11 @@ export class ProviderTranslationService {
 		if (!busy && source.provider !== destination.provider) {
 			for (const tab of tabs) {
 				const native = await this.conversation(source, tab.id, tab.agentSessionId);
+				const whole = tab.agentSessionId ? undefined : withStoredTranscriptSync(tab as any);
 				if (
-					!tab.agentSessionId &&
-					(tab as any).logs?.some((l: any) => l.source === 'user' || l.source === 'ai')
+					whole &&
+					(isTranscriptParked(whole) ||
+						whole.logs?.some((l: any) => l.source === 'user' || l.source === 'ai'))
 				)
 					native.limitations.push({
 						code: 'missing-native-session',

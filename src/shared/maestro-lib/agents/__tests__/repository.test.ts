@@ -5,6 +5,7 @@ import { createEventBus } from '../../client/event-bus';
 import type { ClientResult, MaestroEvent } from '../../client/types';
 import type { MaestroPaths } from '../../paths/resolve';
 import { STORE_SCHEMA_KEY } from '../../store/io';
+import { createParkedTranscriptStore } from '../../store/parked-transcripts';
 import { closedTabsFile, archiveClosedTab, readClosedTabs } from '../closed-tabs';
 import {
 	createAgentRepository,
@@ -29,6 +30,7 @@ function makePaths(dir: string): MaestroPaths {
 		statsFile: path.join(dir, 'stats.db'),
 		groupChatsDir: path.join(dir, 'group-chats'),
 		sessionImagesDir: path.join(dir, 'session-images'),
+		parkedTranscriptsDir: path.join(dir, 'parked-transcripts'),
 		cliServerFile: path.join(dir, 'cli-server.json'),
 	};
 }
@@ -143,6 +145,21 @@ describe('agent repository', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	it('reads a parked tab from its file, and leaves it parked when the file is gone', async () => {
+		const rows = [{ id: 'r', timestamp: 1, source: 'user', text: 'kept' }];
+		const store = createParkedTranscriptStore(() => paths.parkedTranscriptsDir);
+		const parkedTranscript = await store.write('a1', 'a1-t2', rows);
+		const agent = seedAgent('a1', 'Alpha', {
+			aiTabs: [tab('a1-t1'), tab('a1-t2', { logs: [], parkedTranscript })],
+		});
+		const repo = await setup({ sessions: { sessions: [agent] } });
+		expect(repo.isTabParked('a1', 'a1-t2')).toBe(true);
+		expect(repo.getTab('a1', 'a1-t2')).toMatchObject({ logs: rows });
+		expect(repo.getTab('a1', 'a1-t2')?.parkedTranscript).toBeUndefined();
+		fs.rmSync(paths.parkedTranscriptsDir, { recursive: true });
+		expect(repo.getTab('a1', 'a1-t2')).toMatchObject({ logs: [], parkedTranscript });
+	});
 
 	describe('loading', () => {
 		it('starts empty when no file exists, and writes nothing until a command runs', async () => {

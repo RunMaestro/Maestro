@@ -40,6 +40,7 @@ import {
 	type ReturnRunOptions,
 } from '../../shared/maestro-lib/agents/lift-return';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import { readParkedTranscript } from '../../shared/parkedTranscript';
 import type { SshRemoteConfig } from '../../shared/types';
 import type { DesktopReturnAnswer } from './lift';
 import {
@@ -142,6 +143,8 @@ function remoteIdOf(agent: AgentRecord, remotes: readonly SshRemoteConfig[]): st
 function newestRowAt(agent: AgentRecord): number | undefined {
 	let newest: number | undefined;
 	for (const tab of agent.aiTabs ?? []) {
+		const parkedAt = readParkedTranscript(tab)?.lastAt;
+		if (parkedAt !== undefined && (newest === undefined || parkedAt > newest)) newest = parkedAt;
 		for (const row of tab.logs ?? []) {
 			const at = (row as { timestamp?: unknown }).timestamp;
 			if (typeof at === 'number' && Number.isFinite(at) && (newest === undefined || at > newest)) {

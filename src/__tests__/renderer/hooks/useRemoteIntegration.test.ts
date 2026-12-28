@@ -3937,7 +3937,7 @@ describe('useRemoteIntegration', () => {
 	describe('remote message-pin command', () => {
 		// `maestro-cli tab pins` blocks on this reply. The service is covered in
 		// messagePins.test.ts; this pins the wiring.
-		it('answers a list with the tab pins on its response channel', () => {
+		it('answers a list with the tab pins on its response channel', async () => {
 			const tab = createMockTab({
 				id: 'tab-1',
 				logs: [{ id: 'm1', timestamp: 10, source: 'user', text: 'Hello there' }],
@@ -3956,7 +3956,7 @@ describe('useRemoteIntegration', () => {
 			const session = createMockSession({ id: 'session-1', aiTabs: [tab], activeTabId: 'tab-1' });
 			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
 
-			act(() => {
+			await act(async () => {
 				onRemoteMessagePinCommandHandler?.(
 					{ action: 'list', sessionId: 'session-1', tabId: 'tab-1' },
 					'pin-response'
@@ -3975,10 +3975,10 @@ describe('useRemoteIntegration', () => {
 			);
 		});
 
-		it('answers an unknown tab with a failure rather than silence', () => {
+		it('answers an unknown tab with a failure rather than silence', async () => {
 			renderHook(() => useRemoteIntegration(createDeps()));
 
-			act(() => {
+			await act(async () => {
 				onRemoteMessagePinCommandHandler?.(
 					{ action: 'list', sessionId: 'session-1', tabId: 'missing' },
 					'pin-response'

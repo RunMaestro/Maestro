@@ -53,8 +53,7 @@ import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHe
 import { makeUniqueConversationName } from '../../utils/studioThreads';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import { logger } from '../../utils/logger';
-import { captureException } from '../../utils/sentry';
-import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
+import { withTabTranscript } from '../../services/parkedTranscripts';
 
 // Re-export types from the canonical store location
 export type { MergeState, TabMergeState } from '../../stores/operationStore';
@@ -114,34 +113,6 @@ function orderMergedLogs(
 		return combined;
 	}
 	return combined.sort((a, b) => a.timestamp - b.timestamp);
-}
-
-/**
- * The agent with this tab's messages in place, or undefined when they cannot be
- * read. The browser app unloads the messages of agents that are off screen, and a
- * merge must not take such a tab for an empty one. The store is left as it is.
- */
-async function withLoadedLogs(
-	session: Session,
-	tabId: string | undefined
-): Promise<Session | undefined> {
-	if (!tabId || !session.deferredContent?.tabIds.includes(tabId)) return session;
-	try {
-		const { logs } = await window.maestro.sessions.getDeferredContent(session.id, tabId, false);
-		return (
-			logs && {
-				...session,
-				aiTabs: session.aiTabs.map((tab) =>
-					tab.id === tabId ? { ...tab, logs: mergeDeferredLogs(logs, tab.logs) } : tab
-				),
-			}
-		);
-	} catch (error) {
-		captureException(error, {
-			extra: { operation: 'merge.loadDeferredContent', sessionId: session.id, tabId },
-		});
-		return undefined;
-	}
 }
 
 /**
@@ -965,9 +936,9 @@ export function useMergeSessionWithSessions(
 
 			// One at a time: each can be a large reply. A merge into an existing tab
 			// carries only the source's messages.
-			const sourceSession = await withLoadedLogs(requestedSource, sourceTabId);
+			const sourceSession = await withTabTranscript(requestedSource, sourceTabId);
 			const targetSession = options.createNewSession
-				? await withLoadedLogs(requestedTarget, mergedTargetTabId)
+				? await withTabTranscript(requestedTarget, mergedTargetTabId)
 				: requestedTarget;
 			if (!sourceSession || !targetSession) {
 				const unread = getSessionDisplayName(sourceSession ? requestedTarget : requestedSource);

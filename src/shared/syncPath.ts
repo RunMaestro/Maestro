@@ -193,3 +193,6 @@ export function resolveSyncDir(userDataDir: string, options: { create?: boolean 
 	}
 	return customPath;
 }
+
+/** The folder beside the sessions file that holds parked transcripts (`src/shared/parkedTranscript.ts`). */
+export const PARKED_TRANSCRIPTS_DIR = 'parked-transcripts';
