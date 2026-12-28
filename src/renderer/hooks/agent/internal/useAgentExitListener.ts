@@ -427,7 +427,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						s.executionQueue
 					);
 					const otherTabsBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+					// `retryPending` holds the queue here too (see the open-tab branch
+					// below): the next item is usually the very message waiting for its
+					// retry, and nothing spawns for it until that retry fires.
 					const runNextOnOrphan =
+						!retryPending &&
 						!!nextItem &&
 						nextItem.tabId === tabIdFromSession &&
 						(nextItem.forceParallel || nextItem.readOnlyMode || !otherTabsBusy);
@@ -473,7 +477,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					}
 
 					// Items queued for this orphan that can't run yet (another tab is
-					// busy): keep the orphan parked so it survives to drain once the
+					// busy, or a retry is counting down): keep the orphan parked so it survives to drain once the
 					// others finish. The idle-recovery path in useQueueProcessing then
 					// dispatches it when the session next goes idle.
 					const orphanHasPendingItems = s.executionQueue.some(

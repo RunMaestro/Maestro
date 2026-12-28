@@ -524,6 +524,44 @@ describe('useAgentExitListener', () => {
 		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 
+	// The same hold for a tab closed mid-turn. The held item is that tab's own
+	// next item, so without the hold the reducer takes it off the queue and marks
+	// the tab busy with no process behind it.
+	it('parks a closed tab idle, its message still queued, while a retry is counting down', async () => {
+		const held = { id: 'item-1', timestamp: 1, tabId: 'tab-A', type: 'message', text: 'HELD' };
+		const session = createMockSession({
+			id: 'sess-1',
+			aiTabs: [createMockAITab({ id: 'tab-C', state: 'idle' })],
+			orphanedThinkingTabs: [createMockAITab({ id: 'tab-A', state: 'busy', thinkingStartTime: 0 })],
+			activeTabId: 'tab-C',
+			state: 'busy',
+			busySource: 'ai',
+			executionQueue: [held] as any,
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+		useRetryStore.setState({
+			retries: {
+				'sess-1:tab-A': { sessionId: 'sess-1', tabId: 'tab-A', status: 'scheduled' },
+			},
+		} as any);
+
+		const processQueuedItem = vi.fn().mockResolvedValue(undefined);
+		const deps = makeDeps();
+		deps.processQueuedItemRef.current = processQueuedItem as any;
+
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-A', 1);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.executionQueue.map((i) => i.id)).toEqual(['item-1']);
+		expect(updated.orphanedThinkingTabs?.map((t) => [t.id, t.state])).toEqual([['tab-A', 'idle']]);
+		expect(updated.state).toBe('idle');
+		expect(processQueuedItem).not.toHaveBeenCalled();
+	});
+
 	// A failed attempt is not a completed turn. Each attempt of an outage used to
 	// raise a green "success" toast quoting whatever the dying turn printed last,
 	// so the user was told the work was done three times while it had not run.

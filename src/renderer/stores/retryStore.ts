@@ -51,7 +51,7 @@ import { useSessionStore, selectSessionById, updateSessionWith } from './session
 import { noteBlockedTabDispatched } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, QueuedItem } from '../types';
+import type { AgentError, AITab, QueuedItem } from '../types';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
 // ============================================================================
@@ -745,7 +745,11 @@ function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = selectSessionById(entry.sessionId)(useSessionStore.getState());
 	if (!session) return resumed;
-	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
+	// A tab closed mid-turn is parked in orphanedThinkingTabs and keeps its own
+	// model and effort there.
+	const tab =
+		session.aiTabs?.find((t) => t.id === entry.tabId) ??
+		session.orphanedThinkingTabs?.find((t) => t.id === entry.tabId);
 	return { ...resumed, turnSettings: captureQueuedTurnSettings(tab, session) };
 }
 
@@ -1409,7 +1413,9 @@ function dropRecoveredFailureText(sessionId: string, tabId: string, outageId: st
  */
 function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: string): void {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	const tab = session?.aiTabs?.find((t) => t.id === tabId);
+	const tab =
+		session?.aiTabs?.find((t) => t.id === tabId) ??
+		session?.orphanedThinkingTabs?.find((t) => t.id === tabId);
 	if (!tab?.agentError) return;
 
 	// agent-error fires BEFORE process-exit, so if the resend failed with a
@@ -1419,13 +1425,17 @@ function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: st
 	// so a mismatch here means a genuinely different failure - leave it alone.
 	if (tab.agentError.message !== retriedMessage) return;
 
+	const withoutError = (t: AITab): AITab => (t.id === tabId ? { ...t, agentError: undefined } : t);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
 		// The blocking session-level error state belongs to the modal path; a
 		// recovered outage never entered it, but clear it defensively so a stale
 		// banner can't outlive the outage that raised it.
 		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
-		aiTabs: s.aiTabs.map((t) => (t.id === tabId ? { ...t, agentError: undefined } : t)),
+		aiTabs: s.aiTabs.map(withoutError),
+		...(s.orphanedThinkingTabs && {
+			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
+		}),
 	}));
 }
 
