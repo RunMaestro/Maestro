@@ -34,6 +34,9 @@ export type LiveTabsLookup = (agentId: string) => ReadonlyMap<string, number>;
 /** The agent's tabs whose failed turn the host retries now: `MaestroRuntime.retryingTabs`. */
 export type RetryingTabsLookup = (agentId: string) => ReadonlySet<string>;
 
+/** Whether this headless host drives finished Pianola turns for `agentId`: `MaestroRuntime.pianolaDrives`. */
+export type PianolaDrivesLookup = (agentId: string) => boolean;
+
 /**
  * One tab with its live state: busy, with the turn's start time, while a process runs for it, and
  * idle otherwise. A stored `busy` is stale by definition (the process registry is the truth), so it
@@ -59,9 +62,19 @@ function withLiveTab(tab: AITabRecord, startedAt: number | undefined): AITabReco
 export function withLiveTabState(
 	agent: AgentRecord,
 	running: ReadonlyMap<string, number>,
-	retrying?: ReadonlySet<string>
+	retrying?: ReadonlySet<string>,
+	pianolaDrives?: PianolaDrivesLookup
 ): AgentRecord {
-	if (!Array.isArray(agent.aiTabs)) return agent;
+	const drives = pianolaDrives ? pianolaDrives(agent.id) : undefined;
+	const drivesChanged =
+		drives !== undefined &&
+		(drives ? agent.hostPianolaDrives !== true : agent.hostPianolaDrives === true);
+	if (!Array.isArray(agent.aiTabs)) {
+		if (!drivesChanged) return agent;
+		if (drives) return { ...agent, hostPianolaDrives: true };
+		const { hostPianolaDrives: _cleared, ...rest } = agent;
+		return rest;
+	}
 	let changed = false;
 	const aiTabs = agent.aiTabs.map((tab) => {
 		const live = withLiveTab(tab, running.get(tab.id));
@@ -71,8 +84,15 @@ export function withLiveTabState(
 	});
 	const anyBusy = aiTabs.some((tab) => tab.state === 'busy');
 	const state = anyBusy ? 'busy' : agent.state === 'busy' ? 'idle' : agent.state;
-	if (!changed && state === agent.state) return agent;
-	return { ...agent, aiTabs, ...(state !== undefined ? { state } : {}) };
+	if (!changed && state === agent.state && !drivesChanged) return agent;
+	const base =
+		drives === false ? (({ hostPianolaDrives: _cleared, ...rest }) => rest)(agent) : agent;
+	return {
+		...base,
+		aiTabs,
+		...(state !== undefined ? { state } : {}),
+		...(drives ? { hostPianolaDrives: true } : {}),
+	};
 }
 
 /** One waiting message in `list_queue`'s item shape (the desktop bridge's, and the CLI's output). */
@@ -235,16 +255,19 @@ export interface FrameState {
 	/** The live tab state agent frames carry. Absent: records go out as stored. */
 	liveTabs?: LiveTabsLookup;
 	retryingTabs?: RetryingTabsLookup;
+	pianolaDrives?: PianolaDrivesLookup;
 }
 
 export function createFrameState(
 	liveTabs?: LiveTabsLookup,
-	retryingTabs?: RetryingTabsLookup
+	retryingTabs?: RetryingTabsLookup,
+	pianolaDrives?: PianolaDrivesLookup
 ): FrameState {
 	return {
 		erroredTurns: new Set(),
 		...(liveTabs ? { liveTabs } : {}),
 		...(retryingTabs ? { retryingTabs } : {}),
+		...(pianolaDrives ? { pianolaDrives } : {}),
 	};
 }
 
@@ -418,7 +441,8 @@ export function framesForEvent(event: MaestroEvent, state: FrameState): Frame[] 
 				? withLiveTabState(
 						event.agent,
 						state.liveTabs(event.agent.id),
-						state.retryingTabs?.(event.agent.id)
+						state.retryingTabs?.(event.agent.id),
+						state.pianolaDrives
 					)
 				: event.agent;
 			return [bridgeEvent('sessions:lifecycleSync', { added: [agent], removedIds: [] })];

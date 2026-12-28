@@ -8,6 +8,7 @@
  */
 
 import type { PianolaMessage } from '../types';
+import { findHaltMarker, findPendingHitlGate } from '../../autorunMarkers';
 import { isRecord } from '../../typeGuards';
 import {
 	breaksALimit,
@@ -199,6 +200,29 @@ const same = (a: string, b: string): boolean => flat(a).toLowerCase() === flat(b
 const lastReplyOf = (turn: FinishedTurn): string =>
 	[...turn.messages].reverse().find((m) => m.role === 'assistant' || m.source === 'ai')?.content ??
 	'';
+
+/**
+ * Explicit Maestro stop markers written by the agent (`<!-- maestro:halt -->` or a
+ * pending `<!-- MAESTRO:HITL ... -->` gate). These always hand control to the person
+ * without calling the turn reader.
+ */
+function findExplicitStopMarker(messages: readonly PianolaMessage[]): string | null {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role !== 'assistant' && message.source !== 'ai') continue;
+		const halt = findHaltMarker(message.content);
+		if (halt) {
+			return halt.reason
+				? `The agent wrote a halt marker: ${flat(halt.reason).slice(0, 220)}`
+				: 'The agent wrote a halt marker and asked to stop.';
+		}
+		const gate = findPendingHitlGate(message.content);
+		if (gate) {
+			return `The agent requested human review: ${flat(gate.reason).slice(0, 220)}`;
+		}
+	}
+	return null;
+}
 
 const UNFINISHED =
 	/\b(?:todo|remaining|still (?:need|needs|have|has|open|missing|fail\w*)|not (?:yet|done|finished|implemented|working)|next step|left to do|haven't|have not|couldn't|could not|unable|failed|failing|skipped|partial(?:ly)?|placeholder|stub(?:bed)?|for now|follow[- ]up|part (?:one|1) of|(\d+) ?(?:of|\/) ?(?!\1\b)\d+)\b/i;
@@ -418,6 +442,8 @@ export async function decideTurn(
 		return stuck(`It was stopped twice in a row, now at "${flat(turn.stopped)}".`, turn.stopped);
 	if (isStalled(turn.exchanges) && !evidence.proven)
 		return stuck(`The last ${STALLED_AFTER} exchanges changed nothing.`);
+	const explicitStop = findExplicitStopMarker(turn.messages);
+	if (explicitStop) return { outcome: 'person', reason: explicitStop, read: false };
 
 	const unread: TurnVerdict = {
 		outcome: 'unread',

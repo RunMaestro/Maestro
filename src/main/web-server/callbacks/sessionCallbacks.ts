@@ -60,14 +60,22 @@ import {
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { requestFromRenderer } from './remoteRequest';
 
-/** Where an agent runs, for Pianola: here, here through ssh, or on another Maestro. */
-const ownerPlace = (session: Record<string, any>): { remote: boolean; ssh?: true } => ({
-	remote:
-		!!session.sshRemoteId ||
-		!!session.sshRemote ||
-		session.sessionSshRemoteConfig?.enabled === true,
-	...(runsOverSsh(session) ? { ssh: true as const } : {}),
-});
+/** Where an agent runs, for Pianola: here, here through ssh, or hosted on another Maestro. */
+const ownerPlace = (
+	session: Record<string, any>,
+	hostingOn = false
+): { remote: boolean; ssh?: true; hosted?: true } => {
+	const hosted = hostedPointer({ liftedTo: session.liftedTo }, hostingOn) !== undefined;
+	return {
+		remote:
+			hosted ||
+			!!session.sshRemoteId ||
+			!!session.sshRemote ||
+			session.sessionSshRemoteConfig?.enabled === true,
+		...(runsOverSsh(session) ? { ssh: true as const } : {}),
+		...(hosted ? { hosted: true as const } : {}),
+	};
+};
 
 /** How long `session show` waits for the renderer's live transcript before the store answers. */
 const LIVE_HISTORY_TIMEOUT_MS = 1500;
@@ -157,6 +165,20 @@ function hostedTabState(
 		tabId
 	);
 	return busy === undefined ? undefined : busy ? 'busy' : 'idle';
+}
+
+/**
+ * Whether the peer host drives this hosted agent with headless Pianola. When true, this desktop
+ * pauses its own Pianola scope coverage for the agent so the two never answer the same turn.
+ */
+function hostedAgentDrivesPianola(pointer: LiftedToPointer | undefined): boolean {
+	if (!pointer) return false;
+	return (
+		getPeerMirrorService()?.hostedAgentDrivesPianola?.(
+			mirrorAddressOf(pointer),
+			pointer.agentId
+		) === true
+	);
 }
 
 export function registerSessionCallbacks(
@@ -490,7 +512,7 @@ export function registerSessionCallbacks(
 				parentSessionId: typeof s.parentSessionId === 'string' ? s.parentSessionId : null,
 				groupId: typeof s.groupId === 'string' && s.groupId ? s.groupId : null,
 				isPianola: s.isPianola === true,
-				...ownerPlace(s),
+				...ownerPlace(s, hostingOn()),
 			}));
 			const stripTabs: DesktopStripTabEntry[] = [];
 			for (const s of sessions) {
@@ -521,7 +543,7 @@ export function registerSessionCallbacks(
 						parentSessionId:
 							typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null,
 						isPianola: parent.isPianola === true,
-						...ownerPlace(parent),
+						...ownerPlace(parent, hostingOn()),
 					});
 					parentId = typeof parent.parentSessionId === 'string' ? parent.parentSessionId : null;
 				}
@@ -530,7 +552,7 @@ export function registerSessionCallbacks(
 						.filter((ref) => ref?.type === 'ai')
 						.map((ref) => ref.id)
 				);
-				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn);
+				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn());
 				for (const tab of aiTabs) {
 					if (!tab || typeof tab.id !== 'string') {
 						complete = false;
@@ -594,7 +616,7 @@ export function registerSessionCallbacks(
 							ancestors,
 							lineageComplete,
 							isPianola: s.isPianola === true,
-							...ownerPlace(s),
+							...ownerPlace(s, hostingOn()),
 							errorPaused: s.agentErrorPaused === true,
 							paused:
 								s.agentErrorPaused === true ||
@@ -602,10 +624,12 @@ export function registerSessionCallbacks(
 								!!tab.wizardState?.isActive ||
 								autoRun?.isRunning === true ||
 								autoRun?.errorPaused === true ||
-								autoRun?.isStopping === true,
+								autoRun?.isStopping === true ||
+								hostedAgentDrivesPianola(pointer),
 							// CLI activity is agent-scoped; do not infer which sibling
 							// tab is safe to address from its selected-tab status.
-							busy: managedProcessActive || cliBusy,
+							// A hosted tab runs on its peer host, so trust the host's live state.
+							busy: pointer ? reported !== 'idle' : managedProcessActive || cliBusy,
 							nativeQuestion: (() => {
 								if (!managedProcessActive || cliBusy || s.toolType !== 'claude-code')
 									return undefined;
@@ -630,21 +654,25 @@ export function registerSessionCallbacks(
 							})(),
 							consult: !!tab.consultOrigin,
 							ephemeral: tab.quickChat === true && tab.hidden === true,
-							currentTurn: (() => {
-								const { messages: _messages, ...observation } = nativeCurrentTurns.read(
-									{
-										agentId: s.id,
-										tabId: tab.id,
-										createdAt: tab.createdAt,
-										provider: s.toolType,
-										agentSessionId: tab.agentSessionId ?? null,
-										open: true,
-									},
-									undefined,
-									false
-								);
-								return observation;
-							})(),
+							// Hosted tabs run on their peer host and have no local nativeCurrentTurns
+							// stream; omit currentTurn so Pianola reads their mirrored stored cursor.
+							currentTurn: pointer
+								? undefined
+								: (() => {
+										const { messages: _messages, ...observation } = nativeCurrentTurns.read(
+											{
+												agentId: s.id,
+												tabId: tab.id,
+												createdAt: tab.createdAt,
+												provider: s.toolType,
+												agentSessionId: tab.agentSessionId ?? null,
+												open: true,
+											},
+											undefined,
+											false
+										);
+										return observation;
+									})(),
 							cursorAvailable:
 								Array.isArray(tab.logs) &&
 								(lastLog

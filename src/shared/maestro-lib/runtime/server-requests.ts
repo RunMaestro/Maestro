@@ -63,6 +63,7 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type PianolaDrivesLookup,
 	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
@@ -588,6 +589,8 @@ export interface RequestHandlerOptions {
 	liveTabs?: LiveTabsLookup;
 	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
 	retryingTabs?: RetryingTabsLookup;
+	/** Whether this headless host drives finished Pianola turns for an agent. */
+	pianolaDrives?: PianolaDrivesLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -596,9 +599,10 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs, retryingTabs } = options;
+	const { liveTabs, retryingTabs, pianolaDrives } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id))
+		? (agent) =>
+				withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id), pianolaDrives)
 		: (agent) => agent;
 
 	return async (message) => {

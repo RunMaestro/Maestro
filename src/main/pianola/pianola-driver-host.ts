@@ -17,6 +17,9 @@ import {
 } from '../../shared/pianola/turn/instructions';
 import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
 import { withStoredTranscriptSync } from '../storage/parked-transcript-store';
+import { getStatsDB } from '../stats';
+import { isStatsCollectionEnabled } from '../stats/utils';
+import type { PianolaOutcome } from '../../shared/stats-types';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { logger } from '../utils/logger';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
@@ -164,6 +167,27 @@ function context(decisionId: string, orphan = false): DriverContext | null {
 
 const PAUSED = 'Pianola was paused before it answered';
 
+/** Record one settled driven turn in SQLite usage stats. Failures never disturb driving. */
+function recordPianolaStat(record: PianolaDecisionRecord, outcome: PianolaOutcome): void {
+	try {
+		if (!isStatsCollectionEnabled(getSettingsStore())) return;
+		const db = getStatsDB();
+		if (!db.isReady()) return;
+		const agent = storedAgents().find((session) => session.id === record.agentId);
+		db.recordPianolaEvent({
+			id: record.id,
+			sessionId: record.agentId,
+			agentType: agent?.toolType ?? 'unknown',
+			outcome,
+			decidedAt: Date.now(),
+		});
+	} catch (error) {
+		logger.debug('Pianola stat not recorded', '[PianolaDriver]', {
+			reason: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
 async function send(
 	decisionId: string,
 	message: string,
@@ -177,7 +201,11 @@ async function send(
 				{ decisionId, answer: message },
 				{ kind: 'driver', drive }
 			);
-	if (outcome.status !== 'rejected') return null;
+	if (outcome.status !== 'rejected') {
+		const sentRecord = store.readDecisions().find((entry) => entry.id === decisionId);
+		if (sentRecord) recordPianolaStat(sentRecord, 'sent');
+		return null;
+	}
 	const record = store.readDecisions().find((entry) => entry.id === decisionId);
 	const list = store
 		.readSupervisorTargets()
@@ -215,11 +243,13 @@ async function send(
 			new Date().toISOString()
 		)
 	);
+	recordPianolaStat(record, 'superseded');
 	return null;
 }
 
 /** Said once, however many turns wait. */
-async function readerDown(reason: string): Promise<void> {
+async function readerDown(reason: string, record?: PianolaDecisionRecord): Promise<void> {
+	if (record) recordPianolaStat(record, 'unavailable');
 	const { name, problem } = readerState(readerDeps?.choice() ?? null, { mode: 'strong' });
 	await callbacks.notifyToast?.({
 		title: 'Pianola cannot read turns right now',
@@ -320,7 +350,12 @@ function theDriver(native: Callbacks): PianolaDriver {
 		context,
 		decisions: store.readDecisions,
 		send,
-		settle: (record) => store.appendDecisionAsync(record),
+		settle: async (record) => {
+			await store.appendDecisionAsync(record);
+			if (record.drive?.outcome === 'done') recordPianolaStat(record, 'done');
+			else if (record.drive?.outcome === 'person')
+				recordPianolaStat(record, record.drive.stop ? 'held' : 'person');
+		},
 		notify,
 		readerDown,
 		read: readerDeps ? createTurnReader(readerDeps) : async () => null,

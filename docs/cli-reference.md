@@ -2596,6 +2596,16 @@ Report the host: pid, uptime, lock holder, Cue state, and work in flight
 | `--dev`             | Use the development data directory                              | -       |
 | `--json`            | Output as JSON (for scripting)                                  | -       |
 
+## `maestro-cli host pianola [state]`
+
+Turn headless host Pianola on or off, or report its state (on | off | status)
+
+| Option              | Description                                                     | Default |
+| ------------------- | --------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory (default: resolved like the desktop app) | -       |
+| `--dev`             | Use the development data directory                              | -       |
+| `--json`            | Output as JSON (for scripting)                                  | -       |
+
 ## `maestro-cli host endpoint`
 
 Print this data directory's host endpoint (port, token, CLI secret) for Federation over SSH
@@ -4202,6 +4212,25 @@ Let Pianola keep the watched agents going, or only watch them
 | Option   | Description    | Default |
 | -------- | -------------- | ------- |
 | `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola reader`
+
+Show which model reads finished turns for Pianola
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola set-reader <mode>`
+
+Choose which model reads finished turns (strong | small | custom | local; the owner approves it in the app)
+
+| Option                  | Description                                                 | Default |
+| ----------------------- | ----------------------------------------------------------- | ------- |
+| `--provider <provider>` | CLI provider id when mode is custom                         | -       |
+| `--model <model>`       | Model id (required for local, optional for custom)          | -       |
+| `--endpoint <url>`      | Loopback Ollama or OpenAI-compatible URL when mode is local | -       |
+| `--json`                | Output as JSON                                              | -       |
 
 ## `maestro-cli pianola instructions [text]`
 

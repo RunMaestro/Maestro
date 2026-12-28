@@ -57,6 +57,7 @@ import {
 	nextHostedHandoffDeadline,
 	type HostedTranscriptAccess,
 } from './crossAgentHandoff';
+import { followHostedPianola, pruneHostedPianola } from './hostedPianola';
 import {
 	fireHostStartedMentions,
 	nextHostStartDeadline,
@@ -372,6 +373,7 @@ export function syncHostedAgents(): void {
 		dropStaleAutoRuns(new Set());
 		pruneHostStartedMentions(new Set());
 		pruneHostedLinkLoss(new Set());
+		pruneHostedPianola(new Set());
 		pruneHostHandOvers(new Set());
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		hostConnected.clear();
@@ -387,6 +389,7 @@ export function syncHostedAgents(): void {
 	);
 	if (!usePeerMirrorStore.getState().enabled) {
 		pruneHostedLinkLoss(new Set());
+		pruneHostedPianola(new Set());
 		pruneHostHandOvers(new Set());
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		hostConnected.clear();
@@ -471,6 +474,11 @@ export function syncHostedAgents(): void {
 			drainDeferredHostedHandoffs(next.id);
 		} else {
 			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+			followHostedPianola(session, next, transcript, {
+				ended: hosted.connected && !hosted.autoRun?.isRunning,
+				endedHere: endedHere,
+				hostAnswers: hosted.input.agent.hostPianolaDrives === true,
+			});
 		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;
 		const tabId = next.activeTabId;
@@ -486,6 +494,7 @@ export function syncHostedAgents(): void {
 	dropStaleAutoRuns(hostedIds);
 	// A deleted agent, one moved back, or one whose peer was removed lets go of its cut turns.
 	pruneHostedLinkLoss(hostedIds);
+	pruneHostedPianola(hostedIds);
 	// ...and of the host-queue hand-overs, whose limits arm the recheck (U6).
 	pruneHostHandOvers(hostedIds);
 	// ...and of what the pending-tab path keeps for its tabs (R28).

@@ -15,7 +15,19 @@ import type {
 	MemoryCliProviderInfo,
 	MemoryConfig,
 } from '../../shared/pianola/memory';
-import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
+import {
+	askLocalEndpoint,
+	DEFAULT_LOCAL_ENDPOINT,
+	formatReaderName,
+	hasInvalidLocalEndpoint,
+	normalizeLocalEndpoint,
+	PIANOLA_READER_SETTING,
+	readReaderSetting,
+	resolveReaderChoice,
+	type PianolaReaderChoice,
+	type PianolaReaderSetting,
+	type PianolaReaderState,
+} from '../../shared/pianola/reader-setting';
 import {
 	describeTurn,
 	parseTurnReading,
@@ -24,8 +36,6 @@ import {
 } from '../../shared/pianola/turn/decide-turn';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { estimateTokenCount } from '../../shared/formatters';
-import { resolveTierModel } from '../../shared/modelTiers';
-import { isRecord } from '../../shared/typeGuards';
 import { getPrompt } from '../prompt-manager';
 import { logger } from '../utils/logger';
 import { memoryCliInvocation, parseMemoryCliOutput, type MemoryCliInput } from './memory-cli';
@@ -36,76 +46,17 @@ const LOG_CONTEXT = '[PianolaDriver]';
 const READ_TIMEOUT_MS = 2 * 60_000;
 const OUTPUT_TOKENS = 900;
 
-/** Where Ollama listens on this device. */
-const LOCAL_ENDPOINT = 'http://127.0.0.1:11434';
-
-export const PIANOLA_READER_SETTING = 'pianolaReader';
-
-/**
- * Which model reads finished turns: the strongest one of the provider Pianola's agent runs
- * on, its small one, or one on this device.
- */
-export type PianolaReaderSetting =
-	| { mode: 'strong' }
-	| { mode: 'small' }
-	| { mode: 'local'; model: string };
-
-/** The stored choice. Anything unreadable is the default. */
-export function readReaderSetting(raw: unknown): PianolaReaderSetting {
-	if (isRecord(raw) && raw.mode === 'small') return { mode: 'small' };
-	if (isRecord(raw) && raw.mode === 'local' && typeof raw.model === 'string' && raw.model.trim())
-		return { mode: 'local', model: raw.model.trim().slice(0, 200) };
-	return { mode: 'strong' };
-}
-
-export type PianolaReaderChoice =
-	| {
-			mode: 'cli';
-			provider: MemoryCliProvider;
-			model: string;
-			path?: string;
-			/** Asked instead when `model` was Maestro's pick and the account does not have it. */
-			fallback?: string;
-	  }
-	| { mode: 'local'; endpoint: string; model: string };
-
-const isCliProvider = (value: unknown): value is MemoryCliProvider =>
-	(MEMORY_CLI_PROVIDER_IDS as readonly unknown[]).includes(value);
-
-/** The Claude models for a turn over Oh My Pi, which reaches many vendors. */
-const OMP_CLAUDE = { strong: 'anthropic/claude-opus-5-6', small: 'anthropic/claude-haiku-5-5' };
-
-/**
- * The model of that size at the provider a chat already goes to, or undefined where
- * Maestro does not know it. Reading must never send a chat to another vendor.
- */
-function modelOf(
-	size: 'strong' | 'small',
-	provider: MemoryCliProvider,
-	own: string
-): string | undefined {
-	if (provider === 'omp') return own.startsWith('anthropic/') ? OMP_CLAUDE[size] : undefined;
-	return resolveTierModel(provider, size === 'strong' ? 'high' : 'low');
-}
-
-/** The person's choice, or the strongest model of the provider Pianola's own agent runs on. */
-export function resolveReaderChoice(
-	setting: unknown,
-	manager: { toolType?: string; customModel?: string; customPath?: string } | undefined
-): PianolaReaderChoice | null {
-	const chosen = readReaderSetting(setting);
-	if (chosen.mode === 'local') return { ...chosen, endpoint: LOCAL_ENDPOINT };
-	if (!isCliProvider(manager?.toolType)) return null;
-	const own = manager.customModel ?? '';
-	const picked = modelOf(chosen.mode, manager.toolType, own);
-	return {
-		mode: 'cli',
-		provider: manager.toolType,
-		model: picked ?? own,
-		...(picked && picked !== own ? { fallback: own } : {}),
-		...(manager.customPath ? { path: manager.customPath } : {}),
-	};
-}
+export {
+	DEFAULT_LOCAL_ENDPOINT,
+	hasInvalidLocalEndpoint,
+	normalizeLocalEndpoint,
+	PIANOLA_READER_SETTING,
+	readReaderSetting,
+	resolveReaderChoice,
+	type PianolaReaderChoice,
+	type PianolaReaderSetting,
+	type PianolaReaderState,
+};
 
 export interface TurnReaderDeps {
 	/** Read at every call: the person may change it, or the CLI may be gone. */
@@ -163,38 +114,7 @@ async function askLocal(
 	choice: Extract<PianolaReaderChoice, { mode: 'local' }>,
 	input: MemoryCliInput
 ): Promise<{ content: string; cost: number }> {
-	const url = new URL('/api/chat', choice.endpoint);
-	if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-		throw new Error('A local model has to run on this device');
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-		body: JSON.stringify({
-			model: choice.model,
-			stream: false,
-			format: input.schema,
-			options: { temperature: 0, num_predict: input.output },
-			messages: [
-				{ role: 'system', content: input.system },
-				{ role: 'user', content: input.user },
-			],
-		}),
-	});
-	if (!response.ok) throw new Error(`The local model answered ${response.status}`);
-	const body: unknown = await response.json();
-	const message = isRecord(body) ? body.message : undefined;
-	if (!isRecord(message) || typeof message.content !== 'string')
-		throw new Error('The local model gave no answer');
-	return { content: message.content, cost: 0 };
-}
-
-/** What reads turns, and what kept the last one from being read. */
-export interface PianolaReaderState {
-	/** "Claude Code (opus)" or "qwen3 on this device". Null when nothing can read. */
-	name: string | null;
-	setting: PianolaReaderSetting;
-	problem?: string;
+	return askLocalEndpoint(choice.endpoint, choice.model, input, READ_TIMEOUT_MS);
 }
 
 let lastProblem: string | undefined;
@@ -203,11 +123,8 @@ export function readerState(
 	choice: PianolaReaderChoice | null,
 	setting: PianolaReaderSetting
 ): PianolaReaderState {
-	if (!choice) return { name: null, setting };
-	const name =
-		choice.mode === 'local'
-			? `${choice.model} on this device`
-			: `${getAgentDisplayName(choice.provider)}${choice.model ? ` (${choice.model})` : ''}`;
+	const name = formatReaderName(choice);
+	if (!name) return { name: null, setting };
 	return { name, setting, ...(lastProblem ? { problem: lastProblem } : {}) };
 }
 

@@ -23,6 +23,7 @@ import type {
 	SessionLifecycleEvent,
 	ResilienceEvent,
 	WizardRun,
+	PianolaEvent,
 	StatsTimeRange,
 	StatsFilters,
 	StatsAggregation,
@@ -61,6 +62,7 @@ import {
 } from './session-lifecycle';
 import { recordResilienceEvent, getResilienceEvents } from './resilience';
 import { recordWizardRun, getWizardRuns } from './wizard-runs';
+import { recordPianolaEvent, getPianolaEvents } from './pianola-events';
 import { getAggregatedStats, clearAggregationCache } from './aggregations';
 import {
 	getQuerySourceTotals,
@@ -1155,6 +1157,18 @@ export class StatsDB {
 
 	getSessionLifecycleEvents(range: StatsTimeRange): SessionLifecycleEvent[] {
 		return getSessionLifecycleEvents(this.database, range);
+	}
+
+	// ============================================================================
+	// Pianola Events (delegated)
+	// ============================================================================
+
+	recordPianolaEvent(event: PianolaEvent): string {
+		return recordPianolaEvent(this.database, event);
+	}
+
+	getPianolaEvents(range: StatsTimeRange): PianolaEvent[] {
+		return getPianolaEvents(this.database, range);
 	}
 
 	// ============================================================================

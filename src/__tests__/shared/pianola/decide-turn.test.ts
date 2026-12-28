@@ -724,4 +724,39 @@ describe('when it is done, and when it is not', () => {
 			)?.parts
 		).toEqual([{ does: 'd', effect: 'unknown', undo: false, words: '', condition: '', met: 'no' }]);
 	});
+
+	it('hands control to the person immediately on an explicit Maestro halt or pending HITL marker', async () => {
+		const read = vi.fn(async () => eager);
+		const halted = await decideTurn(
+			turn('Stopping here.\n<!-- maestro:halt: database credentials missing -->'),
+			read
+		);
+		expect(halted).toMatchObject({
+			outcome: 'person',
+			read: false,
+			reason: expect.stringContaining('database credentials missing'),
+		});
+		expect(read).not.toHaveBeenCalled();
+
+		const hitl = await decideTurn(
+			turn(
+				'Ready for review.\n<!-- MAESTRO:HITL reason="Approve production schema" -->\n- [ ] Apply migration'
+			),
+			read
+		);
+		expect(hitl).toMatchObject({
+			outcome: 'person',
+			read: false,
+			reason: expect.stringContaining('Approve production schema'),
+		});
+		expect(read).not.toHaveBeenCalled();
+
+		// Quoted example markers in backticks do not trigger a stop
+		const quoted = await decideTurn(
+			turn('To halt a playbook, write `<!-- maestro:halt: reason -->`. Should I continue?'),
+			read
+		);
+		expect(quoted.outcome).toBe('send');
+		expect(read).toHaveBeenCalledTimes(1);
+	});
 });

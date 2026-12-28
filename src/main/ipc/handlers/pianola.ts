@@ -51,6 +51,7 @@ import {
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
 import { driverReaderState, readInstructionTexts } from '../../pianola/pianola-driver-host';
 import {
+	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
 	type PianolaReaderState,
@@ -74,7 +75,6 @@ import {
 	watchLists,
 	withLeftOut,
 } from '../../../shared/pianola/pianola-everything';
-import { runsOverSsh } from '../../../shared/executionTarget';
 import { endHold, isWorkHeld } from './pianola-off';
 import {
 	MAX_INSTRUCTION_CHARS,
@@ -1324,13 +1324,6 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const lists = watchLists(mods.store.readSupervisorTargets());
 			const driving = lists.find((list) => list.enabled && list.drive);
 			const place = sessions.find((session) => session.id === subject.agentId);
-			if (driving?.selection.mode !== 'everything' && place) {
-				const { sessionSshRemoteConfig, sshRemoteId, liftedTo } = place;
-				if (runsOverSsh({ sessionSshRemoteConfig, sshRemoteId, liftedTo }))
-					throw new Error(
-						'Pianola reaches an agent on another machine only while it covers all of Maestro. Start that on its page.'
-					);
-			}
 			const { selection } = driving ?? {};
 			if (
 				selection?.mode === 'everything' &&
@@ -1390,15 +1383,47 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		}
 	);
 
+	/** Read which model currently reads finished turns. */
+	ipcMain.handle('pianola:get-reader', async (): Promise<PianolaReaderState> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		return driverReaderState(settingsStore.get(PIANOLA_READER_SETTING));
+	});
+
 	/** Which model gets to read chats is the owner's to say. */
 	ipcMain.handle(
 		'pianola:set-reader',
 		async (event, setting: unknown): Promise<PianolaSupervisorSnapshot> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			if (!settingsStore.set) throw new Error('Only the owner can choose the model.');
+			if (
+				isRecord(setting) &&
+				setting.mode === 'local' &&
+				hasInvalidLocalEndpoint(setting.endpoint)
+			) {
+				throw new Error(
+					'A local model endpoint must be an http:// or https:// loopback URL (127.0.0.1, localhost, or [::1]).'
+				);
+			}
+			const next = readReaderSetting(setting);
 			const mods = await loadPianolaModules();
-			if (!isOwnerCaller(event, mods) || !settingsStore.set)
-				throw new Error('Only the owner can choose the model.');
-			settingsStore.set(PIANOLA_READER_SETTING, readReaderSetting(setting));
+			const describeChoice = (): string => {
+				if (next.mode === 'strong') return "the strongest model of Pianola's provider";
+				if (next.mode === 'small') return "the small model of Pianola's provider";
+				if (next.mode === 'custom')
+					return next.model
+						? `${next.provider} (${next.model})`
+						: `${next.provider} (default model)`;
+				return next.endpoint
+					? `local model ${next.model} at ${next.endpoint}`
+					: `local model ${next.model} on Ollama`;
+			};
+			await requireOwner(event, mods, {
+				message: `Use ${describeChoice()} to read finished turns for Pianola?`,
+				detail:
+					'This model reads finished turns of watched agents and decides whether to reply, mark them done, or ask you.',
+				approve: 'Use this model',
+			});
+			settingsStore.set(PIANOLA_READER_SETTING, next);
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);

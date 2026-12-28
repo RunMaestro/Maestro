@@ -101,17 +101,21 @@ describe('watching all of Maestro', () => {
 		expect(coveredBy('a', [owner('a')], [all, paused])).toBeNull();
 	});
 
-	it('covers an agent this desktop runs through ssh, and none on another Maestro', () => {
+	it('covers SSH and hosted agents in both all-of-Maestro and picked lists, excluding unknown remotes', () => {
 		const owners = [
 			owner('ssh', { remote: true, ssh: true }),
+			owner('hosted', { remote: true, hosted: true }),
 			owner('elsewhere', { remote: true }),
 			owner('under', { parentSessionId: 'elsewhere' }),
 		];
 		expect(coveredBy('ssh', owners, [all])).toBe('all');
+		expect(coveredBy('hosted', owners, [all])).toBe('all');
 		expect(coveredBy('elsewhere', owners, [all])).toBeNull();
 		expect(coveredBy('under', owners, [all])).toBeNull();
-		// A list or a single-chat watch keeps its meaning: this machine only.
-		expect(coveredBy('ssh', owners, [target(chosen(['ssh']))])).toBeNull();
+		// Picked lists also cover SSH and hosted agents, while legacy single-chat watches remain local-only.
+		expect(coveredBy('ssh', owners, [target(chosen(['ssh']))])).toBe('all');
+		expect(coveredBy('hosted', owners, [target(chosen(['hosted']))])).toBe('all');
+		expect(coveredBy('elsewhere', owners, [target(chosen(['elsewhere']))])).toBeNull();
 		const watch = { agentId: 'ssh', tabId: 't', enabled: true };
 		expect(coveredBy('ssh', owners, [all], [watch])).toBeNull();
 	});

@@ -1,6 +1,7 @@
 import { ActivityHeatmap } from '../../ActivityHeatmap';
 import { DelegationTrendChart } from '../../DelegationTrendChart';
 import { DurationTrendsChart } from '../../DurationTrendsChart';
+import { PianolaStats } from '../../PianolaStats';
 import { PromptCadenceStats } from '../../PromptCadenceStats';
 import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
@@ -8,6 +9,7 @@ import type { ActivityViewProps } from './types';
 
 export function ActivityView({
 	data,
+	timeRange,
 	theme,
 	colorBlindMode,
 	delegationByDay,
@@ -35,6 +37,10 @@ export function ActivityView({
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 				/>
+			</DashboardSection>
+
+			<DashboardSection sectionId="pianola" chartName="Pianola" style={{ animationDelay: '0ms' }}>
+				<PianolaStats timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			<DashboardSection
