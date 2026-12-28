@@ -27,7 +27,40 @@ import { onStarredSessionsChanged, persistSessionStarred } from '../../utils/sta
 import { captureException } from '../../utils/sentry';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { memoizeByIdentity } from '../../../shared/memoizeByIdentity';
 import { resolveTabProvider } from '../../utils/providerTabSessions';
+import type { AITab, Session } from '../../types';
+
+// ============================================================================
+// Star/open-tab signature
+// ============================================================================
+
+// Cached per object: the store runs this on every update, and agents here hold
+// hundreds of hidden tabs. Only an agent or tab that was replaced is read again.
+const tabStarSignature = memoizeByIdentity((tab: AITab) =>
+	canonicalJson([
+		tab.id,
+		tab.starred ?? false,
+		tab.hasUnread ?? false,
+		tab.tabProvider ?? null,
+		tab.pendingTranslation ?? null,
+		tab.agentSessionId ?? null,
+		Object.entries(tab.providerSessions ?? {}).map(([provider, slot]) => [
+			provider,
+			slot?.agentSessionId ?? null,
+		]),
+		getTabDisplayName(tab),
+	])
+);
+
+const agentStarSignature = memoizeByIdentity((sess: Session) => {
+	const tabs = (sess.aiTabs ?? []).map((tab) => tabStarSignature(tab)).join(',');
+	return `${sess.id}|${sess.name}|${sess.toolType}|${sess.projectRoot}|${Object.keys(
+		sess.providerOverrides ?? {}
+	)
+		.sort()
+		.join(',')}|${tabs}`;
+});
 
 // ============================================================================
 // Types
@@ -104,32 +137,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	// PERF: Star/open-tab signature only - streaming log/token flushes must not wake
 	// App via this hook. List builders read sessions at memo/event time via getState().
 	const starredOpenSignature = useSessionStore((s) =>
-		s.sessions
-			.map((sess) => {
-				const tabs = (sess.aiTabs ?? [])
-					.map((t) =>
-						canonicalJson([
-							t.id,
-							t.starred ?? false,
-							t.hasUnread ?? false,
-							t.tabProvider ?? null,
-							t.pendingTranslation ?? null,
-							t.agentSessionId ?? null,
-							Object.entries(t.providerSessions ?? {}).map(([provider, slot]) => [
-								provider,
-								slot?.agentSessionId ?? null,
-							]),
-							getTabDisplayName(t),
-						])
-					)
-					.join(',');
-				return `${sess.id}|${sess.name}|${sess.toolType}|${sess.projectRoot}|${Object.keys(
-					sess.providerOverrides ?? {}
-				)
-					.sort()
-					.join(',')}|${tabs}`;
-			})
-			.join('\n')
+		s.sessions.map((sess) => agentStarSignature(sess)).join('\n')
 	);
 	const sessionCount = useSessionStore((s) => s.sessions.length);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);

@@ -5972,6 +5972,39 @@ describe('useRemoteIntegration', () => {
 			for (const cache of caches) expect(cache.size).toBe(0);
 		});
 
+		it('rebroadcasts a tab only when the tab or the agent settings it reports change', () => {
+			const tab = createMockTab({ id: 'cached-tab', name: 'First' });
+			const session = createMockSession({
+				id: 'cached-agent',
+				customModel: 'opus',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			const { unmount } = mountRemote({ sessions: [session], isLiveMode: true });
+			vi.advanceTimersByTime(500);
+			const tick = (next: Session) => {
+				act(() => useSessionStore.setState({ sessions: [next] }));
+				vi.advanceTimersByTime(500);
+			};
+			const lastBroadcastTab = () => mockWeb.broadcastTabsChange.mock.lastCall![1][0];
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+			// The agent is replaced, its tabs and their settings are not.
+			tick({ ...session, name: 'Renamed agent' });
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+			// The same tab object reports a new effective model.
+			const retuned = { ...session, customModel: 'sonnet' };
+			tick(retuned);
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
+			expect(lastBroadcastTab()).toEqual(expect.objectContaining({ effectiveModel: 'sonnet' }));
+
+			tick({ ...retuned, aiTabs: [{ ...tab, name: 'Second' }] });
+			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(3);
+			expect(lastBroadcastTab()).toEqual(expect.objectContaining({ name: 'Second' }));
+			unmount();
+		});
+
 		it('restarts with an initial broadcast without replaying off-mode intent or multiplying owners', () => {
 			const originalSubscribe = mockProcess.onRemoteCommand.getMockImplementation()!;
 			const released = vi.fn();

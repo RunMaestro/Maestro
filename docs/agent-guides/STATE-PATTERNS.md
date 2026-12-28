@@ -741,6 +741,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Agents (renderer state and navigation)
 
+- **Caching a value derived from an object that is replaced, never mutated:** `memoizeByIdentity(compute, inputsOf?)` in `src/shared/memoizeByIdentity.ts`
 - **Resolving a newly created agent for a desktop command:** `resolveDesktopAgentId()` in `src/cli/services/session-command.ts`
 - **Bridge transport errors and readiness:** `BridgeTransportError`, `isBridgeTransportError()`, `isExpectedBridgeError()`, `isBridgeTransportReady()`, `isBridgeNotSentError()`, `waitForBridgeTransportReady()`, `WEB_BRIDGE_STATE_EVENT` in `src/shared/bridgeError.ts`
 - **Rebasing unsaved session changes during recovery:** `rebasePendingSessionChanges()`, `SESSION_PERSISTENCE_BASELINE_EVENT`, `SessionPersistenceBaseline` in `src/renderer/hooks/utils/useDebouncedPersistence.ts`

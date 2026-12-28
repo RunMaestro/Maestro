@@ -1,5 +1,6 @@
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { inspectTabProvider } from '../../../shared/desktopTabs';
+import { memoizeByIdentity } from '../../../shared/memoizeByIdentity';
 import { resolveTabProvider } from '../../utils/providerTabSessions';
 import { getAgentCommands } from '../../utils/agentCommands';
 import { HOST_DID_NOT_TAKE_IT } from '../../../shared/federationCommands';
@@ -19,7 +20,7 @@ import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sess
 import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import type { Session, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
+import type { Session, AITab, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
@@ -191,6 +192,47 @@ export interface UseRemoteIntegrationReturn {
 
 const MOVEMENT_INSPECTION_PAINT_FALLBACK_MS = 250;
 const LIVE_SESSION_SYNC_DEBOUNCE_MS = 250;
+
+/** Every agent field `inspectTabProvider()` reads: only these change what a tab reports. */
+function agentProviderInputs(session: Session): readonly unknown[] {
+	return [
+		session.toolType,
+		session.customModel,
+		session.customEffort,
+		session.runOn,
+		session.providerOverrides,
+	];
+}
+
+// All three cached per tab object. A streaming agent is a new object several times a second
+// while nearly all of its tabs are not, and agents here hold hundreds of hidden tabs. A CLI
+// client that connects also asks for every tab of every agent again.
+const inspectTabForWeb = memoizeByIdentity(
+	(tab: AITab, session: Session) => inspectTabProvider(tab, session),
+	agentProviderInputs
+);
+const tabSyncSignature = memoizeByIdentity(
+	(tab: AITab, session: Session) =>
+		`${tab.id}:${tab.name || ''}:${tab.starred}:${tab.state}:${tab.hasUnread ?? false}:${canonicalJson(inspectTabForWeb(tab, session))}`,
+	agentProviderInputs
+);
+const tabInventoryEntry = memoizeByIdentity(
+	(tab: AITab, session: Session) => ({
+		id: tab.id,
+		agentSessionId: tab.agentSessionId,
+		...inspectTabForWeb(tab, session),
+		name: tab.name,
+		starred: tab.starred,
+		inputValue: tab.inputValue,
+		usageStats: tab.usageStats,
+		createdAt: tab.createdAt,
+		state: tab.state,
+		thinkingStartTime: tab.thinkingStartTime,
+		hasUnread: tab.hasUnread,
+		hidden: tab.hidden === true,
+	}),
+	agentProviderInputs
+);
 
 /**
  * Attribute a Concerto bridge event only when one AI tab is unambiguously busy.
@@ -398,20 +440,7 @@ function broadcastTabInventory(
 	activeTabChanged = false,
 	onNoWebClients?: () => void
 ): void {
-	const tabsForBroadcast = session.aiTabs.map((tab) => ({
-		id: tab.id,
-		agentSessionId: tab.agentSessionId,
-		...inspectTabProvider(tab, session),
-		name: tab.name,
-		starred: tab.starred,
-		inputValue: tab.inputValue,
-		usageStats: tab.usageStats,
-		createdAt: tab.createdAt,
-		state: tab.state,
-		thinkingStartTime: tab.thinkingStartTime,
-		hasUnread: tab.hasUnread,
-		hidden: tab.hidden === true,
-	}));
+	const tabsForBroadcast = session.aiTabs.map((tab) => tabInventoryEntry(tab, session));
 	void Promise.resolve(
 		window.maestro.web.broadcastTabsChange(
 			session.id,
@@ -2956,12 +2985,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				if (!session.aiTabs) return;
 
 				// Create a hash of tab properties that should trigger a broadcast when changed
-				const tabsHash = session.aiTabs
-					.map(
-						(t) =>
-							`${t.id}:${t.name || ''}:${t.starred}:${t.state}:${t.hasUnread ?? false}:${canonicalJson(inspectTabProvider(t, session))}`
-					)
-					.join('|');
+				const tabsHash = session.aiTabs.map((t) => tabSyncSignature(t, session)).join('|');
 
 				const prev = prevTabsRef.current.get(session.id);
 				const current = {
