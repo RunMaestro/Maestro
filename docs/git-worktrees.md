@@ -32,7 +32,7 @@ The log viewer shows:
 - **Branch visualization** with merge points
 - **Quick navigation** to any commit
 - **Search** (`Cmd+F` / `Ctrl+F`, or `/`) over hash, message, author, branch and date, narrowing the List and the Graph together
-- **Collapsible details**: hide the commit details with the button at the top of that panel to give the List or the Graph the full width. A **Commit Details** rail stays on the right edge; click it to bring the panel back. Maestro remembers your choice for both views
+- **Collapsible details**: hide the commit details with the button at the top of that panel to give the List or the Graph the full width. Commit messages in the Graph grow to fill it; hover a cut message to read all of it. A **Commit Details** rail stays on the right edge; click it to bring the panel back. Maestro remembers your choice for both views
 
 Access via the git menu (branch pill or right-click) → **View Git Log**, **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Git Log", or `Cmd+Shift+G` / `Ctrl+Shift+G`.
 

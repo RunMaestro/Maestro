@@ -51,9 +51,15 @@ export function fitCanvasText(
 	maxWidth: number
 ): string {
 	if (ctx.measureText(text).width <= maxWidth) return text;
-	let end = text.length;
-	while (end > 0 && ctx.measureText(`${text.slice(0, end).trimEnd()}…`).width > maxWidth) {
-		end--;
+	const cutAt = (end: number) => `${text.slice(0, end).trimEnd()}…`;
+	// Search for the longest cut that fits. Stepping back one character at a time
+	// measures a long text thousands of times.
+	let fits = 0;
+	let tooLong = text.length;
+	while (tooLong - fits > 1) {
+		const middle = Math.floor((fits + tooLong) / 2);
+		if (ctx.measureText(cutAt(middle)).width <= maxWidth) fits = middle;
+		else tooLong = middle;
 	}
-	return end > 0 ? `${text.slice(0, end).trimEnd()}…` : '';
+	return fits > 0 ? cutAt(fits) : '';
 }

@@ -1569,7 +1569,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								}),
 								deferredContent: host.deferredContent,
 							};
-							Object.assign(updated, getValidTabSelection(updated));
+							Object.assign(updated, getValidTabSelection(updated, current));
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
 							return [normalizeTabGroups(updated)];
 						});

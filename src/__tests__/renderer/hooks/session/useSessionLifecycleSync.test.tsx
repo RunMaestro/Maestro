@@ -369,6 +369,30 @@ describe('useSessionLifecycleSync', () => {
 		expect(useSessionStore.getState().sessions[0].activeTabId).toBe(remaining.id);
 	});
 
+	it('lands on the neighbor of the closed tab, not the first tab', async () => {
+		const aiTabs = ['one', 'two', 'three'].map((id) => createMockAITab({ id }));
+		const baseline = createMockSession({
+			activeTabId: 'three',
+			aiTabs,
+			unifiedTabOrder: aiTabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
+		});
+		useSessionStore.setState({ sessions: [baseline] });
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({
+			baselines: [baseline],
+			updated: [
+				{
+					...baseline,
+					activeTabId: 'one',
+					aiTabs: aiTabs.slice(0, 2),
+					unifiedTabOrder: baseline.unifiedTabOrder.slice(0, 2),
+				},
+			],
+		});
+		await waitFor(() => expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(2));
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('two');
+	});
+
 	it('converges peer queue and tab updates without stealing focus, drafts or a live turn', async () => {
 		const baseline = createMockSession({
 			id: 'shared',
