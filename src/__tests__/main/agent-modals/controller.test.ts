@@ -176,6 +176,30 @@ describe('reopening', () => {
 		});
 	});
 
+	it('never carries an answer over to a question the agent changed', async () => {
+		const reopenAnswered = async () => {
+			openModal();
+			await controller.respond('m', submit);
+			controller.reopen('m', true);
+		};
+		await reopenAnswered();
+		const changed = controller.update('m', { title: 'Delete it all?' } as never);
+		expect(changed).not.toHaveProperty('previousValues');
+		await controller.respond('m', dismiss);
+		expect(controller.get('m')?.status).toBe('dismissed');
+		expect(controller.get('m')?.values).toBeUndefined();
+
+		await reopenAnswered();
+		controller.update('m', { data: { n: 1 } } as never);
+		const closed = controller.close('m');
+		expect(closed.status).toBe('closed');
+		expect(closed.values).toBeUndefined();
+
+		await reopenAnswered();
+		controller.update('m', { size: 'lg' } as never);
+		expect(controller.close('m')).toMatchObject({ status: 'submitted', values: { a: 'x' } });
+	});
+
 	it('says so when the answer changed', async () => {
 		openModal();
 		await controller.respond('m', submit);

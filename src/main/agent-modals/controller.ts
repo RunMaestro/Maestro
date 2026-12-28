@@ -55,7 +55,7 @@ interface Entry {
 	 * the page back.
 	 */
 	html?: string;
-	/** How it had ended before it was reopened. Leaving it again restores this. */
+	/** How it had ended before it was reopened. Leaving it again restores this, unless it changed. */
 	previous?: Outcome;
 	waiters: Set<Waiter>;
 	lastWaitAt: number;
@@ -228,6 +228,13 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 			};
 			// New blocks replace a page, so the page is not what a reopen brings back.
 			if (content.html !== undefined || content.blocks !== undefined) entry.html = content.html;
+			// An earlier answer was to the earlier content. It must not come back as the
+			// answer to this one. A new size changes nothing the user was asked.
+			const { size: _size, ...asked } = content;
+			if (Object.values(asked).some((value) => value !== undefined)) {
+				entry.previous = undefined;
+				delete entry.modal.previousValues;
+			}
 			publish();
 			return entry.modal;
 		},
