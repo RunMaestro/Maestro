@@ -2246,6 +2246,87 @@ finally:
 			);
 			expect(result).toEqual({ success: false, error: viaSsh(exitCode, stderr) });
 		});
+
+		// A login shell of either kind gets the command, as sshd hands it over.
+		describe.skipIf(process.platform === 'win32').each(['sh', 'zsh'])('run by %s', (shell) => {
+			let root = '';
+			beforeEach((context) => {
+				if (spawnSync(shell, ['-c', 'exit 0']).status !== 0) context.skip();
+				root = fs.mkdtempSync(path.join(os.tmpdir(), "maestro-meta it's "));
+			});
+			afterEach(() => {
+				if (!root) return;
+				spawnSync('chmod', ['-R', 'u+rwx', root]);
+				fs.rmSync(root, { recursive: true, force: true });
+				root = '';
+			});
+
+			const run = (dir: string) =>
+				readMetaFilesRemote(dir, baseConfig, options, {
+					execSsh: vi.fn(async (_command: string, args: string[]) => {
+						const out = spawnSync(shell, ['-c', args.at(-1)!], { encoding: 'utf8' });
+						return { stdout: out.stdout, stderr: out.stderr, exitCode: out.status ?? 1 };
+					}),
+					buildSshArgs: vi.fn().mockReturnValue(['testuser@dev.example.com']),
+				});
+			const write = (name: string, text: string) => fs.writeFileSync(path.join(root, name), text);
+			it('reads each file with the first and last times and the last two endings', async () => {
+				const line = (second: number, stop: string) =>
+					`{"timestamp":"2026-01-01T00:00:0${second}Z","stop_reason":"${stop}"}\n`;
+				write('agent-a.meta.json', '{"id":1}');
+				write('agent-a.jsonl', line(1, 'tool_use') + line(2, 'pause_turn') + line(3, 'end_turn'));
+				write('agent-b.meta.json', '{}');
+				write('agent-c.meta.json', '{}');
+				write('agent-c.jsonl', '{"nothing":"to match"}\n');
+				expect(await run(root)).toEqual({
+					success: true,
+					data: [
+						{
+							stem: 'agent-a',
+							meta: '{"id":1}',
+							matches: [
+								'"timestamp":"2026-01-01T00:00:01Z"',
+								'"timestamp":"2026-01-01T00:00:03Z"',
+								'"stop_reason":"pause_turn"',
+								'"stop_reason":"end_turn"',
+							],
+						},
+						{ stem: 'agent-b', meta: '{}', matches: [] },
+						{ stem: 'agent-c', meta: '{}', matches: [] },
+					],
+				});
+			});
+
+			it('answers an empty list for a folder with no such file, and for no folder', async () => {
+				const none = { success: true, data: [] };
+				expect(await run(root)).toEqual(none);
+				expect(await run(path.join(root, 'not', 'there'))).toEqual(none);
+			});
+
+			// Root reads everything, so a refusal cannot be staged for it.
+			const refusable = it.skipIf(process.getuid?.() === 0);
+
+			refusable.each(['agent-a.meta.json', 'agent-a.jsonl'])(
+				'fails when %s cannot be read',
+				async (name) => {
+					write('agent-a.meta.json', '{}');
+					write('agent-a.jsonl', '{}\n');
+					fs.chmodSync(path.join(root, name), 0);
+					expect((await run(root)).success).toBe(false);
+				}
+			);
+
+			refusable('fails for a folder it cannot list, enter, or reach', async () => {
+				write('agent-a.meta.json', '{}');
+				const inside = path.join(root, 'inside');
+				fs.mkdirSync(inside);
+				for (const mode of [0o300, 0o600]) {
+					fs.chmodSync(root, mode);
+					expect((await run(root)).success, mode.toString(8)).toBe(false);
+				}
+				expect((await run(inside)).success).toBe(false);
+			});
+		});
 	});
 
 	describe('listDirWithStatsRemote', () => {

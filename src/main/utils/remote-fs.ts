@@ -631,13 +631,52 @@ export interface RemoteMetaFile {
 }
 
 /**
+ * The script behind {@link readMetaFilesRemote}. Its arguments: the folder, the two
+ * suffixes and the two patterns. `sh` runs it whatever the login shell is, because zsh
+ * stops at a glob that matches nothing.
+ *
+ * Only what is really absent reads as absent: a folder is missing when the nearest
+ * folder above it can be searched, a companion when nothing has its name. `grep` exits
+ * 1 for no match and higher for a file it could not read.
+ */
+const META_FILES_SCRIPT = `
+if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+	up=$1
+	while [ ! -d "$up" ]; do up=$(dirname "$up"); done
+	[ -x "$up" ] && exit 0
+	echo "$up: Permission denied" >&2
+	exit 1
+fi
+cd "$1" || exit 1
+[ -r . ] || { echo "$1: Permission denied" >&2; exit 1; }
+matches() {
+	found=$(grep -oE "$1" "$2")
+	[ $? -le 1 ] || exit 1
+	[ -z "$found" ] || printf '%s\\n' "$found"
+}
+for file in *"$2"; do
+	[ -e "$file" ] || [ -L "$file" ] || continue
+	stem=\${file%"$2"}
+	data=./$stem$3
+	printf '\\036%s\\037' "$stem"
+	cat "./$file" || exit 1
+	printf '\\037'
+	[ -e "$data" ] || [ -L "$data" ] || continue
+	edges=$(matches "$4" "$data") || exit 1
+	ends=$(matches "$5" "$data") || exit 1
+	printf '%s\\n' "$edges" | sed -n '1p;$p'
+	printf '%s\\n' "$ends" | tail -n 2
+done
+exit 0`;
+
+/**
  * Read every small `<stem><metaSuffix>` file of a remote folder, with a few pattern
  * matches out of its large companion `<stem><dataSuffix>`, in ONE SSH call. The
  * companions can be megabytes each, so `grep` runs on the remote and only the first
  * and last match of `edgePattern` and the last two of `tailPattern` come back.
  *
- * A folder that does not exist answers an empty list. A folder that cannot be
- * entered, or a host that cannot be reached, is a failure and never an empty list.
+ * A folder that does not exist answers an empty list. A folder or a file in it that
+ * cannot be read, or a host that cannot be reached, is a failure and never a short list.
  */
 export async function readMetaFilesRemote(
 	dirPath: string,
@@ -645,15 +684,10 @@ export async function readMetaFilesRemote(
 	options: { metaSuffix: string; dataSuffix: string; edgePattern: string; tailPattern: string },
 	deps: RemoteFsDeps = defaultDeps
 ): Promise<RemoteFsResult<RemoteMetaFile[]>> {
-	const dir = shellEscapeRemotePath(dirPath);
-	const metaSuffix = shellEscape(options.metaSuffix);
-	const dataFile = `"$__s"${shellEscape(options.dataSuffix)}`;
+	const args = [options.metaSuffix, options.dataSuffix, options.edgePattern, options.tailPattern];
 	const remoteCommand =
-		`[ -d ${dir} ] || exit 0; cd ${dir} || exit 1; ` +
-		`for __f in *${metaSuffix}; do [ -f "$__f" ] || continue; __s="\${__f%${metaSuffix}}"; ` +
-		`printf '\\036%s\\037' "$__s"; cat "$__f"; printf '\\037'; ` +
-		`grep -oE ${shellEscape(options.edgePattern)} ${dataFile} 2>/dev/null | sed -n '1p;$p'; ` +
-		`grep -oE ${shellEscape(options.tailPattern)} ${dataFile} 2>/dev/null | tail -n 2; done; exit 0`;
+		`sh -c ${shellEscape(META_FILES_SCRIPT)} _ ${shellEscapeRemotePath(dirPath)} ` +
+		args.map(shellEscape).join(' ');
 
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
 		retryOnStale: true,
