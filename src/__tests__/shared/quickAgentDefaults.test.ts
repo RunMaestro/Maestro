@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
 	DEFAULT_WORKING_FOLDER,
+	buildWorkspaceSuggestionPrompt,
 	deriveAgentNameFromPrompt,
 	deriveQuickAgentDefaults,
+	parseAgentWorkspaceSuggestion,
 	slugifyAgentFolder,
 } from '../../shared/quickAgentDefaults';
 
@@ -62,5 +64,73 @@ describe('quickAgentDefaults', () => {
 			'Refactor auth middleware'
 		);
 		expect(slugifyAgentFolder('Café / Auth: v2.0!')).toBe('cafe-auth-v2-0');
+	});
+
+	describe('parseAgentWorkspaceSuggestion', () => {
+		it('parses AI JSON for a new project and places it inside baseWorkingFolder', () => {
+			const raw =
+				'```json\n{"name":"Budget Tracker App","folder":"budget-tracker","existingPath":null}\n```';
+			const result = parseAgentWorkspaceSuggestion(raw, {
+				baseWorkingFolder: '/Users/alice/Maestro',
+				candidateFolders: [],
+				existingSessions: [],
+				homeDir: '/Users/alice',
+			});
+
+			expect(result).toEqual({
+				name: 'Budget Tracker App',
+				workingDir: '/Users/alice/Maestro/budget-tracker',
+				matchedExisting: false,
+				source: 'ai',
+			});
+		});
+
+		it('accepts an existingPath when it matches a real scanned candidate folder', () => {
+			const raw =
+				'Sure! {"name":"Corva Web Frontend Test","folder":"corva-web-frontend","existingPath":"/Users/alice/dev/corva-web-frontend"}';
+			const result = parseAgentWorkspaceSuggestion(raw, {
+				baseWorkingFolder: '/Users/alice/Maestro',
+				candidateFolders: ['/Users/alice/dev/corva-web-frontend', '/Users/alice/Maestro/other'],
+				existingSessions: [],
+				homeDir: '/Users/alice',
+			});
+
+			expect(result).toEqual({
+				name: 'Corva Web Frontend Test',
+				workingDir: '/Users/alice/dev/corva-web-frontend',
+				matchedExisting: true,
+				source: 'ai',
+			});
+		});
+
+		it('ignores hallucinated existingPath values not present in candidateFolders', () => {
+			const raw =
+				'{"name":"Corva Frontend","folder":"corva-frontend","existingPath":"/etc/made-up-dir"}';
+			const result = parseAgentWorkspaceSuggestion(raw, {
+				baseWorkingFolder: '/Users/alice/Maestro',
+				candidateFolders: ['/Users/alice/Maestro/other'],
+				existingSessions: [],
+				homeDir: '/Users/alice',
+			});
+
+			expect(result).toEqual({
+				name: 'Corva Frontend',
+				workingDir: '/Users/alice/Maestro/corva-frontend',
+				matchedExisting: false,
+				source: 'ai',
+			});
+		});
+
+		it('includes candidate folders and base folder in the AI prompt', () => {
+			const prompt = buildWorkspaceSuggestionPrompt({
+				prompt: 'In Corva Web Frontend create a test',
+				baseWorkingFolder: '/Users/alice/Maestro',
+				candidateFolders: ['/Users/alice/dev/corva-web-frontend'],
+				existingNames: ['Existing Agent'],
+			});
+			expect(prompt).toContain('/Users/alice/dev/corva-web-frontend');
+			expect(prompt).toContain('/Users/alice/Maestro');
+			expect(prompt).toContain('In Corva Web Frontend create a test');
+		});
 	});
 });

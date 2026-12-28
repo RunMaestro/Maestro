@@ -4605,6 +4605,9 @@ interface MaestroAPI {
 			maestroPMode?: 'interactive' | 'dynamic';
 			maestroPPath?: string;
 		}) => Promise<string | null>;
+		suggestAgentWorkspace: (
+			config: import('../shared/quickAgentDefaults').AgentWorkspaceSuggestionRequest
+		) => Promise<import('../shared/quickAgentDefaults').AgentWorkspaceSuggestionResult>;
 	};
 
 	// Tab lifecycle API (renderer -> main tab-close notification)

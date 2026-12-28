@@ -96,12 +96,12 @@ describe('NewInstanceModal Quick Start mode', () => {
 		expect(screen.queryByTestId('advanced-agent-options')).not.toBeInTheDocument();
 		expect(screen.getByTestId('toggle-advanced-button')).toHaveAttribute('aria-expanded', 'false');
 
-		// Entering a prompt updates the preview workspace and submit label
+		// Entering a prompt shows AI auto-selection preview and updates submit label
 		fireEvent.change(screen.getByLabelText('Prompt'), {
 			target: { value: 'Build a weather widget' },
 		});
 		expect(screen.getByTestId('quick-agent-workspace-preview')).toHaveTextContent(
-			'~/Maestro/build-a-weather-widget'
+			'Auto-selected by AI in ~/Maestro'
 		);
 		expect(screen.getByText('Start Agent')).not.toBeDisabled();
 
@@ -116,6 +116,57 @@ describe('NewInstanceModal Quick Start mode', () => {
 		expect(args[2]).toBe('Build a weather widget');
 		expect(args[22]).toBe('Build a weather widget');
 		expect(onClose).toHaveBeenCalled();
+	});
+
+	it('uses AI workspace suggestion for name and folder when suggestAgentWorkspace is available', async () => {
+		const suggestMock = vi.fn().mockResolvedValue({
+			name: 'Corva Web Frontend Test',
+			workingDir: '/Users/testuser/dev/corva-web-frontend',
+			matchedExisting: true,
+			source: 'ai',
+		});
+		(window.maestro as any).tabNaming = {
+			...(window.maestro as any).tabNaming,
+			suggestAgentWorkspace: suggestMock,
+		};
+
+		try {
+			render(
+				<NewInstanceModal
+					isOpen={true}
+					onClose={onClose}
+					onCreate={onCreate}
+					theme={theme}
+					existingSessions={[]}
+				/>
+			);
+
+			await waitFor(() => {
+				expect(screen.getByLabelText('Prompt')).toBeInTheDocument();
+			});
+
+			fireEvent.change(screen.getByLabelText('Prompt'), {
+				target: { value: 'In Corva Web Frontend create a test for the dashboard' },
+			});
+
+			await act(async () => {
+				fireEvent.click(screen.getByText('Start Agent'));
+			});
+
+			expect(suggestMock).toHaveBeenCalledWith({
+				prompt: 'In Corva Web Frontend create a test for the dashboard',
+				agentType: 'codex',
+				baseWorkingFolder: '~/Maestro',
+				existingSessions: [],
+			});
+			expect(onCreate).toHaveBeenCalledTimes(1);
+			const args = onCreate.mock.calls[0];
+			expect(args[1]).toBe('/Users/testuser/dev/corva-web-frontend');
+			expect(args[2]).toBe('Corva Web Frontend Test');
+			expect(args[22]).toBe('In Corva Web Frontend create a test for the dashboard');
+		} finally {
+			delete (window.maestro as any).tabNaming.suggestAgentWorkspace;
+		}
 	});
 
 	it('uses the last selected provider and model and lets the user switch models via the dropdown', async () => {

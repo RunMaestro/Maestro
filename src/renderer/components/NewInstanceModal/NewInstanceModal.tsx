@@ -79,6 +79,8 @@ export function NewInstanceModal({
 	const [refreshingAgent, setRefreshingAgent] = useState<string | null>(null);
 	const [installingAgent, setInstallingAgent] = useState<string | null>(null);
 	const [installError, setInstallError] = useState<string | null>(null);
+	const [isResolvingWorkspace, setIsResolvingWorkspace] = useState(false);
+	const resolvingWorkspaceRef = useRef(false);
 	const [debugInfo, setDebugInfo] = useState<AgentDebugInfo | null>(null);
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [customAgentPaths, setCustomAgentPaths] = useState<Record<string, string>>({});
@@ -634,8 +636,9 @@ export function NewInstanceModal({
 		[agents, dynamicOptions]
 	);
 
-	const handleCreate = React.useCallback(() => {
-		const name = effectiveInstanceName;
+	const handleCreate = React.useCallback(async () => {
+		if (resolvingWorkspaceRef.current) return;
+		let name = effectiveInstanceName;
 		if (!name) return; // Name is required
 
 		const sshConfig = agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'];
@@ -646,9 +649,43 @@ export function NewInstanceModal({
 		// turned `~/git-projects` into `/Users/<local>/git-projects`, a path that
 		// validated green here (the validator statted the raw text) and then did
 		// not exist on the host the agent started on.
-		const effectiveWorkingDir = sshRemoteId
+		let effectiveWorkingDir = sshRemoteId
 			? effectiveRawWorkingDir
 			: expandTilde(effectiveRawWorkingDir);
+
+		const trimmedInitialPrompt = initialPrompt.trim();
+		const shouldAskAiForWorkspace =
+			!sourceSession &&
+			!sshRemoteId &&
+			trimmedInitialPrompt.length > 0 &&
+			(!instanceName.trim() || !workingDir.trim()) &&
+			typeof window.maestro.tabNaming?.suggestAgentWorkspace === 'function';
+
+		if (shouldAskAiForWorkspace) {
+			resolvingWorkspaceRef.current = true;
+			setIsResolvingWorkspace(true);
+			try {
+				const suggestion = await window.maestro.tabNaming.suggestAgentWorkspace({
+					prompt: trimmedInitialPrompt,
+					agentType: selectedAgent,
+					baseWorkingFolder: defaultWorkingFolder,
+					existingSessions: existingSessions.map((s) => ({ name: s.name, cwd: s.cwd })),
+				});
+				if (suggestion) {
+					if (!instanceName.trim() && suggestion.name?.trim()) {
+						name = suggestion.name.trim();
+					}
+					if (!workingDir.trim() && suggestion.workingDir?.trim()) {
+						effectiveWorkingDir = expandTilde(suggestion.workingDir.trim());
+					}
+				}
+			} catch (error) {
+				logger.warn('AI workspace suggestion failed; using local defaults', undefined, error);
+			} finally {
+				resolvingWorkspaceRef.current = false;
+				setIsResolvingWorkspace(false);
+			}
+		}
 
 		// Validate before creating
 		const result = validateNewSession(
@@ -734,7 +771,6 @@ export function NewInstanceModal({
 			setLastUsedAgentModel(selectedAgent, agentCustomModel);
 		}
 
-		const trimmedInitialPrompt = initialPrompt.trim();
 		if (trimmedInitialPrompt) {
 			onCreate(
 				selectedAgent,
@@ -839,6 +875,10 @@ export function NewInstanceModal({
 	}, [
 		effectiveInstanceName,
 		effectiveRawWorkingDir,
+		instanceName,
+		workingDir,
+		sourceSession,
+		defaultWorkingFolder,
 		initialPrompt,
 		defaultShowAdvanced,
 		selectedAgent,
@@ -1169,8 +1209,14 @@ export function NewInstanceModal({
 					theme={theme}
 					onCancel={onClose}
 					onConfirm={handleCreate}
-					confirmLabel={initialPrompt.trim() ? 'Start Agent' : 'Create Agent'}
-					confirmDisabled={!isFormValid}
+					confirmLabel={
+						isResolvingWorkspace
+							? 'Naming workspace...'
+							: initialPrompt.trim()
+								? 'Start Agent'
+								: 'Create Agent'
+					}
+					confirmDisabled={!isFormValid || isResolvingWorkspace}
 				/>
 			}
 		>
@@ -1280,9 +1326,15 @@ export function NewInstanceModal({
 									<span
 										className="font-mono truncate"
 										style={{ color: theme.colors.textMain }}
-										title={effectiveRawWorkingDir}
+										title={
+											!workingDir.trim() && initialPrompt.trim()
+												? `AI will match an existing project or create a clean folder in ${defaultWorkingFolder}`
+												: effectiveRawWorkingDir
+										}
 									>
-										{effectiveRawWorkingDir}
+										{!workingDir.trim() && initialPrompt.trim()
+											? `Auto-selected by AI in ${defaultWorkingFolder}`
+											: effectiveRawWorkingDir}
 									</span>
 								</div>
 								{!isSshEnabled && (
