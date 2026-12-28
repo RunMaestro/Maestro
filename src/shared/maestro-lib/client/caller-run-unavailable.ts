@@ -30,9 +30,9 @@ export function isCallerRunUnavailableClose(code?: number, reason?: string): boo
 /**
  * Thrown when `MAESTRO_CALLER_RUN_PROOF_FILE` is set (with a CLI secret in
  * discovery, no `MAESTRO_CLI_HOST` override, and no explicit `endpoint`), cannot
- * be read or validated, and the host answers; or when the host closes the
- * connection with code 1008 `CallerRunUnavailable`. With nothing listening on the
- * discovered port the app is not running: `MaestroNotRunningError`.
+ * be read or validated, and something is listening on the discovered port; or when
+ * the host closes the connection with code 1008 `CallerRunUnavailable`. With
+ * nothing listening on that port the app is not running: `MaestroNotRunningError`.
  *
  * Intentionally carries no path, file contents, or OS error details.
  */

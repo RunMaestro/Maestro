@@ -174,7 +174,7 @@ describe('BridgeConnection', () => {
 			client.disconnect();
 		});
 
-		it('sanitizes a missing or malformed proof file without leaking contents or path', async () => {
+		it('sends no credentials for a missing or malformed proof file, and leaks neither contents nor path', async () => {
 			mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
 			vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
 			for (const read of [
@@ -185,7 +185,8 @@ describe('BridgeConnection', () => {
 			]) {
 				vi.mocked(readFileSync).mockImplementation(read as never);
 				const refused = new BridgeConnection().connect().catch((e: unknown) => e);
-				expect(mockWsOptions?.headers).toEqual({ [CLI_SECRET_HEADER]: 'host-secret' });
+				expect(mockWsUrl).toBe('ws://127.0.0.1:3000');
+				expect(mockWsOptions).toBeUndefined();
 				mockWsInstance.emit('open');
 				const error = await refused;
 				expect(mockWsInstance.close).toHaveBeenCalledTimes(1);
@@ -231,7 +232,23 @@ describe('BridgeConnection', () => {
 					'answers with a bad handshake',
 					() => mockWsInstance.emit('error', new Error('bad handshake')),
 				],
+				[
+					'answers with something that is not HTTP',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('Parse Error'), { code: 'HPE_INVALID_CONSTANT' })
+						),
+				],
 				['accepts the socket and says nothing', () => vi.runOnlyPendingTimers()],
+				[
+					'accepts the socket and drops it',
+					() =>
+						mockWsInstance.emit(
+							'error',
+							Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+						),
+				],
 			])('refuses an app that %s', async (_answer, answer) => {
 				const refused = connectWithoutProof();
 				answer();
