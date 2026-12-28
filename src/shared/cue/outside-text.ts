@@ -23,8 +23,12 @@
  *     markup unwrapped (`layout-markup.ts`), as {@link CueOutsideText.scoredText}.
  *     Everything else (the quarantine hash, the card, the agent) reads the raw
  *     `text`.
+ *   - What the signed-in GitHub account wrote is not outside text, so
+ *     {@link splitGitHubOutsideTexts} leaves it out, piece by piece: the item by
+ *     the item's author, each comment by its own.
  */
 
+import { formatCountNoun } from '../formatters';
 import { CUE_GITHUB_EVENTS } from '../templateVariables';
 import type { CueEvent } from './contracts';
 import { unwrapLayoutMarkup } from './layout-markup';
@@ -73,28 +77,40 @@ export function extractLabelsText(value: unknown): string {
 		.join(', ');
 }
 
+/** The item's labels, and the one a `github.label` event is about. */
+function gitHubLabelParts(payload: Payload): unknown[] {
+	const labels = extractLabelsText(payload.labels);
+	return [labels, payload.label === labels ? null : payload.label];
+}
+
+/** The review body of a `pull_request_review`. */
+function gitHubReviewParts(payload: Payload): unknown[] {
+	return [payload.review_body, asRecord(payload.review)?.body];
+}
+
 /**
  * The item itself: title, fork-controllable `head_branch`, `labels` / `label`,
  * body, and the review body of a `pull_request_review`. Repository identity,
  * author login, and URLs are left out.
  */
 function gitHubItemParts(payload: Payload): unknown[] {
-	const labels = extractLabelsText(payload.labels);
 	return [
 		payload.title,
 		payload.head_branch,
-		labels,
-		payload.label === labels ? null : payload.label,
+		...gitHubLabelParts(payload),
 		payload.body,
-		payload.review_body,
-		asRecord(payload.review)?.body,
+		...gitHubReviewParts(payload),
 	];
+}
+
+/** The comments that are new since the last event. */
+function gitHubComments(payload: Payload): Array<Payload | null> {
+	return Array.isArray(payload.new_comments) ? payload.new_comments.map(asRecord) : [];
 }
 
 /** The bodies of the comments that are new since the last event. */
 function gitHubCommentParts(payload: Payload): unknown[] {
-	const comments = Array.isArray(payload.new_comments) ? payload.new_comments : [];
-	return comments.map((comment) => asRecord(comment)?.body);
+	return gitHubComments(payload).map((comment) => comment?.body);
 }
 
 /** All attacker-controllable text on a GitHub event, item first, then comments. */
@@ -242,21 +258,89 @@ function extractHiddenComments(text: string): string[] {
 	return [...found];
 }
 
+/** What a payload carries for an author GitHub did not name (a deleted account). */
+const UNKNOWN_AUTHOR = 'unknown';
+
+/** Whether a payload's author is the signed-in account. GitHub logins ignore case. */
+function isOwnLogin(author: unknown, ownLogin: string | null): boolean {
+	const name = nonBlankString(author)?.trim().toLowerCase();
+	return name !== undefined && name !== UNKNOWN_AUTHOR && name === ownLogin?.trim().toLowerCase();
+}
+
 /**
- * The outside text of a GitHub event, in the pieces the local screen scores.
- * Read from the payload, so it covers what an agent can look up from the item
- * number as well as what a template substitutes. Empty for the synthetic
- * payload of a manual trigger.
+ * The labels of the user's own item. Anyone who may triage the repository can
+ * add one, so they are scored, and with the title and body left out they are
+ * scored alone. A classifier reads them in a sentence: as a bare list, ordinary
+ * labels (`blocking,high-priority,security`) score as an attack.
  */
-export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
-	const hidden = extractHiddenComments(nonBlankString(payload.body) ?? '');
-	const tooMany = hidden.slice(MAX_HIDDEN_COMMENTS);
+function ownItemLabelText(payload: Payload): Pick<CueOutsideText, 'text' | 'scoredText'> {
+	const text = joinTexts(gitHubLabelParts(payload));
+	const names = new Set(
+		text
+			.split(/,|\n\n/)
+			.map((name) => name.trim())
+			.filter(Boolean)
+	);
+	return { text, scoredText: `This GitHub item has these labels: ${[...names].join(', ')}.` };
+}
+
+/** The pieces of the item: title, branch, body, labels, review. */
+function gitHubItemTexts(payload: Payload, own: boolean): CueOutsideText[] {
+	if (own) {
+		return [
+			{ variable: 'CUE_GH_ITEM', description: 'labels', ...ownItemLabelText(payload) },
+			{
+				variable: 'CUE_GH_ITEM',
+				description: 'review',
+				...markupPieceText(gitHubReviewParts(payload)),
+			},
+		];
+	}
 	return [
 		{
 			variable: 'CUE_GH_ITEM',
 			description: 'title, branch and body',
 			...markupPieceText(gitHubItemParts(payload)),
 		},
+	];
+}
+
+/** A GitHub event's text, split by who wrote it. */
+export interface CueGitHubTextSplit {
+	/** What somebody else wrote, or may have written: the pieces to score. */
+	outside: CueOutsideText[];
+	/** What the signed-in account wrote, in plain words. Empty when it wrote nothing here. */
+	own: string[];
+}
+
+/**
+ * The text of a GitHub event in the pieces the local screen scores, without
+ * what `ownLogin` wrote. `null` (nobody signed in, or the lookup failed) leaves
+ * nothing out.
+ *
+ * Decided per piece. A contributor's comment on the user's pull request is
+ * scored, and so is a contributor's pull request the user commented on. Labels
+ * and a review body are scored whoever wrote the item: the payload does not say
+ * who wrote them.
+ *
+ * Only for a `github.*` event. Its author fields are read from `gh` or from a
+ * delivery whose signature was checked (`cue-github-items.ts` builds both). The
+ * body of a `webhook.received` event is the sender's own claim, so it must
+ * never be split this way.
+ */
+export function splitGitHubOutsideTexts(
+	payload: Payload,
+	ownLogin: string | null
+): CueGitHubTextSplit {
+	const ownItem = isOwnLogin(payload.author, ownLogin);
+	const comments = gitHubComments(payload);
+	const outsideComments = comments.filter((comment) => !isOwnLogin(comment?.author, ownLogin));
+	const ownCommentCount = comments.length - outsideComments.length;
+
+	const hidden = ownItem ? [] : extractHiddenComments(nonBlankString(payload.body) ?? '');
+	const tooMany = hidden.slice(MAX_HIDDEN_COMMENTS);
+	const outside = [
+		...gitHubItemTexts(payload, ownItem),
 		...hidden.slice(0, MAX_HIDDEN_COMMENTS).map((text) => ({
 			variable: 'CUE_GH_HIDDEN_COMMENT',
 			description: 'hidden comment in the body',
@@ -265,7 +349,7 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 		{
 			variable: 'CUE_NEW_COMMENTS',
 			description: 'new comments',
-			...markupPieceText(gitHubCommentParts(payload)),
+			...markupPieceText(outsideComments.map((comment) => comment?.body)),
 		},
 		{
 			variable: 'CUE_GH_HIDDEN_COMMENT',
@@ -274,4 +358,33 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 			unscorable: `The body hides ${hidden.length} comments, and the screen reads at most ${MAX_HIDDEN_COMMENTS}.`,
 		},
 	].filter((piece) => piece.text.trim() !== '');
+
+	const own: string[] = [];
+	if (ownItem && joinTexts([payload.title, payload.head_branch, payload.body]) !== '') {
+		own.push('title, branch and body');
+	}
+	if (ownCommentCount > 0) own.push(formatCountNoun(ownCommentCount, 'new comment'));
+	return { outside, own };
+}
+
+/**
+ * The outside text of a GitHub event, in the pieces the local screen scores,
+ * whoever wrote it. Read from the payload, so it covers what an agent can look
+ * up from the item number as well as what a template substitutes. Empty for the
+ * synthetic payload of a manual trigger.
+ */
+export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
+	return splitGitHubOutsideTexts(payload, null).outside;
+}
+
+/** The GitHub host an item lives on, from its link. A login means nothing without one. */
+export function gitHubItemHost(payload: Payload): string | null {
+	const url = nonBlankString(payload.url);
+	if (!url) return null;
+	try {
+		const { protocol, host } = new URL(url);
+		return protocol === 'https:' ? host : null;
+	} catch {
+		return null;
+	}
 }

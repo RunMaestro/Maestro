@@ -44,6 +44,7 @@ const INJECTION_OUTCOME_LABEL: Record<CueInjectionRecord['outcome'], string> = {
 	held: 'Held for you: not screened',
 	allowed: 'Allowed by you',
 	'ran-unscreened': 'Not screened, ran anyway',
+	'own-text': 'Your own text: not scored',
 };
 
 /** The color an injection screen outcome is drawn in. */

@@ -268,7 +268,7 @@ A stopped event shows in the Activity Log with the reason, and you get a red not
 | `webhook.received` | The body, and the headers, event, and delivery id when your prompt or command uses them                        |
 | `task.pending`     | `{{CUE_TASK_CONTENT}}` and `{{CUE_TASK_LIST}}`, when your prompt or command uses them                          |
 
-GitHub and webhook text is screened even if your prompt does not use it: an agent that gets only an issue number reads the issue on its own. The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened.
+GitHub and webhook text is screened even if your prompt does not use it: an agent that gets only an issue number reads the issue on its own. The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened. Neither is what you wrote on GitHub yourself: see [Stopped events](./maestro-cue-safety#stopped-events).
 
 **When a subscription is screened.**
 

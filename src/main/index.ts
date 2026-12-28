@@ -2084,6 +2084,8 @@ app
 				require('./local-models/cue-gate') as typeof import('./local-models/cue-gate');
 			const { scoreCueInjectionText } =
 				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
+			const { lookupGhLogin } =
+				require('./cue/cue-gh-account') as typeof import('./cue/cue-gh-account');
 			const { hostVisibleProjectRoot } =
 				require('../shared/hostVisibleProjectRoot') as typeof import('../shared/hostVisibleProjectRoot');
 			const { DEFAULT_CUE_SAVE_BATTERY } =
@@ -2448,6 +2450,8 @@ app
 				// Untrusted text a subscription substitutes is scored by the
 				// `injection-screen` Local Models task, injected the same way.
 				scoreInjection: scoreCueInjectionText,
+				// What the user wrote on GitHub is not outside text, so it is not scored.
+				lookupGitHubLogin: lookupGhLogin,
 				// An SSH agent, or one hosted by another Maestro, works on that computer.
 				isAgentElsewhere: (id) => {
 					const agent = getLiveSessions().find((session) => session.id === id);

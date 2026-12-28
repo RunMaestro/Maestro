@@ -342,6 +342,12 @@ export interface CueEngineDeps {
 	 */
 	scoreInjection?: CueInjectionScorer;
 	/**
+	 * The login `gh` is signed in as on a GitHub host, so the injection screen
+	 * does not score what the user wrote. The desktop passes `lookupGhLogin`.
+	 * Omitted or null means all of an event is scored.
+	 */
+	lookupGitHubLogin?: (host: string) => Promise<string | null>;
+	/**
 	 * Which kind of process this engine instance runs in - `'desktop'`
 	 * (default, every existing caller) or `'standalone'` (the headless
 	 * `maestro-cli cue engine` runner). Stamped onto the cross-process lock
@@ -1026,6 +1032,7 @@ export class CueEngine {
 				this.maybeSelfDestructOnce(gated.ownerSessionId, result, gated.subscription.name);
 			},
 			scoreInjection: deps.scoreInjection,
+			lookupGitHubLogin: deps.lookupGitHubLogin,
 			injectionQuarantine: createCueInjectionQuarantine(),
 			onInjectionBlocked: (blocked) => {
 				const result = this.runManager.recordSkippedRun({

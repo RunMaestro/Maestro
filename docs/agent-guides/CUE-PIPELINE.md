@@ -294,6 +294,9 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
   stamped on the event payload under `injectionScreen`.
 - `src/shared/cue/outside-text.ts` says which events come from outside (`isCueOutsideEventType`) and
   cuts a GitHub item into the texts to score (`collectGitHubOutsideTexts`).
+  `splitGitHubOutsideTexts` leaves out what the signed-in GitHub account wrote, per piece. The login
+  comes from `lookupGhLogin` (`src/main/cue/cue-gh-account.ts`), injected as
+  `CueEngineDeps.lookupGitHubLogin`; no login means everything is scored.
 - `src/shared/cue/layout-markup.ts` unwraps ordinary HTML layout markup in those texts for the
   classifiers only (`unwrapLayoutMarkup`). The result is the piece's `scoredText`; `text` stays raw.
 - The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
@@ -367,6 +370,12 @@ attack that DeBERTa missed, so the highest-score-wins counts are the same:
   comments, or the URL paths) clears them. Cutting opaque URL query values did not help.
 - **One field at a time.** Cue cuts a body or a comment at 5000 characters, often inside a tag. Joined
   first, the open quote closes in the next comment and the whole text looks odd.
+
+**Labels alone.** Measured 2026-12-28 at 0.8 on this repository's 29 labels, one by one and in 41
+combinations. On the user's own item only the labels are left to score. As a bare list 7 of the 70
+were flagged (`blocking,high-priority,security` at 0.97), and in the sentence "This GitHub item has
+these labels: ..." none were (highest 0.001). Of 4 made-up attack labels both forms caught the same 3.
+The sentence is the piece's `scoredText`.
 
 Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
 
@@ -825,6 +834,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Importing a Cue bundle into a data dir:** `planCueBundleImport()`, `importCueBundle()` in `src/main/cue/bundle/cue-bundle-importer.ts` (dry run, workspace mapping, atomic write)
 - **Merging subscriptions into an existing cue.yaml:** `mergeSubscriptionsIntoCueYaml()`, `writeCueYamlAtomicSync()` in `src/main/cue/cue-scheduled-tasks.ts` and `src/main/cue/cue-yaml-write.ts`
 - **Coordinating a cue.yaml read-modify-write (any writer):** `guardedCueYamlWriteSync()`, `lockedCueYamlWriteSync()`, `updateCueYaml()`, `withCueYamlLock()`, `CueYamlConflictError` in `src/main/cue/cue-yaml-write.ts`
+- **Which GitHub login Cue's own `gh` calls act as:** `lookupGhLogin(host)` in `src/main/cue/cue-gh-account.ts` (cached; null means not known)
 - **The GitHub token Cue's own `gh` calls run with:** `buildGhEnv(base)`, `GH_TOKEN_SECRET_NAMES` in `src/main/cue/cue-gh-token.ts` (reads secret files before env; scrubs tokens from failures)
 - **Health of a headless Cue engine (`/healthz`, `/readyz`, `/status`):** `createCueEngineHealth()` in `src/main/cue/cue-engine-health.ts`, served by `startCueStatusServer()` in `src/main/cue/cue-status-server.ts`
 - **Telling someone outside about a headless Cue notification:** `createCueNotifyWebhook()`, `parseNotifyWebhookUrl()` in `src/main/cue/cue-notify-webhook.ts` (`--notify-webhook` for notifications)

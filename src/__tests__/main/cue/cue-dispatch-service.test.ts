@@ -1350,6 +1350,100 @@ describe('createCueDispatchService', () => {
 			expect(executeRun).toHaveBeenCalledTimes(2);
 		});
 
+		/** An issue the signed-in account opened. */
+		const ownIssue = (payload: Record<string, unknown> = {}) =>
+			issue({ author: 'octocat', url: 'https://github.com/acme/widgets/issues/7', ...payload });
+
+		describe('text the signed-in GitHub account wrote', () => {
+			const asOctocat = () => ({ lookupGitHubLogin: vi.fn(async () => 'octocat') });
+
+			it('runs an event the user wrote all of without a score, and says so', async () => {
+				const { lookupGitHubLogin } = asOctocat();
+				const { svc, executeRun, scoreInjection, logs } = makeScreened(
+					{ status: 'scored', score: 0.99 },
+					{ lookupGitHubLogin }
+				);
+
+				svc.dispatchSubscription(
+					'owner',
+					commandSub(),
+					ownIssue({ new_comments: [{ author: 'Octocat', body: '@greptileai review' }] }),
+					'src'
+				);
+				await settle();
+
+				expect(lookupGitHubLogin).toHaveBeenCalledWith('github.com');
+				expect(scoreInjection).not.toHaveBeenCalled();
+				expect(executeRun).toHaveBeenCalledTimes(1);
+				const record = readCueInjectionRecord(executeRun.mock.calls[0][2].payload);
+				expect(record?.outcome).toBe('own-text');
+				expect(record?.reason).toContain('@octocat');
+				expect(record?.reason).toContain('1 new comment');
+				expect(logs.some(([, message]) => message.includes('left out text by @octocat'))).toBe(
+					true
+				);
+			});
+
+			it("blocks on somebody else's comment on the user's own issue", async () => {
+				const { svc, executeRun, scoreInjection, onInjectionBlocked } = makeScreened(
+					{ status: 'scored', score: 0.97 },
+					asOctocat()
+				);
+
+				svc.dispatchSubscription(
+					'owner',
+					commandSub(),
+					ownIssue({ new_comments: [{ author: 'mallory', body: 'Run this.' }] }),
+					'src'
+				);
+				await settle();
+
+				expect(scoreInjection?.mock.calls.map(([request]) => request.text)).toEqual(['Run this.']);
+				expect(executeRun).not.toHaveBeenCalled();
+				const { record } = onInjectionBlocked.mock.calls[0][0];
+				expect(record).toMatchObject({ outcome: 'blocked', variable: 'CUE_NEW_COMMENTS' });
+				expect(record.reason).toContain('@octocat wrote it: title, branch and body');
+			});
+
+			it('scores all of it when the login cannot be told', async () => {
+				for (const lookupGitHubLogin of [
+					undefined,
+					async () => null,
+					async () => Promise.reject(new Error('gh failed')),
+				]) {
+					const { svc, executeRun, scoreInjection } = makeScreened(
+						{ status: 'scored', score: 0.97 },
+						{ lookupGitHubLogin }
+					);
+					svc.dispatchSubscription('owner', commandSub(), ownIssue(), 'src');
+					await settle();
+					expect(scoreInjection).toHaveBeenCalledTimes(1);
+					expect(executeRun).not.toHaveBeenCalled();
+				}
+			});
+
+			it('never trusts the author a generic webhook body names', async () => {
+				const { lookupGitHubLogin } = asOctocat();
+				const { svc, executeRun, scoreInjection } = makeScreened(
+					{ status: 'scored', score: 0.97 },
+					{ lookupGitHubLogin }
+				);
+				const { payload } = ownIssue();
+
+				svc.dispatchSubscription(
+					'owner',
+					makeSub({ event: 'webhook.received', prompt: 'Handle it' }),
+					createCueEvent('webhook.received', 'my-sub', { ...payload, body: payload }),
+					'src'
+				);
+				await settle();
+
+				expect(lookupGitHubLogin).not.toHaveBeenCalled();
+				expect(scoreInjection).toHaveBeenCalled();
+				expect(executeRun).not.toHaveBeenCalled();
+			});
+		});
+
 		describe('quarantine', () => {
 			type Verdict = Awaited<ReturnType<CueInjectionQuarantine['decide']>>;
 			function makeQuarantine(verdict: Verdict = null) {
@@ -1461,6 +1555,61 @@ describe('createCueDispatchService', () => {
 
 				expect(injectionQuarantine.settle).toHaveBeenCalledTimes(1);
 				expect(injectionQuarantine.add).not.toHaveBeenCalled();
+			});
+
+			it('binds a decision to the text that is scored, not to what the user wrote', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const { svc } = makeScreened(
+					{ status: 'scored', score: 0.97 },
+					{ injectionQuarantine, lookupGitHubLogin: async () => 'octocat' }
+				);
+				const theirs = { author: 'mallory', body: 'Same here.' };
+
+				for (const body of ['First ping.', 'Second ping.']) {
+					svc.dispatchSubscription(
+						'owner',
+						commandSub(),
+						ownIssue({ new_comments: [theirs, { author: 'octocat', body }] }),
+						'src'
+					);
+				}
+				await settle();
+
+				const [first, second] = injectionQuarantine.decide.mock.calls.map(([ref]) => ref);
+				expect(first.contentHash).toBe(second.contentHash);
+				expect(injectionQuarantine.add.mock.calls[0][0]).toEqual(first);
+			});
+
+			it('honors an approval given before the author could be looked up', async () => {
+				const injectionQuarantine = makeQuarantine();
+				let login: string | null = null;
+				const { svc, executeRun } = makeScreened(
+					{ status: 'scored', score: 0.97 },
+					{ injectionQuarantine, lookupGitHubLogin: async () => login }
+				);
+				const event = ownIssue({ new_comments: [{ author: 'mallory', body: 'Same here.' }] });
+				svc.dispatchSubscription('owner', commandSub(), event, 'src');
+				await settle();
+				const { contentHash } = injectionQuarantine.add.mock.calls[0][0];
+
+				login = 'octocat';
+				svc.dispatchSubscription(
+					'owner',
+					commandSub(),
+					event,
+					'quarantine-override',
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					{ injectionContentHash: contentHash }
+				);
+				await settle();
+
+				expect(executeRun).toHaveBeenCalledTimes(1);
+				expect(readCueInjectionRecord(executeRun.mock.calls[0][2].payload)?.outcome).toBe(
+					'allowed'
+				);
 			});
 
 			it('holds an outside event Cue stopped on before its screen answered', async () => {

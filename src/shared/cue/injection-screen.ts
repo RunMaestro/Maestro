@@ -44,6 +44,10 @@
  *     the text is the user's own workspace going to an agent prompt, where a
  *     missing model must not silently stop the automation (with a warning).
  *   - `allowed`: the user read this exact text and let it run once.
+ *   - `own-text`: nothing was scored, because the GitHub account signed in on
+ *     this computer wrote all of it. When it wrote only part of it, the rest is
+ *     scored and decides, and the reason names what was left out
+ *     (`splitGitHubOutsideTexts()` in `outside-text.ts`).
  *
  * A blocked or held event is quarantined and shown on the Cue Dashboard (Waiting
  * for you), bound to the hash of the text that was read
@@ -412,6 +416,7 @@ export async function screenCueInjectionTargets(
  *                      waits for the user.
  * - `allowed`        - the user let this exact text run once.
  * - `ran-unscreened` - the screen could not run and the run started anyway.
+ * - `own-text`       - the signed-in GitHub account wrote all of the text.
  */
 export const CUE_INJECTION_OUTCOMES = [
 	'clean',
@@ -419,6 +424,7 @@ export const CUE_INJECTION_OUTCOMES = [
 	'held',
 	'allowed',
 	'ran-unscreened',
+	'own-text',
 ] as const;
 export type CueInjectionOutcome = (typeof CUE_INJECTION_OUTCOMES)[number];
 
@@ -536,6 +542,32 @@ export function allowedCueInjectionRecord(): CueInjectionRecord {
 	return {
 		outcome: 'allowed',
 		reason: 'You allowed this event once, so the prompt-injection screen did not stop it.',
+	};
+}
+
+/** What was left out of the screen, because `login` wrote it. */
+export interface CueInjectionOwnText {
+	login: string;
+	/** In plain words, from `splitGitHubOutsideTexts()`. Not empty. */
+	parts: readonly string[];
+}
+
+/** The record of a run whose text the signed-in GitHub account wrote. */
+export function ownTextCueInjectionRecord(own: CueInjectionOwnText): CueInjectionRecord {
+	return {
+		outcome: 'own-text',
+		reason: `Nothing was scored, because @${own.login} wrote all of it: ${own.parts.join('; ')}.`,
+	};
+}
+
+/** A screen record that also says what was left out of the screen. */
+export function withCueInjectionOwnText(
+	record: CueInjectionRecord,
+	own: CueInjectionOwnText
+): CueInjectionRecord {
+	return {
+		...record,
+		reason: `${record.reason} Not scored, because @${own.login} wrote it: ${own.parts.join('; ')}.`,
 	};
 }
 

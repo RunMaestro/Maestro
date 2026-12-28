@@ -194,9 +194,27 @@ The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-inject
 - **Quarantined:** the text scored at or above the threshold.
 - **Held:** nothing could score the text, for example because a model did not load.
 
+Text that you wrote on GitHub is not scored. "You" is the account `gh` is signed in as on this computer (`gh api user`), and Cue decides for each part of the event:
+
+| Text                                            | Scored                                             |
+| ----------------------------------------------- | -------------------------------------------------- |
+| Title, branch, and body of an item you opened   | No                                                 |
+| A new comment that you wrote                    | No                                                 |
+| Somebody else's comment on your item            | Yes                                                |
+| Somebody else's item that you commented on      | Yes, without your comment                          |
+| Labels, and the body of a review                | Yes, because the event does not say who wrote them |
+| Text from a bot, or from an author GitHub hides | Yes                                                |
+| `webhook.received`                              | Yes, because a sender can put any name in the body |
+
+If `gh` is not signed in, or GitHub does not answer, everything is scored. The Activity Log says what was left out. An event that you wrote all of shows **Your own text: not scored**. After you switch accounts with `gh auth switch`, Cue can take 10 minutes to notice.
+
+<Note>
+Your account also covers what your agents post with it. If an agent quotes a contributor's text in a comment, that comment counts as yours. People with write access can edit your text on GitHub, and it still counts as yours.
+</Note>
+
 While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
 
-Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows everything the screen read, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
+Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows the whole event, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
 
 ```bash
 maestro-cli cue quarantine list

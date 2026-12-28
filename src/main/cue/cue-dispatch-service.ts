@@ -22,18 +22,26 @@ import {
 import {
 	allowedCueInjectionRecord,
 	collectCueInjectionTargets,
+	ownTextCueInjectionRecord,
 	resolveCueInjectionDecision,
 	resolveCueInjectionScreen,
 	screenCueInjectionTargets,
+	withCueInjectionOwnText,
 	withCueInjectionRecord,
 	type CueInjectionCheck,
+	type CueInjectionOwnText,
 	type CueInjectionRecord,
 	type CueInjectionScorer,
 	type CueInjectionScreenPlan,
 	type CueInjectionTarget,
 } from '../../shared/cue/injection-screen';
 import { isStartedByCue } from '../../shared/cue/battery-hold';
-import { cueOutsideScoredText } from '../../shared/cue/outside-text';
+import {
+	cueOutsideScoredText,
+	gitHubItemHost,
+	isCueGitHubEventType,
+	splitGitHubOutsideTexts,
+} from '../../shared/cue/outside-text';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { captureException } from '../utils/sentry';
 import { hashInjectionTargets, type CueInjectionQuarantine } from './cue-injection-quarantine';
@@ -79,6 +87,8 @@ interface CueInjectionScreenWork {
 	targets: CueInjectionTarget[];
 	/** What a user's decision about this event is bound to. */
 	contentHash: string;
+	/** What was left out of `targets`, once the author was looked up. */
+	own?: CueInjectionOwnText;
 }
 
 /** An outside event whose screen has not answered yet. */
@@ -153,6 +163,12 @@ export interface CueDispatchServiceDeps {
 	 * command, and one that only got the default keeps running.
 	 */
 	scoreInjection?: CueInjectionScorer;
+	/**
+	 * The login `gh` is signed in as on a GitHub host, or null when it cannot be
+	 * told. The screen leaves out what that account wrote. Absent or null means
+	 * everything is scored.
+	 */
+	lookupGitHubLogin?: (host: string) => Promise<string | null>;
 	/**
 	 * Called when the screen refused a dispatch, so the owner of `cue_events`
 	 * and the activity log can record the event, the variable, and the score.
@@ -360,6 +376,42 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 	}
 
 	/**
+	 * The work without the text the signed-in GitHub account wrote. The hash
+	 * covers what is left, so a decision about somebody else's text is not lost
+	 * when the user adds a comment. Never rejects: with no login, all of it is
+	 * scored.
+	 */
+	async function leaveOutOwnText(
+		work: CueInjectionScreenWork,
+		sub: CueSubscription,
+		event: CueEvent
+	): Promise<CueInjectionScreenWork> {
+		// Only a `github.*` event has author fields that can be trusted.
+		if (!deps.lookupGitHubLogin || !isCueGitHubEventType(event.type)) return work;
+		const host = gitHubItemHost(event.payload);
+		if (!host) return work;
+		let login: string | null;
+		try {
+			login = await deps.lookupGitHubLogin(host);
+		} catch (error) {
+			void captureException(error, {
+				operation: 'cue:lookupGitHubLogin',
+				subscriptionName: sub.name,
+			});
+			return work;
+		}
+		if (!login) return work;
+		const { outside, own } = splitGitHubOutsideTexts(event.payload, login);
+		if (own.length === 0) return work;
+		return {
+			plan: work.plan,
+			targets: outside,
+			contentHash: hashInjectionTargets(outside),
+			own: { login, parts: own },
+		};
+	}
+
+	/**
 	 * Score the event's untrusted values. Never rejects: a scorer that throws
 	 * is `unavailable`, so the policy decides and no event is stranded.
 	 */
@@ -403,7 +455,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 	 * that does not run is quarantined for the user to decide.
 	 */
 	async function applyInjectionScreen(
-		work: CueInjectionScreenWork,
+		whole: CueInjectionScreenWork,
 		ownerSessionId: string,
 		sub: CueSubscription,
 		event: CueEvent,
@@ -413,15 +465,23 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 		approval?: CueDispatchApproval
 	): Promise<CueEvent | null> {
 		const quarantine = deps.injectionQuarantine;
-		const ref = {
+		const work = await leaveOutOwnText(whole, sub, event);
+		const { own } = work;
+		const nothingLeft = work.targets.length === 0;
+		// An event kept before its author was looked up is under the whole hash.
+		const hashes = new Set([work.contentHash, whole.contentHash]);
+		const refFor = (contentHash: string) => ({
 			sessionId: ownerSessionId,
 			subscriptionName: sub.name,
-			contentHash: work.contentHash,
-		};
+			contentHash,
+		});
+		const ref = refFor(work.contentHash);
 		const prior =
-			approval?.injectionContentHash === work.contentHash
+			approval && hashes.has(approval.injectionContentHash)
 				? ({ verdict: 'allowed' } as const)
-				: ((await quarantine?.decide(ref)) ?? null);
+				: nothingLeft
+					? null
+					: ((await quarantine?.decide(ref)) ?? null);
 
 		let run: boolean;
 		let warn = false;
@@ -432,6 +492,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 		} else if (prior) {
 			run = false;
 			record = prior.record;
+		} else if (own && nothingLeft) {
+			run = true;
+			record = ownTextCueInjectionRecord(own);
 		} else {
 			const check = await checkInjection(ownerSessionId, sub, work);
 			({ run, warn, record } = resolveCueInjectionDecision(check, {
@@ -440,6 +503,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				outside: work.plan.outside,
 				threshold: work.plan.threshold,
 			}));
+			if (own) record = withCueInjectionOwnText(record, own);
 		}
 
 		if (deps.isActive && !deps.isActive()) {
@@ -448,6 +512,13 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				`[CUE] "${sub.name}" injection screen answered after the engine stopped - no run started`
 			);
 			return null;
+		}
+
+		if (own) {
+			deps.onLog(
+				'cue',
+				`[CUE] "${sub.name}" injection screen left out text by @${own.login}: ${own.parts.join('; ')}`
+			);
 		}
 
 		const screenedEvent = withCueInjectionRecord(event, record);
@@ -471,7 +542,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			return null;
 		}
 
-		if (record.outcome === 'clean') quarantine?.settle(ref);
+		if (record.outcome === 'clean' || record.outcome === 'own-text') {
+			for (const contentHash of hashes) quarantine?.settle(refFor(contentHash));
+		}
 		if (record.outcome === 'ran-unscreened') {
 			// Always logged. The payload, which is what raises the notice, is
 			// attached only when the policy says the user has to be told.
