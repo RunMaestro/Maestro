@@ -246,7 +246,7 @@ describe('DeleteAgentConfirmModal', () => {
 			expect(onConfirmAndErase).not.toHaveBeenCalled();
 		});
 
-		it('calls onConfirmAndErase then onClose when Agent + Working Directory is clicked after typing name', () => {
+		it('calls onConfirmAndErase then onClose when Agent + Working Directory is clicked without typing', () => {
 			const callOrder: string[] = [];
 			const onClose = vi.fn(() => callOrder.push('close'));
 			const onConfirm = vi.fn();
@@ -263,10 +263,6 @@ describe('DeleteAgentConfirmModal', () => {
 				/>
 			);
 
-			// Type the agent name to enable the button
-			const input = screen.getByRole('textbox', { name: /confirm agent name/i });
-			fireEvent.change(input, { target: { value: 'TestAgent' } });
-			// Now click the enabled button
 			fireEvent.click(screen.getByRole('button', { name: 'Agent + Working Directory' }));
 			expect(callOrder).toEqual(['confirmAndErase', 'close']);
 			expect(onConfirm).not.toHaveBeenCalled();
@@ -334,8 +330,8 @@ describe('DeleteAgentConfirmModal', () => {
 		});
 	});
 
-	describe('confirmation input', () => {
-		it('has Agent + Working Directory button disabled by default', () => {
+	describe('working directory deletion', () => {
+		it('enables Agent + Working Directory button immediately without requiring typed confirmation', () => {
 			renderWithLayerStack(
 				<DeleteAgentConfirmModal
 					theme={testTheme}
@@ -347,82 +343,9 @@ describe('DeleteAgentConfirmModal', () => {
 				/>
 			);
 
-			const button = screen.getByRole('button', { name: 'Agent + Working Directory' });
-			expect(button).toBeDisabled();
-		});
-
-		it('enables Agent + Working Directory button when agent name is typed', () => {
-			renderWithLayerStack(
-				<DeleteAgentConfirmModal
-					theme={testTheme}
-					agentName="TestAgent"
-					workingDirectory="/home/user/project"
-					onConfirm={vi.fn()}
-					onConfirmAndErase={vi.fn()}
-					onClose={vi.fn()}
-				/>
-			);
-
-			const input = screen.getByRole('textbox', { name: /confirm agent name/i });
-			fireEvent.change(input, { target: { value: 'TestAgent' } });
 			const button = screen.getByRole('button', { name: 'Agent + Working Directory' });
 			expect(button).not.toBeDisabled();
-		});
-
-		it('keeps Agent + Working Directory disabled with partial name', () => {
-			renderWithLayerStack(
-				<DeleteAgentConfirmModal
-					theme={testTheme}
-					agentName="TestAgent"
-					workingDirectory="/home/user/project"
-					onConfirm={vi.fn()}
-					onConfirmAndErase={vi.fn()}
-					onClose={vi.fn()}
-				/>
-			);
-
-			const input = screen.getByRole('textbox', { name: /confirm agent name/i });
-			fireEvent.change(input, { target: { value: 'Test' } });
-			const button = screen.getByRole('button', { name: 'Agent + Working Directory' });
-			expect(button).toBeDisabled();
-		});
-
-		it('keeps Agent + Working Directory disabled with wrong case', () => {
-			renderWithLayerStack(
-				<DeleteAgentConfirmModal
-					theme={testTheme}
-					agentName="TestAgent"
-					workingDirectory="/home/user/project"
-					onConfirm={vi.fn()}
-					onConfirmAndErase={vi.fn()}
-					onClose={vi.fn()}
-				/>
-			);
-
-			const input = screen.getByRole('textbox', { name: /confirm agent name/i });
-			fireEvent.change(input, { target: { value: 'testagent' } });
-			const button = screen.getByRole('button', { name: 'Agent + Working Directory' });
-			expect(button).toBeDisabled();
-		});
-
-		it('renders instructional text above confirmation input', () => {
-			renderWithLayerStack(
-				<DeleteAgentConfirmModal
-					theme={testTheme}
-					agentName="TestAgent"
-					workingDirectory="/home/user/project"
-					onConfirm={vi.fn()}
-					onConfirmAndErase={vi.fn()}
-					onClose={vi.fn()}
-				/>
-			);
-
-			expect(
-				screen.getByText(/enter agent name below to enable working directory deletion/i)
-			).toBeInTheDocument();
-			const input = screen.getByRole('textbox', { name: /confirm agent name/i });
-			expect(input).toBeInTheDocument();
-			expect(input).toHaveAttribute('placeholder', '');
+			expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 		});
 
 		it('renders Danger warning with high-contrast color', () => {
