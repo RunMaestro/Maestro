@@ -554,7 +554,7 @@ describe('the persistent process of an acp chat tab', () => {
 		await d.turn('tab-1', { customEnvVars: { [CALLER_RUN_PROOF_FILE_ENV_VAR]: '/proof/1' } });
 		await d.turn('tab-1', {
 			agentSessionId: 'acp-session',
-			permissionMode: 'readonly',
+			permissionMode: 'standard',
 			customEnvVars: { [CALLER_RUN_PROOF_FILE_ENV_VAR]: '/proof/2' },
 		});
 
@@ -882,5 +882,202 @@ describe('the persistent process of an acp chat tab', () => {
 			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'] }],
 			[expect.objectContaining({ protocolVersion: 1 }), { modes: ['ask'], usage: true }],
 		]);
+	});
+});
+
+/** A window that shows each request and answers none. */
+function silentWindow(): HarnessInteractionRequest[] {
+	const shown: HarnessInteractionRequest[] = [];
+	const send = (channel: string, payload: unknown) => {
+		if (channel === HARNESS_INTERACTION_REQUEST_CHANNEL) {
+			shown.push(payload as HarnessInteractionRequest);
+		}
+	};
+	const webContents = { isDestroyed: () => false, send };
+	const window = { isDestroyed: () => false, webContents };
+	initHarnessControl({ getMainWindow: () => window as never }, null);
+	return shown;
+}
+
+describe.each([
+	['a process per turn', false],
+	['a warm process', true],
+])('the permission mode of an acp turn on %s', (_label, warm) => {
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		mockStopProcess.mockClear();
+		harnessInteractionBroker.closeAll();
+	});
+	afterEach(async () => {
+		await warmAcpSessionManager.closeAll();
+	});
+
+	const CANCELLED = { outcome: { outcome: 'cancelled' } };
+	const MODES = {
+		modes: {
+			currentModeId: 'auto',
+			availableModes: [
+				{ id: 'auto', name: 'Auto' },
+				{ id: 'read-only', name: 'Read Only' },
+			],
+		},
+	};
+
+	function start(agent: FakeAcpAgent, overrides: Partial<ProcessConfig> = {}) {
+		const h = harness(agent);
+		const spawn = (more: Partial<ProcessConfig> = {}) =>
+			h.spawner.spawn(
+				h.config({
+					toolType: 'acp',
+					command: 'codex-acp',
+					acpPresetId: 'codex-acp',
+					persistentNativeProcess: warm,
+					tabId: 'tab-acp-permission',
+					querySource: 'user',
+					...overrides,
+					...more,
+				})
+			);
+		spawn();
+		return { ...h, spawn };
+	}
+	const modeCalls = (agent: FakeAcpAgent) =>
+		agent
+			.sentCalls()
+			.filter((call) => /set_mode|prompt/.test(call.method ?? ''))
+			.map((call) => call.params?.modeId ?? 'prompt');
+
+	it.each([
+		['asks nobody in Full Access', { permissionMode: 'full' }, 'allow', 0],
+		['asks the user in Standard', { permissionMode: 'standard' }, 'allow', 1],
+		['asks the user when no mode was named', { permissionMode: undefined }, 'allow', 1],
+		[
+			'denies at once in a Standard turn nobody watches',
+			{ permissionMode: 'standard', querySource: 'auto' },
+			'deny',
+			0,
+		],
+		['denies in Read-Only', { permissionMode: 'readonly' }, 'deny', 0],
+	] as const)('%s', async (_name, overrides, optionId, asked) => {
+		const agent = new FakeAcpAgent();
+		agent.sessionFields = MODES;
+		const requests = answerWindow();
+		await expect(start(agent, overrides).exited).resolves.toBe(0);
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'selected', optionId },
+		});
+		expect(requests).toHaveLength(asked);
+	});
+
+	it('leaves a choice between two ways to the user in Full Access', async () => {
+		const agent = new FakeAcpAgent();
+		agent.permissionOptions = [
+			{ optionId: 'plan-a', name: 'Plan A', kind: 'allow_once' },
+			{ optionId: 'allow', name: 'Plan B', kind: 'allow_once' },
+		];
+		const requests = answerWindow();
+		await start(agent, { permissionMode: 'full' }).exited;
+		expect(requests).toHaveLength(1);
+	});
+
+	it.each([
+		['the user stops the turn', 'interrupt'],
+		['the tab closes', 'kill'],
+		['the process dies', 'die'],
+	] as const)('takes a pending request back when %s', async (_name, how) => {
+		const agent = new FakeAcpAgent();
+		const shown = silentWindow();
+		const h = start(agent);
+		await vi.waitFor(() => expect(shown).toHaveLength(1), { interval: 5 });
+		const controller = h.processes.get('maestro-acp')?.sdkController;
+
+		if (how === 'die') agent.exit(1);
+		else {
+			void controller?.[how]();
+			await vi.waitFor(() => expect(agent.responseTo('permission-1')?.result).toEqual(CANCELLED), {
+				interval: 5,
+			});
+			// The stop ladder is a mock, so the process ends here.
+			if (!warm) agent.exit(0);
+		}
+		await h.exited;
+		expect(harnessInteractionBroker.pendingRequests()).toEqual([]);
+	});
+
+	it('sets the read-only mode before the prompt', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = MODES;
+		const h = start(agent, { permissionMode: 'readonly' });
+		await expect(h.exited).resolves.toBe(0);
+		expect(modeCalls(agent)).toEqual(['read-only', 'prompt']);
+	});
+
+	it.each<[string, Partial<FakeAcpAgent>, Partial<ProcessConfig>, string]>([
+		['the preset names no mode', {}, { acpPresetId: 'gemini-cli' }, 'knows no read-only mode'],
+		['the agent has no such mode', { sessionFields: {} }, {}, 'does not offer'],
+		[
+			'the agent refuses',
+			{ modeAnswer: { code: -32603, message: 'Managed by your admin' } },
+			{},
+			'Managed by your admin',
+		],
+		['the agent stays in its mode', { modeAnswer: { staysIn: 'auto' } }, {}, 'did not confirm'],
+	])('sends nothing in Read-Only when %s', async (_name, fields, overrides, reason) => {
+		const agent = Object.assign(new FakeAcpAgent(false), { sessionFields: MODES }, fields);
+		const h = start(agent, { permissionMode: 'readonly', ...overrides });
+		await expect(h.exited).resolves.toBe(1);
+		expect(modeCalls(agent)).not.toContain('prompt');
+		expect(h.errors).toEqual([
+			expect.objectContaining({
+				message: expect.stringMatching(new RegExp(`cannot run in Read-Only.*${reason}`)),
+			}),
+		]);
+	});
+
+	it('ends a Read-Only turn whose agent leaves the mode', async () => {
+		const agent = new FakeAcpAgent();
+		agent.sessionFields = MODES;
+		agent.permissionOptions = [];
+		agent.promptUpdates = [{ sessionUpdate: 'current_mode_update', currentModeId: 'auto' }];
+		const h = start(agent, { permissionMode: 'readonly' });
+		await expect(h.exited).resolves.toBe(1);
+		expect(h.errors).toEqual([
+			expect.objectContaining({ message: expect.stringContaining('left its read-only mode') }),
+		]);
+		expect(mockStopProcess).toHaveBeenCalled();
+	});
+
+	if (!warm) return;
+
+	it('goes back to the earlier mode on the next turn that is not Read-Only', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = MODES;
+		const exits: number[] = [];
+		const h = start(agent, { permissionMode: 'readonly' });
+		h.emitter.on('exit', (_sessionId, code: number) => exits.push(code));
+		for (const [index, permissionMode] of (['readonly', 'full', 'full'] as const).entries()) {
+			await vi.waitFor(() => expect(exits).toHaveLength(index + 1), { interval: 5 });
+			h.spawn({ permissionMode, agentSessionId: 'acp-session' });
+		}
+		await vi.waitFor(() => expect(exits).toEqual([0, 0, 0, 0]), { interval: 5 });
+		expect(modeCalls(agent)).toEqual([
+			'read-only',
+			'prompt',
+			'read-only',
+			'prompt',
+			'auto',
+			'prompt',
+			'prompt',
+		]);
+	});
+
+	it('keeps the conversation of a turn it refused', async () => {
+		const agent = new FakeAcpAgent(false, false);
+		const h = start(agent, { permissionMode: 'readonly' });
+		await h.exited;
+		expect(mockStopProcess).not.toHaveBeenCalled();
+		h.spawn({ permissionMode: 'full', agentSessionId: 'acp-session' });
+		await vi.waitFor(() => expect(h.data.join('')).toContain('NATIVE_OK'), { interval: 5 });
+		expect(mockSpawn).toHaveBeenCalledOnce();
 	});
 });

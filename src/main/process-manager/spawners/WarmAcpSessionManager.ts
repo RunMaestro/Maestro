@@ -26,6 +26,7 @@ import {
 import {
 	acpPermissionResponse,
 	askAcpPermission,
+	type AcpPermissionOwner,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
 import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
@@ -64,6 +65,8 @@ export const ACP_MAX_PROCESSES = 10;
 
 export interface WarmAcpLeaseHandlers extends WarmLeaseHandlersBase {
 	onNotification: (notification: SessionNotification) => void;
+	/** Who answers a permission request of this turn now, and how. Nobody once it was stopped. */
+	permissionOwner: () => AcpPermissionOwner | undefined;
 	/** Filled as a new process starts, so the turn can explain a failure before it has a lease. */
 	launch?: AcpLaunchRecord;
 }
@@ -423,19 +426,16 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		launch.observe(turn);
 
 		const connection = connectAcpClient(acp, turn.child, 'maestro', {
-			onPermission: (request) => {
+			onPermission: (request, signal) => {
 				const current = leaseHolder.current;
-				const owner = current && !current.closed ? current.activeHandlers : undefined;
+				const owner =
+					current && !current.closed ? current.activeHandlers?.permissionOwner() : undefined;
 				return askAcpPermission(
 					harnessInteractionBroker,
 					request,
-					owner && {
-						sessionId: owner.sessionId,
-						tabId: owner.tabId,
-						spawnGeneration: owner.spawnGeneration,
-						provider: owner.toolType,
-					},
-					current?.providerSessionId
+					owner,
+					current?.providerSessionId,
+					signal
 				);
 			},
 			onSessionUpdate: (notification) => {
@@ -879,6 +879,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			sessionId: lease.providerSessionId,
 			modeId,
 		});
+		lease.record?.mode.report(modeId);
 		lease.liveState = { ...lease.liveState, currentModeId: modeId };
 		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,

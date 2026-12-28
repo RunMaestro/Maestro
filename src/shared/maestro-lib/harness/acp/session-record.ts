@@ -10,6 +10,7 @@
 import type { SessionNotification, SessionUpdate, UsageUpdate } from '@agentclientprotocol/sdk';
 import type { AcpObservedSession } from '../../../acp/capabilities';
 import { asRecord, isFiniteNumber, nonEmptyString } from '../../../typeGuards';
+import { AcpSessionMode } from './session-mode';
 
 /** The usage part of an `acp.usage` event. Tokens and cost are only what is new. */
 export interface AcpUsageNews {
@@ -22,6 +23,7 @@ export class AcpSessionRecord {
 	/** Replaced, never changed, so a turn can see by identity that there is something new. */
 	observed: AcpObservedSession = {};
 	title?: string;
+	readonly mode = new AcpSessionMode();
 	private sessionId?: string;
 	private opened = false;
 	private commands?: string[];
@@ -45,12 +47,11 @@ export class AcpSessionRecord {
 		this.sessionId = sessionId;
 		this.opened = true;
 		const answer = asRecord(response);
-		const modes = asRecord(answer?.modes)?.availableModes;
 		const models = asRecord(answer?.models)?.availableModels;
+		this.mode.open(answer?.modes);
+		const { offered: modes } = this.mode;
 		this.see({
-			...(Array.isArray(modes)
-				? { modes: modes.flatMap((mode) => nonEmptyString(asRecord(mode)?.id) ?? []) }
-				: {}),
+			...(modes.length > 0 ? { modes } : {}),
 			...((Array.isArray(models) && models.length > 0) || offersModels(answer?.configOptions)
 				? { modelSelection: true }
 				: {}),
@@ -71,6 +72,9 @@ export class AcpSessionRecord {
 				return;
 			case 'usage_update':
 				this.observeUsage(update);
+				return;
+			case 'current_mode_update':
+				this.mode.report(update.currentModeId);
 				return;
 			case 'config_option_update':
 				if (offersModels(update.configOptions)) this.see({ modelSelection: true });

@@ -76,6 +76,26 @@ The `acp` provider handles every ACP v1 session update (`AcpAgentEventTranslator
 
 A turn that ends with `max_tokens`, `max_turn_requests`, `refusal`, an unknown reason, or a cancel that nobody asked for keeps its answer. The desktop adds a notice that says why it stopped. `maestro-cli` returns a failed turn with the same text.
 
+## Permissions of an `acp` agent
+
+An `acp` agent is started without knowing the permission mode, so Maestro applies the mode of each turn over the protocol. `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts` answers a request, and `applyAcpTurnMode()` in `session-mode.ts` beside it sets the session mode. The other ACP providers are started in their mode and do not use these rules.
+
+| Turn                       | A permission request gets                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------- |
+| Standard, a person watches | The exact option the user picks                                                             |
+| Standard, nobody watches   | The one `reject_once` option at once, or a cancel when there is not exactly one             |
+| Full Access                | The one `allow_once` option, or the one `allow_always` option when there is no `allow_once` |
+| Full Access, no single way | The user's choice. A cancel when nobody watches                                             |
+| Read-Only                  | A denial, the same as an unwatched Standard turn                                            |
+| Stopped, closed or ended   | A cancel, at once, also for a request that the user already sees                            |
+| Taken back by the agent    | Nothing. The prompt disappears                                                              |
+
+On the desktop a turn is watched unless its `querySource` is `auto`. In `maestro-cli` it is watched when the caller passed `onHarnessInteraction`.
+
+**Read-Only** needs a mode that the preset names (`readOnlyModeId`) and the session offers. Maestro sets it before every Read-Only prompt with `session/set_mode`. The answer confirms it, unless the agent reports another mode with it. When the mode cannot be set, the turn ends with the reason and the prompt is not sent. When the agent leaves the mode during the turn, Maestro stops the process. ACP has no stronger fence: the mode is the agent's own promise.
+
+The next turn of the same process that is not Read-Only goes back to the earlier mode first, and does not run when the agent refuses. Maestro never changes a mode that it did not set. A conversation that is reopened in a new process keeps the mode that the agent reports.
+
 ## Persistent `acp` processes
 
 Some ACP agents can reach a conversation only while the process that holds it runs. So each local `acp` chat tab keeps its process between turns, whether the OMP Workbench is on or off (`persistentNativeProcess` in `handle-spawn.ts`, `WarmAcpSessionManager.ts`). Auto Run, synopsis and forced-parallel turns get a process of their own. An `acp` process never feeds the Workbench, and switching the Workbench off does not close it.

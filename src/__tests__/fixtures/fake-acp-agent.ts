@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { PassThrough, Writable } from 'stream';
-import type { SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import type { PermissionOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
 
 export type ClientMessage = {
 	id?: number | string;
@@ -39,6 +39,13 @@ export class FakeAcpAgent extends EventEmitter {
 	promptUpdates: SessionUpdate[] = [];
 	/** The unstable `usage` field of its prompt answer. */
 	promptUsage?: unknown;
+	/** What it offers when it asks for permission. */
+	permissionOptions: PermissionOption[] = [
+		{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+		{ optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+	];
+	/** How it answers `session/set_mode`: does it, refuses, or accepts and stays in this mode. */
+	modeAnswer: 'accept' | { code: number; message: string } | { staysIn: string } = 'accept';
 	private heldSession?: ClientMessage;
 
 	releaseSession(): void {
@@ -158,6 +165,18 @@ export class FakeAcpAgent extends EventEmitter {
 			});
 			return;
 		}
+		if (msg.method === 'session/set_mode') {
+			const answer = this.modeAnswer;
+			if (answer !== 'accept' && 'code' in answer) {
+				this.send({ id: msg.id, error: answer });
+				return;
+			}
+			if (answer !== 'accept') {
+				this.update({ sessionUpdate: 'current_mode_update', currentModeId: answer.staysIn });
+			}
+			this.send({ id: msg.id, result: {} });
+			return;
+		}
 		if (msg.method === 'session/prompt') {
 			this.update({
 				sessionUpdate: 'agent_message_chunk',
@@ -176,10 +195,7 @@ export class FakeAcpAgent extends EventEmitter {
 							name: 'Bash',
 							status: 'pending',
 						},
-						options: [
-							{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
-							{ optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-						],
+						options: this.permissionOptions,
 					},
 				});
 			} else {
@@ -193,7 +209,7 @@ export class FakeAcpAgent extends EventEmitter {
 				toolCallId: 'call-1',
 				status: 'completed',
 			});
-			const prompt = this.written.find((item) => item.method === 'session/prompt');
+			const prompt = this.written.findLast((item) => item.method === 'session/prompt');
 			this.answerPrompt(prompt?.id);
 		}
 	}

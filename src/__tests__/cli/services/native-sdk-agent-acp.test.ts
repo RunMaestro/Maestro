@@ -1,5 +1,6 @@
 import type { StopReason } from '@agentclientprotocol/sdk';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
@@ -16,7 +17,12 @@ vi.mock('../../../shared/maestro-lib/control/termination', async (importOriginal
 	stopProcess: stopProcessMock,
 }));
 
-function run(agent: FakeAcpAgent, command = 'gemini', presetId = 'gemini-cli') {
+function run(
+	agent: FakeAcpAgent,
+	command = 'gemini',
+	presetId = 'gemini-cli',
+	options: Partial<SpawnAgentOptions> = {}
+) {
 	const { promise: done, resolve } = Promise.withResolvers<TurnExit>();
 	agent.on('close', (exitCode) => resolve({ exitCode, signal: null } as TurnExit));
 	agent.on('error', (spawnError) => resolve({ exitCode: null, signal: null, spawnError } as never));
@@ -26,7 +32,7 @@ function run(agent: FakeAcpAgent, command = 'gemini', presetId = 'gemini-cli') {
 		process.cwd(),
 		'hello',
 		undefined,
-		{ harnessControlMode: 'native', acpPresetId: presetId },
+		{ harnessControlMode: 'native', acpPresetId: presetId, ...options },
 		command
 	);
 }
@@ -118,5 +124,81 @@ describe('an acp turn that ends in the CLI', () => {
 			success: false,
 			error: expect.stringContaining(words),
 		});
+	});
+});
+
+describe('the permission mode of an acp turn in the CLI', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+
+	it.each([
+		['full', 'allow'],
+		['standard', 'deny'],
+	] as const)('answers at once in %s mode when nobody can', async (permissionMode, optionId) => {
+		const agent = new FakeAcpAgent();
+		await run(agent, undefined, undefined, { permissionMode });
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'selected', optionId },
+		});
+	});
+
+	it('asks the owner in Standard mode', async () => {
+		const agent = new FakeAcpAgent();
+		const onHarnessInteraction = vi.fn(async () => ({
+			outcome: 'selected' as const,
+			optionId: 'allow',
+		}));
+		await run(agent, undefined, undefined, { permissionMode: 'standard', onHarnessInteraction });
+		expect(onHarnessInteraction).toHaveBeenCalledOnce();
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'selected', optionId: 'allow' },
+		});
+	});
+
+	it('cancels a request the owner still has when the turn is interrupted', async () => {
+		const agent = new FakeAcpAgent();
+		const stop = new AbortController();
+		const onHarnessInteraction = vi.fn(() => new Promise<never>(() => {}));
+		const running = run(agent, undefined, undefined, {
+			permissionMode: 'standard',
+			onHarnessInteraction,
+			signal: stop.signal,
+		});
+		await vi.waitFor(() => expect(onHarnessInteraction).toHaveBeenCalled(), { interval: 5 });
+		stop.abort();
+		await running;
+		expect(agent.responseTo('permission-1')?.result).toEqual({
+			outcome: { outcome: 'cancelled' },
+		});
+	});
+
+	it('sets the read-only mode before the prompt, or does not send it', async () => {
+		const modes = {
+			currentModeId: 'auto',
+			availableModes: [{ id: 'auto' }, { id: 'read-only' }].map((mode) => ({
+				...mode,
+				name: mode.id,
+			})),
+		};
+		const able = new FakeAcpAgent(false);
+		able.sessionFields = { modes };
+		await expect(
+			run(able, 'codex-acp', 'codex-acp', { permissionMode: 'readonly' })
+		).resolves.toMatchObject({ success: true });
+		expect(able.sentCalls().map((call) => call.method)).toEqual([
+			'initialize',
+			'session/new',
+			'session/set_mode',
+			'session/prompt',
+		]);
+
+		const unable = new FakeAcpAgent(false);
+		await expect(
+			run(unable, 'codex-acp', 'codex-acp', { permissionMode: 'readonly' })
+		).resolves.toMatchObject({
+			success: false,
+			error: expect.stringContaining('cannot run in Read-Only'),
+		});
+		expect(unable.sentCalls().map((call) => call.method)).not.toContain('session/prompt');
 	});
 });

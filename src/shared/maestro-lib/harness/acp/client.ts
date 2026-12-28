@@ -29,6 +29,7 @@ import type {
 import { createAwakeClock } from '../../../awakeClock';
 import { asRecord, isRecord, nonEmptyString } from '../../../typeGuards';
 import type { AcpEventTranslator, AcpTurnEnd } from './events';
+import type { AcpTurnGuard } from './session-mode';
 import { acpStdioStream } from './stdio';
 
 export type AcpSdk = typeof import('@agentclientprotocol/sdk');
@@ -41,17 +42,45 @@ export const ACP_INITIALIZE_TIMEOUT_MS = 60_000;
 /** How long opening a session may take. A load can read a long conversation from disk. */
 export const ACP_SESSION_TIMEOUT_MS = 120_000;
 
-/** Why a session could not be set up, when Maestro is the one that ended the attempt. */
-export type AcpSetupProblem = 'timeout' | 'unsupported-version' | 'resume-unsupported';
+/** ACP's JSON-RPC error code for "authentication required". */
+export const ACP_AUTH_REQUIRED_CODE = -32000;
+
+/** The code of an error the agent answered with. Node's own error codes are strings. */
+export function rpcErrorCode(error: unknown): number | undefined {
+	const code = asRecord(error)?.code;
+	return typeof code === 'number' ? code : undefined;
+}
+
+/** Why a turn could not run, or go on, when Maestro is the one that ended the attempt. */
+export type AcpSetupProblem =
+	| 'timeout'
+	| 'unsupported-version'
+	| 'resume-unsupported'
+	/** A Read-Only turn was refused, because its mode could not be set. */
+	| 'read-only-unavailable'
+	/** A turn was refused, because the session stayed in the mode of a Read-Only turn. */
+	| 'read-only-stuck'
+	/** The agent left the read-only mode while a Read-Only turn ran. */
+	| 'read-only-left';
 
 /** Keeps the name `Error`: other providers show `String(error)` to the user. */
 export class AcpSetupError extends Error {
 	constructor(
 		readonly problem: AcpSetupProblem,
-		message: string
+		message: string,
+		/** The error the agent answered with, when it refused. */
+		readonly answer?: unknown
 	) {
 		super(message);
 	}
+}
+
+/** True when the prompt was never sent and the session is as good as before. */
+export function isAcpModeRefusal(error: unknown): boolean {
+	return (
+		error instanceof AcpSetupError &&
+		(error.problem === 'read-only-unavailable' || error.problem === 'read-only-stuck')
+	);
 }
 
 /** Wait for one handshake answer, at most `limitMs` of awake time. No limit waits forever. */
@@ -78,7 +107,11 @@ async function withinHandshakeLimit<T>(
 }
 
 export interface AcpClientHandlers {
-	onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
+	/** `signal` aborts when the agent takes the request back or the connection closes. */
+	onPermission: (
+		request: RequestPermissionRequest,
+		signal: AbortSignal
+	) => Promise<RequestPermissionResponse>;
 	onSessionUpdate: (notification: SessionNotification) => void;
 }
 
@@ -92,8 +125,8 @@ export function connectAcpClient(
 	const stream = acpStdioStream(child);
 	return sdk
 		.client({ name: clientName })
-		.onRequest(sdk.methods.client.session.requestPermission, ({ params }) =>
-			handlers.onPermission(params)
+		.onRequest(sdk.methods.client.session.requestPermission, ({ params, signal }) =>
+			handlers.onPermission(params, signal)
 		)
 		.onNotification(sdk.methods.client.session.update, ({ params }) =>
 			handlers.onSessionUpdate(params)
@@ -203,6 +236,22 @@ export async function openAcpSession(
 	return { sessionId, response };
 }
 
+/** Ask the agent to change the session's mode. Its answer means that it did. */
+export function setAcpSessionMode(
+	sdk: AcpSdk,
+	connection: ClientConnection,
+	sessionId: string,
+	modeId: string,
+	limitMs?: number
+): Promise<unknown> {
+	const { setMode } = sdk.methods.agent.session;
+	return withinHandshakeLimit(
+		setMode,
+		connection.agent.request(setMode, { sessionId, modeId }),
+		limitMs
+	);
+}
+
 /** Exit code of a turn that ended with this stop reason. A cancelled turn is not a failure. */
 export function acpStopReasonExitCode(stopReason: StopReason): number {
 	return stopReason === 'end_turn' || stopReason === 'cancelled' ? 0 : 1;
@@ -211,6 +260,7 @@ export function acpStopReasonExitCode(stopReason: StopReason): number {
 /**
  * Send one prompt and wait for the turn to end. `translator` holds the text it streamed,
  * and says what the answer means. `stopRequested` is asked once the answer is there.
+ * `guard` comes from `applyAcpTurnMode()`: a Read-Only turn must not run without it.
  */
 export async function submitAcpPrompt(
 	sdk: AcpSdk,
@@ -220,13 +270,13 @@ export async function submitAcpPrompt(
 		prompt: ContentBlock[];
 		translator: AcpEventTranslator;
 		stopRequested?: () => boolean;
+		guard?: AcpTurnGuard;
 	}
 ): Promise<AcpTurnEnd> {
-	const { sessionId, prompt, translator } = turn;
-	const response = await connection.agent.request(sdk.methods.agent.session.prompt, {
-		sessionId,
-		prompt,
-	});
+	const { sessionId, prompt, translator, guard } = turn;
+	const submit = () =>
+		connection.agent.request(sdk.methods.agent.session.prompt, { sessionId, prompt });
+	const response = await (guard ? guard(submit) : submit());
 	return translator.finish(sessionId, response, turn.stopRequested?.() ?? false);
 }
 

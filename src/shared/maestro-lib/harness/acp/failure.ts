@@ -20,10 +20,13 @@ import { asRecord, nonEmptyString } from '../../../typeGuards';
 import type { AgentError } from '../../../types';
 import type { TurnExit, TurnHandle } from '../../run/start-turn';
 import type { TurnTerminal } from '../../streaming/turn-outcome';
-import { ACP_PROTOCOL_VERSION, AcpSetupError } from './client';
+import {
+	ACP_AUTH_REQUIRED_CODE,
+	ACP_PROTOCOL_VERSION,
+	AcpSetupError,
+	rpcErrorCode,
+} from './client';
 
-/** ACP's JSON-RPC error code for "authentication required". */
-const AUTH_REQUIRED_CODE = -32000;
 const OUTPUT_LIMIT = 4_096;
 const QUOTE_LIMIT = 300;
 const MAX_AUTH_METHODS = 5;
@@ -194,7 +197,7 @@ export function describeAcpFailure(
 	const code = rpcErrorCode(error);
 	const stated = code !== undefined ? rpcErrorText(error) : stoppedEarly ? stderr : '';
 	const known = matchErrorPattern(getErrorPatterns('acp'), stated, { minLength: 0 });
-	if (known ? known.type === 'auth_expired' : code === AUTH_REQUIRED_CODE) {
+	if (known ? known.type === 'auth_expired' : code === ACP_AUTH_REQUIRED_CODE) {
 		return failure(signInMessage(name, preset, launch.initialized), 'auth_expired');
 	}
 	if (code !== undefined) {
@@ -221,6 +224,18 @@ export function describeAcpFailure(
 			case 'resume-unsupported':
 				return failure(
 					`${name} cannot reopen an earlier conversation, so this message was not sent. Open a new tab to start a new one.`
+				);
+			case 'read-only-unavailable':
+				return failure(
+					`${name} cannot run in Read-Only: ${modeReason(error)}. This message was not sent. To send it, switch to Standard or Full Access.`
+				);
+			case 'read-only-stuck':
+				return failure(
+					`${name} could not leave the read-only mode of an earlier message: ${modeReason(error)}. This message was not sent. Send it again, or open a new tab.`
+				);
+			case 'read-only-left':
+				return failure(
+					`${name} left its read-only mode during this turn, so Maestro stopped it. Check for changes it made before that.`
 				);
 		}
 	}
@@ -263,17 +278,17 @@ function launchHint(preset: AcpPreset | undefined): string {
 		: "Check this agent's command and launch arguments. Many agents need one, such as `acp` or `--acp`.";
 }
 
-/** The code of an error the agent answered with. Node's own error codes are strings. */
-function rpcErrorCode(error: unknown): number | undefined {
-	const code = asRecord(error)?.code;
-	return typeof code === 'number' ? code : undefined;
-}
-
 /** An agent often sends "Internal error" and puts the reason in `data`. */
 function rpcErrorText(error: unknown): string {
 	const { message, data } = asRecord(error) ?? {};
 	const detail = nonEmptyString(data) ?? nonEmptyString(asRecord(data)?.details);
 	return [nonEmptyString(message), detail].filter(Boolean).join(': ');
+}
+
+/** Why a change of mode failed, with the agent's own words when it gave any. */
+function modeReason(error: AcpSetupError): string {
+	const said = plainText(rpcErrorText(error.answer));
+	return said ? `${error.message}: "${said}"` : error.message;
 }
 
 function isStatedError(error: unknown): boolean {

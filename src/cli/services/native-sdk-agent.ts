@@ -46,6 +46,7 @@ import {
 	AcpAgentEventTranslator,
 	AcpEventTranslator,
 } from '../../shared/maestro-lib/harness/acp/events';
+import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
 import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
 import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
@@ -818,17 +819,23 @@ async function spawnAcpNative(
 	let problem: string | undefined;
 	const sdk = await import('@agentclientprotocol/sdk');
 	const connection = connectAcpClient(sdk, turn.child, 'maestro-cli', {
-		onPermission: (request) =>
+		onPermission: (request, signal) =>
 			askAcpPermission(
 				broker,
 				request,
-				{
-					sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
-					tabId: options.nativeTabId,
-					spawnGeneration: 1,
-					provider: toolType,
-				},
-				providerSessionId
+				nativeOnly && options.signal?.aborted
+					? undefined
+					: {
+							sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
+							tabId: options.nativeTabId,
+							spawnGeneration: 1,
+							provider: toolType,
+							...(nativeOnly
+								? { policy: { mode, attended: options.onHarnessInteraction !== undefined } }
+								: {}),
+						},
+				providerSessionId,
+				signal
 			),
 		onSessionUpdate: (notification) => {
 			record?.observe(notification);
@@ -841,6 +848,7 @@ async function spawnAcpNative(
 	});
 	const abort = () => {
 		if (providerSessionId) void cancelAcpPrompt(sdk, connection, providerSessionId);
+		if (nativeOnly) broker.closeAll('cancelled');
 		stopProcess(
 			{ child: turn.child },
 			{
@@ -872,6 +880,15 @@ async function spawnAcpNative(
 		});
 		providerSessionId = opened.sessionId;
 		record?.open(opened.sessionId, opened.response);
+		const guard =
+			record &&
+			(await applyAcpTurnMode(sdk, connection, {
+				sessionId: opened.sessionId,
+				mode: record.mode,
+				readOnly: mode === 'readonly',
+				presetId: options.acpPresetId,
+				limitMs: ACP_SESSION_TIMEOUT_MS,
+			}));
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		promptSent = true;
@@ -880,6 +897,7 @@ async function spawnAcpNative(
 			prompt: [{ type: 'text', text: prompt }],
 			translator,
 			stopRequested: () => options.signal?.aborted === true,
+			guard,
 		});
 		for (const event of result.events) captureEvent(capture, parser, event);
 		exitCode = result.exitCode;

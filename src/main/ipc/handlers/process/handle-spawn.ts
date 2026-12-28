@@ -1775,19 +1775,17 @@ async function handleProcessSpawnImpl(
 		// those. An agent that is not saved yet is recorded on its next turn.
 		onAcpSession:
 			config.toolType === 'acp' && migrationAgent
-				? (initializeResult, observed) => {
-						// The modes would offer Read-Only, and no turn sets that mode yet. Record them
-						// once a read-only turn sets the mode and refuses to run without it.
-						const { modes: _notEnforced, ...enforced } = observed;
-						recordAcpCapabilities(migrationAgent, initializeResult, enforced, sshRemoteUsed?.id);
-					}
+				? (initializeResult, observed) =>
+						recordAcpCapabilities(migrationAgent, initializeResult, observed, sshRemoteUsed?.id)
 				: undefined,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {
 					modelId: configResolution.modelId ?? config.modelId,
 					effort: configResolution.effort ?? config.sessionCustomEffort,
-					permissionMode: effectivePermissionMode,
+					// An `acp` agent was not started in its mode, so a turn must always name one.
+					permissionMode:
+						config.toolType === 'acp' ? requestedPermissionMode(config) : effectivePermissionMode,
 				}
 			: {}),
 		promptArgs: promptArtifact ? undefined : agent?.promptArgs, // Function to build prompt args (e.g., ['-p', prompt] for OpenCode)

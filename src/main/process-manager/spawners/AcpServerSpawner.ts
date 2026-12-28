@@ -18,10 +18,15 @@ import {
 	cancelAcpPrompt,
 	connectAcpClient,
 	initializeAcpAgent,
+	isAcpModeRefusal,
 	openAcpSession,
 	submitAcpPrompt,
 	type AcpSdk,
 } from '../../../shared/maestro-lib/harness/acp/client';
+import {
+	applyAcpTurnMode,
+	type AcpTurnGuard,
+} from '../../../shared/maestro-lib/harness/acp/session-mode';
 import {
 	ACP_NO_COMMAND_MESSAGE,
 	acpContextLostNotice,
@@ -35,9 +40,16 @@ import {
 import type { AgentError } from '../../../shared/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { appendToBuffer } from '../utils/bufferUtils';
-import { askAcpPermission } from '../../../shared/maestro-lib/harness/acp/interactions';
+import {
+	askAcpPermission,
+	type AcpPermissionOwner,
+} from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
-import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
+import type {
+	HarnessControlCapabilities,
+	HarnessInteractionCancelReason,
+} from '../../../shared/harness-control/types';
+import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
 import {
 	ChildNativeTurnBase,
@@ -189,6 +201,61 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		this.managedProcess.stderrBuffer = appendToBuffer(this.managedProcess.stderrBuffer ?? '', text);
 	}
 
+	/**
+	 * Who answers a permission request now, and how. Read for each request, because one
+	 * process serves turns in different permission modes. A stopped `acp` turn has nobody:
+	 * the protocol wants every request cancelled from then on.
+	 */
+	protected permissionOwner(): AcpPermissionOwner | undefined {
+		const { config } = this;
+		if (this.nativeOnly && (this.cancelled || this.finished)) return undefined;
+		return {
+			sessionId: config.sessionId,
+			tabId: config.tabId,
+			spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
+			provider: config.toolType,
+			...(this.nativeOnly
+				? {
+						policy: {
+							mode: config.permissionMode ?? 'standard',
+							attended: (config.querySource ?? DEFAULT_QUERY_SOURCE) === 'user',
+						},
+					}
+				: {}),
+		};
+	}
+
+	/** Take back what this turn still asks the user. An agent waits for that answer to stop. */
+	protected withdrawPermissions(reason?: HarnessInteractionCancelReason): void {
+		if (!this.nativeOnly) return;
+		harnessInteractionBroker.closeSession(
+			this.config.sessionId,
+			this.managedProcess.spawnGeneration,
+			reason
+		);
+	}
+
+	protected override onBeforeFinish(): void {
+		this.withdrawPermissions();
+	}
+
+	/** Set the mode this turn needs. The other providers were started in theirs. */
+	protected async applyMode(
+		sdk: AcpSdk,
+		connection: ClientConnection,
+		sessionId: string,
+		record: AcpSessionRecord | undefined
+	): Promise<AcpTurnGuard | undefined> {
+		if (!record) return undefined;
+		return applyAcpTurnMode(sdk, connection, {
+			sessionId,
+			mode: record.mode,
+			readOnly: this.config.permissionMode === 'readonly',
+			presetId: this.config.acpPresetId,
+			limitMs: ACP_SESSION_TIMEOUT_MS,
+		});
+	}
+
 	protected abstract interrupt(): Promise<void>;
 	protected abstract kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void>;
 
@@ -246,7 +313,8 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		sdk: AcpSdk,
 		connection: ClientConnection,
 		sessionId: string,
-		record?: AcpSessionRecord
+		record?: AcpSessionRecord,
+		guard?: AcpTurnGuard
 	): Promise<void> {
 		this.promptSent = true;
 		if (record) {
@@ -261,6 +329,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			prompt: this.promptContent(),
 			translator: this.translator,
 			stopRequested: () => this.cancelled,
+			guard,
 		});
 		this.forwardLines(events.map((event) => JSON.stringify(event)));
 		this.reportSession();
@@ -307,17 +376,13 @@ class AcpTurn extends AcpTurnBase {
 		const { child } = this.turn;
 		const record = this.nativeOnly ? new AcpSessionRecord(config.agentSessionId) : undefined;
 		this.connection = connectAcpClient(sdk, child, 'maestro', {
-			onPermission: (request) =>
+			onPermission: (request, signal) =>
 				askAcpPermission(
 					harnessInteractionBroker,
 					request,
-					{
-						sessionId: config.sessionId,
-						tabId: config.tabId,
-						spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
-						provider: config.toolType,
-					},
-					this.providerSessionId
+					this.permissionOwner(),
+					this.providerSessionId,
+					signal
 				),
 			onSessionUpdate: (notification) => {
 				record?.observe(notification);
@@ -354,21 +419,25 @@ class AcpTurn extends AcpTurnBase {
 		record?.open(sessionId, response);
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
+		const guard = await this.applyMode(sdk, this.connection, sessionId, record);
+		if (this.finishIfCancelled()) return;
 		this.emitAcpInit(sessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
-		await this.runPrompt(sdk, this.connection, sessionId, record);
+		await this.runPrompt(sdk, this.connection, sessionId, record, guard);
 		child.stdin?.end();
 	}
 
 	protected override async interrupt(): Promise<void> {
 		this.cancelled = true;
 		void this.cancelNative();
+		this.withdrawPermissions('cancelled');
 		this.stopChildForInterrupt();
 	}
 
 	protected override async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
 		this.cancelled = true;
 		void this.cancelNative();
+		this.withdrawPermissions('cancelled');
 		this.stopChildForKill(options);
 	}
 
@@ -428,6 +497,7 @@ class WarmAcpTurn extends AcpTurnBase {
 				spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
 				toolType: config.toolType,
 				onNotification: (notification) => this.handleSessionUpdate(notification),
+				permissionOwner: () => this.permissionOwner(),
 				onStderr: (text) => this.handleStderr(text),
 				onChildExit: (exit) => this.onWarmChildExit(exit),
 				launch: this.launch,
@@ -469,6 +539,13 @@ class WarmAcpTurn extends AcpTurnBase {
 		await warmAcpSessionManager.applyTurnSelection(lease, config);
 		if (await this.cleanupIfCancelled()) return;
 
+		const sdk = await import('@agentclientprotocol/sdk');
+		const guard = await this.applyMode(sdk, lease.connection, providerSessionId, lease.record);
+		if (lease.record?.mode.current) {
+			lease.liveState = { ...lease.liveState, currentModeId: lease.record.mode.current };
+		}
+		if (await this.cleanupIfCancelled()) return;
+
 		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
 		// The renderer says so itself when the session id changes. An agent that counts its
 		// sessions per process can give the new one the old id, which looks like a resume.
@@ -482,8 +559,7 @@ class WarmAcpTurn extends AcpTurnBase {
 			);
 		}
 
-		const sdk = await import('@agentclientprotocol/sdk');
-		await this.runPrompt(sdk, lease.connection, providerSessionId, lease.record);
+		await this.runPrompt(sdk, lease.connection, providerSessionId, lease.record, guard);
 	}
 
 	/** A resumed turn carries no system prompt, because its conversation already has it. */
@@ -520,7 +596,9 @@ class WarmAcpTurn extends AcpTurnBase {
 			this.finish(0);
 			return;
 		}
-		await warmAcpSessionManager.abortActiveTurn(this.lease, this.closed.promise);
+		const stopping = warmAcpSessionManager.abortActiveTurn(this.lease, this.closed.promise);
+		this.withdrawPermissions('cancelled');
+		await stopping;
 		if (!this.finished) {
 			this.finish(0);
 		}
@@ -548,13 +626,16 @@ class WarmAcpTurn extends AcpTurnBase {
 				void warmAcpSessionManager.closeLease(this.lease, { reason: 'run-error' });
 			}
 		};
+		// A refused turn sent nothing, so the process keeps its conversation. One that this
+		// turn just started over holds none, and the next turn must say so again.
+		const keepLease = isAcpModeRefusal(error) && !this.startedOver;
 		this.handleRunError(error, {
 			errorPrefix: 'Warm ACP transport error',
 			onCancelled: () => {
 				void this.cleanupIfCancelled();
 			},
 			onBeforeFallback: closeOpenLease,
-			onBeforeError: closeOpenLease,
+			onBeforeError: keepLease ? undefined : closeOpenLease,
 			resolveClosedOnFallback: true,
 			fallbackLogMessage: '[WarmAcpTurn] Warm ACP setup failed; falling back to current transport',
 			fallbackLogExtra: { provider: this.config.toolType },
@@ -577,6 +658,7 @@ class WarmAcpTurn extends AcpTurnBase {
 	}
 
 	protected override onBeforeFinish(): void {
+		super.onBeforeFinish();
 		if (this.lease && !this.lease.closed) {
 			warmAcpSessionManager.release(this.lease);
 		}

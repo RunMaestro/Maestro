@@ -253,7 +253,7 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		});
 	});
 
-	it('does not offer Read-Only for a mode that no turn sets yet', async () => {
+	it('offers Read-Only once a session has the mode its preset names', async () => {
 		capabilitySnapshots.__resetForTests();
 		const preset = ACP_PRESETS.find((candidate) => candidate.readOnlyModeId)!;
 		const saved = { customPath: '/usr/local/bin/agent', acpPresetId: preset.id };
@@ -267,7 +267,7 @@ describe('host caller identity spawn wiring with plugins off', () => {
 
 		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
 			supportsUsageStats: true,
-			supportsReadOnlyMode: false,
+			supportsReadOnlyMode: true,
 		});
 	});
 
