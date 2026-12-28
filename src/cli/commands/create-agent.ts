@@ -6,6 +6,7 @@
 import * as path from 'path';
 import { formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { enabledProviderIds, providerDisabledReason } from '../../shared/providerEncoreGate';
 import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
 import {
 	CODEX_TRANSPORTS,
@@ -29,6 +30,7 @@ import {
 } from '../../shared/federationCommands';
 import type { AgentCreateInput } from '../../shared/maestro-lib/client/types';
 import { resolveSshRemoteId } from '../services/storage';
+import { readEncoreFlags } from '../utils/encore-gate';
 import { errorText } from '../../shared/serializeError';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
@@ -89,10 +91,12 @@ export async function sendCreateSession(
 export async function createAgent(name: string, options: CreateAgentOptions): Promise<void> {
 	if (!VALID_TYPES.has(options.type)) {
 		return failCommand(
-			`Invalid agent type "${options.type}". Must be one of: ${[...VALID_TYPES].join(', ')}`,
+			`Invalid agent type "${options.type}". Must be one of: ${enabledProviderIds(CREATE_AGENT_TYPES, readEncoreFlags).join(', ')}`,
 			options.json
 		);
 	}
+	const providerOff = providerDisabledReason(options.type, readEncoreFlags);
+	if (providerOff) return failCommand(providerOff, options.json);
 
 	let sessionKind: 'agent' | 'conversation' | undefined;
 	if (options.kind !== undefined) {

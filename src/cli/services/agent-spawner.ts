@@ -67,7 +67,8 @@ import { TurnCapture, usageReportingFor } from '../../shared/maestro-lib/run/tur
 import { replaceUsageStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
-import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
+import { getAgentCustomPath, readAgentConfig, readSettingValue, readSshRemotes } from './storage';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
@@ -879,7 +880,7 @@ export async function detectAgent(toolType: ToolType): Promise<DetectResult> {
 	}
 
 	const def = getAgentDefinition(toolType);
-	const defaultCommand = def?.binaryName || toolType;
+	const defaultCommand = def ? def.binaryName : toolType;
 
 	// 1. Check for custom path in settings
 	const customPath = getAgentCustomPath(toolType);
@@ -918,7 +919,7 @@ export function getAgentCommand(toolType: ToolType): string {
 	const cached = cachedPaths.get(toolType);
 	if (cached) return cached;
 	const def = getAgentDefinition(toolType);
-	return def?.binaryName || toolType;
+	return def ? def.binaryName : toolType;
 }
 
 /**
@@ -2003,6 +2004,8 @@ export async function spawnAgent(
 	agentSessionId?: string,
 	options?: SpawnAgentOptions
 ): Promise<AgentResult> {
+	const providerOff = providerDisabledReason(toolType, () => readSettingValue('encoreFeatures'));
+	if (providerOff) return spawnFailureResult(providerOff);
 	// A standalone Codex caller gets the same host-owned inactivity/tool
 	// budgets as agents.send. Startup alone cannot catch a later auth/MCP stall.
 	// Preserve an absolute ceiling only when the caller explicitly supplies one.

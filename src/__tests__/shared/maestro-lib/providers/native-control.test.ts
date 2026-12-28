@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildNativeAcpBaseArgs,
+	cliTransportRefusal,
 	isHarnessControlMode,
 	resolveHarnessControlMode,
 	supportsAcpNativeControl,
@@ -76,5 +77,30 @@ describe('native control selection', () => {
 				'agent-a-batch-123'
 			)
 		).toBe('native');
+	});
+
+	it.each([undefined, 'current', 'native', 'nonsense'])(
+		'runs the ACP agent natively whatever was saved (%s)',
+		(harnessControlMode) => {
+			expect(resolveHarnessControlMode({ toolType: 'acp', harnessControlMode })).toBe('native');
+			const sessionsStore = { get: () => [{ id: 'agent-a', harnessControlMode }] };
+			expect(
+				resolveHarnessControlSpawnMode({ toolType: 'acp' }, 'agent-a', sessionsStore as never)
+			).toBe('native');
+		}
+	);
+
+	it('adds no launch argument to an ACP agent in any permission mode', () => {
+		const acp = AGENT_DEFINITIONS.find((definition) => definition.id === 'acp')!;
+		for (const mode of ['full', 'standard', 'readonly'] as const) {
+			expect(buildNativeAcpBaseArgs(acp, mode)).toEqual([]);
+		}
+	});
+
+	it('refuses a CLI transport only for the provider that has none', () => {
+		expect(cliTransportRefusal('acp')).toContain('ACP Agent runs only over its native protocol');
+		for (const { id } of AGENT_DEFINITIONS.filter((definition) => definition.id !== 'acp')) {
+			expect(cliTransportRefusal(id)).toBeUndefined();
+		}
 	});
 });

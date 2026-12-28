@@ -17,6 +17,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 vi.mock('../../../cli/services/storage', () => ({
 	resolveSshRemoteId: vi.fn((ref: string) => ref),
+	readSettingValue: vi.fn(),
 }));
 
 // Mock formatter
@@ -29,7 +30,7 @@ import { createAgent, CREATE_AGENT_TYPES } from '../../../cli/commands/create-ag
 import { AGENT_IDS } from '../../../shared/agentIds';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
-import { resolveSshRemoteId } from '../../../cli/services/storage';
+import { readSettingValue, resolveSshRemoteId } from '../../../cli/services/storage';
 import {
 	AGENT_CREATION_CLI_TIMEOUT_MS,
 	AGENT_CREATION_REPLY_MS,
@@ -444,6 +445,27 @@ describe('create-agent command', () => {
 			expect(parsed.error).toContain('Invalid agent type');
 		});
 
+		it('refuses an ACP agent by feature name, and leaves it off the list, while the feature is off', async () => {
+			await createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true });
+			expect(spies.getJsonOutput().error).toContain('ACP Agents is turned off');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+
+			spies.consoleSpy.mockClear();
+			await createAgent('Bad', { cwd: '/tmp', type: 'invalid-type', json: true });
+			expect(spies.getJsonOutput().error).not.toMatch(/\bacp\b/);
+		});
+
+		it('sends an ACP agent to the desktop once the feature is on', async () => {
+			vi.mocked(readSettingValue).mockReturnValueOnce({ acpAgents: true });
+			vi.mocked(withMaestroClient).mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'acp-1',
+			});
+			await createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true });
+			expect(spies.getJsonOutput()).toMatchObject({ success: true, agentId: 'acp-1' });
+		});
+
 		it('should reject invalid context window', async () => {
 			await createAgent('Bad', { cwd: '/tmp', type: 'claude-code', contextWindow: 'abc' });
 
@@ -831,6 +853,19 @@ describe('create-agent --control-mode', () => {
 		expect(lastJson().success).toBe(false);
 		expect(lastJson().error).toContain('--control-mode only applies to agents with native control');
 		expect(lastJson().error).toContain('is a codex agent');
+	});
+
+	it('refuses a control mode for the ACP agent, which has only one', async () => {
+		vi.mocked(readSettingValue).mockReturnValueOnce({ acpAgents: true });
+		await createAgent('My ACP', {
+			cwd: '/tmp/project',
+			type: 'acp',
+			controlMode: 'current',
+			json: true,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(lastJson().error).toContain('always runs over its native protocol');
 	});
 
 	it('refuses an unknown value before calling the bridge', async () => {

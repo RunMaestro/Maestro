@@ -381,8 +381,19 @@ describe('agent-detector', () => {
 					'opencode',
 					'factory-droid',
 					'copilot-cli',
+					'acp',
 				])
 			);
+		});
+
+		it('looks for no program, and records no missing one, for a provider without its own', async () => {
+			mockExecFileNoThrow.mockResolvedValue(notFound());
+			const acp = (await detector.detectAgents()).find((a) => a.id === 'acp');
+			expect(acp).toMatchObject({ available: false });
+			expect(acp?.path).toBeUndefined();
+			expect(capabilitySnapshots.get('acp')).toBeUndefined();
+			const lookedUp = mockExecFileNoThrow.mock.calls.map(([, args]) => args);
+			expect(lookedUp).not.toContainEqual(['']);
 		});
 
 		it('should mark agents as available when binary is found', async () => {

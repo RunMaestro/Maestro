@@ -24,6 +24,7 @@ import type {
 	AgentTile,
 } from './types';
 import { providerLocationLabel } from '../../../../utils/providerAvailability';
+import { usePickableProviderIds } from '../../../../hooks/agent/usePickableProviderIds';
 import { AGENT_TILES } from './utils/agentTiles';
 import { AGENT_GRID_FALLBACK_COLUMNS } from './utils/agentGridLayout';
 import {
@@ -72,8 +73,13 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const pickableIds = usePickableProviderIds();
+	const agentTiles = useMemo(
+		() => AGENT_TILES.filter((tile) => (pickableIds as string[]).includes(tile.id)),
+		[pickableIds]
+	);
 	// Mirrors `visibleTiles` (computed below) so filter changes retain provider identity.
-	const visibleTilesRef = useRef<AgentTile[]>(AGENT_TILES);
+	const visibleTilesRef = useRef<AgentTile[]>(agentTiles);
 
 	const refs = useMemo<AgentSelectionRefs>(
 		() => ({
@@ -125,14 +131,14 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 	// the moment the unavailable ones are filtered out.
 	const visibleTiles = useMemo(
 		() =>
-			selectVisibleAgentTiles(AGENT_TILES, detectedAgents, showAllProviders, state.selectedAgent),
-		[detectedAgents, showAllProviders, state.selectedAgent]
+			selectVisibleAgentTiles(agentTiles, detectedAgents, showAllProviders, state.selectedAgent),
+		[agentTiles, detectedAgents, showAllProviders, state.selectedAgent]
 	);
 	visibleTilesRef.current = visibleTiles;
 
 	const availableProviderCount = useMemo(
-		() => countSelectableAgentTiles(AGENT_TILES, detectedAgents),
-		[detectedAgents]
+		() => countSelectableAgentTiles(agentTiles, detectedAgents),
+		[agentTiles, detectedAgents]
 	);
 
 	// The counts describe whichever machine detection probed, so name that machine.
@@ -228,7 +234,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 			setShowAllProviders(next);
 
 			const nextTiles = selectVisibleAgentTiles(
-				AGENT_TILES,
+				agentTiles,
 				detectedAgents,
 				next,
 				state.selectedAgent
@@ -242,7 +248,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					: `Showing ${nextTiles.length} available providers`
 			);
 		},
-		[announce, detectedAgents, focusedTileIndex, state.selectedAgent]
+		[agentTiles, announce, detectedAgents, focusedTileIndex, state.selectedAgent]
 	);
 
 	const handleTileClick = useCallback(
@@ -369,7 +375,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					selectedAgent={state.selectedAgent}
 					focusedTileIndex={focusedTileIndex}
 					isNameFieldFocused={isNameFieldFocused}
-					totalProviderCount={AGENT_TILES.length}
+					totalProviderCount={agentTiles.length}
 					availableProviderCount={availableProviderCount}
 					providerLocationLabel={locationLabel}
 					showAllProviders={showAllProviders}

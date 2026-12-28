@@ -9,6 +9,7 @@
 
 import { createHash } from 'node:crypto';
 import { AGENT_IDS } from '../../../../shared/agentIds';
+import { enabledProviderIds, providerDisabledReason } from '../../../../shared/providerEncoreGate';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
@@ -33,12 +34,15 @@ import type {
 	MessageHandlerContext,
 } from './types';
 import { resumeHandedTurns } from '../../../pianola/pianola-driver-host';
+import { getSettingsStore } from '../../../stores/getters';
 
 /**
  * Known agent types for validation - derived from the canonical AGENT_IDS list.
  * Excludes 'terminal' since it's an internal-only agent type.
  */
 const VALID_AGENT_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
+
+const readEncoreFeatures = (): unknown => getSettingsStore().get('encoreFeatures');
 
 function computeSessionsVersion(sessions: unknown): string {
 	return createHash('sha256').update(canonicalJson(sessions)).digest('base64url').slice(0, 16);
@@ -97,7 +101,13 @@ export function handleCreateSession(
 	}
 
 	if (!toolType || !VALID_AGENT_TYPES.has(toolType)) {
-		ctx.sendError(client, `Invalid toolType. Must be one of: ${[...VALID_AGENT_TYPES].join(', ')}`);
+		const offered = enabledProviderIds([...VALID_AGENT_TYPES], readEncoreFeatures);
+		ctx.sendError(client, `Invalid toolType. Must be one of: ${offered.join(', ')}`);
+		return;
+	}
+	const providerOff = providerDisabledReason(toolType, readEncoreFeatures);
+	if (providerOff) {
+		ctx.sendError(client, providerOff);
 		return;
 	}
 
@@ -549,6 +559,14 @@ export function handleProviderTranslation(
 		(typeof patch.toolType !== 'string' || !VALID_AGENT_TYPES.has(patch.toolType))
 	) {
 		ctx.sendError(client, 'Invalid destination provider');
+		return;
+	}
+	const destinationOff =
+		typeof patch.toolType === 'string'
+			? providerDisabledReason(patch.toolType, readEncoreFeatures)
+			: undefined;
+	if (destinationOff) {
+		ctx.sendError(client, destinationOff);
 		return;
 	}
 	if (

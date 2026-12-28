@@ -9,9 +9,10 @@
  */
 
 import { detectProviders, refreshProviders } from '../../../agents/provider-detection';
-import { getSshRemoteById } from '../../../stores/getters';
+import { getSettingsStore, getSshRemoteById } from '../../../stores/getters';
 import { toDetectedProviderRows } from '../../../../shared/detectedProviders';
 import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
+import { enabledProviderIds } from '../../../../shared/providerEncoreGate';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 export async function handleListProviders(
@@ -23,7 +24,8 @@ export async function handleListProviders(
 	try {
 		const agentId = typeof message.agentId === 'string' ? message.agentId.trim() : '';
 		// The providers New Agent offers, in its order.
-		const listed: readonly string[] = PICKABLE_AGENT_IDS;
+		const getEncoreFeatures = () => getSettingsStore().get('encoreFeatures');
+		const listed: readonly string[] = enabledProviderIds(PICKABLE_AGENT_IDS, getEncoreFeatures);
 		if (agentId && !listed.includes(agentId)) {
 			throw new Error(`Unknown provider "${agentId}". Providers: ${listed.join(', ')}.`);
 		}
@@ -40,6 +42,7 @@ export async function handleListProviders(
 		const deps = {
 			getAgentDetector: () => ctx.callbacks.getDebugPackageDeps?.()?.getAgentDetector() ?? null,
 			getSshRemote: getSshRemoteById,
+			getEncoreFeatures,
 		};
 		const recheck = message.recheck === true;
 		const { agents, debugInfo } = recheck

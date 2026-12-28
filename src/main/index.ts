@@ -1524,6 +1524,7 @@ app
 		processManager = new ProcessManagerCtor(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
+			getEncoreFeatures: () => store.get('encoreFeatures'),
 		});
 		processManager.setRestartCommittedCheck(() => quitHandler?.isRestartCommitted() ?? false);
 		// Durable SSH turns the last run left running at quit: their tabs are busy
@@ -2061,6 +2062,7 @@ app
 				getAgentConfigValues: (toolType) => getAgentConfigForAgent(toolType),
 				onLog: cueRunLog,
 				getConductorProfile: () => (store.get('conductorProfile', '') as string) || undefined,
+				getEncoreFeatures: () => store.get('encoreFeatures'),
 				onNotify: (params) => executeCueNotify({ ...params, mainWindow }),
 				onCliTabFallback: ({ subscriptionName, agentId, newTabId }) => {
 					emitCueNotifyToast(mainWindow, {

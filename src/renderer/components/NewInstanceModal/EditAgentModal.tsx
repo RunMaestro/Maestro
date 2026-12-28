@@ -52,6 +52,7 @@ import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
 import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { usePickableProviderIds } from '../../hooks/agent/usePickableProviderIds';
 import { sessionNoun } from '../../utils/sessionNoun';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
@@ -242,17 +243,22 @@ export function EditAgentModal({
 		),
 		[theme]
 	);
-	const providerOptions = useMemo(
-		() =>
-			SUPPORTED_AGENTS.map((provider) => ({
-				value: provider,
-				label: getAgentDisplayName(provider),
-				rightContent: getDeclaredTranslationDirection(session?.toolType ?? '', provider)
-					? carryOverBadge
-					: undefined,
-			})),
-		[session?.toolType, carryOverBadge]
-	);
+	const pickableIds = usePickableProviderIds();
+	const providerOptions = useMemo(() => {
+		// An agent keeps its own provider in the list while that provider's Encore Feature is off.
+		const current = SUPPORTED_AGENTS.find((id) => id === session?.toolType);
+		const listed: readonly string[] =
+			current && !(pickableIds as string[]).includes(current)
+				? [current, ...pickableIds]
+				: pickableIds;
+		return listed.map((provider) => ({
+			value: provider,
+			label: getAgentDisplayName(provider),
+			rightContent: getDeclaredTranslationDirection(session?.toolType ?? '', provider)
+				? carryOverBadge
+				: undefined,
+		}));
+	}, [session?.toolType, pickableIds, carryOverBadge]);
 	const currentMigration = (liveSession ?? session)?.providerMigration;
 	const migrationState =
 		currentMigration?.operationId === migrationPlan?.id

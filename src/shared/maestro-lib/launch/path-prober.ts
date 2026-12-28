@@ -740,6 +740,9 @@ export async function probeUnixPathsAll(binaryName: string): Promise<string[]> {
  * 2. Fall back to which/where command with expanded PATH
  */
 export async function checkBinaryExists(binaryName: string): Promise<BinaryDetectionResult> {
+	// A provider with no program of its own (`acp`) has no name to look up.
+	if (!binaryName) return { exists: false };
+
 	// First try direct file probing of known installation paths
 	// This is more reliable than which/where in packaged Electron apps
 	if (isWindows()) {

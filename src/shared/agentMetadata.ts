@@ -31,6 +31,7 @@ export const AGENT_DISPLAY_NAMES: Record<AgentId, string> = {
 	'copilot-cli': 'Copilot-CLI',
 	omp: 'Oh My Pi',
 	grok: 'Grok CLI',
+	acp: 'ACP Agent',
 };
 
 /**
@@ -191,6 +192,7 @@ export const BETA_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>([
 	'omp',
 	'grok',
 	'antigravity',
+	'acp',
 ]);
 
 /**
@@ -229,6 +231,7 @@ export interface AgentPickerMeta {
  * land in the right place in every picker.
  */
 export const AGENT_PICKER_META: Record<AgentId, AgentPickerMeta | null> = {
+	acp: { description: 'Any agent that speaks the Agent Client Protocol', brandColor: '#14B8A6' },
 	antigravity: { description: "Google's agentic coding CLI", brandColor: '#4285F4' },
 	'claude-code': { description: "Anthropic's AI coding assistant", brandColor: '#D97757' },
 	codex: { description: "OpenAI's AI coding assistant", brandColor: '#10A37F' },
@@ -331,6 +334,8 @@ const AGENT_LOGIN_COMMANDS: Record<AgentId, AgentLoginCommand | null> = {
 	hermes: null,
 	pi: null,
 	omp: null,
+	// The user supplies the command, so Maestro knows no login command for it.
+	acp: null,
 };
 
 /**

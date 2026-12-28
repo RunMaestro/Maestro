@@ -49,6 +49,7 @@ import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
+import { readSettingsStore } from '../store/read-stores';
 import { createRuntimeMessageDelete } from './message-delete';
 import { closeInterruptedShellCards, createRuntimeShellCommands } from './shell-commands';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
@@ -332,6 +333,10 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 				if (typeof customPath === 'string') out[id] = customPath;
 			}
 			return out;
+		},
+		readEncoreFeatures: () => {
+			const settings = readSettingsStore(paths.settingsFile);
+			return settings.status === 'ok' ? settings.data.encoreFeatures : undefined;
 		},
 		probe: deps.probeBinary,
 		now: deps.now,

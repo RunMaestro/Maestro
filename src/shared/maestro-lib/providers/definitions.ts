@@ -1088,7 +1088,37 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 			),
 		],
 	},
+	{
+		// Any agent that speaks the Agent Client Protocol over stdio. It has no
+		// program of its own: `customPath` on the agent names the executable and
+		// `customArgs` holds its launch arguments, so the names below stay empty
+		// and detection probes nothing (see `hasOwnBinary`). A name here would run
+		// an unrelated program that happens to be on PATH.
+		//
+		// The other fields stay unset on purpose. There is no CLI turn to build
+		// arguments for: the prompt, images, model, permission mode and resume all
+		// travel over the protocol.
+		id: 'acp',
+		name: 'ACP Agent',
+		binaryName: '',
+		command: '',
+		args: [],
+		configOptions: [
+			contextWindowOption(
+				0,
+				'Fallback context window size in tokens until the agent reports its own. Leave at 0 when unknown.'
+			),
+		],
+	},
 ];
+
+/**
+ * Whether the provider runs a program of its own, which detection can look for.
+ * False only for `acp`, whose command each agent supplies.
+ */
+export function hasOwnBinary(definition: Pick<AgentDefinition, 'binaryName'>): boolean {
+	return definition.binaryName !== '';
+}
 
 /**
  * Get an agent definition by ID (without runtime detection state)

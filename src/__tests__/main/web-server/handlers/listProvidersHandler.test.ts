@@ -12,8 +12,11 @@ vi.mock('../../../../main/agents/provider-detection', () => ({
 	refreshProviders: vi.fn(),
 }));
 
+const settings = vi.hoisted(() => ({ encoreFeatures: undefined as unknown }));
+
 vi.mock('../../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(),
+	getSettingsStore: () => ({ get: () => settings.encoreFeatures }),
 }));
 
 import { handleListProviders } from '../../../../main/web-server/handlers/messageHandlers/providers';
@@ -75,6 +78,7 @@ describe('handleListProviders', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		detector.getCustomPaths.mockReturnValue({});
+		settings.encoreFeatures = undefined;
 	});
 
 	it('runs the shared detection and replies with every listed provider', async () => {
@@ -242,9 +246,24 @@ describe('handleListProviders', () => {
 		expect(reply.success).toBe(false);
 		// The list is the one New Agent offers, in its order.
 		expect(reply.error).toBe(
-			`Unknown provider "${agentId}". Providers: ${PICKABLE_AGENT_IDS.join(', ')}.`
+			`Unknown provider "${agentId}". Providers: ${PICKABLE_AGENT_IDS.filter((id) => id !== 'acp').join(', ')}.`
 		);
 		expect(PICKABLE_AGENT_IDS).not.toContain('terminal');
+	});
+
+	it('does not know the ACP agent until its Encore Feature is on', async () => {
+		const off = makeCtx();
+		await handleListProviders(off as never, client, { type: 'list_providers', agentId: 'acp' });
+		expect(detectProviders).not.toHaveBeenCalled();
+		expect(off.send.mock.calls[0][1].error).toContain('Unknown provider "acp"');
+
+		settings.encoreFeatures = { acpAgents: true };
+		vi.mocked(detectProviders).mockResolvedValue([
+			{ id: 'acp', name: 'ACP Agent', binaryName: '', available: false },
+		]);
+		const on = makeCtx();
+		await handleListProviders(on as never, client, { type: 'list_providers', agentId: 'acp' });
+		expect(on.send.mock.calls[0][1]).toMatchObject({ success: true, providers: [{ id: 'acp' }] });
 	});
 
 	it('reports a detection failure', async () => {

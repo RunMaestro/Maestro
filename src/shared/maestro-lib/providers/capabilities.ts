@@ -640,6 +640,46 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsAdditionalDirectories: false, // See GROK_DIRECTORY_GRANT_SUPPORT; no qualified native root-grant builder
 		tokenSpeedMeasurement: 'none', // no usage in the stream; counts live only in signals.json / updates.jsonl
 	},
+
+	/**
+	 * ACP Agent - any agent that speaks the Agent Client Protocol over stdio.
+	 *
+	 * This is a FLOOR, not a description. One `acp` agent can load sessions and
+	 * read images and the next can do neither, so each flag the protocol negotiates
+	 * is false here, and an agent whose handshake was never read supports nothing it
+	 * did not claim. Only what Maestro's own ACP transport guarantees is true.
+	 */
+	acp: {
+		supportsResume: false, // Negotiated: `loadSession` or `sessionCapabilities.resume`
+		supportsReadOnlyMode: false, // ACP v1 has no enforceable read-only setting
+		supportsStandardPermissionMode: true, // `session/request_permission` goes through InteractionBroker
+		supportsJsonOutput: true, // Maestro's translated JSONL (AcpOutputParser), whatever the agent is
+		supportsSessionId: true, // `session/new` always returns one
+		supportsImageInput: false, // Negotiated: `promptCapabilities.image`
+		supportsImageInputOnResume: false, // Negotiated: `promptCapabilities.image`
+		supportsSlashCommands: false, // Observed: `available_commands_update`
+		supportsSessionStorage: false, // Negotiated: `sessionCapabilities.list` with `loadSession`
+		supportsCostTracking: false, // Observed: `usage_update.cost`
+		supportsUsageStats: false, // Observed: `usage_update`, or usage on the prompt response
+		supportsBatchMode: false, // No one-shot path yet: every background surface still builds a CLI run
+		requiresPromptToStart: false, // Nothing reads this flag, and the process starts without a prompt
+		supportsStreaming: true, // `agent_message_chunk`
+		supportsResultMessages: true, // `session/prompt` answers with a stop reason
+		supportsModelSelection: false, // Negotiated: a model config option, or advertised models
+		supportsStreamJsonInput: false, // Claude's stdin format. ACP sends content blocks
+		supportsPromptViaStdin: false, // Stdin carries JSON-RPC, never a raw prompt
+		supportsThinkingDisplay: true, // `agent_thought_chunk`
+		supportsContextMerge: false, // Needs the one-shot path
+		supportsContextExport: false, // Needs the one-shot path
+		supportsWizard: false, // Needs the one-shot path
+		supportsGroupChatModeration: false, // Needs the one-shot path
+		usesJsonLineOutput: true, // The translated JSONL is one object per line
+		usesCombinedContextWindow: false, // Unknown for an arbitrary agent
+		supportsAppendSystemPrompt: false, // No such field in ACP: the system prompt is embedded in the first prompt
+		supportsProjectMemory: false, // The protocol does not say where an agent keeps memory files
+		supportsAdditionalDirectories: false, // Negotiated: `sessionCapabilities.additionalDirectories`
+		tokenSpeedMeasurement: 'none', // AcpOutputParser has no extractCallTiming()
+	},
 };
 
 /**

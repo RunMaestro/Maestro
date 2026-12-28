@@ -3,6 +3,12 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+
+const { mockReadSettingValue } = vi.hoisted(() => ({ mockReadSettingValue: vi.fn() }));
+vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: (key: string) => mockReadSettingValue(key),
+}));
+
 import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import { installCommand } from '../../../cli/commands/install-command';
 import { ExitCode } from '../../../cli/exit-codes';
@@ -93,5 +99,19 @@ describe('installCommand', () => {
 			`process.exit(${ExitCode.InvalidUsage})`
 		);
 		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('unknown provider'));
+	});
+
+	it('refuses the ACP agent by feature name until its Encore Feature is on', () => {
+		expect(() => installCommand('acp', { platform: 'linux' })).toThrow('process.exit');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('ACP Agents is turned off')
+		);
+
+		spies.consoleErrorSpy.mockClear();
+		mockReadSettingValue.mockReturnValueOnce({ acpAgents: true });
+		expect(() => installCommand('acp', { platform: 'linux' })).toThrow('process.exit');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('No one-line install')
+		);
 	});
 });

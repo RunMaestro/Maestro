@@ -57,6 +57,7 @@ import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
 import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { enabledProviderIds } from '../shared/providerEncoreGate';
 
 const EXIT_INVALID_USAGE = 2;
 
@@ -2756,7 +2757,10 @@ registerSubcommands(
 			'Create a new agent in the Maestro desktop app',
 			{
 				'!-d, --cwd <path>': 'Working directory for the agent',
-				'-t, --type <type>': [`Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code'],
+				'-t, --type <type>': [
+					`Agent type (${enabledProviderIds(CREATE_AGENT_TYPES, encoreFlags).join(', ')})`,
+					'claude-code',
+				],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
 				'-g, --group <id>': 'Group ID to assign the agent to',
 				'--nudge <message>': 'Nudge message appended to every user message',

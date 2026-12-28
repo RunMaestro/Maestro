@@ -42,6 +42,7 @@ export const DEFAULT_CONTEXT_WINDOWS: Partial<Record<AgentId, number>> = {
 	'qwen3-coder': 262144, // Qwen3-Coder native 256K context window
 	omp: 200000, // Oh My Pi (fallback until runtime-specific reporting lands)
 	grok: 0, // Unknown until the selected model/account reports a qualified window
+	acp: 0, // Unknown until the agent reports a window: any model can be behind the command
 	antigravity: 1048576, // Antigravity CLI drives Gemini 3.x models (1M token window)
 	terminal: 0, // Terminal has no context window
 };
@@ -131,12 +132,16 @@ export const COMBINED_CONTEXT_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>([
 
 /**
  * Providers whose partial `text` events are token-sized fragments of one reply
- * (Grok `text` records, Antigravity `step_update.text_delta`), not whole
- * messages. When a turn has no final result text, readers that rebuild the
- * answer from partials must concatenate these with no separator: joining them
- * with `\n` splits words mid-token.
+ * (Grok `text` records, Antigravity `step_update.text_delta`, ACP
+ * `agent_message_chunk`), not whole messages. When a turn has no final result
+ * text, readers that rebuild the answer from partials must concatenate these
+ * with no separator: joining them with `\n` splits words mid-token.
  */
-const TOKEN_DELTA_TEXT_AGENTS: ReadonlySet<string> = new Set<AgentId>(['grok', 'antigravity']);
+const TOKEN_DELTA_TEXT_AGENTS: ReadonlySet<string> = new Set<AgentId>([
+	'grok',
+	'antigravity',
+	'acp',
+]);
 
 /** Whether `toolType`'s partial text events concatenate without a separator. */
 export function streamsTokenDeltaText(toolType: string): boolean {

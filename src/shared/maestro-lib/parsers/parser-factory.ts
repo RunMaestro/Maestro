@@ -23,6 +23,7 @@ import { QwenOutputParser } from './qwen-output-parser';
 import { OmpOutputParser } from './omp-output-parser';
 import { GrokOutputParser } from './grok-output-parser';
 import { AntigravityOutputParser } from './antigravity-output-parser';
+import { AcpAgentOutputParser } from '../harness/acp/output-parser';
 
 const PARSER_CONSTRUCTORS: Record<string, () => AgentOutputParser> = {
 	'claude-code': () => new ClaudeOutputParser(),
@@ -36,6 +37,7 @@ const PARSER_CONSTRUCTORS: Record<string, () => AgentOutputParser> = {
 	omp: () => new OmpOutputParser(),
 	grok: () => new GrokOutputParser(),
 	antigravity: () => new AntigravityOutputParser(),
+	acp: () => new AcpAgentOutputParser(),
 };
 
 /**

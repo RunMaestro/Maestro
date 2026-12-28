@@ -70,6 +70,18 @@ describe('loadTurnContext', () => {
 		expect(result).toMatchObject({ ok: false, reason: 'unknown-provider' });
 	});
 
+	it('refuses an ACP agent: by feature name while off, for want of a CLI transport while on', async () => {
+		const agent = makeAgent({ toolType: 'acp' });
+		const off = await load(agent);
+		expect(off).toMatchObject({ ok: false, reason: 'provider-refused' });
+		expect((off as { message: string }).message).toContain('ACP Agents is turned off');
+
+		write(paths.settingsFile, { encoreFeatures: { acpAgents: true } });
+		const on = await load(agent);
+		expect(on).toMatchObject({ ok: false, reason: 'provider-refused' });
+		expect((on as { message: string }).message).toContain('native protocol');
+	});
+
 	it('refuses a binary that is not on this machine, before anything is written', async () => {
 		const result = await load(makeAgent(), { probeBinary: missing });
 		expect(result).toMatchObject({ ok: false, reason: 'not-installed' });

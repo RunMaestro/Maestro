@@ -359,6 +359,22 @@ describe('cue-spawn-builder', () => {
 			);
 		});
 
+		it('refuses an ACP agent: by feature name while off, for want of a CLI transport while on', async () => {
+			const off = await buildSpawnSpec(createConfig({ toolType: 'acp' }), 'prompt');
+			expect(off).toMatchObject({
+				ok: false,
+				message: expect.stringContaining('ACP Agents is turned off'),
+			});
+			const on = await buildSpawnSpec(
+				createConfig({ toolType: 'acp', getEncoreFeatures: () => ({ acpAgents: true }) }),
+				'prompt'
+			);
+			expect(on).toMatchObject({
+				ok: false,
+				message: expect.stringContaining('native protocol'),
+			});
+		});
+
 		describe('plugin proof preparation ownership', () => {
 			const privatePrompt = 'PRIVATE Cue prompt with credentials';
 			const privateError = new Error(`PRIVATE filesystem details: ${privatePrompt}`);

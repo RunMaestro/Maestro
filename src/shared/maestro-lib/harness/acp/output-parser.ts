@@ -1,5 +1,6 @@
 import type { ToolType, AgentError } from '../../../types';
 import type { AgentOutputParser, ParsedEvent } from '../../parsers/agent-output-parser';
+import { BaseOutputParser } from '../../parsers/base-output-parser';
 
 /** Normalized parser for ACP's translated JSONL, independent of the underlying harness. */
 export class AcpOutputParser implements AgentOutputParser {
@@ -141,5 +142,35 @@ export class AcpOutputParser implements AgentOutputParser {
 	/** Delegate exit-code classification to the fallback parser when present. */
 	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
 		return this.delegate?.detectErrorFromExit(exitCode, stderr, stdout) ?? null;
+	}
+}
+
+/**
+ * The `acp` provider's parser. The events are the same translated JSONL, but no
+ * CLI parser exists to delegate to, so it classifies the agent's errors itself
+ * with the provider's own patterns.
+ */
+export class AcpAgentOutputParser extends BaseOutputParser {
+	readonly agentId = 'acp' as const;
+	protected override readonly exitAgentLabel = 'ACP agent';
+	private readonly events = new AcpOutputParser(this.agentId);
+
+	/** Malformed output is dropped, never shown as answer text. */
+	override parseJsonLine(line: string): ParsedEvent | null {
+		return this.events.parseJsonLine(line);
+	}
+
+	parseJsonObject(raw: unknown): ParsedEvent | null {
+		return this.events.parseJsonObject(raw);
+	}
+
+	/** Only an `acp.error` event is an error: answer and tool text is never scanned. */
+	detectErrorFromParsed(parsed: unknown): AgentError | null {
+		const event = this.events.parseJsonObject(parsed);
+		if ((parsed as { type?: unknown } | null)?.type !== 'acp.error' || !event?.text) return null;
+		return this.classifyErrorText(event.text, {
+			parsedJson: parsed,
+			matchOptions: { minLength: 0 },
+		});
 	}
 }

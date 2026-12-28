@@ -43,6 +43,7 @@ describe('agentMetadata', () => {
 			expect(AGENT_DISPLAY_NAMES['qwen3-coder']).toBe('Qwen3 Coder');
 			expect(AGENT_DISPLAY_NAMES['copilot-cli']).toBe('Copilot-CLI');
 			expect(AGENT_DISPLAY_NAMES['omp']).toBe('Oh My Pi');
+			expect(AGENT_DISPLAY_NAMES['acp']).toBe('ACP Agent');
 			expect(AGENT_DISPLAY_NAMES['terminal']).toBe('Terminal');
 		});
 
@@ -93,6 +94,7 @@ describe('agentMetadata', () => {
 			expect(BETA_AGENTS.has('copilot-cli')).toBe(true);
 			expect(BETA_AGENTS.has('qwen3-coder')).toBe(true);
 			expect(BETA_AGENTS.has('omp')).toBe(true);
+			expect(BETA_AGENTS.has('acp')).toBe(true);
 		});
 
 		it('should not contain non-beta agents', () => {
@@ -239,9 +241,10 @@ describe('agentMetadata', () => {
 
 	describe('getAgentLoginCommand', () => {
 		it('knows the login flow for every agent that has one', () => {
-			// hermes, pi, and omp have no documented CLI login flow, and the
-			// terminal agent is a plain shell - all four are deliberately null.
-			const noLoginFlow = new Set(['terminal', 'hermes', 'pi', 'omp']);
+			// hermes, pi, and omp have no documented CLI login flow, an ACP agent
+			// signs in through the command the user configured, and the terminal
+			// agent is a plain shell - all five are deliberately null.
+			const noLoginFlow = new Set(['terminal', 'hermes', 'pi', 'omp', 'acp']);
 			for (const id of AGENT_IDS) {
 				const login = getAgentLoginCommand(id);
 				if (noLoginFlow.has(id)) {

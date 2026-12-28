@@ -29,6 +29,8 @@ import {
 import { formatError, formatSuccess } from '../output/formatter';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { enabledProviderIds, providerDisabledReason } from '../../shared/providerEncoreGate';
+import { readEncoreFlags } from '../utils/encore-gate';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
@@ -330,9 +332,11 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
 			return failCommand(
-				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
+				`Invalid provider "${options.provider}". Must be one of: ${enabledProviderIds([...VALID_PROVIDER_TYPES], readEncoreFlags).join(', ')}`,
 				options.json
 			);
+		const providerOff = providerDisabledReason(requested, readEncoreFlags);
+		if (providerOff) return failCommand(providerOff, options.json);
 		provider = requested;
 	}
 
@@ -568,9 +572,11 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
 			return failCommand(
-				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
+				`Invalid provider "${options.provider}". Must be one of: ${enabledProviderIds([...VALID_PROVIDER_TYPES], readEncoreFlags).join(', ')}`,
 				options.json
 			);
+		const providerOff = providerDisabledReason(requested, readEncoreFlags);
+		if (providerOff) return failCommand(providerOff, options.json);
 		providerType = requested;
 	}
 	if (

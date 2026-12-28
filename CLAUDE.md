@@ -779,6 +779,7 @@ Maestro is an Electron desktop app for managing multiple AI coding assistants si
 
 | ID              | Name            | Status     |
 | --------------- | --------------- | ---------- |
+| `acp`           | ACP Agent       | **Beta**   |
 | `antigravity`   | Antigravity CLI | **Beta**   |
 | `claude-code`   | Claude Code     | **Active** |
 | `codex`         | Codex           | **Active** |

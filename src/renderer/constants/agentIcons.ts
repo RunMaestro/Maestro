@@ -55,6 +55,9 @@ export const AGENT_ICONS: Record<string, string> = {
 	// agent state color in the Left Bar.
 	grok: '✕',
 
+	// Any agent over the Agent Client Protocol
+	acp: '🔌',
+
 	// Enterprise
 	'factory-droid': '🏭',
 

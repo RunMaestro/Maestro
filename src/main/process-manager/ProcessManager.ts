@@ -63,6 +63,8 @@ import { signalRemoteAgent, type RemoteSignalMode } from '../utils/ssh-remote-si
 import { HarnessControlRegistry } from '../harness-control/HarnessControlRegistry';
 import type { HarnessControlCapabilities } from '../../shared/harness-control/types';
 import { RESTART_COMMITTED_SPAWN_ERROR } from './constants';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
+import { cliTransportRefusal } from '../../shared/maestro-lib/providers/native-control';
 
 export interface ProcessManagerOptions {
 	/** Maestro's version, reported to `codex app-server` as `clientInfo.version`. */
@@ -74,6 +76,11 @@ export interface ProcessManagerOptions {
 	 * is what a bare `new ProcessManager()` in a test expects.
 	 */
 	isCoworkingEnabled?: () => boolean;
+	/**
+	 * Live read of the stored `encoreFeatures`. A provider whose feature is off
+	 * never spawns, whichever caller asks. Omitted means the defaults, which are off.
+	 */
+	getEncoreFeatures?: () => unknown;
 }
 
 /**
@@ -107,6 +114,7 @@ export class ProcessManager extends EventEmitter {
 	/** Why a running turn takes no steer, by session id, when its spawn knew (see `steer`). */
 	private readonly steeringUnavailable = new Map<string, string>();
 	private readonly isCoworkingEnabled: () => boolean;
+	private readonly getEncoreFeatures: (() => unknown) | undefined;
 
 	constructor(
 		/**
@@ -134,6 +142,7 @@ export class ProcessManager extends EventEmitter {
 		});
 		this.appVersion = options.appVersion;
 		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
+		this.getEncoreFeatures = options.getEncoreFeatures;
 		this.bufferManager = new DataBufferManager(this.processes, this);
 	}
 
@@ -340,6 +349,11 @@ export class ProcessManager extends EventEmitter {
 				error: RESTART_COMMITTED_SPAWN_ERROR,
 			};
 		}
+		const runsNativeAcp = config.harnessControlMode === 'native' && !!config.nativeAcpArgs;
+		const providerRefusal =
+			providerDisabledReason(config.toolType, this.getEncoreFeatures) ??
+			(runsNativeAcp ? undefined : cliTransportRefusal(config.toolType));
+		if (providerRefusal) return { pid: 0, success: false, error: providerRefusal };
 		// Capture before spawner callbacks can mutate the caller's record.
 		// This is an opaque correlation echo, never an ownership claim.
 		// Invalid untyped inputs remain absent rather than manufacturing a token.
@@ -741,6 +755,8 @@ export class ProcessManager extends EventEmitter {
 
 	private fallbackToCli(config: ProcessConfig): SpawnResult {
 		this.harnessControls.forget(config.sessionId);
+		const refusal = cliTransportRefusal(config.toolType);
+		if (refusal) return { pid: 0, success: false, error: refusal };
 		// A turn that asked for its native adapter and did not get one says so to a steer.
 		if (config.harnessControlMode === 'native' && !this.steeringUnavailable.has(config.sessionId)) {
 			this.steeringUnavailable.set(

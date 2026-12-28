@@ -51,7 +51,7 @@ describe('parsers/index', () => {
 		expect(importStorageProbes).toEqual([]);
 		const direct = new CodexOutputParser();
 		initializeOutputParsers();
-		expect(getAllOutputParsers()).toHaveLength(11);
+		expect(getAllOutputParsers()).toHaveLength(12);
 		expect(parserStorage.probes).toEqual([]);
 
 		// Fixtures appear after construction and registration; first parsing resolves them.
@@ -172,21 +172,38 @@ describe('parsers/index', () => {
 			expect(hasOutputParser('kilo')).toBe(true);
 		});
 
-		it('should register exactly 11 parsers', () => {
+		it('classifies only the errors an ACP agent reports, never its answer text', () => {
+			initializeOutputParsers();
+			const parser = getOutputParser('acp');
+
+			expect(parser?.agentId).toBe('acp');
+			expect(
+				parser?.detectErrorFromParsed({ type: 'acp.error', message: 'Authentication required' })
+			).toMatchObject({ type: 'auth_expired', agentId: 'acp' });
+			expect(
+				parser?.detectErrorFromParsed({
+					type: 'acp.text',
+					text: 'The API said: Authentication required',
+				})
+			).toBeNull();
+			expect(parser?.parseJsonLine('not json')).toBeNull();
+		});
+
+		it('should register exactly 12 parsers', () => {
 			initializeOutputParsers();
 
 			const parsers = getAllOutputParsers();
-			expect(parsers.length).toBe(11);
+			expect(parsers.length).toBe(12);
 		});
 
 		it('should clear existing parsers before registering', () => {
 			// First initialization
 			initializeOutputParsers();
-			expect(getAllOutputParsers().length).toBe(11);
+			expect(getAllOutputParsers().length).toBe(12);
 
-			// Second initialization should still have exactly 11
+			// Second initialization should still have exactly 12
 			initializeOutputParsers();
-			expect(getAllOutputParsers().length).toBe(11);
+			expect(getAllOutputParsers().length).toBe(12);
 		});
 	});
 

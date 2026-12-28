@@ -20,6 +20,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveGroupId: vi.fn(),
 	getSessionById: vi.fn(),
 	resolveSshRemoteId: vi.fn((ref: string) => ref),
+	readSettingValue: vi.fn(),
 }));
 
 vi.mock('../../../cli/output/formatter', () => ({
@@ -1268,6 +1269,14 @@ describe('update-agent Grok agent settings', () => {
 		const printed = lastJson();
 		expect(printed.error).toContain('Invalid provider "grok-cli"');
 		expect(printed.error).toMatch(/\bgrok\b/);
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('refuses a switch to the ACP agent by feature name while the feature is off', async () => {
+		await expect(updateAgent('grok', { provider: 'acp', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		expect(lastJson().error).toContain('ACP Agents is turned off');
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 

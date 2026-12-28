@@ -210,6 +210,7 @@ const REASONING_TAGGED_PROVIDERS: ReadonlySet<string> = new Set([
 	'kilo',
 	'omp',
 	'antigravity',
+	'acp',
 ]);
 
 /** What one partial `text` event is: a thinking chunk, answer text, or both. */

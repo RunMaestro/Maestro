@@ -85,6 +85,7 @@ import {
 	readSshRemotes,
 	getAgentCustomPath,
 	readAgentConfig,
+	readSettingValue,
 	readSettings,
 } from './storage';
 import { prepareMaestroSystemPromptCli } from './system-prompt';
@@ -358,6 +359,7 @@ function buildOnCueRun(
 			onLog,
 			getConductorProfile: () =>
 				(readSettings() as { conductorProfile?: string }).conductorProfile || undefined,
+			getEncoreFeatures: () => readSettingValue('encoreFeatures'),
 			// No window in a headless runner - executeCueNotify already
 			// degrades gracefully for this (see module doc, point 2).
 			onNotify: async (notifyParams) => {

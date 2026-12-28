@@ -8,8 +8,9 @@
  */
 
 import { AGENT_DEFINITIONS } from '../../../agents/definitions';
+import { providerDisabledReason } from '../../../../shared/providerEncoreGate';
 import { discoverAgentModels } from '../../../agents/model-discovery';
-import { getSshRemoteById } from '../../../stores/getters';
+import { getSettingsStore, getSshRemoteById } from '../../../stores/getters';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 export async function handleListAgentModels(
@@ -26,6 +27,10 @@ export async function handleListAgentModels(
 		if (!AGENT_DEFINITIONS.some((agent) => agent.id === agentId)) {
 			throw new Error(`Unknown provider "${agentId}".`);
 		}
+		const providerOff = providerDisabledReason(agentId, () =>
+			getSettingsStore().get('encoreFeatures')
+		);
+		if (providerOff) throw new Error(providerOff);
 		const sshRemoteId =
 			typeof message.sshRemoteId === 'string' && message.sshRemoteId.trim()
 				? message.sshRemoteId.trim()

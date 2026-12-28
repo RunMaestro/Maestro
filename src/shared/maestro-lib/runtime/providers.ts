@@ -17,13 +17,19 @@ import {
 	checkCustomPath,
 	type BinaryDetectionResult,
 } from '../launch/path-prober';
-import { getVisibleAgentDefinitions } from '../providers/definitions';
+import { enabledProviders } from '../../providerEncoreGate';
+import { getVisibleAgentDefinitions, hasOwnBinary } from '../providers/definitions';
 
 export const PROVIDER_CACHE_MS = 60_000;
 
 export interface ProviderListerOptions {
 	/** Provider id to the custom path the user set for it, when there is one. Read fresh on each probe. */
 	readCustomPaths(): Record<string, string | undefined>;
+	/**
+	 * The stored `encoreFeatures`, read on every call so a toggle shows at once, past the
+	 * probe cache. Unset means the defaults, which hide a provider an Encore Feature gates.
+	 */
+	readEncoreFeatures?(): unknown;
 	/** Default: `checkCustomPath` for a custom path, else `checkBinaryExists`. */
 	probe?(binaryName: string, customPath?: string): Promise<BinaryDetectionResult>;
 	now?(): number;
@@ -76,14 +82,19 @@ export function createProviderLister(
 					available: false,
 					unavailableReason: customPath
 						? `The custom path ${customPath} is not an executable file.`
-						: `${definition.binaryName} was not found on the search path.`,
+						: hasOwnBinary(definition)
+							? `${definition.binaryName} was not found on the search path.`
+							: `${definition.name} has no program of its own. Set the command on the agent.`,
 				};
 			})
 		);
 	}
 
+	const offered = (providers: ProviderInfo[]): ProviderInfo[] =>
+		enabledProviders(providers, options.readEncoreFeatures).map((info) => ({ ...info }));
+
 	return async () => {
-		if (cached && now() - cached.at < ttlMs) return cached.providers.map((info) => ({ ...info }));
+		if (cached && now() - cached.at < ttlMs) return offered(cached.providers);
 		inFlight ??= probeAll()
 			.then((providers) => {
 				cached = { at: now(), providers };
@@ -92,6 +103,6 @@ export function createProviderLister(
 			.finally(() => {
 				inFlight = undefined;
 			});
-		return (await inFlight).map((info) => ({ ...info }));
+		return offered(await inFlight);
 	};
 }

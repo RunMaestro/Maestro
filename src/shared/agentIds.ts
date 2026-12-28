@@ -28,6 +28,7 @@ export const AGENT_IDS = [
 	'copilot-cli',
 	'omp',
 	'grok',
+	'acp',
 ] as const;
 
 /**

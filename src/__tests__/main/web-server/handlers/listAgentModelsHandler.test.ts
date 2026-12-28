@@ -13,6 +13,7 @@ vi.mock('../../../../main/agents/model-discovery', () => ({
 
 vi.mock('../../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(),
+	getSettingsStore: () => ({ get: () => undefined }),
 }));
 
 import { handleListAgentModels } from '../../../../main/web-server/handlers/messageHandlers/models';
@@ -95,6 +96,19 @@ describe('handleListAgentModels', () => {
 			success: false,
 			error: 'Unknown provider "not-a-provider".',
 		});
+	});
+
+	it('refuses the ACP agent by feature name while its Encore Feature is off', async () => {
+		const ctx = makeCtx();
+
+		await handleListAgentModels(ctx as never, client, {
+			type: 'list_agent_models',
+			agentId: 'acp',
+		});
+
+		expect(discoverAgentModels).not.toHaveBeenCalled();
+		expect(ctx.send.mock.calls[0][1]).toMatchObject({ success: false });
+		expect(ctx.send.mock.calls[0][1].error).toContain('ACP Agents is turned off');
 	});
 
 	it('reports a discovery failure instead of throwing', async () => {

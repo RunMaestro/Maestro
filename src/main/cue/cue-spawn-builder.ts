@@ -68,6 +68,8 @@ import {
 import { resolveMaestroCliScriptPath } from './cue-cli-executor';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
+import { cliTransportRefusal } from '../../shared/maestro-lib/providers/native-control';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
 import { cuePolicyPinsAccessOnly } from '../../shared/cue/policy-registry';
@@ -618,6 +620,10 @@ export async function buildSpawnSpec(
 	if (!agentDef) {
 		return { ok: false, message: `Unknown agent type: ${toolType}` };
 	}
+	// A Cue run is a CLI turn, so a provider with no CLI transport cannot run here.
+	const refusal =
+		providerDisabledReason(toolType, config.getEncoreFeatures) ?? cliTransportRefusal(toolType);
+	if (refusal) return { ok: false, message: refusal };
 
 	// 1b. Resolve subscription-aware permission_mode & external-trigger gating (F-04)
 	const permissionResolution = await resolveCueSpawnPermissionMode(config);

@@ -1637,6 +1637,20 @@ describe('process IPC handlers', () => {
 			});
 		});
 
+		it('refuses an ACP agent by feature name while its Encore Feature is off', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'acp', requiresPty: false });
+			await expect(
+				invokeSpawn({
+					sessionId: 'acp-1-ai-tab1',
+					toolType: 'acp',
+					cwd: '/home/user',
+					command: 'my-agent',
+					args: [],
+				})
+			).rejects.toThrow(/ACP Agents is turned off/);
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
 		it('gives an ordinary agent that judges for Pianola the CLI path its hand-over names', async () => {
 			judgeTargets.current = [{ managerAgentId: 'judge-1' }];
 			mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });

@@ -397,6 +397,27 @@ describe('agent-capabilities', () => {
 		});
 	});
 
+	// The floor holds only what the protocol gives every agent. A flag that needs
+	// negotiation, or code that does not exist yet, stays false until it does.
+	it('gives the ACP agent exactly the protocol floor', () => {
+		const { tokenSpeedMeasurement, ...flags } = AGENT_CAPABILITIES.acp;
+		const claimed = Object.entries(flags)
+			.filter(([, value]) => value !== false)
+			.map(([flag]) => flag);
+		expect(claimed.sort()).toEqual(
+			[
+				'supportsJsonOutput',
+				'supportsResultMessages',
+				'supportsSessionId',
+				'supportsStandardPermissionMode',
+				'supportsStreaming',
+				'supportsThinkingDisplay',
+				'usesJsonLineOutput',
+			].sort()
+		);
+		expect(tokenSpeedMeasurement).toBe('none');
+	});
+
 	// The finalized Grok registry. Every flag is read from the production
 	// table; nothing here forces a value, so a promotion without evidence fails.
 	describe('Grok finalized registry', () => {

@@ -160,6 +160,7 @@ vi.mock('../../../main/agents/opencode-config', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
+	readSettingValue: () => undefined,
 	readSshRemotes: () => mockReadSshRemotes(),
 }));
 
@@ -208,6 +209,13 @@ vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOr
 const hostPlatform = process.platform;
 
 describe('agent-spawner', () => {
+	it('starts nothing for an ACP agent while its Encore Feature is off', async () => {
+		const result = await spawnAgent('acp', '/project', 'prompt');
+		expect(result).toMatchObject({ success: false });
+		expect(result.error).toContain('ACP Agents is turned off');
+		expect(mockSpawn).not.toHaveBeenCalled();
+	});
+
 	it.each(['claude-code', 'codex'] as const)(
 		'rejects invalid idle supervision before %s can start a child',
 		async (provider) => {

@@ -30,7 +30,7 @@ import {
 	type BinaryDetectionResult,
 	type BinaryLookupAttempt,
 } from './path-prober';
-import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
+import { AGENT_DEFINITIONS, hasOwnBinary, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
 import { isWindows } from '../../shared/platformDetection';
@@ -624,8 +624,9 @@ export class AgentDetector {
 
 				if (detection.exists) {
 					logger.info(`Agent "${agentDef.name}" found at: ${detection.path}`, LOG_CONTEXT);
-				} else if (agentDef.binaryName !== 'bash') {
-					// Don't log bash as missing since it's always present, log others as warnings
+				} else if (agentDef.binaryName !== 'bash' && hasOwnBinary(agentDef)) {
+					// Don't log bash as missing since it's always present, nor a provider that
+					// has no program of its own; log others as warnings
 					logger.warn(
 						`Agent "${agentDef.name}" (binary: ${agentDef.binaryName}) not found. ` +
 							`Searched in PATH: ${detection.lookup?.searchedPath ?? expandedEnv.PATH}`,
@@ -637,9 +638,10 @@ export class AgentDetector {
 			// Enumerate every detected installation so the renderer can offer a
 			// chooser when multiple valid binaries exist (e.g. nvm-managed codex
 			// alongside a wrapper like codex-multi-auth-codex). Bash is on every
-			// system and not user-selectable, so we skip the extra probe for it.
+			// system and not user-selectable, so we skip the extra probe for it. A
+			// provider with no program of its own has only the path the user set.
 			let allPaths: string[] | undefined;
-			if (detection.exists && agentDef.binaryName !== 'bash') {
+			if (detection.exists && agentDef.binaryName !== 'bash' && hasOwnBinary(agentDef)) {
 				try {
 					const found = await findAllBinaryPaths(agentDef.binaryName);
 					const active = detection.path;
@@ -682,8 +684,9 @@ export class AgentDetector {
 
 			// Mirror detection into the capability snapshot store so the
 			// renderer has a persisted readiness pill for every agent. Skip
-			// the internal `terminal` agent - it isn't user-facing.
-			if (agentDef.id !== 'terminal') {
+			// the internal `terminal` agent - it isn't user-facing - and a provider
+			// with no program of its own, which cannot be "not installed".
+			if (agentDef.id !== 'terminal' && (detection.exists || hasOwnBinary(agentDef))) {
 				const existing = capabilitySnapshots.get(agentDef.id);
 				if (detection.exists) {
 					if (existing?.status === 'auth_required') {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentConfig, AITab, Session, ToolType } from '../../../types';
-import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
+import { usePickableProviderIds } from '../../../hooks/agent/usePickableProviderIds';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
 import {
@@ -109,8 +109,9 @@ export function useSessionProviderOptions(
 			: []
 		: availableAgents;
 
+	const pickableIds = usePickableProviderIds();
 	const providerChoices = useMemo(() => {
-		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
+		const pickableSet = new Set<string>(pickableIds);
 		const installed = effectiveAgents
 			.filter(
 				(a) =>
@@ -125,7 +126,7 @@ export function useSessionProviderOptions(
 			deduped.add(session.toolType);
 		}
 		return [...deduped];
-	}, [effectiveAgents, session]);
+	}, [effectiveAgents, pickableIds, session]);
 
 	const parkedProviderIds = useMemo(() => {
 		const parked = new Set<ToolType>();

@@ -200,6 +200,11 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'stream-json',
 		'GEMINI.md',
 	],
+	acp: [
+		// The protocol only. The agent behind it is the user's own choice, so its
+		// brand and commands are not known here.
+		'Agent Client Protocol',
+	],
 	terminal: [
 		// Terminal has no agent-specific artifacts
 	],
@@ -275,6 +280,12 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
 	omp: `
     Oh My Pi (omp) is a multi-model coding agent CLI.
     It can read and edit files, run commands, search code, and resume sessions.
+  `,
+	acp: `
+    This is an agent that speaks the Agent Client Protocol; its product and model are not known.
+    It can usually read and edit files, run commands, and search code.
+    Assume no project memory file, slash commands, or appended system rules,
+    so put every instruction and piece of context directly in the transferred message.
   `,
 	terminal: `
     Terminal is a raw shell interface.

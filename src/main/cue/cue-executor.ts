@@ -98,6 +98,8 @@ export interface CueExecutionConfig {
 	sshStore?: SshRemoteSettingsStore;
 	/** Optional agent-level config values (from agent config store) */
 	agentConfigValues?: Record<string, unknown>;
+	/** Reads the stored `encoreFeatures`; unset means the defaults, so a gated provider refuses. */
+	getEncoreFeatures?: () => unknown;
 	/** Inherit only the server-mode env allowlist (see `filterServerProcessEnv`). */
 	isServerMode?: boolean;
 	/** Aborted when the run is stopped: a launch not yet spawned returns `stopped` (see cue-launch-cancel.ts). */

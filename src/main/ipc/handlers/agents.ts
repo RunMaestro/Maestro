@@ -955,7 +955,11 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	);
 
 	// The provider list and its refresh are shared with `maestro-cli list providers`.
-	const detectionDeps: ProviderDetectionDeps = { getAgentDetector, getSshRemote: getSshRemoteById };
+	const detectionDeps: ProviderDetectionDeps = {
+		getAgentDetector,
+		getSshRemote: getSshRemoteById,
+		getEncoreFeatures: () => settingsStore?.get('encoreFeatures'),
+	};
 
 	// Detect all available agents (supports SSH remote detection via optional sshRemoteId)
 	ipcMain.handle(

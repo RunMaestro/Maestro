@@ -444,7 +444,7 @@ Turn a capability on only after you implement and verify it. Before you ship, re
 A protocol provider is one id that runs many agents through one shared protocol. The protocol here is the Agent Client Protocol (ACP), v1 over stdio.
 
 > [!NOTE]
-> **Planned, not built.** The generic provider (id `acp`, display name "ACP Agent"), its presets, its settings and its negotiated capabilities do not exist yet. What exists today is the shared ACP transport under [ACP today](#acp-today). Everything marked "planned" below describes the design.
+> **Registered, not usable yet.** The generic provider (id `acp`, display name "ACP Agent") is in every required table, behind the `acpAgents` Encore Feature (off by default). Its settings, its presets, its turns and its negotiated capabilities do not exist yet. Everything marked "planned" below describes the design.
 
 ### Own Provider or ACP Preset?
 
@@ -458,7 +458,7 @@ A preset (planned) is data only: an id, a label, a command, its arguments, insta
 | Needs something ACP v1 cannot carry: a message added to a running turn, an enforced read-only mode, plan quotas | Its own provider        |
 | Has no ACP server, only a CLI                                                                                   | Its own provider        |
 
-Start with the preset when you are not sure. You can add an own provider later. You cannot easily remove one, because saved agents keep its id (`gemini-cli` is still in the list for that reason). Providers that exist today keep their own ids and transports: the planned `acp` provider replaces none of them.
+Start with the preset when you are not sure. You can add an own provider later. You cannot easily remove one, because saved agents keep its id (`gemini-cli` is still in the list for that reason). Providers that exist today keep their own ids and transports: the `acp` provider replaces none of them.
 
 ### ACP Today
 
@@ -474,15 +474,35 @@ ACP is an opt-in transport for providers that have their own CLI. The user selec
 
 Its limits matter to anyone who builds on it:
 
-- **It falls back to the CLI.** When setup fails before the prompt is sent, the turn runs on the provider's CLI, except in Standard permission. That is wrong for an agent with no CLI turn.
+- **It falls back to the CLI.** When setup fails before the prompt is sent, the turn runs on the provider's CLI, except in Standard permission. A native-only provider (`NATIVE_ONLY_PROVIDERS`) is refused instead, because it has no CLI to fall back to.
 - **It is local only.** Native over SSH is refused.
 - **It passes no MCP servers**, and a one-shot turn refuses Additional Directories.
 - **It drops detail.** `plan`, `current_mode_update`, `config_option_update` and `session_info_update` become one opaque system event on a one-shot turn, and content that is not text is dropped.
 - **Only renderer turns and `maestro-cli` use it.** Every other site in [Where a Provider Process Starts](#where-a-provider-process-starts) runs the CLI.
 
+### What the `acp` Registration Decides
+
+- **It has no program of its own.** `binaryName` and `command` are empty, because the command belongs to each agent. Ask `hasOwnBinary(definition)` before you look for a binary, warn that one is missing, or fall back to the provider id as a command.
+- **It is always native.** `resolveHarnessControlMode()` ignores what was saved. A path that builds a CLI turn calls `cliTransportRefusal(toolType)` first.
+- **One module gates it.** `src/shared/providerEncoreGate.ts` filters every picker, CLI choice and detection result, and names the feature when an existing agent tries to run. A new list of providers must go through it.
+- **Its capabilities are a floor.** A flag is true only when the protocol gives it to every agent and the code exists.
+
+These rows of the audit are absent on purpose:
+
+| Area                                                                             | Why `acp` has no entry                                                                               |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Binary paths, install command, login command                                     | The user supplies the command, so its install and sign-in belong to that command                     |
+| Folder trust, account home, env var suggestions                                  | Each is a vendor's file or variable, and the vendor is unknown                                       |
+| Auto-select order (`AGENT_AUTOSELECT_ORDER`)                                     | Without a command there is nothing to select                                                         |
+| Auto Run tiers, default model price, effort levels                               | Any model can be behind the command                                                                  |
+| MCP config file                                                                  | ACP passes servers in `session/new`, not in a file                                                   |
+| Session storage, token coverage, lifetime totals, project memory, Pianola memory | The protocol does not say where an agent keeps its files                                             |
+| Workbench harness                                                                | No warm process per tab has been checked for an unknown agent                                        |
+| [Provider translation](#provider-translation-contract)                           | An explicit limitation: no direction is declared, so a move carries only what is not vendor-specific |
+
 ### ACP to Maestro Capabilities (planned)
 
-A CLI provider declares its capabilities once, by id. Two agents of the planned `acp` provider can differ, so their capabilities have two layers: a static floor for the id, and what each agent reports in `initialize` and in session updates. A capability nobody reported counts as not supported.
+A CLI provider declares its capabilities once, by id. Two `acp` agents can differ, so their capabilities have two layers: a static floor for the id, and what each agent reports in `initialize` and in session updates. A capability nobody reported counts as not supported.
 
 | Capability                                                                                                                         | Planned source for `acp`                                                                                                       |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |

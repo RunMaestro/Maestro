@@ -86,6 +86,7 @@ import {
 	isAgentDormant,
 	isPianolaEnabled,
 } from '../../../../shared/agentVisibility';
+import { providerDisabledReason } from '../../../../shared/providerEncoreGate';
 import { readSupervisorTargets } from '../../../pianola/pianola-store-main';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
 import {
@@ -469,6 +470,9 @@ async function handleProcessSpawnImpl(
 	if (isAgentDormant(migrationAgent, encoreFeatures)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
+	// The agent stays listed while its provider's Encore Feature is off, so say why it will not run.
+	const providerOff = providerDisabledReason(config.toolType, encoreFeatures);
+	if (providerOff) return refuseSpawn(providerOff, { withError: true });
 	if (config.toolType !== 'terminal' && migrationHoldsTurns(migrationAgent?.providerMigration)) {
 		throw new Error(
 			'Provider migration is pending; the next turn remains queued until migration settles'

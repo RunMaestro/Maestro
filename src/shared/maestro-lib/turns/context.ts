@@ -34,6 +34,8 @@ import { journeyFilePath } from '../store/read-journey';
 import type { TurnAgent, TurnContext } from './assemble';
 import { locateProviderBinary } from './provider-binary';
 import { isPianolaEnabled } from '../../agentVisibility';
+import { providerDisabledReason } from '../../providerEncoreGate';
+import { cliTransportRefusal } from '../providers/native-control';
 import {
 	buildAgentSystemPrompt,
 	buildPluginSectionsSystemPrompt,
@@ -82,7 +84,11 @@ export interface TurnContextSources extends SystemPromptSources {
 
 export type TurnContextResult =
 	| { ok: true; context: TurnContext; commands: TurnCommand[] }
-	| { ok: false; reason: 'unknown-provider' | 'not-installed'; message: string };
+	| {
+			ok: false;
+			reason: 'unknown-provider' | 'provider-refused' | 'not-installed';
+			message: string;
+	  };
 
 function stringRecord(value: unknown): Record<string, string> | undefined {
 	const entries = Object.entries(asRecord(value) ?? {}).filter(
@@ -280,6 +286,12 @@ export async function loadTurnContext(
 			configs.status === 'ok' ? asRecord(configs.data.configs)?.[agent.toolType] : undefined
 		) ?? {};
 	const settingsData = readSettingsData(sources.paths.settingsFile);
+
+	// The runtime's turns are CLI turns, so a provider with no CLI transport cannot run here.
+	const refusal =
+		providerDisabledReason(agent.toolType, settingsData.encoreFeatures) ??
+		cliTransportRefusal(agent.toolType);
+	if (refusal) return { ok: false, reason: 'provider-refused', message: refusal };
 
 	// The binary. A turn on an SSH remote runs the remote's own binary, so nothing is probed here.
 	const command = await locateProviderBinary(definition, {
