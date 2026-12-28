@@ -9,6 +9,7 @@ export { dispatch } from '../dispatch';
 export { ask } from '../ask';
 export * as queueCmd from '../queue';
 export * as tabCmd from '../tab';
+export * as subagentsCmd from '../subagents';
 export { interrupt } from '../interrupt';
 export { showAgent } from '../show-agent';
 export { updateAgent } from '../update-agent';

@@ -41,6 +41,10 @@ import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../shared/messagePinCommands';
+import type {
+	SubagentsCommandRequest,
+	SubagentsCommandResult,
+} from '../../shared/subagentCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
@@ -580,6 +584,9 @@ export type RecallCommandCallback = (request: RecallCommandRequest) => Promise<R
  * that owns the agent - pins live on its tab - and answered with the tab's
  * pins after the verb ran. Resolves rather than rejects on a miss.
  */
+export type SubagentsCommandCallback = (
+	request: SubagentsCommandRequest
+) => Promise<SubagentsCommandResult>;
 export type MessagePinCommandCallback = (
 	request: MessagePinCommandRequest
 ) => Promise<MessagePinCommandResult>;

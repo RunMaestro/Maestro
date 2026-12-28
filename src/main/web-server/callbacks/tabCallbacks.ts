@@ -55,6 +55,12 @@ import {
 	type SessionRefreshResult,
 } from '../../../shared/sessionRefresh';
 import {
+	normalizeSubagentsCommandResult,
+	SUBAGENTS_COMMAND_TIMEOUT_MS,
+	type SubagentsCommandRequest,
+	type SubagentsCommandResult,
+} from '../../../shared/subagentCommands';
+import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
@@ -414,6 +420,20 @@ export function registerTabCallbacks(
 				),
 			};
 		},
+
+		// `maestro-cli subagents`. Answered by the agent's owning window.
+		subagentsCommand: (request: SubagentsCommandRequest) =>
+			sessionBridge(request.sessionId).request<SubagentsCommandResult>(
+				'subagentsCommand',
+				'remote:subagentsCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the subagents request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeSubagentsCommandResult,
+					timeoutMs: SUBAGENTS_COMMAND_TIMEOUT_MS,
+				}
+			),
 
 		// `maestro-cli tab pins`. Answered by the agent's owning window.
 		messagePinCommand: (request: MessagePinCommandRequest) =>
