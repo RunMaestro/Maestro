@@ -112,6 +112,25 @@ export function SubagentDetailView({
 		backgroundColor: theme.colors.bgMain,
 		color: theme.colors.textMain,
 	};
+	const sshRemoteId = getSessionSshRemoteId(session);
+	// Links and images resolve as they do in the chat: from the agent's folder, on its machine.
+	const markdown = (content: string) => (
+		<Markdown
+			content={content}
+			theme={theme}
+			preset="chat"
+			className="text-xs"
+			fileTree={session.fileTree}
+			cwd={
+				session.cwd?.startsWith(session.fullPath)
+					? session.cwd.slice(session.fullPath.length + 1)
+					: ''
+			}
+			projectRoot={session.fullPath}
+			onFileClick={onFileClick}
+			sshRemoteId={sshRemoteId}
+		/>
+	);
 
 	return (
 		<div className="flex flex-col gap-3 pb-3 pt-1">
@@ -132,7 +151,7 @@ export function SubagentDetailView({
 			{prompt && (
 				<Section theme={theme} title="Prompt" copy={prompt}>
 					<div className={box} style={boxStyle}>
-						<Markdown content={prompt} theme={theme} preset="chat" className="text-xs" />
+						{markdown(prompt)}
 					</div>
 				</Section>
 			)}
@@ -166,7 +185,7 @@ export function SubagentDetailView({
 										log={stepLogEntry(step)}
 										theme={theme}
 										onFileClick={onFileClick}
-										sshRemoteId={getSessionSshRemoteId(session)}
+										sshRemoteId={sshRemoteId}
 									/>
 								</div>
 							) : (
@@ -176,7 +195,7 @@ export function SubagentDetailView({
 											Message sent to it
 										</div>
 									)}
-									<Markdown content={step.text} theme={theme} preset="chat" className="text-xs" />
+									{markdown(step.text)}
 								</div>
 							)
 						)}
@@ -187,7 +206,7 @@ export function SubagentDetailView({
 			{answer && (
 				<Section theme={theme} title="Answer" copy={answer}>
 					<div className={box} style={boxStyle}>
-						<Markdown content={answer} theme={theme} preset="chat" className="text-xs" />
+						{markdown(answer)}
 					</div>
 				</Section>
 			)}
