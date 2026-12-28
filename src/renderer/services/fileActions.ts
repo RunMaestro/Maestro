@@ -1,7 +1,7 @@
 /**
  * File actions that hand a file to this machine: open in the default app,
- * reveal in the file manager, open in the Maestro Browser, play, save a copy,
- * drag out.
+ * reveal in the file manager, open in the Maestro Browser, open in Obsidian, play,
+ * save a copy, drag out.
  *
  * A local, an SSH, and a hosted agent offer the same file controls with the
  * same labels. Only the transport differs: a file on the agent's SSH remote is
@@ -27,6 +27,7 @@ import {
 	useCenterFlashStore,
 } from '../stores/centerFlashStore';
 import { notifyToast } from '../stores/notificationStore';
+import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { pathToFileUrl } from '../utils/openFileUrl';
 import { captureException } from '../utils/sentry';
 import { revealPathInFileTree } from './fileTreeReveal';
@@ -340,6 +341,29 @@ export function openFileInDefaultApp(target: FileActionTarget): Promise<boolean>
 	return handOverFile('Open failed', target, (localPath) =>
 		window.maestro.shell.openPath(localPath)
 	);
+}
+
+/**
+ * Open a note in the Obsidian app on this computer (the plugin must be on). The one action here that never fetches a
+ * remote file: Obsidian opens a file as part of its vault, and a copy is outside it. A refusal (a note in no vault,
+ * Obsidian not installed) is an answer for the user, not a fault to report.
+ */
+export async function openFileInObsidian(target: FileActionTarget): Promise<boolean> {
+	try {
+		if (isRemote(target)) {
+			throw new Error('This note is on a remote host. Obsidian opens notes on this computer only.');
+		}
+		await window.maestro.dataview.openInObsidian({ filePath: target.path });
+		return true;
+	} catch (error) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Cannot open in Obsidian',
+			message: ipcErrorMessage(error, 'Obsidian did not open'),
+			flashWhenToastsOff: true,
+		});
+		return false;
+	}
 }
 
 /** Open several files in their default apps, one fetch at a time. */

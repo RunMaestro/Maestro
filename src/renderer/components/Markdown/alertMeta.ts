@@ -26,6 +26,9 @@ const INFO_ICON: IconNode = [
 	['path', { d: 'M12 8h.01' }],
 ];
 
+/** lucide `chevron-right`, on a foldable callout. It turns to point down while the callout is open. */
+export const ALERT_FOLD_ICON: IconNode = [['path', { d: 'm9 18 6-6-6-6' }]];
+
 export const ALERT_ICON_NODES: Record<AlertType, IconNode> = {
 	note: INFO_ICON,
 	// clipboard-list
@@ -169,7 +172,16 @@ export function alertTint(type: AlertType, theme: Theme): string {
  * caller's stylesheet owns the accent.
  */
 export function alertIconMarkup(type: AlertType, size = 15): string {
-	const children = ALERT_ICON_NODES[type]
+	return iconMarkup(ALERT_ICON_NODES[type], size);
+}
+
+/** The fold chevron, for the same path. */
+export function alertFoldIconMarkup(size = 15): string {
+	return iconMarkup(ALERT_FOLD_ICON, size);
+}
+
+function iconMarkup(nodes: IconNode, size: number): string {
+	const children = nodes
 		.map(([tag, attrs]) => {
 			const serialized = Object.entries(attrs)
 				.map(([key, value]) => `${key}="${value}"`)

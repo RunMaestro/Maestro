@@ -466,6 +466,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		handleCopyFileName,
 		handleDownloadFile,
 		handleOpenInDefaultApp,
+		handleOpenInObsidian,
 		handleOpenInMaestroBrowser,
 		handleOpenInExplorer,
 		handleOpenNewFile,
@@ -1192,6 +1193,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					onCopyFileName={handleCopyFileName}
 					onDownloadFile={handleDownloadFile}
 					onOpenInDefaultApp={handleOpenInDefaultApp}
+					onOpenInObsidian={handleOpenInObsidian}
 					onOpenInMaestroBrowser={handleOpenInMaestroBrowser}
 					onOpenInExplorer={handleOpenInExplorer}
 					onOpenNewFile={handleOpenNewFile}

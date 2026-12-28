@@ -7,12 +7,17 @@
  */
 
 import { useCallback } from 'react';
-import { FileText, Target, ExternalLink, FolderOpen, Copy } from 'lucide-react';
+import { FileText, Target, ExternalLink, FolderOpen, Copy, BookText } from 'lucide-react';
 import type { Theme } from '../types';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { getRevealLabel } from '../utils/platformUtils';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
-import { openFileInDefaultApp, revealInFileManager } from '../services/fileActions';
+import {
+	openFileInDefaultApp,
+	openFileInObsidian,
+	revealInFileManager,
+} from '../services/fileActions';
+import { useCanOpenInObsidian } from '../hooks/file/useCanOpenInObsidian';
 import { ContextMenu, ContextMenuDivider, ContextMenuItem } from './ui/ContextMenu';
 
 export interface FileContextMenuState {
@@ -70,6 +75,12 @@ export function FileContextMenu({
 		onDismiss();
 	}, [menu.filePath, sshRemoteId, onDismiss]);
 
+	const canOpenInObsidian = useCanOpenInObsidian(menu.fileName);
+	const handleOpenInObsidian = useCallback(() => {
+		void openFileInObsidian({ path: menu.filePath, sshRemoteId });
+		onDismiss();
+	}, [menu.filePath, sshRemoteId, onDismiss]);
+
 	const handleCopyPath = useCallback(() => {
 		safeClipboardWrite(menu.filePath);
 		onDismiss();
@@ -122,6 +133,15 @@ export function FileContextMenu({
 					label="Open in Default App"
 					onClick={handleOpenInDefaultApp}
 				/>
+				{canOpenInObsidian && (
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<BookText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						label="Open in Obsidian"
+						onClick={handleOpenInObsidian}
+					/>
+				)}
 				<ContextMenuDivider theme={theme} />
 				<ContextMenuItem
 					theme={theme}

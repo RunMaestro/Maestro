@@ -35,11 +35,13 @@ export interface DataviewDocumentScope {
 	/**
 	 * Toggle a task in the note on screen through the surface's own checkbox path
 	 * (its unsaved-edit guard and write queue). Takes the 1-based source line and
-	 * resolves false when nothing was written.
+	 * the task's text, and resolves false when nothing was written.
 	 */
-	toggleOwnTask?: (sourceLine: number) => Promise<boolean>;
+	toggleOwnTask?: (sourceLine: number, text: string) => Promise<boolean>;
 	/** False where this window cannot host the DataviewJS guest: scripts stay code. Default true. */
 	scripts?: boolean;
+	/** Whether the surface loads images from the web. An embedded note follows it. Default false. */
+	showRemoteImages?: boolean;
 	/** The color behind the note, where it is not the theme's `bgMain`. The DataviewJS guest paints it. */
 	background?: string;
 	/**

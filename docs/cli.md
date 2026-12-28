@@ -1638,6 +1638,7 @@ maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'  # an ad-hoc query
 maestro-cli dataview eval notes/today.md '= this.file.name'    # an inline expression
 maestro-cli dataview rendered notes/today.md --json            # when its blocks were last rendered, and if that is current
 maestro-cli dataview refresh notes/today.md                    # render every block of the note again in the app
+maestro-cli dataview open notes/today.md                       # open the note in the Obsidian app
 maestro-cli dataview tasks --due overdue --sort priority      # the vault's tasks, as in the Tasks window
 maestro-cli dataview index status                              # every open vault index
 maestro-cli dataview index status ~/Vault --json
@@ -1650,6 +1651,8 @@ maestro-cli dataview trusted --json                            # the trusted vau
 `--block <n>` counts `dataview` fences only, from 1. A note's agent is the agent whose folder holds it; pass `--agent <id>` to choose one, and to name the SSH remote for `index status` and `index rebuild`. Tables fit the terminal width; `--json` prints the full result, with links as objects and dates as ISO strings. A `dataviewjs` block prints `DataviewJS renders in the desktop app only` and exits `2`; a bad `--block` or a note no agent owns also exits `2`, and a query error exits `1`.
 
 `rendered` and `refresh` are the **Dataview** time in File Preview and the button beside it. `refresh` has the app render the note's `dataview`, `tasks`, and `dataviewjs` blocks again, whatever is cached; the note need not be open. A script runs only where the note may already run it. It exits `1` and names each block that did not render.
+
+`open` is **Open in Obsidian** on a file's menu. The note must be on the computer that runs Maestro and inside a vault, and Obsidian must be installed; otherwise it says which of these is missing and exits `1`.
 
 `tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>X</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 

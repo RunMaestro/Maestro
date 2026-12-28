@@ -11,11 +11,11 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { hasNoteEmbedSyntax } from '../../../shared/obsidian/noteEmbed';
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { openAgentFile } from '../../services/openAgentFile';
 import { toggleDataviewTaskInFile } from '../../services/dataviewTaskToggle';
 import { logger } from '../../utils/logger';
-import { taskTextAtLine } from '../../utils/markdownTasks';
 import {
 	useDataviewDocument,
 	useDataviewEnabled,
@@ -56,17 +56,25 @@ export function useMarkdownDataview({
 	content,
 	onFileClick,
 	sshRemoteId,
+	noteEmbeds = false,
 }: {
 	content: string;
 	onFileClick?: (path: string, options?: { openInNewTab?: boolean }) => void;
 	sshRemoteId?: string;
+	/** Whether this markdown draws Obsidian note embeds, where it is a note on disk. */
+	noteEmbeds?: boolean;
 }): MarkdownDataview | null {
 	const source = useDataviewSource();
 	const enabled = useDataviewEnabled();
 	const nested = useDataviewDocument() !== null;
 	const wanted = useMemo(
-		() => source !== null && enabled && !nested && hasDataviewSyntax(content),
-		[source, enabled, nested, content]
+		() =>
+			source !== null &&
+			enabled &&
+			!nested &&
+			(hasDataviewSyntax(content) ||
+				(noteEmbeds && Boolean(source.filePath) && hasNoteEmbedSyntax(content))),
+		[source, enabled, nested, noteEmbeds, content]
 	);
 
 	const [surface, setSurface] = useState(loadedSurface);
@@ -90,9 +98,10 @@ export function useMarkdownDataview({
 			else if (source) (source.openFile ?? openAgentFile)(source.agentId, absolutePath);
 		}
 	);
-	const toggleOwnTask = useStableCallback(async (line: number): Promise<boolean> => {
-		const text = taskTextAtLine(content, line);
-		if (!source?.filePath || text === null) return false;
+	// Checked against the task's text in the file, never this markdown's own lines: it may be one section of the
+	// note.
+	const toggleOwnTask = useStableCallback(async (line: number, text: string): Promise<boolean> => {
+		if (!source?.filePath) return false;
 		return toggleDataviewTaskInFile({
 			filePath: source.filePath,
 			line,
@@ -110,6 +119,8 @@ export function useMarkdownDataview({
 				openLink,
 				toggleOwnTask,
 				scripts: source.scripts,
+				// The document preset loads them itself.
+				showRemoteImages: true,
 				background: source.background,
 			},
 		[source, sshRemoteId, openLink, toggleOwnTask]

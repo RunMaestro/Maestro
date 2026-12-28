@@ -648,12 +648,16 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Obsidian Compatibility',
 		description:
-			'Render Dataview, DataviewJS, and Tasks blocks live in notes and messages, and list every task of a vault in the Tasks window',
+			'Render Dataview, DataviewJS, and Tasks blocks and note embeds, hide comments, open notes in Obsidian, and list every task of a vault',
 		keywords: [
 			'dataview',
 			'obsidian',
 			'obsidian tasks',
 			'tasks window',
+			'note embed',
+			'transclusion',
+			'comments',
+			'open in obsidian',
 			'dql',
 			'query',
 			'vault',

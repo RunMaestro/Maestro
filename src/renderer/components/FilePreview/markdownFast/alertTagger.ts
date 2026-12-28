@@ -1,6 +1,6 @@
 import type { ParserInstance, ParserToken } from './parser';
-import { alertIconMarkup } from '../../Markdown/alertMeta';
-import { ALERT_TITLE_CLASS, parseAlertMarker } from '../../Markdown/remarkAlert';
+import { alertFoldIconMarkup, alertIconMarkup } from '../../Markdown/alertMeta';
+import { ALERT_TITLE_CLASS, alertClassNames, parseAlertMarker } from '../../Markdown/remarkAlert';
 
 /**
  * Fast-tier counterpart to `remarkAlert`: turns a blockquote whose first line is
@@ -17,6 +17,10 @@ import { ALERT_TITLE_CLASS, parseAlertMarker } from '../../Markdown/remarkAlert'
  * transform pure and theme-independent so `buildBlocks` stays cacheable.
  *
  * Text after the marker on the same line is the title and replaces the label.
+ *
+ * A callout with a fold marker becomes a native `<details>`, so it opens and closes
+ * with no script. The reader's choice lives in the DOM: a block that scrolls far
+ * enough away to unmount comes back as the author wrote it.
  */
 
 /**
@@ -51,7 +55,7 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 
 		const marker = parseAlertMarker(children[0].content);
 		if (!marker) continue;
-		const { type } = marker;
+		const { type, fold } = marker;
 
 		children[0].content = children[0].content.slice(marker.length);
 		const lineBreak = firstLineBreak(children);
@@ -60,8 +64,17 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 		);
 		const body = lineBreak < 0 ? [] : children.slice(lineBreak + 1);
 
-		open.attrJoin('class', `markdown-alert markdown-alert-${type}`);
+		open.attrJoin('class', alertClassNames(marker).join(' '));
 		open.attrSet('data-alert-type', type);
+		if (fold) {
+			const close = tokens.find(
+				(token, index) =>
+					index > i && token.type === 'blockquote_close' && token.level === open.level
+			);
+			open.tag = 'details';
+			if (close) close.tag = 'details';
+			if (fold === 'open') open.attrSet('open', '');
+		}
 
 		// markdown-it does not export the Token class on the public surface, so
 		// reuse the constructor from a token we already have. Every parser token
@@ -89,10 +102,11 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 		titleInline.children = title;
 		titleInline.content = title.map((child) => child.content).join('');
 		titleInline.level = open.level + 1;
+		const headerTag = fold ? 'summary' : 'div';
 		const header = [
-			htmlToken(`<div class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>`),
+			htmlToken(`<${headerTag} class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>`),
 			titleInline,
-			htmlToken('</span></div>'),
+			htmlToken(`</span>${fold ? alertFoldIconMarkup() : ''}</${headerTag}>`),
 		];
 
 		// An empty paragraph would render as a blank line under the header.

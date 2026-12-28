@@ -27,6 +27,7 @@ const service = {
 	indexStatus: vi.fn(),
 	rebuildIndex: vi.fn(),
 	noteRenderStatus: vi.fn(),
+	openInObsidian: vi.fn(),
 	trustRoot: vi.fn(),
 	untrustRoot: vi.fn(),
 	trustedRootList: vi.fn(),
@@ -123,6 +124,22 @@ describe('dataview_command handler', () => {
 			success: false,
 			error: 'Dataview refresh is available to maestro-cli only',
 		});
+	});
+
+	it('open, which starts an app on this computer, answers the CLI and refuses a browser client', async () => {
+		service.openInObsidian.mockResolvedValue({ root: '/vault', path: 'a.md' });
+		expect(await send({ action: 'open', filePath: '/vault/a.md' })).toMatchObject({
+			success: false,
+			error: 'Dataview open is available to maestro-cli only',
+		});
+		expect(service.openInObsidian).not.toHaveBeenCalled();
+
+		client = createMockClient(true);
+		expect(await send({ action: 'open', filePath: '/vault/a.md' })).toMatchObject({
+			success: true,
+			response: { root: '/vault', path: 'a.md' },
+		});
+		expect(service.openInObsidian).toHaveBeenCalledWith({ filePath: '/vault/a.md' });
 	});
 
 	it('query runs the source against the note', async () => {

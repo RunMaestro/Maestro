@@ -28,6 +28,7 @@ import {
 	dataviewIndexRebuild,
 	dataviewIndexStatus,
 	dataviewQuery,
+	dataviewOpen,
 	dataviewRefresh,
 	dataviewRendered,
 	dataviewTasks,
@@ -152,6 +153,17 @@ describe('dataview command', () => {
 			expect(errors()).toContain('Error: dataviewjs block (line 9): x is not defined');
 			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
+	});
+
+	it('open sends the absolute path and names the vault it opened', async () => {
+		const sent = mockReply({
+			type: 'dataview_result',
+			success: true,
+			response: { root: '/vault', path: 'People/Pedram Amini.md' },
+		});
+		await dataviewOpen(NOTE, {});
+		expect(sent[0]).toMatchObject({ action: 'open', filePath: NOTE });
+		expect(logged()).toContain('Opened People/Pedram Amini.md in Obsidian (vault /vault).');
 	});
 
 	describe('query', () => {

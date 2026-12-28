@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	remarkAlert,
 	alertLabel,
+	alertFoldFromClassName,
 	alertTypeFromClassName,
 	parseAlertMarker,
 } from '../../../../renderer/components/Markdown/remarkAlert';
@@ -93,11 +94,19 @@ describe('remarkAlert', () => {
 		expect(bq.children[0].data.hProperties.className).toEqual(['markdown-alert-title']);
 	});
 
-	it('accepts and drops an Obsidian fold marker', () => {
-		for (const fold of ['-', '+']) {
-			const bq = runAlert(blockquote(`[!NOTE]${fold} Folded\nbody`));
+	it('carries an Obsidian fold marker as a class and strips it from the title', () => {
+		for (const [marker, fold] of [
+			['-', 'closed'],
+			['+', 'open'],
+		]) {
+			const bq = runAlert(blockquote(`[!NOTE]${marker} Folded\nbody`));
 			expect(bq.children[0].children[0].value).toBe('Folded');
+			const { className } = bq.data.hProperties;
+			expect(alertFoldFromClassName(className)).toBe(fold);
+			expect(alertTypeFromClassName(className)).toBe('note');
 		}
+		const plain = runAlert(blockquote('[!NOTE] Plain\nbody'));
+		expect(alertFoldFromClassName(plain.data.hProperties.className)).toBeUndefined();
 	});
 
 	it('ignores a marker with text jammed against it', () => {

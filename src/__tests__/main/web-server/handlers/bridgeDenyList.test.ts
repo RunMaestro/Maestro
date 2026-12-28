@@ -33,6 +33,10 @@ describe('remote method inventory', () => {
 			sanitizeRemoteResult('sessions:getAll', [{ id: 'a', customEnvVars: { A: '1' } }])
 		).toEqual([{ id: 'a' }]);
 	});
+	it('lets a browser client draw note embeds but not start Obsidian on the host', () => {
+		expect(isRemoteMethodAllowed('dataview:noteEmbed')).toBe(true);
+		expect(isRemoteMethodAllowed('dataview:openInObsidian')).toBe(false);
+	});
 	it('lets a browser client add its hands-on time to the shared counter', () => {
 		expect(isRemoteMethodAllowed('settings:addTotalActiveTimeMs')).toBe(true);
 	});

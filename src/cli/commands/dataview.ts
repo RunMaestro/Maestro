@@ -16,6 +16,7 @@
 //   each output is still current; `refresh <file>` renders them all again, scripts
 //   included, in the app's window. They are the File Preview's Dataview time and
 //   its refresh button.
+// - `open <file>` opens a vault's file in the Obsidian app on this computer.
 // - `index status [<root>]` and `index rebuild <root>` read and reset an index.
 // - `trust <root>`, `untrust <root>`, and `trusted` edit and list the vaults
 //   whose DataviewJS blocks run without asking (D3). The CLI never runs a
@@ -57,6 +58,7 @@ import type {
 	DataviewResult,
 	DataviewTrustResponse,
 	Literal,
+	OpenInObsidianResponse,
 	RevivedDataviewResult,
 } from '../../shared/dataview';
 
@@ -391,6 +393,17 @@ export async function dataviewRefresh(file: string, options: DataviewCliOptions)
 		}
 	}
 	if (failed) exitWith(ExitCode.GeneralError);
+}
+
+/** `maestro-cli dataview open <file>`: open a file of a vault on this computer in Obsidian. */
+export async function dataviewOpen(file: string, options: DataviewCliOptions): Promise<void> {
+	const response = await send<OpenInObsidianResponse>(
+		'open',
+		{ filePath: resolveCliPath(file) },
+		options
+	);
+	if (options.json) console.log(JSON.stringify({ success: true, ...response }));
+	else console.log(`Opened ${response.path} in Obsidian (vault ${response.root}).`);
 }
 
 export interface DataviewTasksCliOptions {

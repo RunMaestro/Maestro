@@ -103,6 +103,8 @@ The **File Explorer** (Right Panel → Files tab) lets you browse project files.
 - **Markdown rendering** with toggle between raw/preview (`Cmd+E` / `Ctrl+E`)
 - **Heading navigation** in markdown: a Table of Contents overlay (`Cmd+\` / `Ctrl+\`) and a searchable jump list (`#`) - see below
 - **Clickable task checkboxes** in rendered markdown - tick a `- [ ]` in the preview and the file is rewritten on disk
+- **Callouts** in markdown: a quote that starts with `[!note]`, `[!warning]`, or another GitHub or Obsidian type is drawn as a colored box. Put `-` after the type (`[!note]-`) to start it closed, or `+` to start it open; click its title to fold it. Agent messages draw them too
+- **Obsidian notes**: queries, note embeds, and hidden comments, with the [Obsidian Compatibility](./dataview) plugin on
 - **Image viewing** for common image formats
 - **Audio and video playback** with a speed control that sticks (see below)
 - **CSV and TSV tables** with sortable columns and a per-row detail view (see below)

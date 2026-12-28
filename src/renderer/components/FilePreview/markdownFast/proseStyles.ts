@@ -37,6 +37,10 @@ function generateAlertCss(theme: Theme): string {
 		.${FAST_BLOCK_CLASS} .${ALERT_TITLE_CLASS} { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.85em; margin-bottom: 4px; }
 		.${FAST_BLOCK_CLASS} .${ALERT_TITLE_CLASS} svg { flex-shrink: 0; }
 		.${FAST_BLOCK_CLASS} .markdown-alert > :last-child { margin-bottom: 0; }
+		.${FAST_BLOCK_CLASS} summary.${ALERT_TITLE_CLASS} { list-style: none; cursor: pointer; }
+		.${FAST_BLOCK_CLASS} summary.${ALERT_TITLE_CLASS}::-webkit-details-marker { display: none; }
+		.${FAST_BLOCK_CLASS} details.markdown-alert:not([open]) > .${ALERT_TITLE_CLASS} { margin-bottom: 0; }
+		.${FAST_BLOCK_CLASS} details.markdown-alert[open] > .${ALERT_TITLE_CLASS} > svg:last-child { transform: rotate(90deg); }
 	`;
 	const perType = ALERT_TYPES.map(
 		(type) => `

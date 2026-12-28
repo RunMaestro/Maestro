@@ -25,6 +25,7 @@ import { remarkAlert } from './remarkAlert';
 import { remarkMaestroMarkers } from './remarkMaestroMarkers';
 import { remarkCodexDirectives } from './remarkCodexDirectives';
 import { remarkWindowsImagePaths } from './remarkWindowsImagePaths';
+import { remarkNoteEmbed } from './remarkNoteEmbed';
 import { remarkOpenDataviewFence } from './remarkOpenDataviewFence';
 import { REMARK_GFM_PLUGINS } from '../../../shared/markdownPlugins';
 import { remarkFrontmatterTable } from '../../utils/remarkFrontmatterTable';
@@ -160,6 +161,8 @@ export interface BuildMarkdownPluginsOptions {
 	codexDirectives?: boolean;
 	/** Keep a half-streamed `dataview` fence as code until it closes. Default false. */
 	dataview?: boolean;
+	/** Draw Obsidian note embeds (`![[Note]]`). A note on disk only, never a chat message. Default false. */
+	noteEmbeds?: boolean;
 	/** When provided and active, adds the remarkFileLinks transform. */
 	fileLinks?: MarkdownFileLinkOptions;
 	/**
@@ -203,6 +206,7 @@ export function buildMarkdownPlugins(
 		autorunMarkers = false,
 		codexDirectives = false,
 		dataview = false,
+		noteEmbeds = false,
 		fileLinks,
 		mentionChips = false,
 		extraRemarkPlugins,
@@ -222,6 +226,10 @@ export function buildMarkdownPlugins(
 
 	if (dataview) {
 		remarkPlugins.push(remarkOpenDataviewFence);
+	}
+
+	if (noteEmbeds) {
+		remarkPlugins.push(remarkNoteEmbed);
 	}
 
 	if (frontmatter) {
