@@ -157,6 +157,7 @@ describe('first-party plugin registry', () => {
 			['crew', 'com.maestro.crew'],
 			['studio', 'com.maestro.studio'],
 			['ompWorkbench', 'com.maestro.omp-workbench'],
+			['acpAgents', 'com.maestro.acp-agents'],
 		]);
 	});
 

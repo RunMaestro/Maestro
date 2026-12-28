@@ -40,6 +40,9 @@ export const ENCORE_FEATURE_DEFAULTS = {
 	// live events/jobs/todos, lean interactive wrapper, scratchpads, delete path guards,
 	// and >100 MB streaming transcripts. Off by default.
 	ompWorkbench: false,
+	// Off by default on purpose: an ACP agent runs a command the user typed, with
+	// the user's own permissions, so nobody gets that provider without asking.
+	acpAgents: false,
 } as const satisfies Readonly<Record<string, boolean>>;
 
 /** The flag shape these defaults describe, derived so the two cannot drift. */

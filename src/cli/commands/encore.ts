@@ -61,6 +61,8 @@ const ALIASES: Record<string, string> = {
 	'prompt-links': 'promptLinks',
 	promptlinks: 'promptLinks',
 	'prompt-link': 'promptLinks',
+	acp: 'acpAgents',
+	'acp-agent': 'acpAgents',
 };
 
 interface EncoreOptions {

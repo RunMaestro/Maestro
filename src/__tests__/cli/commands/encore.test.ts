@@ -124,6 +124,7 @@ describe('encore commands', () => {
 		['quickChat', false],
 		['maestroRun', false],
 		['promptLinks', true],
+		['acpAgents', true],
 	] as const)('changing %s preserves other saved Encore flags', async (feature, enabled) => {
 		vi.mocked(readSettingValue).mockReturnValue(
 			Object.freeze({
@@ -151,6 +152,13 @@ describe('encore commands', () => {
 		await encoreSet('prompt-links', true, {});
 		expect((getPayload().value as Record<string, boolean>).promptLinks).toBe(true);
 	});
+
+	it.each(['acp', 'acp-agent', 'acp-agents'])('resolves "%s" to ACP Agents', async (input) => {
+		const getPayload = mockSend({ success: true });
+		await encoreSet(input, true, {});
+		expect((getPayload().value as Record<string, boolean>).acpAgents).toBe(true);
+	});
+
 	it('disable flips a flag off', async () => {
 		const getPayload = mockSend({ success: true });
 		await encoreSet('symphony', false, {});
