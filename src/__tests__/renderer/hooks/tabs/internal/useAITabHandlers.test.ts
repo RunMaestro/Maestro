@@ -139,6 +139,21 @@ describe('useAITabHandlers', () => {
 		expect(session.activeTabId).toBe('ai-2');
 	});
 
+	it('sends an unread mark made in the browser to the desktop', async () => {
+		setupSession({ id: 'session-1', aiTabs: [createMockAITab({ id: 'ai-1' })] });
+		runtimeMocks.isWebDesktop.mockReturnValue(true);
+		const requestMarkTabUnread = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { requestMarkTabUnread });
+		const { result } = renderHook(() => useAITabHandlers());
+
+		await act(async () => {
+			result.current.handleTabMarkUnread('ai-1');
+		});
+
+		expect(requestMarkTabUnread).toHaveBeenCalledWith('session-1', 'ai-1', true);
+		expect(getSession().aiTabs[0].hasUnread).toBe(true);
+	});
+
 	it('sends browser stars and names to the desktop', async () => {
 		setupSession({
 			id: 'session-1',

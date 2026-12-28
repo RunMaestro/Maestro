@@ -104,6 +104,7 @@ describe('web handlers', () => {
 			requestCloseTab: vi.fn().mockResolvedValue(true),
 			requestRenameTab: vi.fn().mockResolvedValue({ success: true }),
 			requestStarTab: vi.fn().mockResolvedValue({ success: true }),
+			requestMarkTabUnread: vi.fn().mockResolvedValue({ success: true }),
 			broadcastSessionStateChange: vi.fn(),
 			getWebClientCount: vi.fn().mockReturnValue(1),
 			getSecurityToken: vi.fn().mockReturnValue('mock-security-token'),
@@ -224,6 +225,7 @@ describe('web handlers', () => {
 	describe.each([
 		['web:requestRenameTab', 'requestRenameTab', 'New name'],
 		['web:requestStarTab', 'requestStarTab', true],
+		['web:requestMarkTabUnread', 'requestMarkTabUnread', false],
 	] as const)('%s', (channel, method, value) => {
 		it('returns the answer of the desktop, a refusal included', async () => {
 			const handler = registeredHandlers.get(channel);

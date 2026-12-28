@@ -1415,6 +1415,11 @@ interface MaestroAPI {
 			tabId: string,
 			starred: boolean
 		) => Promise<{ success: boolean; error?: string }>;
+		requestMarkTabUnread: (
+			sessionId: string,
+			tabId: string,
+			unread: boolean
+		) => Promise<{ success: boolean; error?: string }>;
 		broadcastUserInput: (
 			sessionId: string,
 			command: string,

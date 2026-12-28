@@ -1,6 +1,9 @@
 import type React from 'react';
 import { buildSessionDeepLink } from '../../../../shared/deep-link-urls';
-import { starTabThroughDesktop } from '../../../services/desktopTabEdit';
+import {
+	markTabUnreadThroughDesktop,
+	starTabThroughDesktop,
+} from '../../../services/desktopTabEdit';
 import { requestFileDeletion } from '../../../services/fileDeletion';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import {
@@ -244,6 +247,11 @@ export function buildActiveTabContextCommands({
 			label: 'Mark as Unread',
 			shortcut: toggleTabUnreadShortcut,
 			action: () => {
+				if (isWebDesktop()) {
+					void markTabUnreadThroughDesktop(activeSessionId, activeTab.id, true);
+					setQuickActionOpen(false);
+					return;
+				}
 				setSessions((prev) =>
 					prev.map((session) => {
 						if (session.id !== activeSessionId) return session;

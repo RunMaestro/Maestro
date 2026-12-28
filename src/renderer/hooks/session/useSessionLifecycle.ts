@@ -41,7 +41,11 @@ import type { NavHistoryEntry } from './useNavigationHistory';
 import { captureException } from '../../utils/sentry';
 import { persistTabStarred } from '../../utils/starredSessions';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { renameTabThroughDesktop, starTabThroughDesktop } from '../../services/desktopTabEdit';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+	starTabThroughDesktop,
+} from '../../services/desktopTabEdit';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
 import {
 	withWorkingDirectory,
@@ -586,6 +590,10 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 		const tab = getActiveTab(session);
 		if (!tab) return;
 
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(session.id, tab.id, !tab.hasUnread);
+			return;
+		}
 		updateAiTab(session.id, tab.id, (t) => ({ ...t, hasUnread: !t.hasUnread }));
 	}, []);
 

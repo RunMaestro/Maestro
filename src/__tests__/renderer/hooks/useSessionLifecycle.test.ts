@@ -1400,6 +1400,29 @@ describe('useSessionLifecycle', () => {
 	// ======================================================================
 
 	describe('toggleTabUnread', () => {
+		it.each([true, false])(
+			'sends the choice made in the browser to the desktop: %s',
+			async (to) => {
+				runtimeMocks.isWebDesktop.mockReturnValue(true);
+				const requestMarkTabUnread = vi.fn().mockResolvedValue({ success: true });
+				(window as any).maestro.web = { requestMarkTabUnread };
+				const session = createMockSession({
+					id: 'session-1',
+					aiTabs: [createMockAITab({ id: 'tab-1', hasUnread: !to })],
+					activeTabId: 'tab-1',
+				});
+				useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+				await act(async () => {
+					result.current.toggleTabUnread();
+				});
+
+				expect(requestMarkTabUnread).toHaveBeenCalledWith('session-1', 'tab-1', to);
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].hasUnread).toBe(to);
+			}
+		);
+
 		it('toggles hasUnread from false to true', () => {
 			const tab = createMockAITab({ id: 'tab-1', hasUnread: false });
 			const session = createMockSession({

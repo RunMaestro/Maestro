@@ -19,6 +19,7 @@ import {
 	handleConcertoDesignerMessage,
 	registerConcertoDesignerFrame,
 } from '../../../renderer/components/Concerto/concertoDesignerBridge';
+import { markTabUnreadThroughDesktop } from '../../../renderer/services/desktopTabEdit';
 import { planCrossAgentMentions } from '../../../renderer/services/crossAgentMentions';
 import { runCrossAgentAsk } from '../../../renderer/services/crossAgentAsk';
 import {
@@ -1357,6 +1358,35 @@ describe('useRemoteIntegration', () => {
 				starred: true,
 				hasUnread: false,
 			});
+		});
+
+		it('keeps an unread mark on the front tab when an older frame follows the answer', async () => {
+			const tabs = [createMockTab({ id: 'tab-1', hasUnread: false })];
+			const session = createMockSession({ id: 'session-1', aiTabs: tabs, activeTabId: 'tab-1' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			(window.maestro as any).web = {
+				...window.maestro.web,
+				requestMarkTabUnread: vi.fn().mockResolvedValue({ success: true }),
+			};
+			renderHook(() => useRemoteIntegration(deps));
+			const frame = (hasUnread: boolean) =>
+				act(() => {
+					onRemoteSelectTabHandler?.('session-1', 'tab-1', [{ ...tabs[0], hasUnread }]);
+				});
+			const isUnread = () => useSessionStore.getState().sessions[0].aiTabs[0].hasUnread;
+
+			frame(false);
+			await act(async () => {
+				await markTabUnreadThroughDesktop('session-1', 'tab-1', true);
+			});
+			frame(false);
+			expect(isUnread()).toBe(true);
+			frame(true);
+			expect(isUnread()).toBe(true);
+
+			// Read on the desktop after that: the dot goes away here too.
+			frame(false);
+			expect(isUnread()).toBe(false);
 		});
 	});
 

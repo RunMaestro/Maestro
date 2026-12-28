@@ -13,7 +13,11 @@ import { logger } from '../../../utils/logger';
 import { canStarTab, persistTabStarred } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose } from '../../../services/desktopTabClose';
-import { renameTabThroughDesktop, starTabThroughDesktop } from '../../../services/desktopTabEdit';
+import {
+	markTabUnreadThroughDesktop,
+	renameTabThroughDesktop,
+	starTabThroughDesktop,
+} from '../../../services/desktopTabEdit';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
@@ -356,6 +360,10 @@ export function useAITabHandlers(
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {
 		const { activeSessionId } = useSessionStore.getState();
+		if (isWebDesktop()) {
+			void markTabUnreadThroughDesktop(activeSessionId, tabId, true);
+			return;
+		}
 		updateAiTab(activeSessionId, tabId, (t) => ({ ...t, hasUnread: true }));
 	}, []);
 

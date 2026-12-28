@@ -1643,6 +1643,14 @@ export class WebServer {
 		return this.callbackRegistry.starTab(sessionId, tabId, starred);
 	}
 
+	requestMarkTabUnread(
+		sessionId: string,
+		tabId: string,
+		unread: boolean
+	): Promise<{ success: boolean; error?: string }> {
+		return this.callbackRegistry.updateSessionConfig(sessionId, { tabId, hasUnread: unread });
+	}
+
 	broadcastThemeChange(theme: Theme): void {
 		this.broadcastService.broadcastThemeChange(theme);
 	}

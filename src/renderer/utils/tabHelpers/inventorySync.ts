@@ -9,6 +9,8 @@ export interface TabInventoryContext {
 	lastFrame?: readonly AITabData[];
 	/** Whether this client has the agent on screen. */
 	isActiveAgent: boolean;
+	/** Tabs with an unread mark made here that the desktop may not show yet. */
+	heldUnreadTabIds?: ReadonlySet<string>;
 }
 
 /**
@@ -23,7 +25,8 @@ export interface TabInventoryContext {
  * - `name`, `starred`: the desktop's value when the desktop changed it, or when
  *   there is no last frame to compare with. Otherwise this client's.
  * - `hasUnread`: the desktop can always clear a dot. It raises one only when it
- *   has just raised its own, and never on the tab this client has in front.
+ *   has just raised its own, and never on the tab this client has in front. A
+ *   tab in `heldUnreadTabIds` keeps this client's value.
  *
  * Snoozes are NOT settled here. A snooze made in the browser does not reach the
  * desktop, so its tab must come back: hiding it would only look like a snooze.
@@ -31,7 +34,7 @@ export interface TabInventoryContext {
 export function reconcileTabInventory(
 	session: Session,
 	frame: readonly AITabData[],
-	{ lastFrame, isActiveAgent }: TabInventoryContext
+	{ lastFrame, isActiveAgent, heldUnreadTabIds }: TabInventoryContext
 ): AITabData[] {
 	const existingById = new Map(session.aiTabs.map((tab) => [tab.id, tab]));
 	const lastById = new Map(lastFrame?.map((tab) => [tab.id, tab]));
@@ -47,7 +50,9 @@ export function reconcileTabInventory(
 			...tab,
 			name: last && last.name === tab.name ? existing.name : tab.name,
 			starred: last && last.starred === tab.starred ? existing.starred : tab.starred,
-			hasUnread: Boolean(tab.hasUnread && (justRaised || existing.hasUnread)),
+			hasUnread: heldUnreadTabIds?.has(tab.id)
+				? existing.hasUnread
+				: Boolean(tab.hasUnread && (justRaised || existing.hasUnread)),
 		};
 	});
 }

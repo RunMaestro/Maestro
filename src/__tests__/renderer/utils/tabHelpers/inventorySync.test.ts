@@ -98,6 +98,22 @@ describe('reconcileTabInventory', () => {
 		});
 
 		it.each([
+			['keeps a held mark when the desktop still says read', unread, read, false, true],
+			['keeps a held mark on the tab in front', unread, read, true, true],
+			['does not raise a dot again that was cleared here while held', read, unread, false, false],
+		])('%s', (_name, mine, host, inFront, expected) => {
+			const session = agentWith(mine, { activeTabId: inFront ? 'tab-1' : 'front' });
+
+			const [settled] = reconcileTabInventory(session, [hostTab(host)], {
+				lastFrame: [hostTab(read)],
+				isActiveAgent: true,
+				heldUnreadTabIds: new Set(['tab-1']),
+			});
+
+			expect(settled.hasUnread).toBe(expected);
+		});
+
+		it.each([
 			['another agent is on screen', {}, false],
 			['a file is in front', { activeFileTabId: 'file-1' }, true],
 			['a browser tab is in front', { activeBrowserTabId: 'browser-1' }, true],

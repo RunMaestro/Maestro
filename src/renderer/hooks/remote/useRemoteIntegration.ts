@@ -28,6 +28,7 @@ import {
 } from '../../utils/tabHelpers';
 import { reconcileTabInventory } from '../../utils/tabHelpers/inventorySync';
 import type { AITabData } from '../../../main/web-server/types';
+import { holdUnreadMarks } from '../../services/desktopTabEdit';
 import { logger } from '../../utils/logger';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { runCrossAgentAsk } from '../../services/crossAgentAsk';
@@ -602,12 +603,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// and what this client's user changed since the last frame.
 				const lastFrame = lastTabFramesRef.current.get(sessionId);
 				if (isInventorySync) lastTabFramesRef.current.set(sessionId, remoteTabs);
+				const heldUnreadTabIds = isInventorySync
+					? holdUnreadMarks(sessionId, remoteTabs)
+					: undefined;
 				updateSessionWith(sessionId, (s) => {
 					let updatedSession = s;
 					if (isInventorySync) {
 						const settledTabs = reconcileTabInventory(s, remoteTabs, {
 							lastFrame,
 							isActiveAgent: currentActiveId === sessionId,
+							heldUnreadTabIds,
 						});
 						const existingById = new Map(s.aiTabs.map((tab) => [tab.id, tab]));
 						const aiTabs = settledTabs.map((remoteTab) => {

@@ -82,6 +82,11 @@ export function createWebApi() {
 				success: boolean;
 				error?: string;
 			}>,
+		requestMarkTabUnread: (sessionId: string, tabId: string, unread: boolean) =>
+			ipcRenderer.invoke('web:requestMarkTabUnread', sessionId, tabId, unread) as Promise<{
+				success: boolean;
+				error?: string;
+			}>,
 
 		// Broadcast user input to web clients (for keeping web interface in sync)
 		broadcastUserInput: (sessionId: string, command: string, inputMode: 'ai' | 'terminal') =>

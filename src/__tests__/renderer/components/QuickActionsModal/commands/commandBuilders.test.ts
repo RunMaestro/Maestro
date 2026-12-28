@@ -492,10 +492,13 @@ describe('QuickActions command builders', () => {
 		});
 	});
 
-	it('stars through the desktop in the browser', async () => {
+	it.each([
+		['toggleStarTab', 'requestStarTab'],
+		['markTabUnread', 'requestMarkTabUnread'],
+	])('runs %s through the desktop in the browser', async (commandId, method) => {
 		runtimeMocks.isWebDesktop.mockReturnValueOnce(true);
-		const requestStarTab = vi.fn().mockResolvedValue({ success: true });
-		Object.assign(window.maestro.web, { requestStarTab });
+		const request = vi.fn().mockResolvedValue({ success: true });
+		Object.assign(window.maestro.web, { [method]: request });
 		const session = createMockSession({
 			id: 's1',
 			activeTabId: 'tab-1',
@@ -513,9 +516,9 @@ describe('QuickActions command builders', () => {
 			flashCopiedToClipboard: vi.fn(),
 		});
 
-		await commands.find((a) => a.id === 'toggleStarTab')!.action();
+		await commands.find((a) => a.id === commandId)!.action();
 
-		expect(requestStarTab).toHaveBeenCalledWith('s1', 'tab-1', true);
+		expect(request).toHaveBeenCalledWith('s1', 'tab-1', true);
 		expect(setSessionsHere).not.toHaveBeenCalled();
 	});
 

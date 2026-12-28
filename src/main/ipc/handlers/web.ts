@@ -207,6 +207,11 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		async (_, sessionId: string, tabId: string, starred: boolean) =>
 			getWebServer()?.requestStarTab(sessionId, tabId, starred) ?? WEB_SERVER_UNAVAILABLE
 	);
+	ipcMain.handle(
+		'web:requestMarkTabUnread',
+		async (_, sessionId: string, tabId: string, unread: boolean) =>
+			getWebServer()?.requestMarkTabUnread(sessionId, tabId, unread) ?? WEB_SERVER_UNAVAILABLE
+	);
 
 	ipcMain.handle(
 		'web:broadcastTabsChange',
