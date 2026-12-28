@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	acpLaunchId,
+	acpSnapshotKey,
 	deriveAcpCapabilities,
 	mergeAgentCapabilities,
+	setAcpRecordSource,
+	type AcpCapabilityRecord,
 	type NegotiatedAcpCapabilities,
 } from '../../../shared/acp/capabilities';
-import { getAgentCapabilities } from '../../../shared/maestro-lib/providers/capabilities';
+import {
+	AGENT_CAPABILITIES,
+	agentIdCanReadImages,
+	getAgentCapabilities,
+	hasCapability,
+} from '../../../shared/maestro-lib/providers/capabilities';
 import { COPILOT_INITIALIZE, OPENCODE_INITIALIZE } from '../../fixtures/acp-handshakes';
 
 const NOTHING: NegotiatedAcpCapabilities = {
@@ -164,4 +172,61 @@ describe('acpLaunchId', () => {
 		expect(id).toMatch(/^acp@[0-9a-z.]+$/);
 		expect(id).not.toContain('s3cret');
 	});
+});
+
+describe('capabilities of one agent', () => {
+	const images = { toolType: 'acp', customPath: 'opencode', customArgs: 'acp' };
+	const textOnly = { toolType: 'acp', customPath: 'other-agent' };
+	const record = (negotiated: Partial<NegotiatedAcpCapabilities>): AcpCapabilityRecord => ({
+		negotiated: { ...NOTHING, ...negotiated },
+		observed: {},
+	});
+
+	/** A machine on which `images` reported image input, locally. */
+	const install = () => {
+		const source = vi.fn((key: string) =>
+			key === acpLaunchId(images) ? record({ supportsImageInput: true }) : undefined
+		);
+		setAcpRecordSource(source);
+		return source;
+	};
+
+	afterEach(() => setAcpRecordSource(undefined));
+
+	it('does not show one ACP agent what another negotiated', () => {
+		install();
+		expect(hasCapability(images, 'supportsImageInput')).toBe(true);
+		expect(agentIdCanReadImages(images)).toBe(true);
+		expect(hasCapability(textOnly, 'supportsImageInput')).toBe(false);
+		expect(agentIdCanReadImages(textOnly)).toBe(false);
+	});
+
+	it.each([
+		['a bare provider id', 'acp'],
+		['the same agent on an SSH remote', { ...images, ...remote('r-1') }],
+		['an SSH agent with no remote chosen', { ...images, ...remote(null) }],
+		['an agent another station runs', { ...images, liftedTo: { stationId: 's' } }],
+	])('answers %s with the floor', (_label, subject) => {
+		install();
+		expect(getAgentCapabilities(subject)).toEqual(AGENT_CAPABILITIES.acp);
+	});
+
+	it('keys an SSH agent by its remote, and by nothing once SSH is off', () => {
+		expect(acpSnapshotKey({ ...images, ...remote('r-1') })).toBe(`${acpLaunchId(images)}:r-1`);
+		expect(
+			acpSnapshotKey({ ...images, sessionSshRemoteConfig: { enabled: false, remoteId: 'r-1' } })
+		).toBe(acpLaunchId(images));
+	});
+
+	it('gives every other provider its own entry and reads no snapshot', () => {
+		const source = install();
+		const agent = { ...images, toolType: 'claude-code' };
+		expect(getAgentCapabilities(agent)).toBe(AGENT_CAPABILITIES['claude-code']);
+		expect(getAgentCapabilities('claude-code')).toBe(AGENT_CAPABILITIES['claude-code']);
+		expect(source).not.toHaveBeenCalled();
+	});
+
+	function remote(remoteId: string | null) {
+		return { sessionSshRemoteConfig: { enabled: true, remoteId } };
+	}
 });

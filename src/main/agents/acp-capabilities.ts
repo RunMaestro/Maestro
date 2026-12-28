@@ -7,6 +7,7 @@
 import {
 	acpLaunchId,
 	deriveAcpCapabilities,
+	setAcpRecordSource,
 	type AcpCapabilityRecord,
 	type AcpLaunchSettings,
 	type AcpObservedSession,
@@ -14,6 +15,11 @@ import {
 import { getAcpPreset } from '../../shared/acp/presets';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { capabilitySnapshots } from './capability-snapshot';
+
+/** Let every capability check in this process see what each ACP agent negotiated. */
+export function installAcpRecordSource(): void {
+	setAcpRecordSource((snapshotKey) => capabilitySnapshots.get(snapshotKey)?.acp);
+}
 
 /** What the agent with these launch settings last reported, if it ever ran. */
 export function getAcpCapabilityRecord(

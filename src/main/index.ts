@@ -1403,6 +1403,9 @@ app
 		const { capabilitySnapshots, createSnapshotBroadcaster } =
 			require('./agents/capability-snapshot') as typeof import('./agents/capability-snapshot');
 		capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeSend));
+		(
+			require('./agents/acp-capabilities') as typeof import('./agents/acp-capabilities')
+		).installAcpRecordSource();
 
 		// A forced model discovery pushes the fresh list to every open model picker.
 		const { setModelsRefreshedBroadcaster } =

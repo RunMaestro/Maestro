@@ -216,3 +216,8 @@ export type SettingsDocument = UnknownFields;
 export interface AgentConfigsDocument extends UnknownFields {
 	configs?: Record<string, UnknownFields>;
 }
+
+/** `maestro-agent-capabilities.json`: snapshot key to what was last learned under it. */
+export interface CapabilitySnapshotsDocument extends UnknownFields {
+	snapshots?: Record<string, UnknownFields>;
+}

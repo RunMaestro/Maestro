@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	getAcpCapabilityRecord,
+	installAcpRecordSource,
 	recordAcpCapabilities,
 } from '../../../main/agents/acp-capabilities';
 import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
-import { acpLaunchId } from '../../../shared/acp/capabilities';
+import { getAgentCapabilities } from '../../../main/agents/capabilities';
+import { acpLaunchId, setAcpRecordSource } from '../../../shared/acp/capabilities';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { COPILOT_INITIALIZE, OPENCODE_INITIALIZE } from '../../fixtures/acp-handshakes';
 
@@ -41,6 +43,22 @@ describe('recordAcpCapabilities', () => {
 		expect(getAcpCapabilityRecord(COPILOT)?.negotiated.supportsAdditionalDirectories).toBe(false);
 		expect(getAcpCapabilityRecord(OPENCODE, 'remote-1')).toBeUndefined();
 		expect(capabilitySnapshots.get('acp')).toBeUndefined();
+	});
+
+	it('answers a capability check for the agent that negotiated it, and for no other', () => {
+		installAcpRecordSource();
+		try {
+			const ssh = { sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' } };
+			recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, {}, 'remote-1');
+
+			const directories = (agent: object) =>
+				getAgentCapabilities({ toolType: 'acp', ...agent }).supportsAdditionalDirectories;
+			expect(directories({ ...OPENCODE, ...ssh })).toBe(true);
+			expect(directories(OPENCODE)).toBe(false);
+			expect(directories({ ...COPILOT, ...ssh })).toBe(false);
+		} finally {
+			setAcpRecordSource(undefined);
+		}
 	});
 
 	it('survives a restart, and saves no argument or environment value', () => {

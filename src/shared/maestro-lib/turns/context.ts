@@ -272,7 +272,7 @@ export async function loadTurnContext(
 			message: `Unknown provider "${agent.toolType}"`,
 		};
 	}
-	const capabilities = getAgentCapabilities(agent.toolType);
+	const capabilities = getAgentCapabilities(agent);
 	const sshEnabled = agent.sessionSshRemoteConfig?.enabled === true;
 
 	// Provider config: a file that is missing is "nothing set", and one that is corrupt is

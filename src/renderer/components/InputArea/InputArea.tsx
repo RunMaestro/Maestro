@@ -494,7 +494,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	} = useModelEffortMenus();
 
 	// Get agent capabilities for conditional feature rendering
-	const { hasCapability } = useAgentCapabilities(session.toolType);
+	const { hasCapability } = useAgentCapabilities(session);
 	const hasStandardCapability =
 		hasCapability('supportsStandardPermissionMode') &&
 		hasStandardApprovalChannel({

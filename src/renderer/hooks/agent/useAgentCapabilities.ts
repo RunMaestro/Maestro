@@ -5,10 +5,17 @@
  * Provides type-safe access to what features each agent supports.
  */
 
-import { useState, useEffect, useCallback } from 'react';
-import type { ToolType } from '../../types';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { AgentCapabilities } from '../../../shared/types';
 import { DEFAULT_CAPABILITIES } from '../../../shared/types';
+import {
+	acpSnapshotKey,
+	capabilityProviderId,
+	mergeAgentCapabilities,
+	negotiatedCapabilitiesOf,
+	type CapabilitySubject,
+} from '../../../shared/acp/capabilities';
+import { useCapabilitySnapshotStore } from '../../stores/capabilitySnapshotStore';
 import { logger } from '../../utils/logger';
 
 export type { AgentCapabilities };
@@ -30,20 +37,22 @@ export interface UseAgentCapabilitiesReturn {
 	hasCapability: (capability: keyof AgentCapabilities) => boolean;
 }
 
-// Cache for capabilities to avoid repeated IPC calls
+// Each provider's static capabilities, cached to avoid repeated IPC calls. What one ACP
+// agent negotiated is never stored here: it is read from `capabilitySnapshotStore` by the
+// agent's launch identity and merged on top, so two `acp` agents cannot share it.
 const capabilitiesCache = new Map<string, AgentCapabilities>();
 
 /**
  * Hook to get capabilities for an agent.
  *
- * @param agentId - The agent identifier (e.g., 'claude-code', 'opencode')
- *                  Can also accept ToolType which includes agents
+ * @param agent - The agent. Pass a bare provider id (e.g., 'claude-code') only when no
+ *                agent exists yet: it cannot say what one ACP agent negotiated.
  * @returns Object with capabilities, loading state, and helper functions
  *
  * @example
  * ```tsx
- * function InputArea({ toolType }: { toolType: ToolType }) {
- *   const { capabilities, hasCapability } = useAgentCapabilities(toolType);
+ * function InputArea({ session }: { session: Session }) {
+ *   const { capabilities, hasCapability } = useAgentCapabilities(session);
  *
  *   return (
  *     <div>
@@ -55,10 +64,16 @@ const capabilitiesCache = new Map<string, AgentCapabilities>();
  * ```
  */
 export function useAgentCapabilities(
-	agentId: string | ToolType | null | undefined,
+	agent: CapabilitySubject | null | undefined,
 	projectKnowledgeDirectory?: string
 ): UseAgentCapabilitiesReturn {
-	const [capabilities, setCapabilities] = useState<AgentCapabilities>(
+	const agentId = agent ? capabilityProviderId(agent) : undefined;
+	const snapshotKey = acpSnapshotKey(agent);
+	// Undefined for every other provider, so a new snapshot re-renders only ACP agents.
+	const negotiated = useCapabilitySnapshotStore((s) =>
+		snapshotKey ? s.capabilitySnapshots[snapshotKey]?.acp?.negotiated : undefined
+	);
+	const [floor, setCapabilities] = useState<AgentCapabilities>(
 		agentId && capabilitiesCache.has(agentId)
 			? capabilitiesCache.get(agentId)!
 			: DEFAULT_CAPABILITIES
@@ -107,6 +122,11 @@ export function useAgentCapabilities(
 		fetchCapabilities();
 	}, [fetchCapabilities]);
 
+	const capabilities = useMemo(
+		() => mergeAgentCapabilities(floor, negotiated),
+		[floor, negotiated]
+	);
+
 	// Helper to check a specific capability
 	const hasCapability = useCallback(
 		(capability: keyof AgentCapabilities): boolean => {
@@ -131,14 +151,15 @@ export function useAgentCapabilities(
  * Safe to call outside React components (e.g., in callbacks, event handlers).
  * Returns false for uncached agents (conservative default).
  *
- * @param agentId - The agent identifier
+ * @param agent - The agent, or a provider id when there is no agent
  * @param capability - The capability key to check
  * @returns true if the agent is cached and supports the capability
  */
-export function hasCapabilityCached(agentId: string, capability: keyof AgentCapabilities): boolean {
-	const cached = capabilitiesCache.get(agentId);
-	if (!cached) return !!DEFAULT_CAPABILITIES[capability];
-	return !!cached[capability];
+export function hasCapabilityCached(
+	agent: CapabilitySubject,
+	capability: keyof AgentCapabilities
+): boolean {
+	return !!(getCachedCapabilities(agent) ?? DEFAULT_CAPABILITIES)[capability];
 }
 
 /**
@@ -151,8 +172,9 @@ export function hasCapabilityCached(agentId: string, capability: keyof AgentCapa
  * That conflation is what silently dropped CLI dispatches to agent types the
  * user had not opened this renderer session.
  */
-export function getCachedCapabilities(agentId: string): AgentCapabilities | undefined {
-	return capabilitiesCache.get(agentId);
+export function getCachedCapabilities(agent: CapabilitySubject): AgentCapabilities | undefined {
+	const floor = capabilitiesCache.get(capabilityProviderId(agent));
+	return floor && mergeAgentCapabilities(floor, negotiatedCapabilitiesOf(agent));
 }
 
 /**

@@ -7,6 +7,7 @@
  * that is the wrong type reads as absent, never as a wrong value.
  */
 
+import { acpPresetIdFor } from '../../acp/presets';
 import { readAdditionalDirectories } from '../../additionalDirectories';
 import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
 import { sshRecordOf } from '../agents/rules';
@@ -93,6 +94,7 @@ export function toTurnAgent(record: AgentRecord): TurnAgent | undefined {
 		customPath: str(record.customPath),
 		customArgs: str(record.customArgs),
 		customEnvVars: stringMap(record.customEnvVars),
+		acpPresetId: acpPresetIdFor(record.toolType, record.acpPresetId),
 		customModel: str(record.customModel),
 		customEffort: str(record.customEffort),
 		cyberAccessProgram: isCodexCyberAccessProgram(record.cyberAccessProgram)

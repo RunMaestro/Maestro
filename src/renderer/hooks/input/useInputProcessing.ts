@@ -1788,7 +1788,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					? `${activeSession.id}-ai-${targetTabId || 'default'}`
 					: `${activeSession.id}-terminal`;
 			const isBatchModeAgent =
-				currentMode === 'ai' && hasCapabilityCached(activeSession.toolType, 'supportsBatchMode');
+				currentMode === 'ai' && hasCapabilityCached(activeSession, 'supportsBatchMode');
 
 			if (isForceParallel) {
 				logger.info('[ForcedParallel] Reached spawn path:', undefined, {

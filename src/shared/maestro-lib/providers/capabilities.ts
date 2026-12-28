@@ -13,6 +13,12 @@
  * existing `from './capabilities'` imports keep working.
  */
 
+import {
+	capabilityProviderId,
+	mergeAgentCapabilities,
+	negotiatedCapabilitiesOf,
+	type CapabilitySubject,
+} from '../../acp/capabilities';
 import type { AgentCapabilities } from '../../types';
 import { DEFAULT_CAPABILITIES } from '../../types';
 
@@ -683,13 +689,18 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 };
 
 /**
- * Get capabilities for a specific agent.
+ * Get the capabilities of an agent.
  *
- * @param agentId - The agent identifier (e.g., 'claude-code', 'opencode')
+ * Pass the agent, not its provider id, whenever there is one: two `acp` agents can
+ * differ, and only the agent says which one is meant. An id answers with the provider's
+ * static entry, which for every other provider is the whole answer.
+ *
+ * @param agent - The agent, or a provider id (e.g., 'claude-code', 'opencode')
  * @returns AgentCapabilities for the agent, or DEFAULT_CAPABILITIES if unknown
  */
-export function getAgentCapabilities(agentId: string): AgentCapabilities {
-	return AGENT_CAPABILITIES[agentId] || { ...DEFAULT_CAPABILITIES };
+export function getAgentCapabilities(agent: CapabilitySubject): AgentCapabilities {
+	const floor = AGENT_CAPABILITIES[capabilityProviderId(agent)] || { ...DEFAULT_CAPABILITIES };
+	return mergeAgentCapabilities(floor, negotiatedCapabilitiesOf(agent));
 }
 
 /**
@@ -727,22 +738,24 @@ export function isProviderImageMediaType(mediaType: string): boolean {
 }
 
 /**
- * Whether the provider with this id can read attached images. An unknown or
- * missing id allows: only a provider Maestro knows to be text-only refuses.
+ * Whether this agent, or the provider with this id, can read attached images. An
+ * unknown or missing one allows: only a provider Maestro knows to be text-only refuses.
  */
-export function agentIdCanReadImages(agentId: string | null | undefined): boolean {
-	if (!agentId) return true;
-	return agentCanReadImages(AGENT_CAPABILITIES[agentId]);
+export function agentIdCanReadImages(agent: CapabilitySubject | null | undefined): boolean {
+	if (!agent || !AGENT_CAPABILITIES[capabilityProviderId(agent)]) return true;
+	return agentCanReadImages(getAgentCapabilities(agent));
 }
 
 /**
  * Check if an agent has a specific capability.
  *
- * @param agentId - The agent identifier
+ * @param agent - The agent, or a provider id (see {@link getAgentCapabilities})
  * @param capability - The capability key to check
  * @returns true if the agent supports the capability
  */
-export function hasCapability(agentId: string, capability: keyof AgentCapabilities): boolean {
-	const capabilities = getAgentCapabilities(agentId);
-	return !!capabilities[capability];
+export function hasCapability(
+	agent: CapabilitySubject,
+	capability: keyof AgentCapabilities
+): boolean {
+	return !!getAgentCapabilities(agent)[capability];
 }

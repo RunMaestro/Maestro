@@ -21,6 +21,7 @@ import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useAgentStore } from '../stores/agentStore';
+import { useCapabilitySnapshotStore } from '../stores/capabilitySnapshotStore';
 import { AGENT_DISPLAY_NAMES, isBetaAgent } from '../../shared/agentMetadata';
 import type { AgentId } from '../../shared/agentIds';
 import { formatRelativeTime } from '../../shared/formatters';
@@ -57,10 +58,10 @@ function statusVisualFor(theme: Theme, status: AgentStatus | undefined): StatusV
 }
 
 export function DebugAgentProbeModal({ theme, onClose }: DebugAgentProbeModalProps) {
-	const loadCapabilitySnapshots = useAgentStore((s) => s.loadCapabilitySnapshots);
+	const loadCapabilitySnapshots = useCapabilitySnapshotStore((s) => s.loadCapabilitySnapshots);
 	const reprobeAgent = useAgentStore((s) => s.reprobeAgent);
-	const snapshots = useAgentStore((s) => s.capabilitySnapshots);
-	const loaded = useAgentStore((s) => s.capabilitySnapshotsLoaded);
+	const snapshots = useCapabilitySnapshotStore((s) => s.capabilitySnapshots);
+	const loaded = useCapabilitySnapshotStore((s) => s.capabilitySnapshotsLoaded);
 	const [busyAgents, setBusyAgents] = useState<Set<string>>(new Set());
 
 	useEffect(() => {

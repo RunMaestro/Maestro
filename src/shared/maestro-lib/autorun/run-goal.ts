@@ -415,11 +415,7 @@ export async function* runGoal(
 			// would be worthless, so we'd rather carry nothing forward. A successful
 			// iteration with no session id (shouldn't happen for resumable agents)
 			// also skips it.
-			if (
-				result.success &&
-				result.agentSessionId &&
-				hasCapability(session.toolType, 'supportsResume')
-			) {
+			if (result.success && result.agentSessionId && hasCapability(session, 'supportsResume')) {
 				if (verbose) {
 					yield {
 						type: 'verbose',

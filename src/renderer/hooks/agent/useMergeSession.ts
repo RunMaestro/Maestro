@@ -310,7 +310,7 @@ function mergedPermissionMode(...tabs: AITab[]): PermissionMode {
  */
 function canRunIn(mode: PermissionMode, source: Session): boolean {
 	if (mode === 'full') return true;
-	if (mode === 'readonly') return hasCapability(source.toolType, 'supportsReadOnlyMode');
+	if (mode === 'readonly') return hasCapability(source, 'supportsReadOnlyMode');
 	const sshEnabled = source.sessionSshRemoteConfig?.enabled === true;
 	if (
 		sshEnabled &&
@@ -319,7 +319,7 @@ function canRunIn(mode: PermissionMode, source: Session): boolean {
 		return false;
 	}
 	return (
-		hasCapability(source.toolType, 'supportsStandardPermissionMode') &&
+		hasCapability(source, 'supportsStandardPermissionMode') &&
 		hasStandardApprovalChannel({
 			toolType: source.toolType,
 			harnessControlMode: source.harnessControlMode,

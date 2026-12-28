@@ -38,7 +38,7 @@ export function useStudioSessionTools(session: Session): {
 	workbench: StudioSessionTool[];
 } {
 	const { hasCapability } = useAgentCapabilities(
-		session.toolType,
+		session,
 		session.providerTranslationKnowledgeDirectory
 	);
 	const phone = usePhoneLayout();

@@ -10,6 +10,7 @@
  * arbitrary program sent, so a field counts only when it has the protocol's own shape.
  */
 
+import { buildSnapshotKey } from '../agentCapabilities';
 import { stripBlankEnvVars } from '../agentEnvironment';
 import { canonicalJson } from '../canonicalJson';
 import { textFingerprint } from '../dataview/textFingerprint';
@@ -128,4 +129,55 @@ export function acpLaunchId(settings: AcpLaunchSettings): string {
 		preset: settings.acpPresetId ?? '',
 	});
 	return `acp@${textFingerprint(identity)}`;
+}
+
+/** The agent fields that decide its capabilities. Every agent record has them. */
+export interface CapabilityAgent extends AcpLaunchSettings {
+	toolType: string;
+	sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: string | null } | null;
+	/** Set on an agent that another station runs. */
+	liftedTo?: unknown;
+}
+
+/** An agent, or only its provider id. An id alone can never answer more than the floor. */
+export type CapabilitySubject = string | CapabilityAgent;
+
+/** The provider id of either form. Nothing, or a record with no provider, is an unknown one. */
+export function capabilityProviderId(subject: CapabilitySubject | null | undefined): string {
+	return (typeof subject === 'string' ? subject : subject?.toolType) ?? '';
+}
+
+/**
+ * The capability snapshot key of one `acp` agent, or undefined when no snapshot on this
+ * machine can describe it: another provider, a bare provider id, an agent another
+ * station runs, or an SSH agent with no remote chosen.
+ */
+export function acpSnapshotKey(subject: CapabilitySubject | null | undefined): string | undefined {
+	if (!subject || typeof subject === 'string') return undefined;
+	if (subject.toolType !== 'acp' || subject.liftedTo) return undefined;
+	const ssh = subject.sessionSshRemoteConfig;
+	if (!ssh?.enabled) return buildSnapshotKey(acpLaunchId(subject));
+	return ssh.remoteId ? buildSnapshotKey(acpLaunchId(subject), ssh.remoteId) : undefined;
+}
+
+/** Reads one stored record by its snapshot key. */
+export type AcpRecordSource = (snapshotKey: string) => AcpCapabilityRecord | undefined;
+
+let recordSource: AcpRecordSource | undefined;
+
+/**
+ * Tell this process where its capability snapshots are: main has the snapshot manager,
+ * the renderer its mirror, the CLI the file. A process that never calls this answers
+ * with the floor.
+ */
+export function setAcpRecordSource(source: AcpRecordSource | undefined): void {
+	recordSource = source;
+}
+
+/** What this agent negotiated, or undefined when nothing is known about it. */
+export function negotiatedCapabilitiesOf(
+	subject: CapabilitySubject
+): NegotiatedAcpCapabilities | undefined {
+	const key = acpSnapshotKey(subject);
+	return key ? recordSource?.(key)?.negotiated : undefined;
 }

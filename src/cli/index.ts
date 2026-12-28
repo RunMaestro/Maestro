@@ -4,6 +4,7 @@
 
 import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
+import { installAcpRecordSource } from './services/acp-capabilities';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
 import { parseCodexCyberAccessInput } from '../shared/codexCyberAccess';
@@ -4991,6 +4992,8 @@ registerGroup(program, 'mcp', 'Model Context Protocol bridge for Maestro plugin 
 		(options) => mcpServe(options),
 	],
 });
+
+installAcpRecordSource();
 
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander

@@ -26,6 +26,7 @@ import {
 	type AgentCapabilitiesSnapshotMap,
 	type SnapshotUpdatedPayload,
 } from '../../shared/agentCapabilities';
+import type { CapabilitySubject } from '../../shared/acp/capabilities';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { GrokCommandDiscoveryResult } from '../agents/grok-skills';
 import type { CodexUsageSnapshot } from '../stores/codexUsageStore';
@@ -166,10 +167,11 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:get', agentId, sshRemoteId),
 
 		/**
-		 * Get an agent's capabilities
+		 * Get an agent's capabilities. Of an agent, pass only the fields `CapabilityAgent`
+		 * names; a bare provider id answers with the provider's static capabilities.
 		 */
-		getCapabilities: (agentId: string): Promise<AgentCapabilities> =>
-			ipcRenderer.invoke('agents:getCapabilities', agentId),
+		getCapabilities: (agent: CapabilitySubject): Promise<AgentCapabilities> =>
+			ipcRenderer.invoke('agents:getCapabilities', agent),
 
 		/**
 		 * Get capabilities for every known agent type in one round trip.

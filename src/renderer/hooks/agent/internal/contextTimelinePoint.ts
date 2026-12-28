@@ -30,7 +30,7 @@ import {
 	ensureConfiguredContextWindowCached,
 	getCachedConfiguredContextWindow,
 } from '../../../utils/contextWindowResolver';
-import { useAgentStore } from '../../../stores/agentStore';
+import { useCapabilitySnapshotStore } from '../../../stores/capabilitySnapshotStore';
 import type { ContextTimelinePointInput } from '../../../stores/contextTimelineStore';
 
 /** Token fields the gauge and the point both measure occupancy from. */
@@ -157,7 +157,7 @@ export function buildContextTimelinePoint(
 								: agentToolType && agentToolType !== 'terminal'
 									? getContextWindowForAgent(
 											agentToolType,
-											useAgentStore
+											useCapabilitySnapshotStore
 												.getState()
 												.getCapabilitySnapshot(agentToolType, sessionRemoteId),
 											// Grok's window is per account and model; elsewhere this is undefined.

@@ -1625,9 +1625,9 @@ function MaestroConsoleInner() {
 	// Studio folds the Right Bar (on enable, and in a narrow window); off = no-op.
 	useStudioLayout(encoreFeatures.studio === true);
 
-	// Get capabilities for the active session's agent type
+	// Get capabilities for the active agent
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(
-		activeSession?.toolType,
+		activeSession,
 		activeSession?.providerTranslationKnowledgeDirectory
 	);
 

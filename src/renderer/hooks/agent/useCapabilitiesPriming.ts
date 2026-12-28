@@ -14,6 +14,8 @@
  */
 
 import { useEffect } from 'react';
+import { useCapabilitySnapshotStore } from '../../stores/capabilitySnapshotStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { primeCapabilitiesCache } from './useAgentCapabilities';
 import { logger } from '../../utils/logger';
 
@@ -22,6 +24,9 @@ import { logger } from '../../utils/logger';
  *
  * Failures are logged and swallowed - priming is an optimization, and the
  * miss-aware call sites still fetch on demand.
+ *
+ * With ACP Agents on, it also mirrors main's capability snapshots, which hold what each
+ * ACP agent negotiated and arrive again whenever one changes.
  */
 export function useCapabilitiesPriming(): void {
 	useEffect(() => {
@@ -34,4 +39,9 @@ export function useCapabilitiesPriming(): void {
 			cancelled = true;
 		};
 	}, []);
+
+	const acpAgentsOn = useSettingsStore((s) => s.encoreFeatures.acpAgents);
+	useEffect(() => {
+		if (acpAgentsOn) void useCapabilitySnapshotStore.getState().loadCapabilitySnapshots();
+	}, [acpAgentsOn]);
 }

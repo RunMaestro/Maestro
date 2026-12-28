@@ -3,6 +3,7 @@ import type { TranslationPlan } from '../../../shared/maestro-lib/translation/ty
 import { getDeclaredTranslationDirection } from '../../../shared/maestro-lib/translation/support';
 import { providerOverridesFor } from '../../../shared/maestro-lib/agents/providerSwap';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { hasCapabilityCached } from '../../hooks/agent/useAgentCapabilities';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Info, Copy, Check, X, Folder } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -214,6 +215,12 @@ export function EditAgentModal({
 	const providerChanged = session ? selectedToolType !== session.toolType : false;
 	/** Live store entry for this agent; the form's session prop is an opening snapshot. */
 	const liveSession = useSessionStore(selectSessionById(session?.id ?? ''));
+	/** Two agents of one provider can differ (ACP), so ask the agent too, not only its provider. */
+	const nativeDirectoryGrants =
+		!!agent?.capabilities?.supportsAdditionalDirectories ||
+		(!!session &&
+			!providerChanged &&
+			hasCapabilityCached(session, 'supportsAdditionalDirectories'));
 	const [migrationPlan, setMigrationPlan] = useState<TranslationPlan | null>(null);
 	const [migrationError, setMigrationError] = useState('');
 	const [migrationLoading, setMigrationLoading] = useState(false);
@@ -1348,7 +1355,7 @@ export function EditAgentModal({
 					directories={additionalDirectories}
 					onChange={setAdditionalDirectories}
 					sshRemoteId={pickerRemoteId}
-					nativelyEnforced={!!agent?.capabilities?.supportsAdditionalDirectories}
+					nativelyEnforced={nativeDirectoryGrants}
 				/>
 
 				{/* New Session Message */}

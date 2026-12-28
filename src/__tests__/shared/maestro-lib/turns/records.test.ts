@@ -59,6 +59,13 @@ describe('toTurnAgent', () => {
 		});
 	});
 
+	it('carries the preset of an ACP agent only, because its capabilities are kept under it', () => {
+		expect(toTurnAgent(agent({ toolType: 'acp', acpPresetId: 'opencode' }))?.acpPresetId).toBe(
+			'opencode'
+		);
+		expect(toTurnAgent(agent({ acpPresetId: 'opencode' }))?.acpPresetId).toBeUndefined();
+	});
+
 	it('has no turn for an agent with no working directory', () => {
 		expect(toTurnAgent(agent({ cwd: '' }))).toBeUndefined();
 		expect(toTurnAgent({ id: 'a', name: 'A', toolType: 'codex' })).toBeUndefined();

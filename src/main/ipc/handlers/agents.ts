@@ -23,6 +23,7 @@ import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
+import { capabilityProviderId, type CapabilitySubject } from '../../../shared/acp/capabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { discoverCodexSkills, type CodexSkillsRemote } from '../../agents/codex-skills';
 import {
@@ -1036,12 +1037,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		})
 	);
 
-	// Get capabilities for a specific agent
+	// Get capabilities for a specific agent, or a provider's static ones for a bare id
 	ipcMain.handle(
 		'agents:getCapabilities',
-		withIpcErrorLogging(handlerOpts('getCapabilities'), async (agentId: string) => {
-			logger.debug(`Getting capabilities for agent: ${agentId}`, LOG_CONTEXT);
-			return getAgentCapabilities(agentId);
+		withIpcErrorLogging(handlerOpts('getCapabilities'), async (agent: CapabilitySubject) => {
+			logger.debug(`Getting capabilities for agent: ${capabilityProviderId(agent)}`, LOG_CONTEXT);
+			return getAgentCapabilities(agent);
 		})
 	);
 

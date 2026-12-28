@@ -32,11 +32,7 @@ import type {
 	OpenSpecCommand,
 	BmadCommand,
 } from '../types';
-import type {
-	AgentCapabilitiesSnapshot,
-	AgentCapabilitiesSnapshotMap,
-} from '../../shared/agentCapabilities';
-import { buildSnapshotKey } from '../../shared/agentCapabilities';
+import type { AgentCapabilitiesSnapshot } from '../../shared/agentCapabilities';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMessage';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
@@ -118,13 +114,6 @@ export interface AgentStoreState {
 	availableAgents: AgentConfig[];
 	/** Whether agent detection has completed at least once */
 	agentsDetected: boolean;
-	/**
-	 * Persisted capability snapshots mirrored from the main process.
-	 * Key is `agentId` (local) or `agentId:remoteUuid` (SSH).
-	 */
-	capabilitySnapshots: AgentCapabilitiesSnapshotMap;
-	/** True once `loadCapabilitySnapshots()` has fetched the initial map. */
-	capabilitySnapshotsLoaded: boolean;
 }
 
 export interface AgentStoreActions {
@@ -136,18 +125,7 @@ export interface AgentStoreActions {
 	/** Look up a cached agent config by ID */
 	getAgentConfig: (agentId: string) => AgentConfig | undefined;
 
-	// === Capability Snapshots (status + version + last probed) ===
-
-	/** Fetch all persisted snapshots from main and start the live subscription. */
-	loadCapabilitySnapshots: () => Promise<void>;
-
-	/** Look up a snapshot by agent id (and optional SSH remote uuid). */
-	getCapabilitySnapshot: (
-		agentId: string,
-		remoteId?: string
-	) => AgentCapabilitiesSnapshot | undefined;
-
-	/** Request a fresh probe for one agent. Updates flow back via the event subscription. */
+	/** Request a fresh probe for one agent. Updates flow back to `capabilitySnapshotStore`. */
 	reprobeAgent: (
 		agentId: string,
 		sshRemoteId?: string
@@ -263,12 +241,6 @@ function updateSession(sessionId: string, updater: (s: Session) => Session): voi
 // Store Implementation
 // ============================================================================
 
-/**
- * Holds the unsubscribe handle for the snapshot-updated IPC bridge so we
- * don't register multiple listeners if `loadCapabilitySnapshots()` runs
- * more than once (e.g. during hot reload).
- */
-let snapshotUnsubscribe: (() => void) | null = null;
 // Different drain callers may enter before the owner IPC acknowledges submission.
 const pendingPlainQueueDispatches = new Set<string>();
 
@@ -276,8 +248,6 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 	// --- State ---
 	availableAgents: [],
 	agentsDetected: false,
-	capabilitySnapshots: {},
-	capabilitySnapshotsLoaded: false,
 
 	// --- Actions ---
 
@@ -294,43 +264,6 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 	getAgentConfig: (agentId) => {
 		return get().availableAgents.find((a) => a.id === agentId);
-	},
-
-	loadCapabilitySnapshots: async () => {
-		// Always flip `loaded` true so the UI never gets stuck on "Loading…"
-		// when the IPC call rejects (renderer disposal, main-process crash).
-		// Errors still bubble up so Sentry / ErrorBoundary can record them.
-		try {
-			const snapshots = await window.maestro.agents.getAllSnapshots();
-			set({ capabilitySnapshots: snapshots, capabilitySnapshotsLoaded: true });
-		} catch (err) {
-			set({ capabilitySnapshotsLoaded: true });
-			throw err;
-		}
-
-		// Wire the live update subscription exactly once. Subsequent calls
-		// (e.g. across hot reloads) reuse the existing listener; calling
-		// `removeListener` from a previous closure handles renderer reloads.
-		if (snapshotUnsubscribe) {
-			snapshotUnsubscribe();
-			snapshotUnsubscribe = null;
-		}
-		snapshotUnsubscribe = window.maestro.agents.onSnapshotUpdated((payload) => {
-			const current = get().capabilitySnapshots;
-			const next = { ...current };
-			if (payload.snapshot === null) {
-				delete next[payload.key];
-			} else {
-				next[payload.key] = payload.snapshot;
-			}
-			set({ capabilitySnapshots: next });
-		});
-	},
-
-	getCapabilitySnapshot: (agentId, remoteId) => {
-		// Delegate to the shared key builder so this never drifts from the
-		// main-process snapshot store's key format.
-		return get().capabilitySnapshots[buildSnapshotKey(agentId, remoteId)];
 	},
 
 	reprobeAgent: async (agentId, sshRemoteId) => {

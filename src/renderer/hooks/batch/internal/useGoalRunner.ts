@@ -976,7 +976,7 @@ export function useGoalRunner({
 					result.success &&
 					result.agentSessionId &&
 					!stopRequestedRefs.current[sessionId] &&
-					hasCapabilityCached(session.toolType, 'supportsResume')
+					hasCapabilityCached(session, 'supportsResume')
 				) {
 					const handoffSessionId = result.agentSessionId;
 					try {
