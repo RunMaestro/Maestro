@@ -14,6 +14,8 @@
  * change the document it is measuring.
  */
 
+import { fitCanvasText } from './canvasText';
+
 /**
  * Results are cached by font + spacing + text. The call sites here measure a
  * handful of fixed strings ("MAESTRO", "OFFLINE") whenever the font settings
@@ -70,4 +72,16 @@ export function measureTextWidth(text: string, font: string, letterSpacingPx = 0
 	}
 	cache.set(key, width);
 	return width;
+}
+
+/**
+ * `text` cut to one line of `maxWidth` CSS pixels in `font`, ending in `…` when
+ * cut. For text CSS cannot ellipsize (SVG `<text>`). Returns `text` whole when
+ * no canvas is available.
+ */
+export function fitTextToWidth(text: string, font: string, maxWidth: number): string {
+	const ctx = getContext();
+	if (!ctx) return text;
+	ctx.font = font;
+	return fitCanvasText(ctx, text, maxWidth);
 }

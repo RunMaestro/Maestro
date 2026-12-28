@@ -220,6 +220,32 @@ export interface GitGraphDotInfo {
 	style: { dot: { size: number; color?: string } };
 }
 
+/** What a custom message renderer is told about the commit it is drawing. */
+export interface GitGraphMessageInfo {
+	subject: string;
+	style: { dot: { size: number }; message: { color?: string; font: string } };
+	onMessageClick: () => void;
+}
+
+// What @gitgraph/react puts around the drawing: it shifts the whole graph right
+// by one branch-label padding, and sizes the SVG to its content plus a tooltip
+// padding and a branch-label padding. Neither constant is exported.
+const GRAPH_OFFSET_X = 10;
+const GRAPH_EXTRA_WIDTH = 20;
+
+// A message keeps at least this much width. In a narrow pane with many lanes the
+// graph scrolls sideways instead of cutting every message to a few letters.
+const MIN_MESSAGE_WIDTH = 240;
+
+/**
+ * How wide a commit message may be drawn so the graph ends at the pane's edge.
+ * `messageX` is where @gitgraph placed the message, after the lanes and any
+ * branch label and tags on the same row.
+ */
+export function gitGraphMessageWidth(paneWidth: number, messageX: number): number {
+	return Math.max(MIN_MESSAGE_WIDTH, paneWidth - GRAPH_OFFSET_X - messageX - GRAPH_EXTRA_WIDTH);
+}
+
 export interface BuildGitGraphCoreOptions<TNode> {
 	template: GitGraphTemplate;
 	/**
@@ -239,6 +265,11 @@ export interface BuildGitGraphCoreOptions<TNode> {
 	 * keypress reads as broken. See `GitGraphView`.
 	 */
 	renderDot?: (commit: GitGraphDotInfo) => TNode;
+	/**
+	 * Draw a commit's message. The core carries the FULL subject and knows nothing
+	 * about the pane, so the view cuts each message to the room it has right now.
+	 */
+	renderMessage?: (commit: GitGraphMessageInfo) => TNode;
 }
 
 /**
@@ -251,7 +282,7 @@ export interface BuildGitGraphCoreOptions<TNode> {
  */
 export function buildGitGraphCore<TNode = SVGElement>(
 	nodes: GitGraphNode[],
-	{ template, onCommitClick, renderDot }: BuildGitGraphCoreOptions<TNode>
+	{ template, onCommitClick, renderDot, renderMessage }: BuildGitGraphCoreOptions<TNode>
 ): GitgraphCore<TNode> {
 	const core = new GitgraphCore<TNode>({ template });
 	const api = core.getUserApi();
@@ -273,15 +304,13 @@ export function buildGitGraphCore<TNode = SVGElement>(
 		const firstParent = node.parents[0];
 		const branch = ensureBranch(branchOfCommit.get(node.hash) ?? 'lane-0', firstParent);
 
-		const subject = node.subject || '(no message)';
-		const truncated = subject.length > 60 ? subject.slice(0, 57) + '…' : subject;
 		// Pass the full hash so @gitgraph/react's internal React keys are unique;
 		// shortHash (7 chars) can collide on busy `--all` ranges and cause React to
 		// drop duplicate children → a blank graph. displayHash:false in the template
 		// keeps the hash off the rendered label.
 		const commitOptions = {
 			hash: node.hash,
-			subject: truncated,
+			subject: node.subject || '(no message)',
 			author: node.author,
 			// The message is the biggest, most readable target for a commit, so it
 			// selects the same commit the dot does. Without this only the 5px dot is
@@ -289,6 +318,7 @@ export function buildGitGraphCore<TNode = SVGElement>(
 			onClick: onCommitClick ? () => onCommitClick(node.hash) : undefined,
 			onMessageClick: onCommitClick ? () => onCommitClick(node.hash) : undefined,
 			renderDot,
+			renderMessage,
 		};
 
 		if (node.parents.length >= 2) {

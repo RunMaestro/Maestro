@@ -4,15 +4,24 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	type ReactElement,
+	type RefObject,
 } from 'react';
 import { Gitgraph } from '@gitgraph/react';
 import type { Theme } from '../types';
 import type { GitGraphNode } from '../services/git';
+import { useElementWidth } from '../hooks/ui/useElementWidth';
 import { useStableCallback } from '../hooks/utils/useStableCallback';
-import { buildGitGraphCore, buildGitGraphTemplate } from '../utils/gitGraphLayout';
+import { fitTextToWidth } from '../utils/measureTextWidth';
+import {
+	buildGitGraphCore,
+	buildGitGraphTemplate,
+	gitGraphMessageWidth,
+	type GitGraphMessageInfo,
+} from '../utils/gitGraphLayout';
 
 // `@gitgraph/react`'s public Gitgraph component is parameterised on
 // `ReactElement<SVGElement>` (its internal `ReactSvgElement`). The library
@@ -95,6 +104,64 @@ const GitGraphDot = memo(function GitGraphDot({
 	);
 });
 
+/**
+ * One commit message, cut to the room between its start and the pane's edge.
+ *
+ * The text is written in a layout effect, not rendered. @gitgraph places the
+ * message in its own layout effect, so the start is known only afterwards, and
+ * it sizes the SVG from the drawn text in the `componentDidUpdate` of the same
+ * commit, which a second render would miss. The effect runs on every render,
+ * because the placement arrives as one, and returns early when nothing moved.
+ */
+function GitGraphMessage({
+	commit,
+	paneWidthRef,
+}: {
+	commit: GitGraphMessageInfo;
+	paneWidthRef: RefObject<number>;
+}) {
+	const textRef = useRef<SVGTextElement>(null);
+	// React types every `<title>` as the HTML one.
+	const titleRef = useRef<HTMLTitleElement>(null);
+	const drawnRef = useRef('');
+	const { subject } = commit;
+	const { color, font } = commit.style.message;
+
+	useLayoutEffect(() => {
+		const text = textRef.current;
+		if (!text) return;
+		// @gitgraph wraps the message in `<g transform="translate(messageX, 0)">`.
+		// Reading the attribute, unlike measuring the box, forces no layout.
+		const placement = text.closest('g[transform]')?.getAttribute('transform') ?? '';
+		const messageX = parseFloat(placement.replace('translate(', '')) || 0;
+		const paneWidth = paneWidthRef.current ?? 0;
+		const width = paneWidth > 0 ? gitGraphMessageWidth(paneWidth, messageX) : 0;
+
+		const key = `${width}|${font}|${subject}`;
+		if (drawnRef.current === key) return;
+		drawnRef.current = key;
+
+		const fitted = width > 0 ? fitTextToWidth(subject, font, width) : subject;
+		text.textContent = fitted;
+		// Hovering a cut message shows the whole subject.
+		if (titleRef.current) titleRef.current.textContent = fitted === subject ? '' : subject;
+	});
+
+	return (
+		<g onClick={commit.onMessageClick}>
+			<title ref={titleRef} />
+			{/* Level with the middle of the dot, as @gitgraph draws its own messages. */}
+			<text
+				ref={textRef}
+				y={commit.style.dot.size}
+				alignmentBaseline="central"
+				fill={color}
+				style={{ font }}
+			/>
+		</g>
+	);
+}
+
 interface GitGraphViewProps {
 	nodes: GitGraphNode[];
 	theme: Theme;
@@ -110,6 +177,14 @@ export const GitGraphView = memo(function GitGraphView({
 }: GitGraphViewProps) {
 	const template = useMemo(() => buildGitGraphTemplate(theme), [theme]);
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const contentRef = useRef<HTMLDivElement>(null);
+	const gitgraphRef = useRef<Gitgraph>(null);
+
+	// The room for the graph: the scroll container without padding or scrollbar.
+	// It reaches the messages through a ref, not the core, for the same reason the
+	// selection does: a rebuilt core loses the scroll position.
+	const paneWidth = useElementWidth(contentRef);
+	const paneWidthRef = useRef(0);
 
 	// Identity-stable so a fresh parent render cannot invalidate the core below.
 	const handleCommitClick = useStableCallback((hash: string) => onCommitClick?.(hash));
@@ -147,6 +222,7 @@ export const GitGraphView = memo(function GitGraphView({
 						color={commit.style.dot.color ?? theme.colors.accent}
 					/>
 				),
+				renderMessage: (commit) => <GitGraphMessage commit={commit} paneWidthRef={paneWidthRef} />,
 			}),
 		[nodes, template, handleCommitClick, theme.colors.accent]
 	);
@@ -164,6 +240,15 @@ export const GitGraphView = memo(function GitGraphView({
 		const last = commits[commits.length - 1]?.hash ?? '';
 		return `${theme.name}:${commits.length}:${first}:${last}`;
 	}, [gitgraph, theme.name]);
+
+	// Collapsing the details or resizing the window changes the room, so draw the
+	// messages again. An update of `<Gitgraph>` itself is what also makes it size
+	// the SVG to the new text.
+	useLayoutEffect(() => {
+		if (paneWidth === 0) return;
+		paneWidthRef.current = paneWidth;
+		gitgraphRef.current?.forceUpdate();
+	}, [paneWidth]);
 
 	// Keep the selected commit on screen. Arrow keys can walk a 200-commit graph
 	// well past the viewport in either axis, and a selection the user cannot see
@@ -216,9 +301,11 @@ export const GitGraphView = memo(function GitGraphView({
 
 	return (
 		<div ref={scrollRef} className="overflow-auto h-full p-2">
-			<GitGraphSelectionContext.Provider value={selection}>
-				<Gitgraph key={graphKey} graph={gitgraph} />
-			</GitGraphSelectionContext.Provider>
+			<div ref={contentRef}>
+				<GitGraphSelectionContext.Provider value={selection}>
+					<Gitgraph ref={gitgraphRef} key={graphKey} graph={gitgraph} />
+				</GitGraphSelectionContext.Provider>
+			</div>
 		</div>
 	);
 });
