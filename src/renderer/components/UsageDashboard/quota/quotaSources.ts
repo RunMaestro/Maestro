@@ -86,7 +86,7 @@ export function quotaSourceLabel(toolType: QuotaProviderId): string {
 	return QUOTA_SOURCES.find((source) => source.toolType === toolType)?.label ?? toolType;
 }
 
-/** Whether any source has a reading, which is what makes the Provider Usage tab exist. */
+/** Whether any source has a reading, which is what makes the Providers tab exist. */
 export function hasAnyQuotaDetails(): boolean {
 	return QUOTA_SOURCES.some((source) => source.hasDetails());
 }

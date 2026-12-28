@@ -402,9 +402,9 @@ describe('uiSurfaceRefusal', () => {
 		expect(uiSurfaceRefusal(dashboard, cueTab, { ...flags, maestroCue: true })).toBeNull();
 	});
 
-	it('opens Provider Usage for the per-provider tab ids it replaced', () => {
+	it('opens Providers for its old label and the per-provider tab ids it replaced', () => {
 		const dashboard = resolveUiSurface('usage-dashboard')!;
-		for (const old of ['anthropic-usage', 'codex-usage', 'antigravity-usage']) {
+		for (const old of ['Provider Usage', 'anthropic-usage', 'codex-usage', 'antigravity-usage']) {
 			expect(resolveUiSurfaceTab(dashboard, old)?.id).toBe('provider-usage');
 		}
 	});

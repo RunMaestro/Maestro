@@ -1,5 +1,5 @@
 /**
- * CodexPlanUsage - the OpenAI group of the Provider Usage tab: ChatGPT/Codex plan quota per account.
+ * CodexPlanUsage - the OpenAI group of the Providers tab: ChatGPT/Codex plan quota per account.
  *
  * One row per `CODEX_HOME` account, with a bar for the session window, the
  * weekly window, and any extra named limit the endpoint reports. The panel is

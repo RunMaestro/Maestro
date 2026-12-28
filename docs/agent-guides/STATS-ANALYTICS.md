@@ -993,5 +993,5 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The bars of a `<DayBarTimeline>`:** `buildDayBars()` in `src/renderer/components/UsageDashboard/dayBars.ts`
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
-- **The providers with a readable plan quota (Provider Usage groups):** `QUOTA_SOURCES`, `useAvailableQuotaSources()`, `quotaSourceLabel()` in `src/renderer/components/UsageDashboard/quota/quotaSources.ts`
+- **The providers with a readable plan quota (Providers tab groups):** `QUOTA_SOURCES`, `useAvailableQuotaSources()`, `quotaSourceLabel()` in `src/renderer/components/UsageDashboard/quota/quotaSources.ts`
 - **Which tabs the Usage Dashboard offers right now:** `isUsageDashboardTabAvailable()`, `buildUsageDashboardTabs()`, `loadUsageDashboardTabData()` in `src/renderer/components/UsageDashboard/availableTabs.ts`

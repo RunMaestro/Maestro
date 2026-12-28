@@ -254,7 +254,7 @@ export interface AgentCountStats extends AgentCountTimeline {
 }
 
 // ============================================================================
-// Plan usage (the Provider Usage tab)
+// Plan usage (the Providers tab)
 // ============================================================================
 
 export type PlanUsageProvider = 'claude-code' | 'codex' | 'antigravity';

@@ -475,7 +475,7 @@ describe('openUiSurface - usage dashboard tabs', () => {
 		expect(useUIStore.getState().usageDashboardViewMode).toBe('cue');
 	});
 
-	it('loads the saved plan readings before it decides the Provider Usage tab is missing', async () => {
+	it('loads the saved plan readings before it decides the Providers tab is missing', async () => {
 		const load = vi.fn(async () => {});
 		useClaudeUsageStore.setState({ refresh: load });
 		const result = await openUiSurfaceAndConfirm({

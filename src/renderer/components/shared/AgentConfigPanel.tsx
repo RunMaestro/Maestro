@@ -1361,7 +1361,7 @@ export function AgentConfigPanel({
 					<p className="text-xs opacity-50 mt-2">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
-						would take effect. Manage them under Usage Dashboard - Provider Usage.
+						would take effect. Manage them under Usage Dashboard - Providers.
 					</p>
 				</div>
 			)}

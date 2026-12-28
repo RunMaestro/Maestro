@@ -4,7 +4,7 @@
  *
  * Both processes need the same answer:
  *   - The renderer's Usage Dashboard uses it to decide which groups the
- *     "Provider Usage" tab has, and whether that tab exists at all.
+ *     "Providers" tab has, and whether that tab exists at all.
  *   - The main-process usage warm-up uses it to decide whether a provider still
  *     needs a sampling pass on boot, so the tab is already populated the
  *     first time the dashboard opens.

@@ -141,7 +141,7 @@ export function UsageDashboardModal({
 	});
 	const [detailSession, setDetailSession] = useState<Session | null>(null);
 	// Provider-profile filter for the Agents grid. Owned here (rather than
-	// inside the grid) so the Provider Usage "N agents" chips can select an account
+	// inside the grid) so the Providers "N agents" chips can select an account
 	// and send the user to the grid already narrowed to it.
 	const [agentProfileFilter, setAgentProfileFilter] = useState<string>(ALL_PROFILES_VALUE);
 	// Groups come straight from the store rather than a prop: the dashboard is
@@ -165,7 +165,7 @@ export function UsageDashboardModal({
 		);
 	}, [detailGroupId, groups, sessions, data]);
 
-	// Clicking an account's "N agents" chip on Provider Usage answers the question
+	// Clicking an account's "N agents" chip on Providers answers the question
 	// the chip raises - WHICH agents? - by opening the Agents grid narrowed to
 	// that account. The tab switch is the point here, unlike the group tiles
 	// below: the chip has no detail view of its own to open instead.

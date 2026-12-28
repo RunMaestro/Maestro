@@ -40,12 +40,12 @@ The dashboard opens on the tab you last viewed, and on your default time range. 
 
 **Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Models**, **Activity**, **Refusals**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
 
-| Tab                | Appears when                                                                   |
-| ------------------ | ------------------------------------------------------------------------------ |
-| **Cue**            | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats                |
-| **Provider Usage** | at least one Claude, Codex, or Antigravity account has reported its plan quota |
+| Tab           | Appears when                                                                   |
+| ------------- | ------------------------------------------------------------------------------ |
+| **Cue**       | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats                |
+| **Providers** | at least one Claude, Codex, or Antigravity account has reported its plan quota |
 
-**Provider Usage** reads what each provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
+**Providers** reads what each provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
 
 When the selected range has no recorded queries, only **Overview** and **Activity** show the "No usage data yet" message. The other tabs read other data (the live agent list, Auto Run records, Cue runs, transcripts, or plan quota), so they still show their content.
 
@@ -141,7 +141,7 @@ When a filter is set and the sort is Name, the best match goes first. Other sort
 
 **Provider accounts:** When your agents use more than one provider account, an **All providers** dropdown appears beside the filter box. It lists each account with the number of agents that use it (`Claude Code - smash (7)`, `Codex - Default account (3)`, `OpenCode (2)`). Select one to show only those agents. Every card also shows its account name as a badge. An agent that uses a plain `~/.claude` or `~/.codex` shows the provider instead (`Claude Code default`, `Codex default`), so the badges on a Claude card and a Codex card do not look the same. An account is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that the agent runs against. Providers that keep one credential store show as one entry named after the provider. An agent that runs over SSH is filed under a separate account for its host (`smash @ myhost`), because the directory on that host holds the host's own login.
 
-The **N agents** chip on each row of the Provider Usage tab opens this tab, filtered to that account. That chip counts only local agents.
+The **N agents** chip on each row of the Providers tab opens this tab, filtered to that account. That chip counts only local agents.
 
 **Tile size:** `+` and `-` change the size of the cards, and `0` sets the default size. The buttons beside the **Sort by** control do the same. A wider card shows more of a long agent name. A narrower card fits more agents on the screen. Maestro remembers the size. The Groups tab has its own separate size.
 
@@ -371,6 +371,78 @@ maestro-cli stats models --range all --json
 
 See [CLI Reference](./cli-reference#maestro-cli-stats-models) and [Local Models](./local-models) for setting up the sources that fill this tab.
 
+### Providers
+
+How much of each plan you have used, for every provider that reports it. The tab has one group for each source, in alphabetical order: **Anthropic** (Claude), **Antigravity**, and **OpenAI** (Codex). A source with nothing to report has no group.
+
+With two or more sources, a strip across the top has one cell for each: its accounts, its agents, its fullest quota window (**peak**), and how many accounts need a login. Click a cell to go to that group. **Refresh all**, at the end of the strip, reads every source again. Each group also has its own **Refresh** button and its own automatic refresh interval.
+
+#### Anthropic
+
+One row for each Claude account (`CLAUDE_CONFIG_DIR`), with a bar for each quota window: **Session window** (when Claude reports one), **Week (all models)**, and the weekly window for the model tier that Claude meters separately (for example, **Week (Opus)**). Each bar shows when the window resets. Accounts that log in to the same Anthropic account share one quota, and a chip says so.
+
+Maestro reads these numbers from Anthropic with the sign-in that Claude Code stored for the account, which takes less than a second. When it cannot (the account uses an API key or an environment token, or its sign-in has expired), it starts Claude Code in the background and reads its `/usage` screen instead. Maestro never renews a sign-in itself: that would sign Claude Code out of the account.
+
+#### Antigravity
+
+One row for the Antigravity login on this computer, with two bars for each model group that Google meters separately: **Gemini (5h)** and **Gemini (weekly)**, then **Claude and GPT (5h)** and **Claude and GPT (weekly)**. Each bar shows how much of the window you have used and when it resets. A window that no request has started shows **not started**.
+
+Maestro reads these numbers from the Antigravity CLI (`agy usage`), which spends no quota. It needs `agy` 1.5.28 or newer. Antigravity keeps one login per computer, so this group never shows more than one account.
+
+#### OpenAI
+
+One row for each Codex account (`CODEX_HOME`), with its plan badge, its email, and a bar for each quota window: **Session (5h)**, **Weekly**, and any per-model limits that the account reports. Each bar shows when the window resets.
+
+A signed-in account also shows an **Available credits** line: the extra ChatGPT/Codex usage credits the account reports. It reads **Unlimited** for an account with no cap, and **Not available** when the account does not report a balance. These credits are separate from the reset credits below and from OpenAI API funds.
+
+#### Common controls
+
+Every group works the same way:
+
+- **Refresh** reads that source's quota again. `Cmd+R` / `Ctrl+R` reads every source while the tab is open. A dropdown beside the button sets an automatic refresh interval for that source.
+- A window whose reset time has passed shows 0% with **reset, awaiting sample** until the next refresh reads it.
+- The **N agents** chip shows how many local agents use the account. Click it to open the Agents tab, filtered to that account. Agents that run over SSH are not counted, because on the remote host that directory holds the host's own login.
+- Antigravity agents are one entry in the Agents tab, so there the chip opens all of them, SSH agents included.
+- A row that the last refresh could not update shows a **stale** chip with the time its bars were read.
+- A logged-out account shows a **Log in** button instead of bars.
+- You can hide an account. **Show all** brings hidden accounts back.
+
+An account keeps its row after you move every agent off it, which is what you usually do when that plan reaches its limit. The row keeps the last reading, marked **stale**, so you can watch for the reset without an agent on that account. Maestro remembers an account because it sampled it for a real agent, and it removes the row only when the account directory is gone from disk.
+
+#### Usage resets
+
+OpenAI sometimes gives Codex accounts **reset credits**. When you redeem a credit, the account's used windows open again at once, instead of at their reset time. Codex shows this only in its own terminal UI, so Maestro shows it here: an account with credits has a **Usage resets** block under its bars, which lists each credit with its expiry date and a **Reset now** button.
+
+Maestro always asks before it redeems a credit, because credits are limited, expire (usually about a month after they are given), and cannot be refunded. Maestro spends the credit that expires first, so no credit expires while others wait. Then it reads your usage again, so the bars show the open windows.
+
+<Warning>
+A reset credit opens again only the windows that are used now. If you redeem one while your windows are almost empty, the credit is spent and resets nothing. Maestro reads this from the account (the header says `2 available · 0 would take effect now`) and says so in the confirmation, but it does not stop you: they are your credits.
+</Warning>
+
+An account with no credits shows no block.
+
+Anthropic also gives some Claude plans **limit resets** (for example, one full reset a month). When Anthropic reports them for an account, the Anthropic group shows the same **Usage resets** block: each reset with what it clears (the session limit, the weekly limit, or all limits), when it lapses, and a **Reset now** button. A reset that Anthropic accepts only while the account is at a limit has its button turned off until then, and its tooltip says why. The same rules apply: Maestro asks first, warns when the reset would clear nothing, and reads your usage again after the reset.
+
+#### Automatic resets
+
+An agent can redeem a credit by itself when it reaches a limit. The toggle is in the agent's **Codex Settings**, under Reasoning Effort, in the New Agent and Edit Agent dialogs:
+
+**Redeem a reset credit when this agent hits its usage limit** - off by default.
+
+When it is on, an agent that stops at a plan quota limit spends one credit, and its usual auto-retry continues the work when the window is open. Every automatic redemption shows a notification that names the agent and how many windows opened.
+
+The automatic reset is more careful than the button:
+
+| It runs only when                               | Because                                                                         |
+| ----------------------------------------------- | ------------------------------------------------------------------------------- |
+| The agent runs on Codex and the toggle is on    | No other provider has reset credits, and the default is off                     |
+| The stop is a real plan quota limit             | A reset cannot fix a crash or an authentication failure                         |
+| The account confirms that the reset would apply | It does not spend a credit that would reset nothing, or when it cannot tell     |
+| It has not already reset for this outage        | One limit must not use up all your credits, one error at a time                 |
+| The agent runs locally                          | Over SSH, the credits read here belong to this computer, not to the remote host |
+
+Turn it off and the **Reset now** button still works the same way.
+
 ### Activity
 
 The Activity tab shows when and how you work over time.
@@ -495,78 +567,6 @@ How much of the keyboard you use. The tab labels which figures follow the range 
 
 The mastery figure counts only shortcuts that have a key bound to them. An action with no key assigned cannot be pressed, so it is not in the total and not in the unused list. The same numbers drive the mastery bar in the keyboard shortcuts help, so the two always agree.
 
-### Provider Usage
-
-How much of each plan you have used, for every provider that reports it. The tab has one group for each source, in alphabetical order: **Anthropic** (Claude), **Antigravity**, and **OpenAI** (Codex). A source with nothing to report has no group.
-
-With two or more sources, a strip across the top has one cell for each: its accounts, its agents, its fullest quota window (**peak**), and how many accounts need a login. Click a cell to go to that group. **Refresh all**, at the end of the strip, reads every source again. Each group also has its own **Refresh** button and its own automatic refresh interval.
-
-#### Anthropic
-
-One row for each Claude account (`CLAUDE_CONFIG_DIR`), with a bar for each quota window: **Session window** (when Claude reports one), **Week (all models)**, and the weekly window for the model tier that Claude meters separately (for example, **Week (Opus)**). Each bar shows when the window resets. Accounts that log in to the same Anthropic account share one quota, and a chip says so.
-
-Maestro reads these numbers from Anthropic with the sign-in that Claude Code stored for the account, which takes less than a second. When it cannot (the account uses an API key or an environment token, or its sign-in has expired), it starts Claude Code in the background and reads its `/usage` screen instead. Maestro never renews a sign-in itself: that would sign Claude Code out of the account.
-
-#### Antigravity
-
-One row for the Antigravity login on this computer, with two bars for each model group that Google meters separately: **Gemini (5h)** and **Gemini (weekly)**, then **Claude and GPT (5h)** and **Claude and GPT (weekly)**. Each bar shows how much of the window you have used and when it resets. A window that no request has started shows **not started**.
-
-Maestro reads these numbers from the Antigravity CLI (`agy usage`), which spends no quota. It needs `agy` 1.5.28 or newer. Antigravity keeps one login per computer, so this group never shows more than one account.
-
-#### OpenAI
-
-One row for each Codex account (`CODEX_HOME`), with its plan badge, its email, and a bar for each quota window: **Session (5h)**, **Weekly**, and any per-model limits that the account reports. Each bar shows when the window resets.
-
-A signed-in account also shows an **Available credits** line: the extra ChatGPT/Codex usage credits the account reports. It reads **Unlimited** for an account with no cap, and **Not available** when the account does not report a balance. These credits are separate from the reset credits below and from OpenAI API funds.
-
-#### Common controls
-
-Every group works the same way:
-
-- **Refresh** reads that source's quota again. `Cmd+R` / `Ctrl+R` reads every source while the tab is open. A dropdown beside the button sets an automatic refresh interval for that source.
-- A window whose reset time has passed shows 0% with **reset, awaiting sample** until the next refresh reads it.
-- The **N agents** chip shows how many local agents use the account. Click it to open the Agents tab, filtered to that account. Agents that run over SSH are not counted, because on the remote host that directory holds the host's own login.
-- Antigravity agents are one entry in the Agents tab, so there the chip opens all of them, SSH agents included.
-- A row that the last refresh could not update shows a **stale** chip with the time its bars were read.
-- A logged-out account shows a **Log in** button instead of bars.
-- You can hide an account. **Show all** brings hidden accounts back.
-
-An account keeps its row after you move every agent off it, which is what you usually do when that plan reaches its limit. The row keeps the last reading, marked **stale**, so you can watch for the reset without an agent on that account. Maestro remembers an account because it sampled it for a real agent, and it removes the row only when the account directory is gone from disk.
-
-#### Usage resets
-
-OpenAI sometimes gives Codex accounts **reset credits**. When you redeem a credit, the account's used windows open again at once, instead of at their reset time. Codex shows this only in its own terminal UI, so Maestro shows it here: an account with credits has a **Usage resets** block under its bars, which lists each credit with its expiry date and a **Reset now** button.
-
-Maestro always asks before it redeems a credit, because credits are limited, expire (usually about a month after they are given), and cannot be refunded. Maestro spends the credit that expires first, so no credit expires while others wait. Then it reads your usage again, so the bars show the open windows.
-
-<Warning>
-A reset credit opens again only the windows that are used now. If you redeem one while your windows are almost empty, the credit is spent and resets nothing. Maestro reads this from the account (the header says `2 available · 0 would take effect now`) and says so in the confirmation, but it does not stop you: they are your credits.
-</Warning>
-
-An account with no credits shows no block.
-
-Anthropic also gives some Claude plans **limit resets** (for example, one full reset a month). When Anthropic reports them for an account, the Anthropic group shows the same **Usage resets** block: each reset with what it clears (the session limit, the weekly limit, or all limits), when it lapses, and a **Reset now** button. A reset that Anthropic accepts only while the account is at a limit has its button turned off until then, and its tooltip says why. The same rules apply: Maestro asks first, warns when the reset would clear nothing, and reads your usage again after the reset.
-
-#### Automatic resets
-
-An agent can redeem a credit by itself when it reaches a limit. The toggle is in the agent's **Codex Settings**, under Reasoning Effort, in the New Agent and Edit Agent dialogs:
-
-**Redeem a reset credit when this agent hits its usage limit** - off by default.
-
-When it is on, an agent that stops at a plan quota limit spends one credit, and its usual auto-retry continues the work when the window is open. Every automatic redemption shows a notification that names the agent and how many windows opened.
-
-The automatic reset is more careful than the button:
-
-| It runs only when                               | Because                                                                         |
-| ----------------------------------------------- | ------------------------------------------------------------------------------- |
-| The agent runs on Codex and the toggle is on    | No other provider has reset credits, and the default is off                     |
-| The stop is a real plan quota limit             | A reset cannot fix a crash or an authentication failure                         |
-| The account confirms that the reset would apply | It does not spend a credit that would reset nothing, or when it cannot tell     |
-| It has not already reset for this outage        | One limit must not use up all your credits, one error at a time                 |
-| The agent runs locally                          | Over SSH, the credits read here belong to this computer, not to the remote host |
-
-Turn it off and the **Reset now** button still works the same way.
-
 ## Time Range
 
 Use the time range dropdown at the top of the dashboard to select the period that the tabs show:
@@ -598,7 +598,7 @@ The dashboard opens on your default range each time. To change the default, open
 | `Up` or `Shift+Tab`                | Previous section (or back to the tab strip from the first section), while a section has focus |
 | `Home` / `End`                     | First or last section, while a section has focus                                              |
 | `+` / `-` / `0`                    | Bigger, smaller, or default tile size on the Agents and Groups tabs                           |
-| `Cmd+R` / `Ctrl+R`                 | Refresh every source on the Provider Usage tab                                                |
+| `Cmd+R` / `Ctrl+R`                 | Refresh every source on the Providers tab                                                     |
 | `Esc`                              | Clear the Agents filter, close the open detail view, or close the dashboard                   |
 
 The section keys work only when the section itself has focus. When a control inside a section has focus (a toggle, a sortable header, a chart), the keys belong to that control: `Tab` moves through the section's controls, and the arrow keys move inside the Activity Strip and the Activity Heatmap.

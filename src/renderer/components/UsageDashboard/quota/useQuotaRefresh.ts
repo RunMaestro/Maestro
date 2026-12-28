@@ -36,7 +36,7 @@ export interface UseQuotaRefreshActionOptions {
 	 * Claim Cmd/Ctrl+R for this Refresh while it is mounted.
 	 *
 	 * Off by default: only one mounted Refresh may answer the chord. The
-	 * Provider Usage tab gives it to "Refresh all", or to the one group's own
+	 * Providers tab gives it to "Refresh all", or to the one group's own
 	 * button when there is only one group.
 	 */
 	refreshHotkey?: boolean;

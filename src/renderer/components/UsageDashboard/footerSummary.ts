@@ -315,13 +315,13 @@ export function quotaNeedsLoginText({
 	return needsLogin > 0 ? count(needsLogin, 'needs login', 'need login') : null;
 }
 
-/** What one source's cell in the Provider Usage strip says under its name. */
+/** What one source's cell in the Providers strip says under its name. */
 export function quotaSourceSizeText(input: Pick<QuotaTotals, 'accounts' | 'agents'>): string {
 	return [count(input.accounts, 'account'), count(input.agents, 'agent')].join(SEP);
 }
 
 /**
- * Provider Usage: how many accounts feed this surface, how many are locked out,
+ * Providers: how many accounts feed this surface, how many are locked out,
  * and how close the tightest window is to its wall.
  * The peak is across accounts on purpose - one account at 96% is the fact that
  * matters, and an average would hide it behind three idle ones.

@@ -980,7 +980,7 @@ function planAccountLines(account: PlanUsageAccount): string[] {
 }
 
 /**
- * `maestro-cli stats-plan-usage` - the Provider Usage tab: the last sampled plan quota per account. Reads the cached snapshots; it does
+ * `maestro-cli stats-plan-usage` - the Providers tab: the last sampled plan quota per account. Reads the cached snapshots; it does
  * not re-sample.
  */
 export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {

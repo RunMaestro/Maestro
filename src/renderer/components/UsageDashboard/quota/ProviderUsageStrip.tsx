@@ -1,5 +1,5 @@
 /**
- * The strip across the top of the Provider Usage tab: one cell per source with
+ * The strip across the top of the Providers tab: one cell per source with
  * a plan quota, then "Refresh all". It shows which source is close to a limit
  * or locked out before the user scrolls, and a click goes to that group.
  */

@@ -27,7 +27,7 @@ interface ProviderUsageViewProps {
 	onShowAccountAgents?: (toolType: string, accountKey: string) => void;
 }
 
-/** The Provider Usage tab: every source with a plan quota, one group each, A to Z. */
+/** The Providers tab: every source with a plan quota, one group each, A to Z. */
 export function ProviderUsageView({ theme, onShowAccountAgents }: ProviderUsageViewProps) {
 	const sources = useAvailableQuotaSources();
 	const { navigateToSection } = useContext(DashboardSectionNavContext);

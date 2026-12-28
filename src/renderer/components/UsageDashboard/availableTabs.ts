@@ -25,12 +25,12 @@ export function buildUsageDashboardTabs({
 	const tabs: UsageDashboardTab[] = [];
 	for (const tab of BASE_VIEW_MODE_TABS) {
 		tabs.push(tab);
+		if (tab.value === 'models' && hasProviderUsage) {
+			tabs.push({ value: 'provider-usage', label: 'Providers' });
+		}
 		if (tab.value === 'autorun' && cueTabEnabled) {
 			tabs.push({ value: 'cue', label: 'Cue' });
 		}
-	}
-	if (hasProviderUsage) {
-		tabs.push({ value: 'provider-usage', label: 'Provider Usage' });
 	}
 	return tabs;
 }
@@ -45,7 +45,7 @@ export function isUsageDashboardTabAvailable(mode: UsageDashboardViewMode): bool
 }
 
 /**
- * Load the saved plan readings the Provider Usage tab depends on. The stores fill on
+ * Load the saved plan readings the Providers tab depends on. The stores fill on
  * demand, so before the first load a tab with readings on disk looks absent.
  */
 export async function loadUsageDashboardTabData(mode: UsageDashboardViewMode): Promise<void> {
