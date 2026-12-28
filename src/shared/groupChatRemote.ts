@@ -10,10 +10,12 @@ import {
 	type GroupChatMessage,
 	type GroupChatQueueState,
 	type GroupChatState,
+	type ModeratorConfig,
 	extractAllMentions,
 	mentionMatches,
 	normalizeMentionName,
 } from './group-chat-types';
+import { isNativeOnlyProvider } from './maestro-lib/providers/native-control';
 
 /** One transcript line as the bridge reports it. */
 export interface RemoteGroupChatMessage {
@@ -123,10 +125,23 @@ export interface GroupChatStartAgent {
 	id: string;
 	name: string;
 	toolType: string;
+	customPath?: string;
+	customArgs?: string;
+	customEnvVars?: Record<string, string>;
+	customModel?: string;
+	sessionSshRemoteConfig?: { enabled?: boolean };
+	/** Set for an agent that lives on another machine. */
+	liftedTo?: unknown;
 }
 
 export type GroupChatStartPlan =
-	| { ok: true; participants: GroupChatStartAgent[]; moderatorProvider: string }
+	| {
+			ok: true;
+			participants: GroupChatStartAgent[];
+			moderatorProvider: string;
+			/** The launch of a moderator whose provider has no program of its own. Holds secrets. */
+			moderatorConfig?: ModeratorConfig;
+	  }
 	| { ok: false; error: string };
 
 /**
@@ -168,9 +183,33 @@ export function planGroupChatStart(
 		participants.push(agent);
 	}
 	if (participants.length === 0) return { ok: false, error: 'At least 1 participant is required' };
+	const provider = moderatorProvider || participants[0].toolType;
+	const moderatorConfig = launchFromParticipant(provider, participants);
 	return {
 		ok: true,
 		participants,
-		moderatorProvider: moderatorProvider || participants[0].toolType,
+		moderatorProvider: provider,
+		...(moderatorConfig ? { moderatorConfig } : {}),
 	};
+}
+
+/**
+ * A provider with no program of its own moderates with the command of the first participant that
+ * runs it on this machine. With no such participant the room is refused when it is created.
+ */
+function launchFromParticipant(
+	provider: string,
+	participants: readonly GroupChatStartAgent[]
+): ModeratorConfig | undefined {
+	if (!isNativeOnlyProvider(provider)) return undefined;
+	const source = participants.find(
+		(agent) =>
+			agent.toolType === provider &&
+			agent.customPath?.trim() &&
+			!agent.sessionSshRemoteConfig?.enabled &&
+			!agent.liftedTo
+	);
+	if (!source) return undefined;
+	const { customPath, customArgs, customEnvVars, customModel } = source;
+	return { customPath, customArgs, customEnvVars, customModel };
 }

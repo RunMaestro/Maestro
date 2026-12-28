@@ -114,12 +114,14 @@ The next turn of the same process that is not Read-Only goes back to the earlier
 
 `planAcpBackgroundTurn()` in `src/main/agents/acp-background-turn.ts` plans every `acp` turn outside a chat: context grooming, tab names, AI commands, Director's Notes, group chat and consults. `process:spawn` uses `acpTurnFields()` from the same file for its own turns (chat, Auto Run, synopsis, wizards). Each background turn starts a new process and a new ACP session, and the process stops when the turn ends, times out or is cancelled. It never opens the session of a chat, and it gets no MCP servers.
 
+A turn whose audience is not `user` fails (exit code 1 and an `agent-error`) when the agent ends it early: a token or request limit, a refusal, or a stop reason that Maestro does not know. In a chat the same end is a notice. A Cue run uses `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`, which starts the process through the `ProcessManager` and waits for its end. The headless Cue engine and `maestro-cli` have no `ProcessManager`, so they refuse an `acp` agent.
+
 `ProcessConfig.acpTurnAudience` says who the turn runs for:
 
 | Audience     | Turns                                                                             | Permission requests  | Read-Only with no known mode                    |
 | ------------ | --------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------- |
 | `user`       | A chat turn                                                                       | See the table above  | The turn ends, and the prompt is not sent       |
-| `background` | Auto Run, synopsis, group chat participants, consults                             | As if nobody watches | The turn ends, and the prompt is not sent       |
+| `background` | Auto Run, Cue, synopsis, group chat participants, consults                        | As if nobody watches | The turn ends, and the prompt is not sent       |
 | `maestro`    | Grooming, tab names, AI commands, Director's Notes, group chat moderator, wizards | As if nobody watches | The turn goes on. Every request is still denied |
 
 - **The exception for `maestro` is narrow.** It holds only when no read-only mode is known (`read-only-unknown`). An agent that offers the mode and does not enter it ends the turn (`read-only-unavailable`). An agent that acts without asking is not stopped, so read the exception as best effort.

@@ -86,7 +86,7 @@ export async function startRemoteGroupChat(
 	const sessions = useSessionStore.getState().sessions;
 	const plan = planGroupChatStart(participantIds, sessions, options.moderatorAgentId);
 	if (!plan.ok) return { error: plan.error };
-	const { participants, moderatorProvider: moderatorAgentId } = plan;
+	const { participants, moderatorProvider: moderatorAgentId, moderatorConfig } = plan;
 
 	let chat;
 	try {
@@ -95,7 +95,7 @@ export async function startRemoteGroupChat(
 			moderatorAgentId,
 			options.moderatorSshRemoteId
 				? { sshRemoteConfig: { enabled: true, remoteId: options.moderatorSshRemoteId } }
-				: undefined
+				: moderatorConfig
 		);
 	} catch (err) {
 		return { error: ipcErrorMessage(err) };

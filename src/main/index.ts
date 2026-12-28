@@ -2066,6 +2066,11 @@ app
 				onLog: cueRunLog,
 				getConductorProfile: () => (store.get('conductorProfile', '') as string) || undefined,
 				getEncoreFeatures: () => store.get('encoreFeatures'),
+				runAcpTurn: async (run) => {
+					if (!processManager) throw new Error('The process manager is not ready.');
+					const { runAcpBackgroundTurn } = await import('./agents/acp-background-run');
+					return runAcpBackgroundTurn(processManager, run);
+				},
 				onNotify: (params) => executeCueNotify({ ...params, mainWindow }),
 				onCliTabFallback: ({ subscriptionName, agentId, newTabId }) => {
 					emitCueNotifyToast(mainWindow, {

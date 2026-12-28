@@ -378,7 +378,7 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 			this.forwardLines(translator.begin(sessionId).lines);
 			this.reportSession();
 		}
-		const { events, exitCode } = await submitAcpPrompt(sdk, connection, {
+		const { events, exitCode, problem } = await submitAcpPrompt(sdk, connection, {
 			sessionId,
 			prompt: this.promptContent(),
 			translator: this.translator,
@@ -387,6 +387,18 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		});
 		this.forwardLines(events.map((event) => JSON.stringify(event)));
 		this.reportSession();
+		// In a chat, the user reads the notice beside the answer. A turn with nobody there must
+		// fail, or its caller takes an unfinished answer for a finished one.
+		if (problem && (this.config.acpTurnAudience ?? 'user') !== 'user') {
+			this.emitRunErrorReport({
+				type: 'unknown',
+				message: problem,
+				recoverable: true,
+				expected: true,
+			});
+			this.finish(1);
+			return;
+		}
 		this.finish(exitCode);
 	}
 }

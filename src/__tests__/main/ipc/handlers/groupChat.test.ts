@@ -580,6 +580,21 @@ describe('groupChat IPC handlers', () => {
 			expect(result).toEqual(mockUpdatedChat);
 		});
 
+		it('refuses a moderator with no command before it stops the old one', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue({
+				id: 'gc-acp',
+				moderatorAgentId: 'claude-code',
+			} as GroupChat);
+			vi.mocked(groupChatStorage.updateGroupChat).mockClear();
+			vi.mocked(groupChatModerator.killModerator).mockClear();
+
+			await expect(
+				handlers.get('groupChat:update')!({} as any, 'gc-acp', { moderatorAgentId: 'acp' })
+			).rejects.toThrow(/Set the command that starts the moderator/);
+			expect(groupChatModerator.killModerator).not.toHaveBeenCalled();
+			expect(groupChatStorage.updateGroupChat).not.toHaveBeenCalled();
+		});
+
 		it('should throw error for non-existent group chat', async () => {
 			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(null);
 

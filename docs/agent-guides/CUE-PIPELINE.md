@@ -699,6 +699,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Main process: stores, persistence, platform
 
 - **Coalescing a burst of repeated Cue reports (queue overflow, per-event log lines):** `createCueDropCoalescer()` in `src/main/cue/cue-drop-coalescer.ts`
+- **What a Cue run of an `acp` agent sends:** `buildCueAcpTurn()` in `src/main/cue/cue-acp-turn.ts`
 
 #### Auto Run, Cue, Group Chat, Director's Notes
 

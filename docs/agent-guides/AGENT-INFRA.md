@@ -980,6 +980,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
 - **Starting an `acp` turn outside a chat (grooming, tab names, group chat, consults):** `planAcpBackgroundTurn()`, `acpTurnFields()`, `acpSpawnAudience()` in `src/main/agents/acp-background-turn.ts`
+- **Running an `acp` turn from the main process and waiting for its end (Cue):** `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`
 - **The conversation an ACP Agent's synopsis reads:** `synopsisConversation()` in `src/renderer/utils/synopsisConversation.ts`
 - **The access and the command of a wizard turn (Grok, `acp`):** `wizardTurnAccess()`, `wizardTurnNamesAccess()`, `wizardHasOwnCommand()` in `src/renderer/utils/wizardTurn.ts`
 - **The earlier conversations of an ACP agent (list, read, search):** `getSessionStorage(agent)` in `src/main/agents/session-storage.ts`; `listAcpSessions()`, `readAcpConversation()` in `src/shared/maestro-lib/harness/acp/history.ts`; `forgetAcpHistory()` in `src/main/storage/acp-history-cache.ts`

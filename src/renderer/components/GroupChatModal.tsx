@@ -18,8 +18,13 @@ import { AGENT_AUTOSELECT_ORDER, isBetaAgent } from '../../shared/agentMetadata'
 import {
 	GROUP_CHAT_MODERATION_UNSUPPORTED,
 	groupChatModeratorRefusal,
+	moderatorCommandRefusal,
 	requiresIdleParticipants,
 } from '../../shared/group-chat-types';
+import {
+	canStartProvider,
+	isNativeOnlyProvider,
+} from '../../shared/maestro-lib/providers/native-control';
 import type { Theme, AgentConfig, ModeratorConfig, GroupChat } from '../types';
 import type { AgentDiscoveryRequest } from '../../shared/types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -63,6 +68,8 @@ interface GroupChatModalEditProps {
 
 type GroupChatModalProps = GroupChatModalCreateProps | GroupChatModalEditProps;
 
+const canListModerator = (agent: AgentConfig) => canStartProvider(agent) && !agent.hidden;
+
 export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 	const { mode, theme, isOpen, onClose } = props;
 	const groupChat = mode === 'edit' ? props.groupChat : undefined;
@@ -96,6 +103,7 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 		enabled: isOpen,
 		loadSshRemotes: true,
 		autoSelect: false, // We handle auto-select with AGENT_TILES priority
+		agentFilter: canListModerator,
 		discoveryContext,
 	});
 
@@ -210,15 +218,21 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 			AGENT_TILES.some((tile) => tile.id === agentId && tile.supported) &&
 			ac.detectedAgents.some((a: AgentConfig) => a.id === agentId) &&
 			canModerate(agentId);
+		// One that needs a command from the user cannot work as a default.
+		const isDefaultCandidate = (agentId: string) =>
+			isSupportedAndDetected(agentId) && !isNativeOnlyProvider(agentId);
 
 		const original = mode === 'edit' ? groupChat?.moderatorAgentId : undefined;
 		const preferred =
 			(original && isSupportedAndDetected(original) ? original : undefined) ??
-			AGENT_AUTOSELECT_ORDER.find(isSupportedAndDetected) ??
-			AGENT_TILES.find((tile) => tile.supported && isSupportedAndDetected(tile.id))?.id;
+			AGENT_AUTOSELECT_ORDER.find(isDefaultCandidate) ??
+			AGENT_TILES.find((tile) => isDefaultCandidate(tile.id))?.id;
 
 		// Never fall back to a provider that cannot moderate.
-		const next = preferred ?? ac.detectedAgents.find((a) => canModerate(a.id))?.id ?? null;
+		const next =
+			preferred ??
+			ac.detectedAgents.find((a) => canModerate(a.id) && !isNativeOnlyProvider(a.id))?.id ??
+			null;
 		if (next === original) {
 			// The chat's own moderator: keep the custom path, args and model the
 			// edit form loaded for it.
@@ -298,8 +312,13 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 		ac.maestroPPath,
 	]);
 
+	const commandRefusal = ac.selectedAgent
+		? moderatorCommandRefusal(ac.selectedAgent, { customPath: ac.customPath })
+		: undefined;
+
 	const handleSubmit = useCallback(() => {
-		if (!name.trim() || !ac.selectedAgent || !canModerate(ac.selectedAgent)) return;
+		if (!name.trim() || !ac.selectedAgent || !canModerate(ac.selectedAgent) || commandRefusal)
+			return;
 
 		const moderatorConfig = buildModeratorConfig();
 
@@ -317,6 +336,7 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 		name,
 		ac.selectedAgent,
 		canModerate,
+		commandRefusal,
 		buildModeratorConfig,
 		mode,
 		props,
@@ -396,6 +416,7 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 		name.trim().length > 0 &&
 		ac.selectedAgent !== null &&
 		canModerate(ac.selectedAgent) &&
+		!commandRefusal &&
 		moderatorAvailable &&
 		(mode === 'create' || hasChanges());
 
@@ -585,6 +606,11 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 									}}
 									aria-label="Select moderator agent"
 								>
+									{!ac.selectedAgent && (
+										<option value="" disabled>
+											Select an agent
+										</option>
+									)}
 									{availableTiles.map((tile) => {
 										const isBeta = isBetaAgent(tile.id);
 										const moderates = canModerate(tile.id);
@@ -640,6 +666,16 @@ export function GroupChatModal(props: GroupChatModalProps): JSX.Element | null {
 							{nonModeratorTiles.map((tile) => tile.name).join(', ')}{' '}
 							{nonModeratorTiles.length === 1 ? 'is' : 'are'} not available as moderator:{' '}
 							{GROUP_CHAT_MODERATION_UNSUPPORTED}
+						</p>
+					)}
+
+					{!ac.isDetecting && commandRefusal && (
+						<p
+							className="mt-2 text-xs"
+							style={{ color: theme.colors.warning }}
+							data-testid="moderator-command-missing"
+						>
+							{commandRefusal} Enter it as the Path under Customize.
 						</p>
 					)}
 

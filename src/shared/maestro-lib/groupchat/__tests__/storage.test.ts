@@ -174,6 +174,17 @@ describe('group-chat-storage', () => {
 			await deleteGroupChat(chat.id);
 		});
 
+		it('needs a command for a moderator that has no program of its own', async () => {
+			for (const moderatorConfig of [undefined, { customPath: '  ' }]) {
+				await expect(createGroupChat('ACP Room', 'acp', moderatorConfig)).rejects.toThrow(
+					/Set the command that starts the moderator/
+				);
+			}
+			const chat = await createGroupChat('ACP Room', 'acp', { customPath: '/bin/agent' });
+			expect(chat.moderatorConfig?.customPath).toBe('/bin/agent');
+			await deleteGroupChat(chat.id);
+		});
+
 		it('round-trips Claude token-source fields in moderatorConfig', async () => {
 			const chat = await createGroupChat('Token Source Test', 'claude-code', {
 				enableMaestroP: true,

@@ -85,7 +85,8 @@ export interface SdkProcessController {
  * has no read-only mode.
  *
  * - `user`: the user reads the turn and can answer.
- * - `background`: the turn is the user's, but nobody can answer, so its mode answers.
+ * - `background`: the turn is the user's, but nobody can answer, so its mode answers. A turn that
+ *   stops before its answer is finished fails, because nobody reads the notice that says so.
  * - `maestro`: as `background`, and Maestro picked Read-Only for a turn of its own. An agent with
  *   no read-only mode then runs with every request denied. A Read-Only turn of the user is refused.
  */
@@ -198,6 +199,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	acpPresetId?: string;
 	/** Who an `acp` turn runs for. Absent means the user, as in a chat. */
 	acpTurnAudience?: AcpTurnAudience;
+	/** The turn is a Maestro Cue run. The agent's environment says so; the host counts it as `auto`. */
+	isCueRun?: boolean;
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */

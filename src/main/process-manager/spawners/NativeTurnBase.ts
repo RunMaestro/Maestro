@@ -215,7 +215,7 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 		this.emitRunErrorReport(this.describeRunError(error, prefix));
 	}
 
-	private emitRunErrorReport({ expected: _expected, ...report }: RunErrorReport): void {
+	protected emitRunErrorReport({ expected: _expected, ...report }: RunErrorReport): void {
 		if (this.managedProcess.errorEmitted) return;
 		this.managedProcess.errorEmitted = true;
 		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
@@ -337,7 +337,7 @@ export abstract class ChildNativeTurnBase<
 				options.isResuming ?? !!config.agentSessionId,
 				config.shellEnvVars,
 				config.extraPathDirs,
-				config.querySource
+				config.isCueRun ? 'cue' : config.querySource
 			);
 		this.turn = startTurn(
 			{

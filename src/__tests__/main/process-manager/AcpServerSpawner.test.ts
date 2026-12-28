@@ -1374,6 +1374,19 @@ describe.each([
 		]);
 	});
 
+	it.each<StopReason>(['max_tokens', 'max_turn_requests', 'refusal', 'cancelled'])(
+		'fails a background turn that ends early with %s, because nobody reads the notice',
+		async (stopReason) => {
+			const agent = new FakeAcpAgent(false);
+			agent.stopReason = stopReason;
+			const h = start(agent, { acpTurnAudience: 'background' });
+			await expect(h.exited).resolves.toBe(1);
+			expect(h.errors).toEqual([
+				expect.objectContaining({ type: 'unknown', message: expect.any(String) }),
+			]);
+		}
+	);
+
 	it('denies at once in a turn that runs in the background', async () => {
 		const agent = new FakeAcpAgent();
 		const requests = answerWindow();

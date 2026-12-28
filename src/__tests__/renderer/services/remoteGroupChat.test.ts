@@ -128,6 +128,20 @@ describe('startRemoteGroupChat', () => {
 		});
 	});
 
+	it('starts an acp moderator with the command of its participant', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'a1', name: 'Mine', toolType: 'acp', customPath: '/bin/agent' }),
+			],
+		} as never);
+		await startRemoteGroupChat('ACP room', ['a1']);
+		expect(mockGroupChat.create).toHaveBeenCalledWith(
+			'ACP room',
+			'acp',
+			expect.objectContaining({ customPath: '/bin/agent' })
+		);
+	});
+
 	it('refuses an unknown agent before creating anything', async () => {
 		expect(await startRemoteGroupChat('X', ['nope'])).toEqual({ error: 'Unknown agent: nope' });
 		expect(mockGroupChat.create).not.toHaveBeenCalled();

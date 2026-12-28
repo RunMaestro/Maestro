@@ -41,6 +41,7 @@ import {
 	mentionMatches,
 	type GroupChatHistoryEntry,
 	type GroupChatState,
+	moderatorCommandRefusal,
 } from '../../../shared/group-chat-types';
 
 // Group chat log imports
@@ -504,6 +505,14 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				const chat = await loadGroupChat(id);
 				if (!chat) {
 					throw new Error(`Group chat not found: ${id}`);
+				}
+
+				if (updates.moderatorAgentId) {
+					const refusal = moderatorCommandRefusal(
+						updates.moderatorAgentId,
+						updates.moderatorConfig
+					);
+					if (refusal) throw new Error(refusal);
 				}
 
 				// Check if moderator agent changed - if so, we need to restart it

@@ -26,6 +26,7 @@ import type { CueEngineDeps } from './cue-engine';
 import type {
 	executeCuePrompt as ExecuteCuePrompt,
 	stopCueRun as StopCueRun,
+	CueExecutionConfig,
 	CueRunTranscript,
 } from './cue-executor';
 import type { executeCueShell as ExecuteCueShell } from './cue-shell-executor';
@@ -113,6 +114,8 @@ export interface CueRunActionDeps {
 	getConductorProfile?: () => string | undefined;
 	/** The stored `encoreFeatures`, so a provider whose feature is off refuses with that reason. */
 	getEncoreFeatures?: () => unknown;
+	/** See `CueExecutionConfig.runAcpTurn`. */
+	runAcpTurn?: CueExecutionConfig['runAcpTurn'];
 	onNotify: (params: CueNotifyParams) => Promise<CueRunResult>;
 	/**
 	 * A CLI send's `tab` was closed before the run fired, so the message went to
@@ -503,6 +506,7 @@ export async function executeCueRunAction(
 		customEffort: turn.effort,
 		cyberAccessProgram: storedSession.cyberAccessProgram,
 		getEncoreFeatures: deps.getEncoreFeatures,
+		runAcpTurn: deps.runAcpTurn,
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.

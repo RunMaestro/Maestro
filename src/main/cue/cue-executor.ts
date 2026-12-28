@@ -21,7 +21,10 @@ import { substituteTemplateVariables, type TemplateContext } from '../../shared/
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { buildSpawnSpec, resolveCueSpawnPermissionMode } from './cue-spawn-builder';
+import { buildCueAcpTurn, type CueAcpTurnRunner } from './cue-acp-turn';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { hostedTurnRunner } from '../utils/hosted-launch-guard';
+import type { HostedAgentTurnResult } from '../utils/hosted-agent-turn';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import {
 	runProcess,
@@ -100,6 +103,8 @@ export interface CueExecutionConfig {
 	agentConfigValues?: Record<string, unknown>;
 	/** Reads the stored `encoreFeatures`; unset means the defaults, so a gated provider refuses. */
 	getEncoreFeatures?: () => unknown;
+	/** Runs an agent that has no CLI transport. Absent in an engine that cannot, which refuses. */
+	runAcpTurn?: CueAcpTurnRunner;
 	/** Inherit only the server-mode env allowlist (see `filterServerProcessEnv`). */
 	isServerMode?: boolean;
 	/** Aborted when the run is stopped: a launch not yet spawned returns `stopped` (see cue-launch-cancel.ts). */
@@ -278,6 +283,25 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 		}
 	};
 
+	/** Finish a run whose turn ran somewhere else than in a process of this executor. */
+	const finishOutsideRun = (outcome: HostedAgentTurnResult): CueRunResult => {
+		const ran = outcome.status === 'completed' ? outcome : undefined;
+		const error = 'error' in outcome ? outcome.error : '';
+		if (error) onLog('error', `[CUE] Run ${runId}: ${error}`);
+		const result: CueRunResult = {
+			...failedResult(error),
+			status: outcome.status,
+			executionStarted: outcome.status === 'completed' || outcome.started,
+			stdout: ran?.answer ?? '',
+			exitCode: ran ? 0 : null,
+			providerSessionId: ran?.agentSessionId ?? null,
+			usage: ran?.usage,
+		};
+		// The answer comes back as clean text, so that is the raw text too.
+		if (result.executionStarted) reportTranscript(result, result.stdout);
+		return result;
+	};
+
 	// A hosted agent runs on its host, whatever SSH remote its record keeps. The host builds the
 	// agent's own system prompt and environment; this machine keeps the run and its record.
 	const runOnHost = hostedTurnRunner(session.id);
@@ -291,30 +315,27 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 			'cue',
 			`[CUE] Executing run ${runId}: "${subscription.name}" on the agent's host (${event.type})`
 		);
-		const outcome = await runOnHost({
-			prompt: finalPrompt,
-			permissionMode: permission.mode,
-			querySource: 'cue',
-			...(config.customModel ? { model: config.customModel } : {}),
-			...(config.customEffort ? { effort: config.customEffort } : {}),
-			timeoutMs,
-			signal: config.signal,
-		});
-		const ran = outcome.status === 'completed' ? outcome : undefined;
-		const error = 'error' in outcome ? outcome.error : '';
-		if (error) onLog('error', `[CUE] Run ${runId}: ${error}`);
-		const hosted: CueRunResult = {
-			...failedResult(error),
-			status: outcome.status,
-			executionStarted: outcome.status === 'completed' || outcome.started,
-			stdout: ran?.answer ?? '',
-			exitCode: ran ? 0 : null,
-			providerSessionId: ran?.agentSessionId ?? null,
-			usage: ran?.usage,
-		};
-		// The host answers with the clean text, so that is the raw text too.
-		if (hosted.executionStarted) reportTranscript(hosted, hosted.stdout);
-		return hosted;
+		return finishOutsideRun(
+			await runOnHost({
+				prompt: finalPrompt,
+				permissionMode: permission.mode,
+				querySource: 'cue',
+				...(config.customModel ? { model: config.customModel } : {}),
+				...(config.customEffort ? { effort: config.customEffort } : {}),
+				timeoutMs,
+				signal: config.signal,
+			})
+		);
+	}
+
+	if (config.runAcpTurn && isNativeOnlyProvider(config.toolType)) {
+		const built = await buildCueAcpTurn(config, finalPrompt);
+		if (!built.ok) {
+			onLog('error', built.message);
+			return failedResult(built.message);
+		}
+		onLog('cue', `[CUE] Executing run ${runId}: "${subscription.name}" over ACP (${event.type})`);
+		return finishOutsideRun(await config.runAcpTurn(built.run));
 	}
 
 	// 3. Build spawn spec (agent args, SSH wrapping, etc.)

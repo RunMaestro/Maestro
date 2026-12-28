@@ -309,6 +309,18 @@ describe('agent-capabilities', () => {
 			expect(hasCapability('antigravity', 'supportsSlashCommands')).toBe(true);
 		});
 
+		it('offers acp agents for everything that runs as a background turn', () => {
+			for (const flag of [
+				'supportsBatchMode',
+				'supportsWizard',
+				'supportsContextMerge',
+				'supportsContextExport',
+				'supportsGroupChatModeration',
+			] as const) {
+				expect(hasCapability('acp', flag), flag).toBe(true);
+			}
+		});
+
 		it('should return correct values for new capability flags', () => {
 			// supportsWizard
 			expect(hasCapability('claude-code', 'supportsWizard')).toBe(true);

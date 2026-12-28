@@ -667,7 +667,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsSessionStorage: false, // Negotiated: `sessionCapabilities.list` with `loadSession`
 		supportsCostTracking: false, // Observed: `usage_update.cost`
 		supportsUsageStats: false, // Observed: `usage_update`, or usage on the prompt response
-		supportsBatchMode: false, // No one-shot path yet: every background surface still builds a CLI run
+		supportsBatchMode: true, // One prompt, one process: `planAcpBackgroundTurn()`. Desktop only, see `cliTransportRefusal()`
 		requiresPromptToStart: false, // Nothing reads this flag, and the process starts without a prompt
 		supportsStreaming: true, // `agent_message_chunk`
 		supportsResultMessages: true, // `session/prompt` answers with a stop reason
@@ -675,10 +675,10 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsStreamJsonInput: false, // Claude's stdin format. ACP sends content blocks
 		supportsPromptViaStdin: false, // Stdin carries JSON-RPC, never a raw prompt
 		supportsThinkingDisplay: true, // `agent_thought_chunk`
-		supportsContextMerge: false, // Needs the one-shot path
-		supportsContextExport: false, // Needs the one-shot path
-		supportsWizard: false, // Needs the one-shot path
-		supportsGroupChatModeration: false, // Needs the one-shot path
+		supportsContextMerge: true, // The groomer runs as a background turn with a session of its own
+		supportsContextExport: true, // Built from Maestro's own transcript
+		supportsWizard: true, // Each wizard message is a background turn
+		supportsGroupChatModeration: true, // A background turn that is denied each thing it asks to do
 		usesJsonLineOutput: true, // The translated JSONL is one object per line
 		usesCombinedContextWindow: false, // Unknown for an arbitrary agent
 		supportsAppendSystemPrompt: false, // No such field in ACP: the system prompt is embedded in the first prompt

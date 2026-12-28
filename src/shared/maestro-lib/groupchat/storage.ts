@@ -23,6 +23,7 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import {
 	groupChatModeratorRefusal,
+	moderatorCommandRefusal,
 	type GroupChatHistoryEntry,
 	type ModeratorConfig,
 } from '../../group-chat-types';
@@ -178,10 +179,11 @@ export function createGroupChatStore(options: GroupChatStoreOptions) {
 		beforeWrite();
 
 		// Validate agent ID supports group chat moderation
-		const refusal = groupChatModeratorRefusal(
-			moderatorAgentId,
-			hasCapability(moderatorAgentId, 'supportsGroupChatModeration')
-		);
+		const refusal =
+			groupChatModeratorRefusal(
+				moderatorAgentId,
+				hasCapability(moderatorAgentId, 'supportsGroupChatModeration')
+			) ?? moderatorCommandRefusal(moderatorAgentId, moderatorConfig);
 		if (refusal) throw new Error(refusal);
 
 		// Sanitize the chat name
