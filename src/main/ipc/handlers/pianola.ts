@@ -68,7 +68,14 @@ import {
 import type { PianolaProfiles } from '../../../shared/pianola/storage';
 import type { PianolaDamagedFile } from '../../pianola/pianola-files';
 import { isPianolaWatchSelection } from '../../../shared/pianola/pianola-scope';
-import { everythingTarget, withLeftOut } from '../../../shared/pianola/pianola-everything';
+import {
+	everythingTarget,
+	selectionOfOne,
+	watchLists,
+	withLeftOut,
+} from '../../../shared/pianola/pianola-everything';
+import { runsOverSsh } from '../../../shared/executionTarget';
+import { takeHeldWork } from './pianola-off';
 import {
 	MAX_INSTRUCTION_CHARS,
 	type PianolaInstructions,
@@ -1276,8 +1283,9 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			const lists = targets.filter((target) => isPianolaWatchSelection(target.selection));
 			const everything = everythingTarget(targets);
 			if (lists.length === 0) throw new Error('Pianola is not watching anything yet.');
-			// An agent can be on several lists. It leaves all of them, and comes back to one.
-			for (const target of everything ? [everything] : out ? lists : lists.slice(0, 1)) {
+			// An agent can be on several lists. It leaves all of them, and comes back to one that runs.
+			const home = lists.find((list) => list.enabled && list.drive) ?? lists[0];
+			for (const target of everything ? [everything] : out ? lists : [home]) {
 				const selection = target.selection;
 				if (!isPianolaWatchSelection(selection)) continue;
 				const { migration } = await wrappedSupervisorAdd(
@@ -1290,6 +1298,66 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 				if (migration?.status === 'NeedsConfiguration')
 					throw new Error(migration.reason ?? 'The change was not saved.');
 			}
+			return forCaller(event, wrappedSupervisorList(event));
+		}
+	);
+
+	/**
+	 * Keep one agent moving, as the switch in its settings and `keep-moving --agent` ask for.
+	 * It joins the agents Pianola already keeps moving. After a start for this one agent, what
+	 * was saved before is on hold, and one of those lists becomes the list of this agent alone.
+	 */
+	ipcMain.handle(
+		'pianola:keep-agent',
+		async (event, rawSubject: unknown): Promise<PianolaSupervisorSnapshot> => {
+			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+			const mods = await loadPianolaModules();
+			const { subject, name } = readSubject(rawSubject);
+			if (subject === 'everything' || 'groupId' in subject)
+				throw new Error('InvalidPianolaSelection');
+			await requireOwner(event, mods, {
+				message: `Let Pianola keep ${name} moving?`,
+				detail: DRIVE_CONSENT,
+				approve: 'Keep it moving',
+			});
+			const sessions = getLiveSessions();
+			const lists = watchLists(mods.store.readSupervisorTargets());
+			const driving = lists.find((list) => list.enabled && list.drive);
+			const fresh = takeHeldWork();
+			const place = sessions.find((session) => session.id === subject.agentId);
+			if (driving?.selection.mode !== 'everything' && place) {
+				const { sessionSshRemoteConfig, sshRemoteId, liftedTo } = place;
+				if (runsOverSsh({ sessionSshRemoteConfig, sshRemoteId, liftedTo }))
+					throw new Error(
+						'Pianola reaches an agent on another machine only while it covers all of Maestro. Start that on its page.'
+					);
+			}
+			if (!driving && lists.length > 0 && !fresh)
+				throw new Error(
+					'Pianola is paused or only watches right now. Let it keep your agents moving on its page first.'
+				);
+			const save = async (target: Partial<PianolaSupervisedTarget>): Promise<string> => {
+				const { migration } = await wrappedSupervisorAdd(event, target, () => true);
+				if (!migration || !migration.scopeId || migration.status === 'NeedsConfiguration')
+					throw new Error(migration?.reason ?? 'The change was not saved.');
+				return migration.scopeId;
+			};
+			if (driving) {
+				await save({ ...driving, selection: withLeftOut(driving.selection, subject, false) });
+				return forCaller(event, wrappedSupervisorList(event));
+			}
+			const [held] = lists;
+			const id = await save({
+				...held,
+				kind: 'watch-scope',
+				enabled: true,
+				drive: true,
+				onlyWatch: undefined,
+				managerAgentId: sessions.find((session) => session.isPianola === true)?.id,
+				selection: selectionOfOne(subject.agentId, held?.selection, sessions),
+			});
+			// A list that was there before keeps its hold until it covers this agent alone.
+			if (held) await wrappedSupervisorSetEnabled(event, id, true);
 			return forCaller(event, wrappedSupervisorList(event));
 		}
 	);

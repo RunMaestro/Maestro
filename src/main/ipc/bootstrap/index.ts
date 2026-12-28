@@ -471,6 +471,13 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerContextTimelineHandlers();
 
 	registerPianolaIpc(deps);
+	const { registerPianolaOffHandlers } =
+		require('../handlers/pianola-off') as typeof import('../handlers/pianola-off');
+	registerPianolaOffHandlers(() => {
+		const { isEncoreFeatureEnabled } =
+			require('../../../shared/encoreFeatureDefaults') as typeof import('../../../shared/encoreFeatureDefaults');
+		return isEncoreFeatureEnabled(deps.settingsStore, 'pianola');
+	});
 
 	// Register Plugins handlers (community plugin subsystem, list-only in Phase 0).
 	// Guard to avoid loading when lazy plugin bootstrap handles IPC.

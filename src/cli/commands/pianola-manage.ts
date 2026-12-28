@@ -124,11 +124,18 @@ export async function pianolaLeaveOut(options: SubjectOptions, out: boolean): Pr
 
 /** The page's one button: all of Maestro, now and later. The owner approves it in the app. */
 export async function pianolaWatchAll(
-	options: CliJsonOption & { onlyWatch?: boolean }
+	options: SubjectOptions & { onlyWatch?: boolean }
 ): Promise<void> {
 	ensurePianolaEnabled(options.json);
 	const manager = readLiveSessions().find((session) => session.isPianola);
 	if (!manager) return fail('Open Pianola in Maestro once, then try again', options.json);
+	const one = subjectOf(options);
+	if (one) {
+		// The switch in an agent's settings, by the same call.
+		if (options.onlyWatch) return fail('--only-watch is about all of Maestro', options.json);
+		await invoke<PianolaSupervisorSnapshot>(options, 'pianola:keep-agent', one.subject);
+		return report(options, `Pianola keeps ${one.name} moving.`, { ...one });
+	}
 	const { migration } = await invoke<PianolaSupervisorSnapshot>(
 		options,
 		'pianola:supervisor-add',

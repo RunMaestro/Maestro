@@ -1,18 +1,20 @@
 /**
- * Pianola's switch in an agent's settings, against a host that keeps what it is told.
+ * Pianola's switch in an agent's settings. Whom the host drives afterwards is tested there
+ * (`main/ipc/pianola-keep-agent.test.ts`); this is what the app does around it.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-	NO_AGENT_PIANOLA,
 	readAgentPianola,
 	saveAgentPianola,
+	switchAgentPianola,
 } from '../../../renderer/services/pianolaAgentSwitch';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session } from '../../../renderer/types';
 import {
 	everythingSelection,
+	selectionOfOne,
 	watchLists,
 	withLeftOut,
 } from '../../../shared/pianola/pianola-everything';
@@ -24,7 +26,9 @@ vi.mock('../../../renderer/services/sessionPersistenceFlush', () => ({
 }));
 
 let targets: PianolaSupervisedTarget[];
-let agents: Record<string, string>;
+let words: Record<string, string>;
+/** Lists that ran the moment Pianola came on. */
+let resumed: string[];
 let originalMaestro: typeof window.maestro;
 
 const shop = createMockSession({
@@ -33,8 +37,8 @@ const shop = createMockSession({
 	toolType: 'omp',
 	customModel: 'openai-codex/gpt-6.3-astra',
 });
-const calc = createMockSession({ id: 'calc', name: 'Calc', groupId: 'g1' });
-const everything = (over: Partial<PianolaSupervisedTarget> = {}): PianolaSupervisedTarget => ({
+const calc = createMockSession({ id: 'calc', name: 'Calc' });
+const list = (over: Partial<PianolaSupervisedTarget>): PianolaSupervisedTarget => ({
 	id: 'all',
 	kind: 'watch-scope',
 	enabled: true,
@@ -50,7 +54,8 @@ const manager = (): Session | undefined =>
 
 beforeEach(() => {
 	targets = [];
-	agents = {};
+	words = {};
+	resumed = [];
 	setPianola(false);
 	useSessionStore.setState({ sessions: [shop, calc] });
 	originalMaestro = window.maestro;
@@ -58,12 +63,25 @@ beforeEach(() => {
 		...originalMaestro,
 		sync: { ...originalMaestro.sync, getDefaultPath: async () => '/data' },
 		fs: { ...originalMaestro.fs, mkdir: async () => undefined },
-		plugins: { ...originalMaestro.plugins, setFirstPartyEnabled: async () => ({ enabled: true }) },
+		plugins: {
+			...originalMaestro.plugins,
+			setFirstPartyEnabled: async () => {
+				resumed = targets.filter(({ enabled }) => enabled).map(({ id }) => id);
+				return { enabled: true };
+			},
+		},
 		pianola: {
 			...originalMaestro.pianola,
-			getInstructions: async () => ({ everywhere: null, agents, groups: {} }),
+			savedInstructions: async () => ({ everywhere: null, agents: words, groups: {} }),
 			setInstructions: async ({ agentId }: { agentId: string }, text: string) => {
-				agents = { ...agents, [agentId]: text };
+				words = { ...words, [agentId]: text };
+			},
+			holdSavedWork: async () => {
+				targets = targets.map((target) => ({ ...target, enabled: false }));
+			},
+			keepAgent: async (agentId: string) => {
+				targets = [list({ id: 'one', selection: selectionOfOne(agentId, undefined, []) })];
+				return { targets };
 			},
 			leaveOut: async (subject: { agentId: string }, out: boolean) => {
 				targets = watchLists(targets).map((target) => ({
@@ -71,14 +89,7 @@ beforeEach(() => {
 					selection: withLeftOut(target.selection, subject, out),
 				}));
 			},
-			supervisor: {
-				...originalMaestro.pianola?.supervisor,
-				list: async () => ({ targets }),
-				add: async (target: PianolaSupervisedTarget) => {
-					targets = [...targets, { ...target, id: 'list', createdAt: 0 }];
-					return { targets };
-				},
-			},
+			supervisor: { ...originalMaestro.pianola?.supervisor, list: async () => ({ targets }) },
 		},
 	} as unknown as typeof window.maestro;
 });
@@ -89,52 +100,43 @@ afterEach(() => {
 });
 
 describe('Pianola for one agent', () => {
-	it('starts from nothing, for this agent only and on its own provider', async () => {
+	it('starts from nothing, on the provider and model of that agent', async () => {
 		const next = { on: true, words: 'Merge when the checks pass.' };
-		await saveAgentPianola(shop, NO_AGENT_PIANOLA, next);
+		await saveAgentPianola(shop, await readAgentPianola(shop), next);
 		expect(await readAgentPianola(shop)).toEqual(next);
-		expect(await readAgentPianola(calc)).toEqual(NO_AGENT_PIANOLA);
+		expect(await readAgentPianola(calc)).toEqual({ on: false, words: '' });
 		expect(manager()).toMatchObject({
 			toolType: 'omp',
 			customModel: 'openai-codex/gpt-6.3-astra',
 		});
-		expect(targets[0].managerAgentId).toBe(manager()?.id);
 	});
 
-	it('changes nothing for the other agents Pianola already keeps moving', async () => {
+	it('holds what Pianola did for others before it comes on, not after', async () => {
+		targets = [list({})];
+		await switchAgentPianola(shop, true);
+		expect(resumed).toEqual([]);
+	});
+
+	it('shows the words saved for an agent also while Pianola is off, and can clear them', async () => {
+		words = { shop: 'Deploy whenever you like.' };
+		const was = await readAgentPianola(shop);
+		expect(was).toEqual({ on: false, words: 'Deploy whenever you like.' });
+		await saveAgentPianola(shop, was, { on: true, words: '' });
+		expect((await readAgentPianola(shop)).words).toBe('');
+	});
+
+	it('keeps the words when the menu switches an agent off', async () => {
 		setPianola(true);
-		targets = [everything()];
-		await saveAgentPianola(shop, await readAgentPianola(shop), { on: false, words: '' });
-		expect((await readAgentPianola(shop)).on).toBe(false);
+		words = { shop: 'Leave prices to me.' };
+		targets = [list({})];
+		await switchAgentPianola(shop, false);
+		expect(await readAgentPianola(shop)).toEqual({ on: false, words: 'Leave prices to me.' });
 		expect((await readAgentPianola(calc)).on).toBe(true);
-		await saveAgentPianola(shop, await readAgentPianola(shop), { on: true, words: '' });
-		expect((await readAgentPianola(shop)).on).toBe(true);
-		expect(targets).toHaveLength(1);
-	});
-
-	it.each([
-		['is paused', { enabled: false }],
-		['only watches', { drive: undefined, onlyWatch: true as const }],
-	])('says so instead of driving everything when Pianola %s', async (_state, over) => {
-		setPianola(true);
-		targets = [everything(over)];
-		expect((await readAgentPianola(shop)).on).toBe(false);
-		await expect(saveAgentPianola(shop, NO_AGENT_PIANOLA, { on: true, words: '' })).rejects.toThrow(
-			/paused or only watches/
-		);
-		expect(targets).toEqual([everything(over)]);
-	});
-
-	it('reports an agent that stays uncovered because its group is left out', async () => {
-		setPianola(true);
-		targets = [everything({ selection: everythingSelection({ groupIds: ['g1'] }) })];
-		await expect(saveAgentPianola(calc, NO_AGENT_PIANOLA, { on: true, words: '' })).rejects.toThrow(
-			/does not cover this agent/
-		);
 	});
 
 	it('leaves Pianola off when nothing was switched on', async () => {
-		await saveAgentPianola(shop, NO_AGENT_PIANOLA, { on: false, words: '' });
+		const was = await readAgentPianola(shop);
+		await saveAgentPianola(shop, was, was);
 		expect(useSettingsStore.getState().encoreFeatures.pianola).toBe(false);
 		expect(manager()).toBeUndefined();
 	});

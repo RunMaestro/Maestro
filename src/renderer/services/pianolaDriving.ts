@@ -47,8 +47,8 @@ function report(change: Promise<unknown>, done: string): void {
 /** Switch one agent on or off, as its settings do. */
 async function switchAgent(agent: Session, on: boolean): Promise<void> {
 	// Not a static import: it leads to the workspace, which imports this file while it loads.
-	const { saveAgentPianola } = await import('./pianolaAgentSwitch');
-	await saveAgentPianola(agent, { on: !on, words: '' }, { on, words: '' });
+	const { switchAgentPianola } = await import('./pianolaAgentSwitch');
+	await switchAgentPianola(agent, on);
 }
 
 /** The entry an agent's menu offers, or null when Pianola has nothing to change about it. */
