@@ -224,7 +224,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 - No `batchModePrefix` - `--print` is part of base `args`
 - resumeArgs: `(id) => ['--resume', id]`
-- readOnlyArgs: `['--permission-mode', 'plan']`
+- readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
 
 **Codex** args: `[]` (interactive mode has no base args)

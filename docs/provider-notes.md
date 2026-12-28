@@ -40,7 +40,7 @@ The `MAESTRO_SESSION_RESUMED` variable is automatically set to `1` when resuming
 | ------------------ | ------------------------------------------------------------------------------ |
 | Image attachments  | ✅ New and resumed sessions                                                    |
 | Session resume     | ✅ `--resume` flag                                                             |
-| Read-only mode     | ✅ `--permission-mode plan`                                                    |
+| Read-only mode     | ✅ `--permission-mode plan`, shell tools off                                   |
 | Ask-back questions | ✅ Standard permission mode only                                               |
 | Slash commands     | ⚠️ Batch-mode commands only ([details](/slash-commands#agent-native-commands)) |
 | Cost tracking      | ✅ Full cost breakdown                                                         |

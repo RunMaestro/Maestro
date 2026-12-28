@@ -1138,17 +1138,19 @@ describe('process IPC handlers', () => {
 			// claude 2.1.358 still offers Monitor with the background-task variable
 			// set, and maestro-p quits claude at the end of the turn, so a Monitor
 			// started on the TUI path dies with nobody told.
-			describe('Monitor denial', () => {
+			describe('denied tools', () => {
 				isolateAgentEnv();
 
 				const maestroPPath = path.join(process.cwd(), 'src', 'maestro-p', 'index.ts');
 
-				/** Run the real override helper for the next assembly of a turn's args. */
+				/** Run the real arg helpers for the next assembly of a turn's args. */
 				async function useRealOverridesOnce(): Promise<void> {
-					const { applyAgentConfigOverrides } = await import('../../../../main/utils/agent-args');
+					const { applyAgentConfigOverrides, buildAgentArgs } =
+						await import('../../../../main/utils/agent-args');
 					const actual = await vi.importActual<typeof import('../../../../main/utils/agent-args')>(
 						'../../../../main/utils/agent-args'
 					);
+					vi.mocked(buildAgentArgs).mockImplementationOnce(actual.buildAgentArgs);
 					vi.mocked(applyAgentConfigOverrides).mockImplementationOnce(
 						actual.applyAgentConfigOverrides
 					);
@@ -1156,6 +1158,7 @@ describe('process IPC handlers', () => {
 
 				async function spawnClaude(options: {
 					tui: boolean;
+					readOnly?: boolean;
 					globalValue?: string;
 				}): Promise<{ args: string[]; customEnvVars?: Record<string, string> }> {
 					await useRealOverridesOnce();
@@ -1191,9 +1194,32 @@ describe('process IPC handlers', () => {
 						command: '/usr/local/bin/claude',
 						args: claudeCodeAgent.args,
 						prompt: 'hi',
+						...(options.readOnly && { permissionMode: 'readonly', readOnlyMode: true }),
 					});
 					return mockProcessManager.spawn.mock.calls[0][0];
 				}
+
+				it.each([
+					['print', false],
+					['TUI', true],
+				])('turns the shell tools off for a read-only turn on the %s path', async (_label, tui) => {
+					const registerInteractiveReplay = vi.fn();
+					deps.interactiveReplayController = { registerInteractiveReplay } as any;
+					registerProcessHandlers(deps);
+
+					const spawnCall = await spawnClaude({ tui, readOnly: true });
+					expect(spawnCall.args[0] === maestroPPath).toBe(tui);
+					expect(spawnCall.args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+					expect(spawnCall.args).toContain('--disallowedTools=Bash');
+					expect(spawnCall.args).toContain('--disallowedTools=PowerShell');
+
+					if (!tui) return;
+					const { buildApiSpawnConfig } = registerInteractiveReplay.mock.calls[0][1];
+					await useRealOverridesOnce();
+					const replay = await buildApiSpawnConfig({ prompt: 'hi' });
+					expect(replay.args).toContain('--print');
+					expect(replay.args).toContain('--disallowedTools=Bash');
+				});
 
 				it.each([
 					['print', false],

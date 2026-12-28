@@ -13,6 +13,7 @@ import type {
 	CrossAgentTranscriptEntry,
 } from '../../shared/crossAgentTypes';
 import { spawnGroupChatAgent } from '../../main/group-chat/spawnGroupChatAgent';
+import { getAgentDefinition } from '../../main/agents/definitions';
 
 // The router's spawn + output-parse collaborators are mocked so these tests
 // exercise the dispatch lifecycle (timers, settlement, spawn-failure) rather
@@ -279,7 +280,7 @@ function harness(
 					// have to be present or `buildAgentArgs` emits nothing either way
 					// and the flag assertions below silently pass on any input.
 					fullAccessArgs: ['--dangerously-skip-permissions'],
-					readOnlyArgs: ['--permission-mode', 'plan'],
+					readOnlyArgs: getAgentDefinition('claude-code')!.readOnlyArgs,
 					readOnlyCliEnforced: true,
 				}),
 			} as never,
@@ -326,7 +327,9 @@ describe('startCrossAgentRequest dispatch lifecycle', () => {
 		// The consult prompt promises the target it will not write; the spawn is what
 		// actually enforces it.
 		expect(config.readOnlyMode).toBe(true);
-		expect(config.args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+		expect(config.args).toEqual(
+			expect.arrayContaining(['--permission-mode', 'plan', '--disallowedTools=Bash'])
+		);
 		expect(config.maxWaitSeconds).toBe(IDLE_MS / 1000);
 	});
 

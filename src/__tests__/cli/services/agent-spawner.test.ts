@@ -1639,6 +1639,8 @@ Some text with [x] in it that's not a checkbox
 			// Should include Claude's read-only args from centralized definitions
 			expect(args).toContain('--permission-mode');
 			expect(args).toContain('plan');
+			expect(args).toContain('--disallowedTools=Bash');
+			expect(args).toContain('--disallowedTools=PowerShell');
 			// Should still have base args
 			expect(args).toContain('--print');
 			// Should NOT have permission bypass in read-only mode
@@ -1659,6 +1661,7 @@ Some text with [x] in it that's not a checkbox
 			const [, args] = mockSpawn.mock.calls[0];
 			expect(args).not.toContain('--permission-mode');
 			expect(args).not.toContain('plan');
+			expect(args).not.toContain('--disallowedTools=Bash');
 			// Should have permission bypass in normal mode
 			expect(args).toContain('--dangerously-skip-permissions');
 

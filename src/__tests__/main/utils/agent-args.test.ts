@@ -374,6 +374,37 @@ describe('buildAgentArgs', () => {
 		expect(result).not.toContain('--dangerously-skip-permissions');
 	});
 
+	it('claude-code read-only turns run in plan mode with the shell tools off', () => {
+		const claude = getAgentDefinition('claude-code')!;
+		const baseArgs = buildAgentArgs(claude as never, {
+			baseArgs: claude.args,
+			prompt: 'review this',
+			readOnlyMode: true,
+		});
+		// The user's own custom args are appended later and must not undo it.
+		const { args } = applyAgentConfigOverrides(claude, baseArgs, {
+			readOnlyMode: true,
+			sessionCustomArgs: '--allowedTools=Bash --disallowedTools=WebFetch',
+		});
+
+		expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+		for (const tool of ['Bash', 'PowerShell', 'Monitor', 'WebFetch']) {
+			expect(args).toContain(`--disallowedTools=${tool}`);
+		}
+	});
+
+	it('claude-code keeps its shell tools in every other mode', () => {
+		const claude = getAgentDefinition('claude-code')!;
+		for (const permissionMode of ['full', 'standard', undefined] as const) {
+			const args = buildAgentArgs(claude as never, {
+				baseArgs: claude.args,
+				prompt: 'do the thing',
+				permissionMode,
+			});
+			expect(args.some((arg) => arg.startsWith('--disallowedTools'))).toBe(false);
+		}
+	});
+
 	it('deduplicates Codex bypass flag when batch and yolo args both include it', () => {
 		const agent = makeAgent({
 			batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check'],

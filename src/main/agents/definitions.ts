@@ -250,8 +250,17 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// never writes, so side questions always run `claude --print`.
 		ephemeralForkArgs: ['--fork-session', '--no-session-persistence'],
 		noPersistenceArgs: ['--no-session-persistence'],
-		readOnlyArgs: ['--permission-mode', 'plan'], // Read-only/plan mode
-		readOnlyCliEnforced: true, // CLI enforces read-only via --permission-mode plan
+		// Read-only/plan mode. Plan mode governs the file tools; the shell tools are denied by name, because a deny rule
+		// outranks every other permission source and also covers subagents. With Bash off, claude offers Glob and Grep
+		// instead, so searching still works. One flag per tool: PowerShell would split a comma list.
+		readOnlyArgs: [
+			'--permission-mode',
+			'plan',
+			'--disallowedTools=Bash',
+			'--disallowedTools=PowerShell',
+			'--disallowedTools=Monitor',
+		],
+		readOnlyCliEnforced: true, // CLI enforces read-only via the args above
 		// `--add-dir` allows tool access to a dir (read AND write), so it maps to
 		// every grant the user made. It cannot express "write but never read" -
 		// the {{ADDITIONAL_DIRECTORIES}} prompt block carries that rule.
