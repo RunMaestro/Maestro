@@ -1,0 +1,107 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	getAcpCapabilityRecord,
+	recordAcpCapabilities,
+} from '../../../main/agents/acp-capabilities';
+import { capabilitySnapshots } from '../../../main/agents/capability-snapshot';
+import { acpLaunchId } from '../../../shared/acp/capabilities';
+import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
+import { COPILOT_INITIALIZE, OPENCODE_INITIALIZE } from '../../fixtures/acp-handshakes';
+
+vi.mock('../../../main/utils/sentry', () => ({
+	captureMessage: vi.fn(),
+	captureException: vi.fn(),
+}));
+
+const OPENCODE = { customPath: 'opencode', customArgs: 'acp' };
+const COPILOT = { customPath: 'copilot', customArgs: '--acp' };
+
+describe('recordAcpCapabilities', () => {
+	let saved: AgentCapabilitiesSnapshotMap;
+	const broadcast = vi.fn();
+	const store = {
+		get: () => saved,
+		set: (_key: 'snapshots', value: AgentCapabilitiesSnapshotMap) => {
+			saved = structuredClone(value);
+		},
+	};
+
+	beforeEach(() => {
+		saved = {};
+		broadcast.mockReset();
+		capabilitySnapshots.__resetForTests();
+		capabilitySnapshots.init(store, broadcast);
+	});
+
+	it('keeps each agent and each SSH remote apart', () => {
+		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE);
+		recordAcpCapabilities(COPILOT, COPILOT_INITIALIZE);
+
+		expect(getAcpCapabilityRecord(OPENCODE)?.negotiated.supportsAdditionalDirectories).toBe(true);
+		expect(getAcpCapabilityRecord(COPILOT)?.negotiated.supportsAdditionalDirectories).toBe(false);
+		expect(getAcpCapabilityRecord(OPENCODE, 'remote-1')).toBeUndefined();
+		expect(capabilitySnapshots.get('acp')).toBeUndefined();
+	});
+
+	it('survives a restart, and saves no argument or environment value', () => {
+		const settings = {
+			customPath: 'agent',
+			customArgs: '--token s3cret-arg',
+			customEnvVars: { API_KEY: 's3cret-env' },
+		};
+		const record = recordAcpCapabilities(settings, OPENCODE_INITIALIZE, {}, 'remote-1');
+		expect(JSON.stringify(saved)).not.toContain('s3cret');
+
+		capabilitySnapshots.__resetForTests();
+		capabilitySnapshots.init(store);
+		expect(getAcpCapabilityRecord(settings, 'remote-1')).toEqual(record);
+	});
+
+	it('keeps what an earlier session showed when a new handshake arrives', () => {
+		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { usage: true });
+		const next = recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, {
+			commands: true,
+			usage: undefined,
+		});
+
+		expect(next.observed).toEqual({ usage: true, commands: true });
+		expect(next.negotiated.supportsUsageStats).toBe(true);
+	});
+
+	it('withdraws Read-Only when a later session does not report the mode', () => {
+		const settings = { customPath: 'codex-acp', acpPresetId: 'codex-acp' };
+		recordAcpCapabilities(settings, {}, { modes: ['read-only'] });
+		const next = recordAcpCapabilities(settings, {}, { usage: true });
+		expect(next.negotiated.supportsReadOnlyMode).toBe(false);
+		expect(next.observed.modes).toBeUndefined();
+	});
+
+	it('drops a capability that a new handshake no longer reports', () => {
+		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE);
+		const next = recordAcpCapabilities(OPENCODE, { protocolVersion: 1, agentCapabilities: {} });
+		expect(next.negotiated.supportsResume).toBe(false);
+	});
+
+	it('broadcasts a change once, and nothing for a repeat', () => {
+		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { usage: true });
+		recordAcpCapabilities(OPENCODE, OPENCODE_INITIALIZE, { usage: true });
+
+		expect(broadcast).toHaveBeenCalledTimes(1);
+		expect(broadcast.mock.calls[0][0]).toMatchObject({
+			key: acpLaunchId(OPENCODE),
+			snapshot: { status: 'ok', acp: { observed: { usage: true } } },
+		});
+	});
+
+	it('reads the read-only mode from the preset', () => {
+		const settings = { customPath: 'codex-acp', acpPresetId: 'codex-acp' };
+		const modes = ['read-only', 'auto'];
+		expect(recordAcpCapabilities(settings, {}, { modes }).negotiated.supportsReadOnlyMode).toBe(
+			true
+		);
+		expect(
+			recordAcpCapabilities({ customPath: 'codex-acp' }, {}, { modes }).negotiated
+				.supportsReadOnlyMode
+		).toBe(false);
+	});
+});

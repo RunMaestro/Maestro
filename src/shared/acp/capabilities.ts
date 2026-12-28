@@ -1,0 +1,131 @@
+/**
+ * What one ACP agent can do, read from the protocol instead of a table.
+ *
+ * Capabilities have two layers. The floor is the `acp` entry in `AGENT_CAPABILITIES`:
+ * what Maestro's own transport guarantees for any agent. The negotiated layer is what
+ * one agent reported in `initialize` and in its live sessions. Two `acp` agents can
+ * differ, so that layer is kept per launch identity ({@link acpLaunchId}).
+ *
+ * A capability nobody reported is NOT supported. Everything here reads data that an
+ * arbitrary program sent, so a field counts only when it has the protocol's own shape.
+ */
+
+import { stripBlankEnvVars } from '../agentEnvironment';
+import { canonicalJson } from '../canonicalJson';
+import { textFingerprint } from '../dataview/textFingerprint';
+import { asRecord, isRecord } from '../typeGuards';
+import type { AgentCapabilities } from '../types';
+
+/** The capabilities an ACP agent can report. Every other field stays at the floor. */
+const NEGOTIATED_CAPABILITIES = [
+	'supportsResume',
+	'supportsReadOnlyMode',
+	'supportsImageInput',
+	'supportsImageInputOnResume',
+	'supportsSlashCommands',
+	'supportsSessionStorage',
+	'supportsCostTracking',
+	'supportsUsageStats',
+	'supportsModelSelection',
+	'supportsAdditionalDirectories',
+] as const satisfies readonly (keyof AgentCapabilities)[];
+
+export type NegotiatedAcpCapabilities = Record<(typeof NEGOTIATED_CAPABILITIES)[number], boolean>;
+
+/** What only a live session shows. A field left out was not seen. */
+export interface AcpObservedSession {
+	/** An `available_commands_update` arrived. */
+	commands?: boolean;
+	/** A `usage_update` arrived, or a prompt response carried token usage. */
+	usage?: boolean;
+	/** A `usage_update` carried `cost`. */
+	cost?: boolean;
+	/** The session offers a model config option, or a list of models. */
+	modelSelection?: boolean;
+	/** Ids of the session modes the agent offers. */
+	modes?: readonly string[];
+}
+
+/** The negotiated layer as a capability snapshot stores it. */
+export interface AcpCapabilityRecord {
+	negotiated: NegotiatedAcpCapabilities;
+	/** Kept so a new handshake does not forget what an earlier session showed (never its modes). */
+	observed: AcpObservedSession;
+}
+
+/**
+ * Map an `initialize` response and a live session to Maestro's capabilities.
+ *
+ * `readOnlyModeId` is the mode the agent's preset documents as read-only. ACP v1 has
+ * no enforceable read-only setting, so Read-Only needs that id AND the agent offering
+ * the mode.
+ */
+export function deriveAcpCapabilities(
+	initializeResult: unknown,
+	observed: AcpObservedSession = {},
+	readOnlyModeId?: string
+): NegotiatedAcpCapabilities {
+	const agent = asRecord(asRecord(initializeResult)?.agentCapabilities);
+	const session = asRecord(agent?.sessionCapabilities);
+	const loadSession = agent?.loadSession === true;
+	const images = asRecord(agent?.promptCapabilities)?.image === true;
+	return {
+		// A session capability is an object when supported (`{}`), else null or absent.
+		supportsResume: loadSession || isRecord(session?.resume),
+		supportsSessionStorage: loadSession && isRecord(session?.list),
+		supportsAdditionalDirectories: isRecord(session?.additionalDirectories),
+		supportsImageInput: images,
+		supportsImageInputOnResume: images,
+		supportsSlashCommands: observed.commands === true,
+		supportsUsageStats: observed.usage === true,
+		supportsCostTracking: observed.cost === true,
+		supportsModelSelection: observed.modelSelection === true,
+		supportsReadOnlyMode: !!readOnlyModeId && !!observed.modes?.includes(readOnlyModeId),
+	};
+}
+
+/**
+ * The only merge of the two layers. Without a negotiated layer it answers `floor`
+ * itself, so every other provider keeps the same object. The layer can only add a
+ * capability from {@link NEGOTIATED_CAPABILITIES}: a stored snapshot cannot turn on
+ * something ACP does not negotiate, such as batch mode.
+ */
+export function mergeAgentCapabilities(
+	floor: AgentCapabilities,
+	negotiated: Partial<NegotiatedAcpCapabilities> | null | undefined
+): AgentCapabilities {
+	if (!negotiated) return floor;
+	const merged = { ...floor };
+	for (const capability of NEGOTIATED_CAPABILITIES) {
+		if (negotiated[capability] === true) merged[capability] = true;
+	}
+	return merged;
+}
+
+/** The agent fields that decide which program an `acp` agent runs, and how. */
+export interface AcpLaunchSettings {
+	customPath?: string;
+	customArgs?: string;
+	customEnvVars?: Record<string, string>;
+	acpPresetId?: string;
+}
+
+/**
+ * The launch identity of an `acp` agent, used as the agent id of its capability
+ * snapshot. The snapshot key adds the SSH remote (`buildSnapshotKey()`).
+ *
+ * Only the NAMES of the environment variables count, because a value can be a secret.
+ * The parts are hashed, because an argument can hold a secret too and the key is
+ * written to disk and sent to every client. The preset counts because it names the
+ * read-only mode: two agents with one command but different presets must not share
+ * Read-Only.
+ */
+export function acpLaunchId(settings: AcpLaunchSettings): string {
+	const identity = canonicalJson({
+		command: settings.customPath?.trim() ?? '',
+		args: settings.customArgs?.trim() ?? '',
+		envKeys: Object.keys(stripBlankEnvVars(settings.customEnvVars)).sort(),
+		preset: settings.acpPresetId ?? '',
+	});
+	return `acp@${textFingerprint(identity)}`;
+}

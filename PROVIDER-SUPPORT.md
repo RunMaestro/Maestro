@@ -445,7 +445,7 @@ Turn a capability on only after you implement and verify it. Before you ship, re
 A protocol provider is one id that runs many agents through one shared protocol. The protocol here is the Agent Client Protocol (ACP), v1 over stdio.
 
 > [!NOTE]
-> **Registered, not usable yet.** The generic provider (id `acp`, display name "ACP Agent") is in every required table, behind the `acpAgents` Encore Feature (off by default). Its presets exist as data in `src/shared/acp/presets.ts`, and an agent can store one as `acpPresetId`. Its settings UI, its turns and its negotiated capabilities do not exist yet. Everything marked "planned" below describes the design.
+> **Registered, not usable yet.** The generic provider (id `acp`, display name "ACP Agent") is in every required table, behind the `acpAgents` Encore Feature (off by default). Its presets exist as data in `src/shared/acp/presets.ts`, and an agent can store one as `acpPresetId`. The module that reads its negotiated capabilities exists (`src/shared/acp/capabilities.ts`), but no turn calls it and no reader uses it yet. Its settings UI and its turns do not exist yet. Everything marked "planned" below describes the design.
 
 ### Own Provider or ACP Preset?
 
@@ -504,6 +504,8 @@ These rows of the audit are absent on purpose:
 ### ACP to Maestro Capabilities (planned)
 
 A CLI provider declares its capabilities once, by id. Two `acp` agents can differ, so their capabilities have two layers: a static floor for the id, and what each agent reports in `initialize` and in session updates. A capability nobody reported counts as not supported.
+
+`deriveAcpCapabilities()` applies the reported rows of this table, and `mergeAgentCapabilities()` is the only merge. `recordAcpCapabilities()` (`src/main/agents/acp-capabilities.ts`) keeps the result in the capability snapshot store, one entry per launch identity: the command, the arguments, the names of the environment variables, the preset and the SSH remote. The key is a hash and never uses an environment value.
 
 | Capability                                                                                                                         | Planned source for `acp`                                                                                                       |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
