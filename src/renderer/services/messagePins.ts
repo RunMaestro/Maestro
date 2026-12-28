@@ -8,6 +8,7 @@
  * from History). The pin model itself is in `src/shared/messagePins.ts`.
  */
 
+import { matchId } from '../../shared/matchId';
 import { PARKED_TRANSCRIPT_UNREADABLE } from '../../shared/parkedTranscript';
 import { ensureTabTranscript } from './parkedTranscripts';
 import type { AITab, LogEntry, Session } from '../types';
@@ -174,23 +175,6 @@ export function summarizeTabPins(tab: AITab): MessagePinSummary[] {
 			excerpt: pin.excerpt,
 		};
 	});
-}
-
-/** The one item whose id is `id`, or the only one whose id starts with it. */
-function matchId<T>(
-	items: T[],
-	id: string,
-	getId: (item: T) => string,
-	noun: string
-): { ok: true; item: T } | { ok: false; error: string } {
-	const exact = items.find((item) => getId(item) === id);
-	if (exact) return { ok: true, item: exact };
-	const prefixed = items.filter((item) => getId(item).startsWith(id));
-	if (prefixed.length === 1) return { ok: true, item: prefixed[0] };
-	if (prefixed.length > 1) {
-		return { ok: false, error: `"${id}" matches ${prefixed.length} ${noun}s; use more characters` };
-	}
-	return { ok: false, error: `No ${noun} matches "${id}"` };
 }
 
 /** The pinnable row an `add` request names. */
