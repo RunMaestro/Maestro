@@ -793,7 +793,17 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 				});
 
 				const sessionId = `workspace-naming-${uuidv4()}`;
-				const WORKSPACE_NAMING_TIMEOUT_MS = 12_000;
+				// Runs asynchronously in the background after the agent starts, so match
+				// TAB_NAMING_TIMEOUT_MS instead of cutting off cold-start CLIs prematurely.
+				// Early extraction still resolves within 250ms of the first valid JSON.
+				const WORKSPACE_NAMING_TIMEOUT_MS = TAB_NAMING_TIMEOUT_MS;
+				const workspaceCwd = fs.existsSync(expandedBaseDir) ? expandedBaseDir : os.tmpdir();
+
+				logger.info('Starting workspace naming request', LOG_CONTEXT, {
+					sessionId,
+					agentType: effectiveAgentType,
+					promptLength: trimmedPrompt.length,
+				});
 
 				try {
 					const baseArgs = (selectedAgent.args ?? []).filter(
@@ -802,7 +812,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 					let finalArgs = buildAgentArgs(selectedAgent, {
 						baseArgs,
 						prompt: fullPrompt,
-						cwd: os.tmpdir(),
+						cwd: workspaceCwd,
 						readOnlyMode: true,
 						modelId:
 							utilityAgentId && effectiveAgentType === utilityAgentId
@@ -849,10 +859,20 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								processManager.off('exit', onExit);
 							};
 
-							const resolveWith = (result: AgentWorkspaceSuggestionResult | null) => {
+							const resolveWith = (
+								result: AgentWorkspaceSuggestionResult | null,
+								reason: string
+							) => {
 								if (resolved) return;
 								resolved = true;
 								cleanup();
+								logger.info(`Workspace naming ${reason}`, LOG_CONTEXT, {
+									sessionId,
+									outputLength: output.length,
+									rawOutputLength: rawOutput.length,
+									suggestedName: result?.name ?? null,
+									suggestedDir: result?.workingDir ?? null,
+								});
 								try {
 									processManager.kill(sessionId);
 								} catch {
@@ -861,38 +881,54 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								resolve(result);
 							};
 
+							const parseContext = {
+								baseWorkingFolder: expandedBaseDir,
+								candidateFolders,
+								existingSessions: config.existingSessions,
+								homeDir,
+							};
+
 							const tryParse = () => {
-								const combined = output || rawOutput;
-								if (!combined.trim()) return null;
-								const parsedDirect = parseAgentWorkspaceSuggestion(combined, {
-									baseWorkingFolder: expandedBaseDir,
-									candidateFolders,
-									existingSessions: config.existingSessions,
-									homeDir,
-								});
-								if (parsedDirect) return parsedDirect;
-								// Also try extracting assistant text via the provider's output parser.
-								const extracted = extractAgentResponse(effectiveAgentType, combined);
-								if (extracted?.text) {
-									return parseAgentWorkspaceSuggestion(extracted.text, {
-										baseWorkingFolder: expandedBaseDir,
-										candidateFolders,
-										existingSessions: config.existingSessions,
-										homeDir,
-									});
+								// Check structured stream-json output first (mirrors extractTabNameFromOutput)
+								// so raw JSON envelopes from stdout are never masked by partial `data` chunks.
+								if (rawOutput.trim()) {
+									const extractedRaw = extractAgentResponse(effectiveAgentType, rawOutput);
+									if (extractedRaw?.text) {
+										const parsed = parseAgentWorkspaceSuggestion(extractedRaw.text, parseContext);
+										if (parsed) return parsed;
+									}
+									const parsedRawDirect = parseAgentWorkspaceSuggestion(rawOutput, parseContext);
+									if (parsedRawDirect) return parsedRawDirect;
+								}
+								if (output.trim()) {
+									const parsedDirect = parseAgentWorkspaceSuggestion(output, parseContext);
+									if (parsedDirect) return parsedDirect;
+									const extracted = extractAgentResponse(effectiveAgentType, output);
+									if (extracted?.text) {
+										return parseAgentWorkspaceSuggestion(extracted.text, parseContext);
+									}
 								}
 								return null;
 							};
 
 							const timeoutId = setTimeout(() => {
-								resolveWith(tryParse());
+								const parsed = tryParse();
+								if (!parsed) {
+									logger.warn('Workspace naming request timed out', LOG_CONTEXT, {
+										sessionId,
+										outputLength: output.length,
+										rawOutputLength: rawOutput.length,
+										outputSnippet: output.substring(0, 300) || '(no output)',
+									});
+								}
+								resolveWith(parsed, parsed ? 'resolved at timeout' : 'timed out');
 							}, WORKSPACE_NAMING_TIMEOUT_MS);
 
 							const earlyExtractIntervalId = setInterval(() => {
 								if (resolved || (!output.trim() && !rawOutput.trim())) return;
 								const early = tryParse();
 								if (early) {
-									resolveWith(early);
+									resolveWith(early, 'resolved early from partial output');
 								}
 							}, 250);
 
@@ -902,7 +938,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								if (!resolved && output.trim()) {
 									const early = tryParse();
 									if (early) {
-										resolveWith(early);
+										resolveWith(early, 'resolved from data chunk');
 									}
 								}
 							};
@@ -913,7 +949,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								if (!resolved && rawOutput.trim()) {
 									const early = tryParse();
 									if (early) {
-										resolveWith(early);
+										resolveWith(early, 'resolved from raw stdout');
 									}
 								}
 							};
@@ -922,10 +958,16 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								if (exitSessionId !== sessionId) return;
 								if (resolved) return;
 								if (code !== undefined && code !== 0) {
-									resolveWith(null);
+									logger.warn('Workspace naming process exited with non-zero code', LOG_CONTEXT, {
+										sessionId,
+										exitCode: code,
+										outputLength: output.length,
+										outputSnippet: output.substring(0, 200),
+									});
+									resolveWith(null, `failed (exit code ${code})`);
 									return;
 								}
-								resolveWith(tryParse());
+								resolveWith(tryParse(), `completed (exit code ${code})`);
 							};
 
 							processManager.on('data', onData);
@@ -939,7 +981,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 								processManager.spawn({
 									sessionId,
 									toolType: effectiveAgentType,
-									cwd: os.tmpdir(),
+									cwd: workspaceCwd,
 									command,
 									args: finalArgs,
 									prompt: fullPrompt,
@@ -954,7 +996,7 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 									sessionId,
 									error: String(spawnErr),
 								});
-								resolveWith(null);
+								resolveWith(null, 'spawn failed');
 							}
 						}
 					);
