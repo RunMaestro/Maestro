@@ -139,6 +139,23 @@ describe('buildSubagentTree', () => {
 		]);
 	});
 
+	it('keeps the subagents before a limit, which goes on in the same provider session', () => {
+		const pauses: Partial<SubagentLogRow>[] = [
+			{ recoveryAction: {}, agentError: { type: 'rate_limited' } },
+			{ recoveryAction: {}, retryOutageId: 'outage-1' },
+		];
+		for (const pause of pauses) {
+			const rows = [spawn('old', { status: 'completed' }), said(pause), spawn('new')];
+			expect(buildSubagentTree(rows, { turnActive: true }).nodes.map((node) => node.id)).toEqual([
+				'old',
+				'new',
+			]);
+		}
+		// A headless host keeps the error on the row of a lost session.
+		const lost = said({ recoveryAction: {}, agentError: { type: 'session_not_found' } });
+		expect(statusOf([spawn('old', { status: 'completed' }), lost])).toEqual([]);
+	});
+
 	describe('status', () => {
 		it('says an unfinished subagent stopped once its turn is over', () => {
 			expect(statusOf([spawn('a')])).toEqual(['running']);

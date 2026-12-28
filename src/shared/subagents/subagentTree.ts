@@ -22,8 +22,11 @@ export interface SubagentLogRow {
 	timestamp: number;
 	/** The turn's process exited here. */
 	turnEnded?: boolean;
-	/** The provider session was lost here, and a new one follows. */
+	/** A prompt kept to be sent again: after a lost provider session, or after a limit. */
 	recoveryAction?: unknown;
+	agentError?: { type?: string };
+	/** The outage whose automatic retry sends the prompt again. */
+	retryOutageId?: string;
 	metadata?: {
 		toolState?: {
 			status?: string;
@@ -89,10 +92,20 @@ function stepStatus(
 	return 'running';
 }
 
+/**
+ * Whether the provider session was lost at this row. A limit keeps its prompt in the
+ * same `recoveryAction`, with the limit's error or its retry card beside it, and the
+ * conversation goes on in the same session.
+ */
+function lostSession(row: SubagentLogRow): boolean {
+	if (!row.recoveryAction || row.retryOutageId) return false;
+	return !row.agentError || row.agentError.type === 'session_not_found';
+}
+
 /** The rows of the provider session the tab is in now: a lost session's subagents went with it. */
 function currentSessionRows(logs: readonly SubagentLogRow[]): readonly SubagentLogRow[] {
 	for (let i = logs.length - 1; i >= 0; i--) {
-		if (logs[i].recoveryAction) return logs.slice(i + 1);
+		if (lostSession(logs[i])) return logs.slice(i + 1);
 	}
 	return logs;
 }
