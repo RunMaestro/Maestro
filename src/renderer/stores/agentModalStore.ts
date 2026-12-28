@@ -20,11 +20,13 @@ interface AgentModalStoreState {
 	/** Take a new list. Whatever is gone from it leaves the screen. */
 	setModals: (modals: AgentModalRecord[]) => void;
 	show: (id: string) => void;
+	/** Show one that was just reopened. It may not be in this window's list yet. */
+	reveal: (modal: AgentModalRecord) => void;
 	/** Take the modal off the screen and keep it open. */
 	setAside: () => void;
 }
 
-export const useAgentModalStore = create<AgentModalStoreState>()((set) => ({
+export const useAgentModalStore = create<AgentModalStoreState>()((set, get) => ({
 	modals: [],
 	activeId: null,
 	shownIds: [],
@@ -43,6 +45,11 @@ export const useAgentModalStore = create<AgentModalStoreState>()((set) => ({
 				? { activeId: id, shownIds: shownIds.includes(id) ? shownIds : [...shownIds, id] }
 				: {}
 		),
+	reveal: (modal) => {
+		const { modals, show } = get();
+		if (!modals.some(({ id }) => id === modal.id)) set({ modals: [...modals, modal] });
+		show(modal.id);
+	},
 	setAside: () => set({ activeId: null }),
 }));
 

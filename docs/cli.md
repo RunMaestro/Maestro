@@ -1702,11 +1702,12 @@ maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '
 maestro-cli modal update tuner --data '{"base": 5}'
 maestro-cli modal result tuner --json
 maestro-cli modal inspect tuner --output ./tuner.png
-maestro-cli modal list
+maestro-cli modal list --recent
 maestro-cli modal close tuner
+maestro-cli modal reopen tuner
 ```
 
-Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
+Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. `modal reopen` brings back one that ended in the last day, and `modal list --recent` lists those. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
 
 ### Custom Theme Palette
 

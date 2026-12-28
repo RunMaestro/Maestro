@@ -5,7 +5,8 @@
  * Main owns the records so a modal shows in the window (or browser client)
  * that has the agent, the first answer wins everywhere at once, and a CLI can
  * wait on an answer or read it later. Nothing is written to disk: a modal lives
- * as long as the app does, and a settled one is kept for an hour.
+ * as long as the app does, and a settled one is kept for a day so the user can
+ * bring it back.
  *
  * `maestro-cli modal` (the `agent_modal_command` WebSocket message) and the
  * renderer (`agentModals:*` IPC) both call this one controller.
@@ -20,11 +21,12 @@ import {
 	type AgentModalRecord,
 	type AgentModalRespondResult,
 	type AgentModalResponse,
+	type AgentModalSummary,
 } from '../../shared/agentModal';
 
 const MAX_OPEN_MODALS = 20;
-const MAX_SETTLED_MODALS = 100;
-const SETTLED_TTL_MS = 60 * 60 * 1000;
+const MAX_SETTLED_MODALS = 50;
+const SETTLED_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * How long an answer waits for the CLI that was just waiting on it. `modal open
@@ -42,8 +44,19 @@ interface Waiter {
 	resolve: (modal: AgentModalRecord) => void;
 }
 
+/** How a modal ended. */
+type Outcome = Pick<AgentModalRecord, 'status' | 'action' | 'values'>;
+
 interface Entry {
 	modal: AgentModalRecord;
+	/**
+	 * An HTML modal's page. The served copy is released when the modal ends,
+	 * because every HTML surface shares one small pool, so this is what brings
+	 * the page back.
+	 */
+	html?: string;
+	/** How it had ended before it was reopened. Leaving it again restores this. */
+	previous?: Outcome;
 	waiters: Set<Waiter>;
 	lastWaitAt: number;
 	/** A CLI has read the outcome. */
@@ -66,12 +79,16 @@ export type OpenRequest = Extract<AgentModalCommandRequest, { action: 'open' }>;
 export interface AgentModalController {
 	/** Every open modal, oldest first. */
 	list(): AgentModalRecord[];
+	/** The settled ones that can still be reopened, newest first. */
+	recent(): AgentModalSummary[];
 	/** One modal, open or recently settled. */
 	get(id: string): AgentModalRecord | undefined;
 	/** Open a modal, or replace the caller's own open one with the same id. Throws a sentence. */
 	open(request: OpenRequest): AgentModalRecord;
 	/** Change an open modal in place. Throws a sentence. */
 	update(id: string, content: AgentModalContent): AgentModalRecord;
+	/** Bring a settled modal back. One that is still open is returned as it is. Throws a sentence. */
+	reopen(id: string, background: boolean): AgentModalRecord;
 	/** Take a modal down without an answer. Throws a sentence. */
 	close(id: string): AgentModalRecord;
 	/** Read a modal for a CLI. A settled one counts as collected. */
@@ -102,6 +119,12 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 		});
 	};
 
+	const requireRoom = () => {
+		if (list().length >= MAX_OPEN_MODALS) {
+			throw new Error(`${MAX_OPEN_MODALS} modals are already open. Close one first.`);
+		}
+	};
+
 	const requireOpen = (id: string): Entry => {
 		const entry = entries.get(id);
 		if (!entry) throw new Error(`No modal called "${id}"`);
@@ -127,8 +150,9 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 		return {};
 	};
 
-	const settle = (entry: Entry, outcome: Partial<AgentModalRecord>) => {
-		entry.modal = { ...entry.modal, ...outcome, settledAt: now() };
+	const settle = (entry: Entry, outcome: Outcome) => {
+		const { previousValues: _reopenedFrom, ...modal } = entry.modal;
+		entry.modal = { ...modal, ...outcome, settledAt: now() };
 		deps.releaseDocument(entry.modal.id);
 		for (const waiter of entry.waiters) {
 			if (waiter.isAlive()) entry.collected = true;
@@ -141,6 +165,17 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 
 	return {
 		list,
+		recent() {
+			prune();
+			return [...entries.values()]
+				.filter((e) => e.modal.status !== 'open')
+				.sort((a, b) => (b.modal.settledAt ?? 0) - (a.modal.settledAt ?? 0))
+				.map(({ modal }) => {
+					const { id, title, agentId, agentName, status, action, createdAt, settledAt } = modal;
+					const asks = agentModalAsks(modal);
+					return { id, title, agentId, agentName, status, action, createdAt, settledAt, asks };
+				});
+		},
 		get: (id) => entries.get(id)?.modal,
 
 		open({ id, content, agentId, tabId, background }) {
@@ -150,9 +185,7 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 				const owner = replaces.modal.agentName ?? 'another caller';
 				throw new Error(`The modal id "${id}" is in use by ${owner}. Pick another id.`);
 			}
-			if (!replaces && list().length >= MAX_OPEN_MODALS) {
-				throw new Error(`${MAX_OPEN_MODALS} modals are already open. Close one first.`);
-			}
+			if (!replaces) requireRoom();
 			const at = now();
 			const agentName = agentId ? deps.agentName(agentId) : undefined;
 			const modal: AgentModalRecord = {
@@ -172,6 +205,7 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 			};
 			entries.set(id, {
 				modal,
+				html: content.html,
 				waiters: replaces?.waiters ?? new Set(),
 				lastWaitAt: replaces?.lastWaitAt ?? 0,
 				collected: false,
@@ -192,13 +226,42 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 				...(data !== undefined ? { data } : {}),
 				updatedAt: now(),
 			};
+			// New blocks replace a page, so the page is not what a reopen brings back.
+			if (content.html !== undefined || content.blocks !== undefined) entry.html = content.html;
 			publish();
 			return entry.modal;
 		},
 
+		reopen(id, background) {
+			const entry = entries.get(id);
+			if (!entry) throw new Error(`No modal called "${id}"`);
+			if (entry.modal.status === 'open') return entry.modal;
+			requireRoom();
+			const { status, action, values, settledAt: _ended, ...kept } = entry.modal;
+			const modal: AgentModalRecord = {
+				...kept,
+				...(entry.html !== undefined ? body(id, { html: entry.html }) : {}),
+				...(values ? { previousValues: values } : {}),
+				background,
+				updatedAt: now(),
+				status: 'open',
+			};
+			// A new entry, so an answer still on its way out of the old one is not mixed up with this.
+			entries.set(id, {
+				modal,
+				html: entry.html,
+				previous: { status, action, values },
+				waiters: new Set(),
+				lastWaitAt: 0,
+				collected: false,
+			});
+			publish();
+			return modal;
+		},
+
 		close(id) {
 			const entry = requireOpen(id);
-			settle(entry, { status: 'closed' });
+			settle(entry, entry.previous ?? { status: 'closed' });
 			return entry.modal;
 		},
 
@@ -240,8 +303,9 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 			}
 			const asks = agentModalAsks(entry.modal);
 			const wasWaiting = entry.waiters.size > 0 || now() - entry.lastWaitAt < RECENT_WAIT_MS;
-			if (response.kind === 'dismiss' && asks) {
-				settle(entry, { status: 'dismissed' });
+			if (response.kind === 'dismiss' && (asks || entry.previous)) {
+				// Looking at an answered modal again and leaving it does not take the answer back.
+				settle(entry, entry.previous ?? { status: 'dismissed' });
 				return { success: true };
 			}
 			settle(
@@ -251,6 +315,7 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 					: { status: 'submitted', action: 'done' }
 			);
 			const { agentId, tabId } = entry.modal;
+			const changed = entry.previous?.status === 'submitted';
 			// A report has no answer to send, and a caller with no tab reads it with `modal result`.
 			if (!asks || !agentId || !tabId) return { success: true };
 			if (wasWaiting && !entry.collected) await sleep(COLLECT_GRACE_MS);
@@ -258,7 +323,7 @@ export function createAgentModalController(deps: AgentModalDeps): AgentModalCont
 			entry.collected = true;
 			return {
 				success: true,
-				deliver: { agentId, tabId, message: formatAgentModalAnswer(entry.modal) },
+				deliver: { agentId, tabId, message: formatAgentModalAnswer(entry.modal, changed) },
 			};
 		},
 	};

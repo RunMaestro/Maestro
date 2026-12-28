@@ -88,11 +88,11 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Cycle Focus Areas             | `Tab`                   | `Tab`                     |
 | Cycle Focus Backwards         | `Shift+Tab`             | `Shift+Tab`               |
 | Curtains                      | unassigned by default   | unassigned by default     |
-| Open Waiting Agent Modal      | unassigned by default   | unassigned by default     |
+| Agent Modals                  | unassigned by default   | unassigned by default     |
 
 **Curtains** brings a theatre curtain across every Maestro window, with "Intermission" and a count of agents still working. Agents, Auto Run, and Cue keep running behind it. While it is closed it takes every key, so nothing you type reaches the app; press `Enter`, `Escape`, or the Curtains shortcut, or click or tap the curtain, to raise it. It is a screen, not a lock: anyone at the keyboard can raise it. Bind a chord in **Settings** -> **Shortcuts**, or run it from Quick Actions (`Cmd+K`, then "Curtains").
 
-**Open Waiting Agent Modal** brings up the oldest [agent modal](./agent-modals) that is waiting or that you set aside.
+**Agent Modals** lists the [agent modals](./agent-modals) that are waiting or set aside, and the ones that ended in the last day, so you can open one again.
 
 The full-window surfaces in that table (Settings, Usage Dashboard, Director's
 Notes, Symphony, Cue, Process Monitor, System Logs, Agent Sessions, Memory)

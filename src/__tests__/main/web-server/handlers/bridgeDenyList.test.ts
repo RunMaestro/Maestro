@@ -64,8 +64,9 @@ describe('remote method inventory', () => {
 		}
 		expect(isRemoteEventAllowed('curtains:changed')).toBe(true);
 	});
-	it('lets a browser client read and answer agent modals', () => {
-		for (const channel of ['agentModals:list', 'agentModals:respond']) {
+	it('lets a browser client read, reopen, and answer agent modals', () => {
+		for (const method of ['list', 'recent', 'reopen', 'respond']) {
+			const channel = `agentModals:${method}`;
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
 		expect(isRemoteEventAllowed('agentModals:changed')).toBe(true);

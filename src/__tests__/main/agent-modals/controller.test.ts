@@ -127,13 +127,75 @@ describe('answering', () => {
 		expect(controller.get('r')?.status).toBe('submitted');
 	});
 
-	it('keeps an answer for an hour', async () => {
+	it('keeps an answer for a day', async () => {
 		openModal({ tabId: undefined });
 		await controller.respond('m', submit);
 		expect(controller.collect('m')?.values).toEqual({ a: 'x' });
-		vi.advanceTimersByTime(61 * 60 * 1000);
+		vi.advanceTimersByTime(25 * 60 * 60 * 1000);
 		openModal({ id: 'n' });
 		controller.close('n');
 		expect(controller.collect('m')).toBeUndefined();
+	});
+});
+
+describe('reopening', () => {
+	const dismiss = { kind: 'dismiss' } as const;
+
+	it('lists the ended ones newest first, without their content', async () => {
+		openModal();
+		await controller.respond('m', dismiss);
+		vi.advanceTimersByTime(1000);
+		openModal({ id: 'r', blocks: REPORT });
+		await controller.respond('r', dismiss);
+		openModal({ id: 'still-open' });
+		expect(controller.recent()).toMatchObject([
+			{ id: 'r', status: 'submitted', asks: false },
+			{ id: 'm', status: 'dismissed', asks: true },
+		]);
+		expect(controller.recent()[0]).not.toHaveProperty('blocks');
+	});
+
+	it('brings a dismissed form back, and sends its answer to the tab', async () => {
+		openModal();
+		await controller.respond('m', dismiss);
+		expect(controller.reopen('m', true)).toMatchObject({ status: 'open', background: true });
+		expect(controller.recent()).toEqual([]);
+		const { deliver } = await controller.respond('m', submit);
+		expect(deliver?.message).toContain('I answered your modal');
+	});
+
+	it('keeps the first answer when the user only looks at it again', async () => {
+		openModal();
+		await controller.respond('m', submit);
+		expect(controller.reopen('m', true)).toMatchObject({ previousValues: { a: 'x' } });
+		expect(await controller.respond('m', dismiss)).toEqual({ success: true });
+		expect(controller.get('m')).toMatchObject({
+			status: 'submitted',
+			action: 'go',
+			values: { a: 'x' },
+		});
+	});
+
+	it('says so when the answer changed', async () => {
+		openModal();
+		await controller.respond('m', submit);
+		controller.reopen('m', true);
+		const { deliver } = await controller.respond('m', { ...submit, values: { a: 'y' } });
+		expect(deliver?.message).toContain('I changed my answer to your modal');
+		expect(deliver?.message).toContain('"a": "y"');
+	});
+
+	it('serves the last page of an HTML modal again', async () => {
+		openModal({ html: '<p>1</p>' });
+		controller.update('m', { html: '<p>2</p>' } as never);
+		await controller.respond('m', dismiss);
+		controller.reopen('m', true);
+		expect(setDocument).toHaveBeenLastCalledWith('m', '<p>2</p>');
+	});
+
+	it('leaves an open one alone, and refuses one it no longer has', () => {
+		const modal = openModal();
+		expect(controller.reopen('m', true)).toBe(modal);
+		expect(() => controller.reopen('gone', true)).toThrow(/No modal called/);
 	});
 });

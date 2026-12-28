@@ -4,20 +4,23 @@
  * A modal comes up by itself, but never over another modal and never while the
  * user is typing or dictating. One that has to wait (or that was opened with
  * `--background`, or set aside) is announced with a notice that stays until it
- * is opened. Mounted once per window in AppShell.
+ * is opened. Also draws the list of open and recent ones. Mounted once per
+ * window in AppShell.
  */
 
 import { useEffect, useState } from 'react';
 import type { Theme } from '../../types';
 import type { AgentModalRecord } from '../../../shared/agentModal';
 import { useHasOpenModal } from '../../contexts/LayerStackContext';
-import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { snapshotAgentModal } from '../../services/agentModals';
 import { selectNextAgentModal, useAgentModalStore } from '../../stores/agentModalStore';
+import { selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { notifyToast, useNotificationStore } from '../../stores/notificationStore';
 import { logger } from '../../utils/logger';
 import { userInputHold } from '../../utils/userInputActivity';
+import { AgentModalList } from './AgentModalList';
 import { AgentModalView } from './AgentModalView';
+import { useOwnsAgentModal } from './useOwnsAgentModal';
 
 /** How long a modal may wait to come up before a notice says it is there. */
 const NOTICE_DELAY_MS = 600;
@@ -25,7 +28,7 @@ const NOTICE_DELAY_MS = 600;
 /** Keep this window's list in step with the main process. */
 function useAgentModalSync(): void {
 	const [all, setAll] = useState<AgentModalRecord[]>([]);
-	const windowContext = useWindowContextOptional();
+	const owns = useOwnsAgentModal();
 	const setModals = useAgentModalStore((s) => s.setModals);
 
 	useEffect(() => {
@@ -51,14 +54,8 @@ function useAgentModalSync(): void {
 	}, []);
 
 	useEffect(() => {
-		setModals(
-			all.filter(({ agentId }) =>
-				agentId
-					? (windowContext?.ownsSession(agentId) ?? true)
-					: (windowContext?.isMainWindow ?? true)
-			)
-		);
-	}, [all, windowContext, setModals]);
+		setModals(all.filter(owns));
+	}, [all, owns, setModals]);
 }
 
 /** Bring up the next modal when nothing else has the user's attention. */
@@ -111,6 +108,7 @@ export function AgentModalHost({ theme }: { theme: Theme }) {
 	const modals = useAgentModalStore((s) => s.modals);
 	const activeId = useAgentModalStore((s) => s.activeId);
 	const shownIds = useAgentModalStore((s) => s.shownIds);
+	const listOpen = useModalStore(selectModalOpen('agentModals'));
 	return (
 		<>
 			{/* Not over an open modal: the notice would cover its buttons. */}
@@ -125,6 +123,12 @@ export function AgentModalHost({ theme }: { theme: Theme }) {
 						hidden={modal.id !== activeId}
 					/>
 				))}
+			{listOpen && (
+				<AgentModalList
+					theme={theme}
+					onClose={() => useModalStore.getState().closeModal('agentModals')}
+				/>
+			)}
 		</>
 	);
 }

@@ -392,14 +392,9 @@ export function HamburgerMenuContent({
 		});
 	}
 
-	const hasAgentRows =
-		!!onNewAgentSession || !!openWizard || waitingAgentModalCount > 0 || draftCount > 0;
-
 	return (
 		<div className="p-1">
-			{hasAgentRows && (
-				<SectionHeader label="AGENTS" color={theme.colors.accent} padding={HEADER_PADDING} />
-			)}
+			<SectionHeader label="AGENTS" color={theme.colors.accent} padding={HEADER_PADDING} />
 			{onNewAgentSession && (
 				<MenuRow
 					theme={theme}
@@ -420,24 +415,24 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.openWizard?.keys}
 				/>
 			)}
-			{waitingAgentModalCount > 0 && (
-				<MenuRow
-					theme={theme}
-					icon={Bot}
-					label="Agent Modals"
-					description="Reports and forms from your agents"
-					onSelect={select(() => openUiSurface('agent-modals'))}
-					shortcut={shortcuts.agentModals?.keys}
-					iconBadge={
+			<MenuRow
+				theme={theme}
+				icon={Bot}
+				label="Agent Modals"
+				description="Reports and forms from your agents"
+				onSelect={select(() => openModal('agentModals'))}
+				shortcut={shortcuts.agentModals?.keys}
+				iconBadge={
+					waitingAgentModalCount > 0 && (
 						<CornerCountBadge
 							count={waitingAgentModalCount}
 							theme={theme}
 							ariaLabel={`${waitingAgentModalCount} waiting`}
 							data-testid="hamburger-agent-modal-count"
 						/>
-					}
-				/>
-			)}
+					)
+				}
+			/>
 			{draftCount > 0 && (
 				<MenuRow
 					theme={theme}

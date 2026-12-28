@@ -346,6 +346,9 @@ export const MODAL_PRIORITIES = {
 	 * so it yields to deliberately opened higher-priority surfaces. */
 	DID_YOU_KNOW: 625,
 
+	/** The list of open and recent agent modals. Over AGENT_MODAL, to switch from one to another. */
+	AGENT_MODAL_LIST: 619,
+
 	/** A report or form an agent opened (`maestro-cli modal`). It comes up only over a clear screen. */
 	AGENT_MODAL: 617,
 	/** A select menu inside an agent modal, so Escape closes the menu first. */

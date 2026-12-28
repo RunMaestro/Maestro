@@ -778,6 +778,8 @@ export function createMockMaestro() {
 		},
 		agentModals: {
 			list: vi.fn().mockResolvedValue([]),
+			recent: vi.fn().mockResolvedValue([]),
+			reopen: vi.fn().mockRejectedValue(new Error('No modal by that id')),
 			respond: vi.fn().mockResolvedValue({ success: true }),
 			onChanged: vi.fn().mockReturnValue(() => {}),
 			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),

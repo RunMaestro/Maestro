@@ -501,6 +501,8 @@ export type ModalId =
 	| 'memoryViewer'
 	| 'queueBrowser'
 	| 'draftMessages'
+	// Open and recent agent modals
+	| 'agentModals'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'

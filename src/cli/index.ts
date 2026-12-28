@@ -984,9 +984,23 @@ registerGroup(
 			modalCmd.modalUpdate,
 		],
 		'close <id>': ['Take a modal down without an answer', modalCmd.modalClose],
-		list: ['List the open modals', modalCmd.modalList],
+		'reopen <id>': [
+			'Bring back a modal that was dismissed, answered, or closed in the last day',
+			{
+				...focusOpts(
+					'Announce it and let the user open it when ready, instead of coming up',
+					"Bring it up by itself, once nothing else has the user's attention (default)"
+				),
+			},
+			modalCmd.modalReopen,
+		],
+		list: [
+			'List the open modals',
+			{ '--recent': 'Also list the ones that ended in the last day, newest first' },
+			modalCmd.modalList,
+		],
 		'result <id>': [
-			'Read how a modal ended, or that it is still open (kept for an hour)',
+			'Read how a modal ended, or that it is still open (kept for a day)',
 			{
 				'--wait': 'Wait for the answer first',
 				'--timeout <seconds>': 'With --wait: how long to wait (default: no limit)',

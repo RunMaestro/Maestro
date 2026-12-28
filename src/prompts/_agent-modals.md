@@ -28,8 +28,9 @@ A modal takes the user's attention, so it must earn it. One per task is usual. N
 {{MAESTRO_CLI_PATH}} modal open tuner --title "Tune the retry policy" --html-file ./tuner.html --size lg
 {{MAESTRO_CLI_PATH}} modal update release-check --body-file ./report-2.json
 {{MAESTRO_CLI_PATH}} modal inspect release-check --output ./check.png   # look at what you made
-{{MAESTRO_CLI_PATH}} modal result pick-db --json                        # kept for an hour after it ends
-{{MAESTRO_CLI_PATH}} modal list
+{{MAESTRO_CLI_PATH}} modal result pick-db --json                        # kept for a day after it ends
+{{MAESTRO_CLI_PATH}} modal list --recent                                 # the open ones, and those that ended in the last day
+{{MAESTRO_CLI_PATH}} modal reopen release-check                          # bring an ended one back
 {{MAESTRO_CLI_PATH}} modal close release-check
 ```
 
@@ -50,6 +51,8 @@ A modal takes the user's attention, so it must earn it. One per task is usual. N
 | 5         | `--timeout` passed. The modal is still open, and the answer can still come   |
 
 A dismissed modal and a report the user finished reading send no message.
+
+The user can reopen a modal for a day after it ends (Quick Actions -> **Agent Modals**), so an answer can come after a dismissal, and a changed answer can come after the first one. Act on the newest. Use `modal reopen` only when the user asks for a modal back. An HTML page starts again from `maestro.data`; a blocks form starts from the last answer.
 
 ## Blocks: the default
 

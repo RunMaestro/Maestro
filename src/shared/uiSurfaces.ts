@@ -499,10 +499,10 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Agent Modals',
 		aliases: ['agent-modal', 'agent-reports'],
 		modal: 'agentModals',
-		description: 'The oldest report or form an agent opened that is waiting or set aside.',
+		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
-		commandPalette: 'Open Waiting Agent Modal',
-		click: 'its notice, or Agent Modals in the Left Bar hamburger menu while one waits',
+		commandPalette: 'Agent Modals',
+		click: 'Agent Modals in the Left Bar hamburger menu',
 	},
 	{
 		id: 'auto-run-programme',
