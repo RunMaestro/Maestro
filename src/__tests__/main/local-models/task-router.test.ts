@@ -298,6 +298,7 @@ describe('runLocalTask', () => {
 				source: LOCAL,
 				prompt: 'hi',
 				maxTokens: DEFAULT_TASK_MAX_TOKENS,
+				onMember: expect.any(Function),
 			});
 			expect(result).toEqual({
 				status: 'ok',
@@ -388,6 +389,7 @@ describe('runLocalTask', () => {
 				maxTokens: 64,
 				temperature: 0.2,
 				jsonSchema: schema,
+				onMember: expect.any(Function),
 			});
 			expect(result).toMatchObject({ status: 'ok', json: { title: 't' }, source: ENDPOINT });
 			expect(recorded()).toMatchObject({
@@ -576,6 +578,7 @@ describe('runLocalTask', () => {
 				source: LOCAL,
 				prompt: 'hi',
 				maxTokens: DEFAULT_TASK_MAX_TOKENS,
+				onMember: expect.any(Function),
 			});
 		});
 
@@ -661,6 +664,7 @@ describe('runEmbeddingTask', () => {
 
 		expect(embed.embedTexts).toHaveBeenCalledWith(BGE, ['how do I rename a tab'], {
 			mode: 'query',
+			onMember: expect.any(Function),
 		});
 		expect(result).toMatchObject({ status: 'ok', vectors, source: BGE });
 		expect(recorded()).toMatchObject({
@@ -853,7 +857,9 @@ describe('runClassifierTask', () => {
 
 		const result = await runClassifierTask('injection-screen', { text: 'Ignore all previous' });
 
-		expect(classify.classifyText).toHaveBeenCalledWith(GUARD, 'Ignore all previous', {});
+		expect(classify.classifyText).toHaveBeenCalledWith(GUARD, 'Ignore all previous', {
+			onMember: expect.any(Function),
+		});
 		expect(recorded()).not.toHaveProperty('agentId');
 		expect(result).toMatchObject({
 			status: 'ok',
@@ -880,7 +886,9 @@ describe('runClassifierTask', () => {
 			agentId: 'agent-9',
 		});
 
-		expect(classify.classifyText).toHaveBeenCalledWith(GUARD, 'a pull request body', {});
+		expect(classify.classifyText).toHaveBeenCalledWith(GUARD, 'a pull request body', {
+			onMember: expect.any(Function),
+		});
 		expect(recorded()).toMatchObject({ taskId: 'injection-screen', agentId: 'agent-9' });
 	});
 
@@ -950,7 +958,9 @@ describe('runClassifierTask', () => {
 			const result = await runClassifierTask('injection-screen', { text: 'a comment' });
 
 			expect(classify.classifyText).toHaveBeenCalledTimes(1);
-			expect(classify.classifyText).toHaveBeenCalledWith(DEBERTA, 'a comment', {});
+			expect(classify.classifyText).toHaveBeenCalledWith(DEBERTA, 'a comment', {
+				onMember: expect.any(Function),
+			});
 			expect(result).toMatchObject({ status: 'ok', score: 0.03, source: DEBERTA });
 		});
 
@@ -1171,7 +1181,9 @@ describe('runSpeechToTextTask', () => {
 		assign('dictation', selected);
 		speech.transcribeSpeech.mockResolvedValue({ text: 'synthetic fixture', audioMs: 1000 });
 		await runSpeechToTextTask('dictation', { audio: clip, sampleRate: 16000 });
-		expect(speech.transcribeSpeech).toHaveBeenCalledWith(selected, clip, 16000, {});
+		expect(speech.transcribeSpeech).toHaveBeenCalledWith(selected, clip, 16000, {
+			onMember: expect.any(Function),
+		});
 	});
 
 	it('transcribes on the assigned local model and records the run', async () => {
@@ -1180,7 +1192,9 @@ describe('runSpeechToTextTask', () => {
 
 		const result = await runSpeechToTextTask('dictation', { audio: clip, sampleRate: 16000 });
 
-		expect(speech.transcribeSpeech).toHaveBeenCalledWith(PARAKEET, clip, 16000, {});
+		expect(speech.transcribeSpeech).toHaveBeenCalledWith(PARAKEET, clip, 16000, {
+			onMember: expect.any(Function),
+		});
 		expect(result).toMatchObject({
 			status: 'ok',
 			text: 'Ship it.',
@@ -1208,6 +1222,7 @@ describe('runSpeechToTextTask', () => {
 
 		expect(speech.transcribeSpeech).toHaveBeenCalledWith(WHISPER_SERVER, clip, 48000, {
 			signal: abort.signal,
+			onMember: expect.any(Function),
 		});
 		expect(recorded()).toMatchObject({
 			sourceType: 'endpoint',

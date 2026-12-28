@@ -71,7 +71,7 @@ describe('useWizardHandlers slash command probe', () => {
 		renderHook(() =>
 			useWizardHandlers({
 				slashCommandOpen: true,
-				inlineWizardContext: inertContext({}) as never,
+				inlineWizardContext: inertContext({ wizardActiveTabs: new Map() }) as never,
 				wizardContext: inertContext({ state: {} }) as never,
 				spawnBackgroundSynopsis: vi.fn() as never,
 				addHistoryEntry: vi.fn() as never,

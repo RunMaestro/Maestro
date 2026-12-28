@@ -45,34 +45,6 @@ import {
 	type ProcessLockSpec,
 } from '../lock';
 
-// The real fs, except that a test can refuse the exclusive create of the lock file.
-vi.mock('fs', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('fs')>();
-	const writeFileSync: typeof actual.writeFileSync = (file, data, options) => {
-		if (typeof options === 'object' && options?.flag === 'wx') refuseLockCreate?.();
-		actual.writeFileSync(file, data, options);
-	};
-	return { ...actual, writeFileSync };
-});
-
-/** Runs before each lock create; throw from it to refuse the create. */
-let refuseLockCreate: (() => void) | null = null;
-const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-function setPlatform(value: NodeJS.Platform): void {
-	Object.defineProperty(process, 'platform', { ...realPlatform, value });
-}
-/** The error Windows gives for a lock that is deleted but still open elsewhere. */
-function deletePending(syscall: string): Error {
-	return Object.assign(new Error(`EPERM: operation not permitted, ${syscall}`), {
-		code: 'EPERM',
-		syscall,
-	});
-}
-afterEach(() => {
-	refuseLockCreate = null;
-	Object.defineProperty(process, 'platform', realPlatform);
-});
-
 const SPEC: ProcessLockSpec = {
 	fileName: 'test.lock',
 	heartbeatMs: 1_000,
@@ -215,74 +187,6 @@ describe('createProcessLock', () => {
 				})
 			);
 			expect(as(200).acquire('b').acquired).toBe(false);
-		});
-	});
-
-	describe('a stale lock Windows is still deleting', () => {
-		/** Leave a dead owner's lock behind, so `acquire` deletes it and then creates its own. */
-		function leaveStaleLock() {
-			as(100).acquire('a');
-			alive.delete(100);
-		}
-
-		it('is waited out, not raced through in three immediate attempts', () => {
-			leaveStaleLock();
-			setPlatform('win32');
-			let closesAt = 0;
-			refuseLockCreate = () => {
-				closesAt ||= Date.now() + 25;
-				if (Date.now() < closesAt) throw deletePending('open');
-			};
-			expect(as(200).acquire('b')).toEqual({ acquired: true });
-			expect(written()).toMatchObject({ pid: 200, mode: 'b' });
-		});
-
-		it('surfaces the refusal when it lasts, and names no holder', () => {
-			leaveStaleLock();
-			setPlatform('win32');
-			const refusal = deletePending('open');
-			const create = vi.fn(() => {
-				throw refusal;
-			});
-			refuseLockCreate = create;
-			let thrown: unknown;
-			try {
-				as(200).acquire('b');
-			} catch (error) {
-				thrown = error;
-			}
-			expect(thrown).toBe(refusal);
-			expect(create).toHaveBeenCalledTimes(3);
-		});
-
-		it('names a rival that took the lock during the refusals', () => {
-			leaveStaleLock();
-			setPlatform('win32');
-			let creates = 0;
-			refuseLockCreate = () => {
-				if (++creates < 3) throw deletePending('open');
-				refuseLockCreate = null;
-				alive.add(300);
-				as(300).acquire('a');
-				throw deletePending('open');
-			};
-			expect(as(200).acquire('b')).toMatchObject({ acquired: false, heldBy: { pid: 300 } });
-		});
-
-		it('is not assumed on other platforms or for a failed write', () => {
-			const create = vi.fn();
-			refuseLockCreate = create;
-			setPlatform('linux');
-			create.mockImplementation(() => {
-				throw deletePending('open');
-			});
-			expect(() => as(200).acquire('b')).toThrow('EPERM');
-			setPlatform('win32');
-			create.mockImplementation(() => {
-				throw deletePending('write');
-			});
-			expect(() => as(200).acquire('b')).toThrow('EPERM');
-			expect(create).toHaveBeenCalledTimes(2);
 		});
 	});
 

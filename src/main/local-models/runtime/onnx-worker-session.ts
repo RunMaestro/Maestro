@@ -5,8 +5,9 @@
  * terminates its worker and returns its model memory and CPU threads.
  */
 import * as path from 'path';
-import { Worker } from 'worker_threads';
+import type { Worker } from 'worker_threads';
 import { getNativeRuntime } from '../../../shared/local-models/native-runtimes';
+import { startWorkerThread } from '../../utils/worker-isolation';
 import { loadLocalRuntime } from './load-runtime';
 import { installedRuntimeEntry } from './runtime-store';
 import type { OnnxModule, OnnxSession, OnnxSessionOptions, OnnxTensor } from './onnx-types';
@@ -71,7 +72,7 @@ export class OnnxWorkerSession implements OnnxSession {
 		options?: OnnxSessionOptions
 	): Promise<OnnxWorkerSession> {
 		const session = new OnnxWorkerSession(
-			new Worker(path.join(__dirname, 'onnx-worker.js'), { workerData: { runtimeEntry } })
+			startWorkerThread(path.join(__dirname, 'onnx-worker.js'), { workerData: { runtimeEntry } })
 		);
 		try {
 			const response = await session.request({ type: 'open', modelPath, options });

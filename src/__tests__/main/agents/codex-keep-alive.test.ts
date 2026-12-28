@@ -56,7 +56,13 @@ const agent = (id: string, dir: string | undefined, extra: Record<string, unknow
 	...extra,
 });
 const onHost = (remoteId: string) => ({ sessionSshRemoteConfig: { enabled: true, remoteId } });
-const remote = (id: string, enabled = true) => ({ id, name: id, host: `${id}.example`, enabled });
+const remote = (id: string, enabled = true) => ({
+	id,
+	name: id,
+	host: `${id}.example`,
+	port: 22,
+	enabled,
+});
 const hostLogin = (index: number, ageDays: number, dir: string) =>
 	`@@maestro-codex-login ${index} ${ageDays * 86400}\n${dir}\n${dir}/auth.json\n`;
 

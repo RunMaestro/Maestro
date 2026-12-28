@@ -98,6 +98,12 @@ vi.mock('../../../../main/stores/getters', () => ({
 	}),
 }));
 
+// The Maestro Pool is empty, so a model that is not here runs nowhere.
+vi.mock('../../../../main/local-models/pool/pool-router', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/local-models/pool/pool-router')>()),
+	poolModelHolders: async () => [],
+}));
+
 vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp/acappella-capability-gate-test' },
 	shell: { openExternal: vi.fn() },

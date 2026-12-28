@@ -52,7 +52,9 @@ describe('Toast action buttons', () => {
 				actions: [{ label: 'Copy path', action: { kind: 'copy-text', text: 'report.csv' } }],
 			}),
 		]);
-		const { rerender } = render(<ToastContainer theme={THEMES.dracula} />);
+		const { rerender } = render(<ToastContainer theme={THEMES.dracula} />, {
+			wrapper: LayerStackProvider,
+		});
 		for (const theme of Object.values(THEMES)) {
 			rerender(<ToastContainer theme={theme} />);
 			const link = screen.getByText('Open report').closest('button')!;
@@ -84,7 +86,7 @@ describe('Toast action buttons', () => {
 				actions: [{ label, action: { kind: 'reveal-path', path: 'report.csv' } }],
 			}),
 		]);
-		render(<ToastContainer theme={mockTheme} />);
+		render(<ToastContainer theme={mockTheme} />, { wrapper: LayerStackProvider });
 		expect(screen.getByText(group)).toHaveAttribute('title', group);
 		for (const name of [actionUrl, label]) {
 			expect(screen.getByRole('button', { name })).toHaveAttribute('title', name);

@@ -28,6 +28,11 @@ vi.mock('../../../main/local-models/endpoint-service', () => ({
 	transcribeWithLocalModelEndpoint: endpoints.transcribe,
 }));
 
+// No other computer to ask: each clip is transcribed here.
+vi.mock('../../../main/local-models/pool/pool-router', () => ({
+	runLocalInference: ({ runHere }: { runHere: () => Promise<unknown> }) => runHere(),
+}));
+
 import {
 	__setSpeechToTextPool,
 	MIN_CLIP_MS,

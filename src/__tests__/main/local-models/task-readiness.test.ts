@@ -90,6 +90,7 @@ function healthy(overrides: ResolveTaskReadinessOptions = {}): ResolveTaskReadin
 			ok: true as const,
 			models: [{ id: 'nomic-embed-text:latest' }],
 		})),
+		readPoolHolders: vi.fn(async () => []),
 		...overrides,
 	};
 }
@@ -134,7 +135,11 @@ describe('resolveTaskReadiness', () => {
 	])('reads %s that only another computer has as ready there', async (_name, assignment) => {
 		settings.set('localModelAssignments', { 'git-drafts': assignment });
 		const readPoolHolders = vi.fn(async () => ['STUDIO', 'ATTIC']);
-		const missing = { readModelStatus: vi.fn(async () => status('not-installed')) };
+		const missing = {
+			readModelStatus: vi.fn(async () => status('not-installed')),
+			// The computer that has the model runs it with its own engine.
+			isServerEngineInstalled: vi.fn(async () => false),
+		};
 		await expect(
 			resolveTaskReadiness('git-drafts', healthy({ ...missing, readPoolHolders }))
 		).resolves.toMatchObject({
@@ -142,7 +147,14 @@ describe('resolveTaskReadiness', () => {
 			detail: expect.stringContaining('on STUDIO or ATTIC'),
 		});
 		await expect(
-			resolveTaskReadiness('git-drafts', healthy({ ...missing, readPoolHolders: async () => [] }))
+			resolveTaskReadiness(
+				'git-drafts',
+				healthy({
+					...missing,
+					isServerEngineInstalled: async () => true,
+					readPoolHolders: async () => [],
+				})
+			)
 		).resolves.toMatchObject({ state: 'unavailable', reason: 'model-not-installed' });
 	});
 
@@ -364,7 +376,8 @@ describe('resolveTaskReadiness', () => {
 			suggestedAction: RUNTIME_DOWN.suggestedAction,
 			runtimeId: 'onnx',
 		});
-		expect(options.readModelStatus).not.toHaveBeenCalled();
+		// Another computer could still run it, so the pool was asked before the runtime was blamed.
+		expect(options.readPoolHolders).toHaveBeenCalledWith(BGE_SMALL_EN_ID);
 	});
 
 	it('names a stale or partial install but not the store\'s bare "Not installed"', async () => {

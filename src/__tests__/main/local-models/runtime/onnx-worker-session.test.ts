@@ -10,6 +10,7 @@ vi.mock('../../../../main/local-models/runtime/runtime-store', () => ({
 	installedRuntimeEntry: vi.fn(async () => '/runtimes/onnx/dist/index.js'),
 }));
 
+import { WORKER_THREAD_HEAP_MB } from '../../../../main/utils/worker-isolation';
 import { loadLocalRuntime } from '../../../../main/local-models/runtime/load-runtime';
 import {
 	loadOnnxWorkerRuntime,
@@ -62,6 +63,7 @@ describe('ONNX worker session', () => {
 		expect(ort.Tensor).toBe(Tensor);
 		expect(Worker).toHaveBeenCalledWith(expect.stringMatching(/onnx-worker\.js$/), {
 			workerData: { runtimeEntry: '/runtimes/onnx/dist/index.js' },
+			resourceLimits: { maxOldGenerationSizeMb: WORKER_THREAD_HEAP_MB },
 		});
 		expect(worker.postMessage).toHaveBeenCalledWith({
 			id: 0,

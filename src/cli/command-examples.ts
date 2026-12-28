@@ -35,6 +35,18 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'pianola needs-me': ['maestro-cli pianola needs-me --json'],
 	'pianola dismiss': ['maestro-cli pianola dismiss <ask-id>'],
+	'pianola briefing': ['maestro-cli pianola briefing --json'],
+	'pianola keep-moving': [
+		'maestro-cli pianola keep-moving --agent <agent-id>',
+		'maestro-cli pianola keep-moving --only-watch',
+	],
+	'pianola drive': ['maestro-cli pianola drive on', 'maestro-cli pianola drive off'],
+	'pianola instructions': [
+		'maestro-cli pianola instructions',
+		'maestro-cli pianola instructions "Approve test and lint fixes" --agent <agent-id>',
+	],
+	'pianola leave-out': ['maestro-cli pianola leave-out --agent <agent-id>'],
+	'pianola take-back': ['maestro-cli pianola take-back --agent <agent-id>'],
 	'pianola brief': ['maestro-cli pianola brief --json'],
 	'pianola plan revise': [
 		'maestro-cli pianola plan revise <plan-id> <task-id> --prompt "Correct the implementation"',
@@ -108,6 +120,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli search "retry backoff" --source history',
 		'maestro-cli search "how we handled rate limits" --semantic',
 	],
+	'search recent': ['maestro-cli search recent', 'maestro-cli search recent --clear'],
 	'search open': [
 		'maestro-cli search open <agent-id> <tab-id> <log-id>',
 		'maestro-cli search open <agent-id> <tab-id> <log-id> --query "token proxy"',

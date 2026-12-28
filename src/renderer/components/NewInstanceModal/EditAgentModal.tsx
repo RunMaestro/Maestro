@@ -1274,6 +1274,8 @@ export function EditAgentModal({
 			onClose();
 		} catch (error) {
 			setMigrationError(error instanceof Error ? error.message : String(error));
+			// The message is on this tab, and Save works from every tab.
+			setActiveTab('provider');
 		} finally {
 			setMigrationSaving(false);
 		}

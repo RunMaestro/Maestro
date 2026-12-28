@@ -1597,7 +1597,8 @@ describe('provider translation read scope', () => {
 				await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-zst-'))
 			);
 			try {
-				const file = path.join(root, 'rollout-packed-session.jsonl.zst');
+				const file = path.join(root, 'sessions', 'rollout-packed-session.jsonl.zst');
+				await fs.mkdir(path.dirname(file));
 				const jsonl = [
 					{ type: 'session_meta', payload: { id: 'packed-session', cwd: '/isolated/project' } },
 					{

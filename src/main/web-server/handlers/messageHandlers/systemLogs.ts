@@ -5,6 +5,9 @@
  * to `readSystemLogs()` and `clearSystemLogs()`, the same reads and the same
  * clear the System Log Viewer performs.
  *
+ * `system_logs_read` is the older read of Maestro's own log. It is part of typed
+ * protocol version 1, so a client that knows only that one still gets an answer.
+ *
  * CLI only. Log entries carry paths, prompts, and error detail; the web
  * interface has the viewer itself and no reason to pull the raw buffer.
  */
@@ -12,6 +15,7 @@
 import { clearSystemLogs, readSystemLogs } from '../../../system-logs';
 import { logger } from '../../../utils/logger';
 import { parseSystemLogsQuery } from '../../../../shared/logSources';
+import { LOG_LEVEL_PRIORITY, type MainLogLevel } from '../../../../shared/logger-types';
 import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
@@ -67,6 +71,34 @@ export async function handleSystemLogs(
 	}
 }
 
+/** `level` is a floor (warn means warn and error), and `limit` keeps the newest entries. */
+export function handleSystemLogsRead(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const type = 'system_logs_read_result';
+	if (refuseNonCli(ctx, client, message, type)) return;
+
+	const { level, context, since, limit, requestId } = message;
+	if (level !== undefined && !Object.keys(LOG_LEVEL_PRIORITY).includes(String(level))) {
+		ctx.send(client, {
+			type,
+			success: false,
+			error: `Unknown log level: ${String(level)}. Use one of: ${Object.keys(LOG_LEVEL_PRIORITY).join(', ')}`,
+			requestId,
+		});
+		return;
+	}
+	let entries = logger.getLogs({
+		level: level as MainLogLevel | undefined,
+		context: typeof context === 'string' ? context : undefined,
+	});
+	if (typeof since === 'number') entries = entries.filter((entry) => entry.timestamp >= since);
+	if (typeof limit === 'number' && limit >= 1) entries = entries.slice(-Math.floor(limit));
+	ctx.send(client, { type, success: true, entries, requestId });
+}
+
 export function handleSystemLogsClear(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -84,5 +116,6 @@ export function handleSystemLogsClear(
 
 export const SYSTEM_LOGS_HANDLERS: Record<string, MessageHandlerFn> = {
 	system_logs: handleSystemLogs,
+	system_logs_read: handleSystemLogsRead,
 	system_logs_clear: handleSystemLogsClear,
 };

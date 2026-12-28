@@ -328,6 +328,7 @@ describe('scoreInjectionText with a signal', () => {
 
 		expect(classify.classifyText).toHaveBeenCalledWith(GUARD, REQUEST.text, {
 			signal: controller.signal,
+			onMember: expect.any(Function),
 		});
 	});
 });

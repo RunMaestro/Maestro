@@ -193,9 +193,7 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
 		} as any);
-		render(
-			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
-		);
+		openLogin(session);
 		await flushSpawn();
 
 		expect(screen.queryByTestId('reauth-profile-pill')).toBeNull();

@@ -526,6 +526,15 @@ async function resolveModelServer(
 			`Assign a local model or another endpoint in ${taskAssignmentLocation(task.id)}.`
 		);
 	}
+	const entry = getLocalModel(model);
+	const served = entry && isServerModel(entry) ? entry : null;
+	const missing =
+		served && (await (options.readModelStatus ?? getStatus)(model)).status !== 'installed';
+	if (missing) {
+		// Another computer runs it with its own engine, so this one needs none.
+		const pool = await onPool(served, options);
+		if (pool) return pool;
+	}
 	if (!(await (options.isServerEngineInstalled ?? isServerEngineInstalled)())) {
 		return unavailable(
 			'endpoint-unreachable',
@@ -533,27 +542,23 @@ async function resolveModelServer(
 			`Install it in ${modelsSettingsLocation('sources')}.`
 		);
 	}
-	const entry = getLocalModel(model);
-	if (!entry || !isServerModel(entry)) {
+	if (!served) {
 		return unavailable(
 			'endpoint-model-missing',
 			`The ${MODEL_SERVER_NAME} does not serve "${model}": it serves the Library's text models.`,
 			`Assign a downloaded text model in ${taskAssignmentLocation(task.id)}.`
 		);
 	}
-	const status = await (options.readModelStatus ?? getStatus)(model);
-	if (status.status !== 'installed') {
-		const pool = await onPool(entry, options);
-		if (pool) return pool;
+	if (missing) {
 		return unavailable(
 			'model-not-installed',
-			`${entry.displayName} is not downloaded, so the ${MODEL_SERVER_NAME} cannot serve it.`,
+			`${served.displayName} is not downloaded, so the ${MODEL_SERVER_NAME} cannot serve it.`,
 			`Download it in ${modelsSettingsLocation('library')}.`
 		);
 	}
 	return {
 		state: 'ready',
-		detail: `Runs ${entry.displayName} on the ${MODEL_SERVER_NAME}, which starts when a task needs it.`,
+		detail: `Runs ${served.displayName} on the ${MODEL_SERVER_NAME}, which starts when a task needs it.`,
 	};
 }
 

@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 
 vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), getLogs: vi.fn() },
 }));
 
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
@@ -24,6 +24,7 @@ vi.mock('../../../../main/system-logs', () => ({
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
 import { clearSystemLogs, readSystemLogs } from '../../../../main/system-logs';
+import { logger } from '../../../../main/utils/logger';
 
 function createMockClient(cli = true): WebClient {
 	return {
@@ -128,6 +129,35 @@ describe('system_logs handlers', () => {
 			error: 'Failed to read the system logs: boom',
 			requestId: 'req-3',
 		});
+	});
+
+	it('still answers the version 1 read, and only for the CLI', async () => {
+		const entry = (timestamp: number) => ({ timestamp, level: 'warn' as const, message: 'm' });
+		vi.mocked(logger.getLogs).mockReturnValue([entry(1), entry(2), entry(3)]);
+		handler.handleMessage(client, {
+			type: 'system_logs_read',
+			level: 'warn',
+			since: 2,
+			limit: 1,
+			requestId: 'r-old',
+		});
+		await flush();
+		expect(logger.getLogs).toHaveBeenCalledWith({ level: 'warn', context: undefined });
+		expect(lastResponse(client)).toMatchObject({
+			type: 'system_logs_read_result',
+			success: true,
+			entries: [entry(3)],
+			requestId: 'r-old',
+		});
+
+		handler.handleMessage(client, { type: 'system_logs_read', level: 'loud', requestId: 'r-bad' });
+		await flush();
+		expect(lastResponse(client)).toMatchObject({ success: false, requestId: 'r-bad' });
+
+		const browser = createMockClient(false);
+		handler.handleMessage(browser, { type: 'system_logs_read', requestId: 'r-web' });
+		await flush();
+		expect(lastResponse(browser)).toMatchObject({ success: false, requestId: 'r-web' });
 	});
 
 	it('clears and answers', async () => {

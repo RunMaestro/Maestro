@@ -38,6 +38,7 @@ export function GraphLayoutMenu<T extends string>({
 	const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 	useClickOutside(containerRef, close, open);
 	useModalLayer(priority, 'Graph layout', close, {
+		type: 'overlay',
 		enabled: open,
 		capturesFocus: false,
 		focusTrap: 'none',

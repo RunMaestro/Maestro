@@ -69,7 +69,11 @@ describe('colorContrast', () => {
 
 		it('leaves unparseable colors untouched', () => {
 			expect(adjustBrightness('teal', 20)).toBe('teal');
-			expect(blendColors('teal', '#ffffff', 0.5)).toBe('teal');
+			expect(blendColors('var(--accent)', '#ffffff', 0.5)).toBe('var(--accent)');
+		});
+
+		it('blends a named color, which a custom theme may be typed in', () => {
+			expect(blendColors('teal', '#ffffff', 0.5)).toBe('#80c0c0');
 		});
 
 		it('blends toward the second color by ratio', () => {
