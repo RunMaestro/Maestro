@@ -1739,6 +1739,8 @@ const LogItemInner = memo(
 			prevProps.log.delegation?.toTabId === nextProps.log.delegation?.toTabId &&
 			// A compaction pill settles the same way: spinner to outcome, same text.
 			prevProps.log.contextCompaction?.status === nextProps.log.contextCompaction?.status &&
+			// So does a declined step: offered to sent or dismissed, same text.
+			prevProps.log.declinedStep === nextProps.log.declinedStep &&
 			prevProps.isExpanded === nextProps.isExpanded &&
 			prevProps.localFilterQuery === nextProps.localFilterQuery &&
 			prevProps.filterMode.mode === nextProps.filterMode.mode &&

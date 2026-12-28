@@ -15,9 +15,13 @@ vi.mock('../../../renderer/services/declinedStep', () => service);
 
 import { DeclinedStepCard } from '../../../renderer/components/DeclinedStepCard';
 import { DeclinedStepModal } from '../../../renderer/components/DeclinedStepModal';
+import { TerminalOutput } from '../../../renderer/components/TerminalOutput/TerminalOutput';
+import type { TerminalOutputProps } from '../../../renderer/components/TerminalOutput/types';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import type { LogEntry } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 import { mockTheme } from '../../helpers/mockTheme';
 
 const step = (extra = {}): LogEntry => ({
@@ -85,6 +89,48 @@ describe('DeclinedStepCard', () => {
 		sent.unmount();
 
 		card(step({ status: 'dismissed' }));
+		expect(screen.queryByTestId('declined-step-card')).toBeNull();
+	});
+});
+
+describe('the declined step row in a transcript', () => {
+	const props: Omit<TerminalOutputProps, 'session'> = {
+		theme: mockTheme,
+		fontFamily: 'monospace',
+		activeFocus: 'main',
+		outputSearchOpen: false,
+		outputSearchQuery: '',
+		outputSearchRegex: false,
+		setOutputSearchOpen: vi.fn(),
+		setOutputSearchQuery: vi.fn(),
+		setOutputSearchRegex: vi.fn(),
+		setActiveFocus: vi.fn(),
+		setLightboxImage: vi.fn(),
+		inputRef: { current: null },
+		logsEndRef: { current: null },
+		maxOutputLines: 1000,
+		markdownEditMode: false,
+		setMarkdownEditMode: vi.fn(),
+	};
+	const transcript = (log: LogEntry) => {
+		const tab = createMockAITab({ id: 't1', logs: [log] });
+		const session = createMockSession({ id: 'a1', aiTabs: [tab], activeTabId: tab.id });
+		return (
+			<LayerStackProvider>
+				<TerminalOutput {...props} session={session} />
+			</LayerStackProvider>
+		);
+	};
+
+	// The status changes with the same id and text, so the row's memo must see it.
+	it('redraws in place when the step is sent, and goes away when it is dismissed', () => {
+		const { rerender } = render(transcript(step()));
+		expect(screen.getByTestId('declined-step-card')).toHaveTextContent('declined a step');
+
+		rerender(transcript(step({ status: 'sent', toModel: 'flash:cloud' })));
+		expect(screen.getByTestId('declined-step-card')).toHaveTextContent('Asked flash:cloud');
+
+		rerender(transcript(step({ status: 'dismissed' })));
 		expect(screen.queryByTestId('declined-step-card')).toBeNull();
 	});
 });
