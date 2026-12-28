@@ -998,6 +998,71 @@ describe('cot-export/config-store', () => {
 		});
 	});
 
+	describe('the age limit', () => {
+		const MARK = { chainSeq: 4, hash: HASH_A };
+
+		it('is saved, and stays through a change of folder and of the switch', () => {
+			const store = makeStore();
+			const second = logFolder('second');
+			store.setAgentConfig(AGENT, { enabled: true, folder: logFolder('logs'), retentionDays: 30 });
+			store.setAgentConfig(AGENT, { enabled: false, folder: second });
+
+			expect(makeStore().getAgentConfig(AGENT)).toMatchObject({
+				enabled: false,
+				folder: second,
+				retentionDays: 30,
+			});
+		});
+
+		it('saves where a chain starts at once, and keeps it as the head moves', () => {
+			const logs = logFolder('logs');
+			const store = makeStore();
+			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
+
+			store.markPruned(AGENT, logs, MARK, START - 1);
+			expect(readDisk((disk) => disk.getPrunedTo(AGENT, logs))).toEqual(MARK);
+
+			store.setChainHead(AGENT, { folder: logs, head: HASH_B, chainSeq: 9 });
+			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
+			// Never back: the files before the mark are gone.
+			store.markPruned(AGENT, logs, { chainSeq: 2, hash: HASH_B }, START - 1);
+			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
+		});
+
+		it('keeps the start of a chain when its folder is left and taken up again', () => {
+			const logs = logFolder('logs');
+			const store = makeStore();
+			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
+			store.markPruned(AGENT, logs, MARK, START - 1);
+
+			store.setAgentConfig(AGENT, { enabled: true, folder: logFolder('second') });
+			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
+			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
+			expect(store.getPrunedTo(AGENT, logs)).toEqual(MARK);
+		});
+
+		it('takes no run of the command line from before the days it keeps', () => {
+			const logs = logFolder('logs');
+			const store = makeStore();
+			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
+
+			store.markPruned(AGENT, logs, MARK, START + 500);
+			expect(store.getLedgerSince(AGENT)).toBe(START + 500);
+			store.markPruned(AGENT, logs, { chainSeq: 6, hash: HASH_B }, START + 100);
+			expect(store.getLedgerSince(AGENT)).toBe(START + 500);
+		});
+
+		it('throws, and moves nothing, when the start of a chain cannot be saved', () => {
+			const logs = logFolder('logs');
+			const store = makeStore();
+			store.setAgentConfig(AGENT, { enabled: true, folder: logs });
+			electronMock.state.encryptThrows = true;
+
+			expect(() => store.markPruned(AGENT, logs, MARK, START)).toThrow();
+			expect(store.getPrunedTo(AGENT, logs)).toBeNull();
+		});
+	});
+
 	describe('isEnabled', () => {
 		it('follows every change of the switch', () => {
 			const logs = logFolder('logs');

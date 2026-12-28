@@ -16,6 +16,11 @@
  *   show this, so it takes the head from outside (`expectedHead`).
  *
  * WHAT IT DOES NOT TREAT AS TAMPERING
+ * A log with an age limit loses its oldest files to Maestro itself
+ * (`retention.ts`). The last record that went is kept outside the folder, and
+ * the walk starts after it (`prunedTo`). A file from before that mark that is
+ * still there was about to be deleted, and its records are not looked at.
+ *
  * The writer only appends, and a write that fails part of the way through can
  * leave the cut start of a line behind, or a blank line. Such a line is not a
  * record, and a chain with no missing position, no bad link, and a matching
@@ -35,12 +40,12 @@
 
 import * as fs from 'fs';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../shared/cotExport/types';
-import type { CotVerifyResult } from '../../shared/cotExport/types';
+import type { CotChainMark, CotVerifyResult } from '../../shared/cotExport/types';
 import { readChainLink } from './hash-chain';
 import { listTurnFiles } from './layout';
 
 /** The few fields of one record the walk keeps, so memory stays bounded. */
-interface RecordTuple {
+export interface RecordTuple {
 	chainSeq: number;
 	prevHash: string;
 	hash: string;
@@ -55,7 +60,7 @@ interface RecordTuple {
  * that is not a record, or a file that could not be read. It is named when a
  * position is missing, and does not break the chain by itself.
  */
-interface Suspect {
+export interface Suspect {
 	fileIndex: number;
 	/** A sentence fragment that says what it is, for the reason text. */
 	description: string;
@@ -68,7 +73,7 @@ interface Suspect {
 	before: number;
 }
 
-type FirstBreak = NonNullable<CotVerifyResult['firstBreak']>;
+export type FirstBreak = NonNullable<CotVerifyResult['firstBreak']>;
 
 /**
  * Reads one turn file line by line, adding each record to `records` and each
@@ -81,7 +86,7 @@ type FirstBreak = NonNullable<CotVerifyResult['firstBreak']>;
  * by position and would not see it: every record is intact and every link
  * holds, and still the file no longer reads in the order things happened.
  */
-async function readTurnFile(
+export async function readTurnFile(
 	file: string,
 	fileIndex: number,
 	records: RecordTuple[],
@@ -198,15 +203,17 @@ function missingBreak(
 /**
  * Walks `records` (sorted by position) and returns the earliest problem. The
  * chain starts at the genesis hash and position 0, because one folder holds
- * one chain from its start.
+ * one chain from its start, or right after `prunedTo` when the age limit took
+ * that start away.
  */
-function findFirstBreak(
+export function findFirstBreak(
 	records: RecordTuple[],
 	files: string[],
-	suspects: Suspect[]
+	suspects: Suspect[],
+	prunedTo: CotChainMark | null
 ): FirstBreak | undefined {
-	let expectedSeq = COT_GENESIS_CHAIN_SEQ + 1;
-	let expectedPrev = COT_GENESIS_HASH;
+	let expectedSeq = (prunedTo?.chainSeq ?? COT_GENESIS_CHAIN_SEQ) + 1;
+	let expectedPrev = prunedTo?.hash ?? COT_GENESIS_HASH;
 	for (const record of records) {
 		const file = files[record.fileIndex];
 		if (record.chainSeq < 0) {
@@ -254,6 +261,9 @@ function findFirstBreak(
  * the same as the genesis hash, so an empty folder verifies and a folder with
  * records in it does not (no head means nothing vouches for them).
  *
+ * `prunedTo` is the last record the age limit removed, as stored outside the
+ * folder, or null when it never removed one.
+ *
  * `ok` is true only when there is no break AND the head matches.
  *
  * It does not reject for a file it cannot read: that file's records are then
@@ -263,26 +273,36 @@ function findFirstBreak(
  */
 export async function verifyAgentChain(
 	folder: string,
-	expectedHead: string | null
+	expectedHead: string | null,
+	prunedTo: CotChainMark | null = null
 ): Promise<CotVerifyResult> {
 	const files = await listTurnFiles(folder);
-	const records: RecordTuple[] = [];
+	const found: RecordTuple[] = [];
 	const suspects: Suspect[] = [];
 	const misplaced: FirstBreak[] = [];
 	let filesChecked = 0;
 	for (let index = 0; index < files.length; index++) {
-		if (await readTurnFile(files[index], index, records, suspects, misplaced)) filesChecked += 1;
+		if (await readTurnFile(files[index], index, found, suspects, misplaced)) filesChecked += 1;
 	}
 
 	// Concurrent turns of one agent write to different files, so file order is
 	// not chain order. The position inside each record is the order.
-	records.sort((a, b) => a.chainSeq - b.chainSeq);
+	const start = prunedTo?.chainSeq ?? COT_GENESIS_CHAIN_SEQ;
+	// A position below zero is no leftover of the age limit. It stays in, so
+	// that the walk reports it.
+	const records = found
+		.filter((record) => record.chainSeq > start || record.chainSeq < 0)
+		.sort((a, b) => a.chainSeq - b.chainSeq);
 
 	// The earliest problem, whichever kind it is.
-	const firstBreak = [findFirstBreak(records, files, suspects), ...misplaced]
-		.filter((found): found is FirstBreak => found !== undefined)
+	const firstBreak = [
+		findFirstBreak(records, files, suspects, prunedTo),
+		...misplaced.filter((moved) => prunedTo === null || moved.chainSeq > start),
+	]
+		.filter((problem): problem is FirstBreak => problem !== undefined)
 		.sort((a, b) => a.chainSeq - b.chainSeq)[0];
-	const newestHash = records.length > 0 ? records[records.length - 1].hash : COT_GENESIS_HASH;
+	const newestHash =
+		records.length > 0 ? records[records.length - 1].hash : (prunedTo?.hash ?? COT_GENESIS_HASH);
 	const headMatches = newestHash === (expectedHead ?? COT_GENESIS_HASH);
 
 	const result: CotVerifyResult = {
@@ -291,6 +311,7 @@ export async function verifyAgentChain(
 		recordsChecked: records.length,
 		headMatches,
 	};
+	if (prunedTo) result.recordsExpired = prunedTo.chainSeq + 1;
 	if (firstBreak) result.firstBreak = firstBreak;
 	return result;
 }

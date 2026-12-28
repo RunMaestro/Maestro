@@ -38,8 +38,9 @@
  * is not OS-level secrecy, and no comment may claim that it is.
  *
  * CHANGING THE FORMAT
- * A log file is never rewritten and never deleted by Maestro, so every shape
- * this file has ever described stays on someone's disk. Adding an optional
+ * A log file is never rewritten by Maestro, and never deleted unless the
+ * person set an age limit, so every shape this file has ever described stays
+ * on someone's disk. Adding an optional
  * field is safe. Anything that would make a reader of the current version
  * misread a record (a renamed field, a changed meaning, a field made required)
  * needs a new `COT_EXPORT_FORMAT_VERSION`, and readers must keep handling the
@@ -416,6 +417,28 @@ export interface CotAgentConfig {
 	folder: string | null;
 	/** When this config last changed, in epoch milliseconds. */
 	updatedAt: number;
+	/**
+	 * How many days of the log to keep, today not counted. Absent means that
+	 * Maestro never deletes a file of it, which is how every log starts.
+	 */
+	retentionDays?: number;
+}
+
+/** The age limits the dialog offers, in days, next to keeping everything. */
+export const COT_RETENTION_DAY_CHOICES = [7, 30, 90, 365] as const;
+
+/** A change of what the person chose for one agent. */
+export interface CotAgentChoice {
+	enabled: boolean;
+	folder: string | null;
+	/** The new age limit in days, or null to keep everything. Absent leaves it as it is. */
+	retentionDays?: number | null;
+}
+
+/** One record of a chain, by its place and its hash. */
+export interface CotChainMark {
+	chainSeq: number;
+	hash: string;
 }
 
 /**
@@ -465,6 +488,8 @@ export interface CotAgentStatus {
 	 * state, so it sits on disk as plain text. The person is told.
 	 */
 	unencrypted: boolean;
+	/** The age limit of the log in days. Absent when everything is kept. */
+	retentionDays?: number;
 	lastError?: CotLastError;
 }
 
@@ -482,6 +507,11 @@ export interface CotVerifyResult {
 	ok: boolean;
 	filesChecked: number;
 	recordsChecked: number;
+	/**
+	 * How many records Maestro deleted from the start of the log under the age
+	 * limit. The check began after them. Absent when there were none.
+	 */
+	recordsExpired?: number;
 	/**
 	 * Whether the newest record on disk is the one Maestro last sealed. False
 	 * means the tail of the log was removed, which no record left in the

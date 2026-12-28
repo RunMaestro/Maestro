@@ -3288,7 +3288,7 @@ app
 					require('./agent-run/store-watcher') as typeof import('./agent-run/store-watcher');
 				const { setupAgentRunRecovery } =
 					require('./agent-run/setup-recovery') as typeof import('./agent-run/setup-recovery');
-				const { recordCommandLineRuns } =
+				const { recordCommandLineRuns, startCotRetention } =
 					require('./cot-export/runtime') as typeof import('./cot-export/runtime');
 				setupAgentRunCapture(processManager);
 				const { watchDrivenTurns } =
@@ -3317,6 +3317,7 @@ app
 				// command line finished, including those that ended while the app
 				// was closed (the watcher reports once when it starts).
 				startAgentRunStoreWatcher({ onRunsChanged: recordCommandLineRuns });
+				startCotRetention();
 				// F1/ISC-1.10 crash recovery: settle runs left non-terminal by a previous
 				// crash. Runs once, before any new agent spawns; error-tolerant inside.
 				setupAgentRunRecovery(processManager);

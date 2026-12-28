@@ -19,6 +19,12 @@ import { createCueRunCapture } from './cue-capture';
 import type { CotCueRunCapture } from './cue-capture';
 import { createCotLedgerRecorder } from './ledger-runs';
 import type { CotLedgerRecorder } from './ledger-runs';
+import {
+	RETENTION_FIRST_SWEEP_DELAY_MS,
+	RETENTION_SWEEP_INTERVAL_MS,
+	createCotRetention,
+} from './retention';
+import type { CotRetention } from './retention';
 import { createCotWriter } from './writer';
 import type { CotWriter } from './writer';
 
@@ -54,6 +60,9 @@ export function __resetCotWriterForTests(): void {
 	_writer = null;
 	_cueCapture = null;
 	_ledgerRecorder = null;
+	_retention = null;
+	if (_retentionTimer !== null) clearTimeout(_retentionTimer);
+	_retentionTimer = null;
 }
 
 let _cueCapture: CotCueRunCapture | null = null;
@@ -138,4 +147,47 @@ export function recordCommandLineRuns(readRuns: () => AgentRun[]): void {
 	} catch {
 		// The store could not be made. A turn goes on without its record.
 	}
+}
+
+let _retention: CotRetention | null = null;
+let _retentionTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The age limits, bound to the app's store and its one writer, made at first use. */
+function getRetention(): CotRetention {
+	if (_retention === null) {
+		const store = getCotConfigStore();
+		_retention = createCotRetention({
+			listEnabledAgents: () => store.listEnabledAgents(),
+			getAgentConfig: (agentId) => store.getAgentConfig(agentId),
+			getPrunedTo: (agentId, folder) => store.getPrunedTo(agentId, folder),
+			markPruned: (agentId, folder, mark, keptSince) =>
+				store.markPruned(agentId, folder, mark, keptSince),
+			writer: getCotWriter(),
+			onError: (agentId, error) => store.recordError(agentId, error.message, Date.now()),
+			now: Date.now,
+		});
+	}
+	return _retention;
+}
+
+/**
+ * Starts applying the age limits people set on their logs (see
+ * `retention.ts`): a first pass a few minutes from now, then one every few
+ * hours. Call it once, after the app's `ready` event. A second call does
+ * nothing, and the clock does not keep the app from quitting.
+ */
+export function startCotRetention(): void {
+	if (_retentionTimer !== null) return;
+	const schedule = (delay: number): void => {
+		_retentionTimer = setTimeout(() => {
+			schedule(RETENTION_SWEEP_INTERVAL_MS);
+			try {
+				void getRetention().sweep();
+			} catch {
+				// The store could not be made. The next pass tries again.
+			}
+		}, delay);
+		_retentionTimer.unref?.();
+	};
+	schedule(RETENTION_FIRST_SWEEP_DELAY_MS);
 }
