@@ -16,7 +16,9 @@ import {
 	initHarnessControl,
 } from '../../../main/harness-control/integration';
 import type { HarnessInteractionRequest } from '../../../shared/harness-control/types';
+import { stopLiveAcpAgents } from '../../../main/process-manager/utils/liveAcpAgents';
 import { ACP_INITIALIZE_TIMEOUT_MS } from '../../../shared/maestro-lib/harness/acp/client';
+import { ACP_EXIT_GRACE_MS } from '../../../shared/maestro-lib/harness/acp/end-agent';
 import { ompWorkbenchRuntime } from '../../../main/omp-workbench/OmpWorkbenchRuntime';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../shared/agentDelegation';
 import { hasEmbeddedSystemPrompt } from '../../../shared/embeddedSystemPrompt';
@@ -490,6 +492,48 @@ describe.each([
 	});
 });
 
+describe('the process of an acp turn that answered', () => {
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		mockStopProcess.mockClear();
+		vi.useFakeTimers();
+	});
+	afterEach(() => vi.useRealTimers());
+
+	async function answered(agent: FakeAcpAgent) {
+		const h = harness(agent);
+		h.spawner.spawn(h.config({ toolType: 'acp', command: 'gemini', permissionMode: 'full' }));
+		await vi.waitFor(() => expect(agent.stdin.writableEnded).toBe(true), { interval: 5 });
+		await expect(h.exited).resolves.toBe(0);
+	}
+
+	it('ends by itself when its input ends', async () => {
+		await answered(new FakeAcpAgent(false));
+		await vi.advanceTimersByTimeAsync(ACP_EXIT_GRACE_MS);
+		expect(mockStopProcess).not.toHaveBeenCalled();
+	});
+
+	it('is stopped when it stays', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.staysAfterInput = true;
+		await answered(agent);
+		expect(mockStopProcess).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(ACP_EXIT_GRACE_MS);
+		expect(mockStopProcess).toHaveBeenCalledWith(
+			expect.objectContaining({ child: agent }),
+			expect.anything()
+		);
+	});
+
+	it('is stopped at once when the app quits', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.staysAfterInput = true;
+		await answered(agent);
+		stopLiveAcpAgents();
+		await vi.waitFor(() => expect(mockStopProcess).toHaveBeenCalled(), { interval: 5 });
+	});
+});
+
 describe('the persistent process of an acp chat tab', () => {
 	beforeEach(() => {
 		mockSpawn.mockReset();
@@ -610,6 +654,23 @@ describe('the persistent process of an acp chat tab', () => {
 
 		expect(mockSpawn).toHaveBeenCalledTimes(spawns);
 		expect(issued).toHaveBeenCalledTimes(spawns - 1);
+	});
+
+	it('gives the next message a new process after a Stop while the session opened', async () => {
+		const [first, second] = [new FakeAcpAgent(false), new FakeAcpAgent(false)];
+		first.holdSession = true;
+		const d = desktop(first, second);
+		d.start('tab-1');
+		const opening = d.processes.get('agent-1-ai-tab-1')!;
+		await vi.waitFor(() => expect(methods(first)).toContain('session/new'), { interval: 5 });
+
+		await opening.harnessControl!.interrupt();
+		await vi.waitFor(() => expect(d.exits).toHaveLength(1), { interval: 5 });
+		expect(isOpen('tab-1')).toBe(false);
+		await d.turn('tab-1');
+
+		expect(methods(first)).not.toContain('session/prompt');
+		expect(methods(second)).toEqual(['initialize', 'session/new', 'session/prompt']);
 	});
 
 	it('starts another process when what it is launched with changes', async () => {

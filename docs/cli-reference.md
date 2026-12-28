@@ -351,12 +351,12 @@ List all configured SSH remotes
 
 List the models a provider offers (e.g. opencode, claude-code), as the model pickers see them
 
-| Option              | Description                                                                        | Default |
-| ------------------- | ---------------------------------------------------------------------------------- | ------- |
-| `--refresh`         | Re-run discovery past the cache and update every open model picker                 | -       |
-| `--ssh-remote <id>` | Discover on this SSH remote instead of this machine                                | -       |
-| `-a, --agent <id>`  | List the models this agent offers, for a provider whose agents each have their own | -       |
-| `--json`            | Output as JSON (for scripting)                                                     | -       |
+| Option              | Description                                                        | Default |
+| ------------------- | ------------------------------------------------------------------ | ------- |
+| `--refresh`         | Re-run discovery past the cache and update every open model picker | -       |
+| `--ssh-remote <id>` | Discover on this SSH remote instead of this machine                | -       |
+| `-a, --agent <id>`  | List the models this ACP agent offers: each one has its own        | -       |
+| `--json`            | Output as JSON (for scripting)                                     | -       |
 
 ## `maestro-cli list providers [provider]`
 

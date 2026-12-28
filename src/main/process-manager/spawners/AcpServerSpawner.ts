@@ -36,6 +36,7 @@ import {
 	type AcpTurnGuard,
 } from '../../../shared/maestro-lib/harness/acp/session-mode';
 import { applyAcpTurnSelection } from '../../../shared/maestro-lib/harness/acp/session-selection';
+import { endAcpAgent } from '../../../shared/maestro-lib/harness/acp/end-agent';
 import { stopAcpRemote } from '../../../shared/maestro-lib/harness/acp/ssh-launch';
 import {
 	ACP_NO_COMMAND_MESSAGE,
@@ -51,6 +52,7 @@ import { SSH_CONNECTION_FAILED_EXIT_CODE } from '../../../shared/sshConnection';
 import type { AgentError } from '../../../shared/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { appendToBuffer } from '../utils/bufferUtils';
+import { trackAcpAgent } from '../utils/liveAcpAgents';
 import {
 	askAcpPermission,
 	type AcpPermissionOwner,
@@ -528,7 +530,16 @@ class AcpTurn extends AcpTurnBase {
 		this.emitAcpInit(sessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
 		await this.runPrompt(sdk, this.connection, sessionId, record, guard);
-		child.stdin?.end();
+		if (!this.nativeOnly) {
+			child.stdin?.end();
+			return;
+		}
+		// The turn is over for `ProcessManager`, so nothing else would stop an agent that stays.
+		trackAcpAgent(this.turn, () => void this.kill({ sync: true, shutdown: true }));
+		endAcpAgent(this.turn, () => {
+			this.stopChildForTerminate('answered');
+			this.stopRemote();
+		});
 	}
 
 	protected override async interrupt(): Promise<void> {
@@ -707,6 +718,13 @@ class WarmAcpTurn extends AcpTurnBase {
 	protected override async interrupt(): Promise<void> {
 		this.cancelled = true;
 		if (!this.lease || this.lease.closed) {
+			this.finish(0);
+			return;
+		}
+		// Its session is still opening. The next message must not get this process: both would
+		// wait for that session, and the end of this turn would then release the other one's.
+		if (this.nativeOnly && !this.lease.providerSessionId) {
+			await warmAcpSessionManager.closeLease(this.lease, { reason: 'cancelled-during-startup' });
 			this.finish(0);
 			return;
 		}

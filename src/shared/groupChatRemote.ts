@@ -129,7 +129,7 @@ export interface GroupChatStartAgent {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
-	sessionSshRemoteConfig?: { enabled?: boolean };
+	sessionSshRemoteConfig?: { enabled?: boolean; remoteId?: string | null };
 	/** Set for an agent that lives on another machine. */
 	liftedTo?: unknown;
 }
@@ -159,7 +159,8 @@ export type GroupChatStartPlan =
 export function planGroupChatStart(
 	participantIds: readonly string[],
 	agents: readonly GroupChatStartAgent[],
-	moderatorProvider?: string
+	moderatorProvider?: string,
+	moderatorSshRemoteId?: string
 ): GroupChatStartPlan {
 	const participants: GroupChatStartAgent[] = [];
 	for (const id of participantIds) {
@@ -184,7 +185,7 @@ export function planGroupChatStart(
 	}
 	if (participants.length === 0) return { ok: false, error: 'At least 1 participant is required' };
 	const provider = moderatorProvider || participants[0].toolType;
-	const moderatorConfig = launchFromParticipant(provider, participants);
+	const moderatorConfig = launchFromParticipant(provider, participants, moderatorSshRemoteId);
 	return {
 		ok: true,
 		participants,
@@ -195,18 +196,22 @@ export function planGroupChatStart(
 
 /**
  * A provider with no program of its own moderates with the command of the first participant that
- * runs it on this machine. With no such participant the room is refused when it is created.
+ * runs it where the moderator will run: on this machine, or on the given SSH remote. With no such
+ * participant the room is refused when it is created.
  */
 function launchFromParticipant(
 	provider: string,
-	participants: readonly GroupChatStartAgent[]
+	participants: readonly GroupChatStartAgent[],
+	sshRemoteId?: string
 ): ModeratorConfig | undefined {
 	if (!isNativeOnlyProvider(provider)) return undefined;
+	const remoteOf = ({ sessionSshRemoteConfig: ssh }: GroupChatStartAgent) =>
+		ssh?.enabled ? (ssh.remoteId ?? null) : undefined;
 	const source = participants.find(
 		(agent) =>
 			agent.toolType === provider &&
 			agent.customPath?.trim() &&
-			!agent.sessionSshRemoteConfig?.enabled &&
+			remoteOf(agent) === sshRemoteId &&
 			!agent.liftedTo
 	);
 	if (!source) return undefined;

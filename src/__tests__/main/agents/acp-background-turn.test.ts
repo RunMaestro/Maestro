@@ -43,6 +43,7 @@ const SAVED = {
 	acpPresetId: preset.id,
 };
 
+const FEATURE_ON = { encoreFeatures: { acpAgents: true } };
 const GONE = { enabled: true, remoteId: 'gone' };
 const REMOTE = {
 	id: 'r1',
@@ -73,13 +74,22 @@ async function configOf(overrides: Partial<AcpBackgroundTurnInput> = {}) {
 
 beforeEach(() => {
 	mockRecord.mockClear();
-	stores.settings = {};
+	stores.settings = { ...FEATURE_ON };
 	stores.sessions = [];
 });
 
 describe('planAcpBackgroundTurn', () => {
+	// A caller that spawns after this would wait for an exit that never comes.
+	it('refuses before anything starts while the feature is off', async () => {
+		stores.settings = {};
+		await expect(planAcpBackgroundTurn(input())).resolves.toEqual({
+			ok: false,
+			error: expect.stringContaining('ACP Agents'),
+		});
+	});
+
 	it('plans a native one-shot turn with the arguments and variables of the agent', async () => {
-		stores.settings = { shellEnvVars: { SHARED: 'settings' } };
+		stores.settings = { ...FEATURE_ON, shellEnvVars: { SHARED: 'settings' } };
 		expect(await configOf({ customEnvVars: { OWN: 'agent' }, modelId: 'fast' })).toMatchObject({
 			sessionId: 'groomer-1',
 			toolType: 'acp',
@@ -133,7 +143,11 @@ describe('planAcpBackgroundTurn', () => {
 	});
 
 	it('runs on the remote of the agent with the command as typed, and records what it can do there', async () => {
-		stores.settings = { sshRemotes: [REMOTE], shellEnvVars: { SHARED: 'settings', OWN: 'x' } };
+		stores.settings = {
+			...FEATURE_ON,
+			sshRemotes: [REMOTE],
+			shellEnvVars: { SHARED: 'settings', OWN: 'x' },
+		};
 		stores.sessions = [{ ...SAVED, customPath: 'remote-agent' }];
 		const config = await configOf({
 			ownerAgentId: 'agent-1',

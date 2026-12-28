@@ -111,7 +111,10 @@ vi.mock('fs', async (importOriginal) => {
 // Only an ACP turn reads the stores here.
 const savedAgents = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('../../../../main/stores', () => ({
-	getSettingsStore: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+	getSettingsStore: () => ({
+		get: (key: string, fallback: unknown) =>
+			key === 'encoreFeatures' ? { acpAgents: true } : fallback,
+	}),
 	getSessionsStore: () => ({ get: () => savedAgents }),
 }));
 

@@ -13,7 +13,8 @@
  *
  * - provider support, output parser and local binary: `planSessionTurn`,
  *   handed the provider's configured path exactly as `cue-run-router` hands
- *   it to the spawn (an agent record's own `customPath` is never read by Cue);
+ *   it to the spawn (an agent record's own `customPath` is read only for a
+ *   native-only provider, whose agents each name their command);
  * - SSH remote: `resolveSshLaunchTarget`, the launch plan's own resolver;
  * - cue.yaml: `loadCueConfigDetailed`, the loader the engine uses, whose
  *   warnings already name unresolved prompt files and skipped subscriptions;
@@ -40,6 +41,10 @@ import { resolveConfigOwner } from './cue-session-state';
 import { planSessionTurn } from '../../shared/maestro-lib/run/session';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
+import { findAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
+import { ACP_NO_COMMAND_MESSAGE } from '../../shared/maestro-lib/harness/acp/failure';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
 import { createOutputParser } from '../../shared/maestro-lib/parsers/parser-factory';
 import {
 	describeSecretProblem,
@@ -69,6 +74,8 @@ export interface CueReadinessInputs {
 	agentConfigs: Record<string, Record<string, unknown> | undefined>;
 	/** Configured SSH remotes. */
 	sshRemotes: SshRemoteConfig[];
+	/** The `encoreFeatures` setting, as stored: a provider can need one. */
+	encoreFeatures?: unknown;
 	/** Where secrets are looked up. Defaults to the real paths and `process.env`. */
 	secretLookup?: SecretLookupOptions;
 	/** Probes, injectable for tests. Default to the real ones. */
@@ -81,6 +88,7 @@ export interface CueReadinessProbes {
 	planSessionTurn: typeof planSessionTurn;
 	isGhInstalled: () => Promise<boolean>;
 	loadCueConfig: typeof loadCueConfigDetailed;
+	findAgentOwnCommand: typeof findAgentOwnCommand;
 }
 
 /**
@@ -107,6 +115,7 @@ export function buildCueReadinessInputs(source: CueReadinessSource): CueReadines
 		// Live agents only: a dormant Pianola (flag off) runs nothing.
 		sessions: filterLiveAgents(source.sessions(), source.encoreFeatures()),
 		agentConfigs: source.agentConfigs(),
+		encoreFeatures: source.encoreFeatures(),
 		sshRemotes: Array.isArray(remotes)
 			? remotes.filter(
 					(remote): remote is SshRemoteConfig => !!remote && typeof remote === 'object'
@@ -119,6 +128,7 @@ const DEFAULT_PROBES: CueReadinessProbes = {
 	planSessionTurn,
 	isGhInstalled,
 	loadCueConfig: loadCueConfigDetailed,
+	findAgentOwnCommand,
 };
 
 const GITHUB_EVENTS = new Set(['github.pull_request', 'github.issue', 'github.label']);
@@ -312,6 +322,20 @@ export async function checkCueReadiness(inputs: CueReadinessInputs): Promise<Cue
 		}
 		if (!promptAgents.has(session.id)) continue; // runs commands only: no provider needed
 
+		const disabled = providerDisabledReason(session.toolType, inputs.encoreFeatures);
+		// A native-only provider has no program of its own: each agent names its command.
+		const nativeOnly = isNativeOnlyProvider(session.toolType);
+		const command = session.customPath?.trim();
+		const problem = disabled ?? (nativeOnly && !command ? ACP_NO_COMMAND_MESSAGE : undefined);
+		if (problem) {
+			add({
+				...who,
+				kind: 'unsupported-provider',
+				message: `${agentLabel(session)}: ${problem}`,
+			});
+			continue;
+		}
+
 		const ssh = session.sessionSshRemoteConfig;
 		if (ssh?.enabled) {
 			// The binary and the secrets live on the remote host; only the remote
@@ -331,22 +355,32 @@ export async function checkCueReadiness(inputs: CueReadinessInputs): Promise<Cue
 			continue;
 		}
 
-		const configuredPath = inputs.agentConfigs[session.toolType]?.customPath;
-		const plan = await probes.planSessionTurn({
-			agentId: session.toolType,
-			cwd,
-			prompt: 'readiness check',
-			command: typeof configuredPath === 'string' && configuredPath ? configuredPath : undefined,
-		});
-		if (!plan.ok) {
-			const binary = plan.reason === 'not-installed';
-			add({
-				...who,
-				kind: binary ? 'binary-missing' : 'unsupported-provider',
-				message: binary
-					? `${agentLabel(session)}: ${plan.error}. Install it, or point Cue at it with "maestro-cli settings agent set ${session.toolType} customPath <path>" (bundle import: --agent-path ${session.toolType}=<path>).`
-					: `${agentLabel(session)}: ${plan.error}.`,
+		if (nativeOnly && command) {
+			if (!(await probes.findAgentOwnCommand(command))) {
+				add({
+					...who,
+					kind: 'binary-missing',
+					message: `${agentLabel(session)}: its command "${command}" is not on this machine. Install it, or change it with "maestro-cli update-agent ${session.id} --custom-path <path>".`,
+				});
+			}
+		} else {
+			const configuredPath = inputs.agentConfigs[session.toolType]?.customPath;
+			const plan = await probes.planSessionTurn({
+				agentId: session.toolType,
+				cwd,
+				prompt: 'readiness check',
+				command: typeof configuredPath === 'string' && configuredPath ? configuredPath : undefined,
 			});
+			if (!plan.ok) {
+				const binary = plan.reason === 'not-installed';
+				add({
+					...who,
+					kind: binary ? 'binary-missing' : 'unsupported-provider',
+					message: binary
+						? `${agentLabel(session)}: ${plan.error}. Install it, or point Cue at it with "maestro-cli settings agent set ${session.toolType} customPath <path>" (bundle import: --agent-path ${session.toolType}=<path>).`
+						: `${agentLabel(session)}: ${plan.error}.`,
+				});
+			}
 		}
 
 		const secrets = resolveSecrets(session.requiredSecrets ?? [], inputs.secretLookup);

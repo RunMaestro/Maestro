@@ -4,7 +4,6 @@
 
 import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
-import { installAcpRecordSource } from './services/acp-capabilities';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
 import { parseCodexCyberAccessInput } from '../shared/codexCyberAccess';
@@ -42,6 +41,7 @@ import {
 	readEncoreFlagsForHelp,
 	registerGitCommandsLazy,
 	registerLiteCommandsLazy,
+	requireEncore,
 	requireEncoreForOptions,
 	runReference as reference,
 	throughputGaugeFlagChoices,
@@ -347,6 +347,13 @@ const encoreFlags = needsEncoreFlagsForHelp(process.argv)
 	? readEncoreFlagsForHelp()
 	: resolveEncoreFeatures(undefined);
 
+/** Refuse an option of a core verb that only an ACP agent has a use for, while ACP Agents is off. */
+const withAcpOptionGuard = (cmd: Command, option: string): void => {
+	cmd.hook('preAction', (_command, action) =>
+		requireEncoreForOptions('acpAgents', action.opts(), [option])
+	);
+};
+
 program.name('maestro-cli').description('Command-line interface for Maestro').version(cliVersion);
 
 // Global verbosity flags. `--verbose` has no short alias on purpose: several
@@ -478,10 +485,13 @@ registerGroup(
 			{
 				'--refresh': 'Re-run discovery past the cache and update every open model picker',
 				'--ssh-remote <id>': 'Discover on this SSH remote instead of this machine',
-				'-a, --agent <id>':
-					'List the models this agent offers, for a provider whose agents each have their own',
+				'@agent': new Option(
+					'-a, --agent <id>',
+					'List the models this ACP agent offers: each one has its own'
+				).hideHelp(!encoreFlags.acpAgents),
 			},
 			listModels,
+			{ configure: (cmd) => withAcpOptionGuard(cmd, 'agent') },
 		],
 		'providers [provider]': [
 			'List the provider CLIs Maestro detects (e.g. claude-code, codex), as New Agent lists them',
@@ -2726,11 +2736,7 @@ const withGroupsPlusGuard = (cmd: Command): void => {
 // `--acp-preset`, hidden and refused while ACP Agents is off
 const acpPresetOption = (description: string): Option =>
 	new Option('--acp-preset <id>', description).hideHelp(!encoreFlags.acpAgents);
-const withAcpPresetGuard = (cmd: Command): void => {
-	cmd.hook('preAction', (_command, action) =>
-		requireEncoreForOptions('acpAgents', action.opts(), ['acpPreset'])
-	);
-};
+const withAcpPresetGuard = (cmd: Command): void => withAcpOptionGuard(cmd, 'acpPreset');
 
 // Utility, agent CRUD, group CRUD, worktree, bookmark, focus, mode, and interrupt commands
 registerSubcommands(
@@ -3158,7 +3164,15 @@ registerSubcommands(
 		],
 		'mode <tab-id> [mode]': [
 			'List the modes the agent offers for this tab (a mode is live state of its session), or put the tab in one',
+			undefined,
 			(tabId, mode, options) => tabCmd.tabMode(tabId, mode, options),
+			{
+				commandOptions: { hidden: !encoreFlags.acpAgents },
+				configure: (cmd) =>
+					cmd.hook('preAction', (_command, action) =>
+						requireEncore('acpAgents', action.opts().json === true)
+					),
+			},
 		],
 		'cyber-access <tab-id> <program>': [
 			'Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)',
@@ -5041,8 +5055,6 @@ registerGroup(program, 'mcp', 'Model Context Protocol bridge for Maestro plugin 
 		(options) => mcpServe(options),
 	],
 });
-
-installAcpRecordSource();
 
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander

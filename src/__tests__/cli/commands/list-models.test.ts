@@ -58,6 +58,13 @@ describe('list models command', () => {
 		]);
 	});
 
+	it('shows the control characters of a model id instead of sending them', async () => {
+		const esc = String.fromCharCode(27);
+		mockSend({ success: true, models: [`${esc}]0;x`] });
+		await listModels('acp', { agent: 'a1' });
+		expect(String(spies.consoleSpy.mock.calls[0][0])).not.toContain(esc);
+	});
+
 	it('passes --refresh and --ssh-remote through and reports JSON', async () => {
 		const sent = mockSend({
 			success: true,

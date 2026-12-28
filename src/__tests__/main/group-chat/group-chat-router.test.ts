@@ -1520,7 +1520,13 @@ describe('group-chat-router', () => {
 			);
 
 			const history = await getGroupChatHistory(chat.id);
-			expect(history.some((e) => e.type === 'error' && e.participantName === 'Client')).toBe(true);
+			expect(history).toContainEqual(
+				expect.objectContaining({
+					type: 'error',
+					participantName: 'Client',
+					summary: 'Failed to start Client: spawn failed',
+				})
+			);
 		});
 	});
 

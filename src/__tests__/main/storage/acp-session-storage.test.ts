@@ -245,6 +245,22 @@ describe('AcpSessionStorage', () => {
 		});
 	});
 
+	it('answers a search with what it read when a conversation is slow to open', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const conversations = { a: [said('user', 'needle')], b: [said('user', 'needle')] };
+		const reader = agentWith(conversations);
+		starts(agentWith(conversations), reader);
+		const loads = () => reader.sentCalls().filter((call) => call.method === 'session/load');
+		// The newest one opens. The next one never does.
+		Object.defineProperty(reader, 'ignores', {
+			get: () => (loads().length > 1 ? ['session/load'] : []),
+		});
+		const searching = new AcpSessionStorage(record()).searchSessions(CWD, 'needle', 'all');
+		await vi.waitFor(() => expect(loads()).toHaveLength(2), { interval: 1 });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect((await searching).map((result) => result.sessionId)).toEqual(['b']);
+	});
+
 	describe('when there is no history to get', () => {
 		it('says so for an agent that does not offer both methods', async () => {
 			starts(new FakeAcpAgent());

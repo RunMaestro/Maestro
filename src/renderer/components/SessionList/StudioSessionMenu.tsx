@@ -55,6 +55,7 @@ import { canMoveToHost } from '../../utils/peerMirrorView';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { formatGitChangeSummary } from '../../../shared/gitUtils';
 import { duplicateAgentBlocker } from '../../../shared/newAgentRecord';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { nextMenuRow } from '../../utils/menuFocus';
@@ -141,6 +142,7 @@ export function StudioSessionMenu({
 	const { viewers, workbench } = useStudioSessionTools(session);
 	const [openId, setOpenId] = useState<string | null>(null);
 	const [renamingWindowId, setRenamingWindowId] = useState<string | null>(null);
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const flyoutRef = useRef<HTMLDivElement>(null);
 	const rowRefs = useRef(new Map<string, RefObject<HTMLDivElement>>());
 	const rowRef = (id: string): RefObject<HTMLDivElement> => {
@@ -277,7 +279,7 @@ export function StudioSessionMenu({
 		});
 	}
 	moreItems.push(...viewers.map(asTool));
-	if (duplicateAgentBlocker(session) === null) {
+	if (duplicateAgentBlocker(session, encoreFeatures) === null) {
 		moreItems.push({ id: 'duplicate', label: 'Duplicate...', icon: Copy, onSelect: onDuplicate });
 	}
 	if (onExport) {

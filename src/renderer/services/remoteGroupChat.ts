@@ -84,7 +84,12 @@ export async function startRemoteGroupChat(
 	options: RemoteStartGroupChatOptions = {}
 ): Promise<{ chatId?: string; error?: string }> {
 	const sessions = useSessionStore.getState().sessions;
-	const plan = planGroupChatStart(participantIds, sessions, options.moderatorAgentId);
+	const plan = planGroupChatStart(
+		participantIds,
+		sessions,
+		options.moderatorAgentId,
+		options.moderatorSshRemoteId
+	);
 	if (!plan.ok) return { error: plan.error };
 	const { participants, moderatorProvider: moderatorAgentId, moderatorConfig } = plan;
 
@@ -94,7 +99,10 @@ export async function startRemoteGroupChat(
 			topic,
 			moderatorAgentId,
 			options.moderatorSshRemoteId
-				? { sshRemoteConfig: { enabled: true, remoteId: options.moderatorSshRemoteId } }
+				? {
+						...moderatorConfig,
+						sshRemoteConfig: { enabled: true, remoteId: options.moderatorSshRemoteId },
+					}
 				: moderatorConfig
 		);
 	} catch (err) {

@@ -8,7 +8,11 @@
  */
 
 import type { SessionInfo } from '@agentclientprotocol/sdk';
-import { ACP_SESSION_TIMEOUT_MS, isAcpRefusal } from '../../shared/maestro-lib/harness/acp/client';
+import {
+	ACP_SESSION_TIMEOUT_MS,
+	AcpSetupError,
+	isAcpRefusal,
+} from '../../shared/maestro-lib/harness/acp/client';
 import {
 	ACP_SESSION_LIST_LIMIT,
 	assertAcpHistorySupported,
@@ -56,7 +60,7 @@ const SEARCH_READ_MS = 60_000;
 /** Reads conversations over one connection, one at a time. */
 interface HistoryReader {
 	list(): Promise<AgentSessionInfo[]>;
-	read(sessionId: string): Promise<AcpReplay>;
+	read(sessionId: string, limitMs?: number): Promise<AcpReplay>;
 }
 
 /**
@@ -132,12 +136,15 @@ export class AcpSessionStorage extends BaseSessionStorage {
 		const deadline = Date.now() + SEARCH_READ_MS;
 		await this.ask(async (reader) => {
 			for (const { sessionId } of newest) {
-				if (Date.now() > deadline) break;
+				const timeLeft = deadline - Date.now();
+				if (timeLeft <= 0) break;
 				try {
-					const replay = await reader.read(sessionId);
+					const replay = await reader.read(sessionId, timeLeft);
 					const messages = toSessionMessages(sessionId, replay, '');
 					texts.set(sessionId, BaseSessionStorage.toSearchableMessages(messages));
 				} catch (error) {
+					// The time for a search is up, and what was read so far still answers it.
+					if (error instanceof AcpSetupError && error.problem === 'timeout') break;
 					// One conversation the agent cannot open must not hide the others.
 					if (!isAcpRefusal(error)) throw error;
 				}
@@ -169,14 +176,14 @@ export class AcpSessionStorage extends BaseSessionStorage {
 				assertAcpHistorySupported(agent.support);
 				return question({
 					list: () => this.list(agent),
-					read: (sessionId) =>
+					read: (sessionId, limitMs = ACP_SESSION_TIMEOUT_MS) =>
 						readAcpConversation(agent.sdk, agent.connection, {
 							cwd: agent.cwd,
 							sessionId,
 							follow: (replay) => {
 								current = replay;
 							},
-							limitMs: ACP_SESSION_TIMEOUT_MS,
+							limitMs,
 						}),
 				});
 			}

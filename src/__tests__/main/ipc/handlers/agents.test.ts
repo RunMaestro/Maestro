@@ -557,6 +557,14 @@ describe('agents IPC handlers', () => {
 			expect(await invoke('agents:detect')).toEqual([]);
 		});
 
+		it('does not probe the ACP provider, which has no program of its own', async () => {
+			const markProbing = vi.spyOn(capabilitySnapshots, 'markProbing');
+			expect(await invoke('agents:reprobe', 'acp')).toBeNull();
+			expect(markProbing).not.toHaveBeenCalled();
+			expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
+			markProbing.mockRestore();
+		});
+
 		it('lists the ACP agent only while its Encore Feature is on', async () => {
 			mockAgentDetector.detectAgents.mockResolvedValue([
 				{ id: 'acp', name: 'ACP Agent', binaryName: '', available: false },

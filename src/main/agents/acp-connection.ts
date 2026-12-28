@@ -36,12 +36,14 @@ import {
 import { resolveAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
 import { parseCustomArgs } from '../../shared/maestro-lib/launch/agent-args';
 import { buildAgentEnvironment } from '../../shared/maestro-lib/launch/env';
+import { stopProcess } from '../../shared/maestro-lib/control/termination';
 import { startTurn, type TurnHandle } from '../../shared/maestro-lib/run/start-turn';
 import type { CapabilityAgent } from '../../shared/acp/capabilities';
 import type { AcpConnectionErrorType } from '../../shared/acp/connection-check';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import { providerDisabledReason } from '../../shared/providerEncoreGate';
 import { SSH_CONNECTION_FAILED_EXIT_CODE } from '../../shared/sshConnection';
+import { trackAcpAgent } from '../process-manager/utils/liveAcpAgents';
 import { planSpawnShell } from '../process-manager/utils/windowsSpawnShell';
 import { noteSshExit } from '../ssh-reachability';
 import { getAgentConfigsStore, getSettingsStore } from '../stores';
@@ -170,6 +172,14 @@ export async function withAcpAgent<T>(
 			}
 		);
 		record.observe(turn);
+		const { child } = turn;
+		trackAcpAgent(turn, () => {
+			stopProcess(
+				{ child },
+				{ from: 'terminate', graceMs: STOP_GRACE_MS, immediate: true, blocking: true, label }
+			);
+			stopAcpRemote(record, label);
+		});
 		connection = connectAcpClient(
 			sdk,
 			turn.child,

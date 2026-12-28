@@ -14,17 +14,21 @@ import { formatLogsForGrooming } from './contextExtractor';
  * An ACP agent has no way to resume a session without writing into it. So when a tab still
  * holds the session, the turn starts a new one and reads the tab's transcript instead. A session
  * that no tab holds (a finished Auto Run task) is no conversation of the user, and is resumed.
+ *
+ * Only the tabs of the agent that owns the session count: two ACP agents can both name a
+ * session `session-1`.
  */
 export function synopsisConversation(
 	agents: readonly Session[],
+	ownerId: string,
 	toolType: string,
 	agentSessionId: string,
 	prompt: string
 ): { prompt: string; agentSessionId?: string } {
 	const tab = isNativeOnlyProvider(toolType)
 		? agents
-				.flatMap(({ aiTabs }) => aiTabs ?? [])
-				.find((candidate) => candidate.agentSessionId === agentSessionId)
+				.find(({ id }) => id === ownerId)
+				?.aiTabs?.find((candidate) => candidate.agentSessionId === agentSessionId)
 		: undefined;
 	if (!tab) return { prompt, agentSessionId };
 

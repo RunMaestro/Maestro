@@ -22,7 +22,13 @@ const agent = createMockSession({
 
 describe('synopsisConversation', () => {
 	it('gives an ACP agent the transcript, never the session of the tab', () => {
-		const { prompt, agentSessionId } = synopsisConversation([agent], 'acp', 'chat-1', 'Sum it up');
+		const { prompt, agentSessionId } = synopsisConversation(
+			[agent],
+			'agent-1',
+			'acp',
+			'chat-1',
+			'Sum it up'
+		);
 		expect(agentSessionId).toBeUndefined();
 		expect(prompt).toContain('Add a login form');
 		expect(prompt).toContain('The form is in Login.tsx');
@@ -30,21 +36,23 @@ describe('synopsisConversation', () => {
 		expect(prompt.endsWith('Sum it up')).toBe(true);
 	});
 
-	it('finds the tab that holds the session on any agent', () => {
+	it('never reads the tab of another agent that uses the same session id', () => {
 		const other = createMockSession({ id: 'agent-2', toolType: 'acp', aiTabs: [] });
-		const conversation = synopsisConversation([other, agent], 'acp', 'chat-1', 'Sum it up');
-		expect(conversation.agentSessionId).toBeUndefined();
+		expect(synopsisConversation([agent, other], 'agent-2', 'acp', 'chat-1', 'Sum it up')).toEqual({
+			prompt: 'Sum it up',
+			agentSessionId: 'chat-1',
+		});
 	});
 
 	it('resumes a session that no tab holds', () => {
-		expect(synopsisConversation([agent], 'acp', 'auto-run-task', 'Sum it up')).toEqual({
+		expect(synopsisConversation([agent], 'agent-1', 'acp', 'auto-run-task', 'Sum it up')).toEqual({
 			prompt: 'Sum it up',
 			agentSessionId: 'auto-run-task',
 		});
 	});
 
 	it('resumes the session of any other provider', () => {
-		expect(synopsisConversation([agent], 'claude-code', 'chat-1', 'Sum it up')).toEqual({
+		expect(synopsisConversation([agent], 'agent-1', 'claude-code', 'chat-1', 'Sum it up')).toEqual({
 			prompt: 'Sum it up',
 			agentSessionId: 'chat-1',
 		});

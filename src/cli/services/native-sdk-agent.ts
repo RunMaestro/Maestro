@@ -61,6 +61,7 @@ import { presentDirectories } from '../../shared/maestro-lib/launch/cwd';
 import { MCP_SERVER_NAME } from '../../shared/plugins/mcp-agent-config';
 import { hostPluginBridge } from './plugin-bridge';
 import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
+import { endAcpAgent } from '../../shared/maestro-lib/harness/acp/end-agent';
 import {
 	planAcpSshLaunch,
 	stopAcpRemote,
@@ -1007,17 +1008,15 @@ async function spawnAcpNative(
 		turn.child.stdin?.end();
 		broker.closeAll();
 	}
-	if (failure) {
+	const stopAgent = (label: string) => {
 		stopProcess(
 			{ child: turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				label: 'cli-acp-error',
-			}
+			{ from: 'terminate', graceMs: INTERACTIVE_STOP_GRACE_MS, label }
 		);
 		stopRemote();
-	}
+	};
+	if (failure) stopAgent('cli-acp-error');
+	else if (nativeOnly) endAcpAgent(turn, () => stopAgent('cli-acp-answered'));
 	const exit = await turn.done;
 	if (options.signal?.aborted) {
 		return settleNativeResult(toolType, parser, capture, exitCode, failure, true);
@@ -1030,7 +1029,8 @@ async function spawnAcpNative(
 		toolType,
 		parser,
 		capture,
-		failure ? exitCode : (exit.exitCode ?? exitCode),
+		// The protocol told how the turn ended. How a stopped `acp` agent exits says nothing.
+		failure || nativeOnly ? exitCode : (exit.exitCode ?? exitCode),
 		failure ?? exit.spawnError
 	);
 	return agentError ? { ...result, agentError } : result;

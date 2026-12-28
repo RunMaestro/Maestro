@@ -370,6 +370,16 @@ describe('tab commands', () => {
 		expect(getSet()).toEqual({ ...target, modeId: 'ask' });
 	});
 
+	it('tab mode shows the control characters of an agent instead of sending them', async () => {
+		const acp = [entry('tab-acp', 'agent-3', { toolType: 'acp' })];
+		const esc = String.fromCharCode(27);
+		mockTab({ success: true, modes: [{ id: 'ask', name: `${esc}[2JAsk` }], current: null }, acp);
+		await tabMode('tab-acp', undefined, {});
+		const printed = String(consoleSpy.mock.calls[0][0]);
+		expect(printed).not.toContain(esc);
+		expect(printed).toContain('U+001B');
+	});
+
 	it('tab mode refuses a tab whose provider has no modes', async () => {
 		const getPayload = mockTab({ success: true });
 		await expect(tabMode('tab-cccc', 'plan', {})).rejects.toThrow('__exit__');

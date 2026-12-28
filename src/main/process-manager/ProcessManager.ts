@@ -25,6 +25,7 @@ import { ClaudeSdkSpawner } from './spawners/ClaudeSdkSpawner';
 import { CopilotSdkSpawner } from './spawners/CopilotSdkSpawner';
 import { ompRpcSessionManager } from './spawners/OmpRpcSessionManager';
 import { warmAcpSessionManager } from './spawners/WarmAcpSessionManager';
+import { stopLiveAcpAgents } from './utils/liveAcpAgents';
 import { ompWorkbenchRuntime } from '../omp-workbench/OmpWorkbenchRuntime';
 import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
 import { GrokAcpSpawner, type GrokCommandObservationSelection } from './spawners/GrokAcpSpawner';
@@ -1246,6 +1247,7 @@ export class ProcessManager extends EventEmitter {
 				context: 'OMP warm RPC shutdown',
 			});
 		});
+		stopLiveAcpAgents();
 		void warmAcpSessionManager.closeAll({ sync: true, shutdown }).catch((error) => {
 			captureException(error instanceof Error ? error : new Error(String(error)), {
 				context: 'Warm ACP shutdown',

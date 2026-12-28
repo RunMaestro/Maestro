@@ -65,7 +65,10 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
 // Only an ACP turn reads the stores here: its saved agent and the Settings shell variables.
 const savedAgents = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('../../../main/stores', () => ({
-	getSettingsStore: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+	getSettingsStore: () => ({
+		get: (key: string, fallback: unknown) =>
+			key === 'encoreFeatures' ? { acpAgents: true } : fallback,
+	}),
 	getSessionsStore: () => ({ get: () => savedAgents }),
 }));
 

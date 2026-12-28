@@ -3,7 +3,7 @@
 // scripts/build-cli.mjs bundles this module into `dist/cli/maestro-cli-shared.cjs`
 // and redirects domain chunks' imports of these modules to `__sharedModules` so
 // process singletons (`logger`, `verbosity`, `harnessRulesDir`, `storage` caches,
-// `maestro-lib` host hooks, `store/io` write queue & schema cache) NEVER split-brain
+// `maestro-lib` host hooks, `store/io` write queue & schema cache, the ACP record source) NEVER split-brain
 // across lazy CLI domain chunks.
 
 import * as loggerMod from '../../../main/utils/logger';
@@ -16,6 +16,8 @@ import * as callerRunUnavailableMod from '../../../shared/maestro-lib/client/cal
 import * as bridgeConnectionMod from '../../../shared/maestro-lib/client/bridge-connection';
 import * as maestroLibHostMod from '../../../shared/maestro-lib/host';
 import * as storeIoMod from '../../../shared/maestro-lib/store/io';
+import * as acpCapabilitiesMod from '../../../shared/acp/capabilities';
+import { installAcpRecordSource } from '../../services/acp-capabilities';
 import * as formatterMod from '../../output/formatter';
 import * as exitCodesMod from '../../exit-codes';
 
@@ -33,6 +35,7 @@ export const __sharedModules = {
 	bridgeConnection: bridgeConnectionMod,
 	maestroLibHost: maestroLibHostMod,
 	storeIo: storeIoMod,
+	acpCapabilities: acpCapabilitiesMod,
 	formatter: formatterMod,
 	exitCodes: exitCodesMod,
 } as const;
@@ -54,6 +57,8 @@ export function initCliRuntime(verbosity: { quiet?: boolean; verbose?: boolean }
 		// answer Claude's dialogs with the harness rules pack the app stored in
 		// the data directory, resolved at each spawn so `--data-dir` is honored.
 		harnessHandoffMod.setHarnessRulesDir('default');
+		// Capability checks in every chunk see what an ACP agent negotiated.
+		installAcpRecordSource();
 	}
 	verbosityMod.setVerbosity(verbosity);
 }

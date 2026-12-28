@@ -4,6 +4,7 @@ import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import { ACP_EXIT_GRACE_MS } from '../../../shared/maestro-lib/harness/acp/end-agent';
 import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import { FakeAcpAgent } from '../../fixtures/fake-acp-agent';
 
@@ -135,6 +136,25 @@ describe('an acp turn that ends in the CLI', () => {
 			usageStats: { inputTokens: 100, outputTokens: 20 },
 		});
 		expect(result.usageStats?.totalCostUsd).toBeCloseTo(0.3);
+	});
+
+	it('stops an agent that stays after its answer, and still succeeds', async () => {
+		vi.useFakeTimers();
+		try {
+			const agent = new FakeAcpAgent(false);
+			agent.staysAfterInput = true;
+			// Nothing but the stop ends it, and a stopped process has an exit code of its own.
+			stopProcessMock.mockImplementationOnce(() => agent.exit(143));
+			const running = run(agent);
+			await vi.waitFor(() => expect(agent.stdin.writableEnded).toBe(true), { interval: 5 });
+			expect(stopProcessMock).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(ACP_EXIT_GRACE_MS);
+			await expect(running).resolves.toMatchObject({ success: true, response: 'NATIVE_OK' });
+			expect(stopProcessMock).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	// A script reads the result, so an answer that is not finished must not look finished.

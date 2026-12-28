@@ -953,6 +953,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 
 				const conversation = synopsisConversation(
 					sessionsRef.current,
+					sessionId,
 					toolType,
 					resumeAgentSessionId,
 					prompt

@@ -66,6 +66,7 @@ import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import type { AcpTabMode } from '../../shared/acp/capabilities';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
+import { revealHiddenCharacters } from '../../shared/stringUtils';
 import type { ClosedTabCommandRequest, ClosedTabSummary } from '../../shared/closedTabCommands';
 import {
 	MESSAGE_PIN_LAST_TARGETS,
@@ -792,7 +793,9 @@ export async function tabMode(
 	if (result.success && !modeId && !options.json) {
 		if (modes.length === 0) console.log(`No modes are known for tab ${entry.tabId}.`);
 		for (const { id, name } of modes) {
-			console.log(`${id === current ? '*' : ' '} ${id}${name === id ? '' : `  (${name})`}`);
+			// The agent chose these texts, and a terminal acts on control characters.
+			const shown = revealHiddenCharacters(name === id ? id : `${id}  (${name})`).text;
+			console.log(`${id === current ? '*' : ' '} ${shown}`);
 		}
 		return;
 	}

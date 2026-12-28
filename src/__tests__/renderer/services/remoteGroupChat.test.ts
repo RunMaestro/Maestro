@@ -142,6 +142,29 @@ describe('startRemoteGroupChat', () => {
 		);
 	});
 
+	it('runs an acp moderator on the remote with the command of the participant there', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'a1',
+					name: 'Mine',
+					toolType: 'acp',
+					customPath: '/bin/agent',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				}),
+			],
+		} as never);
+		await startRemoteGroupChat('ACP room', ['a1'], { moderatorSshRemoteId: 'remote-1' });
+		expect(mockGroupChat.create).toHaveBeenCalledWith(
+			'ACP room',
+			'acp',
+			expect.objectContaining({
+				customPath: '/bin/agent',
+				sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			})
+		);
+	});
+
 	it('refuses an unknown agent before creating anything', async () => {
 		expect(await startRemoteGroupChat('X', ['nope'])).toEqual({ error: 'Unknown agent: nope' });
 		expect(mockGroupChat.create).not.toHaveBeenCalled();

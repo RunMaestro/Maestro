@@ -201,6 +201,20 @@ describe('planGroupChatStart', () => {
 			moderatorConfig: { customPath: '/l', customArgs: '--acp', customEnvVars: { A: '1' } },
 		});
 		expect(planGroupChatStart(['r', 'h'], acpAgents)).not.toHaveProperty('moderatorConfig');
+		// A moderator on a remote takes the command of the participant that runs there.
+		const there = {
+			...acp,
+			id: 't',
+			name: 'There',
+			customPath: '/t',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+		};
+		expect(
+			planGroupChatStart(['r', 'l', 't'], [...acpAgents, there], undefined, 'box')
+		).toMatchObject({ moderatorConfig: { customPath: '/t' } });
+		expect(planGroupChatStart(['l'], acpAgents, undefined, 'box')).not.toHaveProperty(
+			'moderatorConfig'
+		);
 		expect(planGroupChatStart(['l'], acpAgents, 'codex')).not.toHaveProperty('moderatorConfig');
 	});
 

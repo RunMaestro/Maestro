@@ -13,6 +13,7 @@ import { planAcpSshLaunch } from '../../shared/maestro-lib/harness/acp/ssh-launc
 import { resolveAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
 import { acpPresetIdFor } from '../../shared/acp/presets';
 import type { CapabilityAgent } from '../../shared/acp/capabilities';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
 import type { QuerySource } from '../../shared/querySource';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import type { AcpTurnAudience, ProcessConfig, SpawnPermissionMode } from '../process-manager/types';
@@ -102,6 +103,10 @@ export type AcpBackgroundTurnPlan =
 export async function planAcpBackgroundTurn(
 	input: AcpBackgroundTurnInput
 ): Promise<AcpBackgroundTurnPlan> {
+	// `ProcessManager` refuses too, but a caller that has begun its start by then waits for an
+	// exit that never comes.
+	const disabled = providerDisabledReason('acp', () => getSettingsStore().get('encoreFeatures'));
+	if (disabled) return { ok: false, error: disabled };
 	const savedAgent = savedAcpAgent(input.ownerAgentId);
 	const typedCommand = input.command?.trim() || savedAgent?.customPath || '';
 	const launch = input.sshRemoteConfig?.enabled

@@ -25,6 +25,7 @@ import { isAdaptiveModeDefaultOn, resilienceEnabled } from './agentConstants';
 import { isCodexTransport, type CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import { acpPresetIdFor, type AcpPresetId } from './acp/presets';
+import { providerDisabledReason, type EncoreFlagsSource } from './providerEncoreGate';
 import type { AdditionalDirectory, ThinkingMode } from './types';
 
 export interface NewAgentRecordInput {
@@ -226,11 +227,11 @@ export function defaultDuplicateAgentName(sourceName: string): string {
  * Duplicate... for these and `duplicate-agent` refuses them.
  */
 export function duplicateAgentBlocker(
-	source: Pick<DuplicateAgentSource, 'isPianola'>
+	source: Pick<DuplicateAgentSource, 'isPianola' | 'toolType'>,
+	encoreFeatures: EncoreFlagsSource
 ): string | null {
-	return source.isPianola
-		? 'The Pianola manager cannot be duplicated: there is only ever one.'
-		: null;
+	if (source.isPianola) return 'The Pianola manager cannot be duplicated: there is only ever one.';
+	return providerDisabledReason(source.toolType, encoreFeatures) ?? null;
 }
 
 function trimmedOrUndefined(value: string | undefined): string | undefined {

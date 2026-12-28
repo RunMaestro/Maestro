@@ -1574,6 +1574,8 @@ export async function bootstrapPlugins(
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						sessionCustomEnvVars: session.customEnvVars,
 						sessionCustomPath: session.customPath,
+						sessionCustomArgs: session.customArgs,
+						ownerAgentId: session.id,
 						enableMaestroP: session.enableMaestroP,
 						maestroPMode: session.maestroPMode,
 						maestroPPath: session.maestroPPath,

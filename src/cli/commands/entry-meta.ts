@@ -17,6 +17,7 @@ import {
 	encoreCommand,
 	listedSubcommands,
 	readEncoreFlagsForHelp,
+	requireEncore,
 	requireEncoreForOptions,
 	type EncoreFlag,
 } from '../utils/encore-gate';
@@ -27,6 +28,7 @@ export {
 	encoreCommand,
 	listedSubcommands,
 	readEncoreFlagsForHelp,
+	requireEncore,
 	requireEncoreForOptions,
 	type EncoreFlag,
 };

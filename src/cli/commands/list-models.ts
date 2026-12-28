@@ -9,6 +9,7 @@
 import { withMaestroClient } from '../services/maestro-client';
 import { failCommand } from '../services/session-command';
 import { resolveAgentId } from '../services/storage';
+import { revealHiddenCharacters } from '../../shared/stringUtils';
 
 interface ListModelsOptions {
 	refresh?: boolean;
@@ -64,5 +65,5 @@ export async function listModels(provider: string, options: ListModelsOptions): 
 		return;
 	}
 	// One model per line so the output greps and pipes cleanly.
-	for (const model of models) console.log(model);
+	for (const model of models) console.log(revealHiddenCharacters(model).text);
 }

@@ -51,6 +51,8 @@ export class FakeAcpAgent extends EventEmitter {
 	additionalDirectories = false;
 	/** Refuse to open a session that names an MCP server. */
 	refusesMcpServers = false;
+	/** Stay after its input ends, as an agent that does not watch it does. */
+	staysAfterInput = false;
 	/** The requests this agent never answers. */
 	ignores: string[] = [];
 	/** Answer every request that opens a session with this error. */
@@ -104,7 +106,7 @@ export class FakeAcpAgent extends EventEmitter {
 			},
 			final: (callback) => {
 				callback();
-				this.exit(0);
+				if (!this.staysAfterInput) this.exit(0);
 			},
 		});
 	}

@@ -2570,7 +2570,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 					events.participantState(groupChatId, participantName, 'idle');
 					await recordGroupChatHistory(groupChatId, {
 						timestamp: Date.now(),
-						summary: `Failed to start ${participantName}.`,
+						summary: `Failed to start ${participantName}: ${error instanceof Error ? error.message : String(error)}`,
 						participantName,
 						participantColor: participant.color || '#808080',
 						type: 'error',

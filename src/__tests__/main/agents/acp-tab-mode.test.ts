@@ -46,6 +46,11 @@ describe('the mode of an ACP tab with no session open', () => {
 		expect(readAcpTabMode('agent-1', 'tab-2').current).toBeNull();
 	});
 
+	it('shows no modes while the feature is off', () => {
+		flags.acpAgents = false;
+		expect(readAcpTabMode('agent-1', 'tab-1')).toEqual({ modes: [], current: null });
+	});
+
 	it.each([
 		['the mode is not offered', () => {}, /does not offer the mode "code". It offers: ask, plan/],
 		['the agent has shown no modes', () => offered(), /send it a message first/],

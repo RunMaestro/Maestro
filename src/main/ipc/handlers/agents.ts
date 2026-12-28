@@ -37,6 +37,7 @@ import {
 	type GrokCommandObservationReader,
 } from '../../agents/grok-skills';
 import type { AITabRecord } from '../../../shared/maestro-lib/store/records';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { checkCustomPath } from '../../agents/path-prober';
 import { CodexRpcRequestError, CodexRpcTransportError } from '../../codex-app-server/rpc-client';
 import { buildChildProcessEnv } from '../../process-manager/utils/envBuilder';
@@ -2112,7 +2113,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('reprobe'), async (agentId: string, sshRemoteId?: string) => {
 			// `terminal` is internal - detection paths intentionally skip it,
 			// so a probe call would leave the snapshot stuck at `probing` forever.
-			if (agentId === 'terminal') {
+			// They skip a native-only provider too: it has no program of its own.
+			if (agentId === 'terminal' || isNativeOnlyProvider(agentId)) {
 				return null;
 			}
 

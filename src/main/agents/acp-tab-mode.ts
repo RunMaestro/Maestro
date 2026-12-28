@@ -12,8 +12,16 @@ import { providerDisabledReason } from '../../shared/providerEncoreGate';
 import { warmAcpSessionManager } from '../process-manager/spawners/WarmAcpSessionManager';
 import { getLiveSessions, getSettingsStore } from '../stores/getters';
 
-/** The modes a tab can be put in, and its mode. Empty for an agent that has offered none. */
+function disabledReason(): string | undefined {
+	return providerDisabledReason('acp', () => getSettingsStore().get('encoreFeatures'));
+}
+
+/**
+ * The modes a tab can be put in, and its mode. Empty for an agent that has offered none, and
+ * while the ACP feature is off.
+ */
 export function readAcpTabMode(agentId: string, tabId: string): AcpTabMode {
+	if (disabledReason()) return { modes: [], current: null };
 	const live = warmAcpSessionManager.getTabMode(tabId);
 	const agent = getLiveSessions().find((session) => session.id === agentId);
 	return {
@@ -29,7 +37,7 @@ export async function changeAcpTabMode(
 	tabId: string,
 	modeId: string
 ): Promise<AcpTabMode> {
-	const off = providerDisabledReason('acp', () => getSettingsStore().get('encoreFeatures'));
+	const off = disabledReason();
 	if (off) throw new Error(off);
 	const { modes } = readAcpTabMode(agentId, tabId);
 	if (modes.length === 0) {

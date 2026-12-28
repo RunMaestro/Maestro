@@ -24,6 +24,7 @@ import { useAgentStore } from '../stores/agentStore';
 import { useCapabilitySnapshotStore } from '../stores/capabilitySnapshotStore';
 import { AGENT_DISPLAY_NAMES, isBetaAgent } from '../../shared/agentMetadata';
 import type { AgentId } from '../../shared/agentIds';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { formatRelativeTime } from '../../shared/formatters';
 import type { AgentCapabilitiesSnapshot, AgentStatus } from '../../shared/agentCapabilities';
 
@@ -70,9 +71,10 @@ export function DebugAgentProbeModal({ theme, onClose }: DebugAgentProbeModalPro
 
 	const agents = useMemo(() => {
 		// `terminal` is internal - the snapshot manager already skips it, but
-		// guard here so a stray entry never surfaces a card in the UI.
+		// guard here so a stray entry never surfaces a card in the UI. A
+		// native-only provider has no program of its own to probe.
 		return (Object.keys(AGENT_DISPLAY_NAMES) as AgentId[])
-			.filter((id) => id !== 'terminal')
+			.filter((id) => id !== 'terminal' && !isNativeOnlyProvider(id))
 			.map((id) => ({ id, name: AGENT_DISPLAY_NAMES[id], beta: isBetaAgent(id) }));
 	}, []);
 

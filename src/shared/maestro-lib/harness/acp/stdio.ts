@@ -7,6 +7,12 @@ export interface AcpByteStream {
 }
 
 /**
+ * How much agent output may wait to be read. The reader falls behind an agent that floods
+ * stdout and does not read the replies, and what waits would otherwise grow without a limit.
+ */
+const MAX_WAITING_BYTES = 8 * 1024 * 1024;
+
+/**
  * Bridge startTurn's UTF-8 Node streams to ACP's byte-oriented web streams.
  * `startTurn` calls setEncoding('utf8'), so Readable.toWeb alone would feed
  * strings into ACP's Uint8Array line buffer and fail on the first frame.
@@ -20,29 +26,45 @@ export function acpStdioStream(child: ChildProcess, overSsh = false): AcpByteStr
 	if (!stdout || !stdin) throw new Error('ACP child requires piped stdin and stdout');
 	const encoder = new TextEncoder();
 	const agentOutput = overSsh ? createRemoteStartFilter() : undefined;
-	const readable = new ReadableStream<Uint8Array>({
-		start(controller) {
-			const onData = (received: unknown) => {
-				const chunk = agentOutput ? agentOutput(String(received)) : received;
-				if (chunk === '') return;
-				try {
-					controller.enqueue(
-						typeof chunk === 'string' ? encoder.encode(chunk) : (chunk as Uint8Array)
-					);
-				} catch (error) {
-					controller.error(error);
-				}
-			};
-			const onEnd = () => controller.close();
-			const onError = (error: Error) => controller.error(error);
-			stdout.on('data', onData);
-			stdout.once('end', onEnd);
-			stdout.once('error', onError);
-		},
-		cancel() {
-			stdout.destroy();
-		},
+	let exited = false;
+	// The process counts as closed only when its output is read to the end. What is left in the
+	// pipe is small, so it is taken in whether or not there is room.
+	child.once('exit', () => {
+		exited = true;
+		stdout.resume();
 	});
+	const readable = new ReadableStream<Uint8Array>(
+		{
+			start(controller) {
+				const onData = (received: unknown) => {
+					const chunk = agentOutput ? agentOutput(String(received)) : received;
+					if (chunk === '') return;
+					try {
+						controller.enqueue(
+							typeof chunk === 'string' ? encoder.encode(chunk) : (chunk as Uint8Array)
+						);
+					} catch (error) {
+						controller.error(error);
+						return;
+					}
+					if (!exited && (controller.desiredSize ?? 1) <= 0) stdout.pause();
+				};
+				const onEnd = () => controller.close();
+				const onError = (error: Error) => controller.error(error);
+				stdout.on('data', onData);
+				stdout.once('end', onEnd);
+				stdout.once('error', onError);
+			},
+			pull() {
+				// Asked for only while there is room again.
+				if (stdout.isPaused()) stdout.resume();
+			},
+			cancel() {
+				stdout.destroy();
+			},
+		},
+		new ByteLengthQueuingStrategy({ highWaterMark: MAX_WAITING_BYTES })
+	);
 	const writable = new WritableStream<Uint8Array>({
 		async write(chunk) {
 			const { promise, resolve, reject } = Promise.withResolvers<void>();

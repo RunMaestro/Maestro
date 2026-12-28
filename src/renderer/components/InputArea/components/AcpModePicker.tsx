@@ -22,16 +22,16 @@ interface AcpModePickerProps {
 /** Shown until the tab's session says which mode it is in. */
 const UNKNOWN_MODE = 'default';
 
-export const AcpModePicker = memo(function AcpModePicker({
-	theme,
-	session,
-	surface,
-}: AcpModePickerProps) {
+export const AcpModePicker = memo(function AcpModePicker(props: AcpModePickerProps) {
+	// With the ACP feature off the agent cannot run, so nothing is asked and nothing is drawn.
+	const enabled = useSettingsStore((s) => isProviderEnabled('acp', s.encoreFeatures));
+	return enabled ? <ModePicker {...props} /> : null;
+});
+
+function ModePicker({ theme, session, surface }: AcpModePickerProps) {
 	const { modes, current, setMode } = useAcpTabMode(session, session.activeTabId);
 	const [expanded, setExpanded] = useState(false);
-	// With the ACP feature off the agent cannot run, so there is nothing to choose for it.
-	const enabled = useSettingsStore((s) => isProviderEnabled('acp', s.encoreFeatures));
-	if (!enabled || modes.length < 2) return null;
+	if (modes.length < 2) return null;
 
 	if (surface === 'toolbar') {
 		return (
@@ -74,4 +74,4 @@ export const AcpModePicker = memo(function AcpModePicker({
 			))}
 		</PhoneSheetSection>
 	);
-});
+}
