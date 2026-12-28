@@ -133,7 +133,7 @@ describe('create-worktree command', () => {
 					success: true,
 					sessionId: 'wt-id-9',
 				},
-				command_result: { type: 'command_result', tabId: 'tab-1' },
+				command_result: { type: 'command_result', success: true, tabId: 'tab-1' },
 			});
 
 			await createWorktree({ agent: 'p', branch: 'feature/x', message: 'start working' });
@@ -158,7 +158,7 @@ describe('create-worktree command', () => {
 					success: true,
 					sessionId: 'wt-id-bg',
 				},
-				command_result: { type: 'command_result', tabId: 'tab-bg' },
+				command_result: { type: 'command_result', success: true, tabId: 'tab-bg' },
 			});
 
 			await createWorktree({
@@ -182,7 +182,7 @@ describe('create-worktree command', () => {
 					success: true,
 					sessionId: 'wt-id-fg',
 				},
-				command_result: { type: 'command_result', tabId: 'tab-fg' },
+				command_result: { type: 'command_result', success: true, tabId: 'tab-fg' },
 			});
 
 			await createWorktree({ agent: 'p', branch: 'feature/loud', message: 'go' });
@@ -268,6 +268,38 @@ describe('create-worktree command', () => {
 			await createWorktree({ agent: 'p', branch: 'feature/q' });
 
 			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		describe('when the desktop refuses the initial message', () => {
+			beforeEach(() => {
+				mockClient({
+					create_worktree_session_result: { success: true, sessionId: 'wt-refused' },
+					command_result: { success: false, error: 'Failed to execute command: Desktop error' },
+				});
+			});
+
+			it('fails and still names the agent it created', async () => {
+				await createWorktree({ agent: 'p', branch: 'feature/q', message: 'go' });
+
+				const printed = String(consoleErrorSpy.mock.calls[0][0]);
+				expect(printed).toContain('wt-refused');
+				expect(printed).toContain('Desktop error');
+				expect(consoleSpy).not.toHaveBeenCalled();
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
+
+			it('reports messageDispatched false in JSON mode', async () => {
+				await createWorktree({ agent: 'p', branch: 'feature/q', message: 'go', json: true });
+
+				expect(consoleSpy).toHaveBeenCalledTimes(1);
+				expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+					success: false,
+					agentId: 'wt-refused',
+					branch: 'feature/q',
+					messageDispatched: false,
+				});
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+			});
 		});
 
 		it('handles connection errors in JSON mode', async () => {
