@@ -22,52 +22,64 @@ const row = (agentType: string, inputTokens: number, costUsd = 0): AgentTypeToke
 
 describe('leaderboardTokenUsage', () => {
 	it('sums providers and lists them most tokens first', () => {
-		const usage = leaderboardTokenUsage([row('codex', 10, 0.1), row('claude-code', 30, 0.2)]);
+		const usage = leaderboardTokenUsage(
+			[row('codex', 0), row('claude-code', 0)],
+			[row('codex', 10, 0.1), row('claude-code', 30, 0.2)]
+		);
 		expect(usage).toMatchObject({ inputTokens: 40, costUsd: 0.3, pricedTurns: 2 });
 		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['claude-code', 'codex']);
 	});
 
-	it('takes cache reads out of input for a provider that reports them inside it', () => {
-		const usage = leaderboardTokenUsage([
-			{ ...row('codex', 1_000), cacheReadTokens: 900 },
-			{ ...row('claude-code', 100), cacheReadTokens: 5_000 },
-		]);
+	it('counts Claude and Codex from transcripts only, and keeps their recorded turn count', () => {
+		// The recorded rows hold a resumed conversation's running total many times over.
+		const usage = leaderboardTokenUsage(
+			[
+				{ ...row('codex', 9_000_000, 500), pricedTurns: 7 },
+				{ ...row('claude-code', 5_000_000, 900), pricedTurns: 3 },
+				row('opencode', 20, 0.5),
+			],
+			[row('codex', 100, 1)]
+		);
 
-		// Codex: 100 uncached + 900 cached. Claude reports cache beside input.
+		expect(usage).toMatchObject({ inputTokens: 120, costUsd: 1.5, pricedTurns: 8 });
+		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['codex', 'opencode']);
+	});
+
+	it('takes cache reads out of recorded input, but not out of transcript input', () => {
+		const usage = leaderboardTokenUsage(
+			[{ ...row('grok', 1_000), cacheReadTokens: 900 }],
+			// Already fresh input: the ledger split it when it read the transcript.
+			[{ ...row('codex', 100), cacheReadTokens: 5_000 }]
+		);
+
 		expect(usage).toMatchObject({ inputTokens: 200, cacheReadTokens: 5_900 });
 		expect(usage?.byProvider).toEqual([
-			expect.objectContaining({
-				agentType: 'claude-code',
-				inputTokens: 100,
-				cacheReadTokens: 5_000,
-			}),
-			expect.objectContaining({ agentType: 'codex', inputTokens: 100, cacheReadTokens: 900 }),
+			expect.objectContaining({ agentType: 'codex', inputTokens: 100, cacheReadTokens: 5_000 }),
+			expect.objectContaining({ agentType: 'grok', inputTokens: 100, cacheReadTokens: 900 }),
 		]);
 	});
 
 	it('never sends a negative input, which would make the site drop the group', () => {
-		const usage = leaderboardTokenUsage([{ ...row('codex', 10), cacheReadTokens: 50 }]);
+		const usage = leaderboardTokenUsage([{ ...row('grok', 10), cacheReadTokens: 50 }], []);
 		expect(usage).toMatchObject({ inputTokens: 0, cacheReadTokens: 50 });
 	});
 
 	it('names its accounting version so the site can replace older counts', () => {
-		expect(leaderboardTokenUsage([row('codex', 10)])?.accountingVersion).toBe(
+		expect(leaderboardTokenUsage([], [row('codex', 10)])?.accountingVersion).toBe(
 			LEADERBOARD_TOKEN_ACCOUNTING_VERSION
 		);
 	});
 
 	it('returns null when nothing was recorded', () => {
-		expect(leaderboardTokenUsage([])).toBeNull();
-		expect(leaderboardTokenUsage([row('claude-code', 0)])).toBeNull();
+		expect(leaderboardTokenUsage([], [])).toBeNull();
+		expect(leaderboardTokenUsage([], [row('claude-code', 0)])).toBeNull();
 	});
 
 	it('drops a provider row with a bad figure or id instead of sending it half wrong', () => {
-		const usage = leaderboardTokenUsage([
-			row('claude-code', 30),
-			row('codex', Number.NaN),
-			row('Bad Agent!', 50),
-			{ ...row('opencode', 5), costUsd: -1 },
-		]);
+		const usage = leaderboardTokenUsage(
+			[row('Bad Agent!', 50), { ...row('opencode', 5), costUsd: -1 }],
+			[row('claude-code', 30), row('codex', Number.NaN)]
+		);
 		expect(usage?.inputTokens).toBe(30);
 		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['claude-code']);
 	});
@@ -76,13 +88,14 @@ describe('leaderboardTokenUsage', () => {
 		const rows = Array.from({ length: LEADERBOARD_MAX_PROVIDERS + 5 }, (_, i) =>
 			row(`p${i}`, i + 1)
 		);
-		expect(leaderboardTokenUsage(rows)?.byProvider).toHaveLength(LEADERBOARD_MAX_PROVIDERS);
+		expect(leaderboardTokenUsage(rows, [])?.byProvider).toHaveLength(LEADERBOARD_MAX_PROVIDERS);
 	});
 
 	it('sends integer counts, since the site drops the group on a fraction', () => {
-		const usage = leaderboardTokenUsage([
-			{ ...row('claude-code', 10.6, 0.25), cacheReadTokens: 2.4, pricedTurns: 1.5 },
-		]);
+		const usage = leaderboardTokenUsage(
+			[{ ...row('opencode', 10.6, 0.25), cacheReadTokens: 2.4, pricedTurns: 1.5 }],
+			[]
+		);
 		expect(usage).toMatchObject({
 			inputTokens: 11,
 			cacheReadTokens: 2,

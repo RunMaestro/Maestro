@@ -32,6 +32,10 @@ const mockReadTokenHourPeaks = vi.fn();
 vi.mock('../../../../main/stats/token-hour-peaks', () => ({
 	readTokenHourPeaks: (...args: unknown[]) => mockReadTokenHourPeaks(...args),
 }));
+const mockReadTranscriptTokenTotals = vi.fn();
+vi.mock('../../../../main/stats/transcript-token-totals', () => ({
+	readTranscriptTokenTotals: (...args: unknown[]) => mockReadTranscriptTokenTotals(...args),
+}));
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -326,6 +330,7 @@ describe('Leaderboard IPC Handlers', () => {
 				mockStatsDb.getActivityCounts.mockReset();
 				mockGetAgentActivityWeeks.mockReset();
 				mockReadTokenHourPeaks.mockReset();
+				mockReadTranscriptTokenTotals.mockReset();
 				mockGetDelegationByDay.mockReset();
 				mockSettingsStore.get.mockReset();
 			});
@@ -342,13 +347,14 @@ describe('Leaderboard IPC Handlers', () => {
 
 			it('sends lifetime tokens, the last eight ISO weeks and the delegation counts', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(tokenRows);
 				mockGetAgentActivityWeeks.mockReturnValue(weeks);
 				mockStatsDb.getActivityCounts.mockReturnValue(counts);
 
 				const { body } = await submitAndReadBody();
 
 				expect(body.tokenUsage).toEqual({
-					accountingVersion: 2,
+					accountingVersion: 3,
 					inputTokens: 1_400,
 					outputTokens: 600,
 					cacheReadTokens: 20_000,
@@ -376,6 +382,17 @@ describe('Leaderboard IPC Handlers', () => {
 				});
 				expect(mockGetAgentActivityWeeks).toHaveBeenCalledWith(8, expect.any(Number));
 				expect(body.activityWeeks).toEqual(weeks);
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('sends no tokens before the first transcript count, and the rest still goes', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockReadTranscriptTokenTotals.mockReturnValue(null);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('tokenUsage');
 				expect(body.delegationCounts).toEqual(counts);
 			});
 
@@ -414,6 +431,7 @@ describe('Leaderboard IPC Handlers', () => {
 
 			it('omits a group that holds nothing and keeps the rest', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockReadTranscriptTokenTotals.mockReturnValue([]);
 				mockGetAgentActivityWeeks.mockReturnValue([]);
 				mockStatsDb.getActivityCounts.mockReturnValue(counts);
 				mockReadTokenHourPeaks.mockReturnValue({ maxOutputTokensPerHour: 0, maxTokensPerHour: 0 });
@@ -455,6 +473,7 @@ describe('Leaderboard IPC Handlers', () => {
 					throw new Error('stats DB not initialized');
 				};
 				mockStatsDb.getTokenTotalsByAgentType.mockImplementation(fail);
+				mockReadTranscriptTokenTotals.mockImplementation(fail);
 				mockGetAgentActivityWeeks.mockImplementation(fail);
 				mockStatsDb.getActivityCounts.mockImplementation(fail);
 				mockReadTokenHourPeaks.mockImplementation(fail);

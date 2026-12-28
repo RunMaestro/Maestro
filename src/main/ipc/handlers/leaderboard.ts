@@ -42,6 +42,7 @@ import {
 } from '../../stats/usage-dashboard-reads';
 import { getStatsDB } from '../../stats/singleton';
 import { readTokenHourPeaks } from '../../stats/token-hour-peaks';
+import { readTranscriptTokenTotals } from '../../stats/transcript-token-totals';
 import {
 	delegationDayPeaks,
 	leaderboardDelegationFields,
@@ -149,9 +150,13 @@ export function readLeaderboardActivityFields(
 	now: number = Date.now()
 ): LeaderboardActivityFields {
 	const fields: LeaderboardActivityFields = {};
-	const tokenUsage = readActivityGroup('token usage', () =>
-		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
-	);
+	const tokenUsage = readActivityGroup('token usage', () => {
+		// Before the first count there is no figure to stand behind, so none is sent.
+		const transcripts = readTranscriptTokenTotals(settingsStore, now);
+		return (
+			transcripts && leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType(), transcripts)
+		);
+	});
 	if (tokenUsage) fields.tokenUsage = tokenUsage;
 	const activityWeeks = readActivityGroup('activity weeks', () =>
 		leaderboardActivityWeeks(getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, now))
