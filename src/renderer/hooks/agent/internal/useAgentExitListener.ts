@@ -96,6 +96,15 @@ export interface UseAgentExitListenerDeps {
 	>;
 }
 
+/**
+ * Whether the turn running on a tab raised an agent error. onAgentError lands before the exit and
+ * stamps the tab. An error from before this turn began (a stale stamp a queued send did not clear)
+ * is not this turn's outcome.
+ */
+function turnRaisedError(tab: AITab | undefined): boolean {
+	return !!tab?.agentError && tab.agentError.timestamp >= (tab.thinkingStartTime ?? 0);
+}
+
 export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 	// Pending debounced synopses, keyed by `${sessionId}:${tabId}`. When the
 	// Synopsis Debounce setting is on, each eligible exit (re)arms a timer here
@@ -393,12 +402,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							isRemote: !!(
 								currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
 							),
-							// onAgentError lands before the exit and stamps the tab. An error from
-							// before this turn began (a stale stamp a queued send did not clear) is
-							// not this turn's outcome.
-							endedOnError:
-								!!completedTabData?.agentError &&
-								completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
+							endedOnError: turnRaisedError(completedTabData),
 						};
 
 						if (agentSessionId && shouldRunSynopsisOnExit(currentSession, completedTab)) {
@@ -462,6 +466,15 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						}
 					}
 				}
+
+				// The turn's outcome, read before the update below can start the tab's next turn. Only
+				// this tab's error counts: another tab may have failed while this turn succeeded.
+				const exitingSession = getSessions().find((s) => s.id === actualSessionId);
+				const exitingTabId = tabIdFromSession ?? exitingSession?.activeTabId;
+				const exitingTab =
+					exitingSession?.aiTabs?.find((tab) => tab.id === exitingTabId) ??
+					exitingSession?.orphanedThinkingTabs?.find((tab) => tab.id === exitingTabId);
+				const turnSucceeded = code === 0 && !turnRaisedError(exitingTab);
 
 				// Update state (pure function - no side effects)
 				updateSessionWith(actualSessionId, (s) => {
@@ -792,14 +805,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				// web-desktop where `ownsSideEffects` is false, the renderer that dispatched
 				// the turn holds its own in-flight map entry and must settle/restore it.
 				// History, notification, and queue effects below remain gated.
-				if (isFromAi) {
-					const settledSession = getSessions().find((s) => s.id === actualSessionId);
-					const settledTabId = tabIdFromSession ?? settledSession?.activeTabId;
-					if (settledTabId) {
-						const turnSucceeded =
-							code === 0 && !(settledSession?.state === 'error' && settledSession?.agentError);
-						settleInFlightProviderHandoff(actualSessionId, settledTabId, turnSucceeded);
-					}
+				if (isFromAi && exitingTabId) {
+					settleInFlightProviderHandoff(actualSessionId, exitingTabId, turnSucceeded);
 				}
 
 				// Refresh git branches/tags after terminal command completes

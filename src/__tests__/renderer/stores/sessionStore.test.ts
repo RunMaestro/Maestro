@@ -27,7 +27,7 @@ import {
 	wakeSnoozedTab,
 	wakeSnoozedTabGroup,
 } from '../../../renderer/utils/snoozeHelpers';
-import type { Session, Group, FilePreviewTab, TabGroup } from '../../../renderer/types';
+import type { AITab, Session, Group, FilePreviewTab, TabGroup } from '../../../renderer/types';
 import {
 	createMockAITab,
 	createMockFileTab,

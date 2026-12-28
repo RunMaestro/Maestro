@@ -2530,20 +2530,45 @@ describe('useAgentListeners', () => {
 			expect(updated?.state).toBe('idle');
 		});
 
-		// Switch provider, send, close the tab: the first turn on the new provider carried the earlier
-		// conversation, so a failed one has to give it back to the tab that is reopened.
-		it.each([
-			{ turn: 'exits with an error', reportsError: false, code: 1, context: 'earlier thread' },
-			{
-				turn: 'reports one and exits with 0',
-				reportsError: true,
-				code: 0,
-				context: 'earlier thread',
-			},
-			{ turn: 'succeeds', reportsError: false, code: 0, context: undefined },
-		])(
-			'settles the provider handoff of a closed tab whose turn $turn',
-			async ({ reportsError, code, context }) => {
+		// The first turn after a provider switch carries the earlier conversation, so a failed one has
+		// to give it back, and one that worked must not send it again.
+		describe.each([
+			{ where: 'an open tab', closed: false },
+			{ where: 'a tab closed mid-turn', closed: true },
+		])('the provider handoff of $where', ({ closed }) => {
+			it.each<{
+				turn: string;
+				code: number;
+				errorsOn?: string[];
+				staleError?: boolean;
+				context?: string;
+			}>([
+				{ turn: 'returns when the turn exits with an error', code: 1, context: 'earlier thread' },
+				{
+					turn: 'returns when the turn reports an error and exits with 0',
+					code: 0,
+					errorsOn: ['tab-a'],
+					context: 'earlier thread',
+				},
+				{
+					turn: 'returns when the turn and then another tab report an error',
+					code: 0,
+					errorsOn: ['tab-a', 'tab-b'],
+					context: 'earlier thread',
+				},
+				{ turn: 'is spent when the turn succeeds', code: 0 },
+				{
+					turn: 'is spent when the turn succeeds after another tab failed',
+					code: 0,
+					errorsOn: ['tab-b'],
+				},
+				{
+					turn: 'is spent when the turn succeeds on a tab with an older error',
+					code: 0,
+					staleError: true,
+				},
+			])('$turn', async ({ code, errorsOn = [], staleError, context }) => {
+				const thinkingStartTime = Date.now();
 				const session = createMockSession({
 					id: 'sess-1',
 					toolType: 'codex',
@@ -2553,6 +2578,16 @@ describe('useAgentListeners', () => {
 						createMockTab({
 							id: 'tab-a',
 							state: 'busy',
+							thinkingStartTime,
+							agentError: staleError
+								? {
+										type: 'unknown',
+										message: 'Earlier turn failed',
+										recoverable: true,
+										agentId: 'codex',
+										timestamp: thinkingStartTime - 1000,
+									}
+								: undefined,
 							pendingProviderHandoff: {
 								fromProvider: 'claude-code',
 								toProvider: 'codex',
@@ -2566,10 +2601,10 @@ describe('useAgentListeners', () => {
 				useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' });
 				renderHook(() => useAgentListeners(createMockDeps()));
 				takePendingProviderHandoff('sess-1', 'tab-a', 'codex', 'hello');
-				updateSessionWith('sess-1', (s) => closeTab(s, 'tab-a')!.session);
+				if (closed) updateSessionWith('sess-1', (s) => closeTab(s, 'tab-a')!.session);
 
-				if (reportsError) {
-					await onAgentErrorHandler?.('sess-1-ai-tab-a', {
+				for (const tabId of errorsOn) {
+					await onAgentErrorHandler?.(`sess-1-ai-${tabId}`, {
 						type: 'unknown',
 						message: 'Turn failed',
 						timestamp: Date.now(),
@@ -2578,10 +2613,14 @@ describe('useAgentListeners', () => {
 				}
 				await onExitHandler?.('sess-1-ai-tab-a', code);
 
-				const reopened = reopenClosedTab(useSessionStore.getState().sessions[0]);
-				expect(reopened?.tab.pendingProviderHandoff?.context).toBe(context);
-			}
-		);
+				const settled = useSessionStore.getState().sessions[0];
+				const tab = closed
+					? reopenClosedTab(settled)?.tab
+					: settled.aiTabs.find((t) => t.id === 'tab-a');
+				expect(tab).toBeDefined();
+				expect(tab?.pendingProviderHandoff?.context).toBe(context);
+			});
+		});
 	});
 
 	// ========================================================================
