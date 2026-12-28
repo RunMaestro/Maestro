@@ -1,7 +1,8 @@
 /**
  * ActiveRunsList - Displays currently running Cue tasks with stop controls
- * and an expandable live-logs panel that polls the in-flight stdout/stderr
- * buffer of the running process.
+ * and a status line per run: what its agent last said it was doing, and how
+ * long it has gone against its usual run time. A row expands to the run's story
+ * (`RunStory`), with the in-flight stdout/stderr one click away.
  *
  * The header (ACTIVE RUNS, the count, Stop All) is static: it keeps its shape
  * and height at zero runs and at fifty, and names no agent. The rows below it
@@ -16,8 +17,12 @@ import { openConfirmModal } from '../../stores/modalStore';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { cueService } from '../../services/cue';
 import { parsePeekOutput, type PeekLine } from '../../utils/peekOutputParser';
+import { SegmentedControl } from '../ui/SegmentedControl';
 import { PipelineDot } from './StatusDot';
-import { formatElapsed, getPipelineForSubscription } from './cueModalUtils';
+import { getPipelineForSubscription } from './cueModalUtils';
+import { RunPace } from './RunPace';
+import { RunStory } from './RunStory';
+import { usePolledRead } from './usePolledRead';
 
 interface ActiveRunsListProps {
 	runs: CueRunResult[];
@@ -28,7 +33,7 @@ interface ActiveRunsListProps {
 }
 
 const LIVE_OUTPUT_POLL_MS = 1500;
-const LIVE_OUTPUT_TAIL_CHARS = 200_000;
+const PROGRESS_POLL_MS = 2000;
 
 export function ActiveRunsList({
 	runs,
@@ -39,6 +44,16 @@ export function ActiveRunsList({
 }: ActiveRunsListProps) {
 	// Track which run rows have their live-logs panel expanded.
 	const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(() => new Set());
+
+	const progress = usePolledRead(
+		runs.length > 0 ? runs.map((r) => r.runId).join() : null,
+		cueService.getActiveRunProgress,
+		PROGRESS_POLL_MS
+	);
+	const progressByRun = useMemo(
+		() => new Map((progress ?? []).map((entry) => [entry.runId, entry])),
+		[progress]
+	);
 
 	const toggleExpanded = (runId: string) => {
 		setExpandedRunIds((prev) => {
@@ -109,6 +124,11 @@ export function ActiveRunsList({
 				<div className="space-y-2">
 					{runs.map((run) => {
 						const expanded = expandedRunIds.has(run.runId);
+						const runProgress = progressByRun.get(run.runId);
+						const step = runProgress?.step;
+						const status =
+							runProgress?.headline ??
+							(step ? [step.text, step.code].filter(Boolean).join(' ') : '');
 						return (
 							<div
 								key={run.runId}
@@ -130,7 +150,7 @@ export function ActiveRunsList({
 									<button
 										onClick={() => toggleExpanded(run.runId)}
 										className="flex-shrink-0 p-1 rounded hover:bg-white/10 transition-colors"
-										title={expanded ? 'Hide live logs' : 'Show live logs'}
+										title={expanded ? 'Hide what this run is doing' : 'Show what this run is doing'}
 										aria-expanded={expanded}
 									>
 										{expanded ? (
@@ -145,26 +165,45 @@ export function ActiveRunsList({
 											/>
 										)}
 									</button>
-									<div className="flex-1 min-w-0 flex items-center gap-1.5">
-										{(() => {
-											const pInfo = getPipelineForSubscription(
-												run.subscriptionName,
-												subscriptionPipelineMap
-											);
-											return pInfo ? <PipelineDot color={pInfo.color} name={pInfo.name} /> : null;
-										})()}
-										<span style={{ color: theme.colors.textMain }}>{run.sessionName}</span>
-										<span style={{ color: theme.colors.textDim }}> - </span>
-										<span style={{ color: CUE_COLOR }}>"{run.subscriptionName}"</span>
+									<div className="flex-1 min-w-0">
+										<div className="flex items-center gap-1.5">
+											{(() => {
+												const pInfo = getPipelineForSubscription(
+													run.subscriptionName,
+													subscriptionPipelineMap
+												);
+												return pInfo ? <PipelineDot color={pInfo.color} name={pInfo.name} /> : null;
+											})()}
+											<span className="truncate" style={{ color: theme.colors.textMain }}>
+												{run.sessionName}
+											</span>
+											<span style={{ color: theme.colors.textDim }}> - </span>
+											<span
+												className="truncate"
+												style={{ color: CUE_COLOR }}
+												title={run.subscriptionName}
+											>
+												"{run.subscriptionName}"
+											</span>
+										</div>
+										{status && (
+											<div
+												className="text-xs truncate mt-0.5"
+												style={{ color: theme.colors.textDim }}
+												title={status}
+												data-testid="cue-run-status"
+											>
+												{status}
+											</div>
+										)}
 									</div>
-									<span
-										className="text-xs font-mono flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									>
-										{formatElapsed(run.startedAt)}
-									</span>
+									<RunPace
+										startedAt={run.startedAt}
+										typical={runProgress?.typical ?? null}
+										theme={theme}
+									/>
 								</div>
-								{expanded && <LiveOutputPanel runId={run.runId} theme={theme} />}
+								{expanded && <ExpandedRun runId={run.runId} theme={theme} />}
 							</div>
 						);
 					})}
@@ -174,8 +213,51 @@ export function ActiveRunsList({
 	);
 }
 
+type RunView = 'story' | 'log' | 'raw';
+
+/** An expanded row: the run's story, or its live output as rows or as raw text. */
+function ExpandedRun({ runId, theme }: { runId: string; theme: Theme }) {
+	const [chosen, setChosen] = useState<RunView>('story');
+	const story = usePolledRead(runId, () => cueService.getRunStory(runId), LIVE_OUTPUT_POLL_MS);
+	// A shell command narrates nothing, so it has only its output to show.
+	const view = chosen === 'story' && story === null ? 'log' : chosen;
+
+	return (
+		<div className="px-3 pb-3 text-xs" style={{ borderTop: `1px solid ${theme.colors.border}` }}>
+			<div className="flex justify-end my-2">
+				<SegmentedControl<RunView>
+					value={view}
+					onChange={setChosen}
+					options={[
+						{
+							value: 'story',
+							label: 'Story',
+							title:
+								story === null
+									? 'This run reports only its output'
+									: 'What the agent said, with its steps',
+							disabled: story === null,
+						},
+						{ value: 'log', label: 'Log', title: 'Live output, one row per event' },
+						{ value: 'raw', label: 'Raw', title: 'Live output, exactly as printed' },
+					]}
+					theme={theme}
+					ariaLabel="Run view"
+					testId="cue-run-view"
+				/>
+			</div>
+			{view !== 'story' ? (
+				<LiveOutputPanel runId={runId} showRaw={view === 'raw'} theme={theme} />
+			) : (
+				story && <RunStory story={story} theme={theme} />
+			)}
+		</div>
+	);
+}
+
 interface LiveOutputPanelProps {
 	runId: string;
+	showRaw: boolean;
 	theme: Theme;
 }
 
@@ -185,12 +267,11 @@ interface LiveOutputPanelProps {
  * stops automatically when the panel unmounts (parent toggles expansion off
  * or the run leaves activeRuns) - see `ActiveRunsList`'s cleanup effect.
  */
-function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
+function LiveOutputPanel({ runId, showRaw, theme }: LiveOutputPanelProps) {
 	const [stdout, setStdout] = useState('');
 	const [stderr, setStderr] = useState('');
 	const [error, setError] = useState<string | null>(null);
 	const [stale, setStale] = useState(false);
-	const [showRaw, setShowRaw] = useState(false);
 	const scrollerRef = useRef<HTMLElement | null>(null);
 	const userScrolledUpRef = useRef(false);
 
@@ -222,31 +303,19 @@ function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
 		};
 	}, [runId]);
 
-	// Tail by chars to bound work, then drop everything before the first
-	// newline so we don't try to parse a JSONL record that was cut in half.
-	// Without this the formatted view leaks raw JSON garbage at the top.
-	const tailStdout = useMemo(() => {
-		if (stdout.length <= LIVE_OUTPUT_TAIL_CHARS) return stdout;
-		const sliced = stdout.slice(-LIVE_OUTPUT_TAIL_CHARS);
-		const nl = sliced.indexOf('\n');
-		return nl === -1 ? sliced : sliced.slice(nl + 1);
-	}, [stdout]);
-	const tailStderr =
-		stderr.length > LIVE_OUTPUT_TAIL_CHARS ? stderr.slice(-LIVE_OUTPUT_TAIL_CHARS) : stderr;
-
 	// Parse stdout into structured peek lines so each event renders as a
 	// readable row (assistant text, tool calls, tool results, thinking,
 	// final result) rather than raw JSONL. Falls back to text for non-JSON
 	// / unknown formats.
-	const parsedLines = useMemo(() => parsePeekOutput(tailStdout), [tailStdout]);
-	const hasAny = parsedLines.length > 0 || tailStderr.length > 0;
+	const parsedLines = useMemo(() => parsePeekOutput(stdout), [stdout]);
+	const hasAny = parsedLines.length > 0 || stderr.length > 0;
 
 	// Auto-scroll to bottom on new content unless the user scrolled up.
 	useEffect(() => {
 		const el = scrollerRef.current;
 		if (!el || userScrolledUpRef.current) return;
 		el.scrollTop = el.scrollHeight;
-	}, [parsedLines, tailStderr, showRaw]);
+	}, [parsedLines, stderr, showRaw]);
 
 	const handleScroll = (e: React.UIEvent<HTMLElement>) => {
 		const el = e.currentTarget;
@@ -255,22 +324,12 @@ function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
 	};
 
 	return (
-		<div className="px-3 pb-3 text-xs" style={{ borderTop: `1px solid ${theme.colors.border}` }}>
-			<div className="flex items-center justify-between mt-2 mb-1">
-				<span style={{ color: theme.colors.textDim }}>
-					{stale
-						? 'Run finished - last buffered output (full result lands in Activity Log)'
-						: `Live output (polling every ${Math.round(LIVE_OUTPUT_POLL_MS / 1000)}s)`}
-				</span>
-				<button
-					onClick={() => setShowRaw((v) => !v)}
-					className="px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textDim, fontSize: 10 }}
-					title={showRaw ? 'Show formatted view' : 'Show raw JSONL'}
-				>
-					{showRaw ? 'Formatted' : 'Raw'}
-				</button>
-			</div>
+		<div>
+			{stale && (
+				<div className="mb-1" style={{ color: theme.colors.textDim }}>
+					Run finished - last buffered output (full result lands in Activity Log)
+				</div>
+			)}
 			{error && (
 				<div className="mb-1" style={{ color: theme.colors.error }}>
 					Failed to fetch live output: {error}
@@ -296,11 +355,11 @@ function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
 					{!hasAny && !error && (
 						<span style={{ color: theme.colors.textDim }}>Waiting for output…</span>
 					)}
-					{tailStdout}
-					{tailStderr && (
+					{stdout}
+					{stderr && (
 						<>
-							{tailStdout && '\n'}
-							<span style={{ color: theme.colors.error }}>{tailStderr}</span>
+							{stdout && '\n'}
+							<span style={{ color: theme.colors.error }}>{stderr}</span>
 						</>
 					)}
 				</pre>
@@ -327,7 +386,7 @@ function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
 					{parsedLines.map((line, idx) => (
 						<FormattedLine key={idx} line={line} theme={theme} zebra={idx % 2 === 1} />
 					))}
-					{tailStderr && (
+					{stderr && (
 						<div
 							className="font-mono whitespace-pre-wrap break-words px-2 py-1.5"
 							style={{
@@ -336,7 +395,7 @@ function LiveOutputPanel({ runId, theme }: LiveOutputPanelProps) {
 								fontSize: 11,
 							}}
 						>
-							{tailStderr}
+							{stderr}
 						</div>
 					)}
 				</div>

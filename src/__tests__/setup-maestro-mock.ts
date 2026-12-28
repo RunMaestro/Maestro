@@ -802,6 +802,8 @@ export function createMockMaestro() {
 			saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [], failedRoots: [] }),
 			getStatus: vi.fn().mockResolvedValue([]),
 			getActiveRuns: vi.fn().mockResolvedValue([]),
+			getActiveRunProgress: vi.fn().mockResolvedValue([]),
+			getRunStory: vi.fn().mockResolvedValue(null),
 			getActivityLog: vi.fn().mockResolvedValue([]),
 			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getFleetSummary: vi.fn().mockResolvedValue(null),

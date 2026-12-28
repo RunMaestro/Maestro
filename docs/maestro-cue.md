@@ -90,6 +90,14 @@ Each row has three action buttons:
 - **Edit YAML** - Open the inline YAML editor for that agent.
 - **View in Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
 
+**Active Runs** lists every run in progress. Each row shows what the agent last said it was doing, and how long the run has gone against the median of its recent completed runs. The bar turns to the warning color past that usual time. It is a pace, not a percent done. Expand a row for one of three views:
+
+- **Story** - Each statement the agent made, with its tool calls folded underneath. The current one is open.
+- **Log** - The live output, one row per event.
+- **Raw** - The live output exactly as printed.
+
+Shell commands report only their output, so they open on **Log**. From a terminal, `maestro-cli cue run list` and `maestro-cli cue run show <run-id>` report the same.
+
 An agent "owns" a pipeline in either of two senses, and both count for the
 **Pipelines** dots and for **View in Graph**:
 

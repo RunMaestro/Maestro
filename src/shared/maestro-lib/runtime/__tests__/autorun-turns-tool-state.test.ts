@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toolStateOf } from '../autorun-turns';
+import { toolStateOf } from '../../turns/turn-events';
 
 describe('toolStateOf', () => {
 	it("puts a call's raw arguments under input, as the desktop's tool events carry them", () => {

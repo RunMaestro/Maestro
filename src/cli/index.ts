@@ -2218,9 +2218,10 @@ registerGroup(
 registerGroup(
 	cue,
 	'run',
-	'List and stop active Cue runs in the running Maestro desktop engine',
+	'List, show, and stop active Cue runs in the running Maestro desktop engine',
 	{
 		list: ['List currently active Cue runs', cueRunCmd.cueRunList],
+		'show <run-id>': ['Show what an active Cue run has said and done so far', cueRunCmd.cueRunShow],
 		'stop <run-id>': [
 			'Stop a specific active Cue run by ID',
 			undefined,
