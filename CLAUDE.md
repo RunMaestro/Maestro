@@ -637,7 +637,7 @@ src/
 │
 ├── web-desktop/            # Browser build of the renderer (WebSocket IPC bridge)
 │
-├── web/                    # PWA assets (public/) + utils/serviceWorker.ts; the rest is legacy, unimported
+├── web/                    # PWA assets (public/) + service worker registration (utils/)
 │
 ├── cli/                    # maestro-cli: commands/ and services/ (playbooks, batch, spawner)
 │

@@ -1846,8 +1846,7 @@ html[data-runtime='web-desktop'][data-bp='xs']
  * ============================================================================
  * Web-desktop mobile groundwork
  * ============================================================================
- * Touch/PWA hardening ported from the legacy mobile app (src/web/index.css
- * ~lines 147-260). Every rule below is scoped under
+ * Touch/PWA hardening ported from the retired mobile app. Every rule below is scoped under
  * html[data-runtime='web-desktop'] (the attribute set by
  * src/web-desktop/bootstrap.ts) so the native Electron desktop app - which
  * loads this same stylesheet but never sets data-runtime - is unaffected.
@@ -1962,7 +1961,7 @@ html[data-runtime='web-desktop'] .overflow-y-scroll {
  * Safari only (desktop Safari and other browsers do not support the property),
  * so this never fires on a laptop web-desktop client. Pin the body so the page
  * itself cannot rubber-band, and hand scrolling to the app shell as the scroll
- * container. Mirrors src/web/index.css ~lines 194-208.
+ * container.
  */
 @supports (-webkit-touch-callout: none) {
 	html[data-runtime='web-desktop'] body {

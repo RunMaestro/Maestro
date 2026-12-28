@@ -2722,7 +2722,6 @@ interface MaestroAPI {
 				usageStats?: UsageStats;
 				success?: boolean;
 				elapsedTimeMs?: number;
-				validated?: boolean;
 				hostname?: string;
 			}>
 		>;
@@ -2751,7 +2750,6 @@ interface MaestroAPI {
 				usageStats?: UsageStats;
 				success?: boolean;
 				elapsedTimeMs?: number;
-				validated?: boolean;
 				hostname?: string;
 			}>;
 			total: number;
@@ -2786,7 +2784,6 @@ interface MaestroAPI {
 				usageStats?: UsageStats;
 				success?: boolean;
 				elapsedTimeMs?: number;
-				validated?: boolean;
 				hostname?: string;
 				sourceAgentName?: string;
 			},
@@ -2797,7 +2794,6 @@ interface MaestroAPI {
 		update: (
 			entryId: string,
 			updates: {
-				validated?: boolean;
 				summary?: string;
 				fullResponse?: string;
 				sessionName?: string;
@@ -4666,7 +4662,6 @@ interface MaestroAPI {
 				contextUsage?: number;
 				success?: boolean;
 				elapsedTimeMs?: number;
-				validated?: boolean;
 				agentName?: string;
 				sourceSessionId: string;
 				usageStats?: UsageStats;
@@ -4800,7 +4795,6 @@ interface MaestroAPI {
 					contextUsage?: number;
 					success?: boolean;
 					elapsedTimeMs?: number;
-					validated?: boolean;
 					usageStats?: UsageStats;
 				},
 				sourceSessionId: string

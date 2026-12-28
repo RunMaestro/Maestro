@@ -366,18 +366,6 @@ describe('HistoryHelpModal', () => {
 			const successTexts = screen.getAllByText(/Task completed successfully/);
 			expect(successTexts.length).toBeGreaterThanOrEqual(1);
 		});
-
-		it('describes human-validated tasks', () => {
-			render(<HistoryHelpModal {...defaultProps} />);
-
-			expect(screen.getByText('and human-validated')).toBeInTheDocument();
-		});
-
-		it('mentions Validated option in detail view', () => {
-			render(<HistoryHelpModal {...defaultProps} />);
-
-			expect(screen.getByText(/Validated/)).toBeInTheDocument();
-		});
 	});
 
 	describe('Viewing Details Section', () => {
@@ -852,26 +840,6 @@ describe('HistoryHelpModal', () => {
 		});
 	});
 
-	describe('SVG in Status Indicators', () => {
-		it('renders the custom double-checkmark SVG for human-validated status', () => {
-			const { container } = render(<HistoryHelpModal {...defaultProps} />);
-
-			// Look for the polyline elements in the custom SVG
-			const polylines = container.querySelectorAll('polyline');
-			expect(polylines.length).toBe(2); // Two polylines for double checkmark
-		});
-
-		it('applies success color to double-checkmark SVG', () => {
-			const { container } = render(<HistoryHelpModal {...defaultProps} />);
-
-			// Find the parent SVG that contains the polylines
-			const svgWithPolylines = container.querySelector('svg.w-3.h-3');
-			if (svgWithPolylines) {
-				expect(svgWithPolylines).toHaveStyle({ color: mockTheme.colors.success });
-			}
-		});
-	});
-
 	describe('Badge Containers Styling', () => {
 		it('applies correct background and border to USER badge', () => {
 			const { container } = render(<HistoryHelpModal {...defaultProps} />);
@@ -905,7 +873,7 @@ describe('HistoryHelpModal', () => {
 
 			// Find the circular indicators
 			const circles = container.querySelectorAll('.w-5.h-5.rounded-full');
-			expect(circles.length).toBe(2); // Regular success and human-validated
+			expect(circles.length).toBe(1);
 		});
 	});
 

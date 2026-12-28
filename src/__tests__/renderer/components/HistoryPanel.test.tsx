@@ -3,7 +3,6 @@
  *
  * Tests cover:
  * - Pure helper functions: formatElapsedTime, formatTime, getPillColor, getEntryIcon
- * - DoubleCheck SVG component
  * - ActivityGraph component: bucketing, tooltips, bar rendering, bar click
  * - HistoryPanel main component:
  *   - History loading and pagination
@@ -36,7 +35,6 @@ vi.mock('../../../renderer/components/HistoryDetailModal', () => ({
 		onClose,
 		onDelete,
 		onNavigate,
-		onUpdate,
 		filteredEntries,
 		currentIndex,
 	}: {
@@ -44,7 +42,6 @@ vi.mock('../../../renderer/components/HistoryDetailModal', () => ({
 		onClose: () => void;
 		onDelete?: (id: string) => void;
 		onNavigate?: (entry: HistoryEntry, index: number) => void;
-		onUpdate?: (entryId: string, updates: Partial<HistoryEntry>) => Promise<boolean>;
 		filteredEntries?: HistoryEntry[];
 		currentIndex?: number;
 	}) => (
@@ -58,14 +55,6 @@ vi.mock('../../../renderer/components/HistoryDetailModal', () => ({
 			{onDelete && (
 				<button onClick={() => onDelete(entry.id)} data-testid="modal-delete">
 					Delete
-				</button>
-			)}
-			{onUpdate && (
-				<button
-					onClick={() => onUpdate(entry.id, { summary: 'Updated summary' })}
-					data-testid="modal-update"
-				>
-					Update
 				</button>
 			)}
 			{onNavigate && filteredEntries && filteredEntries.length > 1 && (
@@ -132,7 +121,6 @@ const createMockEntry = (overrides: Partial<HistoryEntry> = {}): HistoryEntry =>
 describe('HistoryPanel', () => {
 	let mockHistoryGetAll: ReturnType<typeof vi.fn>;
 	let mockHistoryDelete: ReturnType<typeof vi.fn>;
-	let mockHistoryUpdate: ReturnType<typeof vi.fn>;
 	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
 	beforeEach(() => {
@@ -165,7 +153,6 @@ describe('HistoryPanel', () => {
 		// Set up history API mocks
 		mockHistoryGetAll = vi.fn().mockResolvedValue([]);
 		mockHistoryDelete = vi.fn().mockResolvedValue(true);
-		mockHistoryUpdate = vi.fn().mockResolvedValue(true);
 
 		// Add history, settings, and directorNotes mocks to window.maestro.
 		// `getAll` is no longer called by HistoryPanel (replaced by paginated
@@ -214,7 +201,6 @@ describe('HistoryPanel', () => {
 						getAll: typeof mockHistoryGetAll;
 						getAllPaginated: typeof getAllPaginatedAdapter;
 						delete: typeof mockHistoryDelete;
-						update: typeof mockHistoryUpdate;
 						getGraphData: ReturnType<typeof vi.fn>;
 						getOffsetForTimestamp: ReturnType<typeof vi.fn>;
 					};
@@ -232,7 +218,6 @@ describe('HistoryPanel', () => {
 				getAll: mockHistoryGetAll,
 				getAllPaginated: getAllPaginatedAdapter,
 				delete: mockHistoryDelete,
-				update: mockHistoryUpdate,
 				// Accepts (sessionId, bucketCount, lookbackHours, sharedContext)
 				// - the lookback is keyed into the cache server-side.
 				getGraphData: vi.fn().mockResolvedValue({
@@ -398,33 +383,6 @@ describe('HistoryPanel', () => {
 			await waitFor(() => {
 				const typePill = screen.getByText('USER');
 				expect(typePill).toHaveStyle({ color: mockTheme.colors.accent });
-			});
-		});
-	});
-
-	// ===== DOUBLE CHECK COMPONENT =====
-	describe('DoubleCheck SVG component (tested via validated entries)', () => {
-		it('should render double checkmark for validated AUTO entries', async () => {
-			const entry = createMockEntry({
-				type: 'AUTO',
-				success: true,
-				validated: true,
-			});
-			mockHistoryGetAll.mockResolvedValue([entry]);
-
-			render(<HistoryPanel session={createMockSession()} theme={mockTheme} />);
-
-			await waitFor(() => {
-				// Find the success indicator with validated title
-				const indicator = screen.getByTitle(
-					'Task completed successfully, and you marked it as checked'
-				);
-				expect(indicator).toBeInTheDocument();
-				// Should contain an SVG with two polylines (double check)
-				const svg = indicator.querySelector('svg');
-				expect(svg).toBeInTheDocument();
-				const polylines = svg?.querySelectorAll('polyline');
-				expect(polylines?.length).toBe(2);
 			});
 		});
 	});
@@ -1728,7 +1686,6 @@ describe('HistoryPanel', () => {
 			const entry = createMockEntry({
 				type: 'AUTO',
 				success: true,
-				validated: false,
 			});
 			mockHistoryGetAll.mockResolvedValue([entry]);
 
@@ -2222,72 +2179,6 @@ describe('HistoryPanel', () => {
 			});
 
 			// Verify prop is passed (mock modal doesn't expose this functionality)
-		});
-
-		it('should update entry when onUpdate is called from detail modal', async () => {
-			const entry = createMockEntry({
-				id: 'update-test-entry',
-				summary: 'Original summary',
-			});
-			mockHistoryGetAll.mockResolvedValue([entry]);
-			mockHistoryUpdate.mockResolvedValue(true);
-
-			render(<HistoryPanel session={createMockSession()} theme={mockTheme} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Original summary')).toBeInTheDocument();
-			});
-
-			// Open the detail modal by clicking the entry
-			fireEvent.click(screen.getByText('Original summary'));
-
-			await waitFor(() => {
-				expect(screen.getByTestId('history-detail-modal')).toBeInTheDocument();
-			});
-
-			// Click the Update button in the mock modal
-			fireEvent.click(screen.getByTestId('modal-update'));
-
-			await waitFor(() => {
-				// Verify the history update was called with sessionId for efficient lookup
-				expect(mockHistoryUpdate).toHaveBeenCalledWith(
-					'update-test-entry',
-					{ summary: 'Updated summary' },
-					'session-1'
-				);
-			});
-		});
-
-		it('should handle failed update gracefully', async () => {
-			const entry = createMockEntry({
-				id: 'update-fail-entry',
-				summary: 'Will not change',
-			});
-			mockHistoryGetAll.mockResolvedValue([entry]);
-			mockHistoryUpdate.mockResolvedValue(false);
-
-			render(<HistoryPanel session={createMockSession()} theme={mockTheme} />);
-
-			await waitFor(() => {
-				expect(screen.getByText('Will not change')).toBeInTheDocument();
-			});
-
-			// Open the detail modal
-			fireEvent.click(screen.getByText('Will not change'));
-
-			await waitFor(() => {
-				expect(screen.getByTestId('history-detail-modal')).toBeInTheDocument();
-			});
-
-			// Click update - should fail silently
-			fireEvent.click(screen.getByTestId('modal-update'));
-
-			await waitFor(() => {
-				expect(mockHistoryUpdate).toHaveBeenCalled();
-			});
-
-			// Verify component didn't crash - modal is still visible
-			expect(screen.getByTestId('history-detail-modal')).toBeInTheDocument();
 		});
 
 		it('should navigate to next entry when onNavigate is called', async () => {

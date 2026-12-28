@@ -69,7 +69,6 @@ export interface UnifiedHistoryEntry {
 	contextUsage?: number;
 	success?: boolean;
 	elapsedTimeMs?: number;
-	validated?: boolean;
 	agentName?: string;
 	sourceSessionId: string;
 }

@@ -49,7 +49,6 @@ const createMockEntry = (overrides: Partial<HistoryEntry> = {}): HistoryEntry =>
 describe('HistoryDetailModal', () => {
 	let mockOnClose: ReturnType<typeof vi.fn>;
 	let mockOnDelete: ReturnType<typeof vi.fn>;
-	let mockOnUpdate: ReturnType<typeof vi.fn>;
 	let mockOnNavigate: ReturnType<typeof vi.fn>;
 	let mockOnJumpToClaudeSession: ReturnType<typeof vi.fn>;
 	let mockOnResumeSession: ReturnType<typeof vi.fn>;
@@ -58,7 +57,6 @@ describe('HistoryDetailModal', () => {
 		vi.useFakeTimers();
 		mockOnClose = vi.fn();
 		mockOnDelete = vi.fn();
-		mockOnUpdate = vi.fn().mockResolvedValue(true);
 		mockOnNavigate = vi.fn();
 		mockOnJumpToClaudeSession = vi.fn();
 		mockOnResumeSession = vi.fn();
@@ -183,7 +181,7 @@ describe('HistoryDetailModal', () => {
 				/>
 			);
 
-			// Check for success indicator (CheckCircle or DoubleCheck)
+			// Check for success indicator (CheckCircle)
 			const successIndicator = screen.getByTitle('Task completed successfully');
 			expect(successIndicator).toBeInTheDocument();
 		});
@@ -199,21 +197,6 @@ describe('HistoryDetailModal', () => {
 
 			const failureIndicator = screen.getByTitle('Task failed');
 			expect(failureIndicator).toBeInTheDocument();
-		});
-
-		it('should show validated indicator with double check for validated entries', () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'AUTO', success: true, validated: true })}
-					onClose={mockOnClose}
-				/>
-			);
-
-			const validatedIndicator = screen.getByTitle(
-				'Task completed successfully, and you marked it as checked'
-			);
-			expect(validatedIndicator).toBeInTheDocument();
 		});
 
 		it('should render CUE type with correct pill and teal color', () => {
@@ -490,77 +473,6 @@ describe('HistoryDetailModal', () => {
 			);
 
 			expect(screen.queryByText('Resume')).not.toBeInTheDocument();
-		});
-	});
-
-	describe('Validation Toggle', () => {
-		it('should show Validated button for successful AUTO entries with onUpdate', () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'AUTO', success: true })}
-					onClose={mockOnClose}
-					onUpdate={mockOnUpdate}
-				/>
-			);
-
-			expect(screen.getByText('Validated')).toBeInTheDocument();
-		});
-
-		it('should call onUpdate with toggled validated state', async () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'AUTO', success: true, validated: false })}
-					onClose={mockOnClose}
-					onUpdate={mockOnUpdate}
-				/>
-			);
-
-			fireEvent.click(screen.getByRole('button', { name: 'Validated' }));
-
-			expect(mockOnUpdate).toHaveBeenCalledWith('entry-1', { validated: true });
-		});
-
-		it('should toggle validated state from true to false', async () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'AUTO', success: true, validated: true })}
-					onClose={mockOnClose}
-					onUpdate={mockOnUpdate}
-				/>
-			);
-
-			fireEvent.click(screen.getByRole('button', { name: 'Validated' }));
-
-			expect(mockOnUpdate).toHaveBeenCalledWith('entry-1', { validated: false });
-		});
-
-		it('should not show Validated button for failed AUTO entries', () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'AUTO', success: false })}
-					onClose={mockOnClose}
-					onUpdate={mockOnUpdate}
-				/>
-			);
-
-			expect(screen.queryByText('Validated')).not.toBeInTheDocument();
-		});
-
-		it('should not show Validated button for USER entries', () => {
-			render(
-				<HistoryDetailModal
-					theme={mockTheme}
-					entry={createMockEntry({ type: 'USER' })}
-					onClose={mockOnClose}
-					onUpdate={mockOnUpdate}
-				/>
-			);
-
-			expect(screen.queryByText('Validated')).not.toBeInTheDocument();
 		});
 	});
 
@@ -1613,7 +1525,7 @@ describe('HistoryDetailModal', () => {
 
 	describe('Sessionless Context (Director Notes)', () => {
 		// Director's Notes uses HistoryDetailModal without session-specific callbacks
-		// (no onResumeSession, onDelete, onUpdate, onJumpToAgentSession).
+		// (no onResumeSession, onDelete, onJumpToAgentSession).
 		// The modal must render gracefully with only required props + navigation.
 
 		it('should render with only required props (no session callbacks)', () => {
@@ -1633,7 +1545,6 @@ describe('HistoryDetailModal', () => {
 			// Session-specific actions are hidden
 			expect(screen.queryByText('Resume')).not.toBeInTheDocument();
 			expect(screen.queryByTitle('Delete this history entry')).not.toBeInTheDocument();
-			expect(screen.queryByText('Validated')).not.toBeInTheDocument();
 		});
 
 		it('should support navigation without session callbacks', () => {

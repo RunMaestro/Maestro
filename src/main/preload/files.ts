@@ -53,7 +53,6 @@ export interface HistoryEntry {
 	};
 	success?: boolean;
 	elapsedTimeMs?: number;
-	validated?: boolean;
 	hostname?: string;
 	/** Cross-agent attribution: the agent that consulted this one via `@mention`. */
 	sourceAgentName?: string;

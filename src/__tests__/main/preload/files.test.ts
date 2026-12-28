@@ -193,12 +193,12 @@ describe('Files Preload API', () => {
 			it('should invoke history:update with updates', async () => {
 				mockInvoke.mockResolvedValue(true);
 
-				await api.update('entry-123', { validated: true });
+				await api.update('entry-123', { summary: 'Updated summary' });
 
 				expect(mockInvoke).toHaveBeenCalledWith(
 					'history:update',
 					'entry-123',
-					{ validated: true },
+					{ summary: 'Updated summary' },
 					undefined
 				);
 			});
@@ -206,12 +206,12 @@ describe('Files Preload API', () => {
 			it('should invoke history:update with sessionId', async () => {
 				mockInvoke.mockResolvedValue(true);
 
-				await api.update('entry-123', { validated: false }, 'session-456');
+				await api.update('entry-123', { fullResponse: 'Updated response' }, 'session-456');
 
 				expect(mockInvoke).toHaveBeenCalledWith(
 					'history:update',
 					'entry-123',
-					{ validated: false },
+					{ fullResponse: 'Updated response' },
 					'session-456'
 				);
 			});

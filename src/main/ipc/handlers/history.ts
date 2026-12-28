@@ -318,7 +318,7 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * - Add new history entry
  * - Clear history (all, by project, or by session)
  * - Delete individual history entry
- * - Update history entry (e.g., setting validated flag)
+ * - Update history entry (e.g., filling in a consult's full response)
  * - Get history file path (for AI context integration)
  * - List sessions with history
  */
@@ -888,7 +888,7 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		})
 	);
 
-	// Update a history entry (for setting validated flag, etc.)
+	// Update a history entry (e.g. to fill in a consult's full response)
 	// If sessionId is provided, search only that session; otherwise search all sessions
 	ipcMain.handle(
 		'history:update',

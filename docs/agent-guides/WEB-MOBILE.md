@@ -296,7 +296,7 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 - A metric tile that TRUNCATES its value needs a column rung one step earlier than one that wraps. Two Auto Run tiles in a phone's content column rendered `4h 3...` and `10m ...`, which is the whole point of the tile gone; a wrapping card merely gets taller.
 - A modal that should fill a phone needs nothing: passing a `resizeKey` (or stamping `data-modal-resize-key`) is what the phone stylesheet keys on, for the full-screen size AND for the status-bar / home-indicator padding on the overlay (`:has(> [data-modal-resize-key])`). A bespoke `fixed inset-0` shell no longer has to carry `.modal-overlay` to get the padding - nine of them did not, and each floated with a dead band above and below and its top edge under the iOS status-bar layer that swallows taps. A small dialog that should stay a dialog passes no key.
 - A control whose only pointer path is a double-click gets a single-tap path under `isCoarsePointer()`. A finger cannot double-tap (iOS reserves the gesture and the home-screen web app never dispatches `dblclick`), and a phone has no Enter key, so the surface opens and then answers every tap with nothing. Where a click was inert, the coarse branch accepts on the first click (`SlashCommandPopover`, `ParquetGrid`, `CsvTableRenderer`); where the first click has a job, it accepts on the second tap of the row already picked (`ModelEffortModal`). The mouse path is unchanged. Test it with `setCoarsePointer()` / `restorePointer()` from `src/__tests__/helpers/mockPointer.ts`.
-- There is no 44px tap-target floor. `src/web/index.css` declares one on every button under 767px, but nothing imports that file - the web-desktop bundle loads only `src/renderer/index.css` - so header icons measure 26px and a tab's close x 18px. Grow a small control's hit area with a `::before` that hangs past its edges (`[data-tab-close]`, `.resize-handle`), never with a blanket `min-height`, which would stretch every dense row the codebase sizes by hand.
+- There is no 44px tap-target floor in `src/renderer/index.css`, the only stylesheet the web-desktop bundle loads, so header icons measure 26px and a tab's close x 18px. Grow a small control's hit area with a `::before` that hangs past its edges (`[data-tab-close]`, `.resize-handle`), never with a blanket `min-height`, which would stretch every dense row the codebase sizes by hand.
 - A tab chip is capped at `60vw` and only its label (`data-tab-label`) ellipsizes. Uncapped `whitespace-nowrap` labels made a chip wider than the strip between the two sticky clusters, and the keep-active-visible scroll then left the close x painted under the "+". A new chip type marks its label and its close button (`data-tab-close`) with the attributes; the rules key on those.
 - A surface that pans on drag (a canvas, a graph) opts out of the swipe-to-dismiss safety net with `data-no-swipe-dismiss` on its root.
 - Never host a gesture in an invisible `position: fixed` strip. The drawer-opening edge swipes used to live in two such strips, and the left one sat above the tab bar and swallowed every tap on the magnifier and the first chip. Gate the gesture on WHERE the touch starts instead (`useEdgeSwipeHandlers`, spread on the app shell).
@@ -466,7 +466,7 @@ page beacon its numbers to the serving host; screenshots are not needed for them
 
 ## PWA (Progressive Web App)
 
-The install prompt, offline shell, and app icons come from a small set of static assets that are the only load-bearing part of `src/web/` at runtime.
+The install prompt, offline shell, and app icons come from a small set of static assets in `src/web/`.
 
 ### Assets - `src/web/public/`
 
@@ -477,7 +477,7 @@ src/web/public/
 └── icons/              # icon-72x72 ... icon-512x512 (8 sizes)
 ```
 
-The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the ONLY surviving consumer of `src/web/public/`.
+The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-desktop` copies these into `dist/web-desktop/` alongside the app. This is the only consumer of `src/web/public/`.
 
 ### Serving
 
@@ -489,7 +489,7 @@ The web-desktop Vite config sets `publicDir: src/web/public`, so a `build:web-de
 
 `registerServiceWorker()` (called from `bootstrap.ts`) reads the security token from `window.__MAESTRO_CONFIG__` and registers `/$TOKEN/sw.js` at scope `/$TOKEN/`. It swallows its own failures (unsupported browser, registration error) so it never affects boot. Its only dependency inside `src/web/` is `src/web/utils/logger.ts`.
 
-**Load-bearing subset of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its transitive dep `utils/logger.ts`. Everything else under `src/web/` (`components/`, most of `hooks/` and `utils/`, `constants/`) is orphaned dead code after the legacy mobile retirement; nothing outside `src/web/` imports it. It is a candidate for a future sweep.
+**All of `src/web/`:** `public/`, `utils/serviceWorker.ts`, and its dependency `utils/logger.ts`. Do not add browser UI here; it belongs in `src/renderer/`.
 
 ---
 
@@ -542,6 +542,8 @@ Phase 06 retired it in three steps:
 1. **Inventory (step 1):** cataloged every reference to the mobile app outside `src/web/`, with a keep/remove verdict (preserved below).
 2. **Deletion (step 2):** `git rm -r src/web/mobile`; removed the four orphaned hoisted hooks from `src/web/hooks/`; removed the mobile entry points (`src/web/{App.tsx,main.tsx,index.html,index.ts}`); removed npm scripts `dev:web`/`build:web`, dropped `&& npm run build:web` from `build`, and deleted `vite.config.web.mts`; removed the legacy `dist/web/assets/` static mount. To keep the PWA alive, the asset source was repointed: the web-desktop Vite config gained `publicDir: src/web/public`, and `resolveWebAssetsPath()` now probes `manifest.json` in the web-desktop bundle instead of the retired `dist/web` directory.
 3. **Documentation (step 3):** this rewrite.
+
+The leftovers that nothing imported (`src/web/{components,constants,hooks}`, `index.css`, and `utils/{config,cssCustomProperties,index,viewState}.ts`, with their tests) were deleted on 2026-12-28.
 
 ### Retirement inventory (references outside `src/web/`)
 

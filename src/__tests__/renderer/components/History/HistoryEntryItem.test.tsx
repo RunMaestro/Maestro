@@ -227,21 +227,6 @@ describe('HistoryEntryItem', () => {
 		expect(screen.getByTitle('Task completed successfully')).toBeInTheDocument();
 	});
 
-	it('shows validated indicator for validated AUTO entries', () => {
-		render(
-			<HistoryEntryItem
-				entry={createMockEntry({ type: 'AUTO', success: true, validated: true })}
-				index={0}
-				isSelected={false}
-				theme={mockTheme}
-				onOpenDetailModal={vi.fn()}
-			/>
-		);
-		expect(
-			screen.getByTitle('Task completed successfully, and you marked it as checked')
-		).toBeInTheDocument();
-	});
-
 	it('shows failure indicator for failed AUTO entries', () => {
 		render(
 			<HistoryEntryItem

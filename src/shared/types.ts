@@ -466,7 +466,6 @@ export interface HistoryEntry {
 	success?: boolean;
 	elapsedTimeMs?: number;
 	completedTaskCount?: number;
-	validated?: boolean;
 	cueTriggerName?: string;
 	cueEventType?: string;
 	cueSourceSession?: string;

@@ -5,11 +5,10 @@ import path from 'node:path';
 const REPO_ROOT = path.join(__dirname, '../../..');
 
 function tsxFiles(): string[] {
-	return ['src/renderer', 'src/web'].flatMap((root) =>
-		readdirSync(path.join(REPO_ROOT, root), { recursive: true, encoding: 'utf8' })
-			.filter((file) => file.endsWith('.tsx'))
-			.map((file) => path.join(root, file))
-	);
+	const root = 'src/renderer';
+	return readdirSync(path.join(REPO_ROOT, root), { recursive: true, encoding: 'utf8' })
+		.filter((file) => file.endsWith('.tsx'))
+		.map((file) => path.join(root, file));
 }
 
 /**
@@ -25,7 +24,7 @@ function tsxFiles(): string[] {
  * component to find one, and would still miss the ones behind a conditional.
  */
 describe('font sizes scale with the interface', () => {
-	it('declares no fontSize in px anywhere in the renderer or web client', () => {
+	it('declares no fontSize in px anywhere in the renderer', () => {
 		const offenders: string[] = [];
 
 		for (const file of tsxFiles()) {

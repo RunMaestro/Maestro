@@ -1273,7 +1273,6 @@ describe('storage service', () => {
 				},
 				success: true,
 				elapsedTimeMs: 5000,
-				validated: true,
 			};
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ entries: [entry] }));
 

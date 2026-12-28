@@ -1100,17 +1100,6 @@ export const HistoryPanel = React.memo(
 						// resume from the row behind it.
 						onResumeSession={onOpenSessionAsTab ?? onResumeSession}
 						onDelete={handleDeleteEntry}
-						onUpdate={async (entryId, updates) => {
-							// Pass sessionId for efficient lookup in per-session storage
-							const success = await window.maestro.history.update(entryId, updates, session.id);
-							if (success) {
-								mutateEntries((prev) =>
-									prev.map((e) => (e.id === entryId ? { ...e, ...updates } : e))
-								);
-								setDetailModalEntry((prev) => (prev ? { ...prev, ...updates } : null));
-							}
-							return success;
-						}}
 						// Navigation props - use allFilteredEntries (respects filters)
 						filteredEntries={allFilteredEntries}
 						currentIndex={selectedIndex}

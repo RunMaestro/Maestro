@@ -198,39 +198,6 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 								<span>Task completed successfully</span>
 							</div>
 						</div>
-						<div className="flex items-center gap-4">
-							<div className="flex items-center gap-2">
-								<span
-									className="flex items-center justify-center w-5 h-5 rounded-full"
-									style={{
-										backgroundColor: theme.colors.success + '40',
-										border: `1px solid ${theme.colors.success}60`,
-									}}
-								>
-									<svg
-										className="w-3 h-3"
-										style={{ color: theme.colors.success }}
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="currentColor"
-										strokeWidth="3"
-										strokeLinecap="round"
-										strokeLinejoin="round"
-									>
-										<polyline points="15 6 6 17 1 12" />
-										<polyline points="23 6 14 17 11 14" />
-									</svg>
-								</span>
-								<span>
-									Task completed successfully{' '}
-									<strong style={{ color: theme.colors.textMain }}>and human-validated</strong>
-								</span>
-							</div>
-						</div>
-						<p className="mt-2">
-							You can validate auto tasks from the detail view by toggling the{' '}
-							<strong style={{ color: theme.colors.textMain }}>Validated</strong> option.
-						</p>
 					</div>
 				</section>
 

@@ -176,7 +176,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			jumpToOffset,
 			jumpToTop,
 			prependLiveEntry,
-			mutateEntries,
 		} = useHistoryPagination<UnifiedHistoryEntry>({
 			pageSize: PAGE_SIZE,
 			loadPage,
@@ -655,28 +654,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			listRef.current?.focus();
 		}, []);
 
-		// Update a history entry (e.g. toggling validated) via the per-session history API
-		const handleUpdateEntry = useCallback(
-			async (entryId: string, updates: { validated?: boolean }) => {
-				// Find the entry to get its sourceSessionId for the per-session lookup
-				const target = entries.find((e) => e.id === entryId);
-				if (!target) return false;
-				const success = await window.maestro.history.update(
-					entryId,
-					updates,
-					target.sourceSessionId
-				);
-				if (success) {
-					mutateEntries((prev) => prev.map((e) => (e.id === entryId ? { ...e, ...updates } : e)));
-					setDetailModalEntry((prev) =>
-						prev && prev.id === entryId ? { ...prev, ...updates } : prev
-					);
-				}
-				return success;
-			},
-			[entries, mutateEntries]
-		);
-
 		return (
 			<div className="flex flex-col h-full p-4">
 				{/* Search bar (above filter row) */}
@@ -867,7 +844,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 						entry={detailModalEntry}
 						onClose={closeDetailModal}
 						onResumeSession={onResumeSession ? handleDetailResumeSession : undefined}
-						onUpdate={handleUpdateEntry}
 						filteredEntries={filteredEntries}
 						currentIndex={selectedIndex}
 						onNavigate={(entry, index) => {

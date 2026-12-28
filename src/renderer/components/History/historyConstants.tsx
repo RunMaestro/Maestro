@@ -1,31 +1,7 @@
-import React from 'react';
 import { Bot, User, Zap, MessagesSquare } from 'lucide-react';
 import type { Theme, HistoryEntryType } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
-
-// Double checkmark SVG component for validated entries
-export const DoubleCheck = ({
-	className,
-	style,
-}: {
-	className?: string;
-	style?: React.CSSProperties;
-}) => (
-	<svg
-		className={className}
-		style={style}
-		viewBox="0 0 24 24"
-		fill="none"
-		stroke="currentColor"
-		strokeWidth="2.5"
-		strokeLinecap="round"
-		strokeLinejoin="round"
-	>
-		<polyline points="15 6 6 17 1 12" />
-		<polyline points="23 6 14 17 11 14" />
-	</svg>
-);
 
 // Lookback period options for the activity graph
 export type LookbackPeriod = {

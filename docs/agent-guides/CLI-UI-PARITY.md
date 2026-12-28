@@ -516,7 +516,7 @@ still missing. Grouped, highest value first:
   implementation.
 - **Playbooks:** update an existing one, export/import `.maestro-playbook.zip`.
 - **Group chat:** delete, rename, edit moderator, remove a participant, export.
-- **History:** delete an entry, toggle validated, generate a synopsis now, search.
+- **History:** delete an entry, generate a synopsis now, search.
 - **Diagnostics:** Process Monitor kill (`process list/kill`), read/clear system
   logs (`logs`), reset stuck busy state, restart agent, retry, re-auth.
 - **SSH remotes:** test, edit, enable/disable, set default.

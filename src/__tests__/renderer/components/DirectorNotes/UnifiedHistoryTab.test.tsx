@@ -80,10 +80,9 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 // Mock HistoryDetailModal
 vi.mock('../../../../renderer/components/HistoryDetailModal', () => ({
-	HistoryDetailModal: ({ entry, onClose, onNavigate, onUpdate }: any) => (
+	HistoryDetailModal: ({ entry, onClose, onNavigate }: any) => (
 		<div data-testid="history-detail-modal">
 			<span data-testid="detail-entry-summary">{entry?.summary}</span>
-			<span data-testid="detail-entry-validated">{entry?.validated ? 'true' : 'false'}</span>
 			<button data-testid="detail-close" onClick={onClose}>
 				Close
 			</button>
@@ -93,14 +92,6 @@ vi.mock('../../../../renderer/components/HistoryDetailModal', () => ({
 			>
 				Next
 			</button>
-			{onUpdate && (
-				<button
-					data-testid="detail-toggle-validated"
-					onClick={() => onUpdate(entry.id, { validated: !entry.validated })}
-				>
-					Toggle Validated
-				</button>
-			)}
 		</div>
 	),
 }));
@@ -219,7 +210,6 @@ vi.mock('../../../../renderer/components/History', () => ({
 const mockGetUnifiedHistory = vi.fn();
 const mockGetGraphData = vi.fn();
 const mockGetOffsetForTimestamp = vi.fn();
-const mockHistoryUpdate = vi.fn();
 
 /** Default graph response - all-time aggregate, decoupled from the entry list. */
 const createGraphDataResponse = () => ({
@@ -260,7 +250,6 @@ const createMockEntries = () => [
 		agentName: 'Codex',
 		projectPath: '/test',
 		success: true,
-		validated: false,
 	},
 	{
 		id: 'entry-3',
@@ -307,9 +296,7 @@ beforeEach(() => {
 			getOffsetForTimestamp: mockGetOffsetForTimestamp,
 			onHistoryEntryAdded: vi.fn().mockReturnValue(() => {}),
 		},
-		history: {
-			update: mockHistoryUpdate,
-		},
+		history: {},
 		// Needed by trackShortcutUsage (settings persistence + daily counter).
 		settings: {
 			set: vi.fn().mockResolvedValue(undefined),
@@ -318,7 +305,6 @@ beforeEach(() => {
 			recordShortcutUsage: vi.fn().mockResolvedValue(null),
 		},
 	};
-	mockHistoryUpdate.mockResolvedValue(true);
 	mockGetUnifiedHistory.mockResolvedValue(createPaginatedResponse(createMockEntries()));
 	mockGetGraphData.mockResolvedValue(createGraphDataResponse());
 	mockGetOffsetForTimestamp.mockResolvedValue(0);
@@ -971,52 +957,6 @@ describe('UnifiedHistoryTab', () => {
 			// Close modal
 			fireEvent.click(screen.getByTestId('detail-close'));
 			expect(screen.queryByTestId('history-detail-modal')).not.toBeInTheDocument();
-		});
-
-		it('passes onUpdate to detail modal for validation toggle', async () => {
-			render(<UnifiedHistoryTab theme={mockTheme} />);
-
-			await waitFor(() => {
-				expect(screen.getByTestId('history-entry-1')).toBeInTheDocument();
-			});
-
-			// Open modal for AUTO entry (entry-2 at index 1)
-			fireEvent.click(screen.getByTestId('history-entry-1'));
-			expect(screen.getByTestId('history-detail-modal')).toBeInTheDocument();
-
-			// The toggle-validated button should be present (onUpdate is wired)
-			expect(screen.getByTestId('detail-toggle-validated')).toBeInTheDocument();
-
-			// Click to validate
-			await act(async () => {
-				fireEvent.click(screen.getByTestId('detail-toggle-validated'));
-			});
-
-			expect(mockHistoryUpdate).toHaveBeenCalledWith('entry-2', { validated: true }, 'session-2');
-		});
-
-		it('updates local state after successful validation toggle', async () => {
-			render(<UnifiedHistoryTab theme={mockTheme} />);
-
-			await waitFor(() => {
-				expect(screen.getByTestId('history-entry-1')).toBeInTheDocument();
-			});
-
-			// Open modal for AUTO entry
-			fireEvent.click(screen.getByTestId('history-entry-1'));
-
-			// Initially not validated
-			expect(screen.getByTestId('detail-entry-validated')).toHaveTextContent('false');
-
-			// Toggle validated
-			await act(async () => {
-				fireEvent.click(screen.getByTestId('detail-toggle-validated'));
-			});
-
-			// Modal entry state should update
-			await waitFor(() => {
-				expect(screen.getByTestId('detail-entry-validated')).toHaveTextContent('true');
-			});
 		});
 
 		it('passes filteredEntries and navigation props to detail modal', async () => {
