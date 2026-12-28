@@ -81,6 +81,7 @@ import { logger } from '../utils/logger';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { Modal } from './ui/Modal';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { Checkbox } from './ui/Checkbox';
 
 export interface BatchRunnerModalProps {
 	theme: Theme;
@@ -1635,12 +1636,11 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 									{savingPlaybook ? 'Saving...' : 'Save & Exit'}
 								</button>
 								<label className="flex items-center gap-1.5 cursor-pointer">
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={autoFollowEnabled}
-										onChange={(e) => setAutoFollowEnabled(e.target.checked)}
-										className="w-3 h-3 rounded cursor-pointer accent-current"
-										style={{ accentColor: theme.colors.accent }}
+										onChange={setAutoFollowEnabled}
+										size="sm"
 									/>
 									<span className="text-xs" style={{ color: theme.colors.textDim }}>
 										Follow active task

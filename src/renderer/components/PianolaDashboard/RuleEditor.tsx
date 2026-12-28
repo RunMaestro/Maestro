@@ -26,6 +26,7 @@ import {
 	type RulePreviewRow,
 } from './ruleText';
 import { pickableAgents } from './watch';
+import { Checkbox } from '../ui/Checkbox';
 
 const PREVIEW_ROWS = 5;
 
@@ -288,11 +289,7 @@ export function RuleEditor({
 										: 'One phrase per line. Any of them is enough.'}
 								</span>
 								<label className="pnl-check !items-center">
-									<input
-										type="checkbox"
-										checked={anyAsk}
-										onChange={(event) => setAnyAsk(event.target.checked)}
-									/>
+									<Checkbox theme={theme} checked={anyAsk} onChange={setAnyAsk} />
 									<span>Any question at all</span>
 								</label>
 							</div>

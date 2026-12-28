@@ -12,6 +12,7 @@ import { autoRunProgressPercent } from '../../../shared/autorunProgress';
 import { StartTruncatedText } from '../ui/StartTruncatedText';
 import { useAutoRunElapsedMs } from '../../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRunProgressStats';
+import { Checkbox } from '../ui/Checkbox';
 
 interface AutoRunOverallProgressProps {
 	theme: Theme;
@@ -131,13 +132,7 @@ interface AutoFollowToggleProps {
 export function AutoFollowToggle({ theme, checked, onChange }: AutoFollowToggleProps) {
 	return (
 		<label className="flex items-center gap-1.5 cursor-pointer shrink-0">
-			<input
-				type="checkbox"
-				checked={checked}
-				onChange={(e) => onChange(e.target.checked)}
-				className="w-3 h-3 rounded cursor-pointer accent-current"
-				style={{ accentColor: theme.colors.accent }}
-			/>
+			<Checkbox theme={theme} checked={checked} onChange={onChange} size="sm" />
 			<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 				Follow active task
 			</span>

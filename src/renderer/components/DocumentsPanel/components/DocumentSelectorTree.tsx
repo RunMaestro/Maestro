@@ -9,6 +9,7 @@ import {
 	isFolderPartiallySelected,
 } from '../utils/documentTree';
 import { TaskCountBadge } from './TaskCountBadge';
+import { CheckboxMark } from '../../ui/Checkbox';
 
 interface DocumentSelectorTreeProps {
 	theme: Theme;
@@ -20,20 +21,6 @@ interface DocumentSelectorTreeProps {
 	onToggleDoc: (filename: string) => void;
 	onToggleFolder: (folderPath: string) => void;
 	onToggleFolderSelection: (node: DocTreeNode) => void;
-}
-
-function CheckMark() {
-	return (
-		<svg className="w-3 h-3 text-white" viewBox="0 0 12 12" fill="none">
-			<path
-				d="M2 6L5 9L10 3"
-				stroke="currentColor"
-				strokeWidth="2"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-			/>
-		</svg>
-	);
 }
 
 export function DocumentSelectorTree({
@@ -85,24 +72,11 @@ export function DocumentSelectorTree({
 							onClick={() => onToggleFolderSelection(node)}
 							className="flex items-center gap-2 flex-1 min-w-0"
 						>
-							<div
-								className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
-								style={{
-									borderColor:
-										isFullySelected || isPartiallySelected
-											? theme.colors.accent
-											: theme.colors.border,
-									backgroundColor: isFullySelected ? theme.colors.accent : 'transparent',
-								}}
-							>
-								{isFullySelected && <CheckMark />}
-								{isPartiallySelected && (
-									<div
-										className="w-2 h-2 rounded-sm"
-										style={{ backgroundColor: theme.colors.accent }}
-									/>
-								)}
-							</div>
+							<CheckboxMark
+								theme={theme}
+								checked={isFullySelected}
+								indeterminate={isPartiallySelected}
+							/>
 
 							<Folder className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
 							<span className="text-sm truncate" style={{ color: theme.colors.textMain }}>
@@ -149,15 +123,7 @@ export function DocumentSelectorTree({
 				}`}
 				style={{ paddingLeft: paddingLeft + 20 }}
 			>
-				<div
-					className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
-					style={{
-						borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-						backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-					}}
-				>
-					{isSelected && <CheckMark />}
-				</div>
+				<CheckboxMark theme={theme} checked={isSelected} />
 
 				<span
 					className="flex-1 text-sm text-left truncate"

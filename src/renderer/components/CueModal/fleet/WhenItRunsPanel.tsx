@@ -29,6 +29,7 @@ import {
 	type FleetChartBar,
 	type FleetChartMetric,
 } from './fleetChartModel';
+import { Checkbox } from '../../ui/Checkbox';
 
 /** Least height of the plot area, in px: a short neighbor, or none beside it. */
 const MIN_PLOT_HEIGHT = 120;
@@ -305,12 +306,10 @@ export function WhenItRunsPanel({
 								: `time.heartbeat runs: ${formatCount(heartbeatShare)} in the last 24h`
 						}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={hideHeartbeats}
-							onChange={(e) => setHideHeartbeats(e.target.checked)}
-							className="cursor-pointer"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={setHideHeartbeats}
 							data-testid="cue-fleet-hide-heartbeats"
 						/>
 						Hide heartbeats

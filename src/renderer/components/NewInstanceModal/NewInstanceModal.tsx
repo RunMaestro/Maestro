@@ -59,6 +59,7 @@ import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffor
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /** The path-status row for an SSH draft whose remote is not chosen yet. */
 const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
@@ -2085,12 +2086,11 @@ export function NewInstanceModal({
 											We recommend using a unique directory for each managed agent.
 										</p>
 										<label className="flex items-center gap-2 mt-3 cursor-pointer">
-											<input
-												type="checkbox"
+											<Checkbox
+												theme={theme}
 												checked={directoryWarningAcknowledged}
-												onChange={(e) => setDirectoryWarningAcknowledged(e.target.checked)}
-												className="w-4 h-4 rounded"
-												style={{ accentColor: theme.colors.warning }}
+												onChange={setDirectoryWarningAcknowledged}
+												color={theme.colors.warning}
 											/>
 											<span className="text-sm" style={{ color: theme.colors.textMain }}>
 												I understand the risk and want to proceed

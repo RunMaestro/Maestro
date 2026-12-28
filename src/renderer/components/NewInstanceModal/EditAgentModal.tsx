@@ -79,6 +79,7 @@ import {
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -1183,13 +1184,12 @@ export function EditAgentModal({
 									className="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
 									style={{ backgroundColor: theme.colors.bgActivity }}
 								>
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={convertProviderHistory}
 										disabled={migrationSaving}
-										onChange={(e) => setConvertProviderHistory(e.target.checked)}
-										className="mt-0.5 accent-current"
-										style={{ accentColor: theme.colors.accent }}
+										onChange={setConvertProviderHistory}
+										className="mt-0.5"
 										aria-label="Convert memory and session history"
 									/>
 									<div className="flex flex-col min-w-0">

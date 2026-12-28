@@ -1,5 +1,6 @@
 import type { Theme } from '../../../types';
 import { TaskCountBadge } from './TaskCountBadge';
+import { CheckboxMark } from '../../ui/Checkbox';
 
 interface DocumentSelectorFlatListProps {
 	theme: Theme;
@@ -8,20 +9,6 @@ interface DocumentSelectorFlatListProps {
 	taskCounts: Record<string, number>;
 	loadingTaskCounts: boolean;
 	onToggleDoc: (filename: string) => void;
-}
-
-function CheckMark() {
-	return (
-		<svg className="w-3 h-3 text-white" viewBox="0 0 12 12" fill="none">
-			<path
-				d="M2 6L5 9L10 3"
-				stroke="currentColor"
-				strokeWidth="2"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-			/>
-		</svg>
-	);
 }
 
 export function DocumentSelectorFlatList({
@@ -47,17 +34,7 @@ export function DocumentSelectorFlatList({
 							isSelected ? 'bg-white/10' : 'hover:bg-white/5'
 						}`}
 					>
-						<div
-							className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-								isSelected ? 'bg-accent border-accent' : ''
-							}`}
-							style={{
-								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-								backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-							}}
-						>
-							{isSelected && <CheckMark />}
-						</div>
+						<CheckboxMark theme={theme} checked={isSelected} />
 
 						<span
 							className="flex-1 text-sm text-left truncate"

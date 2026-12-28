@@ -4467,7 +4467,7 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	& [data-studio-diff-viewed] {
 		justify-content: center;
 
-		& > input {
+		& > [data-checkbox] {
 			margin: 12px;
 		}
 

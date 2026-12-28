@@ -15,6 +15,7 @@ import {
 	type WorktreeRemovalStatus,
 } from '../../shared/worktreeRemoval';
 import { checkWorktreeRemoval, worktreeDeletionBlocker } from '../services/worktreeRemoval';
+import { Checkbox } from './ui/Checkbox';
 
 interface DeleteWorktreeModalProps {
 	theme: Theme;
@@ -240,11 +241,11 @@ export function DeleteWorktreeModal({
 							className="flex items-center gap-2 text-xs cursor-pointer"
 							style={{ color: theme.colors.textMain }}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={deleteAnyway}
 								disabled={isDeleting}
-								onChange={(e) => setDeleteAnyway(e.target.checked)}
+								onChange={setDeleteAnyway}
 							/>
 							Delete the folder anyway
 						</label>

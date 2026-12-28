@@ -19,9 +19,10 @@
 
 import React, { useState, useCallback } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { FolderX, Plus, X, Check, FileText } from 'lucide-react';
+import { FolderX, Plus, X, FileText } from 'lucide-react';
 import type { Theme } from '../../types';
 import { isImeComposing } from '../../utils/ime';
+import { Checkbox } from '../ui/Checkbox';
 
 export interface IgnorePatternsSectionProps {
 	/** Theme object for styling */
@@ -140,21 +141,7 @@ export function IgnorePatternsSection({
 				{showHonorGitignore && onHonorGitignoreChange && (
 					<div className="mb-4">
 						<label className="flex items-center gap-2 cursor-pointer">
-							<button
-								type="button"
-								role="checkbox"
-								aria-checked={honorGitignore}
-								onClick={() => onHonorGitignoreChange(!honorGitignore)}
-								className="w-5 h-5 rounded border flex items-center justify-center transition-colors"
-								style={{
-									borderColor: honorGitignore ? theme.colors.accent : theme.colors.border,
-									backgroundColor: honorGitignore ? theme.colors.accent : 'transparent',
-								}}
-							>
-								{honorGitignore && (
-									<Check className="w-3 h-3" style={{ color: theme.colors.accentForeground }} />
-								)}
-							</button>
+							<Checkbox theme={theme} checked={honorGitignore} onChange={onHonorGitignoreChange} />
 							<div className="flex items-center gap-1.5">
 								<FileText className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 								<span className="text-sm" style={{ color: theme.colors.textMain }}>

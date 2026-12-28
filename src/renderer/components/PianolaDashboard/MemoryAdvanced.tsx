@@ -2,7 +2,9 @@
 
 import { useState, type ReactNode } from 'react';
 import type { MemoryConfig, MemoryQualificationConfig } from '../../../shared/pianola/memory';
+import type { Theme } from '../../types';
 import { PnlButton } from './controls';
+import { Checkbox } from '../ui/Checkbox';
 
 const HISTORY_PROVIDERS = [
 	['claude-code', 'Claude Code'],
@@ -43,9 +45,11 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 }
 
 export function MemoryAdvanced({
+	theme,
 	config,
 	onChange,
 }: {
+	theme: Theme;
 	config: MemoryConfig;
 	onChange: (config: MemoryConfig) => void;
 }) {
@@ -61,10 +65,10 @@ export function MemoryAdvanced({
 			<summary>More options</summary>
 			<div className="pnl-form mt-3">
 				<label className="pnl-check">
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={config.ongoing}
-						onChange={(event) => set({ ongoing: event.target.checked })}
+						onChange={(on) => set({ ongoing: on })}
 					/>
 					<span>Keep learning from new chats</span>
 				</label>

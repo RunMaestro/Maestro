@@ -35,6 +35,7 @@ import {
 	resolveProfilingStartDefaults,
 	type ProfilingMaxDurationId,
 } from '../../shared/profilingOptions';
+import { Checkbox } from './ui/Checkbox';
 
 interface ProfilingStartModalProps {
 	theme: Theme;
@@ -150,11 +151,10 @@ export function ProfilingStartModal({ theme, onClose }: ProfilingStartModalProps
 						className="flex items-center gap-2 text-sm cursor-pointer"
 						style={{ color: theme.colors.textMain }}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={sendTo}
-							onChange={(e) => setSendTo(e.target.checked)}
-							style={{ accentColor: theme.colors.accent }}
+							onChange={setSendTo}
 							data-testid="profiling-start-send"
 						/>
 						Send the result to an agent for analysis

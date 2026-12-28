@@ -50,6 +50,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { openPianola } from '../../../services/pianolaNavigation';
 import { launchFromSettings } from '../../../utils/launchFromSettings';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface ExtensionDetailsProps {
 	theme: Theme;
@@ -1037,12 +1038,12 @@ export function ExtensionDetails({
 													)}
 												</div>
 												{setting.type === 'boolean' && (
-													<input
-														type="checkbox"
+													<Checkbox
+														theme={theme}
 														data-testid="extension-setting-input"
 														data-key={setting.key}
 														checked={current === true}
-														onChange={(e) => writeSetting(setting.key, e.target.checked)}
+														onChange={(on) => writeSetting(setting.key, on)}
 													/>
 												)}
 												{setting.type === 'string' && (

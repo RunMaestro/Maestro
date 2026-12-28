@@ -1857,6 +1857,27 @@ Renders `role="switch"` with `aria-checked`, so tests select it with
 `getByRole('switch', { name: ... })`. For a full labeled settings row with icon,
 section label, and description, use `<SettingCheckbox>` below instead.
 
+### `<Checkbox>` (`src/renderer/components/ui/Checkbox.tsx`)
+
+The themed check box for selecting items. Use it instead of a bare
+`<input type="checkbox">`, whose unchecked box is white on every dark theme:
+
+```tsx
+<Checkbox
+	theme={theme}
+	checked={allSelected}
+	indeterminate={someSelected}
+	onChange={toggleAll}
+	aria-label="Select all drafts"
+/>
+```
+
+It is still a native input, so `<label>`, Space, and `getByRole('checkbox')` work.
+`onChange` receives the new boolean, not an event. When the whole row is already a
+`<button>` (which cannot hold an input), draw `<CheckboxMark>` instead. Task boxes
+in rendered markdown are separate: `src/renderer/utils/markdownConfig.ts` styles
+them and sizes them with the document text.
+
 ### `<CollapsedCommandsNotice>` (`src/renderer/components/ui/CollapsedCommandsNotice.tsx`)
 
 Placeholder shown in place of a disabled command section's list (Spec Kit,

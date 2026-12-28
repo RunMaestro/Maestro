@@ -38,6 +38,7 @@ import {
 } from './BundleConsentChecklist';
 import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
 import { copyCliRemediation, shortHash } from '../CueModal/policy/policyUiHelpers';
+import { Checkbox } from '../ui/Checkbox';
 
 type Inspection = Extract<CueBundleInspectOutcome, { ok: true }>;
 
@@ -539,7 +540,7 @@ export function BundleImportPanel({
 						))}
 					</ul>
 					<label className="flex items-center gap-2 text-xs cursor-pointer">
-						<input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+						<Checkbox theme={theme} checked={force} onChange={setForce} />
 						Overwrite them with the bundle&apos;s version
 					</label>
 				</BundleNotice>
