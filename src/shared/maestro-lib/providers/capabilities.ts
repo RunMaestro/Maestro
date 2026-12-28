@@ -188,6 +188,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsProjectMemory: true, // $CLAUDE_CONFIG_DIR/projects/<path>/memory/
 		supportsAdditionalDirectories: true, // --add-dir <directories...> (verified against the installed CLI)
 		tokenSpeedMeasurement: 'transcript', // per-call timing in ~/.claude transcripts; live stream (assistant message.usage) when on an SSH host
+		subagentLineage: 'transcript', // parent_tool_use_id on the stream; <session>/subagents/agent-*.jsonl on disk (verified on 2.1.358)
 	},
 
 	/**
@@ -639,6 +640,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsProjectMemory: false, // Native legacy/v2 memory exists and prompt_context.json facts are observed per session (GROK_CAPABILITY_EVIDENCE.projectMemory); selected account/workspace binding is unverified. Rules and translated knowledge do not certify it.
 		supportsAdditionalDirectories: false, // See GROK_DIRECTORY_GRANT_SUPPORT; no qualified native root-grant builder
 		tokenSpeedMeasurement: 'none', // no usage in the stream; counts live only in signals.json / updates.jsonl
+		subagentLineage: 'stream', // lineage arrives as live events only; no per-subagent transcript is read
 	},
 };
 
@@ -693,6 +695,13 @@ export function isProviderImageMediaType(mediaType: string): boolean {
 export function agentIdCanReadImages(agentId: string | null | undefined): boolean {
 	if (!agentId) return true;
 	return agentCanReadImages(AGENT_CAPABILITIES[agentId]);
+}
+
+/** How the provider with this id reports subagents, or undefined when it does not. */
+export function agentSubagentLineage(
+	agentId: string | null | undefined
+): AgentCapabilities['subagentLineage'] {
+	return agentId ? AGENT_CAPABILITIES[agentId]?.subagentLineage : undefined;
 }
 
 /**

@@ -263,6 +263,19 @@ export interface AgentCapabilities {
 	tokenSpeedMeasurement: TokenSpeedMeasurement;
 
 	/**
+	 * How Maestro learns which subagents a conversation started, and what each did.
+	 * The Subagents view appears only for an agent that declares it.
+	 *
+	 * - `'transcript'`: tool events name the subagent they belong to, and the
+	 *   provider keeps each subagent's own transcript on disk, read through the
+	 *   storage's `listSubagents` / `readSubagent`.
+	 * - `'stream'`: only the live events name them. What the tab's log holds is all
+	 *   there is.
+	 * - undefined: the provider reports no lineage.
+	 */
+	subagentLineage?: 'transcript' | 'stream';
+
+	/**
 	 * How images should be handled on resume when -i flag is not available.
 	 * 'prompt-embed': Save images to temp files and embed file paths in the prompt text.
 	 * undefined: Use default image handling (or no special resume handling needed).

@@ -40,6 +40,7 @@ export const ENCORE_FEATURE_DEFAULTS = {
 	// live events/jobs/todos, lean interactive wrapper, scratchpads, delete path guards,
 	// and >100 MB streaming transcripts. Off by default.
 	ompWorkbench: false,
+	subagents: false,
 } as const satisfies Readonly<Record<string, boolean>>;
 
 /** The flag shape these defaults describe, derived so the two cannot drift. */

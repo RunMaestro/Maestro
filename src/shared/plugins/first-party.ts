@@ -49,7 +49,8 @@ export type FirstPartyEncoreFlag =
 	| 'promptLinks'
 	| 'crew'
 	| 'studio'
-	| 'ompWorkbench';
+	| 'ompWorkbench'
+	| 'subagents';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1314,6 +1315,72 @@ export const MAESTRO_RUN_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
+ * The Subagents view reads what a tab already holds, and the transcripts the
+ * provider wrote for each subagent (`src/shared/subagents/`). It starts nothing and
+ * sends nothing; the permissions below are the honest disclosure of what it reads.
+ */
+export const SUBAGENTS_FIRST_PARTY_PLUGIN_ID = 'com.maestro.subagents';
+
+export const SUBAGENTS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: SUBAGENTS_FIRST_PARTY_PLUGIN_ID,
+	name: 'Subagents',
+	description:
+		'See the subagents a tab started: which are running, what each was asked, what it did, and what it answered.',
+	firstParty: true,
+	category: 'insights',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Subagents Encore flag.',
+		},
+		{
+			capability: 'agents:read',
+			reason: 'Follow which tab is active and which tabs have a turn running.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Read the subagent tool calls in a tab, and the transcripts the provider keeps for each subagent, on this computer or on the SSH remote the agent runs on.',
+		},
+	],
+	settingsNamespace: 'subagents',
+	encoreFlag: 'subagents',
+	releaseDate: '2026-12-27',
+	// No supervised service: the reads run only while the flag is on and a tab with
+	// subagents is working or on screen.
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'When the active tab has started a subagent, a Subagents tab appears in the Right Bar after Auto Run. It lists every subagent of that conversation, nested under the one that started it, with its status. Open a row to read the prompt it got, the steps it took, and the answer it returned.',
+			'While subagents run, the agent in the Left Bar and the AI tab show how many. The tab goes away when the conversation starts over, and it never appears for a tab with no subagents.',
+		],
+		access: [
+			{
+				label: 'Go to the Subagents tab',
+				shortcutId: 'goToSubagents',
+				commandPalette: 'Go to Subagents Tab',
+				menu: 'the Subagents tab in the Right Bar, when the active tab has subagents',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'List the subagents of a tab',
+				command: 'maestro-cli subagents list --tab <tab-id> --json',
+			},
+			{
+				label: 'Read one: its prompt, steps, and answer',
+				command: 'maestro-cli subagents show <subagent-id> --tab <tab-id> --json',
+			},
+		],
+		notes: [
+			'Claude Code and Grok CLI report which subagent each step belongs to. Other providers do not, so the tab never appears for them.',
+			'For Claude Code the prompt, steps, and answer come from the transcripts it keeps on the machine the agent runs on, so an SSH agent needs its remote to be reachable.',
+			'A subagent sent to the background can finish after the message that started it. Its status follows within a few seconds, or within about 15 seconds over SSH.',
+		],
+	},
+};
+
+/**
  * Throughput Gauge runs entirely in the renderer: a listener counts the tokens
  * in live agent output and usage events (`src/shared/throughputRate.ts`) and a
  * floating dial draws the rate. It spawns nothing and fetches nothing; the
@@ -1884,6 +1951,7 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	CREW_FIRST_PARTY_PLUGIN,
 	STUDIO_FIRST_PARTY_PLUGIN,
 	OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
+	SUBAGENTS_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1914,4 +1982,5 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	crew: CREW_FIRST_PARTY_PLUGIN,
 	studio: STUDIO_FIRST_PARTY_PLUGIN,
 	ompWorkbench: OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
+	subagents: SUBAGENTS_FIRST_PARTY_PLUGIN,
 };

@@ -119,6 +119,7 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'crew',
 			'studio',
 			'ompWorkbench',
+			'subagents',
 		]);
 
 		for (const def of BUILTIN_FEATURES) {
