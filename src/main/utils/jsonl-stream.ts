@@ -85,17 +85,20 @@ export function uniqueTranscriptFiles(fileNames: readonly string[]): string[] {
 	return [...byStem.values()];
 }
 
-/** Whole-file read of a transcript as text, decompressing a `.jsonl.zst` one. */
-export async function readTranscriptText(filePath: string): Promise<string> {
-	if (!isZstdTranscript(filePath)) return fsp.readFile(filePath, 'utf8');
+/** Whole-file read of a transcript's JSONL bytes, decompressing a `.jsonl.zst` one. */
+export async function readTranscriptBytes(filePath: string): Promise<Buffer> {
+	if (!isZstdTranscript(filePath)) return fsp.readFile(filePath);
 	const lib = zstd();
 	if (!lib) throw zstdUnavailableError(filePath);
 	const compressed = await fsp.readFile(filePath);
 	return new Promise((resolve, reject) => {
-		lib.zstdDecompress(compressed, (error, result) =>
-			error ? reject(error) : resolve(result.toString('utf8'))
-		);
+		lib.zstdDecompress(compressed, (error, result) => (error ? reject(error) : resolve(result)));
 	});
+}
+
+/** Whole-file read of a transcript as text, decompressing a `.jsonl.zst` one. */
+export async function readTranscriptText(filePath: string): Promise<string> {
+	return (await readTranscriptBytes(filePath)).toString('utf8');
 }
 
 /** The error a read of a compressed transcript raises where zstd is missing. */

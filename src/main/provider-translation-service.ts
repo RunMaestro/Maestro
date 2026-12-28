@@ -25,6 +25,7 @@ import { isAgentBusy, type ProcessLivenessProbe } from './utils/agent-busy';
 import { capabilitySnapshots } from './agents/capability-snapshot';
 import { execGitReadOnly } from './utils/remote-git';
 import { execFileNoThrow } from './utils/execFile';
+import { readTranscriptBytes } from './utils/jsonl-stream';
 import { CodexSessionStorage } from './storage/codex-session-storage';
 import { getHistoryManager } from './history-manager';
 import { getProviderProfileConfig, resolveAgentAccountKey } from '../shared/providerProfiles';
@@ -301,7 +302,8 @@ export class ProviderTranslationService {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 			return missing();
 		}
-		const bytes = await fs.readFile(file);
+		// Codex compresses a rollout it is done with (`.jsonl.zst`): translate its records, not zstd frames.
+		const bytes = await readTranscriptBytes(file);
 		const after = await fs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)
 			throw new Error('Native source changed during snapshot');
@@ -838,7 +840,9 @@ export class ProviderTranslationService {
 								artifact.sourcePath,
 								identity.nativeSessionRoot ?? identity.accountRoot
 							);
-							if (translationHash(await fs.readFile(artifact.sourcePath)) !== artifact.sha256)
+							if (
+								translationHash(await readTranscriptBytes(artifact.sourcePath)) !== artifact.sha256
+							)
 								throw new Error('Native source changed since preflight');
 						}
 					}

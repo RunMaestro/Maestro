@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import * as zlib from 'node:zlib';
 import { createMockSession } from '../helpers/mockSession';
 import { createMockAITab } from '../helpers/mockTab';
 import { canCreateFileSymlink } from '../helpers/symlink';
@@ -11,6 +12,7 @@ import {
 	extractNativeConversation,
 } from '../../shared/maestro-lib/translation/native-records';
 import { execFileNoThrow } from '../../main/utils/execFile';
+import { supportsZstdTranscripts } from '../../main/utils/jsonl-stream';
 import { execGitReadOnly } from '../../main/utils/remote-git';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { translationArtifact } from '../../shared/maestro-lib/translation/identity';
@@ -163,6 +165,53 @@ describe('provider translation read scope', () => {
 			}),
 		]);
 	});
+	it.skipIf(!supportsZstdTranscripts())(
+		'translates the records of a rollout Codex compressed, not its zstd bytes',
+		async () => {
+			const root = await fs.realpath(
+				await fs.mkdtemp(path.join(os.tmpdir(), 'translation-codex-zst-'))
+			);
+			try {
+				const file = path.join(root, 'rollout-packed-session.jsonl.zst');
+				const jsonl = [
+					{ type: 'session_meta', payload: { id: 'packed-session', cwd: '/isolated/project' } },
+					{
+						type: 'response_item',
+						payload: {
+							type: 'message',
+							role: 'user',
+							content: [{ type: 'input_text', text: 'carried across' }],
+						},
+					},
+				]
+					.map((row) => JSON.stringify(row))
+					.join('\n');
+				await fs.writeFile(file, zlib.zstdCompressSync(Buffer.from(jsonl)));
+				vi.mocked(CodexSessionStorage).mockImplementation(function () {
+					return { findSessionFile: vi.fn(async () => file) } as unknown as CodexSessionStorage;
+				});
+				const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+				const conversation = await (service as any).conversation(
+					{
+						provider: 'codex' as const,
+						version: '0.0.0',
+						accountRoot: root,
+						projectRoot: '/isolated/project',
+					},
+					'tab',
+					'packed-session'
+				);
+				expect(conversation.limitations.map((l: { code: string }) => l.code)).not.toContain(
+					'malformed-native-record'
+				);
+				expect(JSON.stringify(conversation.records)).toContain('carried across');
+				expect(conversation.artifacts[0].sourcePath).toBe(file);
+				expect(Buffer.from(conversation.artifacts[0].bytesBase64, 'base64').toString()).toBe(jsonl);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it('refuses a Codex lookup that could not read every session folder, never calling it missing (#2406)', async () => {
 		const findSessionFile = vi.fn(
 			async (_id: string, _root: string, _ssh: unknown, unreadable: { dirs: number }) => {
