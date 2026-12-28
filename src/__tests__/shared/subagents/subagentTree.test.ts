@@ -7,9 +7,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	buildSubagentTree,
 	hasOpenBackgroundSubagent,
+	readCoversTab,
 	subagentContent,
 	type SubagentLogRow,
 } from '../../../shared/subagents/subagentTree';
+import { markTurnEnded } from '../../../shared/maestro-lib/agents/rules';
 import type { SubagentDetail, SubagentRecord } from '../../../shared/subagents/types';
 
 type ToolState = NonNullable<NonNullable<SubagentLogRow['metadata']>['toolState']>;
@@ -259,6 +261,37 @@ describe('buildSubagentTree', () => {
 			]);
 			// A conversation opened again has no marked ends.
 			expect(statusOf([said(), next], options)).toEqual(['stopped', 'running']);
+		});
+
+		it('takes the end of a retry from its message, above the attempt it came after', () => {
+			// The retry started a subagent and left no text, so its end is stamped on the message.
+			const logs = markTurnEnded(
+				[
+					said({ id: 'ask', source: 'user', timestamp: 1_000 }),
+					{ ...background(), id: 'tool-first', timestamp: 1_200 },
+					said({ source: 'error', timestamp: 1_500, turnEnded: true, turnEndedAt: 1_600 }),
+					{ ...background(), id: 'tool-retried', timestamp: 1_800 },
+				],
+				0,
+				2_000
+			);
+			expect(logs.map((row) => row.turnEndedAt)).toEqual([2_000, undefined, 1_600, undefined]);
+			expect(readCoversTab({ at: 1_700, duringTurn: false }, logs)).toBe(false);
+			expect(readCoversTab({ at: 2_000, duringTurn: false }, logs)).toBe(true);
+
+			// The same two subagents from their rows, and from the files alone.
+			const next = said({ id: 'next', source: 'user', timestamp: 3_000 });
+			const records = [
+				record('first', { background: true, startedAt: 1_200 }),
+				record('retried', { background: true, startedAt: 1_800 }),
+			];
+			const recordsRead = { at: 1_700, duringTurn: true };
+			for (const rows of [logs, logs.filter((row) => row.source !== 'tool')]) {
+				expect(statusOf([...rows, next], { turnActive: true, records, recordsRead })).toEqual([
+					'stopped',
+					'unknown',
+				]);
+			}
 		});
 
 		it('runs a nested subagent only while the one that waits for it runs', () => {

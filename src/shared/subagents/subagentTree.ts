@@ -4,7 +4,7 @@
  * Pure: rows and records in, tree out.
  */
 
-import { runningTurnMessageIndex } from '../maestro-lib/agents/rules';
+import { isUserTurnStart, runningTurnMessageIndex } from '../maestro-lib/agents/rules';
 import { SUBAGENT_TOOL_NAME } from '../maestro-lib/turns/turn-events';
 import type {
 	SubagentDetail,
@@ -116,8 +116,16 @@ function currentSessionRows(logs: readonly SubagentLogRow[]): readonly SubagentL
 	return logs;
 }
 
-const turnEndTime = (row: SubagentLogRow): number =>
-	Math.max(row.turnEndedAt ?? row.timestamp, row.steerTurnEndedAt ?? 0);
+/**
+ * When the turns stamped on a row ended. The times are not in row order: a retry that
+ * left nothing of its own is stamped on its message, above the attempt before it. A
+ * queued steer can hold two, the end of the turn it was sent into and its own.
+ */
+function turnEndTimes(row: SubagentLogRow): number[] {
+	if (!row.turnEnded) return [];
+	const at = row.turnEndedAt ?? row.timestamp;
+	return row.steerTurnEndedAt === undefined ? [at] : [at, row.steerTurnEndedAt];
+}
 
 /**
  * Whether a read of the files saw everything a turn's subagents left there: it began
@@ -136,10 +144,7 @@ export function readCoversTab(
 	logs: readonly SubagentLogRow[]
 ): boolean {
 	if (!read || read.duringTurn) return false;
-	for (let i = logs.length - 1; i >= 0; i--) {
-		if (logs[i].turnEnded) return readCoversTurn(read, turnEndTime(logs[i]));
-	}
-	return true;
+	return logs.every((row) => turnEndTimes(row).every((endedAt) => readCoversTurn(read, endedAt)));
 }
 
 /** The turn a subagent belongs to: the one running now, or one that is over. */
@@ -151,25 +156,37 @@ interface OwningTurn {
 
 /** Tells the turn of a log row, or of a subagent that only the files know. */
 function turnFinder(rows: readonly SubagentLogRow[], turnActive: boolean) {
-	const ends = rows.flatMap((row, index) =>
-		row.turnEnded ? [{ index, at: turnEndTime(row) }] : []
-	);
+	const ends = rows
+		.flatMap((row, index) => turnEndTimes(row).map((at) => ({ index, at })))
+		.sort((a, b) => a.at - b.at);
 	const running: OwningTurn = { running: true };
 	const open = turnActive ? running : { running: false };
 	const message = turnActive ? rows[runningTurnMessageIndex(rows)] : undefined;
+	const atTime = (time: number): OwningTurn => {
+		const end = ends.find((candidate) => candidate.at >= time);
+		if (end) return { running: false, endedAt: end.at };
+		// A conversation opened again has no end stamps, but its last message dates the turn.
+		return message && time < message.timestamp
+			? { running: false, endedAt: message.timestamp }
+			: open;
+	};
 	return {
+		/**
+		 * The first end from the row on. A tool call is never stamped, so the end of its turn
+		 * can also be on a row above it, back to the message that began the turn.
+		 */
 		ofRow(index: number): OwningTurn {
-			const end = ends.find((candidate) => candidate.index >= index);
+			let start = index;
+			while (start > 0 && !isUserTurnStart(rows[start])) start--;
+			const { timestamp } = rows[index];
+			const end = ends.find(
+				(candidate) =>
+					candidate.index >= index || (candidate.index >= start && candidate.at >= timestamp)
+			);
 			return end ? { running: false, endedAt: end.at } : open;
 		},
 		ofTime(startedAt: number | undefined): OwningTurn {
-			if (startedAt === undefined) return { running: false };
-			const end = ends.find((candidate) => candidate.at >= startedAt);
-			if (end) return { running: false, endedAt: end.at };
-			// A conversation opened again has no end stamps, but its last message dates the turn.
-			return message && startedAt < message.timestamp
-				? { running: false, endedAt: message.timestamp }
-				: open;
+			return startedAt === undefined ? { running: false } : atTime(startedAt);
 		},
 	};
 }
