@@ -174,6 +174,7 @@ function steeredLogEntry(item: QueuedItem): LogEntry {
 		source: 'user',
 		text: item.text ?? '',
 		queuedItemId: item.id,
+		...(item.typed && { typed: item.typed }),
 		...sentFromFields(item.originHost),
 		// Marks the bubble as a steer (see SteeredMessageHeader). It leaves with the
 		// bubble if the item returns to the queue, so only a message the agent

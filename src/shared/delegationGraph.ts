@@ -35,6 +35,7 @@ import {
 	type PeerRosterInput,
 	type ResolvedPeer,
 } from './peerAgents';
+import { readParkedTranscript } from './parkedTranscript';
 import { resolveGroupLeads, type PeerRosterGroup } from './groupLead';
 import type { PeerAccess } from './types';
 
@@ -512,6 +513,8 @@ export interface DelegationTrafficLogEntry {
 export interface DelegationTrafficTab {
 	consultOrigin?: { sourceSessionId?: string };
 	logs?: readonly DelegationTrafficLogEntry[];
+	/** Set while the rows are in a file; the marker keeps the hand-offs. */
+	parkedTranscript?: unknown;
 }
 
 /** The fields of an agent the traffic count reads. */
@@ -543,6 +546,13 @@ export function delegationTrafficEventsOfTab(
 			? delegationEdgeId(askerId, ownerId)
 			: null;
 	const events: DelegationTrafficEvent[] = [];
+	const addDispatch = (toSessionId: string, at: number) => {
+		if (toSessionId === '' || toSessionId === ownerId) return;
+		events.push({ edgeId: delegationEdgeId(ownerId, toSessionId), kind: 'delegations', at });
+	};
+	for (const { toSessionId, at } of readParkedTranscript(tab)?.dispatches ?? []) {
+		addDispatch(toSessionId, at);
+	}
 	for (const entry of logs) {
 		const at = entry?.timestamp;
 		if (typeof at !== 'number' || !Number.isFinite(at)) continue;
@@ -551,17 +561,8 @@ export function delegationTrafficEventsOfTab(
 			continue;
 		}
 		const delegation = entry.delegation;
-		if (
-			delegation?.kind === 'dispatch' &&
-			typeof delegation.toSessionId === 'string' &&
-			delegation.toSessionId !== '' &&
-			delegation.toSessionId !== ownerId
-		) {
-			events.push({
-				edgeId: delegationEdgeId(ownerId, delegation.toSessionId),
-				kind: 'delegations',
-				at,
-			});
+		if (delegation?.kind === 'dispatch' && typeof delegation.toSessionId === 'string') {
+			addDispatch(delegation.toSessionId, at);
 		}
 	}
 	return events;

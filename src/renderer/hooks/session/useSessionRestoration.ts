@@ -31,13 +31,16 @@ import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
+import { readParkedTranscript } from '../../../shared/parkedTranscript';
+import { startTranscriptParking } from '../../services/parkedTranscripts';
+import { useOwnedSideEffectGate } from '../agent/internal/useOwnedSessionGate';
 import { isAgentDormant } from '../../../shared/agentVisibility';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
-import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
+import { applyLiveAiTurns, settleEndedToolCalls } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
 import {
@@ -45,6 +48,7 @@ import {
 	getRepairedUnifiedTabOrder,
 	getValidTabSelection,
 } from '../../utils/tabHelpers';
+import { ownWizardState } from '../../utils/wizardMirror';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -324,8 +328,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					queueChanged = true;
 					return { ...session, executionQueue };
 				});
-				if (!queueChanged && owned.length === 0) return prev;
-				return applyLiveAiTurns(released, owned);
+				const settled = settleEndedToolCalls(queueChanged ? released : prev, turns);
+				return owned.length === 0 ? settled : applyLiveAiTurns(settled, owned);
 			});
 		},
 		[ownedGate]
@@ -839,6 +843,12 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (isWebDesktop()) return;
 		return startReopenedTabContentLoader();
 	}, []);
+	// Idle hidden tabs keep their transcript on disk; whatever needs one gets it back from here.
+	const ownedParkingGate = useOwnedSideEffectGate();
+	useEffect(() => {
+		if (isWebDesktop()) return;
+		return startTranscriptParking((sessionId) => ownedParkingGate.current?.(sessionId) ?? false);
+	}, [ownedParkingGate]);
 	// --- fetchGitInfoInBackground ---
 	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
 		s.sshRemoteId ||
@@ -966,6 +976,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const candidates: number[] = [];
 				for (const tab of session.aiTabs ?? []) {
 					if (tab.createdAt) candidates.push(tab.createdAt);
+					const parkedFrom = readParkedTranscript(tab)?.firstAt;
+					if (parkedFrom) candidates.push(parkedFrom);
 					for (const log of tab.logs ?? []) {
 						if (log.timestamp) candidates.push(log.timestamp);
 					}
@@ -1473,7 +1485,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							const recoveredTabs = [
 								...merged.aiTabs,
 								...current.aiTabs.filter(
-									(tab) => tab.wizardState?.isActive && !hostTabs.has(tab.id)
+									(tab) => ownWizardState(tab)?.isActive && !hostTabs.has(tab.id)
 								),
 							];
 							// The host owns the shared strip. Keep a local editor with unsaved work
@@ -1549,7 +1561,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 												logs: host.deferredContent?.tabIds.includes(tab.id)
 													? previous.logs
 													: (hostTabs.get(tab.id)?.logs ?? previous.logs),
-												wizardState: previous.wizardState,
+												// A wizard run here is live; a mirrored one is the host's to say.
+												wizardState: ownWizardState(previous) ?? tab.wizardState,
 												scrollTop: previous.scrollTop,
 											}
 										: { ...tab, inputValue: '', stagedImages: [] };

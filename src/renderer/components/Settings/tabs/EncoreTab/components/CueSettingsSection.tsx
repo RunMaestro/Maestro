@@ -51,13 +51,13 @@ const PRESET_OPTIONS: Array<{ value: CueBoundaryPreset; label: string }> = [
 const FAIL_MODE_OPTIONS: Array<{ value: CueSusFactorFailMode | 'preset'; label: string }> = [
 	{ value: 'preset', label: 'Preset' },
 	{ value: 'closed', label: 'Block' },
-	{ value: 'escalate', label: 'Ask me' },
+	{ value: 'escalate', label: 'Wait' },
 	{ value: 'open', label: 'Allow' },
 ];
 
 function failModeLabel(mode: CueSusFactorFailMode): string {
 	if (mode === 'closed') return 'block';
-	if (mode === 'escalate') return 'ask before running';
+	if (mode === 'escalate') return 'wait for a verdict';
 	return 'allow (fail-open)';
 }
 

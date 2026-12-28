@@ -299,11 +299,25 @@ export function buildShortcutsSummary(input: {
 /** What one quota source, or several added up, says in the footer. */
 export interface QuotaTotals {
 	accounts: number;
+	/** Local agents that draw on these accounts. */
+	agents: number;
 	needsLogin: number;
 	/** Highest window usage seen across accounts, 0-100. Null when unsampled. */
 	peakPercent: number | null;
 	/** Epoch ms of the most recent sample, or null when nothing has sampled. */
 	sampledAtMs: number | null;
+}
+
+/** "1 needs login" / "2 need login", or `null` when every account is signed in. */
+export function quotaNeedsLoginText({
+	needsLogin,
+}: Pick<QuotaTotals, 'needsLogin'>): string | null {
+	return needsLogin > 0 ? count(needsLogin, 'needs login', 'need login') : null;
+}
+
+/** What one source's cell in the Provider Usage strip says under its name. */
+export function quotaSourceSizeText(input: Pick<QuotaTotals, 'accounts' | 'agents'>): string {
+	return [count(input.accounts, 'account'), count(input.agents, 'agent')].join(SEP);
 }
 
 /**
@@ -316,7 +330,7 @@ export function buildQuotaSummary(input: QuotaTotals): string | null {
 	if (input.accounts === 0) return null;
 	return join([
 		count(input.accounts, 'account'),
-		input.needsLogin > 0 ? `${formatNumber(input.needsLogin)} needs login` : null,
+		quotaNeedsLoginText(input),
 		input.peakPercent !== null ? `peak window ${Math.round(input.peakPercent)}%` : null,
 		input.sampledAtMs !== null ? `sampled ${formatRelativeTime(input.sampledAtMs)}` : null,
 	]);
@@ -329,11 +343,12 @@ export function mergeQuotaTotals(all: readonly QuotaTotals[]): QuotaTotals {
 	return all.reduce<QuotaTotals>(
 		(sum, next) => ({
 			accounts: sum.accounts + next.accounts,
+			agents: sum.agents + next.agents,
 			needsLogin: sum.needsLogin + next.needsLogin,
 			peakPercent: highest(sum.peakPercent, next.peakPercent),
 			sampledAtMs: highest(sum.sampledAtMs, next.sampledAtMs),
 		}),
-		{ accounts: 0, needsLogin: 0, peakPercent: null, sampledAtMs: null }
+		{ accounts: 0, agents: 0, needsLogin: 0, peakPercent: null, sampledAtMs: null }
 	);
 }
 

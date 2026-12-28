@@ -195,6 +195,31 @@ describe('read', () => {
 		expect(await ok({ runId: 'old' })).toMatchObject({ status: 'interrupted', output: 'partial' });
 	});
 
+	it('finds an old run in a parked transcript without loading the tab', async () => {
+		const readParkedTranscript = vi.fn().mockResolvedValue({
+			ok: true,
+			rows: [
+				{
+					id: 'old',
+					timestamp: 1,
+					source: 'stdout',
+					text: 'kept',
+					shellCommand: { command: 'ls', cwd: '/repo', status: 'finished', exitCode: 0 },
+				},
+			],
+		});
+		Object.assign(window.maestro, { sessions: { readParkedTranscript } });
+		const parked = createMockAITab({ id: 't2', logs: [], parkedTranscript: { v: 1 } as never });
+		seed([createMockAITab({ id: 't1', logs: [] }), parked]);
+		expect(await ok({ runId: 'old' })).toMatchObject({ tabId: 't2', output: 'kept', exitCode: 0 });
+		expect(useSessionStore.getState().sessions[0].aiTabs[1]).toBe(parked);
+
+		readParkedTranscript.mockResolvedValue({ ok: false, code: 'missing', message: 'Missing' });
+		expect(
+			await runRemoteChatShellCommand({ action: 'read', sessionId: 's1', runId: 'old' })
+		).toMatchObject({ success: false, error: expect.stringContaining('could not be read') });
+	});
+
 	it('says so when nothing has run', async () => {
 		expect(await runRemoteChatShellCommand({ action: 'read', sessionId: 's1' })).toMatchObject({
 			success: false,

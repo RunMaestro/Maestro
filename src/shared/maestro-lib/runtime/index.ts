@@ -520,7 +520,12 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 
 	// A message's Delete (`delete_message`): clients read the tab again once it left.
 	const transcriptChanged = (agentId: string, tabId: string): void =>
-		bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } });
+		bus.emit({
+			type: 'turn',
+			agentId,
+			tabId,
+			event: { kind: 'gap', at: Date.now(), transcriptChanged: true },
+		});
 	const deleteMessage = createRuntimeMessageDelete({ paths, repository, transcriptChanged });
 	const shellCommand = createRuntimeShellCommands({
 		paths,

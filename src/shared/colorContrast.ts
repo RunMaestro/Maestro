@@ -8,9 +8,11 @@
  * every background it may be drawn on, and it returns a color that clears
  * WCAG AA - nudging the theme's own color rather than snapping to black/white.
  *
- * Keep this file dependency-free so it can be imported from the main process,
- * the renderer, and the web builds.
+ * Keep this file free of DOM and Node dependencies so it can be imported from
+ * the main process, the renderer, and the web builds.
  */
+
+import { namedCssColorToHex } from './cssColor';
 
 /** WCAG 2.1 minimum contrast ratio for normal-size text. */
 export const AA_CONTRAST = 4.5;
@@ -38,13 +40,39 @@ function toHex(value: number): string {
 	return value.toString(16).padStart(2, '0');
 }
 
+/** Hue in degrees, saturation and lightness in percent (the CSS Color 4 conversion). */
+function hslToHex(hue: number, saturation: number, lightness: number): string {
+	const s = Math.min(100, saturation) / 100;
+	const l = Math.min(100, lightness) / 100;
+	const channel = (n: number) => {
+		const k = (((n + hue / 30) % 12) + 12) % 12;
+		const value = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+		return toHex(Math.round(value * 255));
+	};
+	return `#${channel(0)}${channel(8)}${channel(4)}`;
+}
+
+/** One CSS number of a sane length, so `..` never parses and a huge one never reaches Infinity. */
+const CSS_NUMBER = '((?:\\d{1,9}(?:\\.\\d{1,20})?|\\.\\d{1,20}))';
+/** A comma or white space. The two never overlap, so a long malformed value fails in linear time. */
+const CSS_SEPARATOR = '(?:\\s*,\\s*|\\s+)';
+const CSS_ALPHA = `\\s*(?:[,/]\\s*${CSS_NUMBER}(%?)\\s*)?`;
+
+const RGB_COLOR = new RegExp(
+	`^rgba?\\(\\s*${[CSS_NUMBER, CSS_NUMBER, CSS_NUMBER].join(CSS_SEPARATOR)}${CSS_ALPHA}\\)$`
+);
+const HSL_COLOR = new RegExp(
+	`^hsla?\\(\\s*(-?)${CSS_NUMBER}(?:deg)?${CSS_SEPARATOR}${CSS_NUMBER}%?${CSS_SEPARATOR}${CSS_NUMBER}%?${CSS_ALPHA}\\)$`
+);
+
 /**
  * Normalize an OPAQUE CSS color to `#rrggbb` so it can be fed to the math in
- * this file. Accepts `#rgb`, `#rrggbb`, `#rrggbbff`, and `rgb()`/`rgba()` in
- * both comma and space syntax - which covers everything `getComputedStyle`
- * reports for `color` and `fill`. Returns null for anything translucent
- * (its effective color depends on what is behind it), named colors, `hsl()`,
- * `none`, and `url(...)` paint servers.
+ * this file. Accepts `#rgb`, `#rrggbb`, `#rrggbbff`, named colors, and
+ * `rgb()`/`rgba()`/`hsl()`/`hsla()` in both comma and space syntax - everything
+ * `getComputedStyle` reports for `color` and `fill`, and the forms a custom
+ * theme may be typed in. Returns null for anything translucent (its effective
+ * color depends on what is behind it), `none`, `oklch()`, and `url(...)` paint
+ * servers.
  */
 export function cssColorToHex(value: string | null | undefined): string | null {
 	if (!value) return null;
@@ -56,15 +84,18 @@ export function cssColorToHex(value: string | null | undefined): string | null {
 	const long = /^#([a-f\d]{6})(ff)?$/.exec(color);
 	if (long) return `#${long[1]}`;
 
-	const fn =
-		/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(
-			color
-		);
-	if (!fn) return null;
-	if (fn[4] !== undefined) {
-		const alpha = Number(fn[4]) / (fn[5] ? 100 : 1);
-		if (!(alpha >= 1)) return null;
+	const isOpaque = (alpha: string | undefined, percent: string | undefined) =>
+		alpha === undefined || Number(alpha) / (percent ? 100 : 1) >= 1;
+
+	const hsl = HSL_COLOR.exec(color);
+	if (hsl) {
+		const hue = hsl[1] ? -hsl[2] : +hsl[2];
+		return isOpaque(hsl[5], hsl[6]) ? hslToHex(hue, +hsl[3], +hsl[4]) : null;
 	}
+
+	const fn = RGB_COLOR.exec(color);
+	if (!fn) return namedCssColorToHex(color);
+	if (!isOpaque(fn[4], fn[5])) return null;
 	const channel = (raw: string) => Math.min(255, Math.max(0, Math.round(Number(raw))));
 	return `#${toHex(channel(fn[1]))}${toHex(channel(fn[2]))}${toHex(channel(fn[3]))}`;
 }
@@ -280,4 +311,15 @@ export function getStatusForeground(
 				: colors.errorForeground;
 	if (override) return override;
 	return contrastForegroundOn(colors[role], colors);
+}
+
+/**
+ * Infer `'light'` or `'dark'` from a surface background's relative luminance.
+ * Matches `elevatedSurface.ts`'s 0.4 luminance threshold so custom light themes
+ * receive light-mode gloss opt-out, hover direction, and Follow System slot routing.
+ */
+export function inferThemeMode(bgMain: string): 'light' | 'dark' {
+	const hex = cssColorToHex(bgMain);
+	const luminance = hex ? relativeLuminance(hex) : null;
+	return luminance !== null && luminance > 0.4 ? 'light' : 'dark';
 }

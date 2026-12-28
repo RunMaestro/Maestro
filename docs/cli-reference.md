@@ -737,7 +737,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--json`                          | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                                                                                                                                                                                    | -       |
 | `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
 | `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --run-id, --background and --focus only.                                                                                           | -       |
-| `--run-id <id>`                   | With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.                                                                                                                                                                                                                            |
+| `--run-id <id>`                   | With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.                                                                                                                                                                                                                            | -       |
 
 ```bash
 maestro-cli dispatch <agent-id> "Run the tests"
@@ -1893,7 +1893,7 @@ Show a workflow's stages in full (or one: its number, ID, or name), or change a 
 | Option                      | Description                                                          | Default |
 | --------------------------- | -------------------------------------------------------------------- | ------- |
 | `--name <text>`             | Rename the stage                                                     | -       |
-| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | -       |
+| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | `[]`    |
 | `--mode <mode>`             | How several agents work: serial or parallel                          | -       |
 | `--instruction <text>`      | What the agents do in the stage                                      | -       |
 | `--instruction-file <path>` | Read the instruction from a file                                     | -       |
@@ -2273,6 +2273,8 @@ Configure and optionally launch an auto-run with documents
 | `--ignore-model-hints`            | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)                                                      | -       |
 | `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: &lt;source id>:&lt;model> (a Local Models source), or "provider" for the provider's own models | -       |
 | `--model-source-context <tokens>` | Context size for the model named by --model-source (default: what the source reports, or the agent's own when it is the same source and model)                   | -       |
+| `--background`                    | Do not show the notices a --worktree launch raises while it sets up (errors still show)                                                                          | -       |
+| `--focus`                         | Show those notices (default)                                                                                                                                     | -       |
 | `--json`                          | Output as JSON (for scripting)                                                                                                                                   | -       |
 
 ```bash
@@ -2773,6 +2775,15 @@ maestro-cli search migration --agent <agent-id> --filter speaker=you --since 1w 
 maestro-cli search "retry backoff" --source history
 maestro-cli search "how we handled rate limits" --semantic
 ```
+
+## `maestro-cli search recent`
+
+List what the Search window shows before you type: recent searches, and the tabs with the newest activity
+
+| Option    | Description                      | Default |
+| --------- | -------------------------------- | ------- |
+| `--clear` | Forget the recent searches first | -       |
+| `--json`  | Output as JSON (for scripting)   | -       |
 
 ## `maestro-cli search open <agentId> <tab> [logId]`
 
@@ -5384,11 +5395,16 @@ Steps the model declined in an AI tab, and the follow-up to the Refusal model (d
 
 List a tab's declined steps, oldest first
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option                  | Description                                                                                                           | Default |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>`    | The AI tab (exact, unique prefix, or "active"; default: active)                                                       | -       |
+| `-a, --agent <id>`      | Whose active tab, when the tab is "active"                                                                            | -       |
+| `--json`                | Output as JSON (for scripting)                                                                                        | -       |
+| `--into <agent>`        | The agent whose tab receives the context                                                                              | -       |
+| `--target-tab <tab-id>` | The tab that receives it (default: that agent's active tab)                                                           | -       |
+| `--new-agent`           | Combine both tabs into a new agent and print its id; neither tab changes, and the context goes with its first message | -       |
+| `--background`          | Stay put; the context waits on the target tab and sends when that tab is opened                                       | -       |
+| `--focus`               | Jump to the target tab, which sends the context, or to the new agent (default)                                        | -       |
 
 ```bash
 maestro-cli tab refusals list --agent <agent-id>
@@ -6455,6 +6471,62 @@ Resume a product program
 ```bash
 maestro-cli pianola program resume <program-id>
 ```
+
+## `maestro-cli pianola briefing`
+
+What Pianola's page shows now: what needs you, what is ready to send, what finished
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola keep-moving`
+
+Keep all agents moving until their work is done (the owner approves it in the app)
+
+| Option            | Description                                                           | Default |
+| ----------------- | --------------------------------------------------------------------- | ------- |
+| `--only-watch`    | Watch all of Maestro without answering or continuing anything         | -       |
+| `--agent <agent>` | Only this agent (name or id), beside the ones it already keeps moving | -       |
+| `--json`          | Output as JSON                                                        | -       |
+
+## `maestro-cli pianola drive <on|off>`
+
+Let Pianola keep the watched agents going, or only watch them
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola instructions [text]`
+
+Show how Pianola should decide, or replace it (the owner approves the text in the app)
+
+| Option            | Description                      | Default |
+| ----------------- | -------------------------------- | ------- |
+| `--agent <agent>` | Only for this agent (name or id) | -       |
+| `--group <group>` | Only for this group (name or id) | -       |
+| `--json`          | Output as JSON                   | -       |
+
+## `maestro-cli pianola leave-out`
+
+Stop watching one agent or group
+
+| Option            | Description      | Default |
+| ----------------- | ---------------- | ------- |
+| `--agent <agent>` | Agent name or id | -       |
+| `--group <group>` | Group name or id | -       |
+| `--json`          | Output as JSON   | -       |
+
+## `maestro-cli pianola take-back`
+
+Watch an agent or group again that was left out (the owner approves it in the app)
+
+| Option            | Description      | Default |
+| ----------------- | ---------------- | ------- |
+| `--agent <agent>` | Agent name or id | -       |
+| `--group <group>` | Group name or id | -       |
+| `--json`          | Output as JSON   | -       |
 
 ## `maestro-cli pianola escalate`
 

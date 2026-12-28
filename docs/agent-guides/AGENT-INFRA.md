@@ -1044,9 +1044,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Selecting one tab's provider:** `resolveTabProvider()`, `resolveTabNativeProvider()`, `switchTabProviderFor()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `useTabStore.setTabSettings()` in `src/renderer/stores/tabStore.ts`
 - **Inspecting tab providers:** `inspectTabProvider()`, `TabProviderInspection`, `TabConfigResult` in `src/shared/desktopTabs.ts`
 - **Projecting one tab for launch:** `projectTabProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`
-- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()` in `src/shared/antigravityModels.ts`
+- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()`, `parseAntigravityUnknownModel()` in `src/shared/antigravityModels.ts`
 - **Keeping a user's OpenCode deny rules over Maestro's auto-approve:** `withOpenCodeUserDenyRules()` in `src/main/agents/opencode-config.ts`; `composeOpencodeAutoApproveConfig()`, `collectOpencodeDenyRules()`, `OPENCODE_AUTO_APPROVE_CONFIG_CONTENT` in `src/shared/opencodePermissions.ts`
 - **OpenCode config paths and JSONC (`opencode.json` / `opencode.jsonc`):** `withOpenCodeJsoncVariants()`, `stripJsonc()` in `src/main/agents/opencode-config.ts`
+- **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
+- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
 - **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
 - **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
@@ -1056,7 +1058,6 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
 - **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()`, `resolveErrorProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
 - **Which Hermes home (profile) an agent runs in:** `resolveHermesHome()`, `scanHermesProfileFlag()` in `src/shared/maestro-lib/providers/hermes-home.ts`
-- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Asking Codex something without a turn:** `queryCodexAppServer()` in `src/main/agents/codex-app-server-query.ts`
 - **Keeping Codex logins alive:** `codexKeepAliveEnabled()` in `src/shared/codexKeepAlive.ts`, `CodexKeepAlive` in `src/main/agents/codex-keep-alive.ts`
 - **Discovering a project's Claude Code skills:** `discoverClaudeSkills()` in `src/shared/maestro-lib/agents/claude-skills.ts`

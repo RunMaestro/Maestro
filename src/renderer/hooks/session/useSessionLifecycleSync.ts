@@ -34,6 +34,7 @@ import {
 } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getValidTabSelection } from '../../utils/tabHelpers';
+import { keepLiveWizardTabs } from '../../utils/wizardMirror';
 import {
 	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
 	type SessionPersistenceBaselineSwapDetail,
@@ -210,8 +211,11 @@ export function useSessionLifecycleSync(
 					const update = updateMap.get(session.id);
 					const baseline = baselineMap.get(session.id);
 					if (!update || !baseline) return session;
-					let merged = applyRelayConversationRuntime(
-						mergeSessionPersistenceChanges(update, session, baseline, true, true),
+					let merged = keepLiveWizardTabs(
+						applyRelayConversationRuntime(
+							mergeSessionPersistenceChanges(update, session, baseline, true, true),
+							session
+						),
 						session
 					);
 					merged = { ...merged, ...getValidTabSelection(merged) };

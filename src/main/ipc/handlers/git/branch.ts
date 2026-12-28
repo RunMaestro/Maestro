@@ -17,7 +17,12 @@ import {
 	resolveGitContext,
 	type GitHandlerDependencies,
 } from './shared';
-import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../services/gitActions';
+import {
+	commitGitAll,
+	commitGitPaths,
+	getGitReviewDiff,
+	runGitPathAction,
+} from '../../../services/gitActions';
 import { invalidateGitRemoteCache } from './read';
 
 const DEFAULT_BRANCH_CACHE_TTL_MS = 60_000;
@@ -152,14 +157,23 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 	// as { success: false } so the caller can log without aborting its run.
 	registerGitHandler(
 		'commitAll',
-		async (cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string) => {
+		async (
+			cwd: string,
+			message: string,
+			sshRemoteId?: string,
+			remoteCwd?: string,
+			paths?: string[]
+		) => {
 			const { sshRemote, missingRemoteError } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
 			// Fail fast if an SSH remote was requested but can't be resolved -
 			// otherwise we'd silently commit in the wrong (local) directory.
 			if (missingRemoteError) {
 				return { success: false, committed: false, error: missingRemoteError };
 			}
-			const result = await commitGitAll({ cwd, sshRemote, remoteCwd }, message);
+			const target = { cwd, sshRemote, remoteCwd };
+			const result = paths
+				? await commitGitPaths(target, message, paths)
+				: await commitGitAll(target, message);
 			if (!sshRemote && result.success) {
 				invalidateLocalGitCache(cwd);
 				invalidateLocalGitRefsCache(cwd);

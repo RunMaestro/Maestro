@@ -9,6 +9,7 @@ import {
 	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
+	withStoredTabTranscript,
 } from '../../../main/stores/deferred-session-content';
 import {
 	buildSparseSessionDeltaPair,
@@ -54,6 +55,7 @@ describe('projectWebSession', () => {
 		expect(projected.deferredContent).toEqual({
 			tabIds: ['tab-a', 'tab-b', 'tab-s'],
 			commands: true,
+			lastActivityAt: 3,
 		});
 	});
 
@@ -857,5 +859,37 @@ describe('keepHostTabLogs', () => {
 			aiTabs: [{ id: 'tab-a', agentSessionId: null, logs: imported, __sparseRow: true }],
 		};
 		expect(keepHostTabLogs(sparseExplicitNull, stored, sparseBaseline).aiTabs[0].logs).toEqual([]);
+	});
+});
+
+describe('parked transcripts', () => {
+	const parkedTranscript = { v: 1, file: 'agent-1/tab-b.0.json' };
+	const agent = () =>
+		storedAgent({
+			aiTabs: [
+				{ id: 'tab-a', logs: [{ id: 'a1', timestamp: 1 }] },
+				{ id: 'tab-b', logs: [], parkedTranscript },
+			],
+		});
+
+	it('are not shown to a client, and survive a save by one', () => {
+		const projected = projectWebSession(agent());
+		expect(projected.aiTabs[1]).not.toHaveProperty('parkedTranscript');
+		const merged = mergeDeferredSessionContent({ ...projected, name: 'Renamed' }, agent());
+		expect(merged).toMatchObject({ name: 'Renamed' });
+		expect(merged.aiTabs[1].parkedTranscript).toEqual(parkedTranscript);
+	});
+
+	it('are read from their file, never answered as an empty conversation', async () => {
+		expect(() => readDeferredContent(agent(), 'agent-1', 'tab-b', false)).toThrow(
+			/could not be read/
+		);
+		const whole = await withStoredTabTranscript(agent(), 'tab-b', async (tab) => ({
+			id: tab.id,
+			logs: [{ id: 'b1', timestamp: 2 }],
+		}));
+		expect(readDeferredContent(whole, 'agent-1', 'tab-b', false).logs).toEqual([
+			{ id: 'b1', timestamp: 2 },
+		]);
 	});
 });

@@ -76,6 +76,7 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
+	modelPickerRows,
 	resolveModelEffort,
 	shownModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
@@ -342,8 +343,8 @@ function ModelEffortConsole({
 	// act on.
 	const autoModel = useAutoModelChoice(provider?.agent);
 	const modelOptions = useMemo(
-		() => withAutoModelOption(models.includes('') ? models : ['', ...models], autoModel),
-		[models, autoModel]
+		() => withAutoModelOption(modelPickerRows(models, currentModel), autoModel),
+		[models, currentModel, autoModel]
 	);
 	const effortOptions = useMemo(() => {
 		if (efforts.length === 0) return [];

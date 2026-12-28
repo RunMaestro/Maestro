@@ -50,6 +50,8 @@ export async function jsonlStreamFromReadFileMock() {
 	);
 	return {
 		...actual,
+		readTranscriptBytes: async (filePath: string): Promise<Buffer> =>
+			Buffer.from(await stubbedContent(filePath)),
 		readTranscriptText: (filePath: string): Promise<string> => stubbedContent(filePath),
 		forEachJsonlLine: async (filePath: string, onLine: (line: string) => void): Promise<void> => {
 			for (const line of await nonBlankLines(filePath)) onLine(line);

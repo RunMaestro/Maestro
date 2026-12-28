@@ -45,8 +45,8 @@
  *     missing model must not silently stop the automation (with a warning).
  *   - `allowed`: the user read this exact text and let it run once.
  *
- * A blocked or held event is quarantined and shown under Cue > Safety > Needs
- * a decision, bound to the hash of the text that was read
+ * A blocked or held event is quarantined and shown on the Cue Dashboard (Waiting
+ * for you), bound to the hash of the text that was read
  * (`src/main/cue/cue-injection-quarantine.ts`).
  *
  * This is a classifier for prompt injection. It is NOT shell escaping: a

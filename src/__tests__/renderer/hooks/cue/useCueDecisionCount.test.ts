@@ -71,6 +71,24 @@ describe('useCueDecisionCount', () => {
 		);
 	});
 
+	it('counts the runs of one job that need the same access once, as the Dashboard shows them', async () => {
+		const waiting = {
+			status: 'pending',
+			tier: 3,
+			policyId: 'cue.critical.unattended-full-access',
+			sessionId: 'agent-1',
+			subscriptionName: 'pr-fixer',
+		};
+		listEscalations.mockResolvedValue([
+			{ ...waiting, escalationId: 'e1', createdAt: 1 },
+			{ ...waiting, escalationId: 'e2', createdAt: 2 },
+			{ ...waiting, escalationId: 'e3', createdAt: 3, subscriptionName: 'pr-triage' },
+		]);
+		const { result } = renderHook(() => useCueDecisionCount(true));
+		await settle();
+		expect(result.current).toBe(2);
+	});
+
 	it('follows a stop and the decision on it at once, without waiting for the throttle', async () => {
 		const { result } = renderHook(() => useCueDecisionCount(true));
 		await settle();

@@ -632,7 +632,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (!written.ok) {
 			logger.warn(`A retry's card was not updated: ${written.error.message}`, LOG_CONTEXT);
 		} else if (!queues.get(agentId)?.isTabBusy(tabId)) {
-			emitTurn(agentId, tabId, { kind: 'gap' });
+			emitTurn(agentId, tabId, { kind: 'gap', transcriptChanged: true });
 		}
 	}
 	/**
@@ -642,7 +642,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	 */
 	const announceEntry = (agentId: string, tabId: string, entry: LogEntryRecord): void => {
 		if (queues.get(agentId)?.isTabBusy(tabId)) emitTurn(agentId, tabId, { kind: 'user', entry });
-		else emitTurn(agentId, tabId, { kind: 'gap' });
+		else emitTurn(agentId, tabId, { kind: 'gap', transcriptChanged: true });
 	};
 	// Steer Running Turn: a TUI turn this host runs takes a waiting message over its socket.
 	const steering = createRuntimeSteering<TurnItem>({

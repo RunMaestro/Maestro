@@ -24,6 +24,7 @@
  */
 
 import type { Session } from '../types';
+import type { ReviewCommentBase } from '../stores/reviewCommentStore';
 import { getSessionById } from '../stores/sessionStore';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { notifyToast } from '../stores/notificationStore';
@@ -56,6 +57,8 @@ export interface ReviewDeliveryOptions {
 	 * deliver somewhere else.
 	 */
 	targetTab?: string;
+	/** The person sends it. A script sending their comments says nothing in their name. */
+	byPerson?: boolean;
 }
 
 /**
@@ -90,7 +93,9 @@ export type ReviewDeliveryMode = 'send' | 'compose';
 export async function sendReviewPrompt(
 	sessionId: string,
 	prompt: string,
-	options: ReviewDeliveryOptions = {}
+	options: ReviewDeliveryOptions = {},
+	/** What a person typed of it. The rest is the paths and the code around it. */
+	typed?: string
 ): Promise<string | null> {
 	if (!prompt.trim()) return null;
 	const session = getSessionById(sessionId);
@@ -98,7 +103,7 @@ export async function sendReviewPrompt(
 		session && canReceiveReview(session)
 			? await resolveReviewTab(session, options.targetTab)
 			: null;
-	const item = tabId ? enqueuePromptForTab({ sessionId, tabId, text: prompt }) : null;
+	const item = tabId ? enqueuePromptForTab({ sessionId, tabId, text: prompt, typed }) : null;
 	if (!session || !item) {
 		notifyToast({
 			color: 'red',
@@ -163,11 +168,12 @@ export function deliverReviewPrompt(
 	mode: ReviewDeliveryMode,
 	sessionId: string,
 	prompt: string,
-	options: ReviewDeliveryOptions = {}
+	options: ReviewDeliveryOptions = {},
+	typed?: string
 ): Promise<string | null> {
 	return mode === 'compose'
 		? editReviewPromptInComposer(sessionId, prompt, options)
-		: sendReviewPrompt(sessionId, prompt, options);
+		: sendReviewPrompt(sessionId, prompt, options, typed);
 }
 
 export type ReviewDeliveryResult<C> =
@@ -180,7 +186,7 @@ export type ReviewDeliveryResult<C> =
  * and only what was actually delivered is forgotten (`forget`), so a failed
  * delivery keeps everything.
  */
-export async function deliverPendingReview<C extends { id: string; body: string }>({
+export async function deliverPendingReview<C extends ReviewCommentBase>({
 	sessionId,
 	comments,
 	outdatedIds,
@@ -189,6 +195,7 @@ export async function deliverPendingReview<C extends { id: string; body: string 
 	mode,
 	background,
 	targetTab,
+	byPerson,
 }: {
 	sessionId: string;
 	comments: readonly C[];
@@ -211,7 +218,14 @@ export async function deliverPendingReview<C extends { id: string; body: string 
 					: 'There are no comments to send',
 		};
 	}
-	const tabId = await deliverReviewPrompt(mode, sessionId, prompt, { background, targetTab });
+	const typed = byPerson ? current.filter((c) => c.typed).map((c) => c.body.trim()) : [];
+	const tabId = await deliverReviewPrompt(
+		mode,
+		sessionId,
+		prompt,
+		{ background, targetTab },
+		typed.join('\n\n')
+	);
 	if (!tabId) {
 		return {
 			ok: false,
@@ -235,7 +249,7 @@ export interface ReviewCommentStoreSlice<C> {
 	clearComments: (key: string) => void;
 }
 
-export interface RemoteReviewCommandContext<C extends { id: string; body: string }, TSnapshot> {
+export interface RemoteReviewCommandContext<C extends ReviewCommentBase, TSnapshot> {
 	/** Store key for this target's pending comments. */
 	key: string;
 	/** Result target metadata (`{ cwd }` for diff review, `{ file }` for file review). */
@@ -266,7 +280,7 @@ export interface RemoteReviewCommandContext<C extends { id: string; body: string
  * (`list`, `add`, `edit`, `remove`, `clear`, `send`) against the caller's review
  * store and snapshot loader.
  */
-export async function runRemoteReviewCommand<C extends { id: string; body: string }, TSnapshot>(
+export async function runRemoteReviewCommand<C extends ReviewCommentBase, TSnapshot>(
 	request: DiffReviewCommandRequest,
 	resolveContext: (session: Session) => RemoteReviewCommandContext<C, TSnapshot>
 ): Promise<DiffReviewCommandResult> {

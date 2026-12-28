@@ -2,6 +2,7 @@ import { groupWithSettings } from '../../../shared/types';
 import { useEffect, useRef, useState } from 'react';
 import type { Session, AITab } from '../../types';
 import { moveActiveUnifiedTabToEdge, toggleReadOnlyModeFields } from '../../utils/tabHelpers';
+import { toggleWizardThinking } from '../../services/wizardControl';
 import { cycleTabThinkingMode } from '../../services/tabThinkingMode';
 import {
 	resolveActiveTabRef,
@@ -1826,20 +1827,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 							(tab: AITab) => tab.id === activeSession!.activeTabId
 						);
 						if (thinkingTab?.wizardState?.isActive) {
-							updateActiveSessionAiTab((tab) =>
-								tab.wizardState
-									? {
-											...tab,
-											wizardState: {
-												...tab.wizardState,
-												showWizardThinking: !tab.wizardState.showWizardThinking,
-												thinkingContent: !tab.wizardState.showWizardThinking
-													? ''
-													: tab.wizardState.thinkingContent,
-											},
-										}
-									: tab
-							);
+							toggleWizardThinking(activeSession!.id, thinkingTab.id);
 						} else if (thinkingTab) {
 							// The same write the Thinking pill makes, so a hosted tab's host gets it too.
 							cycleTabThinkingMode(activeSession!.id, thinkingTab.id);

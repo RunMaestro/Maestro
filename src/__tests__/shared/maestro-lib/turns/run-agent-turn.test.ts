@@ -223,9 +223,19 @@ function optionsFor(overrides: Partial<RunAgentTurnOptions> = {}): RunAgentTurnO
 	return { sessionId: 'agent-1-ai-tab-1', stopGraceMs: 200, ...overrides };
 }
 
+/** What `start` launched in this test. A test that fails before it stops a held agent leaves none. */
+const launched: AgentTurnRun[] = [];
+afterEach(async () => {
+	for (const run of launched.splice(0)) {
+		run.terminate();
+		await run.result;
+	}
+});
+
 async function start(turn: AssembledTurn, overrides: Partial<RunAgentTurnOptions> = {}) {
 	const started = await runAgentTurn(turn, optionsFor(overrides));
 	if (!started.ok) throw new Error(`expected a running turn: ${started.message}`);
+	launched.push(started.run);
 	return started.run;
 }
 
@@ -2403,10 +2413,15 @@ describe('runAgentTurn: a refused effort', () => {
 	});
 });
 
-/** Poll until `done`, for a removal or child teardown that happens after the turn settles. */
-async function waitUntil(done: () => boolean, timeoutMs = 2000): Promise<void> {
+/**
+ * Poll until `done`, for what a real child process or the teardown after it brings about. Fails
+ * when it never happens. A process start can take seconds on a busy machine, so the limit only
+ * has to stay below that of the test.
+ */
+async function waitUntil(done: () => boolean, timeoutMs = 8000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
-	while (!done() && Date.now() < deadline) {
+	while (!done()) {
+		if (Date.now() >= deadline) throw new Error(`Still waiting after ${timeoutMs} ms: ${done}`);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }
@@ -2661,10 +2676,10 @@ describe('Codex app-server transport', () => {
 			}
 			const pid = entry.run.pid;
 			if (!pid) continue;
-			await waitUntil(() => !isProcessAlive(pid), 2000);
+			await waitUntil(() => !isProcessAlive(pid), 2000).catch(() => {});
 			if (isProcessAlive(pid)) {
 				entry.run.terminate();
-				await waitUntil(() => !isProcessAlive(pid), 5000);
+				await waitUntil(() => !isProcessAlive(pid), 5000).catch(() => {});
 			}
 		}
 	});

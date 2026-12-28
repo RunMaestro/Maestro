@@ -255,7 +255,7 @@ The runner will:
 
 ### Run Book
 
-Click **Run Book** in the top right of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, the document in progress with its own progress bar, and a **Follow active task** toggle that keeps the view on the task the agent is working. The Auto Run card is the only way to open the Run Book. When the run ends, the view becomes the normal expanded Auto Run.
+Click **Run Book** in the bottom left of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, the document in progress with its own progress bar, and a **Follow active task** toggle that keeps the view on the task the agent is working. The Auto Run card is the only way to open the Run Book. When the run ends, the view becomes the normal expanded Auto Run.
 
 ## Thought Stream
 

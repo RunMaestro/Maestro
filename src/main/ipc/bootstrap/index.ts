@@ -87,6 +87,23 @@ const getCueHistoryGroups: CueStatsQueryModule['getCueHistoryGroups'] = (...args
 	loadCueStatsQuery().getCueHistoryGroups(...args);
 
 /**
+ * Register Pianola's handlers (rules, decisions, the supervised daemon) once it is there. At
+ * startup that is only when it is enabled; otherwise when it is switched on while the app runs.
+ */
+export function registerPianolaIpc(deps: IpcBootstrapDependencies): void {
+	const supervisor = deps.getPianolaSupervisor();
+	if (!supervisor) return;
+	const { registerPianolaHandlers } =
+		require('../handlers/pianola') as typeof import('../handlers/pianola');
+	registerPianolaHandlers({
+		settingsStore: deps.settingsStore,
+		supervisor,
+		getAppWindows: () => deps.windowRegistry.getAppWindows().map((entry) => entry.browserWindow),
+		getWebServer: deps.getWebServer,
+	});
+}
+
+/**
  * Register all boot-critical IPC handlers required before `loadURL()` runs so
  * initial renderer IPC calls never race handler registration.
  */
@@ -374,6 +391,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/persistence') as typeof import('../handlers/persistence');
 	const persistenceHandlers = registerPersistenceHandlers({
 		getWindowForSession: (sessionId) => resolveSessionWindow(sessionId, deps),
+		getProcessManager: deps.getProcessManager,
 		settingsStore: deps.settingsStore,
 		sessionsStore: deps.sessionsStore,
 		groupsStore: deps.groupsStore,
@@ -475,20 +493,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/context-timeline') as typeof import('../handlers/context-timeline');
 	registerContextTimelineHandlers();
 
-	// Register Pianola handlers (autonomous manager: rules, decisions, and the
-	// supervised daemon). The supervisor is constructed during core-service init
-	// when enabled; guard to avoid loading the handler module while off.
-	const pianolaSupervisor = deps.getPianolaSupervisor();
-	if (pianolaSupervisor) {
-		const { registerPianolaHandlers } =
-			require('../handlers/pianola') as typeof import('../handlers/pianola');
-		registerPianolaHandlers({
-			settingsStore: deps.settingsStore,
-			supervisor: pianolaSupervisor,
-			getAppWindows: () => deps.windowRegistry.getAppWindows().map((entry) => entry.browserWindow),
-			getWebServer: deps.getWebServer,
-		});
-	}
+	registerPianolaIpc(deps);
+	const { registerPianolaOffHandlers } =
+		require('../handlers/pianola-off') as typeof import('../handlers/pianola-off');
+	registerPianolaOffHandlers(() => {
+		const { isEncoreFeatureEnabled } =
+			require('../../../shared/encoreFeatureDefaults') as typeof import('../../../shared/encoreFeatureDefaults');
+		return isEncoreFeatureEnabled(deps.settingsStore, 'pianola');
+	});
 
 	// Register A Cappella handlers (voice sessions). Registration is free: the
 	// session service, its providers, and the dispatch executor are all built

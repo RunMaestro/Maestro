@@ -16,6 +16,7 @@ import {
 	statLocalGitLogSignature,
 	type LocalGitConfigStat,
 } from '../../../utils/git-local';
+import type { SshRemoteConfig } from '../../../../shared/types';
 import { logger } from '../../../utils/logger';
 import { mapWithConcurrency } from '../../../utils/concurrency';
 import {
@@ -752,43 +753,77 @@ export function registerReadHandlers(): void {
 
 	// Read file content at a specific git ref (e.g., HEAD:path/to/file.png)
 	// Returns base64 data URL for images, raw content for text files
-	registerGitHandler('showFile', async (cwd: string, ref: string, filePath: string) => {
-		// The ref leads the `<ref>:<path>` argument, so a ref that starts with
-		// `-` would turn the whole argument into a git option.
-		const refProblem = gitRefArgProblem(ref, 'ref');
-		if (refProblem) return { error: refProblem };
-		// Use git show to get file content at specific ref
-		// We need to handle binary files differently
-		const ext = filePath.split('.').pop()?.toLowerCase() || '';
-
-		if (isImageFile(filePath)) {
-			// For images we need raw binary content. Use the async,
-			// binary-safe exec helper instead of spawnSync so reading the blob
-			// never blocks the main-process event loop (which would freeze the
-			// entire UI while a large image / cold git object is fetched).
-			const result = await execFileBufferNoThrow(
-				'git',
-				['show', `${ref}:${filePath}`],
-				cwd,
-				50 * 1024 * 1024 // 50MB max
-			);
-
-			if (result.exitCode !== 0) {
-				return { error: result.stderr || 'Failed to read file from git' };
+	registerGitHandler(
+		'showFile',
+		async (cwd: string, ref: string, filePath: string, sshRemoteId?: string) => {
+			// The ref leads the `<ref>:<path>` argument, so a ref that starts with
+			// `-` would turn the whole argument into a git option.
+			const refProblem = gitRefArgProblem(ref, 'ref');
+			if (refProblem) return { error: refProblem };
+			if (sshRemoteId) {
+				// The SSH channel carries text, so image bytes would arrive damaged.
+				if (isImageFile(filePath)) return { error: 'Cannot read an image from a remote commit' };
+				const { sshRemote, effectiveRemoteCwd, missingRemoteError } = resolveGitContext(
+					cwd,
+					sshRemoteId
+				);
+				// Without the remote, Git would run here and read this machine's files.
+				if (missingRemoteError) return { error: missingRemoteError };
+				const result = await execGit(
+					['show', `${ref}:${filePath}`],
+					cwd,
+					sshRemote,
+					effectiveRemoteCwd
+				);
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+				return { content: result.stdout };
 			}
+			// Use git show to get file content at specific ref
+			// We need to handle binary files differently
+			const ext = filePath.split('.').pop()?.toLowerCase() || '';
 
-			const base64 = result.stdout.toString('base64');
-			const mimeType = getImageMimeType(ext);
-			return { content: `data:${mimeType};base64,${base64}` };
-		} else {
-			// For text files, use regular exec
-			const result = await execFileNoThrow('git', ['show', `${ref}:${filePath}`], cwd);
-			if (result.exitCode !== 0) {
-				return { error: result.stderr || 'Failed to read file from git' };
+			if (isImageFile(filePath)) {
+				// For images we need raw binary content. Use the async,
+				// binary-safe exec helper instead of spawnSync so reading the blob
+				// never blocks the main-process event loop (which would freeze the
+				// entire UI while a large image / cold git object is fetched).
+				const result = await execFileBufferNoThrow(
+					'git',
+					['show', `${ref}:${filePath}`],
+					cwd,
+					50 * 1024 * 1024 // 50MB max
+				);
+
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+
+				const base64 = result.stdout.toString('base64');
+				const mimeType = getImageMimeType(ext);
+				return { content: `data:${mimeType};base64,${base64}` };
+			} else {
+				// For text files, use regular exec
+				const result = await execFileNoThrow('git', ['show', `${ref}:${filePath}`], cwd);
+				if (result.exitCode !== 0) {
+					return { error: result.stderr || 'Failed to read file from git' };
+				}
+				return { content: result.stdout };
 			}
-			return { content: result.stdout };
 		}
-	});
+	);
+
+	// The folder's own path inside its repository, ending in a slash; empty at the top. A folder's
+	// name can start with a space, so only the line's end is taken off.
+	const readPrefix = async (cwd: string, sshRemote?: SshRemoteConfig): Promise<string> => {
+		const args = ['rev-parse', '--show-prefix'];
+		const result = await execGit(args, cwd, sshRemote, sshRemote && cwd);
+		if (result.exitCode !== 0) {
+			throw new Error(result.stderr || 'Could not read where the folder is in its repository');
+		}
+		return result.stdout.replace(/\r?\n$/, '');
+	};
 
 	// Get the root directory of the git repository
 	// Supports SSH remote execution via optional sshRemoteId parameter
@@ -803,7 +838,7 @@ export function registerReadHandlers(): void {
 				if (!result.success) {
 					throw new Error(result.error || 'Not a git repository');
 				}
-				return { root: result.data };
+				return { root: result.data, prefix: await readPrefix(cwd, sshConfig) };
 			}
 
 			// Local execution
@@ -811,7 +846,7 @@ export function registerReadHandlers(): void {
 			if (result.exitCode !== 0) {
 				throw new Error(result.stderr || 'Not a git repository');
 			}
-			return { root: result.stdout.trim() };
+			return { root: result.stdout.trim(), prefix: await readPrefix(cwd) };
 		},
 		'ipc'
 	);

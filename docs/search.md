@@ -22,6 +22,8 @@ Search is built in: there is nothing to turn on. It was called Recall while it w
 
 `Opt+Cmd+F` is the step up from `Cmd+F`: `Cmd+F` finds text in the tab you are in, and `Opt+Cmd+F` searches every tab of every agent. It also works while a tab's Find bar is open.
 
+Before you type, Search lists your last five searches and, under **Jump back in**, the eight tabs with the newest activity across every agent, open, closed or from History. `Up`, `Down` and `Enter` work on them right away. Pick a search to run it again, or a tab to open it. A search is remembered once it finds something and you open a result, clear the box or close Search. **Clear** forgets them. The list stays on this device.
+
 `Esc` clears the search box, and a second `Esc` closes Search. The window remembers its size. Drag the inner edge of the filter column or the preview to resize it; each remembers its width, and a double-click on the edge restores the default.
 
 ## What it searches
@@ -34,7 +36,9 @@ It does not search hidden consult tabs (the conversations agents hold with each 
 
 ## Tabs and messages
 
-The chips above the results pick what to show: **All**, **Messages** or **Tabs**, each with its count. `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]` on Windows and Linux) step through them. `Tab` moves on to the chips, the filters and the buttons.
+The chips above the results pick what to show: **All**, **Messages** or **Tabs**, each with its count. From the search box, `Tab` steps to the next one. `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]` on Windows and Linux) step both ways from anywhere in the window. `Shift+Tab` leaves the search box for the filters.
+
+Each new search opens on **All** with no filters and no time window, and so does the next one after you empty the box. **Match case** and **Regular expression** stay as you left them.
 
 In **All**, at most three matching tabs sit above the messages, so a query that names many tabs never pushes the messages down. A **Show all N tabs** row under them switches to **Tabs**.
 
@@ -76,7 +80,9 @@ A very broad query is capped. Search then shows the 500 newest results, and the 
 | ------------------------------ | -------------------------------- |
 | `Up` / `Down`, `PgUp` / `PgDn` | Move through results             |
 | `Enter` or double-click        | Jump to the message or tab       |
+| `Tab` in the search box        | Next of All, Messages, Tabs      |
 | `Cmd+Shift+[` / `Cmd+Shift+]`  | Step through All, Messages, Tabs |
+| `Shift+Tab` in the search box  | Move to the filters              |
 | `Cmd+Enter` or right-click     | Open the actions menu            |
 | `Opt+Cmd+R`                    | Toggle regular expressions       |
 | `Opt+Cmd+C`                    | Toggle match case                |
@@ -98,8 +104,9 @@ maestro-cli search "how we handled rate limits" --semantic
 maestro-cli search "retry backoff" --source history,notes
 maestro-cli search open <agentId> <tabId> <messageId> --query "deploy failed"
 maestro-cli search open <agentId> <tabId-or-sessionId>
+maestro-cli search recent
 ```
 
-`maestro-cli search "<text>"` is short for `maestro-cli search search "<text>"`, and `maestro-cli recall` is an alias of `maestro-cli search`. A search prints matching tabs first, then messages, one line each with the ids `search open` takes. `--in all|messages|tabs` matches the chips. `--since` and `--until` set the time window: each takes `30m`, `2h`, `7d`, `1w`, an ISO date or an epoch time. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `tab`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `--regex` and `--case-sensitive` match the window's toggles, and `--limit` sets the most message hits, and the most tab hits, to print (default 50, at most 500). `search open` moves the desktop view to that message, the same as pressing `Enter` in the window. Without a message id it opens the tab: give a tab id, or for a History tab the session id the search printed.
+`maestro-cli search "<text>"` is short for `maestro-cli search search "<text>"`, and `maestro-cli recall` is an alias of `maestro-cli search`. A search prints matching tabs first, then messages, one line each with the ids `search open` takes. `--in all|messages|tabs` matches the chips. `--since` and `--until` set the time window: each takes `30m`, `2h`, `7d`, `1w`, an ISO date or an epoch time. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `tab`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `--regex` and `--case-sensitive` match the window's toggles, and `--limit` sets the most message hits, and the most tab hits, to print (default 50, at most 500). `search open` moves the desktop view to that message, the same as pressing `Enter` in the window. Without a message id it opens the tab: give a tab id, or for a History tab the session id the search printed. `search recent` lists the recent searches and tabs the window shows before you type, and `search recent --clear` forgets the searches.
 
 `--semantic` searches by meaning, and `--source history|notes|transcripts` searches [past work](./cli#searching-past-work-search) as exact text. Both read History entries, Director's Notes and tab transcripts, take one `--agent`, and refuse the filter, scope, time and pattern flags above.

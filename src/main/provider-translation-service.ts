@@ -10,6 +10,7 @@ import { execGitReadOnly } from './utils/remote-git';
 import { execFileNoThrow } from './utils/execFile';
 import { captureMessage } from './utils/sentry';
 import { CodexSessionStorage } from './storage/codex-session-storage';
+import { withStoredTranscriptSync } from './storage/parked-transcript-store';
 import { getHistoryManager } from './history-manager';
 import { getContextWindowForAgent } from '../shared/agentConstants';
 import { translationSessionTabs } from '../shared/maestro-lib/translation/session';
@@ -42,6 +43,7 @@ export class ProviderTranslationService extends NativeTranslationService {
 		const host: TranslationServiceHost = {
 			userDataDir: app.getPath('userData'),
 			getSession: session,
+			wholeTab: withStoredTranscriptSync,
 			persist: async (agentId, update) => {
 				const before = session(agentId);
 				const next = update(before) as StoredSession;

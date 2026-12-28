@@ -377,9 +377,11 @@ describe('auto-run command', () => {
 			worktreePath: '/tmp/wt',
 			createPr: true,
 			prTargetBranch: 'main',
+			background: true,
 		});
 
 		expect(sentMessage).toBeDefined();
+		expect(sentMessage!.background).toBe(true);
 		expect(sentMessage!.worktree).toEqual({
 			enabled: true,
 			path: path.resolve('/tmp/wt'),
@@ -418,6 +420,7 @@ describe('auto-run command', () => {
 		});
 
 		expect(sentMessage).toBeDefined();
+		expect(sentMessage).not.toHaveProperty('background');
 		const wt = sentMessage!.worktree as Record<string, unknown>;
 		expect(wt.baseBranch).toBe('rc');
 		expect(wt.branchName).toBe('feature-from-rc');

@@ -13,7 +13,7 @@ import {
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
 import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
-import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 const WizardConversationView = React.lazy(() =>
 	import('../InlineWizard/WizardConversationView').then((m) => ({
 		default: m.WizardConversationView,
@@ -55,6 +55,7 @@ import { useTabStore } from '../../stores/tabStore';
 import { useLayerSnapshot } from '../../contexts/LayerStackContext';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { TypedMark } from '../../../shared/typedWords';
 import {
 	deliverDesignPick,
 	designPickTargets,
@@ -94,24 +95,14 @@ import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
  * without subscribing normal terminal renders to inline wizard context updates.
  */
 function InlineWizardConversationHost({
+	sessionId,
 	tabId,
 	...props
 }: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	sessionId: string;
 	tabId?: string;
 }) {
-	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
-	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
-	const handleToggleCrewCompatible = React.useCallback(() => {
-		setCrewCompatible(!crewCompatible, tabId);
-	}, [crewCompatible, setCrewCompatible, tabId]);
-
-	return (
-		<WizardConversationView
-			{...props}
-			crewCompatible={crewCompatible}
-			onToggleCrewCompatible={handleToggleCrewCompatible}
-		/>
-	);
+	return <WizardConversationView {...props} {...useWizardCrewToggle(sessionId, tabId)} />;
 }
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
@@ -139,6 +130,9 @@ export interface MainPanelContentProps {
 	activeSession: Session;
 	activeTab: AITab | null;
 	theme: Theme;
+	onReviewChanges?: () => void;
+	/** Studio: why the thread stopped, docked where the person types, or above the content without one. */
+	failureNotice?: React.ReactNode;
 
 	// File preview props (from useFilePreviewHandlers)
 	activeFileTabId?: string | null;
@@ -304,7 +298,7 @@ export interface MainPanelContentProps {
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	onInputBlur?: () => void;
 	onOpenPromptComposer?: () => void;
-	onReplayMessage?: (text: string, images?: string[]) => void;
+	onReplayMessage?: (text: string, images?: string[], typed?: TypedMark) => void;
 	onForkConversation?: (logId: string) => void;
 	onSessionRecover?: (opts: {
 		sessionId: string;
@@ -362,6 +356,8 @@ export interface MainPanelContentProps {
 	// Model/Effort quick-change pills
 	currentModel?: string;
 	currentEffort?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
@@ -378,6 +374,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		activeSession,
 		activeTab,
 		theme,
+		onReviewChanges,
+		failureNotice,
 		activeFileTabId,
 		activeFileTab,
 		activeBrowserTabId,
@@ -535,6 +533,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,
@@ -1007,7 +1007,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	}, [refreshFileTree, activeSession.id]);
 	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
 
-	return (
+	const content = (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
 		/* Content wrapper: always-rendered relative container so terminal overlay covers
 		     only the content area. Terminal sessions are mounted here regardless of whether
@@ -1176,6 +1176,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							<React.Suspense fallback={null}>
 								<InlineWizardConversationHost
 									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									sessionId={activeSession.id}
 									tabId={activeSession.activeTabId}
 									theme={theme}
 									conversationHistory={activeTab.wizardState.conversationHistory}
@@ -1203,6 +1204,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								ref={terminalOutputRef}
 								session={activeSession}
 								theme={theme}
+								onReviewChanges={onReviewChanges}
 								fontFamily={chatFontFamily}
 								activeFocus={activeFocus}
 								outputSearchOpen={outputSearchOpen}
@@ -1273,6 +1275,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{shouldShowInputArea && (
 				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
+						failureNotice={failureNotice}
+						onReviewChanges={onReviewChanges}
 						session={activeSession}
 						theme={theme}
 						setInputValue={setInputValue}
@@ -1366,6 +1370,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						// Model/Effort quick-change pills
 						currentModel={currentModel}
 						currentEffort={currentEffort}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
@@ -1549,6 +1555,15 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 				);
 			})}
 		</div>
+	);
+
+	return (
+		<>
+			{/* Without a message box to stand above, it stands above the content, where a browser
+			    tab or a terminal cannot cover it. */}
+			{!(shouldShowInputArea && activeSession.inputMode === 'ai') && failureNotice}
+			{content}
+		</>
 	);
 });
 

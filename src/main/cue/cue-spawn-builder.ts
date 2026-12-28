@@ -76,6 +76,7 @@ import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
+import { cuePolicyPinsAccessOnly } from '../../shared/cue/policy-registry';
 import {
 	isUntrustedExternalTrigger,
 	type CuePermissionMode,
@@ -249,7 +250,8 @@ function savedSubscriptionMatchesExecution(
 
 export function resolveSavedSubscriptionPolicyIdentity(
 	config: CuePolicyIdentityInput,
-	policyService: CuePolicyService
+	policyService: CuePolicyService,
+	policyId: string
 ): {
 	subscriptionName: string;
 	pipelineName?: string;
@@ -310,8 +312,13 @@ export function resolveSavedSubscriptionPolicyIdentity(
 									savedSub.pipeline_name ??
 									config.pipelineName ??
 									config.subscription.pipeline_name,
-								subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
-								configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
+								subscriptionHash: policyService.computePolicySubscriptionHash(policyId, savedSub, {
+									...hashOpts,
+									settings: parsedConfig.settings,
+								}),
+								...(cuePolicyPinsAccessOnly(policyId)
+									? {}
+									: { configHash: policyService.computeConfigHash(parsedConfig, hashOpts) }),
 								savedMismatch: false,
 							};
 						}
@@ -345,7 +352,7 @@ export function resolveSavedSubscriptionPolicyIdentity(
 	return {
 		subscriptionName: rawName,
 		pipelineName: config.pipelineName ?? config.subscription.pipeline_name,
-		subscriptionHash: policyService.computeSubscriptionHash(fallbackSub, hashOpts),
+		subscriptionHash: policyService.computePolicySubscriptionHash(policyId, fallbackSub, hashOpts),
 		savedMismatch,
 	};
 }
@@ -363,6 +370,8 @@ export function resolveSavedSubscriptionPolicyIdentity(
  * - Requesting `permission_mode: 'full'` on an untrusted external trigger
  *   requires an active, verified Tier 3 `cue.critical.unattended-full-access`
  *   waiver (and enterprise ceiling permission); otherwise spawn fails closed.
+ *   The desktop keeps the run and asks once per job; the approval lasts until
+ *   the job's trigger or access changes.
  */
 export async function resolveCueSpawnPermissionMode(
 	config: CueExecutionConfig
@@ -415,8 +424,12 @@ export async function resolveCueSpawnPermissionMode(
 
 	const policySessionId = config.policySessionId ?? config.session.id;
 	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
-	const { subscriptionName, pipelineName, subscriptionHash, configHash, savedMismatch } =
-		resolveSavedSubscriptionPolicyIdentity(config, policyService);
+	const { subscriptionName, pipelineName, subscriptionHash, savedMismatch } =
+		resolveSavedSubscriptionPolicyIdentity(
+			config,
+			policyService,
+			'cue.critical.unattended-full-access'
+		);
 	if (savedMismatch) {
 		return {
 			ok: false,
@@ -431,7 +444,6 @@ export async function resolveCueSpawnPermissionMode(
 		subscriptionName,
 		pipelineName,
 		subscriptionHash,
-		...(configHash ? { configHash } : {}),
 		currentValue: 'full',
 		consumeOnceWaiver: true,
 		runId: config.runId,
@@ -463,7 +475,6 @@ export async function resolveCueSpawnPermissionMode(
 						sessionName: config.session.name,
 						triggerSource: eventType,
 						subscriptionHash,
-						...(configHash ? { configHash } : {}),
 					});
 			const isCrossSession =
 				policySessionId !== config.session.id || policyProjectRoot !== config.projectRoot;
@@ -517,7 +528,6 @@ export async function resolveCueSpawnPermissionMode(
 					},
 					violation,
 					subscriptionHash,
-					...(configHash ? { configHash } : {}),
 					guardKind: 'unattended_full_access',
 				})
 				.catch(() => {

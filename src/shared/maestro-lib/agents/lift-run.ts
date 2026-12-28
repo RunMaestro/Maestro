@@ -35,6 +35,8 @@ import type {
 	MaestroClient,
 } from '../client/types';
 import type { AgentRecord } from '../store/records';
+import { visibleAiTabsOf } from '../store/read-stores';
+import { isTranscriptParked } from '../../parkedTranscript';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
 import type { LiftPlan, LiftPlanSummary } from './lift-plan';
@@ -652,6 +654,16 @@ export async function runLift(
 	}
 	const local = deps.localRefusal?.();
 	if (local) throw local;
+
+	// Only an idle hidden tab parks its transcript, and hidden tabs do not move. One still parked in
+	// sight is loading, or could not load: moving it would hand the host an empty conversation.
+	const unloaded = visibleAiTabsOf(agent).find(isTranscriptParked);
+	if (unloaded) {
+		throw new LiftRunError(
+			'LIFT_TRANSCRIPT_NOT_LOADED',
+			`The transcript of ${unloaded.name ? `"${unloaded.name}"` : `tab ${unloaded.id}`} is not loaded. Open the tab, wait for it to load, then move "${agent.name}" again.`
+		);
+	}
 
 	const peer = peerIdFor(remote, remotes);
 	let hostKeepsHeld = true;

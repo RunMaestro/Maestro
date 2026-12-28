@@ -13,7 +13,8 @@ import { useSettingsStore } from '../../stores/settingsStore';
  * Main Window header, the collapsed Left Bar's hover card): `LOCAL`, `REMOTE` for an SSH agent
  * (with the hover card that says how a hosted agent differs and what to do next), or `HOSTED` for
  * an agent its host runs (moved from here, or added from the host's roster), tinted by the host's
- * connection. Nothing else on screen differs between the three modes.
+ * connection. Nothing else on screen differs between the three modes. Studio's quiet surfaces pass
+ * `omitLocal`: there the default says nothing, and only `REMOTE` and `HOSTED` are drawn.
  *
  * Reads the SSH outage store passively: a down remote turns the chip red and struck through, and
  * nothing else. It never surfaces the outage dialog (`surface()` belongs to the agent-error
@@ -22,12 +23,14 @@ import { useSettingsStore } from '../../stores/settingsStore';
 export const AgentModePill = memo(function AgentModePill({
 	theme,
 	session,
+	omitLocal = false,
 }: {
 	theme: Theme;
 	session: Pick<
 		Session,
 		'id' | 'liftedTo' | 'sessionSshRemoteConfig' | 'sshRemoteId' | 'sshConnectionFailed'
 	>;
+	omitLocal?: boolean;
 }) {
 	const status = useAgentFederationStatus(session);
 	const auto = useAutoFederationAgent(session.id);
@@ -50,7 +53,9 @@ export const AgentModePill = memo(function AgentModePill({
 			/>
 		);
 	}
-	if (status.kind !== 'ssh') return <FederationBadge theme={theme} mode={{ kind: 'local' }} />;
+	if (status.kind !== 'ssh') {
+		return omitLocal ? null : <FederationBadge theme={theme} mode={{ kind: 'local' }} />;
+	}
 	const remoteName = status.peer?.name ?? (remoteId ? remoteNames.get(remoteId) : undefined);
 	return (
 		<FederationBadge

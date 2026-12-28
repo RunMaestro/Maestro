@@ -9,9 +9,15 @@
 
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
-import type { Group } from '../../shared/types';
+import type { AgentEnvVarChange, AgentEnvVarEntry } from '../../shared/agentEnvVarEdit';
+import type { Group, ToolType } from '../../shared/types';
 import type { MediaToolStatus } from '../../shared/plugins/media-tools';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
+import type { ParkableRow } from '../../shared/parkedTranscript';
+import type {
+	ParkTranscriptResult,
+	ParkedTranscriptReadResult,
+} from '../storage/parked-transcript-store';
 
 /**
  * Stored session data for persistence.
@@ -53,6 +59,16 @@ export function createSessionsApi() {
 		getBootstrap: () => ipcRenderer.invoke('sessions:getBootstrap'),
 		getDeferredContent: (sessionId: string, tabId: string | null, includeCommands: boolean) =>
 			ipcRenderer.invoke('sessions:getDeferredContent', sessionId, tabId, includeCommands),
+		/** Write an idle hidden tab's rows to a file of their own; the answer names that file. */
+		parkTranscript: (
+			sessionId: string,
+			tabId: string,
+			rows: ParkableRow[]
+		): Promise<ParkTranscriptResult> =>
+			ipcRenderer.invoke('sessions:parkTranscript', sessionId, tabId, rows),
+		/** The rows a tab's `parkedTranscript` marker names, or why they could not be read. */
+		readParkedTranscript: (parkedTranscript: unknown): Promise<ParkedTranscriptReadResult> =>
+			ipcRenderer.invoke('sessions:readParkedTranscript', parkedTranscript),
 		getFileTabContent: (sessionId: string, tabId: string) =>
 			ipcRenderer.invoke('sessions:getFileTabContent', sessionId, tabId),
 		setAll: (sessions: StoredSession[], baselines?: StoredSession[]) =>
@@ -65,6 +81,19 @@ export function createSessionsApi() {
 		 */
 		setMany: (updates: StoredSession[], removeIds: string[] = [], baselines?: StoredSession[]) =>
 			ipcRenderer.invoke('sessions:setMany', updates, removeIds, baselines),
+		/**
+		 * An agent's env vars without their values, for a client that may not read them.
+		 * `toolType` is the provider the client shows; the host refuses when it has another.
+		 */
+		getEnvVars: (sessionId: string, toolType: ToolType): Promise<AgentEnvVarEntry[]> =>
+			ipcRenderer.invoke('sessions:getEnvVars', sessionId, toolType),
+		/** Change an agent's env vars one by one on the host; resolves to the new list. */
+		editEnvVars: (
+			sessionId: string,
+			toolType: ToolType,
+			changes: AgentEnvVarChange[]
+		): Promise<AgentEnvVarEntry[]> =>
+			ipcRenderer.invoke('sessions:editEnvVars', sessionId, toolType, changes),
 		getActiveSessionId: () => ipcRenderer.invoke('sessions:getActiveSessionId') as Promise<string>,
 		setActiveSessionId: (id: string) => ipcRenderer.invoke('sessions:setActiveSessionId', id),
 		publishTranscript: (patch: SessionTranscriptPatch, requestId?: string) =>

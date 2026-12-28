@@ -1,8 +1,8 @@
 /**
  * Read what one Codex home will do with an agent's Cyber Access setting: the
- * account's model access list (`$CODEX_HOME/models_cache.json`) and the two
+ * account's model access list (`$CODEX_HOME/models_cache.json`) and the
  * config.toml defaults that decide an unset agent's request (`daybreak`,
- * `model`).
+ * `model`, `model_reasoning_effort`).
  *
  * The Codex CLI writes the cache per account, so it must be read from the
  * agent's OWN `CODEX_HOME` (agents set it in their env vars), never assumed to
@@ -49,7 +49,7 @@ export function readCodexAccountAccess(codexHome: string): CodexAccountAccess {
 	return {
 		models: readCodexModelAccess(codexHome),
 		...(config === null
-			? { daybreakDefault: false, defaultModel: null }
+			? { daybreakDefault: false, defaultModel: null, defaultEffort: null }
 			: parseCodexConfigDefaults(config)),
 	};
 }

@@ -107,6 +107,26 @@ describe('useSessionLifecycleSync', () => {
 		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([unsent]);
 	});
 
+	it('keeps a live wizard tab, which the store never holds, when the agent is written', async () => {
+		const chat = createMockAITab({ id: 'chat' });
+		const wizard = createMockAITab({
+			id: 'wiz',
+			wizardState: { isActive: true, mirrored: true } as never,
+		});
+		const baseline = createMockSession({ id: 'shared', aiTabs: [chat] });
+		useSessionStore.setState({
+			sessions: [{ ...baseline, aiTabs: [chat, wizard] }],
+			activeSessionId: 'shared',
+		});
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({ updated: [{ ...baseline, name: 'Renamed' }], baselines: [baseline] });
+		await waitFor(() => expect(useSessionStore.getState().sessions[0].name).toBe('Renamed'));
+		expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+			'chat',
+			'wiz',
+		]);
+	});
+
 	it('adds an agent another client created', async () => {
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'local' })],

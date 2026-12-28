@@ -437,6 +437,33 @@ describe('CuePolicyCriticalModal (Tier 3)', () => {
 		});
 	});
 
+	it('approves full access for one job with one click, and no time limit', async () => {
+		render(
+			<CuePolicyCriticalModal
+				theme={mockTheme}
+				violations={[
+					makeTier3Violation({
+						allowedScopes: ['subscription', 'duration', 'once'],
+						requireConfirmPhrase: false,
+						expectedConfirmPhrase: undefined,
+						requireReason: false,
+						minReasonLength: undefined,
+					}),
+				]}
+				targetLabel="pr-triage"
+				onClose={vi.fn()}
+				webDesktopOverride={false}
+			/>
+		);
+
+		expect(screen.queryByTestId('critical-modal-phrase-input')).not.toBeInTheDocument();
+		fireEvent.click(screen.getByTestId('critical-modal-grant'));
+		await waitFor(() => expect(mockGrantWaiver).toHaveBeenCalledTimes(1));
+		const [request] = mockGrantWaiver.mock.calls[0];
+		expect(request.scope).toBe('subscription');
+		expect(request.durationMs).toBeUndefined();
+	});
+
 	it('renders locked single scope pill when destructive-action only permits once', () => {
 		const destructive = makeTier3Violation({
 			policyId: 'cue.critical.destructive-action',

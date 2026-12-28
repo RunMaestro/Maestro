@@ -1,7 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+
+/** Set: the next file write stops halfway, as on a full disk, after telling this. */
+const halfway = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof fsp>();
+	const writeFile = (async (file, data, options) => {
+		const run = halfway.run;
+		if (!run) return actual.writeFile(file, data, options);
+		halfway.run = undefined;
+		await actual.writeFile(file, String(data).slice(0, 10), options);
+		run();
+		throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+	}) as typeof actual.writeFile;
+	const mocked = { ...actual, writeFile };
+	return { ...mocked, default: mocked };
+});
+
 import { DigestScheduler } from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
 import {
@@ -29,6 +47,10 @@ const entry = {
 	apps: {},
 };
 
+/** The scheduler reports a digest once its file is whole. */
+const digestWritten = (s: DigestScheduler) =>
+	vi.waitFor(() => expect(s.status().last15mFile).not.toBeNull(), { timeout: 8_000 });
+
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-digests-'));
 	config = defaultComputerHistoryConfig();
@@ -48,6 +70,7 @@ function scheduler(consult: ReturnType<typeof vi.fn>, localWriter?: ReturnType<t
 			localWriter
 				? ({ hasModel: () => hasModel, isHeld: async () => held, write: localWriter } as never)
 				: null,
+		exclusive: (fn) => fn(),
 	});
 	s.start();
 	return s;
@@ -213,7 +236,7 @@ describe('DigestScheduler', () => {
 		const s = scheduler(consult);
 		s.onSegmentClosed(entry, T0);
 		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
-		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		await digestWritten(s);
 		const call = (consult.mock.calls[0] as unknown[])[0] as {
 			targetSessionId: string;
 			question: string;
@@ -420,7 +443,7 @@ describe('DigestScheduler', () => {
 		const s = scheduler(consult);
 		s.onSegmentClosed(entry, T0);
 		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
-		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		await digestWritten(s);
 		expect(consult).toHaveBeenCalledTimes(1);
 		const written = fs.readFileSync(out, 'utf-8');
 		expect(written).not.toContain('Zoom Audio Issues');
@@ -437,10 +460,23 @@ describe('DigestScheduler', () => {
 		const s = scheduler(consult);
 		s.onSegmentClosed(entry, T0);
 		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
-		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		await digestWritten(s);
 		const written = fs.readFileSync(out, 'utf-8');
 		expect(written).toContain(`**Thread ${MAX_DIGEST_BULLETS}:**`);
 		expect(written).not.toContain(`**Thread ${MAX_DIGEST_BULLETS + 1}:**`);
+	});
+
+	it('never shows a half-written digest, and leaves none when the write fails', async () => {
+		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1', rollup: true };
+		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+		let shownHalfway: boolean | undefined;
+		halfway.run = () => (shownHalfway = fs.existsSync(out));
+		const s = scheduler(vi.fn(async () => ({ success: true, answer: '- worked on invoices' })));
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().lastError).toContain('ENOSPC'), { timeout: 8_000 });
+		expect(shownHalfway).toBe(false);
+		// A file there counts as a digest that exists: the window would never get one.
+		expect(fs.readdirSync(path.dirname(out))).toEqual([]);
 	});
 
 	it('records a failed consult without writing a file', async () => {
@@ -459,6 +495,8 @@ describe('DigestScheduler', () => {
 			storeDir: dir,
 			getConfig: () => config,
 			getConsult: () => consult,
+			getLocalWriter: () => null,
+			exclusive: (fn) => fn(),
 		});
 		unstarted.onSegmentClosed(entry, T0);
 		const s = scheduler(consult);

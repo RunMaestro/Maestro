@@ -45,6 +45,7 @@ function plainHost() {
 			switches: () => ({}),
 			provider: () => 'claude-code',
 			providerSignature: () => 'same',
+			shareAccount: () => false,
 			onChange: () => undefined,
 			resendHold: () => null,
 		},
@@ -66,6 +67,7 @@ function plainHost() {
 			onCurrentModel: (_agent, _tab, item) => item,
 			begin: () => undefined,
 			send,
+			startedAt: () => undefined,
 			isRunning: async () => false,
 		},
 		compaction: {

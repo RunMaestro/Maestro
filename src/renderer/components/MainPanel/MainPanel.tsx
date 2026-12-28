@@ -23,6 +23,9 @@ import { TabBar } from '../TabBar';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
 import { jumpToAgent } from '../../services/agentNavigation';
+import { signInAfterError } from '../../services/signInPrompt';
+import { resendFailedMessage } from '../../services/failedMessageRetry';
+import { isArchivedConversation } from '../../utils/studioThreads';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
@@ -45,6 +48,7 @@ import {
 	resolveTabRefTitle,
 } from '../../utils/panelLayout';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { lastDefaultModel } from '../../utils/lastDefaultModel';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useTerminalMounting } from '../../hooks/terminal/useTerminalMounting';
 import { useCoworkingBufferResponder } from '../../hooks/coworking/useCoworkingBufferResponder';
@@ -59,7 +63,8 @@ import {
 	focusAiTabInSession,
 	groupFocusFields,
 } from '../../utils/tabHelpers';
-import { useStuckTabSignature, useTabHasActiveOutage } from '../../stores/retryStore';
+import { useStuckTabSignature } from '../../stores/retryStore';
+import { useTabRetrying } from '../../hooks/agent/useTabRetrying';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { MAIN_PANEL_MIN_WIDTH } from '../../utils/sidePanelFit';
 import { getModalActions, selectModalData, useModalStore } from '../../stores/modalStore';
@@ -84,7 +89,9 @@ import { AgentErrorBanner } from './AgentErrorBanner';
 const PianolaDashboard = lazy(() =>
 	import('../PianolaDashboard').then((m) => ({ default: m.PianolaDashboard }))
 );
-import { PianolaDashboardTab } from '../PianolaDashboard/PianolaTabControls';
+const PianolaDashboardTab = lazy(() =>
+	import('../PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaDashboardTab }))
+);
 import { CoworkingApprovalHost } from '../coworking/CoworkingApprovalHost';
 import { CoworkingBackgroundBrowsers } from '../coworking/CoworkingBackgroundBrowsers';
 import { useHostBrowserRelayResponder } from '../../hooks/browser/useHostBrowserRelayResponder';
@@ -267,8 +274,7 @@ export const MainPanel = React.memo(
 		);
 		const showUnreadOnly = useUIStore((s) => s.showUnreadOnly);
 
-		// Pianola workspace: the pinned Chat/Dashboard view toggle and a live count
-		// of agents waiting on the user (badged on the Dashboard tab).
+		// Pianola workspace: the pinned Chat/Dashboard view toggle.
 		const pianolaView = useUIStore((s) => s.pianolaView);
 		const setPianolaView = useUIStore((s) => s.setPianolaView);
 		// Pianola's manager chrome is Encore-gated, and RENDER has to ask the same
@@ -283,26 +289,6 @@ export const MainPanel = React.memo(
 		const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 		const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 		const showPianolaWorkspace = Boolean(activeSession?.isPianola) && Boolean(pianolaEnabled);
-		const pianolaNeedsInputCount = useSessionStore(
-			useCallback(
-				(s) => {
-					if (!showPianolaWorkspace) return 0;
-					let count = 0;
-					for (let i = 0; i < s.sessions.length; i++) {
-						const session = s.sessions[i];
-						if (
-							!session.isPianola &&
-							!session.parentSessionId &&
-							session.state === 'waiting_input'
-						) {
-							count++;
-						}
-					}
-					return count;
-				},
-				[showPianolaWorkspace]
-			)
-		);
 
 		// isCurrentSessionAutoMode: THIS session has active batch run (for all UI indicators)
 		const isCurrentSessionAutoMode = currentSessionBatchState?.isRunning || false;
@@ -447,8 +433,55 @@ export const MainPanel = React.memo(
 		// Get the active tab for header display
 		// Prefer local derivation from the full session (includes live usage/cost).
 		const activeTab = useMemo(() => derivedActiveTab ?? null, [derivedActiveTab]);
+		// Read once per conversation: a thread that has not run yet names the model its
+		// CLI last reported, instead of leaving it open what will run.
+		const inheritedModel = useMemo(() => {
+			if (!studio || !activeTab?.id) return undefined;
+			const { sessions } = useSessionStore.getState();
+			const session = sessions.find((s) => s.id === activeSession?.id);
+			return session && lastDefaultModel(sessions, session);
+		}, [studio, activeSession?.id, activeSession?.toolType, activeTab?.id]);
 		const activeTabError = activeTab?.agentError;
-		const activeTabRetrying = useTabHasActiveOutage(activeSession?.id ?? '', activeTab?.id ?? '');
+		const activeTabRetrying = useTabRetrying(activeSession?.id ?? '', activeTab?.id ?? '');
+		const retryFailedMessage = useCallback(() => {
+			if (activeSession?.id && activeTab?.id) resendFailedMessage(activeSession.id, activeTab.id);
+		}, [activeSession?.id, activeTab?.id]);
+
+		const { onShowAgentErrorModal, onClearAgentError: clearAgentError } = props;
+		// An archived thread is at rest: its error stays in the transcript.
+		const showsFailure = !!activeTabError && !(studio && isArchivedConversation(activeSession));
+		const canSignIn = studio && activeTabError?.type === 'auth_expired';
+		const failureNotice = useMemo(
+			() =>
+				showsFailure && activeTabError ? (
+					<AgentErrorBanner
+						error={activeTabError}
+						theme={theme}
+						retrying={activeTabRetrying}
+						onShowDetails={onShowAgentErrorModal ? () => onShowAgentErrorModal() : undefined}
+						onClear={clearAgentError}
+						onRetry={studio && !activeTabRetrying ? retryFailedMessage : undefined}
+						onSignIn={
+							canSignIn && activeSession?.id && activeTab?.id
+								? () => signInAfterError(activeSession.id, activeTab.id)
+								: undefined
+						}
+					/>
+				) : null,
+			[
+				showsFailure,
+				activeTabError,
+				theme,
+				activeTabRetrying,
+				onShowAgentErrorModal,
+				clearAgentError,
+				studio,
+				retryFailedMessage,
+				canSignIn,
+				activeSession?.id,
+				activeTab?.id,
+			]
+		);
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -1394,12 +1427,13 @@ export const MainPanel = React.memo(
 						colorBlindMode={colorBlindMode}
 						sshRemoteId={filePreviewSshRemoteId}
 						leadingSlot={
-							<PianolaDashboardTab
-								theme={theme}
-								active={pianolaView === 'dashboard'}
-								needsInputCount={pianolaNeedsInputCount}
-								onClick={() => setPianolaView('dashboard')}
-							/>
+							<Suspense fallback={null}>
+								<PianolaDashboardTab
+									theme={theme}
+									active={pianolaView === 'dashboard'}
+									onClick={() => setPianolaView('dashboard')}
+								/>
+							</Suspense>
 						}
 					/>
 				) : null
@@ -1562,35 +1596,21 @@ export const MainPanel = React.memo(
 								<Suspense fallback={null}>
 									<PianolaDashboard
 										theme={theme}
-										onJumpToAgent={(sessionId, tabId) => {
-											if (tabId) jumpToAgent(sessionId, { tabId });
-											else setActiveSessionId(sessionId);
-										}}
+										onJumpToAgent={(sessionId, tabId) => jumpToAgent(sessionId, { tabId })}
 									/>
 								</Suspense>
 							</ErrorBoundary>
 						) : (
 							<>
-								{/* Agent Error Banner */}
-								{activeTabError && (
-									<AgentErrorBanner
-										error={activeTabError}
-										theme={theme}
-										retrying={activeTabRetrying}
-										onShowDetails={
-											props.onShowAgentErrorModal
-												? () => props.onShowAgentErrorModal?.()
-												: undefined
-										}
-										onClear={props.onClearAgentError}
-									/>
-								)}
+								{!studio && failureNotice}
 
 								{/* Content area */}
 								<MainPanelContent
 									activeSession={activeSession}
 									activeTab={activeTab}
 									theme={theme}
+									onReviewChanges={handleViewGitDiff}
+									failureNotice={studio ? failureNotice : undefined}
 									activeFileTabId={activeFileTabId}
 									activeFileTab={activeFileTab}
 									activeBrowserTabId={activeBrowserTabId}
@@ -1751,6 +1771,8 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
+									cliDefaultModel={pillCodexAccess?.defaultModel ?? inheritedModel}
+									cliDefaultEffort={pillCodexAccess?.defaultEffort ?? undefined}
 									// With the switch on screen every model is listed: it says what
 									// picking one does, so nothing needs hiding.
 									availableModels={pillDaybreak?.models ?? pillModels}

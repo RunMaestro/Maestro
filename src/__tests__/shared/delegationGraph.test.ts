@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { describeParkedRows, PARKED_TRANSCRIPT_VERSION } from '../../shared/parkedTranscript';
 
 import {
 	agentsOffGraph,
@@ -980,6 +981,27 @@ describe('aggregateDelegationTraffic', () => {
 		);
 
 		expect(traffic.get('a->b')).toEqual({ consults: 0, delegations: 2 });
+	});
+
+	it('counts the hand-offs a parked tab keeps on its marker', () => {
+		const rows = [
+			{ id: '1', ...pill('dispatch', 'b', recent) },
+			{ id: '2', ...pill('dispatch', 'a', recent) },
+		];
+		const parkedTranscript = {
+			v: PARKED_TRANSCRIPT_VERSION,
+			file: 'a/t.json',
+			sha256: 'a'.repeat(64),
+			bytes: 10,
+			parkedAt: recent,
+			...describeParkedRows(rows),
+		};
+		const traffic = aggregateDelegationTraffic(
+			[{ id: 'a', aiTabs: [{ logs: [], parkedTranscript }] }],
+			NOW
+		);
+
+		expect([...traffic]).toEqual([['a->b', { consults: 0, delegations: 1 }]]);
 	});
 
 	it('ignores self traffic, entries without a time, and tabs or logs of the wrong shape', () => {

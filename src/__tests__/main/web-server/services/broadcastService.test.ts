@@ -646,6 +646,40 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		]);
 	});
 
+	it('sends thinking_chunk only to typed clients subscribed to that agent, live and on replay (#2461)', () => {
+		const subscribed = createMockClient('subscribed', { subscribedSessionId: 'session-a' });
+		const other = createMockClient('other', { subscribedSessionId: 'session-b' });
+		const unsubscribed = createMockClient('unsubscribed');
+		const bridge = {
+			...createMockClient('bridge', { subscribedSessionId: 'session-a' }),
+			bridgeClient: true,
+		};
+		for (const client of [subscribed, other, unsubscribed, bridge]) clients.set(client.id, client);
+
+		service.broadcastThinkingChunk('session-a', 'tab-1', 'reasoning');
+		service.broadcastThinkingChunk('session-a', 'tab-1', 'partial answer', true);
+
+		const frames = (subscribed.socket.send as any).mock.calls.map((call: any[]) =>
+			JSON.parse(call[0])
+		);
+		expect(frames).toEqual([
+			{
+				type: 'thinking_chunk',
+				sessionId: 'session-a',
+				tabId: 'tab-1',
+				data: 'reasoning',
+				timestamp: expect.any(Number),
+				seq: 1,
+			},
+			expect.objectContaining({ data: 'partial answer', answer: true, seq: 2 }),
+		]);
+		for (const client of [other, unsubscribed, bridge]) {
+			expect(client.socket.send).not.toHaveBeenCalled();
+		}
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, 'session-a')).toHaveLength(2);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, 'session-b')).toEqual([]);
+	});
+
 	// Parity M26: `queue_changed` (images inlined) went to every web client, a phone over the
 	// tunnel included, and into every browser's replay, though only a CLI-secret client reads it.
 	it('sends a CLI-only frame to the clients the CLI secret admitted, live and on replay (M26)', () => {
@@ -666,6 +700,63 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 			'everyone',
 			'queue_changed',
 		]);
+	});
+
+	it('sends a typed-subscriber frame to that session alone, never to a CLI, Federation or bridge client, live and on replay (#2462)', () => {
+		const subscribedSessionId = 'session-a';
+		const phone = createMockClient('phone', { subscribedSessionId });
+		const silent = [
+			createMockClient('dashboard'),
+			createMockClient('other', { subscribedSessionId: 'session-b' }),
+			{ ...createMockClient('cli', { subscribedSessionId }), cliAuthenticated: true },
+			{ ...createMockClient('peer', { subscribedSessionId }), federationPeer: true },
+			{ ...createMockClient('bridge', { subscribedSessionId }), bridgeClient: true },
+		];
+		clients.set('phone', phone);
+		silent.forEach((client, index) => clients.set(`silent-${index}`, client));
+		service.broadcastToTypedSubscribers('session-a', { type: 'queue_changed' });
+
+		expect(phone.socket.send).toHaveBeenCalledTimes(1);
+		for (const client of silent) expect(client.socket.send).not.toHaveBeenCalled();
+		const epoch = service.bridgeEpoch;
+		expect(service.resumeBridgeClient(epoch, 0, 'session-a')).toHaveLength(1);
+		expect(service.resumeBridgeClient(epoch, 0, 'session-b')).toEqual([]);
+		expect(service.resumeBridgeClient(epoch, 0, 'session-a', true)).toEqual([]);
+	});
+
+	describe('broadcastStoredTabs (#2462, CodeRabbit on #2470)', () => {
+		const rows = () => [{ id: 'session-a', aiTabs: [], activeTabId: 't1' }];
+
+		it('reaches every client but a web-desktop window, live and on replay', () => {
+			const phone = createMockClient('phone', { subscribedSessionId: 'session-a' });
+			const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+			const bridge = { ...createMockClient('bridge'), bridgeClient: true };
+			for (const client of [phone, cli, bridge]) clients.set(client.id, client);
+			service.broadcastStoredTabs(rows);
+
+			for (const client of [phone, cli]) {
+				expect(vi.mocked(client.socket.send).mock.calls).toEqual([
+					[expect.stringContaining('"type":"tabs_changed"')],
+				]);
+			}
+			expect(bridge.socket.send).not.toHaveBeenCalled();
+			const epoch = service.bridgeEpoch;
+			expect(service.resumeBridgeClient(epoch, 0, 'session-a')).toHaveLength(1);
+			expect(service.resumeBridgeClient(epoch, 0, undefined, false, false, true)).toEqual([]);
+		});
+
+		it('refuses the resume of a phone that missed a change while only a web-desktop window was open', () => {
+			clients.set('bridge', { ...createMockClient('bridge'), bridgeClient: true });
+			const lastSeq = service.getBridgeSeq();
+			const read = vi.fn(rows);
+			service.broadcastStoredTabs(read);
+
+			expect(read).not.toHaveBeenCalled();
+			const epoch = service.bridgeEpoch;
+			expect(service.resumeBridgeClient(epoch, lastSeq, 'session-a')).toBeNull();
+			// The window has the change from `sessions:lifecycleSync`, so its own resume still holds.
+			expect(service.resumeBridgeClient(epoch, lastSeq, undefined, false, false, true)).toEqual([]);
+		});
 	});
 
 	// Parity M28: a client that reads queue changes gets the change frame, any other CLI client the

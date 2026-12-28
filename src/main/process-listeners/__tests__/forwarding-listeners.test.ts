@@ -27,6 +27,8 @@ describe('Forwarding Listeners', () => {
 			patterns: {
 				REGEX_AI_SUFFIX: /-ai-.+$/,
 				REGEX_AI_TAB_ID: /-ai-(.+?)(?:-fp-\d+)?$/,
+				REGEX_BATCH_SESSION: /-batch-\d+$/,
+				REGEX_SYNOPSIS_SESSION: /-synopsis-\d+$/,
 			},
 		};
 
@@ -177,6 +179,49 @@ describe('Forwarding Listeners', () => {
 		exitHandler?.(testSessionId, 0);
 
 		expect(mockSafeSend).toHaveBeenCalledWith('process:thinking-chunk', testSessionId, 'final-bit');
+	});
+
+	it('broadcasts the same coalesced chunks to typed web clients, keeping answer text apart (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-ai-tab-1', 'think');
+		handler?.('sess-1-ai-tab-1', 'ing');
+		handler?.('sess-1-ai-tab-1', 'Hello', true);
+		vi.advanceTimersByTime(50);
+
+		expect(broadcastThinkingChunk.mock.calls).toEqual([
+			['sess-1', 'tab-1', 'thinking', false],
+			['sess-1', 'tab-1', 'Hello', true],
+		]);
+	});
+
+	it('does not broadcast the thinking of Auto Run and synopsis turns (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => true, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		const handler = eventHandlers.get('thinking-chunk');
+		handler?.('sess-1-batch-1700000000000', 'thinking');
+		handler?.('sess-1-synopsis-1700000000000', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(2);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
+	});
+
+	it('does not broadcast thinking when only bridge clients are connected (#2461)', () => {
+		const broadcastThinkingChunk = vi.fn();
+		mockDeps.getWebServer = () => ({ hasNonBridgeClients: () => false, broadcastThinkingChunk });
+		setupForwardingListeners(mockProcessManager, mockDeps);
+
+		eventHandlers.get('thinking-chunk')?.('sess-1-ai-tab-1', 'thinking');
+		vi.advanceTimersByTime(50);
+
+		expect(mockSafeSend).toHaveBeenCalledTimes(1);
+		expect(broadcastThinkingChunk).not.toHaveBeenCalled();
 	});
 
 	it('should ignore empty thinking-chunk content', () => {

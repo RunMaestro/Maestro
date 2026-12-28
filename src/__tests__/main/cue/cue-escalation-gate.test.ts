@@ -68,7 +68,10 @@ import {
 import { createCueEvent } from '../../../main/cue/cue-types';
 import { CueEngine } from '../../../main/cue/cue-engine';
 import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
-import { createCueGuardedEmitter } from '../../../main/cue/triggers/cue-guarded-emit';
+import {
+	createCueGuardedEmitter,
+	isFinalEmitOutcome,
+} from '../../../main/cue/triggers/cue-guarded-emit';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
 import type { SessionState } from '../../../main/cue/cue-session-state';
 import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
@@ -652,10 +655,9 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		});
 
 		const tier3Input = buildSampleParkInput({
-			policyId: 'cue.critical.unattended-full-access',
+			policyId: 'cue.critical.destructive-action',
 			tier: 3,
 			subscriptionName: 'pr-triage',
-			guardKind: 'unattended_full_access',
 		});
 
 		const parkedA = await gate.parkEscalation(tier3Input);
@@ -667,7 +669,7 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 				scope: 'once',
 				actorSurface: 'web-desktop',
 				reason: 'Attempt from browser',
-				confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+				confirmPhrase: 'ALLOW DESTRUCTIVE pr-triage',
 			})
 		).rejects.toMatchObject({ code: 'CUE_REMOTE_ACTOR_FORBIDDEN' });
 
@@ -679,7 +681,7 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 				scope: 'once',
 				actorSurface: 'desktop-ui',
 				reason: 'short',
-				confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+				confirmPhrase: 'ALLOW DESTRUCTIVE pr-triage',
 			})
 		).rejects.toMatchObject({ code: 'CUE_WAIVER_INVALID' });
 
@@ -703,7 +705,7 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 			scope: 'once',
 			actorSurface: 'desktop-ui',
 			reason: 'Trusted internal repository triage',
-			confirmPhrase: 'ALLOW FULL ACCESS pr-triage',
+			confirmPhrase: 'ALLOW DESTRUCTIVE pr-triage',
 		});
 		expect(approved.status).toBe('approved');
 
@@ -718,6 +720,54 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		expect(aborted.status).toBe('aborted');
 		expect(aborted.policyReceiptId).toBeTruthy();
 		expect(getPendingEscalation(parkedB.escalation.escalationId)?.status).toBe('aborted');
+	});
+
+	it('starts every waiting run of a job once that job is approved, and asks again only for changed access', async () => {
+		const approvedQueued: string[] = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onApprovedQueued: (info) => approvedQueued.push(info.escalationId),
+		});
+		const park = async (prompt: string, subscriptionHash: string) =>
+			(
+				await gate.parkEscalation(
+					buildSampleParkInput({
+						policyId: 'cue.critical.unattended-full-access',
+						tier: 3,
+						subscriptionName: 'pr-triage',
+						event: createCueEvent('github.pull_request', 'pr-triage', { number: 7 }),
+						subscriptionHash,
+						guardKind: 'unattended_full_access',
+						dispatchContext: {
+							prompt,
+							projectRoot: tempDir,
+							guardKind: 'unattended_full_access',
+						},
+					})
+				)
+			).escalation;
+		const first = await park('Run 1', 'sha256:access-a');
+		const second = await park('Run 2', 'sha256:access-a');
+		const changed = await park('Run 3', 'sha256:access-b');
+
+		// One click: no phrase, no reason, no time limit.
+		const approved = await gate.approveEscalation({
+			escalationId: second.escalationId,
+			correlationToken: second.correlationToken,
+			scope: 'subscription',
+			actorSurface: 'desktop-ui',
+		});
+
+		expect(approved.status).toBe('approved');
+		expect((await policyService.getLedgerWaiver(approved.waiverId!))?.expiresAt).toBeNull();
+		expect((await gate.listPending()).map((e) => e.escalationId)).toEqual([changed.escalationId]);
+		expect(
+			getQueuedEvents('session-1')
+				.map((row) => row.prompt)
+				.sort()
+		).toEqual(['Run 1', 'Run 2']);
+		expect([...approvedQueued].sort()).toEqual([first.escalationId, second.escalationId].sort());
 	});
 
 	it('fails closed immediately on standalone headless hosts and emits structured --notify-webhook metadata', async () => {
@@ -781,69 +831,80 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		expect(JSON.stringify(body)).not.toContain('SUPER_SECRET_PROMPT_DO_NOT_LEAK');
 	});
 
-	it('routes SusFactor escalate fail-mode through CueEscalationGate and returns CueEmitOutcome="escalated"', async () => {
-		const gate = new CueEscalationGate({
-			policyService,
-			headless: false,
-			now: () => clockMs,
+	describe('a delivery SusFactor gives no verdict on', () => {
+		async function emitWithoutVerdict(
+			gate: CueEscalationGate,
+			eventType: 'webhook.received' | 'github.pull_request'
+		) {
+			setDesktopCuePolicyService(policyService);
+			setActiveCueEscalationGate(gate);
+			const registry = createCueSessionRegistry();
+			registry.register('session-sf', {
+				config: { subscriptions: [], settings: { susfactor_enabled: true } },
+			} as unknown as SessionState);
+			const ctx: CueTriggerSourceContext = {
+				session: {
+					id: 'session-sf',
+					name: 'TriageBot',
+					toolType: 'claude-code',
+					projectRoot: tempDir,
+				},
+				subscription: { name: 'pr-hook', event: eventType, enabled: true, prompt: 'Review PR' },
+				registry,
+				enabled: () => true,
+				emit: vi.fn(),
+				onLog: vi.fn(),
+			};
+			const onOutcome = vi.fn();
+			const outcome = await createCueGuardedEmitter(ctx).emit(
+				createCueEvent(eventType, 'pr-hook', { body: { text: 'hello' } }),
+				{
+					label: eventType,
+					scorableText: 'hello suspicious?',
+					guard: async (params) => {
+						params.onEscalate?.({
+							sessionId: params.sessionId,
+							subscriptionId: params.subscriptionId,
+							subscriptionName: params.subscriptionName,
+							event: params.event,
+							itemRef: 'owner/repo#99',
+							contentHash: 'deadbeef'.repeat(8),
+							reason: 'api-error',
+							detail: '0DIN unreachable',
+						});
+						return false;
+					},
+					onOutcome,
+				}
+			);
+			expect(ctx.emit).not.toHaveBeenCalled();
+			expect(onOutcome).toHaveBeenCalledWith(outcome);
+			return outcome;
+		}
+
+		it('waits for the user when it came by webhook, because nobody sends it again', async () => {
+			const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+			expect(await emitWithoutVerdict(gate, 'webhook.received')).toBe('escalated');
+
+			const pending = await gate.listPending();
+			expect(pending).toHaveLength(1);
+			expect(pending[0].policyId).toBe('cue.risk.susfactor-bypass');
+			expect(pending[0].subscriptionName).toBe('pr-hook');
 		});
-		setDesktopCuePolicyService(policyService);
-		setActiveCueEscalationGate(gate);
 
-		const registry = createCueSessionRegistry();
-		registry.register('session-sf', {
-			config: { subscriptions: [], settings: { susfactor_enabled: true } },
-		} as unknown as SessionState);
-		const ctx: CueTriggerSourceContext = {
-			session: {
-				id: 'session-sf',
-				name: 'TriageBot',
-				toolType: 'claude-code',
-				projectRoot: tempDir,
-			},
-			subscription: {
-				name: 'pr-hook',
-				event: 'webhook.received',
-				enabled: true,
-				prompt: 'Review PR',
-			},
-			registry,
-			enabled: () => true,
-			emit: vi.fn(),
-			onLog: vi.fn(),
-		};
-
-		const emitter = createCueGuardedEmitter(ctx);
-		const event = createCueEvent('webhook.received', 'pr-hook', { body: { text: 'hello' } });
-		const onOutcome = vi.fn();
-
-		const outcome = await emitter.emit(event, {
-			label: 'webhook.received',
-			scorableText: 'hello suspicious?',
-			guard: async (params) => {
-				params.onEscalate?.({
-					sessionId: params.sessionId,
-					subscriptionId: params.subscriptionId,
-					subscriptionName: params.subscriptionName,
-					event: params.event,
-					itemRef: 'owner/repo#99',
-					contentHash: 'deadbeef'.repeat(8),
-					reason: 'api-error',
-					detail: '0DIN unreachable',
-				});
-				return false;
-			},
-			onOutcome,
+		it('is scored again by the poller when it came from GitHub, and asks nothing', async () => {
+			const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+			const outcome = await emitWithoutVerdict(gate, 'github.pull_request');
+			expect(outcome).toBe('retry-later');
+			// Not final: the item is not recorded as handled, so the next poll finds it.
+			expect(isFinalEmitOutcome(outcome)).toBe(false);
+			expect(await gate.listPending()).toEqual([]);
 		});
 
-		expect(outcome).toBe('escalated');
-		expect(onOutcome).toHaveBeenCalledWith('escalated');
-		expect(ctx.emit).not.toHaveBeenCalled();
-
-		const pending = await gate.listPending();
-		expect(pending).toHaveLength(1);
-		expect(pending[0].policyId).toBe('cue.risk.susfactor-bypass');
-		expect(pending[0].subscriptionName).toBe('pr-hook');
+		it('is blocked at once on a headless host, GitHub items included', async () => {
+			const gate = new CueEscalationGate({ policyService, headless: true, now: () => clockMs });
+			expect(await emitWithoutVerdict(gate, 'github.pull_request')).toBe('blocked');
+		});
 	});
 
 	it('durably persists >4s slow webhook scoring in cue_webhook_pending_scores + cue_webhook_deliveries BEFORE 202 Accepted and replays on restart', async () => {
@@ -2087,8 +2148,6 @@ subscriptions:
 			correlationToken: pending[0].correlationToken,
 			scope: 'once',
 			actorSurface: 'desktop-ui',
-			reason: 'Approve fan-out full access for trusted webhook',
-			confirmPhrase: 'ALLOW FULL ACCESS fanout-full-access',
 		});
 
 		expect(approved.ok).toBe(true);

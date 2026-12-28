@@ -47,6 +47,7 @@ import {
 	outageCauseOf,
 	type CompactionPillRef,
 	type HostSettle,
+	type OutageCause,
 	type OutageRecord,
 	type OutageStatus,
 	type RetryEntry,
@@ -104,6 +105,8 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		provider(sessionId: string, tabId: string, item?: Item): ToolType | undefined;
 		/** Changes when another provider, model or effort would answer. A waiting retry then goes now. */
 		providerSignature(sessionId: string, tabId: string, item?: Item): string;
+		/** Whether both agents sign in to their provider with the same account. */
+		shareAccount(sessionId: string, otherId: string): boolean;
 		/** Hear about every change to an agent. Undefined when the host cannot tell. */
 		onChange(listener: () => void): (() => void) | undefined;
 		/** Why nothing may be sent to the agent now: never again, or not for `waitMs`. */
@@ -146,6 +149,8 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		): ResendBlockedReason | undefined;
 		/** Send it. False when nothing went out. */
 		send(sessionId: string, item: Item, deps: Deps, isCancelled: () => boolean): Promise<boolean>;
+		/** When the tab's running turn began, or undefined when none runs. */
+		startedAt(sessionId: string, tabId: string): number | undefined;
 		isRunning(sessionId: string, tabId: string): Promise<boolean>;
 	};
 	compaction: {
@@ -1216,18 +1221,69 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		sessionIds: ReadonlySet<string>,
 		except?: (sessionId: string, tabId: string) => boolean
 	): number {
-		if (sessionIds.size === 0) return 0;
+		const fired = fireScheduledRetries(
+			'connection',
+			(entry) => sessionIds.has(entry.sessionId) && !except?.(entry.sessionId, entry.tabId)
+		);
+		if (fired > 0) host.log.info('[retry] Link is back; retrying now', undefined, { fired });
+		return fired;
+	}
+
+	/** Fire every `'scheduled'` retry whose outage has `cause` and that `matches`. Returns how many. */
+	function fireScheduledRetries(cause: OutageCause, matches: (entry: Entry) => boolean): number {
 		const { retries, outages } = host.records.read();
 		let fired = 0;
 		for (const entry of Object.values(retries)) {
-			if (!sessionIds.has(entry.sessionId) || entry.status !== 'scheduled') continue;
-			if (outages[entry.outageId]?.cause !== 'connection') continue;
-			if (except?.(entry.sessionId, entry.tabId)) continue;
+			if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
+			if (!matches(entry)) continue;
 			retryNow(entry.sessionId, entry.tabId);
 			fired += 1;
 		}
-		if (fired > 0) host.log.info('[retry] Link is back; retrying now', undefined, { fired });
 		return fired;
+	}
+
+	/**
+	 * Fire every `'scheduled'` startup-failure retry on `sessionIds` now that their account signed in.
+	 * An ended login that maestro-p cannot name fails as a startup timeout, so its message would
+	 * otherwise wait out a backoff of up to 30 minutes after the login that fixed it.
+	 */
+	function retryStartupOutagesNow(sessionIds: ReadonlySet<string>): number {
+		const fired = fireScheduledRetries('startup', (entry) => sessionIds.has(entry.sessionId));
+		if (fired > 0) host.log.info('[retry] Signed in; retrying now', undefined, { fired });
+		return fired;
+	}
+
+	/** Outages a working turn already fired early: one that fails again keeps to its backoff. */
+	const firedByWorkingTurn = new Set<string>();
+
+	/**
+	 * A turn on `sessionId` is producing output, so its account can start turns again: fire the
+	 * startup-failure retries that wait on the same account. This is how a sign-in made outside
+	 * Maestro's dialog (a terminal, another computer) reaches them. The turn must have begun after the
+	 * outage did, because one already running when the login ended proves nothing.
+	 */
+	function retryStartupOutagesProvenOver(sessionId: string, tabId: string): void {
+		const { retries, outages } = host.records.read();
+		const waiting = Object.values(retries).some(
+			(entry) =>
+				entry.status === 'scheduled' &&
+				outages[entry.outageId]?.cause === 'startup' &&
+				!firedByWorkingTurn.has(entry.outageId)
+		);
+		if (!waiting) return;
+		const turnStartedAt = host.turns.startedAt(sessionId, tabId);
+		if (!turnStartedAt) return;
+		const fired = fireScheduledRetries('startup', (entry) => {
+			if (firedByWorkingTurn.has(entry.outageId) || turnStartedAt <= entry.startedAt) return false;
+			if (!host.agents.shareAccount(sessionId, entry.sessionId)) return false;
+			firedByWorkingTurn.add(entry.outageId);
+			return true;
+		});
+		if (fired > 0) {
+			host.log.info('[retry] Another turn on the account works; retrying now', undefined, {
+				fired,
+			});
+		}
 	}
 
 	/** End whatever automatic recovery one tab has pending (turn repair or outage retry). */
@@ -1319,7 +1375,10 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		if (!getRetry(key)) settleAskedAgain(key, 'side-stepped');
 	}
 
-	/** Mark an `'in-flight'` retry recovered immediately when model output or tool calls arrive. */
+	/**
+	 * Model output or a tool call arrived on this tab: mark its `'in-flight'` retry recovered, and let
+	 * the retries that wait on the same account go.
+	 */
 	function noteRetryProgress(sessionId: string, tabId: string): void {
 		const key = keyFor(sessionId, tabId);
 		// Output ends the outage, but is no answer yet: a re-asked refusal waits for the turn's end.
@@ -1327,6 +1386,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		refusalsAskedAgain.delete(key);
 		recoverInFlightRetry(sessionId, tabId, 'Resend is producing output; outage recovered');
 		if (askedAgain) refusalsAskedAgain.set(key, askedAgain);
+		retryStartupOutagesProvenOver(sessionId, tabId);
 	}
 
 	/**
@@ -1418,6 +1478,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		isAwaitingContextCompaction,
 		retryNow,
 		retryConnectionOutagesNow,
+		retryStartupOutagesNow,
 		cancelRecoveryForTab,
 		cancelRetry,
 		stopRetriesForAgent,

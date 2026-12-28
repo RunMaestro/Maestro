@@ -802,6 +802,20 @@ export function aiTabPassesUnreadFilter(
 }
 
 /**
+ * The one state a tab LIST row shows for an AI tab. Running wins over unread
+ * (the reply is still arriving, the same rule the tab strip follows), and unread
+ * wins over active, so a tab the user marked unread shows it even while open.
+ */
+export function aiTabRowStatus(
+	tab: Pick<AITab, 'state' | 'hasUnread'>,
+	isActive: boolean
+): 'busy' | 'unread' | 'active' | null {
+	if (tab.state === 'busy') return 'busy';
+	if (tab.hasUnread) return 'unread';
+	return isActive ? 'active' : null;
+}
+
+/**
  * True when any AI tab tiled into `group` passes the unread filter. Walks the
  * group's layout leaves and applies {@link aiTabPassesUnreadFilter} to each AI
  * member (non-AI panes have no unread state and never keep the group visible). Used
@@ -1130,6 +1144,7 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			// back out again - the prompt never reached a model, and leaving the
 			// card behind makes the re-dispatch look like the user sent it twice.
 			queuedItemId: item.id,
+			...(item.typed && { typed: item.typed }),
 			...(item.forceParallel && { forceParallel: true }),
 			...(item.autoDrive && { autoDrive: true }),
 			...(item.readOnlyMode && { readOnly: true }),
@@ -1836,6 +1851,15 @@ export function restoreOrphanedTab(
 }
 
 /**
+ * A closed tab brought back under `id`. A turn belongs to its tab's id, so under a
+ * new one none can be running: a tab closed mid-turn comes back idle, or it would
+ * stay busy for good and refuse every message.
+ */
+function restoreTabAs(tab: AITab, id: string): AITab {
+	return id === tab.id ? tab : { ...tab, id, state: 'idle', thinkingStartTime: undefined };
+}
+
+/**
  * Result of reopening a closed tab.
  */
 export interface ReopenTabResult {
@@ -1929,10 +1953,7 @@ export function reopenClosedTab(session: Session): ReopenTabResult | null {
 
 	// No duplicate - restore the tab
 	// Generate a new ID to avoid any ID conflicts
-	const restoredTab: AITab = {
-		...tabToRestore,
-		id: generateId(),
-	};
+	const restoredTab = restoreTabAs(tabToRestore, generateId());
 
 	// Insert at original index if possible, otherwise append
 	const insertIndex = Math.min(closedTabEntry.index, session.aiTabs.length);
@@ -2308,10 +2329,7 @@ function restoreClosedAiTab(
 	}
 
 	// No duplicate - restore the tab
-	const restoredTab: AITab = {
-		...tabToRestore,
-		id: restoredTabId ?? generateId(),
-	};
+	const restoredTab = restoreTabAs(tabToRestore, restoredTabId ?? generateId());
 
 	const placed = insertAiTabAtUnifiedIndex(session, restoredTab, unifiedIndex);
 

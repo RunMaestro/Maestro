@@ -26,3 +26,7 @@ ios-client/
 # Internal research ledgers for the token proxy, not user documentation and not
 # in the navigation. They hold local working paths that must not publish.
 research/
+
+# The local, SSH and hosted parity record, kept for developers. Not in the navigation, and its
+# notes quote placeholders such as `<host>`.
+parity/

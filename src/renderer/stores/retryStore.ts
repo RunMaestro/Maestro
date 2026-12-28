@@ -31,7 +31,6 @@ import {
 	excerptForNotice,
 } from '../../shared/maestro-lib/resilience/retry-engine';
 import type { QueueRetryHolds } from '../utils/queueHolds';
-import { agentRetryWallTabId } from '../utils/queueHolds';
 import { agentCommandScope } from '../utils/agentCommands';
 import {
 	captureQueuedTurnSettings,
@@ -72,7 +71,7 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from './sessionStore';
-import { noteBlockedTabDispatched } from './authOutageStore';
+import { noteBlockedTabDispatched, sharesProviderAccount } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type {
@@ -308,6 +307,10 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 		switches: (sessionId) => getSessionById(sessionId),
 		provider: providerOf,
 		providerSignature,
+		shareAccount: (sessionId, otherId) => {
+			const [session, other] = [getSessionById(sessionId), getSessionById(otherId)];
+			return !!session && !!other && sharesProviderAccount(session, other);
+		},
 		onChange: (listener) =>
 			typeof useSessionStore.subscribe === 'function'
 				? useSessionStore.subscribe(listener)
@@ -354,6 +357,7 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 		},
 		send: (sessionId, item, deps, isCancelled) =>
 			useAgentStore.getState().processQueuedItem(sessionId, item, { ...deps, isCancelled }),
+		startedAt: (sessionId, tabId) => getSessionAiTab(sessionId, tabId)?.thinkingStartTime,
 		isRunning: async (sessionId, tabId) =>
 			(await window.maestro.process.getActiveProcesses()).some(
 				(p) => p.sessionId === `${sessionId}-ai-${tabId}`
@@ -433,6 +437,7 @@ export const {
 	isAwaitingContextCompaction,
 	retryNow,
 	retryConnectionOutagesNow,
+	retryStartupOutagesNow,
 	cancelRecoveryForTab,
 	cancelRetry,
 	stopRetriesForAgent,
@@ -453,11 +458,6 @@ export function queueRetryHolds(
 	state: RetryStoreState = useRetryStore.getState()
 ): QueueRetryHolds {
 	return holdsOf(sessionId, state);
-}
-
-/** The tab whose pending provider-wall retry holds this agent's whole queue, if any. */
-export function useAgentRetryWallTabId(sessionId: string): string | undefined {
-	return useRetryStore((s) => agentRetryWallTabId(queueRetryHolds(sessionId, s)));
 }
 
 /** Live status of this tab's retry, or `undefined` when nothing is pending. */

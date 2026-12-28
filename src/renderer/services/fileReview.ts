@@ -60,6 +60,7 @@ export function deliverFileReview({
 	mode,
 	background,
 	targetTab = NEW_AI_TAB,
+	byPerson,
 }: {
 	sessionId: string;
 	key: string;
@@ -76,6 +77,7 @@ export function deliverFileReview({
 		mode,
 		background,
 		targetTab,
+		byPerson,
 	});
 }
 

@@ -35,7 +35,8 @@ function extractToolPhase(state: unknown): string | undefined {
 /**
  * Sets up simple forwarding listeners that pass events directly to renderer.
  * These are lightweight handlers that don't require any processing logic.
- * Also broadcasts tool-execution events to web clients for UX parity.
+ * Also broadcasts thinking chunks and tool-execution events to typed (non-bridge)
+ * web clients for UX parity.
  */
 export function setupForwardingListeners(
 	processManager: ProcessManager,
@@ -45,7 +46,27 @@ export function setupForwardingListeners(
 	>
 ): void {
 	const { safeSend, getWebServer, patterns, emitPluginEvent } = deps;
-	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID } = patterns;
+	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID, REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } =
+		patterns;
+
+	/** The web server when a typed (non-bridge) client may be listening, else null. */
+	const getTypedClientServer = () => {
+		const webServer = getWebServer();
+		if (!webServer) return null;
+		const hasListeners =
+			typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: typeof webServer.getWebClientCount === 'function'
+					? webServer.getWebClientCount() > 0
+					: true;
+		return hasListeners ? webServer : null;
+	};
+
+	/** Split a process id (`{agentId}-ai-{tabId}`) into the ids typed frames carry. */
+	const toTypedFrameIds = (sessionId: string) => ({
+		baseSessionId: sessionId.replace(REGEX_AI_SUFFIX, ''),
+		tabId: sessionId.match(REGEX_AI_TAB_ID)?.[1] ?? '',
+	});
 
 	// Handle slash commands from Claude Code init message
 	processManager.on('slash-commands', (sessionId: string, slashCommands: string[]) => {
@@ -91,6 +112,17 @@ export function setupForwardingListeners(
 			if (entry.retryNotice) safeSend('process:thinking-chunk', sessionId, content, false, true);
 			else if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
 			else safeSend('process:thinking-chunk', sessionId, content);
+
+			// Typed clients are not sent the `bridge.event` mirror of the IPC event above.
+			// An Auto Run or synopsis id names no agent a client can subscribe to, so its chunks would
+			// only push deliverable frames out of the replay.
+			const background =
+				REGEX_BATCH_SESSION.test(sessionId) || REGEX_SYNOPSIS_SESSION.test(sessionId);
+			const webServer = background ? null : getTypedClientServer();
+			if (webServer) {
+				const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
+				webServer.broadcastThinkingChunk(baseSessionId, tabId, content, entry.answer);
+			}
 		}
 	};
 
@@ -172,18 +204,9 @@ export function setupForwardingListeners(
 		}
 
 		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
-		const webServer = getWebServer();
-		if (
-			webServer &&
-			(typeof webServer.hasNonBridgeClients === 'function'
-				? webServer.hasNonBridgeClients()
-				: typeof webServer.getWebClientCount === 'function'
-					? webServer.getWebClientCount() > 0
-					: true)
-		) {
-			const baseSessionId = sessionId.replace(REGEX_AI_SUFFIX, '');
-			const tabIdMatch = sessionId.match(REGEX_AI_TAB_ID);
-			const tabId = tabIdMatch ? tabIdMatch[1] : '';
+		const webServer = getTypedClientServer();
+		if (webServer) {
+			const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 
 			const toolState = toolEvent.state as Record<string, unknown> | undefined;
 			webServer.broadcastToolEvent(baseSessionId, tabId, {

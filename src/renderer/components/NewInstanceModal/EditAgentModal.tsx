@@ -108,18 +108,31 @@ import {
 } from '../../../shared/local-models/run-on';
 import { parseTierTargetsEdit, type TierTargets } from '../../../shared/modelTiers';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { HostedAgentSection } from './HostedAgentSection';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
+import { PianolaField } from './PianolaField';
 import { RemotePathStatus } from './RemotePathStatus';
 import { SUPPORTED_AGENTS, type EditAgentModalProps } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
 import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { sessionNoun } from '../../utils/sessionNoun';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
+import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
+import {
+	agentEnvVarDraft,
+	diffAgentEnvVarDraft,
+	refreshOwnEnvVars,
+	withoutHeldEnvValues,
+	type AgentEnvVarEntry,
+} from '../../../shared/agentEnvVarEdit';
+import { ipcErrorMessage } from '../../../shared/serializeError';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { isImeComposing } from '../../utils/ime';
 import {
 	isCodexTransport,
@@ -177,6 +190,8 @@ export function EditAgentModal({
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [autoDrive, setAutoDrive] = useState<AutoDriveSettings>(EMPTY_AUTO_DRIVE);
 	const [newSessionMessage, setNewSessionMessage] = useState('');
+	const pianola = useAgentPianola(session, isOpen);
+	const savePianola = pianola.save;
 	const [additionalDirectories, setAdditionalDirectories] = useState<AdditionalDirectory[]>([]);
 	// Peer Agents: the explicit rows, and the group and worktree grants. A grant
 	// that is off is `undefined`, never a pair of false bits.
@@ -225,6 +240,16 @@ export function EditAgentModal({
 	const autoModelFor = useMemo(() => ({ tierTargets, runOn }), [tierTargets, runOn]);
 	// A save was refused: an empty name now says so instead of blocking silently.
 	const [saveAttempted, setSaveAttempted] = useState(false);
+	/**
+	 * A browser never holds an agent's env vars, so there the host lists them by
+	 * name and Save sends the changes back to it (#2432). This is the list the
+	 * draft was seeded from.
+	 */
+	const hostManagesEnv = isWebDesktop();
+	/** The host's list the edit is compared with. Null until it loads, which an empty list is not. */
+	const [hostEnvVars, setHostEnvVars] = useState<AgentEnvVarEntry[] | null>(null);
+	const [hostEnvError, setHostEnvError] = useState('');
+	const [hostEnvAttempt, setHostEnvAttempt] = useState(0);
 	// Tri-state, NOT coerced to a boolean: undefined = never configured (so the
 	// SSH default - TUI - applies), false = explicit API, true = explicit
 	// maestro-p. Coercing undefined->false here (or false->undefined on save)
@@ -598,8 +623,10 @@ export function EditAgentModal({
 		setCyberAccessProgram(
 			isProviderSwitch ? '' : (session.cyberAccessProgram ?? legacy?.program ?? '')
 		);
-		setCustomEnvVars(overrides.customEnvVars ?? {});
-		setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
+		if (!hostManagesEnv) {
+			setCustomEnvVars(overrides.customEnvVars ?? {});
+			setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
+		}
 		// Preserve the tri-state (undefined stays undefined) so an unconfigured
 		// SSH agent keeps its "unset" signal instead of looking like explicit API.
 		setEnableMaestroP(overrides.enableMaestroP);
@@ -642,6 +669,41 @@ export function EditAgentModal({
 			stale = true;
 		};
 	}, [isOpen, session, selectedToolType]);
+
+	// Seed the env var editor from the host's list (browser only). The reset is its
+	// own effect so that a retry keeps the rows the user typed after a failed load.
+	const sessionId = session?.id;
+	const sessionToolType = session?.toolType;
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId) return;
+		setCustomEnvVars({});
+		setCustomEnvVarsDisabled({});
+	}, [hostManagesEnv, isOpen, sessionId]);
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId || !sessionToolType) return;
+		let stale = false;
+		setHostEnvVars(null);
+		setHostEnvError('');
+		window.maestro.sessions
+			.getEnvVars(sessionId, sessionToolType)
+			.then((entries) => {
+				if (stale) return;
+				const draft = agentEnvVarDraft(entries);
+				setHostEnvVars(entries);
+				setHostEnvError('');
+				// A row the user added while this loaded stays.
+				setCustomEnvVars((prev) => ({ ...draft.enabled, ...prev }));
+				setCustomEnvVarsDisabled((prev) => ({ ...draft.disabled, ...prev }));
+			})
+			.catch((err: unknown) => {
+				if (stale) return;
+				logger.error('Failed to load agent environment variables:', undefined, err);
+				setHostEnvError(`Could not load the saved environment variables: ${ipcErrorMessage(err)}`);
+			});
+		return () => {
+			stale = true;
+		};
+	}, [hostManagesEnv, isOpen, sessionId, sessionToolType, hostEnvAttempt]);
 
 	// Populate form when session changes or modal opens
 	useEffect(() => {
@@ -726,11 +788,16 @@ export function EditAgentModal({
 		!!session &&
 		trimmedWorkingDir !== '' &&
 		!isSameDirectory(trimmedWorkingDir, session.projectRoot);
+	// Discovery must never receive the placeholder of a value the host held back.
+	const knownEnvVars = useMemo(
+		() => (hostManagesEnv ? withoutHeldEnvValues(customEnvVars) : customEnvVars),
+		[hostManagesEnv, customEnvVars]
+	);
 	// Match save semantics while retaining an existing explicit empty override.
 	const draftEnvVars =
-		Object.keys(customEnvVars).length > 0 ||
+		Object.keys(knownEnvVars).length > 0 ||
 		(selectedToolType === 'grok' && !providerChanged && session?.customEnvVars !== undefined)
-			? customEnvVars
+			? knownEnvVars
 			: undefined;
 	const grokDiscoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(() => {
 		// A completed refresh invalidates this context so the shared hook reloads it.
@@ -884,7 +951,7 @@ export function EditAgentModal({
 		[federation]
 	);
 	// The agent's own account's model access list (Daybreak compatibility).
-	const codexModelAccess = useCodexModelAccess(selectedToolType, customEnvVars, !!isSshEnabled);
+	const codexModelAccess = useCodexModelAccess(selectedToolType, knownEnvVars, !!isSshEnabled);
 
 	/**
 	 * Advisory note for the context-window control when the stored value is NOT
@@ -1094,10 +1161,60 @@ export function EditAgentModal({
 				? undefined
 				: value;
 
+		// Without the host's list there is nothing to compare an edit with: a variable
+		// the host has switched off would look new. Other fields can still be saved.
+		if (
+			hostManagesEnv &&
+			!hostEnvVars &&
+			[...Object.keys(customEnvVars), ...Object.keys(customEnvVarsDisabled)].some(
+				(key) => key !== BLANK_ENV_VAR_KEY
+			)
+		) {
+			setHostEnvError(
+				'The saved environment variables are not loaded, so your changes to them cannot be saved yet.'
+			);
+			setActiveTab('provider');
+			return;
+		}
+
 		// Save with per-session config fields including model, contextWindow, and SSH config
 		setMigrationSaving(true);
 		setMigrationError('');
 		try {
+			let savedEnvVars = editedFromParked(draftEnvVars, parkedOverrides.customEnvVars);
+			let savedEnvVarsDisabled =
+				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined;
+			if (hostManagesEnv) {
+				const changes = hostEnvVars
+					? diffAgentEnvVarDraft(hostEnvVars, customEnvVars, customEnvVarsDisabled)
+					: [];
+				if (changes.length > 0) {
+					if (converting)
+						throw new Error(
+							'Save provider migration separately from binary, arguments or account environment edits'
+						);
+					// The rows are the current provider's. The switch parks them, so an
+					// edit saved with it would not reach the provider the user picked.
+					if (providerChanged)
+						throw new Error(
+							'Save the environment variable edits and the provider change separately'
+						);
+					setHostEnvVars(
+						await window.maestro.sessions.editEnvVars(session.id, session.toolType, changes)
+					);
+				}
+				const edited = changes.length > 0;
+				// This client's own copy. After a switch it is what the incoming
+				// provider parked, never the outgoing provider's live record.
+				const own = providerChanged ? parkedOverrides : session;
+				const ownEnvVars = edited
+					? refreshOwnEnvVars(own.customEnvVars, customEnvVars, selectedToolType === 'grok')
+					: own.customEnvVars;
+				savedEnvVars = converting ? undefined : ownEnvVars;
+				savedEnvVarsDisabled = edited
+					? refreshOwnEnvVars(own.customEnvVarsDisabled, customEnvVarsDisabled)
+					: own.customEnvVarsDisabled;
+			}
 			const saveArguments: Parameters<typeof onSave> = [
 				session.id,
 				name,
@@ -1106,7 +1223,7 @@ export function EditAgentModal({
 				newSessionMessage.trim() || undefined,
 				editedFromParked(formCustomPath, parkedOverrides.customPath),
 				editedFromParked(formCustomArgs, parkedOverrides.customArgs),
-				editedFromParked(draftEnvVars, parkedOverrides.customEnvVars),
+				savedEnvVars,
 				modelValue,
 				effortValue,
 				contextWindowValue,
@@ -1120,7 +1237,7 @@ export function EditAgentModal({
 				retryOnTokenExhaustion,
 				normalizeAdditionalDirectories(additionalDirectories, homeDir),
 				contextWindowSource,
-				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined,
+				savedEnvVarsDisabled,
 				workingDirChanged ? trimmedWorkingDir : undefined,
 				codexAutoReset,
 				codexTransport,
@@ -1152,6 +1269,8 @@ export function EditAgentModal({
 			if (!codexKeepAlive) saveArguments[35] = false;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
+			// Last, with its own message: everything else is saved by now.
+			if (!(await savePianola())) return setActiveTab('general');
 			onClose();
 		} catch (error) {
 			setMigrationError(error instanceof Error ? error.message : String(error));
@@ -1211,6 +1330,10 @@ export function EditAgentModal({
 		onClose,
 		existingSessions,
 		setActiveTab,
+		savePianola,
+		hostManagesEnv,
+		hostEnvVars,
+		customEnvVars,
 	]);
 
 	// Refresh available models
@@ -1420,6 +1543,7 @@ export function EditAgentModal({
 
 	if (!isOpen || !session) return null;
 
+	const noun = sessionNoun(session);
 	const agentName = getAgentDisplayName(selectedToolType);
 	// Whether a turn of this agent can run through the claude TUI, as the form
 	// stands now, by the spawn's own rule (`claudeTurnMayUseTui()`): the same
@@ -1521,7 +1645,7 @@ export function EditAgentModal({
 		? 'Choose How to Continue'
 		: translationReview
 			? 'Review Context Translation'
-			: 'Edit Agent';
+			: `Edit ${noun}`;
 	const shownTab = translationReview ? undefined : activeTab;
 	const reviewedAgent = liveSession ?? session;
 	const reviewedTab = translationReview
@@ -1698,6 +1822,7 @@ export function EditAgentModal({
 							theme={theme}
 							idPrefix="edit-agent"
 							name={instanceName}
+							nameLabel={`${noun} Name`}
 							onNameChange={setInstanceName}
 							nameError={nameError}
 							nameInputRef={nameInputRef}
@@ -1747,17 +1872,27 @@ export function EditAgentModal({
 							onAutoDriveChange={setAutoDrive}
 							autoDriveAgent={session}
 							extra={
-								// Voice wake phrase. Renders nothing unless A Cappella is switched on,
-								// and then neither does its badge.
-								aCappellaEnabled ? (
-									<FederatedSetting field="voiceWakePhrase">
-										<AgentWakePhraseSection
+								<>
+									{pianola.offered && (
+										<PianolaField
 											theme={theme}
-											agentSessionId={session.id}
-											enabled={aCappellaEnabled}
+											value={pianola.value}
+											onChange={pianola.setValue}
+											error={pianola.error}
 										/>
-									</FederatedSetting>
-								) : undefined
+									)}
+									{/* Voice wake phrase. Renders nothing unless A Cappella is switched on,
+									    and then neither does its badge. */}
+									{aCappellaEnabled && (
+										<FederatedSetting field="voiceWakePhrase">
+											<AgentWakePhraseSection
+												theme={theme}
+												agentSessionId={session.id}
+												enabled={aCappellaEnabled}
+											/>
+										</FederatedSetting>
+									)}
+								</>
 							}
 						/>
 					)}
@@ -1819,6 +1954,22 @@ export function EditAgentModal({
 													{convertingProvider && translationPlanSummary}
 												</div>
 											)}
+											{hostEnvError && (
+												<div
+													role="alert"
+													className="mt-2 text-xs"
+													style={{ color: theme.colors.error }}
+												>
+													{hostEnvError}{' '}
+													<button
+														type="button"
+														className="underline"
+														onClick={() => setHostEnvAttempt((attempt) => attempt + 1)}
+													>
+														Load again
+													</button>
+												</div>
+											)}
 											{migrationError && (
 												<div
 													role="alert"
@@ -1838,8 +1989,8 @@ export function EditAgentModal({
 									</FederatedSetting>
 
 									{/* Provider settings (path, args, agent-specific options). Its env
-								    vars live in the Provider environment section. Per-session values are saved
-								    on modal save, not on blur. */}
+									    vars live in the Provider environment section. Per-session values are saved
+									    on modal save, not on blur. */}
 									{configOptionProps && (
 										<div>
 											<div
@@ -1957,8 +2108,8 @@ export function EditAgentModal({
 							gateway={
 								<>
 									{/* Maestro token proxy mode, and under it where the proxy sends
-								    background requests. Both apply at once; the gateway draft
-								    below follows the mode. */}
+									    background requests. Both apply at once; the gateway draft
+									    below follows the mode. */}
 									<FederatedSetting
 										field={['tokenProxyMode', 'backgroundRequests', 'tokenProxyRetrieval']}
 									>
@@ -1983,7 +2134,7 @@ export function EditAgentModal({
 									</FederatedSetting>
 
 									{/* Local Models gateway. Rendered for every provider: one that cannot
-								    use a gateway shows the field disabled with the reason. */}
+									    use a gateway shows the field disabled with the reason. */}
 									<FederatedSetting field="gatewayUrl">
 										<div data-testid="edit-agent-gateway">
 											<GatewayUrlField

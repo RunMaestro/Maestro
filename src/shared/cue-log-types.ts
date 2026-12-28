@@ -97,7 +97,7 @@ export type CueLogPayload =
 			 * The prompt-injection screen refused a dispatch: nothing was
 			 * spawned, and a `blocked-injection` row was recorded. Raised to
 			 * the user as a notice they have to dismiss. The event is in
-			 * quarantine (Safety > Needs a decision) until they allow it once or
+			 * quarantine (on the Dashboard) until they allow it once or
 			 * dismiss it.
 			 */
 			type: 'injectionBlocked';

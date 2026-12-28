@@ -3,6 +3,7 @@ export {
 	isZstdTranscript,
 	JSONL_TRANSCRIPT_SUFFIX,
 	readFirstJsonlLine,
+	readTranscriptBytes,
 	readTranscriptText,
 	splitFileLines,
 	supportsZstdTranscripts,

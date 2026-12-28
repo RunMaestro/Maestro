@@ -8,8 +8,10 @@ import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import { getSessionById, readSessions } from '../services/storage';
 import type { RunOnTarget } from '../../shared/local-models/run-on';
 import type { SessionInfo } from '../../shared/types';
+import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import type { BackgroundFlags } from '../../shared/focusPlacement';
 
-interface AutoRunOptions {
+interface AutoRunOptions extends BackgroundFlags {
 	agent?: string;
 	prompt?: string;
 	loop?: boolean;
@@ -232,6 +234,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					launch,
 					...(options.queue && { queue: true }),
 					worktree,
+					...(resolveBackgroundFlag(options, 'auto-run') && { background: true }),
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
 					...(runOn && { runOn }),

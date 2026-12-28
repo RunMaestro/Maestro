@@ -68,6 +68,23 @@ describe('exitTabCleanup helpers', () => {
 	});
 
 	describe('cleanupExitedTabLogs', () => {
+		it('closes a tool call the turn never finished, in every thinking mode', () => {
+			// Stop pressed in a browser: the window that owns the transcript only hears the exit.
+			const open = log({
+				id: 't',
+				source: 'tool',
+				metadata: { toolState: { status: 'running', input: { command: 'npm test' } } },
+			});
+			for (const showThinking of ['off', 'on', 'sticky'] as const) {
+				const [row] = cleanupExitedTabLogs([open], 'tab-1', { showThinking });
+				expect(row.metadata?.toolState).toEqual({
+					status: 'failed',
+					interrupted: true,
+					input: { command: 'npm test' },
+				});
+			}
+		});
+
 		it('chains hidden-progress removal with thinking-policy drop', () => {
 			const hiddenId = buildHiddenProgressLogId('tab-1');
 			const logs = [

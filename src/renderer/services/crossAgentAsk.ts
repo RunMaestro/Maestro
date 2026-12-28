@@ -27,6 +27,8 @@ import {
 	resolveDelegationSourceTab,
 	settleAgentDelegation,
 } from './agentDelegation';
+import { isTranscriptParked } from '../../shared/parkedTranscript';
+import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from './parkedTranscripts';
 import type { LogEntry } from '../types';
 import type { ConsultChain } from '../../shared/consultBudget';
 import {
@@ -98,21 +100,23 @@ export interface CrossAgentAskResult {
  * caller is a CLI process reporting to an agent, and an exception there reads as
  * a broken command instead of "that agent could not answer".
  */
-export function runCrossAgentAsk(request: CrossAgentAskRequest): Promise<CrossAgentAskResult> {
+export async function runCrossAgentAsk(
+	request: CrossAgentAskRequest
+): Promise<CrossAgentAskResult> {
 	const sessions = useSessionStore.getState().sessions;
 	const target = sessions.find((s) => s.id === request.targetSessionId);
 	if (!target) {
-		return Promise.resolve({
+		return {
 			success: false,
 			error: `Agent ${request.targetSessionId} not found`,
-		});
+		};
 	}
 	if (request.fromSessionId && request.fromSessionId === request.targetSessionId) {
-		return Promise.resolve({
+		return {
 			success: false,
 			error: 'An agent cannot consult itself',
 			targetAgentName: target.name,
-		});
+		};
 	}
 
 	const source = request.fromSessionId
@@ -128,7 +132,18 @@ export function runCrossAgentAsk(request: CrossAgentAskRequest): Promise<CrossAg
 		: request.fromTabId
 			? resolveDelegationSourceTab(source, request.fromTabId)
 			: (getActiveTab(source) ?? undefined);
-	const sourceLogs: LogEntry[] = request.withContext ? (sourceTab?.logs ?? []) : [];
+	let sourceLogs: LogEntry[] = [];
+	if (request.withContext && source && sourceTab) {
+		if (isTranscriptParked(sourceTab)) {
+			const whole = await withTabTranscript(source, sourceTab.id);
+			if (!whole) {
+				return { success: false, error: TRANSCRIPT_NOT_LOADED, targetAgentName: target.name };
+			}
+			sourceLogs = whole.aiTabs.find((tab) => tab.id === sourceTab.id)?.logs ?? [];
+		} else {
+			sourceLogs = sourceTab.logs ?? [];
+		}
+	}
 
 	// Mark the consult in the asking agent's transcript, the way a typed @mention
 	// shows who answered. An unattributed caller has no transcript to mark.

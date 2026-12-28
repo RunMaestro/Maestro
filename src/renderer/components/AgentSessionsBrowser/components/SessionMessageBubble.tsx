@@ -1,4 +1,5 @@
 import React from 'react';
+import { contrastForegroundOn } from '../../../../shared/colorContrast';
 import type { Theme } from '../../../types';
 import type { SessionMessage } from '../../../hooks/agent/useSessionViewer';
 import { ToolCallCard } from '../../ToolCallCard';
@@ -16,6 +17,7 @@ export const SessionMessageBubble = React.memo(function SessionMessageBubble({
 	theme,
 }: SessionMessageBubbleProps) {
 	const isUser = message.type === 'user';
+	const userText = contrastForegroundOn(theme.colors.accent, theme.colors);
 	const isToolCall = message.toolUse && message.toolUse.length > 0;
 
 	return (
@@ -34,14 +36,14 @@ export const SessionMessageBubble = React.memo(function SessionMessageBubble({
 					className="max-w-[75%] rounded-lg px-4 py-3 text-sm"
 					style={{
 						backgroundColor: isUser ? theme.colors.accent : theme.colors.bgActivity,
-						color: isUser ? (theme.mode === 'light' ? '#fff' : '#000') : theme.colors.textMain,
+						color: isUser ? userText : theme.colors.textMain,
 					}}
 				>
 					<div className="whitespace-pre-wrap break-words">{message.content || '[No content]'}</div>
 					<div
 						className="text-2xs mt-2 opacity-60"
 						style={{
-							color: isUser ? (theme.mode === 'light' ? '#fff' : '#000') : theme.colors.textDim,
+							color: isUser ? userText : theme.colors.textDim,
 						}}
 					>
 						{formatRelativeTime(message.timestamp)}

@@ -269,6 +269,28 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
+	{
+		id: 'pianola-turn',
+		filename: 'pianola-turn.md',
+		description: 'How Pianola reads a finished turn: done, go on, or leave it to you',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
+	{
+		id: 'pianola-turn-limits',
+		filename: 'pianola-turn-limits.md',
+		description:
+			'What an agent is told with every turn Pianola starts: what is allowed and what to leave',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
+	{
+		id: 'pianola-allowed',
+		filename: 'pianola-allowed.md',
+		description: 'Reads once what saved Pianola instructions allow, to show it beside them',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
 	// Computer History (first-party plugin system-prompt section)
 	{
 		id: 'computer-history-system',
@@ -695,6 +717,9 @@ export const PROMPT_IDS = {
 	PIANOLA_SYSTEM: 'pianola-system',
 	// A Cappella
 	VOICE_SYSTEM: 'voice-system',
+	PIANOLA_TURN: 'pianola-turn',
+	PIANOLA_TURN_LIMITS: 'pianola-turn-limits',
+	PIANOLA_ALLOWED: 'pianola-allowed',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	COMPUTER_HISTORY_DIGEST_LOCAL: 'computer-history-digest-local',

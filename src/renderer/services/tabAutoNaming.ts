@@ -23,6 +23,8 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from '../stores/sessionStore';
+import { isTranscriptParked } from '../../shared/parkedTranscript';
+import { ensureTabTranscript } from './parkedTranscripts';
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
@@ -34,6 +36,7 @@ import {
 	makeUniqueConversationName,
 } from '../utils/studioThreads';
 import { captureException } from '../utils/sentry';
+import { isMirroredWizard } from '../utils/wizardMirror';
 import type { AITab, QueuedItem, Session } from '../types';
 import { projectTabProvider } from '../utils/providerTabSessions';
 
@@ -309,6 +312,13 @@ export function requestTabAutoNameForMessage(
 		const liveSession = getSessionById(session.id) ?? session;
 		const tab = liveSession.aiTabs.find((t) => t.id === tabId);
 		if (!tab || tab.consultOrigin) return;
+		if (isTranscriptParked(tab) && !tab.name) {
+			// The earlier messages are on disk. Name the tab once they are back, or not at all.
+			void ensureTabTranscript(session.id, tabId).then((loaded) => {
+				if (loaded) requestTabAutoNameForMessage(session, tabId, message, label);
+			});
+			return;
+		}
 		wasGenerating = !!tab.isGeneratingName;
 
 		const prior = tab.logs.filter((entry) => entry.source === 'user').map((entry) => entry.text);
@@ -362,4 +372,24 @@ export function requestWizardTabAutoName(
 		canApply: isWizardTabAutoNameable,
 		label: 'wizard',
 	});
+}
+
+/**
+ * Name a wizard tab from a message the user sends into it. A wizard mirrored from the desktop is
+ * named there, by the window that receives the message.
+ */
+export function requestWizardTabAutoNameForMessage(
+	session: Session,
+	tab: AITab,
+	message: string
+): void {
+	if (isMirroredWizard(tab)) return;
+	requestWizardTabAutoName(
+		session,
+		tab.id,
+		message,
+		(tab.wizardState?.conversationHistory ?? [])
+			.filter((entry) => entry.role === 'user')
+			.map((entry) => entry.content)
+	);
 }

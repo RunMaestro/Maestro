@@ -69,7 +69,7 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	quickChat: 'Quick Chat',
 	maestroRun: 'MaestroRun',
 	throughputGauge: 'Throughput Gauge',
-	dataview: 'Dataview',
+	dataview: 'Obsidian Compatibility',
 	sketchBook: 'Sketch Book',
 	promptLinks: 'Prompt Links',
 	crew: 'Maestro Crew',

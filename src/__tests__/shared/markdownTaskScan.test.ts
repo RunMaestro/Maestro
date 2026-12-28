@@ -13,6 +13,7 @@ import {
 	firstMarkdownHeading,
 	listUncheckedTaskTexts,
 	nextUncheckedTaskTexts,
+	uncheckAllTasks,
 } from '../../shared/markdownTaskScan';
 
 const DOCUMENT = [
@@ -153,5 +154,42 @@ describe('forEachMarkdownLine', () => {
 	it('closes a fence only on a line with nothing but the marker and trailing whitespace', () => {
 		const doc = ['~~~text', '~~~literal', '- [ ] Example', '~~~ \t', '- [ ] Ship'].join('\n');
 		expect(listUncheckedTaskTexts(doc)).toEqual(['Ship']);
+	});
+});
+
+describe('fences forEachMarkdownLine recognises', () => {
+	const tasksIn = (...lines: string[]) => listUncheckedTaskTexts(lines.join('\n'));
+
+	it.each([
+		['- ```sh', '  ', '```'],
+		['1. ```sh', '   ', '```'],
+		['- - ~~~', '    ', '~~~'],
+	])('reads the tasks after a block opened by %j', (open, indent, close) => {
+		const doc = [open, `${indent}- [ ] example`, `${indent}${close}`, '- [ ] Ship'];
+		expect(tasksIn(...doc)).toEqual(['Ship']);
+	});
+
+	it('ends a block left open in a list item where the item ends', () => {
+		expect(tasksIn('- ```md', '  - [ ] example', '', '- [ ] Ship')).toEqual(['Ship']);
+		expect(tasksIn('-\t```md', '\t- [ ] example', '- [ ] Ship')).toEqual(['Ship']);
+		// Outside a list, an open block runs to the end of the document.
+		expect(tasksIn('```md', '- [ ] example', '', '- [ ] Ship')).toEqual([]);
+	});
+
+	it('does not close a block on a line that mixes both fence characters', () => {
+		expect(tasksIn('```', '```~', '- [ ] example', '```', '- [ ] Ship')).toEqual(['Ship']);
+	});
+
+	it('does not open a block on inline code that starts a line', () => {
+		expect(tasksIn('```npm test``` runs the suite', '- [ ] Ship')).toEqual(['Ship']);
+	});
+});
+
+describe('uncheckAllTasks', () => {
+	it('unticks every checked form, and leaves fenced examples and line endings as written', () => {
+		const doc = '- [x] a\r\n* [X] b\n+ [✓] c\r```md\n- [x] example\n```\n  - [✔] d\n- [ ] e';
+		expect(uncheckAllTasks(doc)).toBe(
+			'- [ ] a\r\n* [ ] b\n+ [ ] c\r```md\n- [x] example\n```\n  - [ ] d\n- [ ] e'
+		);
 	});
 });

@@ -17,6 +17,7 @@ import {
 import { resolveClaudeMemoryPath } from '../../../shared/maestro-lib/translation/memory';
 import { planResourceProjections } from '../../../shared/maestro-lib/translation/resource-projections';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { canCreateFileSymlink } from '../../helpers/symlink';
 
 // An ESM namespace export cannot be spied on, so wrap the real readdir instead.
 vi.mock('node:fs/promises', async (importActual) => {
@@ -256,7 +257,7 @@ describe('project resource translation', () => {
 				await fs.mkdir(path.dirname(link), { recursive: true });
 				await fs.mkdir(external);
 				await fs.writeFile(path.join(external, 'private.md'), 'unselected account knowledge');
-				await fs.symlink(external, link, 'dir');
+				await fs.symlink(external, link, 'junction');
 				const resources = await collectTranslationResources(
 					{
 						provider: 'codex',
@@ -303,62 +304,68 @@ describe('project resource translation', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('archives a nested project file link without importing its unselected target', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-project-file-'));
-		try {
-			const projectRoot = path.join(root, 'project');
-			const skill = path.join(projectRoot, '.agents/skills/test');
-			const external = path.join(root, 'external.md');
-			await fs.mkdir(skill, { recursive: true });
-			await fs.writeFile(external, 'unselected private body');
-			await fs.symlink(external, path.join(skill, 'reference.md'));
-			const resources = await collectTranslationResources(
-				{
-					provider: 'codex',
-					version: '0.162.1',
-					accountRoot: path.join(root, 'account'),
-					projectRoot,
-				},
-				{ projectKnowledge: true, selectedUserResources: [] }
-			);
-			expect(resources.artifacts).toHaveLength(1);
-			expect(Buffer.from(resources.artifacts[0].bytesBase64, 'base64').toString()).toBe(external);
-			expect(resources.artifacts[0].metadata?.directoryLink).toBe(true);
-			expect(resources.limitations).toContainEqual(
-				expect.objectContaining({ code: 'linked-resource-target' })
-			);
-			expect(JSON.stringify(resources)).not.toContain('unselected private body');
-		} finally {
-			await fs.rm(root, { recursive: true, force: true });
+	it.skipIf(!canCreateFileSymlink)(
+		'archives a nested project file link without importing its unselected target',
+		async () => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-project-file-'));
+			try {
+				const projectRoot = path.join(root, 'project');
+				const skill = path.join(projectRoot, '.agents/skills/test');
+				const external = path.join(root, 'external.md');
+				await fs.mkdir(skill, { recursive: true });
+				await fs.writeFile(external, 'unselected private body');
+				await fs.symlink(external, path.join(skill, 'reference.md'));
+				const resources = await collectTranslationResources(
+					{
+						provider: 'codex',
+						version: '0.162.1',
+						accountRoot: path.join(root, 'account'),
+						projectRoot,
+					},
+					{ projectKnowledge: true, selectedUserResources: [] }
+				);
+				expect(resources.artifacts).toHaveLength(1);
+				expect(Buffer.from(resources.artifacts[0].bytesBase64, 'base64').toString()).toBe(external);
+				expect(resources.artifacts[0].metadata?.directoryLink).toBe(true);
+				expect(resources.limitations).toContainEqual(
+					expect.objectContaining({ code: 'linked-resource-target' })
+				);
+				expect(JSON.stringify(resources)).not.toContain('unselected private body');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
 		}
-	});
-	it('blocks selected resource aliases that resolve outside an approved root', async () => {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'selected-resource-alias-'));
-		try {
-			const accountRoot = path.join(root, 'account');
-			const skills = path.join(accountRoot, 'skills');
-			const selected = path.join(skills, 'reference.md');
-			await fs.mkdir(skills, { recursive: true });
-			await fs.writeFile(path.join(accountRoot, 'auth.json'), 'unselected credential fixture');
-			await fs.symlink(path.join(accountRoot, 'auth.json'), selected);
-			const resources = await collectTranslationResources(
-				{
-					provider: 'codex',
-					version: '0.162.1',
-					accountRoot,
-					projectRoot: path.join(root, 'project'),
-				},
-				{ projectKnowledge: true, selectedUserResources: [selected] }
-			);
-			expect(resources.artifacts).toHaveLength(0);
-			expect(resources.limitations).toContainEqual(
-				expect.objectContaining({ code: 'unsafe-resource-scope', severity: 'block' })
-			);
-			expect(JSON.stringify(resources)).not.toContain('unselected credential fixture');
-		} finally {
-			await fs.rm(root, { recursive: true, force: true });
+	);
+	it.skipIf(!canCreateFileSymlink)(
+		'blocks selected resource aliases that resolve outside an approved root',
+		async () => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'selected-resource-alias-'));
+			try {
+				const accountRoot = path.join(root, 'account');
+				const skills = path.join(accountRoot, 'skills');
+				const selected = path.join(skills, 'reference.md');
+				await fs.mkdir(skills, { recursive: true });
+				await fs.writeFile(path.join(accountRoot, 'auth.json'), 'unselected credential fixture');
+				await fs.symlink(path.join(accountRoot, 'auth.json'), selected);
+				const resources = await collectTranslationResources(
+					{
+						provider: 'codex',
+						version: '0.162.1',
+						accountRoot,
+						projectRoot: path.join(root, 'project'),
+					},
+					{ projectKnowledge: true, selectedUserResources: [selected] }
+				);
+				expect(resources.artifacts).toHaveLength(0);
+				expect(resources.limitations).toContainEqual(
+					expect.objectContaining({ code: 'unsafe-resource-scope', severity: 'block' })
+				);
+				expect(JSON.stringify(resources)).not.toContain('unselected credential fixture');
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
 		}
-	});
+	);
 	it('does not implicitly import user skills through a project directory link', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-user-skills-'));
 		try {
@@ -367,7 +374,7 @@ describe('project resource translation', () => {
 			await fs.mkdir(path.join(project, '.agents'), { recursive: true });
 			await fs.mkdir(path.join(skills, 'test'), { recursive: true });
 			await fs.writeFile(path.join(skills, 'test/SKILL.md'), 'User-level body');
-			await fs.symlink(skills, path.join(project, '.agents/skills'), 'dir');
+			await fs.symlink(skills, path.join(project, '.agents/skills'), 'junction');
 			const resources = await collectTranslationResources(
 				{
 					provider: 'codex',
@@ -778,7 +785,7 @@ describe('Grok project resource translation', () => {
 			// are skipped with an advisory note, and the rest of the plan stands.
 			const outside = path.join(root, 'outside');
 			await fs.mkdir(outside);
-			await fs.symlink(outside, path.join(projectRoot, '.agents'), 'dir');
+			await fs.symlink(outside, path.join(projectRoot, '.agents'), 'junction');
 			const linked = await planResourceProjections(resources, destination, undefined, true);
 			expect(
 				linked.projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/'))

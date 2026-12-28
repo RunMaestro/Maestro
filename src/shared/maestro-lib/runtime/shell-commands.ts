@@ -125,11 +125,13 @@ async function storeCard(
  * cards, which are that host's.
  */
 export async function closeInterruptedShellCards(
-	options: CardStore & { repository: Pick<AgentRepository, 'listAgents'> }
+	options: CardStore & { repository: Pick<AgentRepository, 'listAgents' | 'isTabParked'> }
 ): Promise<void> {
 	for (const agent of options.repository.listAgents()) {
 		if (readLiftedTo(agent.liftedTo)) continue;
 		for (const { id: tabId } of agent.aiTabs ?? []) {
+			// A tab with a running card is never parked, so there is no file to read here.
+			if (options.repository.isTabParked(agent.id, tabId)) continue;
 			const logs = options.repository.getTab(agent.id, tabId)?.logs;
 			for (const entry of Array.isArray(logs) ? logs : []) {
 				if (!isShellEntry(entry) || !isRunningShellCard(entry)) continue;

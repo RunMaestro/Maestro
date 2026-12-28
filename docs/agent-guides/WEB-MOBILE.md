@@ -291,8 +291,8 @@ These rules keep the clients in sync:
   without host drafts, attachments or transcript payloads. Missing owners mark
   cached inventory unavailable; authoritative recovery then retains the current
   workflow and waits rather than interpreting stale absence as deletion. Active
-  client-only wizard tabs survive reconciliation and subsequent queued tab
-  inventories. Canonical AI and shell rows replace pre-outage rows, including
+  wizard tabs that this browser runs itself survive reconciliation and subsequent
+  queued tab inventories; a mirrored one follows the desktop's inventory. Canonical AI and shell rows replace pre-outage rows, including
   same-ID completions and host removals.
 - **Slow-client output is bounded per connection.** Live broadcasts, replay,
   snapshots, control frames, and bridge replies share an 8 MiB pending-output
@@ -352,6 +352,14 @@ These rules keep the clients in sync:
   refuses remote consumption: queued work must survive the client disconnecting.
   Auto Run starts and controls route through `web:startAutoRun` /
   `web:controlAutoRun` to the owning renderer, not a second client-side loop.
+- **A desktop wizard is mirrored, and driven through the desktop.** An inline
+  wizard lives in the renderer that started it and never reaches the session
+  store. The desktop publishes `AITab.wizardState` on the transcript channel
+  (`SessionTranscriptPatch.wizard`) and in the tab inventory; a browser keeps it
+  with `mirrored: true` (`src/renderer/utils/wizardMirror.ts`). Every action on a
+  mirrored tab goes through `web:controlWizard` to the owning window. A browser's
+  save never adds or removes that tab's stored row. The reverse does not exist: a
+  wizard started in a browser runs in that browser only.
 - **A tab the browser creates is minted by the DESKTOP, and the browser draws it
   from the answer.** `createNewAITab` (`src/renderer/hooks/tabs/internal/useAITabHandlers.ts`)
   calls `window.maestro.web.requestNewTab` rather than `createTab`, because the
@@ -413,7 +421,7 @@ http://host:port/$SECURITY_TOKEN/desktop             # Same bundle, explicit pat
 http://host:port/$SECURITY_TOKEN/session/$SESSION_ID # Deep link into a session
 ```
 
-The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop`, `/session/:id`, and the valid-token catch-all all serve the web-desktop bundle's `index.html`.
+The security token is a UUID that must be present in all API, WebSocket, and asset URLs. Static routing lives in `src/main/web-server/routes/staticRoutes.ts`; the token root, `/desktop` and `/session/:id` all serve the web-desktop bundle's `index.html`. A request without the token is redirected to `https://runmaestro.ai`, the same for every path (`tokenless.ts`). The link-preview image is hosted there too (`social-preview.ts`), because this server serves nothing without a token.
 
 ### Web Login (Encore Feature `webLogin`)
 
@@ -422,7 +430,7 @@ An OPTIONAL second factor over the path token. With the flag off nothing below i
 - **Factor 1 is the path token.** It makes the URL unguessable, and it is also the thing a user pastes into a group chat by accident.
 - **Factor 2 is the session cookie.** `maestro_web_session`, issued by `POST /<token>/auth/login`, `Path=/<token>`, `HttpOnly`, `SameSite=Strict`, and `Secure` only when `x-forwarded-proto: https` says a tunnel terminated TLS (the LAN server is plain HTTP, where a `Secure` cookie is silently dropped). Wire shapes: `src/shared/webLogin.ts`. Accounts and sessions: `src/main/web-server/auth/web-user-store.ts` (`web-users.json`, deliberately not a settings key - `settings:getAll` is reachable over the bridge).
 - **`maestro-cli` is admitted by a secret, never by its address.** The CLI reads a per-boot `cliSecret` from `cli-server.json` and sends it as `CLI_SECRET_HEADER` on its WebSocket upgrade (`auth/cli-secret.ts`). Do NOT reintroduce a `127.0.0.1` exemption: the Cloudflare tunnel (`cloudflared tunnel --url http://localhost:<port>`) and any local reverse proxy deliver every REMOTE request over a loopback connection, so an address check would wave the whole internet through the moment Remote Control was on - the exact path a login exists to protect. A browser cannot set a header on an upgrade and a remote caller cannot read the file. `resolveWebRequestAuth()` / `isWebRequestAuthorized()` in `auth/web-login-policy.ts` are the only two questions any enforcement point asks.
-- **Enforcement is one global `preHandler`** (`auth/web-login-hook.ts`, registered in `WebServer.setupMiddleware`), deny-by-default under `/<token>/` so a route added later is covered the moment it exists. The allow-list is the login flow, the PWA/static assets, the HTML index routes (which redirect to the form themselves, since a 401 JSON body has nothing to click) and `/<token>/ws` (which closes with `WEB_LOGIN_WS_CLOSE_CODE` = 4401 in `wsRoute.ts`). `/`, `/health`, `/og.png` and the Concerto routes are never touched. Never decide on the raw `request.url`: the router decodes escapes, routes `http://any-host/<token>/...` by its path and reads `*<token>/...` from the second character, so `/%74oken/api/...` ran the gated handler while the raw string sat outside `/<token>`. The hook opens only when BOTH the matched route (`request.routeOptions.url`) and the percent-decoded target are on the allow-list, and fails closed on a target that is not origin-form, a malformed escape, or an encoded slash under the token.
+- **Enforcement is one global `preHandler`** (`auth/web-login-hook.ts`, registered in `WebServer.setupMiddleware`), deny-by-default under `/<token>/` so a route added later is covered the moment it exists. The allow-list is the login flow, the PWA/static assets, the HTML index routes (which redirect to the form themselves, since a 401 JSON body has nothing to click) and `/<token>/ws` (which closes with `WEB_LOGIN_WS_CLOSE_CODE` = 4401 in `wsRoute.ts`). The Concerto routes and the tunnel probe sit outside the prefix and are never touched. Never decide on the raw `request.url`: the router decodes escapes, routes `http://any-host/<token>/...` by its path and reads `*<token>/...` from the second character, so `/%74oken/api/...` ran the gated handler while the raw string sat outside `/<token>`. The hook opens only when BOTH the matched route (`request.routeOptions.url`) and the percent-decoded target are on the allow-list, and fails closed on a target that is not origin-form, a malformed escape, or an encoded slash under the token.
 - **`webLogin:*` is refused over the bridge** (`handlers/bridgeDenyList.ts`, matched by PREFIX). The desktop is the administrator: a browser that could call `webLogin:createUser` could mint itself an account from inside the session the gate constrains, and the same channels read the file holding every password hash.
 - **Acting user.** Every `bridge.invoke` dispatch runs inside `runAsActingUser(client.user, ...)` (`auth/acting-user.ts`), an AsyncLocalStorage context, so main-side code asks `getActingUser()` instead of threading a user through hundreds of handler signatures. `undefined` means "the desktop" - `maestro-cli`, or any client while the gate is off.
 - **The login page is rendered in MAIN** (`auth/login-page.ts`), not shipped in the bundle: the bundle is what the gate protects, so serving the app's JavaScript and then asking it to draw a form would hand the renderer to an unauthenticated browser and only then ask who it is. It paints with the user's active theme.
@@ -807,9 +815,13 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
+- **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
+- **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
+- **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
 - **A tab chip's action menu shell:** `<TabOverlayPortal>` in `src/renderer/components/TabBar/TabOverlayPortal.tsx`

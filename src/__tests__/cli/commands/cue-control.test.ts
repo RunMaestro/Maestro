@@ -1088,7 +1088,7 @@ describe('cue screen', () => {
 		});
 		await cueScreen('on-pr', { mode: 'on' });
 		expect(printed()[2]).toBe(
-			'Note: No prompt-injection classifier is installed, so outside events run unscreened. Download one in Settings > Models > System One. Until then, events are held for you in Cue > Safety.'
+			'Note: No prompt-injection classifier is installed, so outside events run unscreened. Download one in Settings > Models > System One. Until then, events are held for you on the Cue Dashboard.'
 		);
 	});
 

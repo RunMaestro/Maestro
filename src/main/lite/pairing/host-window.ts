@@ -214,6 +214,21 @@ export class HostPairingWindow {
 		}
 		return this.currentHost;
 	}
+	/**
+	 * Whether the remote desktop paths exist for this request: Remote Desktop Access is on, and
+	 * the request came in over the connection type the user picked. During a short transport
+	 * outage nothing can be checked, so the routes answer with their own "try again".
+	 */
+	servesConnection(
+		authority: string | undefined,
+		address?: string,
+		localAddress?: string
+	): boolean {
+		return (
+			!!this.host?.servesConnection(authority, address, localAddress) ||
+			this.isTemporarilyUnavailable()
+		);
+	}
 	private stopTemporary(): void {
 		this.revision++;
 		clearTimeout(this.expiry);

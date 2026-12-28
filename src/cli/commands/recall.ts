@@ -32,6 +32,7 @@ import {
 	type RecallCommandResult,
 	type RecallScope,
 	type RecallWireHit,
+	type RecallWireRecentTab,
 	type RecallWireTabHit,
 } from '../../shared/recallCommands';
 
@@ -57,6 +58,12 @@ export interface RecallSearchOptions {
 	since?: string;
 	until?: string;
 	limit?: string;
+	json?: boolean;
+}
+
+export interface RecallRecentOptions {
+	/** Forget the recent searches first. */
+	clear?: boolean;
 	json?: boolean;
 }
 
@@ -150,6 +157,13 @@ export function describeRecallTabHit(hit: RecallWireTabHit): string {
 	const ref = hit.tabId ?? hit.agentSessionId ?? '';
 	const unit = hit.state === 'history' ? 'History entries' : 'messages';
 	return `${when}  ${hit.agentName || hit.agentId} / tab "${hit.tabName}" (${hit.state}, ${hit.turnCount} ${unit})  [${hit.agentId} ${ref}]`;
+}
+
+/** One Jump back in tab as one line, with the ids `search open` takes at the end. */
+export function describeRecallRecentTab(tab: RecallWireRecentTab): string {
+	const when = tab.lastActivity > 0 ? formatRelativeTime(tab.lastActivity) : 'unknown time';
+	const ref = tab.tabId ?? tab.agentSessionId ?? '';
+	return `${when}  ${tab.agentName || tab.agentId} / tab "${tab.tabName}" (${tab.state})  [${tab.agentId} ${ref}]`;
 }
 
 /** One hit as one line, with the ids `search open` takes at the end. */
@@ -247,6 +261,29 @@ export async function recallSearch(
 	console.log(
 		'Open a message with: maestro-cli search open <agentId> <tabId> <logId>; a tab with: maestro-cli search open <agentId> <tab>'
 	);
+}
+
+/**
+ * `maestro-cli search recent` - what the Search modal shows before anything is
+ * typed: the last searches run there, and the tabs with the newest activity.
+ * `--clear` is the modal's Clear. A search run from the CLI is never added.
+ */
+export async function recallRecent(options: RecallRecentOptions): Promise<void> {
+	const result = await sendRecallCommand(
+		{ action: 'recent', ...(options.clear ? { clear: true } : {}) },
+		options.json
+	);
+	const searches = result.recentSearches ?? [];
+	const tabs = result.recentTabs ?? [];
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, searches, tabs }, null, 2));
+		return;
+	}
+	if (options.clear) console.log(formatSuccess('Cleared the recent searches'));
+	console.log(searches.length ? 'Recent searches:' : 'No recent searches');
+	for (const query of searches) console.log(`  ${query}`);
+	console.log(tabs.length ? 'Recent tabs:' : 'No recent tabs');
+	for (const tab of tabs) console.log(`  ${describeRecallRecentTab(tab)}`);
 }
 
 /**

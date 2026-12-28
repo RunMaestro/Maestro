@@ -129,6 +129,7 @@ Maestro's own system prompt tells agents to **pass `--background` by default** a
 | `create-worktree`           | selects the new agent                                  |
 | `switch-mode`               | switches the mode                                      |
 | `refresh-auto-run`          | **background** (`--focus` to switch)                   |
+| `auto-run`                  | moves no view; shows worktree setup notices            |
 | `refresh-files`             | **already quiet**; flag accepted, no effect            |
 
 `focus-agent`, `send --tab`, `open`, and `open-graph` exist _to_ move the view - you named that intent - so they take no placement flag. The graph in particular is a full-window overlay whose only effect is being looked at, so a background one would do nothing at all.
@@ -1546,6 +1547,7 @@ maestro-cli tab refusals dismiss [step-id]
 # and prints the tab it produced. Merge and transfer move the transcript verbatim.
 maestro-cli tab compact -a <agent-id>                         # summarize into a new tab
 maestro-cli tab merge <tab-id> --into <agent-id> [--target-tab <tab-id>]
+maestro-cli tab merge <tab-id> --into <agent-id> --new-agent   # both tabs into a new agent
 maestro-cli tab transfer <tab-id> --to <agent-id> --background
 maestro-cli tab continuity <tab-id>                           # read only: what a continuation must keep
 
@@ -1567,7 +1569,7 @@ maestro-cli unbookmark <agent-id>
 
 `tab pins` is the CLI half of the pin button on a message and the pin panel (see [Pinned Messages](./general-usage#pinned-messages)). Every verb answers with the tab's pins after it ran, so `--json` output is enough to verify a change. Only user messages and agent replies can be pinned. `add` takes any transcript entry ID (exact or a unique prefix; a later chunk of a streamed reply pins the whole reply) or `--last user|agent`, and pinning a message twice reports `alreadyPinned` instead of failing. A pin listed as `loaded: false` points at a message older than what the tab has read back. `remove` and `rename` take a pin ID (exact or a unique prefix). `show` selects the agent and the tab, then opens the panel; it refuses a tab with no pins.
 
-`tab compact` prints the compacted tab's ID and how much smaller its context is; it refuses a tab too small to compact. `tab merge` sends into the target agent's active tab unless `--target-tab` names another (another tab of the same agent works too); with `--background` the context waits on that tab and sends when it is next opened, which the output says. `tab transfer` prints the new tab's ID in the target agent; a busy target queues the context behind its running turn. A compaction can take minutes, so the CLI waits up to 10 minutes; if any of the three runs out of time it exits 5 and says the operation may still be running, rather than reporting a failure.
+`tab compact` prints the compacted tab's ID and how much smaller its context is; it refuses a tab too small to compact. `tab merge` sends into the target agent's active tab unless `--target-tab` names another (another tab of the same agent works too); with `--background` the context waits on that tab and sends when it is next opened, which the output says. With `--new-agent`, both tabs are combined into a new agent and stay as they were: the command prints the new agent's ID and its tab's ID, the agent runs with the source agent's provider, settings, and directory, in the stricter of the two tabs' permission modes, and it gets both conversations with the first message you send it. Maestro switches to it unless you pass `--background`. An agent on a paired host without SSH enabled cannot be the source of a new agent, and neither can one that cannot run in that permission mode. If the new agent cannot be saved, the command fails and names the agent and tab it created. `tab transfer` prints the new tab's ID in the target agent; a busy target queues the context behind its running turn. A compaction can take minutes, so the CLI waits up to 10 minutes; if any of the three runs out of time it exits 5 and says the operation may still be running, rather than reporting a failure.
 
 `tab continuity` is the read-only counterpart. It prints what a continuation of the tab must keep (the user's own constraints, pending work, verified results and unresolved failures, each with the transcript entry it came from) and what could not be established. It starts no turn, compacts nothing and writes nothing, so it takes no `--background` flag, and it is its own request: an older desktop refuses it instead of compacting. An earlier synopsis from History is shown only when it provably belongs to that tab (same agent, provider session and tab, or a matching native owner record); `--json` reports how many entries were kept out, and why. A tab with no entries gets an empty preview that says so, and a consult tab or a document chat is refused. The output is plain text, not Markdown: its excerpts are model text, so do not render it as Markdown where you show it. The text ends with a **Signals** section: calls the tab repeated with nothing between that could change the outcome (the same call failing three or more times, the same file read returning the same text), readiness readings (activity, edits since the last passing check, open failures, position since the last compaction, the provider's context fill) and the routing a continuation is configured with (settings, not a launch). They are observations with their uncertainty, never scores or savings, and nothing acts on them. `--json` carries them as `signals`. The app shows the same text: **Context: Preview Continuity** in the AI tab menu, the tiled pane menu and the Command Palette opens it in a read-only window.
 
@@ -2132,7 +2134,7 @@ maestro-cli maestro-run grant --reveal       # also show MaestroRun.app in Finde
 
 ### Dataview
 
-Run a note's Dataview queries and get the same result File Preview renders. `this` is the note, and the query runs against the index of the vault that holds it, in the running app (local or over SSH). The CLI indexes nothing itself, so the app must be running.
+These verbs belong to the [Obsidian Compatibility](./dataview) plugin. Run a note's Dataview queries and get the same result File Preview renders. `this` is the note, and the query runs against the index of the vault that holds it, in the running app (local or over SSH). The CLI indexes nothing itself, so the app must be running.
 
 ```bash
 maestro-cli dataview query "People/Pedram Amini.md"            # every dataview block in the note
@@ -2154,9 +2156,9 @@ maestro-cli dataview trusted --json                            # the trusted vau
 
 `rendered` and `refresh` are the **Dataview** time in File Preview and the button beside it. `refresh` has the app render the note's `dataview`, `tasks`, and `dataviewjs` blocks again, whatever is cached; the note need not be open. A script runs only where the note may already run it. It exits `1` and names each block that did not render.
 
-`tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
+`tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>X</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 
-`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script itself. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
+`trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Obsidian Compatibility settings and **Always trust this vault** on a block. The CLI never runs a script itself. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
 
 ### Quick Chat
 
@@ -3047,6 +3049,7 @@ maestro-cli auto-run doc1.md --agent <agent-id> --launch --model opus --effort h
 | `--no-auto-resume`              | Stay paused after an agent error, instead of resuming the run on its own                                  |
 | `--auto-resume-after <minutes>` | Minutes between auto-resume attempts (default 5)                                                          |
 | `--max-auto-resumes <n>`        | Most auto-resume attempts before the run stays paused (default 5)                                         |
+| `--background`                  | Skip the notices a `--worktree` launch shows while it sets up (errors still show)                         |
 
 `--model` and `--effort` are **run-scoped**: they apply to every task spawn in
 this auto-run and are never written back to the agent. The agent's interactive
@@ -3286,7 +3289,7 @@ Cue drains the way [`cue engine start`](/maestro-cue-server#stop) does. On the f
 
 ### `host status`
 
-Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, the Cue state, and whether the host answers with Auto Drive. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say).
+Reports the host's pid, uptime, version, the holder of the data directory's lock, how many clients are attached, the work in flight, the Cue state, and whether the host answers with Auto Drive. If another Cue engine takes the Cue lock over while the host runs (the host was suspended long enough for its lock to go stale, say), the host stops its Cue runs and gives Cue up, and the Cue state names the new holder (`not running here: desktop pid 1234 holds the Cue lock`) instead of `running`. The host does not take Cue back on its own: switching Cue off and on again in the settings, or restarting the host, tries again. With no host it exits with code `3` and names whoever holds the lock, if anyone does (a TUI hosting in its own process, say). It reports on a headless host only: while the desktop app is the host, it says so, with the app's pid and version, and exits with code `3`. With `--json` that is `running: false` and a `desktop` object holding the `pid` and `version`.
 
 | Flag                | Description                        | Default                       |
 | ------------------- | ---------------------------------- | ----------------------------- |
@@ -3327,7 +3330,7 @@ Prints the endpoint of the host serving the data directory, for [Federation](/fe
 
 ### `host stop`
 
-Asks the host to stop and waits for its process to exit. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise.
+Asks the host to stop and waits for its process to exit. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
 
 | Flag                | Description                                                                                                                                                        | Default                       |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
@@ -3925,12 +3928,12 @@ A safety rule can refuse the trigger. The command then exits with code `6` and n
 ```bash
 maestro-cli cue policy preset get              # strict, balanced, power-user, or custom
 maestro-cli cue policy list --tier 3           # the rules of one tier
-maestro-cli cue policy escalations             # paused runs that wait for a decision
+maestro-cli cue policy escalations             # held runs that wait for a decision
 maestro-cli cue quarantine list                # events the prompt-injection screen stopped
 maestro-cli cue settings get                   # merged global Cue settings, safety limits included
 ```
 
-`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue quarantine` lists, allows once, and dismisses the events a prompt-injection screen stopped, and `cue quarantine status` says which screen is in force (`cue susfactor` still works as the old name). `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+`cue policy` manages presets, rules, overrides (waivers), held runs, and the audit trail. `cue quarantine` lists, allows once, and dismisses the events a prompt-injection screen stopped, and `cue quarantine status` says which screen is in force (`cue susfactor` still works as the old name). `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
 
 ## Director's Notes
 

@@ -28,6 +28,7 @@ import { mergePluginContributions } from '../../utils/pluginContributionMerge';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useUIStore } from '../../stores/uiStore';
 import { PluginPanelFrame } from './PluginPanelFrame';
+import { CollapsedPanelRail, COLLAPSED_PANEL_RAIL_WIDTH } from '../ui/CollapsedPanelRail';
 
 /** Global docks only. `settings` belongs to the selected plugin's details page. */
 export type DockedPlacement = Exclude<PanelPlacement, 'modal' | 'settings'>;
@@ -72,29 +73,20 @@ export function PluginPanelSlot({ theme, placement, className }: PluginPanelSlot
 	if (visible.length === 0) {
 		return (
 			<div
-				className={`flex flex-col shrink-0 overflow-hidden w-9 ${borderSide}`}
+				className={`flex flex-col shrink-0 overflow-hidden ${COLLAPSED_PANEL_RAIL_WIDTH} ${borderSide}`}
 				style={slotStyle}
 				data-plugin-panel-slot={placement}
 				data-plugin-panel-collapsed="true"
 			>
 				{hidden.map(({ item }) => (
-					<button
+					<CollapsedPanelRail
 						key={item.id}
-						type="button"
-						onClick={() => toggleHiddenPluginPanel(item.id)}
-						className="flex flex-col items-center gap-1.5 py-2 w-full transition-colors hover:bg-white/5"
-						style={{ color: theme.colors.textDim }}
+						theme={theme}
+						label={item.title}
+						onExpand={() => toggleHiddenPluginPanel(item.id)}
 						title={`Show ${item.title} (from ${item.pluginId})`}
-						aria-label={`Show ${item.title} panel`}
-					>
-						<PanelRightOpen className="w-4 h-4 shrink-0" />
-						<span
-							className="text-2xs whitespace-nowrap rotate-180"
-							style={{ writingMode: 'vertical-rl' }}
-						>
-							{item.title}
-						</span>
-					</button>
+						ariaLabel={`Show ${item.title} panel`}
+					/>
 				))}
 			</div>
 		);

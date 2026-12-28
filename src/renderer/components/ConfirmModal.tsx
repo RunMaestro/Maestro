@@ -44,6 +44,8 @@ interface ConfirmModalProps {
 	width?: number;
 	/** Raise the dialog over a modal that sits above the default layer. */
 	zIndex?: number;
+	/** Render at the document root, for a dialog opened from inside another surface. */
+	portal?: boolean;
 	/** A third outcome, focused by default. See {@link ConfirmModalAlternative}. */
 	alternative?: ConfirmModalAlternative;
 	testId?: string;
@@ -62,6 +64,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 	cancelLabel,
 	initialFocus = 'confirm',
 	ignoreHeldKeys = false,
+	portal,
 	children,
 	width = 450,
 	zIndex = 10000,
@@ -107,6 +110,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 			onClose={onClose}
 			headerIcon={headerIcon ?? <Trash2 className="w-4 h-4" style={{ color: iconColor }} />}
 			width={width}
+			portal={portal}
 			zIndex={zIndex}
 			initialFocusRef={initialFocusRef}
 			testId={testId}

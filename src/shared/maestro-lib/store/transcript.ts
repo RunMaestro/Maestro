@@ -1,10 +1,11 @@
 /**
  * A tab's transcript, as it sits in `maestro-sessions.json`.
  *
- * Transcripts have no file of their own: each AI tab carries its entries in
- * `logs`, and the desktop persists the whole tab. So a transcript is read
- * through the sessions document (`readSessionsStore`), and this module only
- * names the entry shape and finds one tab's entries in it.
+ * Each AI tab carries its entries in `logs`, and the desktop persists the whole
+ * tab. So a transcript is read through the sessions document
+ * (`readSessionsStore`), and this module only names the entry shape and finds
+ * one tab's entries in it. The exception is an idle hidden tab, whose entries
+ * are parked in a file: unpark the tab first (`store/parked-transcripts.ts`).
  *
  * `LogEntryRecord` is the ON-DISK entry (gap L11: one transcript entry model
  * every surface shares, so each renders what the others wrote). The renderer's
@@ -48,6 +49,8 @@ export const TURN_CANCELED_NOTE = 'Canceled by user';
 /** A tool call's progress, carried on `source: 'tool'` entries. */
 export interface LogEntryToolState extends UnknownFields {
 	status?: 'running' | 'completed' | 'error' | 'failed';
+	/** The turn ended (Stop, a crash, a quit) before this call did; it did not fail on its own. */
+	interrupted?: boolean;
 	input?: unknown;
 	output?: unknown;
 }
@@ -65,6 +68,8 @@ export interface LogEntryRecord extends UnknownFields {
 	delivered?: boolean;
 	/** User messages: the hostname of the computer it was sent from (`TurnInput.originHost`). */
 	sentFrom?: string;
+	/** The words a person typed (`typedFields()`), on a message of theirs. */
+	typed?: true | string;
 	readOnly?: boolean;
 	/** A user message Auto Drive wrote, not the user (`shared/autoDrive.ts`). */
 	autoDrive?: boolean;

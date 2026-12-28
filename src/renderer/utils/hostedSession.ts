@@ -38,6 +38,7 @@ import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
+import { tabHasTranscript } from '../../shared/parkedTranscript';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
 import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
@@ -793,6 +794,7 @@ function sameQueue(a: readonly QueuedItem[], b: readonly QueuedItem[]): boolean 
 				item.tabId === other.tabId &&
 				item.originHost === other.originHost &&
 				item.hostImagesPending === other.hostImagesPending &&
+				item.hostHeldForRetry === other.hostHeldForRetry &&
 				sameImages(item.images, other.images) &&
 				canonicalJson(item.turnSettings ?? null) === canonicalJson(other.turnSettings ?? null)
 			);
@@ -1152,7 +1154,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		!input.opening?.has(tab.id) &&
 		!hostListed.has(tab.id) &&
 		!tab.agentSessionId &&
-		(tab.logs?.length ?? 0) === 0 &&
+		!tabHasTranscript(tab) &&
 		!tab.inputValue &&
 		(tab.stagedImages?.length ?? 0) === 0;
 	// Only a host tab this machine will draw replaces it: one closing here is not drawn, so the blank
@@ -1280,9 +1282,18 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		if (activeTabId !== session.activeTabId) changed = true;
 	}
 
-	const hostQueue = (input.queue ?? []).map(
-		(item): QueuedItem => ({ ...mirrorQueuedItem(item), hostQueued: true })
+	// The host parks a failed turn at the head of its tab's queue until its retry sends it.
+	const awaitingHeld = new Set(
+		(agent.aiTabs ?? []).filter((tab) => tab.retryPending).map((tab) => tab.id)
 	);
+	const hostQueue = (input.queue ?? []).map((item): QueuedItem => {
+		const held = !item.paused && awaitingHeld.delete(item.tabId);
+		return {
+			...mirrorQueuedItem(item),
+			hostQueued: true,
+			...(held ? { hostHeldForRetry: true } : {}),
+		};
+	});
 	const localQueue = session.executionQueue ?? [];
 	const ownQueue = localQueue.filter((item) => !item.hostQueued);
 	const executionQueue = [...ownQueue, ...hostQueue];

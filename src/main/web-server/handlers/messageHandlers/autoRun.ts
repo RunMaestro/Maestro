@@ -283,6 +283,7 @@ export function handleConfigureAutoRun(
 		autoResumeAfterMin: message.autoResumeAfterMin as number | undefined,
 		maxAutoResumes: message.maxAutoResumes as number | undefined,
 		worktree,
+		...(readBackgroundField(message) && { background: true }),
 	};
 
 	if (queue) {

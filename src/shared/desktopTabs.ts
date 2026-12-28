@@ -153,11 +153,13 @@ export interface DesktopTabEntry extends TabProviderInspection {
 			groupId?: string | null;
 			isPianola: boolean;
 			remote: boolean;
+			ssh?: true;
 		}>;
 		/** False for a missing, cyclic, or excessively deep parent chain. */
 		lineageComplete: boolean;
 		isPianola: boolean;
 		remote: boolean;
+		ssh?: true;
 		/** One pause signal only; other forms of parked work need separate checks. */
 		errorPaused: boolean;
 		/** Scope-only safety state. Absent on desktops predating scoped watches. */
@@ -184,6 +186,8 @@ export interface DesktopAgentEntry {
 	remote: boolean;
 	/** Auto Drive is on. Absent from a desktop that predates it. */
 	autoDrive?: boolean;
+	/** This desktop runs it over ssh: remote, but its process and transcript are here. */
+	ssh?: true;
 }
 
 /** Versioned supervision contract; legacy tab-list callers still consume sessions. */

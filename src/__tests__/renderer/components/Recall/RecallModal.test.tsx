@@ -2,10 +2,11 @@
  * Tests for the Search modal (RecallModal, Opt+Cmd+F): search across agents,
  * facet filtering, Enter to jump, Cmd+Enter for the actions menu, the markdown
  * preview, the resizable columns, tab-name hits and their scope chips, the tab
- * preview, the time strip, and a query handed in by Cmd+K.
+ * preview, the time strip, a query handed in by Cmd+K, and what shows before
+ * anything is typed (recent searches and recent tabs).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
 
 vi.mock('../../../../renderer/services/recall', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../../renderer/services/recall')>();
@@ -232,6 +233,7 @@ describe('RecallModal', () => {
 		// a wider one is capped (recallColumns).
 		localStorage.setItem(RECALL_PREVIEW_WIDTH_KEY, '400');
 		renderModal();
+		typeQuery('needle');
 		const preview = screen.getByTestId('recall-preview');
 		expect(preview.style.width).toBe('400px');
 		expect(screen.getByTestId('recall-facets').style.width).toBe(
@@ -241,6 +243,33 @@ describe('RecallModal', () => {
 		// Reset goes back to the preview's share of the modal, not a fixed width.
 		expect(preview.style.width).toBe(`${Math.round(1000 * RECALL_PREVIEW_SHARE)}px`);
 		expect(localStorage.getItem(RECALL_PREVIEW_WIDTH_KEY)).toBeNull();
+	});
+
+	it('remembers how to match between searches, but not the scope or the filters', () => {
+		const pressed = (name: RegExp) =>
+			screen.getByRole('button', { name }).getAttribute('aria-pressed');
+		const facetState = () =>
+			within(screen.getByTestId('recall-facet-agent'))
+				.getByText('Alpha Agent')
+				.closest('button')
+				?.getAttribute('data-state');
+
+		renderModal();
+		typeQuery('needle');
+		const input = screen.getByTestId('recall-input');
+		fireEvent.keyDown(input, { code: 'KeyR', key: 'r', metaKey: true, altKey: true });
+		fireEvent.click(screen.getByRole('button', { name: /Match case/ }));
+		fireEvent.keyDown(input, { key: 'Tab' });
+		fireEvent.click(within(screen.getByTestId('recall-facet-agent')).getByText('Alpha Agent'));
+		expect(facetState()).toBe('include');
+
+		cleanup();
+		renderModal();
+		typeQuery('needle');
+		expect(pressed(/Regular expression/)).toBe('true');
+		expect(pressed(/Match case/)).toBe('true');
+		expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
+		expect(facetState()).toBe('clear');
 	});
 
 	it('a clicked row leaves the caret in the search box, so Enter still jumps', () => {
@@ -332,14 +361,20 @@ describe('RecallModal', () => {
 			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
 		});
 
-		it('leaves Tab to move focus, so the scope chips and filters can be reached', () => {
+		it('Tab steps through the scope chips from the search box, and Shift+Tab still moves focus', () => {
 			seedTabs(1);
 			renderModal();
 			typeQuery('needle');
-			// `true` means nothing prevented the default, which is to move focus.
-			expect(fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Tab' })).toBe(true);
-			expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
-			expect(screen.getByTestId('recall-scope-tabs').tabIndex).toBe(0);
+			const input = screen.getByTestId('recall-input');
+			const selected = (scope: string) =>
+				screen.getByTestId(`recall-scope-${scope}`).getAttribute('aria-selected');
+			for (const scope of ['messages', 'tabs', 'all']) {
+				// `false` means the default, which is to move focus, was prevented.
+				expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(false);
+				expect(selected(scope)).toBe('true');
+			}
+			expect(fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })).toBe(true);
+			expect(selected('all')).toBe('true');
 		});
 
 		it('previews a tab as its first and last turns with a gap that expands, and Enter opens it', () => {
@@ -361,6 +396,98 @@ describe('RecallModal', () => {
 				tab: 'needle-tab-0',
 				tabName: 'Needle work 0',
 			});
+		});
+	});
+
+	describe('before anything is typed', () => {
+		const input = () => screen.getByTestId('recall-input') as HTMLInputElement;
+		const recentTabs = () => screen.queryAllByTestId('recall-recent-tab');
+		const recentSearches = () =>
+			screen.queryAllByTestId('recall-recent-search').map((row) => row.textContent);
+
+		it('offers recent tabs instead of empty results, without the tab already on screen', () => {
+			useSessionStore.setState((state) => ({
+				activeSessionId: 'beta',
+				sessions: state.sessions.map((s) => (s.id === 'beta' ? { ...s, activeTabId: 'tb' } : s)),
+			}));
+			renderModal();
+			expect(recentTabs().map((row) => row.textContent)).toEqual([
+				expect.stringContaining('Alpha tab'),
+			]);
+			for (const id of ['recall-timeline', 'recall-body', 'recall-scope-all', 'recall-status']) {
+				expect(screen.queryByTestId(id)).toBeNull();
+			}
+			typeQuery('needle');
+			expect(screen.queryByTestId('recall-home')).toBeNull();
+			expect(screen.getByTestId('recall-timeline')).toBeTruthy();
+			expect(screen.getByTestId('recall-body')).toBeTruthy();
+		});
+
+		it('Enter opens the highlighted tab, but not while typed text waits for its search', () => {
+			const { onClose } = renderModal();
+			fireEvent.keyDown(input(), { key: 'ArrowDown' });
+			fireEvent.change(input(), { target: { value: 'needle' } });
+			fireEvent.keyDown(input(), { key: 'Enter' });
+			expect(openRecallTab).not.toHaveBeenCalled();
+			expect(onClose).not.toHaveBeenCalled();
+
+			fireEvent.change(input(), { target: { value: '' } });
+			fireEvent.keyDown(input(), { key: 'ArrowDown' });
+			fireEvent.keyDown(input(), { key: 'Enter' });
+			expect(openRecallTab).toHaveBeenCalledWith({
+				agentId: 'alpha',
+				tab: 'ta',
+				tabName: 'Alpha tab',
+			});
+			expect(onClose).toHaveBeenCalled();
+		});
+
+		it('remembers a search that found something, runs it again, and Clear forgets it', () => {
+			renderModal();
+			typeQuery('zebra');
+			fireEvent.keyDown(window, { key: 'Escape' });
+			expect(recentSearches()).toEqual([]);
+			typeQuery('needle');
+			fireEvent.keyDown(window, { key: 'Escape' });
+			expect(recentSearches()).toEqual(['needle']);
+
+			cleanup();
+			renderModal();
+			fireEvent.click(screen.getByTestId('recall-recent-search'));
+			act(() => {
+				vi.advanceTimersByTime(300);
+			});
+			expect(input().value).toBe('needle');
+			expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+
+			fireEvent.keyDown(window, { key: 'Escape' });
+			fireEvent.click(screen.getByTestId('recall-clear-recent'));
+			expect(recentSearches()).toEqual([]);
+		});
+
+		it('says so in one line when nothing matches, and keeps the filters when they are why', () => {
+			renderModal();
+			typeQuery('zebra');
+			expect(screen.getByTestId('recall-status').textContent).toBe('Nothing matches.');
+			expect(screen.queryByTestId('recall-body')).toBeNull();
+
+			typeQuery('needle');
+			fireEvent.click(within(screen.getByTestId('recall-facet-agent')).getByText('Alpha Agent'));
+			typeQuery('another');
+			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+			expect(screen.getByText('Clear all filters')).toBeTruthy();
+		});
+
+		it('drops the scope and the filters when the box is emptied', () => {
+			renderModal();
+			typeQuery('needle');
+			fireEvent.keyDown(input(), { key: 'Tab' });
+			fireEvent.click(within(screen.getByTestId('recall-facet-agent')).getByText('Alpha Agent'));
+			expect(screen.getAllByTestId('recall-hit')).toHaveLength(1);
+			typeQuery('');
+			typeQuery('needle');
+			expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+			expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
 		});
 	});
 

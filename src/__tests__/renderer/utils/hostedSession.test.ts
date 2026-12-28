@@ -918,6 +918,30 @@ describe('projectHostedSession', () => {
 		expect(nextRunnableQueueItem(next.executionQueue)).toBeUndefined();
 	});
 
+	it('marks only the message the host is going to send again as held for its retry', () => {
+		const waiting = (itemId: string, tabId: string) => ({
+			itemId,
+			tabId,
+			text: itemId,
+			queuedAt: 5,
+			kind: 'message' as const,
+			paused: false,
+		});
+		const queue = [waiting('failed', 't1'), waiting('next', 't1')];
+		const retrying = projectHostedSession(hostedRow(), {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: true }] }),
+			queue,
+		});
+		expect(retrying.executionQueue.map((item) => item.hostHeldForRetry)).toEqual([true, undefined]);
+
+		// The retry is over: the card says so on the next pass.
+		const settled = projectHostedSession(retrying, {
+			agent: host({ aiTabs: [{ id: 't1', retryPending: false }] }),
+			queue,
+		});
+		expect(settled.executionQueue.some((item) => item.hostHeldForRetry)).toBe(false);
+	});
+
 	it('redraws a host card when only its images, model, or command arguments changed', () => {
 		const base = {
 			itemId: 'q1',

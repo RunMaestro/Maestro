@@ -16,6 +16,7 @@ import {
 	hasCorrectionEvidence,
 	memoryDate,
 	mergeMemoryDuplicate,
+	outdatedOf,
 	sameMemorySlot,
 	validateMemoryInterval,
 	validateMemoryRecallIntent,
@@ -661,7 +662,7 @@ export class MemoryDatabase {
 		};
 	}
 	store(memory: ContextualMemory, vector: Float32Array): string | null {
-		return this.db.transaction(() => this.storeRecord(memory, vector))();
+		return this.storeMany([{ memory, vector }])[0];
 	}
 	/**
 	 * Store several memories in one transaction.
@@ -677,15 +678,82 @@ export class MemoryDatabase {
 		entries: readonly { memory: ContextualMemory; vector: Float32Array }[]
 	): (string | null)[] {
 		if (!entries.length) return [];
-		return this.db.transaction(() =>
-			entries.map((entry) => this.storeRecord(entry.memory, entry.vector))
-		)();
+		return this.db.transaction(() => {
+			const ids = entries.map((entry) => this.storeRecord(entry.memory, entry.vector));
+			// Conflicts may name another entry of this batch, so they wait until all are in.
+			const stored = new Map(entries.map((entry, index) => [entry.memory.id, ids[index]]));
+			entries.forEach(({ memory }, index) => {
+				for (const other of memory.conflicts ?? [])
+					this.settleConflict(ids[index], stored.get(other) ?? other, memory.status === 'current');
+			});
+			return ids;
+		})();
+	}
+	/** Keep one of two incompatible facts current, or neither when it is unclear which holds. */
+	private settleConflict(id: string | null, otherId: string, currentClaim: boolean): void {
+		const memory = id && this.find(id);
+		const other = this.find(otherId);
+		if (
+			!memory ||
+			!other ||
+			memory.id === other.id ||
+			memory.userId !== other.userId ||
+			memory.projectId !== other.projectId ||
+			[memory.status, other.status].some((s) => s === 'superseded' || s === 'proposed')
+		)
+			return;
+		const outdated = outdatedOf(memory, other);
+		if (outdated) {
+			const stands = outdated === memory ? other : memory;
+			this.link(stands.id, outdated.id, 'supersedes');
+			this.retire(outdated.id, stands.validFrom);
+			// Its last open dispute is settled, so the claim it repeats holds again.
+			if (stands === memory && currentClaim && !this.find(memory.id)?.related.length)
+				this.setStatus(memory, 'current');
+			return;
+		}
+		this.link(memory.id, other.id, 'contradiction');
+		for (const side of [memory, other]) if (!side.pinned) this.setStatus(side, 'contested');
+	}
+	private setStatus(memory: ContextualMemory, status: ContextualMemory['status']): void {
+		memory.status = status;
+		this.db
+			.prepare('UPDATE memories SET state=?,data=? WHERE uuid=?')
+			.run(status, JSON.stringify({ ...memory, evidence: [] }), memory.id);
+	}
+	/** The stored facts closest to each claim, in its own scopes. What a new claim is checked against. */
+	closest(
+		user: string,
+		project: string,
+		vectors: readonly Float32Array[],
+		perClaim: number
+	): ContextualMemory[] {
+		const nearest = this.db.prepare(
+			'SELECT rowid id FROM memory_vectors WHERE embedding MATCH ? AND scope=? AND active=1 AND k=? ORDER BY distance'
+		);
+		const rows = new Set<number>();
+		for (const vector of vectors)
+			for (const scope of [project, ''])
+				for (const { id } of nearest.all(
+					Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength),
+					sourceHash(user + ':' + scope),
+					perClaim
+				) as { id: number }[])
+					rows.add(id);
+		const uuids = this.db
+			.prepare(
+				'SELECT m.uuid FROM json_each(?) selected JOIN usable_memories m ON m.id=selected.value'
+			)
+			.pluck()
+			.all(JSON.stringify([...rows])) as string[];
+		return this.findMany(uuids);
 	}
 	private storeRecord(memory: ContextualMemory, vector: Float32Array): string | null {
 		memory = {
 			...memory,
 			validFrom: memoryDate(memory.validFrom),
 			validTo: memoryDate(memory.validTo),
+			conflicts: undefined,
 		};
 		validateMemoryInterval(memory.validFrom, memory.validTo);
 		const incoming = memory;
@@ -1001,7 +1069,11 @@ export class MemoryDatabase {
 	}
 	list(user: string, project?: string, history = false, limit = 500): ContextualMemory[] {
 		// Listing deliberately browses all history; recall's lifecycle/time intent is separate.
-		const temporal = history ? { sql: '1=1', params: [] } : this.temporalQuery({ mode: 'current' });
+		// Facts in dispute belong here too: only the user can settle them.
+		const now = this.temporalQuery({ mode: 'current' });
+		const temporal = history
+			? { sql: '1=1', params: [] }
+			: { ...now, sql: `(${now.sql} OR (m.state='contested' AND m.valid_to IS NULL))` };
 		const rows = this.db
 			.prepare(
 				`SELECT m.id,m.data FROM usable_memories m WHERE m.user_id=? AND (? IS NULL OR m.project_id IN (?,'')) AND ${temporal.sql} ORDER BY m.id DESC LIMIT ?`

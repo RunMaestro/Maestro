@@ -7,6 +7,7 @@ import {
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
+import { isTranscriptElsewhere } from '../../utils/transcriptParking';
 import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 
 /** Live poll interval while visible and idle so phone/side-by-side terminals stay in sync. */
@@ -47,9 +48,7 @@ export function useExternalSessionSync(
 	const activeLogsCount = activeLogs?.length ?? 0;
 	const lastLoadedLogTimestamp =
 		activeLogs && activeLogs.length > 0 ? activeLogs[activeLogs.length - 1]?.timestamp : undefined;
-	const isDeferred = Boolean(
-		activeTab?.id && session?.deferredContent?.tabIds.includes(activeTab.id)
-	);
+	const isDeferred = Boolean(session && activeTab && isTranscriptElsewhere(session, activeTab));
 	const isBusy = activeTab?.state === 'busy';
 	const isRemote = Boolean(session?.sshRemoteId || session?.sessionSshRemoteConfig?.enabled);
 

@@ -99,6 +99,23 @@ describe('runWorktreeSetupScript', () => {
 		);
 	});
 
+	it('says nothing about a success when asked to be quiet, and still reports a failure', async () => {
+		const parentSession = makeSession({
+			worktreeConfig: {
+				basePath: '/repos/worktrees',
+				watchEnabled: true,
+				setupScript: './setup.sh',
+			},
+		});
+
+		expect(await runWorktreeSetupScript({ ...ARGS, parentSession, quiet: true })).toBe(true);
+		expect(notifyToast).not.toHaveBeenCalled();
+
+		worktreeRunSetup.mockResolvedValue({ ran: true, success: false, error: 'exit 1' });
+		expect(await runWorktreeSetupScript({ ...ARGS, parentSession, quiet: true })).toBe(false);
+		expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+	});
+
 	it('resolves the owning agent from the repo path when no session is passed', async () => {
 		sessions.push(
 			makeSession({

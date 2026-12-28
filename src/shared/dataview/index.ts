@@ -107,7 +107,7 @@ export { markdownTable, markdownList, markdownTaskList } from './vendor/ui/expor
 export { dataviewLinkLabel, mayContainMarkdown } from './display';
 export { Transferable } from './vendor/data-model/transferable';
 export { dataviewJsonReplacer, dataviewJsonReviver } from './json';
-export { parsePage, parseRawPage, finishPage } from './page';
+export { parsePage, parseRawPage, finishPage, finishLists } from './page';
 export type { PageInput, PageParseWarning, ParsePageOptions } from './page';
 export { extractMetadata } from './metadata';
 export type { ExtractedMetadata, MetadataWarning } from './metadata';
@@ -242,6 +242,7 @@ export {
 	sandboxEnvelope,
 	openSandboxEnvelope,
 	encodeSandboxSnapshot,
+	encodeSandboxSnapshotPages,
 	decodeSandboxSnapshot,
 	SANDBOX_MAX_GUEST_MESSAGE_BYTES,
 	SNAPSHOT_ENCODE_BATCH_PAGES,

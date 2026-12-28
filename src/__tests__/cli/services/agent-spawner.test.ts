@@ -282,16 +282,15 @@ describe('agent-spawner', () => {
 	const yieldTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 	/**
-	 * Wait until mockSpawn has been called at least `minCalls` times, or until
-	 * `timeoutMs` passes. First-run dynamic imports (ssh-spawn-wrapper) can take
-	 * many ticks on a loaded machine, so the bound is time, not a tick count: a
-	 * spawn that lands after a tick budget runs out is counted by the next test.
+	 * Wait until mockSpawn has been called at least `minCalls` times. A first-run
+	 * dynamic import (ssh-spawn-wrapper) can take a second on a busy machine, and a
+	 * test that went on without the spawn would leave it to the next one.
 	 */
-	async function waitForSpawnCall(minCalls = 1, timeoutMs = 5000): Promise<void> {
-		const deadline = Date.now() + timeoutMs;
-		while (mockSpawn.mock.calls.length < minCalls && Date.now() < deadline) {
-			await yieldTick();
-		}
+	async function waitForSpawnCall(minCalls = 1): Promise<void> {
+		await vi.waitFor(() => expect(mockSpawn.mock.calls.length).toBeGreaterThanOrEqual(minCalls), {
+			timeout: 8000,
+			interval: 1,
+		});
 	}
 
 	/**
@@ -434,6 +433,13 @@ describe('agent-spawner', () => {
 				1,
 				undefined,
 			],
+			[
+				'every bullet style, but no example inside a code fence',
+				'fenced',
+				'* [ ] Star\n+ [ ] Plus\n```md\n- [ ] Example\n```\n- [ ] Dash\n',
+				3,
+				undefined,
+			],
 		])('should handle %s', (_label, doc, content, expectedCount, expectedSnippet) => {
 			vi.mocked(fs.readFileSync).mockReturnValue(content);
 			const result = readDocAndCountTasks('/playbooks', doc);
@@ -499,6 +505,12 @@ describe('agent-spawner', () => {
 				'nested',
 				'- [ ] Parent task\n  - [ ] Child task\n    - [ ] Grandchild task\n',
 				['Parent task', 'Child task', 'Grandchild task'],
+			],
+			[
+				'leave out an example inside a code fence',
+				'fenced',
+				'* [ ] Star\n```md\n- [ ] Example\n```\n- [ ] Dash\n',
+				['Star', 'Dash'],
 			],
 		])('should %s', (_label, doc, content, expected) => {
 			vi.mocked(fs.readFileSync).mockReturnValue(content);

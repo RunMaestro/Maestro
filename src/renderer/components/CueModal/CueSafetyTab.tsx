@@ -1,11 +1,10 @@
 /**
- * CueSafetyTab - what Cue's safety rules are doing, in the order a person asks:
+ * CueSafetyTab - the reference page for Cue's safety rules. Nothing here waits
+ * for an answer: what Cue holds for the user is on the Dashboard.
  *
- * 1. Needs a decision: every paused run, quarantined delivery, and posture
- *    warning, each with what happened, why, and the options (`CueSafetyAttention`).
- * 2. Overrides in effect: the rules you waived, with time left and a Revoke.
- * 3. Limits: the boundary preset and the numbers it sets.
- * 4. History: the policy audit trail, folded away (`CueSafetyAuditTrail`).
+ * 1. Limits: the boundary preset and the numbers it sets.
+ * 2. Overrides in effect: the rules you waived, each with a Revoke.
+ * 3. History: the policy audit trail, folded away (`CueSafetyAuditTrail`).
  *
  * States: fixed-height loading skeleton (zero layout shift), an error card with
  * Retry (never fakes "0 overrides" on a failed read), enterprise ceiling locks,
@@ -17,7 +16,6 @@ import { AlertOctagon, Hash, Lock, RefreshCw, RotateCcw, Settings, Trash2 } from
 import type {
 	CueBoundaryPreset,
 	CueConcreteBoundaryPreset,
-	CuePendingEscalationSummary,
 	CuePolicyAuditEvent,
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
@@ -25,35 +23,20 @@ import {
 	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
 	formatCueDailyUsdCap,
 	getCueBoundaryPresetConfig,
+	getCuePolicyRule,
 } from '../../../shared/cue/policy-registry';
 import { DEFAULT_CUE_SETTINGS } from '../../../shared/cue/contracts';
-import {
-	isSusFactorFailOpen,
-	summarizeCueScreen,
-	type CueScreenStatus,
-} from '../../../shared/cue/screen-status';
-import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
+import { summarizeCueScreen, type CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { CuePresetState } from '../../../main/cue/policy/cue-policy-service';
-import type {
-	CueEscalationResolveResult,
-	CueSusFactorActionResult,
-} from '../../../main/cue/policy/cue-policy-runtime';
-import type {
-	CuePolicyAbortEscalationInput,
-	CueSusFactorAllowRequest,
-	CueSusFactorDismissRequest,
-} from '../../../main/preload/cuePolicy';
 import type { Theme } from '../../types';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isCoarsePointer } from '../../utils/touch';
-import { groupOpenQuarantines } from '../../utils/cueQuarantine';
-import { pendingCueEscalations } from '../../utils/cueSafetyAttention';
+import { useCueSafetyAction } from '../../hooks/cue/useCueSafetyAction';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { Spinner } from '../ui/Spinner';
 import { ConfirmModal } from '../ConfirmModal';
 import { formatRemainingTtl, shortHash } from './policy/policyUiHelpers';
-import { CueSafetyAttention, cuePolicyTitle } from './safety/CueSafetyAttention';
 import { CueSafetyAuditTrail } from './safety/CueSafetyAuditTrail';
 import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner } from './shared';
 
@@ -68,7 +51,7 @@ const PRESET_HINTS: Record<CueConcreteBoundaryPreset, string> = {
 	strict:
 		'Lowest limits. External events run read-only. With SusFactor on, one with no verdict is blocked.',
 	balanced:
-		'The default. With SusFactor on, an external event with no verdict pauses and asks you.',
+		'The default. With SusFactor on, an external event with no verdict waits until the check answers.',
 	'power-user': 'Highest limits. With SusFactor on, an external event with no verdict still runs.',
 };
 
@@ -81,24 +64,22 @@ function customPresetHint(highestPresetLabel: string): string {
 	return `Starts from the ${highestPresetLabel} limits, the highest you may use. Set your own in Settings or cue.yaml.`;
 }
 
+/** The rule's plain title, falling back to its id for a rule this build does not know. */
+function cuePolicyTitle(policyId: string): string {
+	return getCuePolicyRule(policyId)?.title ?? policyId;
+}
+
 export interface CueSafetyTabProps {
 	theme: Theme;
 	presetState: CuePresetState | null;
 	/** Which screen outside events go through. Null until it has loaded. */
 	screenStatus: CueScreenStatus | null;
 	waivers: CueWaiverRecord[];
-	/** Every escalation the policy hook holds; the tab lists the pending ones. */
-	escalations: CuePendingEscalationSummary[];
-	susFactorBlocks: CueSusFactorBlock[];
 	auditEvents: CuePolicyAuditEvent[];
 	auditNextCursor: string | null;
 	loading: boolean;
 	error: string | null;
 	nowMs: number;
-	/** True once the user accepted the SusFactor fail-open posture in this window. */
-	failOpenAcknowledged?: boolean;
-	onAcknowledgeFailOpen?: () => void;
-	onRestoreFailOpenWarning?: () => void;
 	onRefresh: () => Promise<void>;
 	onSetPreset: (preset: CueBoundaryPreset) => Promise<CuePresetState>;
 	onRevokeWaiver: (waiverId: string, reason?: string) => Promise<CueWaiverRecord | null>;
@@ -107,12 +88,7 @@ export interface CueSafetyTabProps {
 		tier?: 1 | 2 | 3;
 		reason?: string;
 	}) => Promise<CueWaiverRecord[]>;
-	onAbortEscalation: (input: CuePolicyAbortEscalationInput) => Promise<CueEscalationResolveResult>;
-	onAllowSusFactorBlock: (input: CueSusFactorAllowRequest) => Promise<CueSusFactorActionResult>;
-	onDismissSusFactorBlock: (input: CueSusFactorDismissRequest) => Promise<CueSusFactorActionResult>;
 	onLoadMoreAudit: () => Promise<void>;
-	/** Open the escalation drawer on one parked run (its Review & Allow flow). */
-	onReviewEscalation: (escalationId: string) => void;
 	/** Optional deep-link into Settings -> Plugins -> Maestro Cue -> Safety & Boundaries. */
 	onOpenSafetySettings?: () => void;
 	/** Lifted audit filter state + ref so CueModal's Escape ladder clears the search first. */
@@ -173,25 +149,16 @@ function CueSafetyTabInner({
 	presetState,
 	screenStatus,
 	waivers,
-	escalations,
-	susFactorBlocks,
 	auditEvents,
 	auditNextCursor,
 	loading,
 	error,
 	nowMs,
-	failOpenAcknowledged = false,
-	onAcknowledgeFailOpen,
-	onRestoreFailOpenWarning,
 	onRefresh,
 	onSetPreset,
 	onRevokeWaiver,
 	onRevokeAllWaivers,
-	onAbortEscalation,
-	onAllowSusFactorBlock,
-	onDismissSusFactorBlock,
 	onLoadMoreAudit,
-	onReviewEscalation,
 	onOpenSafetySettings,
 	auditSearchQuery,
 	setAuditSearchQuery,
@@ -200,8 +167,12 @@ function CueSafetyTabInner({
 }: CueSafetyTabProps) {
 	const [confirmRevertAll, setConfirmRevertAll] = useState(false);
 	const [strictRevokePrompt, setStrictRevokePrompt] = useState(false);
-	const [busyKey, setBusyKey] = useState<string | null>(null);
-	const [mutationError, setMutationError] = useState<string | null>(null);
+	const {
+		busyKey,
+		actionError: mutationError,
+		setActionError: setMutationError,
+		runAction,
+	} = useCueSafetyAction();
 
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const coarse = isCoarsePointer();
@@ -210,18 +181,13 @@ function CueSafetyTabInner({
 	const presetConfig = presetState?.config ?? getCueBoundaryPresetConfig('balanced');
 	const enterpriseMaxPreset = presetState?.enterpriseMaxPreset ?? 'power-user';
 	const hasEnterpriseCeiling = presetState?.managedPolicyRevision != null;
-	const susFactorFailOpen = isSusFactorFailOpen(screenStatus);
 	const screenSummary = summarizeCueScreen(screenStatus);
-
-	const pendingEscalations = useMemo(() => pendingCueEscalations(escalations), [escalations]);
 
 	const activeWaivers = useMemo(
 		() =>
 			waivers.filter((w) => w.revokedAt === null && (w.expiresAt === null || w.expiresAt > nowMs)),
 		[waivers, nowMs]
 	);
-
-	const quarantineGroups = useMemo(() => groupOpenQuarantines(susFactorBlocks), [susFactorBlocks]);
 
 	const presetOptions = useMemo<ReadonlyArray<SegmentedOption<CueBoundaryPreset>>>(() => {
 		const maxRank = PRESET_ORDER[enterpriseMaxPreset];
@@ -244,22 +210,6 @@ function CueSafetyTabInner({
 			};
 		});
 	}, [enterpriseMaxPreset, hasEnterpriseCeiling]);
-
-	/** One mutation at a time: marks it busy, and puts a failure where the user sees it. */
-	const runAction = useCallback(
-		async (key: string, failureMessage: string, action: () => Promise<unknown>) => {
-			setBusyKey(key);
-			setMutationError(null);
-			try {
-				await action();
-			} catch (err) {
-				setMutationError(err instanceof Error ? err.message : failureMessage);
-			} finally {
-				setBusyKey(null);
-			}
-		},
-		[]
-	);
 
 	const handleSelectPreset = useCallback(
 		async (nextPreset: CueBoundaryPreset) => {
@@ -284,6 +234,7 @@ function CueSafetyTabInner({
 			hasEnterpriseCeiling,
 			enterpriseMaxPreset,
 			runAction,
+			setMutationError,
 			onSetPreset,
 			activeWaivers.length,
 		]
@@ -304,40 +255,6 @@ function CueSafetyTabInner({
 			setStrictRevokePrompt(false);
 		});
 	}, [webDesktop, runAction, onRevokeAllWaivers]);
-
-	const handleDismissQuarantine = useCallback(
-		(key: string, blocks: CueSusFactorBlock[]) => {
-			if (webDesktop) return;
-			const failureMessage = 'Failed to dismiss the quarantined event';
-			void runAction(key, failureMessage, async () => {
-				for (const block of blocks) {
-					const result = await onDismissSusFactorBlock({
-						subscriptionId: block.subscriptionId,
-						contentHash: block.contentHash,
-						reason: 'Dismissed from Cue Safety Quarantine',
-					});
-					if (!result.ok) throw new Error(result.error ?? failureMessage);
-				}
-			});
-		},
-		[webDesktop, runAction, onDismissSusFactorBlock]
-	);
-
-	const handleKeepEscalationBlocked = useCallback(
-		(escalation: CuePendingEscalationSummary) => {
-			void runAction(
-				`keep-blocked:${escalation.escalationId}`,
-				'Could not stop the paused run',
-				() =>
-					onAbortEscalation({
-						escalationId: escalation.escalationId,
-						correlationToken: escalation.correlationToken,
-						reason: 'Kept blocked from Cue Safety tab',
-					})
-			);
-		},
-		[runAction, onAbortEscalation]
-	);
 
 	const btnClass = coarse ? 'min-h-[44px] px-3 py-2 text-xs' : 'px-2.5 py-1 text-xs';
 
@@ -439,28 +356,167 @@ function CueSafetyTabInner({
 					testId="cue-safety-web-desktop-banner"
 					action={<CopyCliButton command="maestro-cli cue policy list --json" theme={theme} />}
 				>
-					Remote browser session: Grant on Desktop or via local maestro-cli for preset changes,
-					quarantine approvals, and bulk revocations.
+					Remote browser session: Grant on Desktop or via local maestro-cli for preset changes, and
+					bulk revocations.
 				</CueStatusBanner>
 			)}
 
-			<CueSafetyAttention
-				theme={theme}
-				nowMs={nowMs}
-				webDesktop={webDesktop}
-				buttonClass={btnClass}
-				escalations={pendingEscalations}
-				quarantineGroups={quarantineGroups}
-				showFailOpen={susFactorFailOpen && !failOpenAcknowledged}
-				busyKey={busyKey}
-				onReviewEscalation={onReviewEscalation}
-				onKeepEscalationBlocked={handleKeepEscalationBlocked}
-				onAllowSusFactorBlock={onAllowSusFactorBlock}
-				onDismissQuarantine={handleDismissQuarantine}
-				onSwitchToBalanced={() => void handleSelectPreset('balanced')}
-				onAcceptFailOpen={() => onAcknowledgeFailOpen?.()}
-				webDesktopOverride={webDesktopOverride}
-			/>
+			{/* Limits */}
+			<section className="space-y-3" aria-label="Limits">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<SectionHeading theme={theme}>Limits</SectionHeading>
+						<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+							How much Cue may do. At a limit it waits or skips the run, then continues by itself.
+							It never asks. Hard floors do not loosen with a preset.
+						</p>
+					</div>
+					{onOpenSafetySettings && (
+						<button
+							type="button"
+							onClick={onOpenSafetySettings}
+							className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer transition-colors hover:opacity-90 select-none`}
+							style={{
+								backgroundColor:
+									effectivePreset === 'custom' ? `${theme.colors.accent}15` : theme.colors.bgMain,
+								borderColor:
+									effectivePreset === 'custom' ? `${theme.colors.accent}60` : theme.colors.border,
+								color: effectivePreset === 'custom' ? theme.colors.accent : theme.colors.textMain,
+							}}
+							title="Open Safety & Boundaries settings to customize runtime limits"
+							data-testid="cue-safety-configure-limits-btn"
+						>
+							<Settings className="w-3.5 h-3.5" />
+							Configure Limits
+						</button>
+					)}
+				</div>
+
+				{/* Preset picker row */}
+				<div
+					className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5"
+					style={{
+						backgroundColor: theme.colors.bgActivity,
+						borderColor: theme.colors.border,
+					}}
+				>
+					<div className="flex flex-wrap items-center gap-2.5">
+						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+							Preset
+						</span>
+						<div className={webDesktop ? 'opacity-60 pointer-events-none' : undefined}>
+							<SegmentedControl<CueBoundaryPreset>
+								value={effectivePreset}
+								onChange={(next) => void handleSelectPreset(next)}
+								options={presetOptions}
+								theme={theme}
+								ariaLabel="Cue safety boundary preset"
+								testId="cue-safety-preset-control"
+							/>
+						</div>
+					</div>
+					{webDesktop && (
+						<CopyCliButton
+							command={`maestro-cli cue policy preset set ${effectivePreset}`}
+							theme={theme}
+						/>
+					)}
+				</div>
+
+				<p
+					className="text-xs"
+					style={{ color: theme.colors.textDim }}
+					data-testid="cue-safety-preset-hint"
+				>
+					{effectivePreset === 'custom'
+						? customPresetHint(presetConfig.label)
+						: PRESET_HINTS[effectivePreset]}
+				</p>
+
+				{/* Enterprise managed ceiling notice */}
+				{hasEnterpriseCeiling && (
+					<CueStatusBanner
+						theme={theme}
+						tone="accent"
+						textColor={theme.colors.textMain}
+						icon={<Lock className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						testId="cue-safety-enterprise-ceiling"
+					>
+						Managed organization ceiling active (rev {presetState?.managedPolicyRevision}): max
+						preset capped at <span className="font-semibold">{enterpriseMaxPreset}</span>
+						{presetState?.clamped
+							? ` (requested "${presetState.requestedPreset}" was clamped)`
+							: ''}
+						.
+					</CueStatusBanner>
+				)}
+
+				{/* Switching down to Strict prompt */}
+				{strictRevokePrompt && activeWaivers.length > 0 && !webDesktop && (
+					<CueStatusBanner
+						theme={theme}
+						tone="warning"
+						textColor={theme.colors.textMain}
+						testId="strict-also-revoke-banner"
+						action={
+							<button
+								type="button"
+								onClick={() => void handleRevokeAll()}
+								className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: `${theme.colors.warning}60`,
+									color: theme.colors.warning,
+								}}
+							>
+								Also Revoke {activeWaivers.length} Active{' '}
+								{activeWaivers.length === 1 ? 'Override' : 'Overrides'}
+							</button>
+						}
+					>
+						Switched to Strict preset, but {activeWaivers.length} active{' '}
+						{activeWaivers.length === 1 ? 'override remains' : 'overrides remain'}.
+					</CueStatusBanner>
+				)}
+
+				<div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="cue-safety-limit-cards">
+					<LimitCard
+						theme={theme}
+						label="Runs at once"
+						value={`${presetConfig.max_global_concurrent} total`}
+						note={`Per agent: ${DEFAULT_CUE_SETTINGS.max_concurrent} unless cue.yaml sets max_concurrent (up to ${presetConfig.max_concurrent} without asking)`}
+					/>
+					<LimitCard
+						theme={theme}
+						label="Chain length"
+						value={`${presetConfig.max_chain_runs} runs · depth ${presetConfig.max_chain_depth}`}
+						note="Per triggering event"
+					/>
+					<LimitCard
+						theme={theme}
+						label="Rate and spend"
+						value={`${presetConfig.max_runs_per_hour}/hr · ${formatCueDailyUsdCap(presetConfig.max_cost_usd_per_day)}`}
+						note="Runs per subscription; spend across all of Cue"
+					/>
+					<LimitCard
+						theme={theme}
+						label="External events"
+						value={screenSummary.value}
+						note={`${screenSummary.note} Run as: ${presetConfig.external_trigger_permission_mode} · shell args: ${presetConfig.shell_arg_mode}`}
+						valueColor={screenSummary.tone === 'warning' ? theme.colors.warning : undefined}
+					/>
+				</div>
+				<p
+					className="text-xs"
+					style={{ color: theme.colors.textDim }}
+					data-testid="cue-safety-limits-footnote"
+				>
+					A subscription pauses for {CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue} minutes after{' '}
+					{presetConfig.circuit_breaker_failures} failures in a row. Each number above applies
+					wherever cue.yaml does not set its own value; a value set in cue.yaml or Settings takes
+					its place.
+				</p>
+			</section>
 
 			{/* Overrides in effect */}
 			<section className="space-y-2.5" aria-label="Overrides in effect">
@@ -470,8 +526,8 @@ function CueSafetyTabInner({
 							Overrides in effect ({activeWaivers.length})
 						</SectionHeading>
 						<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Rules you chose to waive. Each one ends on its own, or when the thing it covers
-							changes.
+							Rules you chose to waive. Each one ends when the thing it covers changes, or at its
+							time limit.
 						</p>
 					</div>
 					{activeWaivers.length > 0 && (
@@ -609,10 +665,16 @@ function CueSafetyTabInner({
 											<strong style={{ color: theme.colors.textMain }}>{waiver.scope}</strong>
 										</span>
 										<span className="tabular-nums" data-testid={`waiver-ttl-${waiver.waiverId}`}>
-											Ends in:{' '}
-											<strong style={{ color: theme.colors.textMain }}>
-												{formatRemainingTtl(waiver.expiresAt, nowMs)}
-											</strong>
+											{waiver.expiresAt === null ? (
+												'No time limit'
+											) : (
+												<>
+													Ends in:{' '}
+													<strong style={{ color: theme.colors.textMain }}>
+														{formatRemainingTtl(waiver.expiresAt, nowMs)}
+													</strong>
+												</>
+											)}
 										</span>
 										{pinHash && (
 											<span
@@ -640,182 +702,6 @@ function CueSafetyTabInner({
 						})}
 					</div>
 				)}
-			</section>
-
-			{/* Limits */}
-			<section className="space-y-3" aria-label="Limits">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div>
-						<SectionHeading theme={theme}>Limits</SectionHeading>
-						<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							How much Cue may do before it pauses and asks. Hard floors and the overrides above
-							never loosen with a preset.
-						</p>
-					</div>
-					{onOpenSafetySettings && (
-						<button
-							type="button"
-							onClick={onOpenSafetySettings}
-							className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer transition-colors hover:opacity-90 select-none`}
-							style={{
-								backgroundColor:
-									effectivePreset === 'custom' ? `${theme.colors.accent}15` : theme.colors.bgMain,
-								borderColor:
-									effectivePreset === 'custom' ? `${theme.colors.accent}60` : theme.colors.border,
-								color: effectivePreset === 'custom' ? theme.colors.accent : theme.colors.textMain,
-							}}
-							title="Open Safety & Boundaries settings to customize runtime limits"
-							data-testid="cue-safety-configure-limits-btn"
-						>
-							<Settings className="w-3.5 h-3.5" />
-							Configure Limits
-						</button>
-					)}
-				</div>
-
-				{/* Preset picker row */}
-				<div
-					className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5"
-					style={{
-						backgroundColor: theme.colors.bgActivity,
-						borderColor: theme.colors.border,
-					}}
-				>
-					<div className="flex flex-wrap items-center gap-2.5">
-						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-							Preset
-						</span>
-						<div className={webDesktop ? 'opacity-60 pointer-events-none' : undefined}>
-							<SegmentedControl<CueBoundaryPreset>
-								value={effectivePreset}
-								onChange={(next) => void handleSelectPreset(next)}
-								options={presetOptions}
-								theme={theme}
-								ariaLabel="Cue safety boundary preset"
-								testId="cue-safety-preset-control"
-							/>
-						</div>
-					</div>
-					{webDesktop && (
-						<CopyCliButton
-							command={`maestro-cli cue policy preset set ${effectivePreset}`}
-							theme={theme}
-						/>
-					)}
-				</div>
-
-				<p
-					className="text-xs"
-					style={{ color: theme.colors.textDim }}
-					data-testid="cue-safety-preset-hint"
-				>
-					{effectivePreset === 'custom'
-						? customPresetHint(presetConfig.label)
-						: PRESET_HINTS[effectivePreset]}
-				</p>
-
-				{/* Enterprise managed ceiling notice */}
-				{hasEnterpriseCeiling && (
-					<CueStatusBanner
-						theme={theme}
-						tone="accent"
-						textColor={theme.colors.textMain}
-						icon={<Lock className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
-						testId="cue-safety-enterprise-ceiling"
-					>
-						Managed organization ceiling active (rev {presetState?.managedPolicyRevision}): max
-						preset capped at <span className="font-semibold">{enterpriseMaxPreset}</span>
-						{presetState?.clamped
-							? ` (requested "${presetState.requestedPreset}" was clamped)`
-							: ''}
-						.
-					</CueStatusBanner>
-				)}
-
-				{/* Switching down to Strict prompt */}
-				{strictRevokePrompt && activeWaivers.length > 0 && !webDesktop && (
-					<CueStatusBanner
-						theme={theme}
-						tone="warning"
-						textColor={theme.colors.textMain}
-						testId="strict-also-revoke-banner"
-						action={
-							<button
-								type="button"
-								onClick={() => void handleRevokeAll()}
-								className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: `${theme.colors.warning}60`,
-									color: theme.colors.warning,
-								}}
-							>
-								Also Revoke {activeWaivers.length} Active{' '}
-								{activeWaivers.length === 1 ? 'Override' : 'Overrides'}
-							</button>
-						}
-					>
-						Switched to Strict preset, but {activeWaivers.length} active{' '}
-						{activeWaivers.length === 1 ? 'override remains' : 'overrides remain'}.
-					</CueStatusBanner>
-				)}
-
-				{/* The fail-open warning, once accepted, stays reachable here */}
-				{susFactorFailOpen && failOpenAcknowledged && onRestoreFailOpenWarning && (
-					<div
-						className="text-xs flex flex-wrap items-center gap-2"
-						style={{ color: theme.colors.textDim }}
-						data-testid="cue-safety-failopen-accepted"
-					>
-						<span>You accepted the fail-open risk, so Cue stopped warning about it.</span>
-						<button
-							type="button"
-							onClick={onRestoreFailOpenWarning}
-							className="underline cursor-pointer select-none"
-							style={{ color: theme.colors.textMain }}
-						>
-							Warn me again
-						</button>
-					</div>
-				)}
-
-				<div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="cue-safety-limit-cards">
-					<LimitCard
-						theme={theme}
-						label="Runs at once"
-						value={`${presetConfig.max_global_concurrent} total`}
-						note={`Per agent: ${DEFAULT_CUE_SETTINGS.max_concurrent} unless cue.yaml sets max_concurrent (up to ${presetConfig.max_concurrent} without asking)`}
-					/>
-					<LimitCard
-						theme={theme}
-						label="Chain length"
-						value={`${presetConfig.max_chain_runs} runs · depth ${presetConfig.max_chain_depth}`}
-						note="Per triggering event"
-					/>
-					<LimitCard
-						theme={theme}
-						label="Rate and spend"
-						value={`${presetConfig.max_runs_per_hour}/hr · ${formatCueDailyUsdCap(presetConfig.max_cost_usd_per_day)}`}
-						note="Runs per subscription; spend across all of Cue"
-					/>
-					<LimitCard
-						theme={theme}
-						label="External events"
-						value={screenSummary.value}
-						note={`${screenSummary.note} Run as: ${presetConfig.external_trigger_permission_mode} · shell args: ${presetConfig.shell_arg_mode}`}
-						valueColor={screenSummary.tone === 'warning' ? theme.colors.warning : undefined}
-					/>
-				</div>
-				<p
-					className="text-xs"
-					style={{ color: theme.colors.textDim }}
-					data-testid="cue-safety-limits-footnote"
-				>
-					A subscription pauses for {CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue} minutes after{' '}
-					{presetConfig.circuit_breaker_failures} failures in a row. Each number above applies
-					wherever cue.yaml does not set its own value; a value set in cue.yaml or Settings takes
-					its place.
-				</p>
 			</section>
 
 			<CueSafetyAuditTrail

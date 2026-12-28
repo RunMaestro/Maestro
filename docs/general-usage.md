@@ -48,7 +48,7 @@ Manage tips in **Settings → General → Discovery**. Turn launch tips back on
 there, or choose **Show all tips again** to reset which tips you have seen.
 
 To open a tip whenever you want, press `Cmd+K` / `Ctrl+K` and select
-**Did You Know?**, choose it from the Left Bar hamburger menu, or run
+**Did You Know?**, choose **Tips** at the foot of the Left Bar hamburger menu, or run
 `maestro-cli open did-you-know`. You can also bind its shortcut in **Settings → Shortcuts**;
 it is unassigned by default. See [Keyboard Shortcuts](./keyboard-shortcuts).
 

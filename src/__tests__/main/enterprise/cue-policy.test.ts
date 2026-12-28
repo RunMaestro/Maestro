@@ -20,6 +20,7 @@ import {
 	CUE_TIER3_MAX_DURATION_MS,
 	CUE_TIER3_MIN_REASON_LENGTH,
 	getCuePolicyRule,
+	getMaxDurationForScope,
 	type CuePolicyCeiling,
 } from '../../../shared/cue';
 
@@ -312,8 +313,9 @@ describe('Monotone ceiling composition (INV-CUE-POL-03)', () => {
 		expect(contradictoryPair.bounds?.maxAllowed).toBe(4);
 	});
 
-	it('caps per-scope TTL on Tier 3 unattended-full-access and disables duration when maxWaiverDurationMs is 0', () => {
+	it('puts a managed TTL on a full-access approval, and forbids it when maxWaiverDurationMs is 0', () => {
 		const fullAccess = getCuePolicyRule('cue.critical.unattended-full-access')!;
+		expect(getMaxDurationForScope(fullAccess, 'subscription')).toBeNull();
 		const capped = composeCuePolicyCeiling(
 			fullAccess,
 			makeCeiling({
@@ -329,7 +331,7 @@ describe('Monotone ceiling composition (INV-CUE-POL-03)', () => {
 				rules: { 'cue.critical.unattended-full-access': { maxWaiverDurationMs: 0 } },
 			})
 		);
-		expect(zeroDuration.allowedScopes).not.toContain('duration');
+		expect(zeroDuration.allowedScopes).toEqual(['once']);
 		expect(zeroDuration.maxDurationMs).toBeNull();
 	});
 

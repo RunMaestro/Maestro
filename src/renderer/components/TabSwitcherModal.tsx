@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from 'react';
 import { Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
 import type { AITab, FilePreviewTab, TerminalTab, Theme, Shortcut, ToolType } from '../types';
+import { isTranscriptParked, tabLastLogAt } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
 import { fuzzyMatchWithScore } from '../utils/search';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
@@ -13,12 +14,13 @@ import { KeycapLegend } from './ui/Keycap';
 import { formatTokensCompact, formatRelativeTime, formatCost } from '../utils/formatters';
 import { calculateDisplayInputTokens, readTabContextUsage } from '../utils/contextUsage';
 import { getExtensionColor } from '../utils/extensionColors';
-import { getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
+import { aiTabRowStatus, getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { useWizardActiveTabs } from '../contexts/InlineWizardContext';
-import { isWizardTab } from '../utils/wizardActivity';
+import { wizardActivityOf } from '../utils/wizardActivity';
 import { WizardIndicator } from './SessionList/WizardIndicator';
 import { getBrowserTabLabel } from '../utils/browserTabPersistence';
 import { logger } from '../utils/logger';
+import { CornerDot } from './ui/CornerDot';
 import { SearchPaletteModal } from './ui/SearchPaletteModal';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { getTabKindColor } from './TabBar/tabBarUtils';
@@ -91,6 +93,7 @@ interface TabSwitcherModalProps {
  * Get the last activity timestamp from a tab's logs
  */
 function getTabLastActivity(tab: AITab): number | undefined {
+	if (isTranscriptParked(tab)) return tabLastLogAt(tab);
 	if (!tab.logs || tab.logs.length === 0) return undefined;
 	// Get the most recent log entry timestamp
 	return Math.max(...tab.logs.map((log) => log.timestamp));
@@ -184,25 +187,26 @@ function ContextGauge({
 
 interface PhoneTabRowProps {
 	theme: Theme;
-	/** Kind glyph (chat bubble, file, terminal, globe). Replaced by a pulsing dot while busy. */
+	/** Kind glyph (chat bubble, file, terminal, globe). Replaced by a pulsing dot while busy, dotted when unread. */
 	icon: React.ReactNode;
 	name: string;
 	isActive: boolean;
-	isBusy: boolean;
+	/** AI tabs only; null for every other kind of tab. */
+	status: ReturnType<typeof aiTabRowStatus>;
 	starred: boolean;
 	onSelect: () => void;
 }
 
 /**
- * One row of the PHONE tab switcher: kind glyph (or a busy dot), the name, a
- * star. Nothing else. The desktop rows carry a session-id pill, token and cost
- * totals, a context gauge, and a hotkey number; at 390px those crowded out the
- * one thing the row exists to show, and a phone has no keyboard for the hotkey
- * the number advertises. The active tab is marked with an accent rail rather
- * than the keyboard-selection highlight, which only means something with arrow
- * keys to move it.
+ * One row of the PHONE tab switcher: kind glyph (or a busy dot, or an unread pip
+ * on the glyph), the name, a star. Nothing else. The desktop rows carry a
+ * session-id pill, token and cost totals, a context gauge, and a hotkey number;
+ * at 390px those crowded out the one thing the row exists to show, and a phone
+ * has no keyboard for the hotkey the number advertises. The active tab is marked
+ * with an accent rail rather than the keyboard-selection highlight, which only
+ * means something with arrow keys to move it.
  */
-function PhoneTabRow({ theme, icon, name, isActive, isBusy, starred, onSelect }: PhoneTabRowProps) {
+function PhoneTabRow({ theme, icon, name, isActive, status, starred, onSelect }: PhoneTabRowProps) {
 	return (
 		<button
 			type="button"
@@ -215,14 +219,17 @@ function PhoneTabRow({ theme, icon, name, isActive, isBusy, starred, onSelect }:
 				backgroundColor: isActive ? `${theme.colors.accent}1a` : 'transparent',
 			}}
 		>
-			<span className="shrink-0 w-5 h-5 flex items-center justify-center" aria-hidden="true">
-				{isBusy ? (
+			<span className="relative shrink-0 w-5 h-5 flex items-center justify-center">
+				{status === 'busy' ? (
 					<span
 						className="w-2.5 h-2.5 rounded-full animate-pulse"
 						style={{ backgroundColor: theme.colors.warning }}
 					/>
 				) : (
 					icon
+				)}
+				{status === 'unread' && (
+					<CornerDot color={theme.colors.error} size="md" title="New messages" />
 				)}
 			</span>
 			<span className="flex-1 min-w-0 truncate text-base font-medium">{name}</span>
@@ -247,24 +254,26 @@ function phoneRowFor(
 	const { theme } = ctx;
 	const iconClass = 'w-4 h-4';
 	switch (item.type) {
-		case 'open':
+		case 'open': {
+			const isActive = item.tab.id === ctx.activeTabId;
 			return {
 				key: item.tab.id,
 				icon: (
 					<MessageSquare className={iconClass} style={{ color: getTabKindColor('ai', theme) }} />
 				),
 				name: getTabDisplayName(item.tab),
-				isActive: item.tab.id === ctx.activeTabId,
-				isBusy: item.tab.state === 'busy',
+				isActive,
+				status: aiTabRowStatus(item.tab, isActive),
 				starred: !!item.tab.starred,
 			};
+		}
 		case 'file':
 			return {
 				key: item.tab.id,
 				icon: <FileText className={iconClass} style={{ color: getTabKindColor('file', theme) }} />,
 				name: item.tab.name,
 				isActive: item.tab.id === ctx.activeFileTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'terminal':
@@ -275,7 +284,7 @@ function phoneRowFor(
 				),
 				name: item.tab.name || 'Terminal',
 				isActive: item.tab.id === ctx.activeTerminalTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'browser':
@@ -284,7 +293,7 @@ function phoneRowFor(
 				icon: <Globe className={iconClass} style={{ color: getTabKindColor('browser', theme) }} />,
 				name: getBrowserTabLabel(item.tab),
 				isActive: item.tab.id === ctx.activeBrowserTabId,
-				isBusy: false,
+				status: null,
 				starred: false,
 			};
 		case 'named':
@@ -293,7 +302,7 @@ function phoneRowFor(
 				icon: <MessageSquare className={iconClass} style={{ color: theme.colors.textDim }} />,
 				name: item.session.sessionName,
 				isActive: false,
-				isBusy: false,
+				status: null,
 				starred: !!item.session.starred,
 			};
 	}
@@ -352,8 +361,8 @@ export function TabSwitcherModal({
 
 	// A tab running `/wizard` looks like any other row here, and its wizard is the one
 	// thing about it the user can't see from the tab strip once the strip overflows.
-	// Read the live map rather than `tab.wizardState`, which is only mirrored onto the
-	// active tab and so is missing on exactly the background tabs this modal exists to find.
+	// Read the live map rather than `tab.wizardState`, which can be stale on exactly the
+	// background tabs this modal exists to find.
 	const wizardActiveTabs = useWizardActiveTabs();
 	// Phone: a full-screen list of open tabs, and nothing else. No mode pills (the
 	// named-session views are a keyboard workflow), no shortcut hints, no per-tab
@@ -611,7 +620,7 @@ export function TabSwitcherModal({
 				// you left running otherwise returns every tab that merely mentions one.
 				searchableId = [
 					item.tab.agentSessionId,
-					isWizardTab(wizardActiveTabs, item.tab.id) && 'wizard',
+					wizardActivityOf(wizardActiveTabs, item.tab) && 'wizard',
 				]
 					.filter(Boolean)
 					.join(' ');
@@ -863,7 +872,7 @@ export function TabSwitcherModal({
 								icon={row.icon}
 								name={row.name}
 								isActive={row.isActive}
-								isBusy={row.isBusy}
+								status={row.status}
 								starred={row.starred}
 								onSelect={() => handleSelectByIndex(i)}
 							/>
@@ -888,11 +897,11 @@ export function TabSwitcherModal({
 
 						if (item.type === 'open') {
 							const { tab } = item;
-							const isActive = tab.id === activeTabId;
+							const status = aiTabRowStatus(tab, tab.id === activeTabId);
 							const uuidPill = getUuidPill(tab.agentSessionId);
 							const contextPct = getContextPercentage(tab, tab.tabProvider);
 							const cost = tab.usageStats?.totalCostUsd || 0;
-							const wizardActivity = wizardActiveTabs.get(tab.id);
+							const wizardActivity = wizardActivityOf(wizardActiveTabs, tab);
 							const lastActivity = getTabLastActivity(tab);
 
 							return (
@@ -905,12 +914,26 @@ export function TabSwitcherModal({
 									onSelect={() => handleSelectByIndex(i)}
 									indicator={
 										<div className="flex-shrink-0 w-2 h-2">
-											{tab.state === 'busy' ? (
+											{status === 'busy' ? (
 												<div
 													className="w-2 h-2 rounded-full animate-pulse"
 													style={{ backgroundColor: theme.colors.warning }}
 												/>
-											) : isActive ? (
+											) : status === 'unread' ? (
+												<div
+													className="w-2 h-2 rounded-full"
+													data-tab-unread
+													style={{
+														backgroundColor: theme.colors.error,
+														// The selected row is filled with the accent, which Studio
+														// also gives this dot: the ring keeps it visible there.
+														boxShadow: isSelected
+															? `0 0 0 1.5px ${theme.colors.accentForeground}`
+															: undefined,
+													}}
+													title="New messages"
+												/>
+											) : status === 'active' ? (
 												<div
 													className="w-2 h-2 rounded-full"
 													style={{ backgroundColor: theme.colors.success }}

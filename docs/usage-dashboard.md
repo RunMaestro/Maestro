@@ -499,7 +499,7 @@ The mastery figure counts only shortcuts that have a key bound to them. An actio
 
 How much of each plan you have used, for every provider that reports it. The tab has one group for each source, in alphabetical order: **Anthropic** (Claude), **Antigravity**, and **OpenAI** (Codex). A source with nothing to report has no group.
 
-**Refresh all** reads every source again. Each group also has its own **Refresh** button and its own automatic refresh interval.
+With two or more sources, a strip across the top has one cell for each: its accounts, its agents, its fullest quota window (**peak**), and how many accounts need a login. Click a cell to go to that group. **Refresh all**, at the end of the strip, reads every source again. Each group also has its own **Refresh** button and its own automatic refresh interval.
 
 #### Anthropic
 

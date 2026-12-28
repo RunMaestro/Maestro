@@ -1,7 +1,7 @@
 /**
  * `maestro-cli cue quarantine` (alias `cue susfactor`, its first name) - the
  * events a screen stopped: list them, allow one once, dismiss one, and read
- * which screen is in force. The CLI half of Safety > Needs a Decision.
+ * which screen is in force. The CLI half of Dashboard > Waiting for you.
  *
  * Both detectors share it: the local prompt-injection screen and the optional
  * 0DIN SusFactor check. The storage and wire names still say SusFactor, which

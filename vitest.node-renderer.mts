@@ -39,6 +39,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/InputArea/hooks/useAiTabToolbarBinding.test.ts',
 	'src/__tests__/renderer/components/InputArea/hooks/useComposerModelChoices.test.ts',
 	'src/__tests__/renderer/components/Markdown/renderedCopy.test.ts',
+	'src/__tests__/renderer/components/PianolaDashboard/usePianolaRules.test.ts',
 	'src/__tests__/renderer/components/PianolaDashboard/usePianolaSupervisor.test.ts',
 	'src/__tests__/renderer/components/Settings/ACappella/usePairedDevices.test.ts',
 	'src/__tests__/renderer/components/Settings/settingsSearchView.test.ts',

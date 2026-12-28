@@ -28,6 +28,7 @@
  * reaches the start of the file.
  */
 
+import { isTranscriptParked } from '../../../shared/parkedTranscript';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AITab, Session } from '../../types';
 import { selectSessionById, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
@@ -162,6 +163,8 @@ export function useTranscriptBackfill(
 				const tab = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs?.find(
 					(t) => t.id === tabId
 				);
+				// Its own rows are still on their way from disk: a page put before them would repeat them.
+				if (tab && isTranscriptParked(tab)) return;
 				const visible = tab?.logs ?? [];
 
 				for (let step = 0; step < MAX_WIDEN_STEPS_PER_LOAD; step++) {

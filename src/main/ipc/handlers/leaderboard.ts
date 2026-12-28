@@ -43,9 +43,11 @@ import {
 } from '../../stats/usage-dashboard-reads';
 import { getStatsDB } from '../../stats/singleton';
 import { readTokenHourPeaks } from '../../stats/token-hour-peaks';
+import { readTranscriptTokenTotals } from '../../stats/transcript-token-totals';
 import {
 	delegationDayPeaks,
 	leaderboardDelegationFields,
+	type DelegationDayPeaks,
 	type LeaderboardDelegationFields,
 } from '../../../shared/delegation';
 import {
@@ -54,6 +56,7 @@ import {
 	leaderboardPeaks,
 	leaderboardTokenUsage,
 	type LeaderboardActivityFields,
+	type LeaderboardPeaks,
 } from '../../../shared/leaderboardActivity';
 import type { UsagePeaks } from '../../../shared/usagePeaks';
 import type { AgentActivityWeek } from '../../../shared/agentActivityWeeks';
@@ -146,8 +149,8 @@ async function readActivityGroup<T>(
 /**
  * This install's conductor activity for a submission: lifetime tokens per
  * provider, busy time and concurrency for the last
- * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, lifetime delegation counts, and
- * all-time peaks.
+ * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, and lifetime delegation counts
+ * (the all-time peaks come from `readLeaderboardPeaks`).
  * Read here, beside `readLeaderboardDelegationFields`, so every path that
  * POSTs a submission carries the same figures. Each group is read on its own:
  * one that fails or holds nothing is omitted and the rest still go.
@@ -162,9 +165,13 @@ async function readLeaderboardActivityFields(
 	weeksCache: TtlPromiseCache<AgentActivityWeek[]>
 ): Promise<LeaderboardActivityFields> {
 	const fields: LeaderboardActivityFields = {};
-	const tokenUsage = await readActivityGroup('token usage', () =>
-		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
-	);
+	const tokenUsage = await readActivityGroup('token usage', () => {
+		// Before the first count there is no figure to stand behind, so none is sent.
+		const transcripts = readTranscriptTokenTotals(settingsStore, Date.now());
+		return (
+			transcripts && leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType(), transcripts)
+		);
+	});
 	if (tokenUsage) fields.tokenUsage = tokenUsage;
 	const activityWeeks = await readActivityGroup('activity weeks', () =>
 		weeksCache.get('weeks', async () =>
@@ -176,15 +183,37 @@ async function readLeaderboardActivityFields(
 		getStatsDB().getActivityCounts()
 	);
 	if (delegationCounts) fields.delegationCounts = delegationCounts;
+	return fields;
+}
+
+/** How long one read of the per-day delegation peaks serves every submission. */
+const DAY_PEAKS_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * This install's all-time peaks for a submission, or undefined when they are
+ * unavailable or none was ever set.
+ *
+ * The per-day delegation peaks come through `dayPeaksCache`: reading them
+ * aggregates the full stats and Cue history on the main thread (107 ms on a
+ * busy install, which submits every couple of minutes). The site keeps the
+ * highest value it saw, so a late peak corrects itself.
+ */
+async function readLeaderboardPeaks(
+	settingsStore: Store<MaestroSettings>,
+	dayPeaksCache: TtlPromiseCache<DelegationDayPeaks | undefined>
+): Promise<LeaderboardPeaks | undefined> {
+	const dayPeaks = await dayPeaksCache.get('all', async () =>
+		readActivityGroup('delegation day peaks', () => delegationDayPeaks(getDelegationByDay('all')))
+	);
+	if (!dayPeaks) return undefined;
 	const peaks = await readActivityGroup('peaks', () =>
 		leaderboardPeaks(
 			readTokenHourPeaks(settingsStore, Date.now()),
-			delegationDayPeaks(getDelegationByDay('all')),
+			dayPeaks,
 			settingsStore.get('usageStats') as Partial<UsagePeaks> | undefined
 		)
 	);
-	if (peaks) fields.peaks = peaks;
-	return fields;
+	return peaks ?? undefined;
 }
 
 // ==========================================================================
@@ -199,6 +228,12 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 	const activityWeeksCache = createTtlPromiseCache<AgentActivityWeek[]>(
 		ACTIVITY_WEEKS_TTL_MS,
 		(weeks) => weeks.length > 0
+	);
+
+	// A failed read, or a history with no delegation yet, is read again next time.
+	const dayPeaksCache = createTtlPromiseCache<DelegationDayPeaks | undefined>(
+		DAY_PEAKS_TTL_MS,
+		(peaks) => !!peaks && peaks.maxDelegationsPerDay > 0
 	);
 
 	// Get the unique installation ID for this Maestro installation
@@ -237,7 +272,7 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					tokenUsage: undefined,
 					activityWeeks: undefined,
 					delegationCounts: undefined,
-					peaks: undefined,
+					peaks: await readLeaderboardPeaks(settingsStore, dayPeaksCache),
 					...readLeaderboardDelegationFields(settingsStore),
 					...(await readLeaderboardActivityFields(settingsStore, activityWeeksCache)),
 					installId: installationId,

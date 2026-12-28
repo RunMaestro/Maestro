@@ -1520,7 +1520,11 @@ class WsMaestroClient implements MaestroClient {
 					// A running turn's own end reads the tab again, so its live text is never dropped.
 					return;
 				}
-				this.emitTurn(resolved.agentId, resolved.tabId, { kind: 'gap', at: this.now() });
+				this.emitTurn(resolved.agentId, resolved.tabId, {
+					kind: 'gap',
+					at: this.now(),
+					transcriptChanged: true,
+				});
 				return;
 			}
 			default: {
@@ -1839,7 +1843,7 @@ class WsMaestroClient implements MaestroClient {
 		this.conn = undefined;
 		this.hostInfo = undefined;
 		this.state = 'reconnecting';
-		this.emit({ type: 'host.lost', reason });
+		this.emit({ type: 'host.lost', reason: this.redact(reason) });
 		this.scheduleReconnect(false);
 	}
 
@@ -1864,12 +1868,12 @@ class WsMaestroClient implements MaestroClient {
 		return Math.min(this.reconnectMaxMs, Math.round(base * jitter));
 	}
 
-	private scheduleReconnect(waiting: boolean): void {
+	private scheduleReconnect(waiting: boolean, reason?: string): void {
 		if (this.closedByCaller) return;
 		this.clearReconnectTimer();
 		const attempt = ++this.reconnectAttempt;
 		const delayMs = waiting ? this.reconnectMaxMs : this.backoffDelay(attempt);
-		this.emit({ type: 'host.reconnecting', attempt, delayMs });
+		this.emit({ type: 'host.reconnecting', attempt, delayMs, ...(reason ? { reason } : {}) });
 		this.reconnectTimer = unref(
 			setTimeout(() => {
 				this.reconnectTimer = undefined;
@@ -1930,15 +1934,15 @@ class WsMaestroClient implements MaestroClient {
 					return result;
 				}
 				this.state = 'reconnecting';
-				this.scheduleReconnect(false);
+				this.scheduleReconnect(false, result.error.message);
 				return result;
 			case 'host-unavailable':
 				this.state = 'waiting-for-host';
-				this.scheduleReconnect(true);
+				this.scheduleReconnect(true, result.error.message);
 				return result;
 			default:
 				this.state = 'reconnecting';
-				this.scheduleReconnect(false);
+				this.scheduleReconnect(false, result.error.message);
 				return result;
 		}
 	}

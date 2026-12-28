@@ -27,7 +27,7 @@ import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
-import { replayAfterAuth } from './retryStore';
+import { replayAfterAuth, retryStartupOutagesNow } from './retryStore';
 import type { AITab, Session, ToolType } from '../types';
 import type { ReauthHost } from './modalStore';
 import { projectTabProvider, resolveTurnProvider } from '../utils/providerTabSessions';
@@ -51,6 +51,11 @@ export interface BlockedAgent {
 	 * replayed. Empty for a Cue pipeline failure, which owns no AI tab.
 	 */
 	tabIds: string[];
+	/**
+	 * Set for an agent that lives only on a Federation host: what the login needs to run there.
+	 * There is no record here to clear or replay, so resume leaves it to the host.
+	 */
+	hostAgent?: ReauthHost;
 }
 
 export interface AuthOutage {
@@ -173,6 +178,19 @@ export function authHostForTab(session: Session, tabId?: string): Session {
 	return projectTabProvider(session, findAuthTab(session, tabId)).agent;
 }
 
+/**
+ * Whether two agents sign in with the same account: the same credential host and the same account
+ * directory. An agent that names no directory uses the default one, which this cannot match to an
+ * agent that names that directory in full; such a pair reads as two accounts.
+ */
+export function sharesProviderAccount(a: Session, b: Session): boolean {
+	return (
+		providerKeyForSession(a) === providerKeyForSession(b) &&
+		resolveAgentAccountKey(a.toolType, a.customEnvVars, undefined) ===
+			resolveAgentAccountKey(b.toolType, b.customEnvVars, undefined)
+	);
+}
+
 // ============================================================================
 // Public API
 // ============================================================================
@@ -191,17 +209,23 @@ export interface ReportAuthFailureParams {
 	provider?: ToolType;
 	/** True when a Cue pipeline run hit this rather than an interactive turn. */
 	fromPipeline?: boolean;
+	/** The failed agent, when it lives only on a Federation host (see `BlockedAgent.hostAgent`). */
+	hostAgent?: ReauthHost;
 }
 
 /** Merge a newly blocked tab into an agent roster, without duplicating either. */
 function withBlockedTab(
 	blocked: BlockedAgent[],
 	sessionId: string,
-	tabId?: string
+	tabId?: string,
+	hostAgent?: ReauthHost
 ): BlockedAgent[] {
 	const existing = blocked.find((b) => b.sessionId === sessionId);
 	if (!existing) {
-		return [...blocked, { sessionId, tabIds: tabId ? [tabId] : [] }];
+		return [
+			...blocked,
+			{ sessionId, tabIds: tabId ? [tabId] : [], ...(hostAgent ? { hostAgent } : {}) },
+		];
 	}
 	if (!tabId || existing.tabIds.includes(tabId)) return blocked;
 	// A second tab of the same agent failed on the same outage: both are
@@ -225,24 +249,27 @@ export function reportAuthFailure({
 	tabId,
 	provider,
 	fromPipeline,
+	hostAgent,
 }: ReportAuthFailureParams): { opened: boolean; providerKey: ProviderAuthKey | null } {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const local = hostAgent ? undefined : selectSessionById(sessionId)(useSessionStore.getState());
+	const session = hostAgent ?? local;
 	if (!session) {
 		logger.warn('[auth-outage] Ignoring auth failure for unknown agent', undefined, { sessionId });
 		return { opened: false, providerKey: null };
 	}
 
-	const tab = findAuthTab(session, tabId);
+	// A hosted agent's tabs are on its host, so its own provider is the one that failed.
+	const tab = local && findAuthTab(local, tabId);
 	const errorProvider =
 		tab?.agentError?.agentId ??
-		(session.agentErrorTabId === tabId ? session.agentError?.agentId : undefined);
+		(local?.agentErrorTabId === tabId ? local?.agentError?.agentId : undefined);
 	const failedProvider =
 		provider ??
-		(fromPipeline
+		(fromPipeline || !local
 			? session.toolType
 			: errorProvider && isValidAgentId(errorProvider)
 				? errorProvider
-				: resolveTurnProvider(tab, session));
+				: resolveTurnProvider(tab, local));
 	const host = projectTabProvider(session, tab, failedProvider).agent;
 	const key = providerKeyForSession(host);
 	const existing = useAuthOutageStore.getState().outages[key];
@@ -250,7 +277,7 @@ export function reportAuthFailure({
 	if (existing) {
 		// Already prompting for this provider. Joining is not a no-op: this agent
 		// has to be on the roster or its queued work is never resumed.
-		const blocked = withBlockedTab(existing.blocked, sessionId, tabId);
+		const blocked = withBlockedTab(existing.blocked, sessionId, tabId, hostAgent);
 		if (blocked !== existing.blocked || existing.initiatedBy === 'user') {
 			useAuthOutageStore.getState().setOutage(key, {
 				...existing,
@@ -278,7 +305,7 @@ export function reportAuthFailure({
 		sshRemoteId: credentialRemoteId(host),
 		message,
 		startedAt: Date.now(),
-		blocked: withBlockedTab([], sessionId, tabId),
+		blocked: withBlockedTab([], sessionId, tabId, hostAgent),
 		fromPipeline: !!fromPipeline,
 		initiatedBy: 'failure',
 	});
@@ -446,7 +473,8 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 		blockedAgents: outage.blocked.length,
 	});
 
-	outage.blocked.forEach(({ sessionId, tabIds }, index) => {
+	const resumable = outage.blocked.filter((agent) => !agent.hostAgent);
+	resumable.forEach(({ sessionId, tabIds }, index) => {
 		const start = () => {
 			// The agent may have been deleted, or the user may have already dealt
 			// with it by hand while the prompt was open.
@@ -489,4 +517,18 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 		if (index === 0) start();
 		else setTimeout(start, index * RESUME_STAGGER_MS);
 	});
+
+	// Agents on this login whose turns failed as a startup timeout are on no roster: they wait on
+	// a retry backoff, and the login they were waiting for just happened.
+	const blockedIds = new Set(outage.blocked.map((agent) => agent.sessionId));
+	retryStartupOutagesNow(
+		new Set(
+			useSessionStore
+				.getState()
+				.sessions.filter(
+					(session) => !blockedIds.has(session.id) && providerKeyForSession(session) === key
+				)
+				.map((session) => session.id)
+		)
+	);
 }

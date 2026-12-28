@@ -61,6 +61,7 @@ vi.mock('../../../main/agents/codex-model-access', () => ({
 		models: null,
 		daybreakDefault: false,
 		defaultModel: null,
+		defaultEffort: null,
 	})),
 }));
 

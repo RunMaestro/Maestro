@@ -21,8 +21,7 @@
  */
 
 import type { RetryHoldScope } from '../../shared/retryClassification';
-import type { QueuedItem, Session } from '../types';
-import { getTabDisplayName } from './tabHelpers';
+import type { QueuedItem } from '../types';
 
 /** Pending retries of one agent: tab id to how far its retry holds the queue. */
 export type QueueRetryHolds = ReadonlyMap<string, RetryHoldScope>;
@@ -65,23 +64,4 @@ export function queueItemHold(item: QueuedItem, ctx: QueueHoldContext): QueueHol
 /** The hold predicate the queue walkers take (`nextQueueDrainItem`, `takeNextRunnableQueueItem`). */
 export function queueItemHeld(ctx: QueueHoldContext): (item: QueuedItem) => boolean {
 	return (item) => queueItemHold(item, ctx) !== null;
-}
-
-/**
- * What the queued cards of `tabId` say while another tab's provider-wall retry
- * holds the agent ("Waiting: auto-retry on Pop Up Orchestra Coordination").
- * Undefined when that tab is not held that way: its own retry and its own busy
- * turn already show on the tab.
- */
-export function retryWallWaitText(
-	session: Pick<Session, 'aiTabs' | 'orphanedThinkingTabs'>,
-	tabId: string | undefined,
-	wallTabId: string | undefined
-): string | undefined {
-	if (!tabId || !wallTabId || wallTabId === tabId) return undefined;
-	const tab =
-		session.aiTabs?.find((candidate) => candidate.id === wallTabId) ??
-		session.orphanedThinkingTabs?.find((candidate) => candidate.id === wallTabId);
-	const name = tab ? getTabDisplayName(tab) : 'another tab';
-	return `Waiting: auto-retry on ${name}`;
 }

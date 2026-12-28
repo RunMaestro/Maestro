@@ -30,6 +30,7 @@ import {
 	providerDefaultModel,
 	type ModelTokenSplit,
 } from '../../../shared/modelPricing';
+import type { ProviderTokenTotals } from '../../../shared/leaderboardActivity';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type {
 	GlobalAgentStats,
@@ -319,6 +320,41 @@ export function collectLifetimeConversations(cache: GlobalStatsCache): Map<strin
 		);
 	}
 	return counted;
+}
+
+/**
+ * Token and cost totals of the Claude Code and Codex conversations named in
+ * `sessionIds` (lowercase), one row per provider that has any. The cache holds
+ * every conversation on this computer; the IDs pick the ones a caller means.
+ */
+export function sumConversationTokens(
+	cache: GlobalStatsCache,
+	sessionIds: ReadonlySet<string>
+): ProviderTokenTotals[] {
+	const byProvider = new Map<string, ProviderTokenTotals>();
+	for (const [id, { provider, entry }] of collectLifetimeConversations(cache)) {
+		if (!PRICED_PROVIDERS.has(provider)) continue;
+		// The identity is `<provider>\u0000<session id>`; see `scannedConversationId`.
+		if (!sessionIds.has(id.slice(provider.length + 1))) continue;
+		let totals = byProvider.get(provider);
+		if (!totals) {
+			totals = {
+				agentType: provider,
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadTokens: 0,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+			};
+			byProvider.set(provider, totals);
+		}
+		totals.inputTokens += entry.inputTokens;
+		totals.outputTokens += entry.outputTokens;
+		totals.cacheReadTokens += entry.cacheReadTokens + (entry.cachedInputTokens ?? 0);
+		totals.cacheCreationTokens += entry.cacheCreationTokens;
+		totals.costUsd += entryCostUsd(provider, entry);
+	}
+	return [...byProvider.values()];
 }
 
 /** Whether a conversation was last active before Maestro's first use here (an unknown time stays in). */

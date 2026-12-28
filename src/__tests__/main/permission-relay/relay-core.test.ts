@@ -389,6 +389,48 @@ describe('permission-relay server AskUserQuestion round-trip', () => {
 			cleanup();
 		}
 	});
+
+	it('asks for every request of a turn: allowing one Bash call does not allow the next', async () => {
+		const { token, cleanup } = registerSpawn({ sessionId: 'sTwice', tabId: 'tTwice' });
+		const asked: PermissionRequest[] = [];
+		const answered: string[] = [];
+		server.setOnRequest((req) => asked.push(req));
+		const client = net.createConnection(socketPath);
+		const ask = (requestId: string) =>
+			client.write(
+				JSON.stringify({
+					type: 'permission-request',
+					token,
+					requestId,
+					toolName: 'Bash',
+					input: { command: 'git push --force' },
+				}) + '\n'
+			);
+
+		try {
+			collectMessages(client, (msg) => {
+				if (msg.type === 'permission-response') answered.push(String(msg.requestId));
+			});
+			const { promise: connected, resolve, reject } = Promise.withResolvers<void>();
+			client.once('connect', resolve);
+			client.once('error', reject);
+			await connected;
+			client.write(JSON.stringify({ type: 'hello', token }) + '\n');
+			ask('first');
+			await vi.waitFor(() => expect(asked).toHaveLength(1));
+			resolvePending(asked[0].requestId, { behavior: 'allow' });
+			await vi.waitFor(() => expect(answered).toEqual(['first']));
+
+			ask('second');
+			await vi.waitFor(() => expect(asked).toHaveLength(2));
+			expect(answered).toEqual(['first']);
+			resolvePending(asked[1].requestId, { behavior: 'deny', message: 'No' });
+			await vi.waitFor(() => expect(answered).toEqual(['first', 'second']));
+		} finally {
+			client.destroy();
+			cleanup();
+		}
+	});
 });
 
 // A standalone Grok tab's consent through the one relay path the desktop, the

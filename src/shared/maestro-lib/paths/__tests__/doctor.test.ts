@@ -19,6 +19,7 @@ const paths: MaestroPaths = {
 	statsFile: '/data/Maestro/stats.db',
 	groupChatsDir: '/data/Maestro/group-chats',
 	sessionImagesDir: '/data/Maestro/session-images',
+	parkedTranscriptsDir: '/data/Maestro/parked-transcripts',
 	cliServerFile: '/data/Maestro/cli-server.json',
 };
 
@@ -64,6 +65,7 @@ describe('buildDoctorReport', () => {
 			makeDeps({ '/data/Maestro': null, [paths.sessionsFile]: '[]', [paths.historyDir]: null })
 		);
 		expect(report.ok).toBe(true);
+		expect(report.stores.map((s) => s.path)).toContain(paths.parkedTranscriptsDir);
 		expect(report.userData).toMatchObject({ kind: 'directory', rule: 'packaged default' });
 		const byLabel = Object.fromEntries(report.stores.map((s) => [s.label, s.kind]));
 		expect(byLabel.sessions).toBe('file');

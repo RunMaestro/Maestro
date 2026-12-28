@@ -1,3 +1,4 @@
+import { tabHasTranscript } from '../../../shared/parkedTranscript';
 import {
 	resolveHistorySession,
 	translationSessionTabs,
@@ -502,7 +503,7 @@ export function useAgentSessionManagement(
 								// Restore the requested native owner without changing the agent default.
 								tab = switchTabProviderFor(tab, s, native.provider);
 								// Already-loaded tabs own newer metadata than History's snapshot.
-								if (tab.logs?.length) return { ...tab, origin: origin ?? tab.origin };
+								if (tabHasTranscript(tab)) return { ...tab, origin: origin ?? tab.origin };
 								return {
 									...tab,
 									logs: messages,

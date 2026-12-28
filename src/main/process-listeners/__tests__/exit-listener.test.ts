@@ -138,6 +138,22 @@ describe('Exit Listener', () => {
 			expect(mockDeps.safeSend).toHaveBeenCalledWith('process:exit', 'regular-session-123', 0, 9);
 		});
 
+		it('tells the renderer when a person stopped the turn', () => {
+			setupListener();
+			const handler = eventHandlers.get('exit');
+
+			handler?.('agent-ai-tab', 0, undefined, { outcome: 'interrupted', answerCaptured: false });
+
+			expect(mockDeps.safeSend).toHaveBeenCalledWith(
+				'process:exit',
+				'agent-ai-tab',
+				0,
+				undefined,
+				false,
+				true
+			);
+		});
+
 		it('should remove power block for non-group-chat sessions', () => {
 			setupListener();
 			const handler = eventHandlers.get('exit');
@@ -147,6 +163,73 @@ describe('Exit Listener', () => {
 			expect(mockDeps.powerManager.removeBlockReason).toHaveBeenCalledWith(
 				'session:regular-session-123'
 			);
+		});
+	});
+
+	describe('Typed session_exit frame', () => {
+		/** Ends one process and returns the frame its typed clients were sent. */
+		const exitFrame = (...exitArgs: unknown[]) => {
+			const broadcastToSessionClients = vi.fn();
+			mockDeps.getWebServer = () =>
+				({ broadcastToSessionClients }) as unknown as ReturnType<
+					ProcessListenerDependencies['getWebServer']
+				>;
+			setupListener();
+			eventHandlers.get('exit')?.(...exitArgs);
+			expect(broadcastToSessionClients).toHaveBeenCalledTimes(1);
+			const [audience, frame] = broadcastToSessionClients.mock.calls[0];
+			expect(audience).toBe(frame.sessionId);
+			return frame;
+		};
+
+		it.each([
+			['stopped', 0, 'interrupted', false],
+			['answered', 0, 'completed', true],
+			['answered, then a bad exit', 1, 'completed-with-warning', true],
+			['failed', 1, 'crashed', false],
+		])('names the tab and the outcome of a turn that %s', (_label, exitCode, outcome, answered) => {
+			expect(
+				exitFrame('agent-1-ai-tab-1', exitCode, undefined, {
+					outcome,
+					answerCaptured: answered,
+					answerTail: 'private answer text',
+				})
+			).toEqual({
+				type: 'session_exit',
+				sessionId: 'agent-1',
+				tabId: 'tab-1',
+				exitCode,
+				outcome,
+				answerCaptured: answered,
+				timestamp: expect.any(Number),
+			});
+		});
+
+		it('names the owning tab for a forced-parallel turn', () => {
+			const frame = exitFrame('agent-1-ai-tab-1-fp-1700000000000', 0, undefined, {
+				outcome: 'completed',
+				answerCaptured: true,
+			});
+			expect(frame).toMatchObject({ sessionId: 'agent-1', tabId: 'tab-1' });
+		});
+
+		it('leaves the tab out for a background run, so it cannot pass for a chat turn', () => {
+			const frame = exitFrame('agent-1-synopsis-1700000000000', 0, undefined, {
+				outcome: 'completed',
+				answerCaptured: true,
+			});
+			expect(frame.sessionId).toBe('agent-1');
+			expect(frame).not.toHaveProperty('tabId');
+		});
+
+		it('claims no outcome for an exit that carries no settlement', () => {
+			const frame = exitFrame('agent-1-terminal', 0);
+			expect(frame).toEqual({
+				type: 'session_exit',
+				sessionId: 'agent-1',
+				exitCode: 0,
+				timestamp: expect.any(Number),
+			});
 		});
 	});
 

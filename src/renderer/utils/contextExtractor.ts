@@ -943,6 +943,11 @@ export const MAX_CONTEXT_TOKENS_WARNING = 100000;
  */
 const INJECTED_CONTEXT_WINDOW_SHARE = 0.5;
 
+export interface InjectionBudget {
+	maxTokens: number;
+	windowKnown: boolean;
+}
+
 /**
  * Token budget for context injected into a target tab. Uses the same window
  * ranking as the header gauge (model marker, user-edited, provider-reported,
@@ -950,11 +955,11 @@ const INJECTED_CONTEXT_WINDOW_SHARE = 0.5;
  * selected model reports one) gets the conservative fixed bound, never a
  * figure derived from cumulative usage totals.
  */
-function resolveInjectionBudget(
+export function resolveInjectionBudget(
 	targetAgent: Session,
 	targetTab: AITab | undefined,
 	provider?: ToolType
-): { maxTokens: number; windowKnown: boolean } {
+): InjectionBudget {
 	if (!targetTab) return { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
 	// The tab's own provider decides the window, not the agent's default one.
 	const { agent, tab = targetTab } = projectTabProvider(targetAgent, targetTab, provider);
@@ -995,16 +1000,24 @@ export function buildInjectedContext(
 		maxTokens: budget.maxTokens,
 	});
 	if (!injected.text) return undefined;
-	const disclosures: string[] = [];
+	return [options.header, ...describeOmissions(injected, budget), injected.text].join('\n\n');
+}
+
+/** A line for each thing injected context leaves out, so the receiver knows it is partial. */
+export function describeOmissions(
+	injected: { omittedForBudget: number; omittedImages: number },
+	budget: InjectionBudget
+): string[] {
+	const lines: string[] = [];
 	if (injected.omittedForBudget > 0)
-		disclosures.push(
+		lines.push(
 			budget.windowKnown
 				? `Earlier entries were left out to fit this agent's context window.`
 				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
 		);
 	if (injected.omittedImages > 0)
-		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
-	return [options.header, ...disclosures, injected.text].join('\n\n');
+		lines.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
+	return lines;
 }
 
 export interface FormatLogsOptions {

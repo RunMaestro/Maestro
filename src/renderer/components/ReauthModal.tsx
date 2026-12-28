@@ -90,10 +90,18 @@ export interface ReauthModalProps {
 	 * account login (Usage Dashboard) passes a host built for that account.
 	 */
 	session: ReauthHost;
+	/** A person's click opened the dialog for this login: run it at once. */
+	startLogin?: boolean;
 	onClose: () => void;
 }
 
-export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProps) {
+export function ReauthModal({
+	theme,
+	outage,
+	session,
+	startLogin = false,
+	onClose,
+}: ReauthModalProps) {
 	// The outage owns the login even after the agent or composer switches harness.
 	session = projectTabProvider(
 		session,
@@ -109,10 +117,10 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	const onStation = station !== null;
 	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	const hostName = station?.name ?? turnHostPointer(session, hostingOn)?.peer;
-	const onHost = hostName !== undefined;
-	// This computer's variables say nothing about a host (a paired station, or one reached over
-	// SSH): a key set here would name the wrong account, or rule out a login the host needs. The
-	// agent's own vars are the host's too.
+	const onHost = hostName !== undefined || session.onHost !== undefined;
+	// This computer's variables say nothing about a host (a paired station, one reached over SSH,
+	// or the owner of an agent only it knows): a key set here would name the wrong account, or
+	// rule out a login the host needs. The agent's own vars are the host's too.
 	const shellEnvVars = onHost ? undefined : viewerShellEnvVars;
 
 	// One login shell per modal open. The `reauth-` prefix keeps the routing
@@ -122,6 +130,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 		[session.id, outage.providerKey]
 	);
 
+	// The click counts for one agent: the open dialog can turn to another one that failed.
+	const [signInFor, setSignInFor] = useState<string | null>(null);
+	const loginStarted = startLogin || signInFor === ptySessionId;
 	const [status, setStatus] = useState<LoginTerminalStatus>('starting');
 	const [spawnError, setSpawnError] = useState<string | null>(null);
 	const [envExpanded, setEnvExpanded] = useState(false);
@@ -137,10 +148,12 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	const blockedNames = useMemo(() => {
 		const byId = new Map(sessions.map((s) => [s.id, s.name]));
 		return outage.blocked
-			.map((b) => byId.get(b.sessionId))
+			.map((b) => b.hostAgent?.name ?? byId.get(b.sessionId))
 			.filter((name): name is string => !!name);
 	}, [sessions, outage.blocked]);
 	const blockedCount = outage.blocked.length;
+	/** Agents with a record here, whose lost turns Resume sends again. A host's own have none. */
+	const resumableCount = outage.blocked.filter((b) => !b.hostAgent).length;
 	/**
 	 * True when the user opened this from the command palette and nothing has
 	 * failed. Only the copy changes - a login the user asked for is not a
@@ -148,6 +161,8 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	 * go and disprove.
 	 */
 	const userInitiated = outage.initiatedBy === 'user';
+	/** Nothing here to send again once the login is done, so the dialog only closes. */
+	const closesOnly = userInitiated || resumableCount === 0;
 
 	// The environment decides WHICH credentials the login writes and the agent
 	// reads - a base URL override, an API-key var, a profile selector - so an
@@ -202,9 +217,12 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	 */
 	const loginBlockedReason = useMemo(() => {
 		if (providerEnv === null) return null;
-		const env = Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value]));
+		const env = {
+			...session.hostEnv,
+			...Object.fromEntries(effectiveEnv.map((entry) => [entry.key, entry.value])),
+		};
 		return credentialKindBlocksLogin(classifyCredentialKind(session.toolType, env), agentName);
-	}, [providerEnv, effectiveEnv, session.toolType, agentName]);
+	}, [providerEnv, effectiveEnv, session.toolType, session.hostEnv, agentName]);
 
 	// An agent that runs on a remote host must re-authenticate on that host, not on this laptop.
 	const sshConfig = useMemo(
@@ -411,9 +429,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	}, [outage.providerKey, onClose]);
 
 	const statusLine = loginBlockedReason
-		? `Fix the credential this agent presents, then ${userInitiated ? 'close' : 'resume'}.`
+		? `Fix the credential this agent presents, then ${closesOnly ? 'close' : 'resume'}.`
 		: station
-			? `Sign in on ${station.name}, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+			? `Sign in on ${station.name}, then ${closesOnly ? 'close this dialog' : 'resume'}.`
 			: signInCheck === 'signed-in'
 				? 'Signed in. Resume to re-run what failed.'
 				: signInCheck === 'checking'
@@ -421,12 +439,14 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 					: status === 'failed'
 						? spawnError
 						: status === 'exited'
-							? userInitiated
+							? closesOnly
 								? 'The login session ended.'
 								: 'The login session ended. Resume to re-run everything that failed.'
 							: status === 'running'
-								? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
-								: 'Starting the login shell...';
+								? `Complete the provider login above, then ${closesOnly ? 'close this dialog' : 'resume'}.`
+								: loginStarted
+									? 'Starting the login shell...'
+									: `Sign in, then ${closesOnly ? 'close this dialog' : 'resume'}.`;
 
 	const statusColor = loginBlockedReason
 		? theme.colors.warning
@@ -486,10 +506,10 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 						}}
 						data-testid="reauth-resume"
 					>
-						{userInitiated
+						{closesOnly
 							? 'Done'
-							: blockedCount > 1
-								? `Resume ${blockedCount} Agents`
+							: resumableCount > 1
+								? `Resume ${resumableCount} Agents`
 								: 'Resume Agent'}
 					</button>
 				</div>
@@ -502,6 +522,12 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 						Every agent on this provider{station ? ` on ${station.name}` : ''} shares the credential
 						store, so signing in once covers all of them. Nothing is stopped and no turn is
 						interrupted.
+					</p>
+				) : closesOnly ? (
+					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
+						<span style={{ color: theme.colors.textDim }}>{agentName}</span> is signed out on{' '}
+						{session.onHost}. Every agent there that uses this account is stopped until you sign in
+						again. Their next turns use the new sign-in.
 					</p>
 				) : (
 					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
@@ -670,7 +696,23 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 					</p>
 				)}
 
-				{commandLine && (
+				{commandLine && !loginStarted && (
+					<button
+						// Never focused for the person: the dialog can open while they type.
+						type="button"
+						onClick={() => setSignInFor(ptySessionId)}
+						className="self-start px-4 py-1.5 rounded text-sm font-medium"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+						data-testid="reauth-sign-in"
+					>
+						Sign in to {agentName}
+					</button>
+				)}
+
+				{commandLine && loginStarted && (
 					<LoginTerminal
 						theme={theme}
 						ptySessionId={ptySessionId}
@@ -683,7 +725,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 							cwd: session.cwd || session.projectRoot,
 							toolType: session.toolType,
 							customEnvVars: session.customEnvVars,
-							ownEnvOnly: onHost,
+							omitLocalEnv: onHost,
 						}}
 						onStatusChange={handleStatusChange}
 						testIdPrefix="reauth"

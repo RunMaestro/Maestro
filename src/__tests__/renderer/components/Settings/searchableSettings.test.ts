@@ -598,6 +598,8 @@ describe('searchableSettings', () => {
 			['sketch book', 'encore-sketch-book'],
 			['dataview', 'encore-dataview'],
 			['obsidian', 'encore-dataview'],
+			['obsidian compatibility', 'encore-dataview'],
+			['obsidian tasks', 'encore-dataview'],
 			['dataviewjs', 'encore-dataview-js'],
 			['trusted vaults', 'encore-dataview-trusted-roots'],
 

@@ -17,10 +17,14 @@ import type {
 import { createIpcMethod } from './ipcWrapper';
 import { withBridgeReadRecovery } from '../../shared/bridgeError';
 
+const folderPlaces = new Map<string, Promise<{ root?: string; prefix?: string }>>();
+
 export interface GitStatus {
 	files: Array<{
 		path: string;
 		status: string;
+		/** The name a rename or copy has now. */
+		renamedTo?: string;
 	}>;
 	branch?: string;
 	/** Git reported the directory is not inside a repo (its `.git` is gone). */
@@ -44,7 +48,7 @@ export interface GitInfo {
 	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
 	numstatStdout?: string;
 	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
-	files?: Array<{ path: string; status: string }>;
+	files?: Array<{ path: string; status: string; renamedTo?: string }>;
 	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
 	numstatFiles?: GitNumstat['files'];
 	notARepo?: boolean;
@@ -131,14 +135,19 @@ export const gitService = {
 	 * @param cwd Working directory path
 	 * @param message Commit message
 	 * @param sshRemoteId Optional SSH remote ID for remote execution
+	 * @param paths Only these repo-relative files; everything else stays as it is
 	 */
 	async commitAll(
 		cwd: string,
 		message: string,
-		sshRemoteId?: string
+		sshRemoteId?: string,
+		paths?: string[]
 	): Promise<{ success: boolean; committed: boolean; commitHash?: string; error?: string }> {
 		return createIpcMethod({
-			call: () => window.maestro.git.commitAll(cwd, message, sshRemoteId),
+			call: () =>
+				paths
+					? window.maestro.git.commitAll(cwd, message, sshRemoteId, undefined, paths)
+					: window.maestro.git.commitAll(cwd, message, sshRemoteId),
 			errorContext: 'Git commitAll',
 			defaultValue: { success: false, committed: false, error: 'git commit failed' },
 		});
@@ -179,6 +188,31 @@ export const gitService = {
 			errorContext: 'Git review diff',
 			rethrow: true,
 		});
+	},
+
+	/**
+	 * Where a folder is in its repository. `git status` counts paths from the top, a review from
+	 * the folder. A folder keeps its place, so each is asked about once it has been found. Without
+	 * a `prefix` the place is not known; the top of the repository is an empty one.
+	 */
+	getFolderPlace(cwd: string, sshRemoteId?: string): Promise<{ root?: string; prefix?: string }> {
+		const key = `${sshRemoteId ?? ''}\0${cwd}`;
+		let place = folderPlaces.get(key);
+		if (!place) {
+			place = createIpcMethod({
+				call: async (): Promise<{ root?: string; prefix?: string }> => {
+					const { root, prefix } = await window.maestro.git.getRepoRoot(cwd, sshRemoteId);
+					return { root, prefix };
+				},
+				errorContext: 'Git folder place',
+				defaultValue: {},
+			});
+			folderPlaces.set(key, place);
+			void place.then(({ prefix }) => {
+				if (prefix === undefined) folderPlaces.delete(key);
+			});
+		}
+		return place;
 	},
 
 	/**

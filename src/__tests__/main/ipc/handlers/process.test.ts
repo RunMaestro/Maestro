@@ -1,5 +1,11 @@
 import type { ProcessManager } from '../../../../main/process-manager/ProcessManager';
 import { nodeSqliteBetterSqlite3Mock } from '../../../helpers/nodeSqlite';
+const judgeTargets = vi.hoisted(() => ({ current: [] as { managerAgentId: string }[] }));
+vi.mock('../../../../main/pianola/pianola-store-main', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/pianola/pianola-store-main')>()),
+	readSupervisorTargets: () => judgeTargets.current,
+}));
+
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 import { fakeAnchor } from '../../../helpers/mockAnchor';
 import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
@@ -1762,6 +1768,28 @@ describe('process IPC handlers', () => {
 					'pianola-1'
 				);
 			});
+		});
+
+		it('gives an ordinary agent that judges for Pianola the CLI path its hand-over names', async () => {
+			judgeTargets.current = [{ managerAgentId: 'judge-1' }];
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });
+			mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+			setSessions([{ id: 'judge-1' }, { id: 'other-1' }]);
+			setSettings({ encoreFeatures: { pianola: true } });
+			const envOf = async (id: string) => {
+				mockProcessManager.spawn.mockClear();
+				await invokeSpawn({
+					sessionId: id + '-ai-tab1',
+					toolType: 'claude-code',
+					cwd: '/home/user',
+					command: 'claude',
+					args: ['--print'],
+				});
+				return mockProcessManager.spawn.mock.calls[0][0].customEnvVars ?? {};
+			};
+			expect((await envOf('judge-1')).MAESTRO_CLI_JS).toBeTruthy();
+			expect(await envOf('other-1')).not.toHaveProperty('MAESTRO_CLI_JS');
+			judgeTargets.current = [];
 		});
 
 		it('should return pid on successful spawn', async () => {
@@ -4638,6 +4666,26 @@ describe('process IPC handlers', () => {
 					expect(mockNoteSshExit).not.toHaveBeenCalled();
 				}
 			);
+			it.each([true, undefined])(
+				'keeps the env configured on this computer out of the shell when asked (%s)',
+				async (omitLocalEnv) => {
+					const settings = mockSettingsStore.get.getMockImplementation()!;
+					mockSettingsStore.get.mockImplementation((key: string, fallback: unknown) =>
+						key === 'shellEnvVars' ? { MY_TOKEN: 'local' } : settings(key, fallback)
+					);
+					await handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId,
+						cwd: '',
+						sessionCustomEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						omitLocalEnv,
+					});
+					expect(mockProcessManager.spawn.mock.calls[0][0].shellEnvVars).toEqual({
+						...(omitLocalEnv ? {} : { MY_TOKEN: 'local' }),
+						CLAUDE_CONFIG_DIR: '/srv/.claude',
+					});
+				}
+			);
 			it('detaches after an unsuccessful PTY spawn without an exit event', async () => {
 				mockProcessManager.spawn.mockReturnValueOnce({ success: false, pid: 0 });
 				expect(await start()).toEqual({ success: false, pid: 0 });
@@ -4825,7 +4873,7 @@ describe('process IPC handlers', () => {
 
 		// A login on a hosted agent's host once ran with this machine's CLAUDE_CONFIG_DIR, so it
 		// signed in an account the host's turns never use.
-		it("keeps this machine's global and agent-level env out with ownEnvOnly", async () => {
+		it("keeps this machine's global and agent-level env out with omitLocalEnv", async () => {
 			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5011, success: true });
 			mockAgentConfigsStore.get.mockReturnValue({
 				'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/here/.claude-a' } },
@@ -4839,7 +4887,7 @@ describe('process IPC handlers', () => {
 				cwd: '',
 				toolType: 'claude-code',
 				sessionCustomEnvVars: { OWN: 'x' },
-				ownEnvOnly: true,
+				omitLocalEnv: true,
 			});
 
 			const { shellEnvVars } = mockProcessManager.spawnTerminalTab.mock.calls[0][0];

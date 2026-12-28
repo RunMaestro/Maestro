@@ -24,6 +24,7 @@ function providerTabSettingsEqual(
 		);
 	});
 }
+import { isUntouchedThread } from '../utils/studioThreads';
 
 // Fields on Session that the sidebar (SessionList, useSessionCategories) actually
 // reads to render. Streaming-heavy fields (aiLogs, shellLogs, workLog, usageStats,
@@ -107,6 +108,8 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 			x.isLive !== y.isLive ||
 			x.inputMode !== y.inputMode ||
 			x.activeTabId !== y.activeTabId ||
+			// Typing in, or attaching to, an empty Studio thread brings its row back.
+			isUntouchedThread(x) !== isUntouchedThread(y) ||
 			!modeFieldsEqual(x, y)
 		) {
 			return false;
@@ -561,6 +564,7 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.wizardState === b.wizardState &&
 		a.isGeneratingName === b.isGeneratingName &&
 		a.hidden === b.hidden &&
+		a.parkedTranscript === b.parkedTranscript &&
 		a.origin === b.origin &&
 		a.pendingHostTab === b.pendingHostTab &&
 		a.relayConversation === b.relayConversation

@@ -34,7 +34,7 @@ The achievement panel shows your current rank, progress to the next level, and t
 
 ## About Maestro
 
-Your achievements are in the **About Maestro** window. To open it, choose **About Maestro** in the Left Bar hamburger menu, run **About Maestro** from Quick Actions (`Cmd+K` / `Ctrl+K`), or run `maestro-cli open about`.
+Your achievements are in the **About Maestro** window. To open it, choose **About** at the foot of the Left Bar hamburger menu, run **About Maestro** from Quick Actions (`Cmd+K` / `Ctrl+K`), or run `maestro-cli open about`.
 
 The window is a small theatre in a gold frame:
 

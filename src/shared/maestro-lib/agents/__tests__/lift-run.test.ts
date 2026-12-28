@@ -170,6 +170,14 @@ describe('runLift refusals', () => {
 		expect(error.message).toContain('"Docs" is busy: a turn is running.');
 	});
 
+	it('refuses to move a visible tab whose transcript is not loaded', async () => {
+		const parked = { id: 'tab-1', name: 'Main', logs: [], parkedTranscript: { v: 1 } };
+		const { deps } = depsWith(sshAgent({ aiTabs: [parked] as never }));
+		const error = await refusalOf(runLift('agent-1', {}, deps));
+		expect(error.code).toBe('LIFT_TRANSCRIPT_NOT_LOADED');
+		expect(deps.connect).not.toHaveBeenCalled();
+	});
+
 	it('throws the caller refusal last, before the host is reached', async () => {
 		const { deps } = depsWith(sshAgent(), {
 			localRefusal: () => new LiftRunError('LIFT_LOCAL_HOST', 'a host owns the store'),

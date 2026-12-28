@@ -135,11 +135,13 @@ export async function spawnWorktreeAgentAndDispatch(
 		if (result.alreadyExisted && result.existingPath) {
 			clearRecentlyCreatedWorktreePath(worktreePath);
 			worktreePath = result.existingPath;
-			notifyToast({
-				type: 'info',
-				title: 'Worktree Already Existed',
-				message: `Opened existing worktree at ${worktreePath}`,
-			});
+			if (!target.quiet) {
+				notifyToast({
+					type: 'info',
+					title: 'Worktree Already Existed',
+					message: `Opened existing worktree at ${worktreePath}`,
+				});
+			}
 		} else if (result.created) {
 			// Fresh worktree on disk - run the parent agent's setup script before the
 			// agent spawns so .env files and generated config are already in place.
@@ -150,6 +152,7 @@ export async function spawnWorktreeAgentAndDispatch(
 				branchName,
 				baseBranch: target.baseBranch || undefined,
 				sshRemoteId,
+				quiet: target.quiet,
 			});
 		}
 

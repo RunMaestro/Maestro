@@ -1,6 +1,6 @@
 /**
  * How many Cue items wait for the user's decision: events the prompt-injection
- * screen held or blocked, and paused runs.
+ * screen held or blocked, and held runs.
  *
  * It feeds the shield in the Left Bar header, which is the one notice of a
  * stopped event that no notification setting can silence. A toast shows nothing
@@ -8,15 +8,15 @@
  * their own switch. The count comes from the stored records, so it is also
  * there after a restart.
  *
- * Counted by the same model as the Safety tab's badge, without the SusFactor
- * posture warning: that is a setting to review, not an event that waits.
+ * Counted with the Dashboard's own groups (`CueSafetyAttention`), so the number
+ * here is the number of cards there.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CueLogPayload } from '../../../shared/cue-log-types';
 import { cueService } from '../../services/cue';
 import { groupOpenQuarantines } from '../../utils/cueQuarantine';
-import { countCueSafetyAttention } from '../../utils/cueSafetyAttention';
+import { groupPendingCueEscalations } from '../../utils/cueSafetyAttention';
 import { logger } from '../../utils/logger';
 import { useThrottledCallback } from '../utils/useThrottle';
 
@@ -51,12 +51,8 @@ export function useCueDecisionCount(enabled: boolean): number {
 			]);
 			if (request !== requestRef.current) return;
 			setCount(
-				countCueSafetyAttention({
-					escalations,
-					quarantinedItems: groupOpenQuarantines(blocks).length,
-					susFactorFailOpen: false,
-					failOpenAcknowledged: true,
-				}).count
+				groupPendingCueEscalations(escalations).length +
+					groupOpenQuarantines(blocks, Date.now()).length
 			);
 		} catch (error) {
 			// Keep the last count: a failed read must not hide an item that waits.

@@ -586,8 +586,8 @@ export function useInlineWizardConversationActions({
 	);
 
 	const retryLastMessage = useCallback(
-		async (callbacks?: ConversationCallbacks): Promise<void> => {
-			const tabId = currentTabId || 'default';
+		async (callbacks?: ConversationCallbacks, explicitTabId?: string): Promise<void> => {
+			const tabId = explicitTabId || currentTabId || 'default';
 			const currentState = tabStatesRef.current.get(tabId);
 			const lastContent = currentState?.lastUserMessageContent;
 
@@ -610,7 +610,7 @@ export function useInlineWizardConversationActions({
 				error: null,
 			}));
 
-			await sendMessage(lastContent, undefined, callbacks);
+			await sendMessage(lastContent, undefined, callbacks, tabId);
 		},
 		[currentTabId, sendMessage, setTabState, tabStatesRef]
 	);

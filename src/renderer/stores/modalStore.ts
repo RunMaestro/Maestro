@@ -266,6 +266,8 @@ export interface WizardResumeModalData {
 /** Agent error modal data */
 export interface AgentErrorModalData {
 	sessionId: string;
+	/** Studio: the tab whose failure to show. Left out, the agent's latest one. */
+	tabId?: string;
 	/** Direct error for displaying historical errors from chat log entries */
 	historicalError?: AgentError;
 }
@@ -289,6 +291,11 @@ export interface ReauthModalData {
 	 * have no agent at all.
 	 */
 	host?: ReauthHost;
+	/**
+	 * A person's click asked for this login, so it starts with the dialog. Without it the dialog
+	 * waits on its own Sign in button: a failed turn must never start a login by itself.
+	 */
+	startLogin?: true;
 }
 
 /**
@@ -310,7 +317,19 @@ export type ReauthHost = Pick<
 	| 'sshRemoteId'
 	| 'remoteCwd'
 	| 'liftedTo'
->;
+> & {
+	/**
+	 * Set for an agent only a Federation host knows, with no record on this computer: the host's
+	 * name. The login runs there, and this computer's provider settings say nothing about it.
+	 */
+	onHost?: string;
+	/**
+	 * The env the host reported for that agent, a secret it keeps to itself as a placeholder. Read
+	 * only to tell whether a login can help. Never given to a shell: the ssh client runs here, and
+	 * a host must not choose its variables.
+	 */
+	hostEnv?: Record<string, string>;
+};
 
 /**
  * Provider CLI install modal data. Addressed by the agent whose turn failed:
@@ -624,8 +643,6 @@ export type ModalId =
 	// Maestro Cue
 	| 'cueModal'
 	| 'cueYamlEditor'
-	// Pianola (autonomous manager)
-	| 'pianolaModal'
 	// Computer History viewer
 	| 'computerHistory'
 	// Delegation Graph (the fleet's peer relationships, drawn)
@@ -1478,10 +1495,6 @@ export function getModalActions() {
 		openCueYamlEditor: (sessionId: string, projectRoot: string) =>
 			openModal('cueYamlEditor', { sessionId, projectRoot }),
 		closeCueYamlEditor: () => closeModal('cueYamlEditor'),
-
-		// Pianola Modal (autonomous manager: rules + decision log)
-		setPianolaModalOpen: (open: boolean) =>
-			open ? openModal('pianolaModal') : closeModal('pianolaModal'),
 
 		// Computer History viewer (Encore: computerHistory, desktop only)
 		setComputerHistoryOpen: (open: boolean) =>

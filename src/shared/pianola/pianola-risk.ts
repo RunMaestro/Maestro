@@ -127,3 +127,12 @@ export function rateRisk(text: string): PianolaRisk {
 	if (matchesAny(text, MEDIUM_RISK_PATTERNS)) return 'medium';
 	return 'low';
 }
+
+/** The words that make a text high risk, so a person can see why it reached them. */
+export function highRiskEvidence(text: string): string | null {
+	for (const pattern of HIGH_RISK_PATTERNS) {
+		const hit = pattern.exec(text);
+		if (hit) return hit[0].trim();
+	}
+	return null;
+}
