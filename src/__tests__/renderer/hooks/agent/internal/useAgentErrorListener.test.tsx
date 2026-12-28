@@ -677,6 +677,18 @@ describe('useAgentErrorListener', () => {
 		expect(useSessionStore.getState().sessions[0].state).not.toBe('error');
 	});
 
+	it('leaves the open chat tab alone when the Cue assistant fails', () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'chat-1' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-cue-assist-1700000000000', { ...baseError, type: 'session_not_found' });
+		handler!('sess-1-cue-assist-1700000000000', baseError);
+
+		expect(useSessionStore.getState().sessions[0]).toBe(session);
+	});
+
 	describe('effort refused by the provider', () => {
 		// The API answering the effort a turn asked for with a 400. Codex dropped
 		// `minimal` this way; the only trace was a tab that never got a name.

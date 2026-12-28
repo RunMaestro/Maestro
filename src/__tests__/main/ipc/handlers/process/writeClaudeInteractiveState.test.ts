@@ -31,6 +31,7 @@ describe('writeClaudeInteractiveState', () => {
 		['AI tab', `${AGENT}-ai-tab1`],
 		['forced-parallel AI tab', `${AGENT}-ai-tab1-fp-1760000000000`],
 		['Auto Run', `${AGENT}-batch-1760000000000`],
+		['Cue assistant', `${AGENT}-cue-assist-1760000000000`],
 		['bare agent', AGENT],
 	])('saves the limit state on the agent that owns a %s process', (_label, processId) => {
 		const { store, read } = makeStore();

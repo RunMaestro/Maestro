@@ -34,6 +34,7 @@ describe('useAgentClaudeModeResolvedListener', () => {
 		['legacy AI', 'sess-1-ai'],
 		['terminal', 'sess-1-terminal'],
 		['Auto Run', 'sess-1-batch-1760000000000'],
+		['Cue assistant', 'sess-1-cue-assist-1760000000000'],
 		['bare agent', 'sess-1'],
 	])('stamps the limit state on the agent that owns a %s process', (_label, processId) => {
 		const other = createMockSession({ id: 'sess-2' });

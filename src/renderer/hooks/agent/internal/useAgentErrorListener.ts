@@ -30,6 +30,7 @@ import { notifyToast } from '../../../stores/notificationStore';
 import {
 	parseSessionId,
 	parseGroupChatSessionId,
+	isCueAssistSession,
 	isSynopsisSession,
 } from '../../../utils/sessionIdParser';
 import { getActiveTab } from '../../../utils/tabHelpers';
@@ -179,6 +180,18 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 
 			if (isSynopsisSession(sessionId)) {
 				logger.info('[onAgentError] Ignoring synopsis process error:', undefined, {
+					rawSessionId: sessionId,
+					errorType: error.type,
+					message: error.message,
+				});
+				return;
+			}
+
+			// The Cue editor's assistant chat shows its own errors (`useCueAiChat`).
+			// It owns no AI tab, so the fallback below would put them on whatever
+			// chat tab is open and block that agent.
+			if (isCueAssistSession(sessionId)) {
+				logger.info('[onAgentError] Ignoring Cue assistant process error:', undefined, {
 					rawSessionId: sessionId,
 					errorType: error.type,
 					message: error.message,
