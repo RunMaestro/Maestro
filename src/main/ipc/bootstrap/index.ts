@@ -118,6 +118,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../../federation/hosting-gate') as typeof import('../../federation/hosting-gate');
 	const { MAX_ENTRIES_PER_SESSION, resolveHistoryEntryLimit } =
 		require('../../../shared/history') as typeof import('../../../shared/history');
+	const { watchStoreValue } =
+		require('../../stores/store-watch') as typeof import('../../stores/store-watch');
 	const { filterLiveAgents } =
 		require('../../../shared/agentVisibility') as typeof import('../../../shared/agentVisibility');
 	const { saveWindowState } =
@@ -177,7 +179,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		},
 		// Automatic Federation runs only while hosted agents are on; off, moved agents come home.
 		hosting: hostingSettingOf(deps.settingsStore),
-		watchSessions: (onChange) => deps.sessionsStore.onDidChange('sessions', () => onChange()),
+		watchAgents: (read, onChange) =>
+			watchStoreValue({ store: deps.sessionsStore, key: 'sessions', read, onChange }),
 		safeSend: deps.safeSend,
 		// A hosted agent's Cue runs run here: its History panel lists them as a local agent's does.
 		getCueHistoryEntries,

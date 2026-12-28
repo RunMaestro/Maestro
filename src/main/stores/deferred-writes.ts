@@ -253,9 +253,12 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushAsync(): Promise<void>;
 }
 
+/** Told the top-level keys a write set or removed. */
+export type DeferredWriteListener = (keys: readonly string[]) => void;
+
 interface DeferredStoreTracker {
 	getRevision: () => number;
-	listeners: Set<() => void>;
+	listeners: Set<DeferredWriteListener>;
 }
 
 const deferredStoreTrackers = new WeakMap<object, DeferredStoreTracker>();
@@ -273,9 +276,12 @@ export function getDeferredStoreWriteRevision(store: unknown): number | null {
 /**
  * Subscribe to synchronous write notifications on a store wrapped by
  * {@link deferStoreWrites}. Returns an unsubscribe function, or `null` when
- * `store` is not deferred.
+ * `store` is not deferred. To follow one key, use `onStoreKeyWrite()` in `store-watch.ts`.
  */
-export function onDeferredStoreWrite(store: unknown, listener: () => void): (() => void) | null {
+export function onDeferredStoreWrite(
+	store: unknown,
+	listener: DeferredWriteListener
+): (() => void) | null {
 	if (!store || typeof store !== 'object') return null;
 	const tracker = deferredStoreTrackers.get(store);
 	if (!tracker) return null;
@@ -351,16 +357,16 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	let documentRevision = 0;
 	let durableRevision = 0;
 	let writeInFlight: Promise<void> | null = null;
-	const writeListeners = new Set<() => void>();
+	const writeListeners = new Set<DeferredWriteListener>();
 	deferredStoreTrackers.set(store, {
 		getRevision: () => documentRevision,
 		listeners: writeListeners,
 	});
 
-	function notifyWriteListeners(): void {
+	function notifyWriteListeners(keys: readonly string[]): void {
 		for (const listener of [...writeListeners]) {
 			try {
-				listener();
+				listener(keys);
 			} catch (err) {
 				logger.error(
 					`Deferred store write listener failed: ${(err as Error)?.message}`,
@@ -634,7 +640,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		}
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners(
+			typeof keyOrObject === 'string' ? [keyOrObject] : Object.keys(keyOrObject)
+		);
 	});
 
 	patch('delete', (key: string) => {
@@ -644,14 +652,15 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		document = next;
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners([key]);
 	});
 
 	patch('clear', () => {
+		const keys = Object.keys(document);
 		document = {};
 		documentRevision += 1;
 		scheduleWrite();
-		notifyWriteListeners();
+		notifyWriteListeners(keys);
 	});
 
 	patch('has', (key: string) => key in document);
@@ -660,7 +669,7 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	// The patched `set` never emits that event, so conf's version would never call back and would pin
 	// the document loaded at launch: every row of every tab, and the byte memo of every agent version
 	// a tab of it was encoded in. Keep that silence without the baseline. To hear about writes, use
-	// `onDeferredStoreWrite`.
+	// `onStoreKeyWrite()` or `watchStoreValue()` in `store-watch.ts`.
 	patch('onDidChange', () => () => {});
 
 	return {

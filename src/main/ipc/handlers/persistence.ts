@@ -109,6 +109,7 @@ import type {
 	QueueItemReceipt,
 	QueueItemReceiptRequest,
 } from '../../stores/queue-item-receipt';
+import { onStoreKeyWrite } from '../../stores/store-watch';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
 import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -1340,20 +1341,15 @@ export function registerPersistenceHandlers(
 			internalSessionsStoreWrite = false;
 		}
 	};
-	const unsubscribeSessionsExternalChange =
-		typeof sessionsStore.onDidChange === 'function'
-			? sessionsStore.onDidChange('sessions', () => {
-					if (!internalSessionsStoreWrite) {
-						sessionsHealed = false;
-						lastHealedSessionRefs = null;
-					}
-				})
-			: undefined;
-	if (typeof unsubscribeSessionsExternalChange === 'function') {
-		app.on('before-quit', () => {
-			unsubscribeSessionsExternalChange();
-		});
-	}
+	// A write from outside this handler (an import, a plugin, a migration) can carry a record in the
+	// old form, and it leaves `lastHealedSessionRefs` holding the records it replaced.
+	const unsubscribeSessionsExternalChange = onStoreKeyWrite(sessionsStore, 'sessions', () => {
+		if (!internalSessionsStoreWrite) {
+			sessionsHealed = false;
+			lastHealedSessionRefs = null;
+		}
+	});
+	app.on('before-quit', () => unsubscribeSessionsExternalChange());
 	const loadStoredSessions = async (): Promise<StoredSession[]> => {
 		const sessions = sessionsStore.get('sessions', []);
 		if (

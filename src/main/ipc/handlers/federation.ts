@@ -67,7 +67,10 @@ import {
 	runAutoFederationNow,
 	setAutoFederation,
 } from '../../federation/auto-state';
-import { AutoFederationCoordinator } from '../../federation/auto-federation';
+import {
+	AutoFederationCoordinator,
+	autoFederationAgentInputs,
+} from '../../federation/auto-federation';
 import { followHostingSetting, type HostingSetting } from '../../federation/hosting-gate';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -132,8 +135,11 @@ export type FederationHandlerDeps = Omit<DesktopLiftRuntime, 'service'> & {
 	 * comes home (`federation:comeHome`).
 	 */
 	hosting: HostingSetting;
-	/** Call `onChange` when the stored agents change. Returns the unsubscribe. */
-	watchSessions?(onChange: () => void): () => void;
+	/**
+	 * Call `onChange` when what `read` makes of the stored agents has changed, never for another
+	 * write of them (`watchStoreValue()`). Returns the unsubscribe.
+	 */
+	watchAgents?(read: () => unknown, onChange: () => void): () => void;
 	/** The all-windows push, for the automatic Federation snapshot. */
 	safeSend?: SafeSendFn;
 	/**
@@ -809,6 +815,11 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		});
 	};
 
+	const readStoredAgents = (): AgentRecord[] => {
+		const sessions = deps.readSessions();
+		return Array.isArray(sessions) ? (sessions as AgentRecord[]) : [];
+	};
+	let unwatchAgents: (() => void) | null = null;
 	followHostingSetting(deps.hosting, {
 		start: () => {
 			wireMirrorPushesOnce();
@@ -817,10 +828,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					const remotes = deps.readSshRemotes();
 					return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
 				},
-				readAgents: () => {
-					const sessions = deps.readSessions();
-					return Array.isArray(sessions) ? (sessions as AgentRecord[]) : [];
-				},
+				readAgents: readStoredAgents,
 				isAutoMoveEnabled: () => deps.readAutoMove(),
 				peers: () => getPeerMirrorService()?.peers() ?? [],
 				setupHost: async (remoteId, stillWanted) => {
@@ -851,19 +859,26 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				onError: (error, operation) => void captureException(error, { operation }),
 			});
 			setAutoFederation(auto);
+			// Only while hosting is on: off, a write of the agents costs nothing here.
+			unwatchAgents =
+				deps.watchAgents?.(
+					() => autoFederationAgentInputs(readStoredAgents()),
+					() => auto?.nudge()
+				) ?? null;
 			if (deps.readAutoMove()) {
 				void ensureSetupDeps().catch(() => {});
 			}
 			auto.start();
 		},
 		stop: () => {
+			unwatchAgents?.();
+			unwatchAgents = null;
 			auto?.stop();
 			auto = null;
 			setAutoFederation(null);
 			deps.safeSend?.(FEDERATION_AUTO_CHANNEL, autoFederationSnapshot());
 		},
 	});
-	deps.watchSessions?.(() => auto?.nudge());
 	ipcMain.handle(
 		'federation:autoStatus',
 		withIpcErrorLogging(
