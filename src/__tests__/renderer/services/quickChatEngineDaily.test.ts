@@ -146,6 +146,7 @@ describe('the day tab', () => {
 		expect(requestTabAutoName).not.toHaveBeenCalled();
 		// Not routed: the day decides.
 		expect(routeQuickChatMessage).not.toHaveBeenCalled();
+		await reply(daily.id);
 		// Starting the next chat does not delete it: the chat does not own it.
 		await runQuickChatCommand({ type: 'new' });
 		expect(tabNamed('Quick Chat 2026-12-09')).toHaveLength(1);
@@ -171,6 +172,7 @@ describe('the day tab', () => {
 		const { route } = await send('hello');
 		await runQuickChatCommand({ type: 'reveal' });
 		expect(tabNamed('Quick Chat 2026-12-09')[0].hidden).toBe(false);
+		await reply(route.tabId!);
 		await runQuickChatCommand({ type: 'new' });
 		await runQuickChatCommand({ type: 'setTab', choice: { kind: 'daily' } });
 		expect((await send('again')).route.tabId).toBe(route.tabId);
@@ -209,6 +211,20 @@ describe('the day tab', () => {
 		expect(session().activeTabId).toBe('a-main');
 		// And without its chip, which the user closed.
 		expect(open[0]).toMatchObject({ hidden: true, quickChat: true });
+	});
+
+	it("runs beside the day's tab while it is mid-reply, and keeps the chat in it", async () => {
+		const { route: first } = await send('one');
+		const { route: second } = await send('two');
+		expect(second).toMatchObject({ status: 'running', parallel: true });
+		expect(second.tabId).not.toBe(first.tabId);
+
+		await vi.waitFor(() =>
+			expect(buildQuickChatSnapshot().next).toMatchObject({ tabId: first.tabId })
+		);
+		expect(buildQuickChatSnapshot().tabs.map((t) => t.id)).toContain(first.tabId);
+		// One tab per day, whatever runs beside it.
+		expect(tabNamed(quickChatDailyTabName(Date.now()))).toHaveLength(1);
 	});
 
 	it('lets a tab the user picks win over the day', async () => {
