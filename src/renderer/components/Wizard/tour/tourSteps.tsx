@@ -175,7 +175,7 @@ export const tourSteps: TourStepConfig[] = [
 		id: 'hamburger-menu',
 		title: 'Main Menu',
 		description:
-			'The hamburger menu gives you access to settings, themes, the project wizard, and more. You can also re-run this tour anytime from here under "Introductory Tour".',
+			'The hamburger menu gives you access to settings, themes, the project wizard, and more. You can also re-run this tour anytime with "Tour" at the foot of this menu.',
 		descriptionGeneric:
 			'The hamburger menu gives you access to settings, themes, the New Agent Wizard, and more. You can re-run this tour anytime from here.',
 		// Combine hamburger button and menu contents into one spotlight

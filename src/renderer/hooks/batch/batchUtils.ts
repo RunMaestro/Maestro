@@ -7,16 +7,19 @@ import { describeSegmentLimit } from '../../../shared/autorunModelHints';
 import type { TaskSelectionMode } from '../../types';
 import { resolveAutoRunPromptTemplate } from '../../../shared/autorunPromptTemplate';
 import {
-	CHECKED_TASK_REGEX,
 	UNCHECKED_TASK_REGEX,
 	countMarkdownTasks,
 	forEachMarkdownLine,
 } from '../../../shared/markdownTaskScan';
 
-// Task counting moved to `shared/markdownTaskScan` so the CLI engine counts a
+// Task counting and reset live in `shared/markdownTaskScan` so the CLI engine reads a
 // document exactly the way this one does. Re-exported because the batch hooks
 // and several components import it from here.
-export { countMarkdownTasks, type MarkdownTaskCounts } from '../../../shared/markdownTaskScan';
+export {
+	countMarkdownTasks,
+	uncheckAllTasks,
+	type MarkdownTaskCounts,
+} from '../../../shared/markdownTaskScan';
 
 // HITL gate detection moved to `shared/autorunMarkers` so the CLI engine and the
 // markdown renderer can read gates the same way this engine does. Re-exported
@@ -129,14 +132,6 @@ export function countUnfinishedTasks(content: string): number {
  */
 export function countCheckedTasks(content: string): number {
 	return countMarkdownTasks(content).checked;
-}
-
-/**
- * Uncheck all markdown checkboxes in content (for reset-on-completion)
- * Converts all - [x] to - [ ] (case insensitive)
- */
-export function uncheckAllTasks(content: string): string {
-	return content.replace(CHECKED_TASK_REGEX, '$1[ ]');
 }
 
 /**

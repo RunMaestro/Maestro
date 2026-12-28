@@ -26,6 +26,11 @@ import { randomUUID } from 'crypto';
 import { WebSocket } from 'ws';
 import { logger } from '../../utils/logger';
 import { isSparseRow, isSparseRowArray } from '../../../shared/sessionPersistenceMerge';
+import {
+	PUSH_FRAME_TYPES,
+	type PushFrame,
+	type PushFrameType,
+} from '../../../shared/typedProtocol';
 import { sendBounded } from './socket-send';
 import type { WebLoginPolicyContext } from '../auth/web-login-policy';
 import type { CliAudience } from '../queue-change-broadcast';
@@ -88,10 +93,17 @@ export const RESUME_GRACE_WINDOW_MS = 10 * 60 * 1000;
 type BridgeScope =
 	| { kind: 'all' }
 	| { kind: 'browser' }
+	/** Every client but a web-desktop window, which reads the same change from a `bridge.event`. */
+	| { kind: 'non-bridge' }
 	/** Subscribers of the session, plus unsubscribed (dashboard) clients. */
 	| { kind: 'session'; sessionId: string }
 	/** Subscribers of the session only: tool events are high-volume. */
 	| { kind: 'subscribers'; sessionId: string }
+	/**
+	 * Subscribers of the session on a typed socket that has no CLI or Federation admission (a phone
+	 * client). Those admitted get their own `cli` frame of the same change, never both.
+	 */
+	| { kind: 'typed-subscribers'; sessionId: string }
 	/**
 	 * Clients admitted by the per-boot CLI secret only (`maestro-cli` and Federation clients): a
 	 * frame no browser reads, such as `queue_changed`, never reaches a phone over the tunnel.
@@ -187,6 +199,9 @@ function frameReaches(
 	switch (scope.kind) {
 		case 'all':
 			return true;
+		// `evaluateFrameDelivery()` keeps it from a bridge client: the frame is never `bridgeConsumed`.
+		case 'non-bridge':
+			return true;
 		case 'browser':
 			return !cli;
 		case 'cli':
@@ -195,6 +210,8 @@ function frameReaches(
 			return !subscribedSessionId || subscribedSessionId === scope.sessionId;
 		case 'subscribers':
 			return subscribedSessionId === scope.sessionId;
+		case 'typed-subscribers':
+			return !cli && subscribedSessionId === scope.sessionId;
 	}
 }
 
@@ -249,7 +266,9 @@ function evaluateFrameDelivery(
 		// Never drop frames scoped to the client's explicitly subscribed session.
 		const isSubscribedSessionFrame =
 			target.subscribedSessionId !== undefined &&
-			(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+			(frame.scope.kind === 'session' ||
+				frame.scope.kind === 'subscribers' ||
+				frame.scope.kind === 'typed-subscribers') &&
 			frame.scope.sessionId === target.subscribedSessionId;
 		if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
 			return 'skip-oversized-legacy';
@@ -263,6 +282,45 @@ function shouldDeliverFrameToClient(
 	frame: FrameDeliveryMeta
 ): boolean {
 	return evaluateFrameDelivery(target, frame) === 'deliver';
+}
+
+/** Stands in for whichever session a client subscribes to (see {@link pushFramesFor}). */
+const DECLARED_SESSION_ID = 'declared-session';
+
+/**
+ * Push frames that do not reach every client, with each scope they are sent under. Any other type
+ * is judged with the `all` scope.
+ */
+const NARROW_SCOPES: Partial<Record<PushFrameType, readonly BridgeScope[]>> = {
+	queue_changed: [{ kind: 'cli' }, { kind: 'typed-subscribers', sessionId: DECLARED_SESSION_ID }],
+	thinking_chunk: [{ kind: 'subscribers', sessionId: DECLARED_SESSION_ID }],
+	tool_event: [{ kind: 'subscribers', sessionId: DECLARED_SESSION_ID }],
+};
+const EVERY_CLIENT: readonly BridgeScope[] = [{ kind: 'all' }];
+
+/**
+ * The push frames this client can be sent on this connection, for its
+ * `host_capabilities` reply. Asked of the live delivery policy, so a rule that
+ * stops sending a client a frame drops it from that client's list too. It is
+ * asked as if the client were subscribed to the frame's session: a client reads
+ * the list once, before it subscribes, so the list must not change with the
+ * subscription (`PUSH_FRAME_TYPES` says which frame needs one).
+ */
+export function pushFramesFor(client: FrameDeliveryTarget): PushFrameType[] {
+	const subscribed = { ...client, subscribedSessionId: DECLARED_SESSION_ID };
+	return PUSH_FRAME_TYPES.filter(
+		(type) =>
+			// Sent straight to every socket when it opens, not broadcast.
+			type === 'connected' ||
+			(NARROW_SCOPES[type] ?? EVERY_CLIENT).some((scope) =>
+				shouldDeliverFrameToClient(subscribed, {
+					scope,
+					bridgeConsumed: BRIDGE_CONSUMED_TYPES.has(type),
+					isBridgeEvent: type === 'bridge.event',
+					bytes: 0,
+				})
+			)
+	);
 }
 
 /**
@@ -596,12 +654,12 @@ export class BroadcastService {
 	 * are active or resumable so callers skip serialization and buffering.
 	 */
 	private stampForBridge(
-		message: object,
+		message: PushFrame,
 		scope: BridgeScope,
-		sparseMessage?: object
+		sparseMessage?: PushFrame
 	): ReplayFrame | null {
 		const activity = this.refreshClientActivity();
-		const bridgeConsumed = isBridgeConsumedMessage(message);
+		const bridgeConsumed = scope.kind !== 'non-bridge' && isBridgeConsumedMessage(message);
 		if (
 			!activity.activeOrResumable ||
 			(!bridgeConsumed && scope.kind !== 'cli' && !activity.nonBridgeActiveOrResumable)
@@ -770,12 +828,12 @@ export class BroadcastService {
 	/**
 	 * Broadcast a message to all connected web clients
 	 */
-	broadcastToAll(message: object, sparseBridgeMessage?: object): void {
+	broadcastToAll(message: PushFrame, sparseBridgeMessage?: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'all' }, sparseBridgeMessage));
 	}
 
-	broadcastToBrowsers(message: object, sparseBridgeMessage?: object): void {
+	broadcastToBrowsers(message: PushFrame, sparseBridgeMessage?: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'browser' }, sparseBridgeMessage));
 	}
@@ -784,7 +842,7 @@ export class BroadcastService {
 	 * Broadcast a message to the clients admitted by the CLI secret only (see the `cli` scope), or
 	 * to one audience of them: those that read queue changes, or the rest.
 	 */
-	broadcastToCliClients(message: object, audience?: CliAudience): void {
+	broadcastToCliClients(message: PushFrame, audience?: CliAudience): void {
 		if (!this.getWebClients) return;
 		this.deliver(
 			this.stampForBridge(message, audience ? { kind: 'cli', audience } : { kind: 'cli' })
@@ -810,15 +868,21 @@ export class BroadcastService {
 	/**
 	 * Broadcast a message to clients subscribed to a specific session
 	 */
-	broadcastToSession(sessionId: string, message: object): void {
+	broadcastToSession(sessionId: string, message: PushFrame): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'session', sessionId }));
 	}
 
 	/** Deliver private session traffic only to authorized subscribers of that session. */
-	broadcastToSubscribers(sessionId: string, message: object): boolean {
+	broadcastToSubscribers(sessionId: string, message: PushFrame): boolean {
 		if (!this.getWebClients) return false;
 		return this.deliver(this.stampForBridge(message, { kind: 'subscribers', sessionId }));
+	}
+
+	/** To the session's subscribers with no CLI or Federation admission (`typed-subscribers`). */
+	broadcastToTypedSubscribers(sessionId: string, message: PushFrame): void {
+		if (!this.getWebClients) return;
+		this.deliver(this.stampForBridge(message, { kind: 'typed-subscribers', sessionId }));
 	}
 
 	/** A bridge client may read or answer a private session request only while subscribed. */
@@ -950,6 +1014,41 @@ export class BroadcastService {
 			activeTabChanged,
 			timestamp: Date.now(),
 		});
+	}
+
+	/**
+	 * Broadcast the tabs of the agents `read` returns to every client but a web-desktop window
+	 * (`broadcastStoredTabChanges()`). With no such client open or resumable it reads nothing and
+	 * records the skip, so a client back too late starts from a fresh snapshot.
+	 */
+	broadcastStoredTabs(
+		read: () => ReadonlyArray<{
+			id: string;
+			aiTabs?: AITabData[];
+			activeTabId?: string;
+		}>
+	): void {
+		if (!this.getWebClients) return;
+		const scope: BridgeScope = { kind: 'non-bridge' };
+		if (!this.hasNonBridgeClients()) {
+			this.recordSkippedBroadcast(scope.kind);
+			return;
+		}
+		for (const session of read()) {
+			this.deliver(
+				this.stampForBridge(
+					{
+						type: 'tabs_changed',
+						sessionId: session.id,
+						aiTabs: session.aiTabs ?? [],
+						activeTabId: session.activeTabId ?? '',
+						activeTabChanged: false,
+						timestamp: Date.now(),
+					},
+					scope
+				)
+			);
+		}
 	}
 
 	/**

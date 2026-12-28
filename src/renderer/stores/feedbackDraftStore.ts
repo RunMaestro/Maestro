@@ -88,21 +88,14 @@ interface FeedbackDraftState {
 	/** Upsert a draft, refresh the list, and return its persisted id */
 	saveDraft: (draft: FeedbackDraft, options?: FeedbackDraftSaveOptions) => Promise<string | null>;
 	/**
-	 * Persist whatever the open editor currently holds. Called on the way out of
-	 * the app so an unsaved draft survives a quit; a no-op when the editor is
-	 * empty. Resolves to the persisted id, or null when there was nothing to save
-	 * or the write failed.
-	 */
-	saveActiveDraft: () => Promise<string | null>;
-	/**
-	 * Persist the open editor for a restart. An editor with changes it has not
-	 * written saves them; another window may hold the same draft, so the write
-	 * is guarded by the stored copy this editor started from (see
-	 * `FeedbackDraftSaveOptions.baseUpdatedAt`). An editor with nothing new
-	 * leaves the stored copy as it is: that is this one, or newer text another
-	 * window saved over it, and writing again could only put older text back.
-	 * Its copy goes back only if the stored one is gone, dropped by the draft
-	 * limit when another save added a draft (see
+	 * Persist the open editor for a restart or a quit; a no-op when it is empty.
+	 * An editor with changes it has not written saves them; another window may
+	 * hold the same draft, so the write is guarded by the stored copy this
+	 * editor started from (see `FeedbackDraftSaveOptions.baseUpdatedAt`). An
+	 * editor with nothing new leaves the stored copy as it is: that is this one,
+	 * or newer text another window saved over it, and writing again could only
+	 * put older text back. Its copy goes back only if the stored one is gone,
+	 * dropped by the draft limit when another save added a draft (see
 	 * `FeedbackDraftSaveOptions.ifMissing`). Resolves false when the write
 	 * failed.
 	 */
@@ -124,6 +117,10 @@ interface FeedbackDraftState {
 // Tracks the in-flight save of a brand-new (unsaved) draft so concurrent first
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
+
+// Every save still running, one that waits for the minted id above included. A quit or restart
+// save waits for them all: two saves from the same stored copy become two drafts in main.
+const runningSaves = new Set<Promise<string | null>>();
 
 // Lifts a restart pause that no release reached (the restarting window went
 // away mid-attempt), so the editor never stays paused for good.
@@ -233,7 +230,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			// Leave the existing list in place if the read fails.
 		}
 	},
-	saveDraft: async (draft, options) => {
+	saveDraft: (draft, options) => {
 		// A brand-new draft (no persisted id yet) can be saved from several
 		// paths at once - the Save Draft button plus minimize/Save & Close -
 		// before the first save resolves and patches the active id. Each such
@@ -281,31 +278,29 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 				return null;
 			}
 		};
-		const isNewDraft = !draft.id;
-		if (isNewDraft && pendingNewDraftSave) {
-			const mintedId = await pendingNewDraftSave;
-			if (mintedId) {
-				return run({ ...draft, id: mintedId });
+		const start = async (): Promise<string | null> => {
+			if (draft.id) return run(draft);
+			if (pendingNewDraftSave) {
+				const mintedId = await pendingNewDraftSave;
+				if (mintedId) {
+					return run({ ...draft, id: mintedId });
+				}
+				// The in-flight first save failed; fall through and retry as new.
 			}
-			// The in-flight first save failed; fall through and retry as new.
-		}
-		if (!isNewDraft) {
-			return run(draft);
-		}
-		const pending = run(draft);
-		pendingNewDraftSave = pending;
-		try {
-			return await pending;
-		} finally {
-			if (pendingNewDraftSave === pending) pendingNewDraftSave = null;
-		}
-	},
-	saveActiveDraft: async () => {
-		const draft = get().activeDraft;
-		if (!draft) return null;
-		return get().saveDraft(draft);
+			const pending = run(draft);
+			pendingNewDraftSave = pending;
+			try {
+				return await pending;
+			} finally {
+				if (pendingNewDraftSave === pending) pendingNewDraftSave = null;
+			}
+		};
+		const save = start().finally(() => runningSaves.delete(save));
+		runningSaves.add(save);
+		return save;
 	},
 	saveActiveDraftForRestart: async () => {
+		while (runningSaves.size > 0) await Promise.all(runningSaves);
 		const state = get();
 		if (!state.activeDraft) return true;
 		const stored = state.persistedDraft;
@@ -355,8 +350,9 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	reset: () => {
 		editorGeneration += 1;
 		// A first save still in flight belongs to the closed editor; a new draft
-		// must mint its own id instead of reusing that one.
+		// must mint its own id instead of reusing that one, and must not wait for it.
 		pendingNewDraftSave = null;
+		runningSaves.clear();
 		set((state) => ({
 			isMinimized: false,
 			hasDraft: false,

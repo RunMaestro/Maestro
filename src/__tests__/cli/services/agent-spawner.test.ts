@@ -424,6 +424,13 @@ describe('agent-spawner', () => {
 				1,
 				undefined,
 			],
+			[
+				'every bullet style, but no example inside a code fence',
+				'fenced',
+				'* [ ] Star\n+ [ ] Plus\n```md\n- [ ] Example\n```\n- [ ] Dash\n',
+				3,
+				undefined,
+			],
 		])('should handle %s', (_label, doc, content, expectedCount, expectedSnippet) => {
 			vi.mocked(fs.readFileSync).mockReturnValue(content);
 			const result = readDocAndCountTasks('/playbooks', doc);
@@ -489,6 +496,12 @@ describe('agent-spawner', () => {
 				'nested',
 				'- [ ] Parent task\n  - [ ] Child task\n    - [ ] Grandchild task\n',
 				['Parent task', 'Child task', 'Grandchild task'],
+			],
+			[
+				'leave out an example inside a code fence',
+				'fenced',
+				'* [ ] Star\n```md\n- [ ] Example\n```\n- [ ] Dash\n',
+				['Star', 'Dash'],
 			],
 		])('should %s', (_label, doc, content, expected) => {
 			vi.mocked(fs.readFileSync).mockReturnValue(content);

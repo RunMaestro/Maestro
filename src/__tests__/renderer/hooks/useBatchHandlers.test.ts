@@ -1674,13 +1674,13 @@ describe('useBatchHandlers', () => {
 			expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
 		});
 
-		it('writes the open feedback draft out before deciding, then quits', async () => {
-			// A draft is no longer a reason to stop the user: the editor's live
-			// snapshot is persisted on the way out, so quitting cannot lose it and
+		it('saves the open feedback drafts on the way out without asking about them', async () => {
+			// A draft is no longer a reason to stop the user: every window's open
+			// editor is persisted on the way out, so quitting cannot lose one and
 			// the confirmation modal never mentions it.
 			useSessionStore.setState({ sessions: [], activeSessionId: '' });
-			const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
-			useFeedbackDraftStore.setState({ hasDraft: true, saveActiveDraft } as never);
+			const saveActiveDraftForRestart = vi.fn().mockResolvedValue(true);
+			useFeedbackDraftStore.setState({ hasDraft: true, saveActiveDraftForRestart } as never);
 
 			let quitCallback: () => Promise<void> = async () => {};
 			(window.maestro.app.onQuitConfirmationRequest as any).mockImplementation(
@@ -1696,7 +1696,8 @@ describe('useBatchHandlers', () => {
 				await quitCallback();
 			});
 
-			expect(saveActiveDraft).toHaveBeenCalled();
+			expect(saveActiveDraftForRestart).toHaveBeenCalledTimes(1);
+			expect(window.maestro.feedback.drafts.saveOpenForRestart).toHaveBeenCalledTimes(1);
 			expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
 			expect(useModalStore.getState().modals.get('quitConfirm')?.open).not.toBe(true);
 		});

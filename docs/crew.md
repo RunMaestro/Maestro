@@ -45,7 +45,7 @@ When Maestro Crew is on, you can open **Crew HQ** in these ways:
 
 - **Hotkey**: `Ctrl+Cmd+C` (macOS) or `Ctrl+Win+C` (Windows and Linux). It toggles Crew HQ. It does not take over copy (`Cmd+C` / `Ctrl+C`).
 - **Command Palette** (`Cmd+K` / `Ctrl+K`): `Crew: Open Crew HQ`, `Crew: Live Stage`, `Crew: Team Roster & Dossiers`, `Crew: Watercooler`, `Crew: Shift Handoff Standup`, `Crew: Executive Review & Yearbook`, `Crew: Toggle Floating Stage`, or `Crew: Run Chaos Drill`.
-- **Left Bar**: click **Crew HQ** in the hamburger menu. While a FlashMob runs, the menu item shows how many personas are engaged and how many tasks are active. You can also click the live Crew pill in the Left Bar footer (turn it off with **Ambient Crew Footer Trigger** in settings).
+- **Left Bar**: click **Crew HQ** in the hamburger menu. While a FlashMob runs, a count on its icon shows how many personas are engaged, and its tooltip adds how many tasks are active. You can also click the live Crew pill in the Left Bar footer (turn it off with **Ambient Crew Footer Trigger** in settings).
 - **CLI**: `maestro-cli open crew --tab <stage|roster|models|watercooler> [--persona <id>]`. `--persona` opens that persona's dossier.
 
 Two more shortcuts have no default keys. Bind them in **Settings > Shortcuts**: **Crew: Open Team Dossiers** and **Crew: Dock / Float Live Stage**.

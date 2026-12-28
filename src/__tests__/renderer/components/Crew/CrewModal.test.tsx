@@ -876,6 +876,8 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 		// openUiSurface refuses when off, deep-links when on
 		expect(openUiSurface('crew', 'roster', { persona: 'hipster' }).ok).toBe(false);
 
+		// The hamburger menu's footer prints the version, a build-time constant.
+		vi.stubGlobal('__APP_VERSION__', '1.0.0');
 		const setMenuOpen = vi.fn();
 		const origLoadSettings = useCrewStore.getInitialState().loadSettings;
 		const origLoadStatus = useCrewStore.getInitialState().loadStatus;

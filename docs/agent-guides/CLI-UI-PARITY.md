@@ -65,6 +65,7 @@ field still gets the old behaviour, and `--focus` restores it from the CLI.
 | `create-worktree`                                 | `create_worktree_session` + `send_command`            | selects the new agent                                               |
 | `switch-mode`                                     | `switch_mode`                                         | switches                                                            |
 | `refresh-auto-run`                                | `refresh_auto_run_docs`                               | **background** (flipped; `--focus`)                                 |
+| `auto-run`                                        | `configure_auto_run`                                  | moves no view; `--background` skips the worktree setup notices      |
 | `refresh-files`                                   | `refresh_file_tree`                                   | **already quiet**; flag accepted, no-op                             |
 | `live on`, `live off`                             | `live_command`                                        | **already quiet**; flag accepted, no-op                             |
 | `focus-agent`, `send --tab`, `open`, `open-graph` | `select_session`, `open_modal`, `open_document_graph` | **always foreground, no flag**                                      |

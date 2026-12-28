@@ -7,7 +7,7 @@ import { SafeSendFn } from '../../../utils/safe-send';
 import type { SessionsData, MaestroSettings } from '../../../stores/types';
 import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
-import { fetchWithTimeout } from '../../../utils/fetchWithTimeout';
+import { fetchWithTimeout, isFetchUnreachableError } from '../../../utils/fetchWithTimeout';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
 import { atomicWriteJson, createKeyedWriteQueue } from '../../../utils/atomic-json-store';
@@ -19,11 +19,12 @@ import {
 	SYMPHONY_REPOS_DIR,
 	DEFAULT_CONTRIBUTOR_STATS,
 } from '../../../../shared/symphony-constants';
-import type {
-	CompletedContribution,
-	DocumentReference,
-	SymphonyCache,
-	SymphonyState,
+import {
+	SymphonyError,
+	type CompletedContribution,
+	type DocumentReference,
+	type SymphonyCache,
+	type SymphonyState,
 } from '../../../../shared/symphony-types';
 
 export const LOG_CONTEXT = '[Symphony]';
@@ -58,8 +59,27 @@ function requireSymphony(): void {
 	if (!isSymphonyEnabled()) throw new Error('SymphonyDisabled');
 }
 
+/**
+ * Symphony is off, the network is down, or GitHub answered with an error status (a rate limit, an
+ * outage). A `github_api` error with any other cause is a reply we failed to read, so it is reported.
+ */
+function isExpectedSymphonyError(error: unknown): boolean {
+	if (error instanceof SymphonyError) {
+		return (
+			error.type === 'network' ||
+			(error.type === 'github_api' &&
+				(error.cause === undefined || isFetchUnreachableError(error.cause)))
+		);
+	}
+	return (
+		isFetchUnreachableError(error) ||
+		(error instanceof Error && error.message === 'SymphonyDisabled')
+	);
+}
+
 export const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
 	precondition: requireSymphony,
+	isExpectedError: isExpectedSymphonyError,
 });
 
 /**

@@ -274,6 +274,17 @@ describe('useAppRemoteEventListeners - Auto Run launch', () => {
 			});
 		});
 
+		it('sets the worktree up quietly for a launch in the background', async () => {
+			setup(vi.fn(() => Promise.resolve()));
+
+			launch({ background: true, worktree: { enabled: true, branchName: 'nightly' } });
+			await flush();
+
+			expect(vi.mocked(resolveAutoRunDispatchTarget).mock.calls[0][1].worktreeTarget).toMatchObject(
+				{ quiet: true }
+			);
+		});
+
 		it('falls back to the PR target, then to main, for the older block base branch', async () => {
 			setup(vi.fn(() => Promise.resolve()));
 

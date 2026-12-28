@@ -116,6 +116,7 @@ import type {
 	HarnessInteractionRequest,
 	HarnessInteractionResolution,
 } from '../../shared/harness-control/types';
+import { countMarkdownTasks, listUncheckedTaskTexts } from '../../shared/markdownTaskScan';
 
 // Types from the SSH wrapper are imported type-only so no runtime module load
 // happens for non-SSH sessions - the SSH chain pulls in execFile/which helpers
@@ -2190,11 +2191,7 @@ export function readDocAndCountTasks(
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
-		const matches = content.match(/^[\s]*-\s*\[\s*\]\s*.+$/gm);
-		return {
-			content,
-			taskCount: matches ? matches.length : 0,
-		};
+		return { content, taskCount: countMarkdownTasks(content).unchecked };
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 			return { content: '', taskCount: 0, missingPath: filePath };
@@ -2214,20 +2211,13 @@ export function readDocAndGetTasks(
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
-		const matches = content.match(/^[\s]*-\s*\[\s*\]\s*(.+)$/gm);
-		const tasks = matches ? matches.map((m) => m.replace(/^[\s]*-\s*\[\s*\]\s*/, '').trim()) : [];
-		return { content, tasks };
+		return { content, tasks: listUncheckedTaskTexts(content) };
 	} catch {
 		return { content: '', tasks: [] };
 	}
 }
 
-/**
- * Uncheck all markdown checkboxes in content (for reset-on-completion)
- */
-export function uncheckAllTasks(content: string): string {
-	return content.replace(/^(\s*-\s*)\[x\]/gim, '$1[ ]');
-}
+export { uncheckAllTasks } from '../../shared/markdownTaskScan';
 
 /**
  * Write content to a document

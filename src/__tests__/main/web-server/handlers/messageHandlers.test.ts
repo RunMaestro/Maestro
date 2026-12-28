@@ -4606,6 +4606,7 @@ describe('WebSocketMessageHandler', () => {
 				sessionId: 'session-1',
 				documents: [{ filename: 'doc1.md' }],
 				launch: true,
+				background: true,
 				worktree: {
 					enabled: true,
 					path: '/tmp/worktree',
@@ -4623,6 +4624,7 @@ describe('WebSocketMessageHandler', () => {
 					maxLoops: undefined,
 					saveAsPlaybook: undefined,
 					launch: true,
+					background: true,
 					worktree: {
 						enabled: true,
 						path: '/tmp/worktree',

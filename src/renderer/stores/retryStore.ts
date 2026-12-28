@@ -44,7 +44,7 @@ import {
 import { parseQuotaLimitDetail, type QuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { generateId } from '../utils/ids';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
-import { agentRetryWallTabId, type QueueRetryHolds } from '../utils/queueHolds';
+import type { QueueRetryHolds } from '../utils/queueHolds';
 import {
 	applyReplayDispatch,
 	recoverQueuedItem,
@@ -784,11 +784,6 @@ export function queueRetryHolds(
 		if (entry.sessionId === sessionId) holds.set(entry.tabId, retryHoldScope(entry, state));
 	}
 	return holds;
-}
-
-/** The tab whose pending provider-wall retry holds this agent's whole queue, if any. */
-export function useAgentRetryWallTabId(sessionId: string): string | undefined {
-	return useRetryStore((s) => agentRetryWallTabId(queueRetryHolds(sessionId, s)));
 }
 
 /** Live status of this tab's retry, or `undefined` when nothing is pending. */

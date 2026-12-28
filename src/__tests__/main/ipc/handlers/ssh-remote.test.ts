@@ -16,11 +16,16 @@ import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerSshRemoteHandlers } from '../../../../main/ipc/handlers/ssh-remote';
 import { SshRemoteConfig } from '../../../../shared/types';
 import * as sshRemoteManagerModule from '../../../../main/ssh-remote-manager';
+import { captureException } from '../../../../main/utils/sentry';
 
 // Mock electron's ipcMain
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
+
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
 
 const mockCheckSshRemote = vi.fn();
 const mockGetUnreachable = vi.fn(() => [] as unknown[]);
@@ -333,6 +338,25 @@ describe('SSH Remote IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('SSH remote not found');
+		});
+	});
+
+	describe('Sentry reporting', () => {
+		it('keeps a wrong form and a deleted remote out of Sentry, and reports a store failure', async () => {
+			await invokeHandler('ssh-remote:saveConfig', { name: 'No host' });
+			await invokeHandler('ssh-remote:deleteConfig', 'non-existent-id');
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new Error('store unreadable');
+			mockSettingsStore.get.mockImplementation(() => {
+				throw boom;
+			});
+			await invokeHandler('ssh-remote:deleteConfig', 'any-id');
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[SshRemote]',
+				operation: 'deleteConfig',
+			});
 		});
 	});
 

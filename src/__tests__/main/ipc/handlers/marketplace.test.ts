@@ -20,6 +20,7 @@ import {
 	MarketplaceHandlerDependencies,
 } from '../../../../main/ipc/handlers/marketplace';
 import { getSshRemoteById } from '../../../../main/stores';
+import { captureException } from '../../../../main/utils/sentry';
 import { rebaseAssetReferences } from '../../../../main/services/marketplace-service';
 import type { MarketplaceManifest, MarketplaceCache } from '../../../../shared/marketplace-types';
 import type { SshRemoteConfig } from '../../../../shared/types';
@@ -28,6 +29,10 @@ import type { SshRemoteConfig } from '../../../../shared/types';
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
+
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
 
 // Mock stores
 vi.mock('../../../../main/stores', () => ({
@@ -479,6 +484,23 @@ describe('marketplace IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Document not found');
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('keeps an offline machine out of Sentry, and reports a failure it did not word', async () => {
+			mockFetch.mockRejectedValue(new TypeError('fetch failed'));
+			const readme = handlers.get('marketplace:getReadme');
+			expect((await readme!({} as any, 'playbooks/any')).success).toBe(false);
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new TypeError('x is not a function');
+			mockFetch.mockRejectedValue(boom);
+			expect((await readme!({} as any, 'playbooks/any')).success).toBe(false);
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[Marketplace]',
+				operation: 'getReadme',
+			});
 		});
 	});
 

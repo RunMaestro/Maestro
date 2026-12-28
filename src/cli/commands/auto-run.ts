@@ -6,8 +6,10 @@ import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-c
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import { getSessionById } from '../services/storage';
 import type { SessionInfo } from '../../shared/types';
+import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import type { BackgroundFlags } from '../../shared/focusPlacement';
 
-interface AutoRunOptions {
+interface AutoRunOptions extends BackgroundFlags {
 	agent?: string;
 	prompt?: string;
 	loop?: boolean;
@@ -212,6 +214,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					launch,
 					...(options.queue && { queue: true }),
 					worktree,
+					...(resolveBackgroundFlag(options, 'auto-run') && { background: true }),
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
 					...(options.ignoreModelHints && { ignoreModelHints: true }),

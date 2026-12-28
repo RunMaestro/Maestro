@@ -12,6 +12,7 @@ import type { ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { Theme } from '../../shared/theme-types';
 import { cssColorToHex } from '../../shared/colorContrast';
+import { terminalMinimumContrast } from '../utils/ansiContrast';
 import type { ITheme } from '@xterm/xterm';
 import { LinkContextMenu, type LinkContextMenuState } from './LinkContextMenu';
 import {
@@ -882,6 +883,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			fontFamily: resolveTerminalFontFamily(fontFamily, fontSize, measureAdvanceRef.current),
 			fontSize,
 			theme: mapThemeToXterm(theme),
+			minimumContrastRatio: terminalMinimumContrast(theme),
 			// Route OSC 8 hyperlinks (escape-code terminal links) through openUrl so they
 			// respect the useSystemBrowser setting. Without this, xterm's default activate
 			// shows a confirm() dialog and then calls window.open(), which Electron's
@@ -1311,6 +1313,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	useEffect(() => {
 		if (terminalRef.current) {
 			terminalRef.current.options.theme = mapThemeToXterm(theme);
+			terminalRef.current.options.minimumContrastRatio = terminalMinimumContrast(theme);
 		}
 	}, [theme]);
 
