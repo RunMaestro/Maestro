@@ -214,5 +214,23 @@ describe('FilePreviewToc', () => {
 			renderToc({});
 			expect(screen.getByTitle('Press # to search these headings')).toBeTruthy();
 		});
+
+		it('repeats the # to the deepest heading level listed', () => {
+			renderToc({
+				tocEntries: [
+					{ level: 1, text: 'One', slug: 'one' },
+					{ level: 2, text: 'Two', slug: 'two' },
+					{ level: 4, text: 'Four', slug: 'four' },
+				],
+			});
+			const keycap = () => screen.getByTestId('toc-search-keycap').textContent;
+			expect(keycap()).toBe('####');
+			fireEvent.click(screen.getByTestId('toc-depth-button'));
+			expect(keycap()).toBe('##');
+			fireEvent.click(screen.getByTestId('toc-depth-button'));
+			expect(keycap()).toBe('#');
+			fireEvent.click(screen.getByTestId('toc-depth-button'));
+			expect(keycap()).toBe('####');
+		});
 	});
 });
