@@ -64,6 +64,8 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 					// Goal-Driven mode - web/mobile render goal percent + iteration in
 					// place of task counts when goalMode is true.
 					goalMode: state.goalMode,
+					goalText: state.goalText,
+					goalExitCriteria: state.goalExitCriteria,
 					goalProgress: state.goalProgress,
 					goalRationale: state.goalRationale,
 					goalIteration: state.goalIteration,

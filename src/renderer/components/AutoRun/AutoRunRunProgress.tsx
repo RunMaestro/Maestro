@@ -1,6 +1,6 @@
 /**
  * The progress pieces of a running Auto Run, shared by the Auto Run card at the
- * bottom of the Right Bar and the Run Book (the expanded Auto Run view scoped
+ * bottom of the Right Bar and the Playbook view (the expanded Auto Run view scoped
  * to the run's own documents). One component per piece so each surface can
  * slot its own rows between them (the card puts the playbook STATUS.json block
  * between the overall bar and the document line).
@@ -27,7 +27,7 @@ interface AutoRunOverallProgressProps {
 /**
  * Progress / Elapsed / Remaining strip plus the overall bar under it. It owns
  * the 1s Elapsed tick, so ticking re-renders only this strip, never the Right
- * Bar or the Run Book around it.
+ * Bar or the Playbook view around it.
  */
 export const AutoRunOverallProgress = memo(function AutoRunOverallProgress({
 	theme,

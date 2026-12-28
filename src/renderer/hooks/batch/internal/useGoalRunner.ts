@@ -414,6 +414,8 @@ export function useGoalRunner({
 						accumulatedElapsedMs: carriedElapsedMs,
 						lastActiveTimestamp: goalStartTime,
 						autoResumePolicy: resolveAutoResumePolicy(runConfig),
+						goalText: goalConfig.goal,
+						goalExitCriteria: goalConfig.exitCriteria,
 					},
 				});
 

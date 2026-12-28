@@ -820,13 +820,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     CLI runners when the desktop is up (a WS route to
     `cue:notifyAutoRunCompleted`), and deciding what a headless engine does
     with it.
-14. **Open the Run Book, and set "Follow active task".** The Run Book is the
-    expanded Auto Run scoped to the running run's documents; the Auto Run card's
-    **Run Book** button is the only way in, and `open` reaches only the plain
-    expanded view. The Follow toggle has no CLI path (no verb reads or writes
+14. **Open the Playbook view, and set "Follow active task".** The Playbook view
+    is the expanded Auto Run scoped to the running run (its documents, or the
+    goal and exit criteria of a goal run); the Auto Run card's **Playbook**
+    button is the only way in, and `open` reaches only the plain expanded view.
+    The Follow toggle has no CLI path (no verb reads or writes
     `autoFollowEnabled`). Lives in `src/renderer/components/RightPanel.tsx`
-    (`handleOpenRunBook`) and `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx`
-    (`runBook`).
+    (`handleOpenPlaybookView`) and
+    `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx` (`playbookView`).
 
 ### Interactive shell code blocks
 

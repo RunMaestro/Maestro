@@ -30,6 +30,8 @@ describe('parseAutoRunBroadcastState', () => {
 			errorDocumentIndex: 0,
 			errorTaskDescription: 'Write the tests',
 			goalMode: true,
+			goalText: 'Refresh the receipts',
+			goalExitCriteria: 'Every receipt matches its source',
 			goalProgress: 40,
 			goalRationale: 'halfway',
 			goalIteration: 2,

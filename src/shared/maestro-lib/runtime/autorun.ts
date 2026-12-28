@@ -810,6 +810,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 					totalTasksAcrossAllDocs: 100,
 					completedTasksAcrossAllDocs: 0,
 					goalMode: true,
+					goalText: goalConfig.goal,
+					goalExitCriteria: goalConfig.exitCriteria,
 					goalProgress: 0,
 					goalIteration: 0,
 					documents: [],
