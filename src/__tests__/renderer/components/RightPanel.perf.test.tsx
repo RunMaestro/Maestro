@@ -221,11 +221,14 @@ describe('RightPanel performance isolation', () => {
 		expect(names()).toEqual([...always, 'Subagents']);
 		act(() => useUIStore.setState({ activeRightTab: 'subagents' }));
 		await act(async () => void (await vi.dynamicImportSettled()));
-		expect(screen.getByText('find it')).toBeInTheDocument();
+		const row = screen.getByText('find it').closest('button')!;
+		act(() => row.focus());
 
 		act(() => show('tab-b'));
 		expect(names()).toEqual(always);
 		expect(useUIStore.getState().activeRightTab).toBe('files');
+		// The focused row is gone: the focus stays in the Right Bar.
+		expect(props.fileTreeContainerRef.current).toHaveFocus();
 		act(() => setPlugin(false));
 	});
 

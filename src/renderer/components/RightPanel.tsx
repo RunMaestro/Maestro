@@ -324,8 +324,14 @@ export const RightPanel = memo(
 		// goes away under the user, the Right Bar shows a view that always exists.
 		const hasSubagents = useActiveTabHasSubagents();
 		useEffect(() => {
-			if (activeRightTab === 'subagents' && !hasSubagents) setActiveRightTab('files');
-		}, [activeRightTab, hasSubagents, setActiveRightTab]);
+			if (activeRightTab !== 'subagents' || hasSubagents) return;
+			setActiveRightTab('files');
+			// The row that had the focus went with the panel. Files does not take the focus on
+			// its own, so without this the Right Bar's keys stop working.
+			if (activeFocus === 'right' && document.activeElement === document.body) {
+				fileTreeContainerRef.current?.focus();
+			}
+		}, [activeRightTab, activeFocus, hasSubagents, setActiveRightTab, fileTreeContainerRef]);
 
 		const historyPanelRef = useRef<HistoryPanelHandle | null>(null);
 		const subagentsPanelRef = useRef<SubagentsPanelHandle | null>(null);
