@@ -5,6 +5,8 @@ interface FuturisticWarpBackdropProps {
 	accentColor: string;
 	/** Monotonic counter incremented on prompt input to briefly surge warp speed. */
 	boostSignal?: number;
+	/** Render positioned inside its parent container (`absolute inset-0`) instead of `fixed inset-0`. */
+	contained?: boolean;
 }
 
 interface StarParticle {
@@ -91,7 +93,9 @@ function createSpark(index: number): EnergySpark {
 export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 	accentColor,
 	boostSignal = 0,
+	contained = false,
 }: FuturisticWarpBackdropProps) {
+	const containerRef = useRef<HTMLDivElement | null>(null);
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const boostEnergyRef = useRef(0);
 	const prevBoostSignalRef = useRef(boostSignal);
@@ -126,8 +130,9 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		let dpr = 1;
 
 		const resize = () => {
-			width = window.innerWidth || 1280;
-			height = window.innerHeight || 800;
+			const rect = contained ? containerRef.current?.getBoundingClientRect() : null;
+			width = rect && rect.width > 0 ? rect.width : window.innerWidth || 1280;
+			height = rect && rect.height > 0 ? rect.height : window.innerHeight || 800;
 			dpr = Math.min(window.devicePixelRatio || 1, 2);
 			canvas.width = Math.max(1, Math.floor(width * dpr));
 			canvas.height = Math.max(1, Math.floor(height * dpr));
@@ -138,6 +143,13 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 
 		resize();
 		window.addEventListener('resize', resize);
+		const resizeObserver =
+			contained && typeof ResizeObserver !== 'undefined' && containerRef.current
+				? new ResizeObserver(() => resize())
+				: null;
+		if (resizeObserver && containerRef.current) {
+			resizeObserver.observe(containerRef.current);
+		}
 
 		const reducedMotion =
 			typeof window.matchMedia === 'function' &&
@@ -418,12 +430,14 @@ export const FuturisticWarpBackdrop = memo(function FuturisticWarpBackdrop({
 		return () => {
 			if (rafId) window.cancelAnimationFrame(rafId);
 			window.removeEventListener('resize', resize);
+			resizeObserver?.disconnect();
 		};
-	}, [accentColor]);
+	}, [accentColor, contained]);
 
 	return (
 		<div
-			className="fixed inset-0 pointer-events-none overflow-hidden"
+			ref={containerRef}
+			className={`${contained ? 'absolute' : 'fixed'} inset-0 pointer-events-none overflow-hidden`}
 			aria-hidden="true"
 			data-testid="futuristic-warp-backdrop"
 		>

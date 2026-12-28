@@ -16,7 +16,8 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, Shortcut } from '../types';
 import { useClickOutside } from '../hooks';
-import { WelcomeContent } from './WelcomeContent';
+import maestroWandIcon from '../assets/icon-wand.png';
+import { FuturisticWarpBackdrop } from './NewInstanceModal/FuturisticWarpBackdrop';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
@@ -71,7 +72,7 @@ export function EmptyStateView({
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>
 			{/* Top Bar */}
 			<div
-				className="h-16 border-b flex items-center justify-between px-4 shrink-0"
+				className="relative z-20 h-16 border-b flex items-center justify-between px-4 shrink-0"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 			>
 				{/* Left: Logo and Name */}
@@ -254,23 +255,59 @@ export function EmptyStateView({
 				</div>
 			</div>
 
-			{/* Main Content: Centered Empty State */}
-			<div className="flex-1 flex flex-col items-center justify-center px-4">
-				<WelcomeContent theme={theme} showGetStarted />
+			{/* Main Content: Futuristic Centered Empty State */}
+			<div className="relative flex-1 flex flex-col items-center justify-center px-4 overflow-hidden">
+				<FuturisticWarpBackdrop accentColor={theme.colors.accent} contained />
 
-				{/* Action Button */}
-				<div className="flex items-center justify-center mt-8">
-					<button
-						onClick={onNewAgent}
-						className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-colors hover:opacity-90 min-w-[180px]"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
+				<div className="relative z-10 flex flex-col items-center text-center max-w-xl">
+					<img
+						src={maestroWandIcon}
+						alt="Maestro"
+						className="w-20 h-20 mb-6 rounded-2xl"
+						style={{
+							boxShadow: `0 0 36px rgba(0, 240, 255, 0.35), 0 0 70px rgba(192, 64, 255, 0.35)`,
+						}}
+					/>
+
+					<h1
+						className="text-3xl font-bold tracking-tight mb-3"
+						style={{
+							color: theme.colors.textMain,
+							textShadow: '0 2px 24px rgba(0, 240, 255, 0.28)',
+						}}
 					>
-						<Bot className="w-5 h-5" />
-						Create your first agent
-					</button>
-				</div>
+						Welcome to Maestro
+					</h1>
 
-				<PluginUiItemsSlot surface="emptyState" className="mt-3 justify-center" />
+					<p
+						className="text-base font-medium tracking-wide"
+						style={{
+							color: theme.colors.textMain,
+							opacity: 0.85,
+							textShadow: '0 1px 16px rgba(0, 0, 0, 0.85)',
+						}}
+					>
+						Home of the Recursive Self Improvement Loop
+					</p>
+
+					{/* Action Button */}
+					<div className="flex items-center justify-center mt-8">
+						<button
+							onClick={onNewAgent}
+							className="flex items-center justify-center gap-3 px-8 py-4 rounded-lg text-base font-bold transition-transform hover:scale-[1.02] hover:opacity-95 min-w-[200px]"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+								boxShadow: `0 0 28px ${theme.colors.accent}55, 0 8px 32px rgba(0, 0, 0, 0.5)`,
+							}}
+						>
+							<Bot className="w-5 h-5" />
+							Create your first agent
+						</button>
+					</div>
+
+					<PluginUiItemsSlot surface="emptyState" className="mt-4 justify-center" />
+				</div>
 			</div>
 		</div>
 	);
