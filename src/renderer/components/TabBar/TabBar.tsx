@@ -44,6 +44,7 @@ import { buildFileTabDisplayNames } from '../../hooks/tabs/internal/filePreviewT
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
+import { usePublishTabBarHeight } from '../../hooks/ui/useTabBarHeight';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import type { TabBarProps } from './types';
@@ -174,6 +175,7 @@ function TabBarInner({
 	const tabBarWheelScroll = useSettingsStore((s) => s.tabBarWheelScroll);
 
 	const tabBarRef = useRef<HTMLDivElement>(null);
+	usePublishTabBarHeight(tabBarRef);
 	const stickyLeftRef = useRef<HTMLDivElement>(null);
 	const stickyRightRef = useRef<HTMLDivElement>(null);
 	const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());

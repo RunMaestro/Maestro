@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import React, { useState, useCallback, useEffect } from 'react';
 import { SessionList } from '../../renderer/components/SessionList';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
@@ -502,6 +502,18 @@ describe('Auto Run + Session List Integration', () => {
 		vi.clearAllMocks();
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it('keeps the same status icons under the header when the Left Bar collapses', () => {
+		render(<IntegrationTestWrapper />);
+		const icons = () =>
+			within(screen.getByTestId('left-bar-status-strip'))
+				.getAllByRole('button')
+				.map((button) => button.getAttribute('aria-label'));
+		const idle = ['Achievements: no level yet', 'Web interface off', 'Agent Modals'];
+		expect(icons()).toEqual(idle);
+		act(() => useUIStore.setState({ leftSidebarOpen: false }));
+		expect(icons()).toEqual(idle);
 	});
 
 	describe('Session Selection Loads Correct Document', () => {
