@@ -325,6 +325,12 @@ export interface UseSettingsReturn {
 	setWebInterfaceAutoStart: (value: boolean) => void;
 	cueAutoGrantPrivileges: boolean;
 	setCueAutoGrantPrivileges: (value: boolean) => void;
+	defaultWorkingFolder: string;
+	setDefaultWorkingFolder: (value: string) => void;
+	lastUsedAgentId: string | null;
+	setLastUsedAgentId: (value: string | null) => void;
+	lastUsedAgentModel: Record<string, string>;
+	setLastUsedAgentModel: (agentId: string, model: string) => void;
 	webInterfaceUseCustomPort: boolean;
 	setWebInterfaceUseCustomPort: (value: boolean) => void;
 	webInterfaceCustomPort: number;

@@ -436,6 +436,9 @@ export interface SettingsStoreState
 	persistentWebLink: boolean;
 	webInterfaceAutoStart: boolean;
 	cueAutoGrantPrivileges: boolean;
+	defaultWorkingFolder: string;
+	lastUsedAgentId: string | null;
+	lastUsedAgentModel: Record<string, string>;
 	webInterfaceUseCustomPort: boolean;
 	webInterfaceCustomPort: number;
 	contextManagementSettings: ContextManagementSettings;
@@ -561,6 +564,9 @@ export interface SettingsStoreActions
 	setPersistentWebLink: (value: boolean) => Promise<void>;
 	setWebInterfaceAutoStart: (value: boolean) => void;
 	setCueAutoGrantPrivileges: (value: boolean) => void;
+	setDefaultWorkingFolder: (value: string) => void;
+	setLastUsedAgentId: (value: string | null) => void;
+	setLastUsedAgentModel: (agentId: string, model: string) => void;
 	setWebInterfaceUseCustomPort: (value: boolean) => void;
 	setWebInterfaceCustomPort: (value: number) => void;
 	setShowStarredInUnreadFilter: (value: boolean) => void;
@@ -810,6 +816,9 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		persistentWebLink: false,
 		webInterfaceAutoStart: false,
 		cueAutoGrantPrivileges: true,
+		defaultWorkingFolder: '~/Maestro',
+		lastUsedAgentId: null,
+		lastUsedAgentModel: {},
 		webInterfaceUseCustomPort: false,
 		webInterfaceCustomPort: 8080,
 		contextManagementSettings: DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
@@ -1256,6 +1265,28 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setCueAutoGrantPrivileges: (value) => {
 			set({ cueAutoGrantPrivileges: value });
 			window.maestro.settings.set('cueAutoGrantPrivileges', value);
+		},
+
+		setDefaultWorkingFolder: (value) => {
+			set({ defaultWorkingFolder: value });
+			window.maestro.settings.set('defaultWorkingFolder', value);
+		},
+
+		setLastUsedAgentId: (value) => {
+			set({ lastUsedAgentId: value });
+			window.maestro.settings.set('lastUsedAgentId', value);
+		},
+
+		setLastUsedAgentModel: (agentId, model) => {
+			const next = { ...get().lastUsedAgentModel };
+			const trimmed = model.trim();
+			if (trimmed) {
+				next[agentId] = trimmed;
+			} else {
+				delete next[agentId];
+			}
+			set({ lastUsedAgentModel: next });
+			window.maestro.settings.set('lastUsedAgentModel', next);
 		},
 
 		setWebInterfaceUseCustomPort: (value) => {
@@ -2468,6 +2499,28 @@ export async function loadAllSettings(): Promise<void> {
 
 		if (typeof allSettings['cueAutoGrantPrivileges'] === 'boolean')
 			patch.cueAutoGrantPrivileges = allSettings['cueAutoGrantPrivileges'];
+
+		if (
+			typeof allSettings['defaultWorkingFolder'] === 'string' &&
+			allSettings['defaultWorkingFolder'].trim()
+		) {
+			patch.defaultWorkingFolder = allSettings['defaultWorkingFolder'];
+		}
+
+		if (
+			allSettings['lastUsedAgentId'] === null ||
+			typeof allSettings['lastUsedAgentId'] === 'string'
+		) {
+			patch.lastUsedAgentId = allSettings['lastUsedAgentId'];
+		}
+
+		if (
+			allSettings['lastUsedAgentModel'] &&
+			typeof allSettings['lastUsedAgentModel'] === 'object' &&
+			!Array.isArray(allSettings['lastUsedAgentModel'])
+		) {
+			patch.lastUsedAgentModel = allSettings['lastUsedAgentModel'] as Record<string, string>;
+		}
 
 		if (allSettings['webInterfaceUseCustomPort'] !== undefined)
 			patch.webInterfaceUseCustomPort = allSettings['webInterfaceUseCustomPort'] as boolean;

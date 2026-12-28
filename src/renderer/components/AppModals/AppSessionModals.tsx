@@ -54,7 +54,9 @@ export interface AppSessionModalsProps {
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string
 	) => void;
 	existingSessions: Session[];
 	sourceSession?: Session; // For agent duplication
@@ -95,7 +97,9 @@ export interface AppSessionModalsProps {
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string
 	) => void;
 	editAgentSession: Session | null;
 
@@ -213,6 +217,11 @@ export const AppSessionModals = memo(function AppSessionModals({
 					sourceSession={sourceSession}
 					presetGroupId={newInstancePresetGroupId}
 					presetWorkingDir={newInstancePresetWorkingDir}
+					onOpenWizard={() => {
+						onCloseNewInstanceModal();
+						onOpenWizardSetup();
+					}}
+					wizardAvailable={wizardAvailable}
 				/>
 			)}
 

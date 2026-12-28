@@ -10,6 +10,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { NewInstanceModal } from '../../../renderer/components/NewInstanceModal';
 import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Theme, Session } from '../../../renderer/types';
 import type { AgentConfig } from '../../../renderer/types';
 
@@ -112,6 +113,11 @@ describe('NewInstanceModal', () => {
 		vi.clearAllMocks();
 		// Reset groups so tests don't leak group state between cases
 		useSessionStore.setState({ groups: [] });
+		useSettingsStore.setState({
+			defaultWorkingFolder: '~/Maestro',
+			lastUsedAgentId: null,
+			lastUsedAgentModel: {},
+		});
 	});
 
 	describe('Initial render and visibility', () => {
@@ -136,6 +142,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -153,6 +160,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -168,6 +176,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -193,6 +202,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -222,6 +232,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -260,6 +271,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -287,6 +299,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -308,6 +321,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -332,6 +346,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -365,6 +380,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -415,6 +431,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -437,6 +454,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -459,6 +477,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -483,6 +502,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -507,6 +527,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -533,6 +554,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -568,6 +590,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -609,6 +632,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -654,6 +678,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -691,6 +716,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -715,6 +741,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -739,6 +766,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -763,6 +791,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -799,6 +828,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -836,6 +866,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -893,6 +924,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -950,6 +982,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1008,6 +1041,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1065,6 +1099,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1092,6 +1127,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1115,6 +1151,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1141,6 +1178,7 @@ describe('NewInstanceModal', () => {
 			const { rerender } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1167,6 +1205,7 @@ describe('NewInstanceModal', () => {
 			rerender(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1190,6 +1229,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1213,6 +1253,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1239,6 +1280,7 @@ describe('NewInstanceModal', () => {
 			const { container } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1268,6 +1310,7 @@ describe('NewInstanceModal', () => {
 			const { container } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1296,6 +1339,7 @@ describe('NewInstanceModal', () => {
 			const { container } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1330,6 +1374,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1357,6 +1402,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1390,6 +1436,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1416,6 +1463,7 @@ describe('NewInstanceModal', () => {
 			const { rerender } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1446,6 +1494,7 @@ describe('NewInstanceModal', () => {
 			const { rerender } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1457,6 +1506,7 @@ describe('NewInstanceModal', () => {
 			rerender(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={newOnClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1497,6 +1547,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1523,6 +1574,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1551,6 +1603,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1620,6 +1673,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1669,6 +1723,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1706,6 +1761,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1778,6 +1834,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1806,6 +1863,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1843,6 +1901,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1864,6 +1923,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1885,6 +1945,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1908,6 +1969,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1928,6 +1990,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1949,6 +2012,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1968,6 +2032,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -1991,6 +2056,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2016,6 +2082,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2042,6 +2109,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2082,6 +2150,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2149,6 +2218,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2213,6 +2283,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2267,6 +2338,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2329,6 +2401,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2398,6 +2471,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2450,6 +2524,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2479,6 +2554,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2531,6 +2607,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2601,6 +2678,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2660,6 +2738,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2724,6 +2803,7 @@ describe('NewInstanceModal', () => {
 			const { rerender } = render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2751,6 +2831,7 @@ describe('NewInstanceModal', () => {
 				rerender(
 					<NewInstanceModal
 						isOpen={true}
+						defaultShowAdvanced={true}
 						onClose={onClose}
 						onCreate={onCreate}
 						theme={theme}
@@ -2786,6 +2867,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2837,6 +2919,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -2979,6 +3062,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3025,6 +3109,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3096,6 +3181,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3207,6 +3293,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3320,6 +3407,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3424,6 +3512,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3525,6 +3614,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3564,6 +3654,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3588,6 +3679,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3633,6 +3725,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3653,6 +3746,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3671,6 +3765,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}
@@ -3720,6 +3815,7 @@ describe('NewInstanceModal', () => {
 			render(
 				<NewInstanceModal
 					isOpen={true}
+					defaultShowAdvanced={true}
 					onClose={onClose}
 					onCreate={onCreate}
 					theme={theme}

@@ -1,0 +1,192 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { NewInstanceModal } from '../../../../renderer/components/NewInstanceModal';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import type { AgentConfig, Theme } from '../../../../renderer/types';
+
+vi.mock('../../../../renderer/contexts/LayerStackContext', () => ({
+	useLayerStack: () => ({
+		registerLayer: vi.fn(() => 'layer-quick-start'),
+		unregisterLayer: vi.fn(),
+		updateLayerHandler: vi.fn(),
+	}),
+}));
+
+const theme: Theme = {
+	id: 'test-dark',
+	name: 'Test Dark',
+	mode: 'dark',
+	colors: {
+		bgMain: '#1a1a2e',
+		bgSidebar: '#16213e',
+		bgActivity: '#0f3460',
+		textMain: '#e8e8e8',
+		textDim: '#888888',
+		accent: '#7b2cbf',
+		accentDim: '#5a1f8f',
+		accentForeground: '#ffffff',
+		border: '#333355',
+		success: '#22c55e',
+		warning: '#f59e0b',
+		error: '#ef4444',
+		info: '#3b82f6',
+		bgAccentHover: '#9333ea',
+	},
+};
+
+const makeAgent = (overrides: Partial<AgentConfig> = {}): AgentConfig => ({
+	id: 'codex',
+	name: 'Codex',
+	available: true,
+	path: '/usr/local/bin/codex',
+	binaryName: 'codex',
+	hidden: false,
+	capabilities: { supportsModelSelection: true } as AgentConfig['capabilities'],
+	...overrides,
+});
+
+describe('NewInstanceModal Quick Start mode', () => {
+	let onClose: ReturnType<typeof vi.fn>;
+	let onCreate: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		onClose = vi.fn();
+		onCreate = vi.fn();
+		useSessionStore.setState({ groups: [] });
+		useSettingsStore.setState({
+			defaultWorkingFolder: '~/Maestro',
+			lastUsedAgentId: null,
+			lastUsedAgentModel: {},
+		});
+
+		vi.mocked(window.maestro.fs.homeDir).mockResolvedValue('/Users/testuser');
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([makeAgent()]);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({});
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValue(['gpt-5.4', 'o3']);
+		vi.mocked(window.maestro.agents.setConfig).mockResolvedValue(undefined);
+		vi.mocked(window.maestro.sshRemote.getConfigs).mockResolvedValue({
+			success: true,
+			configs: [],
+		});
+	});
+
+	afterEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('opens with a simple prompt box, model dropdown, auto-created workspace, and hidden advanced controls', async () => {
+		render(
+			<NewInstanceModal
+				isOpen={true}
+				onClose={onClose}
+				onCreate={onCreate}
+				theme={theme}
+				existingSessions={[]}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByLabelText('Prompt')).toBeInTheDocument();
+		});
+
+		expect(screen.getByTestId('quick-agent-workspace-preview')).toHaveTextContent(
+			'~/Maestro/agent-1'
+		);
+		expect(screen.queryByTestId('advanced-agent-options')).not.toBeInTheDocument();
+		expect(screen.getByTestId('toggle-advanced-button')).toHaveAttribute('aria-expanded', 'false');
+
+		// Entering a prompt updates the preview workspace and submit label
+		fireEvent.change(screen.getByLabelText('Prompt'), {
+			target: { value: 'Build a weather widget' },
+		});
+		expect(screen.getByTestId('quick-agent-workspace-preview')).toHaveTextContent(
+			'~/Maestro/build-a-weather-widget'
+		);
+		expect(screen.getByText('Start Agent')).not.toBeDisabled();
+
+		await act(async () => {
+			fireEvent.click(screen.getByText('Start Agent'));
+		});
+
+		expect(onCreate).toHaveBeenCalledTimes(1);
+		const args = onCreate.mock.calls[0];
+		expect(args[0]).toBe('codex');
+		expect(args[1]).toBe('/Users/testuser/Maestro/build-a-weather-widget');
+		expect(args[2]).toBe('Build a weather widget');
+		expect(args[22]).toBe('Build a weather widget');
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it('uses the last selected provider and model and lets the user switch models via the dropdown', async () => {
+		useSettingsStore.setState({
+			lastUsedAgentId: 'claude-code',
+			lastUsedAgentModel: { 'claude-code': 'claude-sonnet-4-6' },
+		});
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+			makeAgent({ id: 'codex', name: 'Codex' }),
+			makeAgent({ id: 'claude-code', name: 'Claude Code', binaryName: 'claude' }),
+		]);
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValue([
+			'claude-sonnet-4-6',
+			'claude-opus-4-6',
+		]);
+
+		render(
+			<NewInstanceModal
+				isOpen={true}
+				onClose={onClose}
+				onCreate={onCreate}
+				theme={theme}
+				existingSessions={[]}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByLabelText('Agent Provider')).toHaveTextContent('Claude Code');
+		});
+		await waitFor(() => {
+			expect(screen.getByLabelText('Model')).toHaveTextContent('claude-sonnet-4-6');
+		});
+
+		fireEvent.click(screen.getByLabelText('Model'));
+		fireEvent.click(screen.getByRole('option', { name: 'claude-opus-4-6' }));
+		expect(useSettingsStore.getState().lastUsedAgentModel['claude-code']).toBe('claude-opus-4-6');
+
+		await act(async () => {
+			fireEvent.click(screen.getByText('Create Agent'));
+		});
+
+		const args = onCreate.mock.calls[0];
+		expect(args[0]).toBe('claude-code');
+		expect(args[8]).toBe('claude-opus-4-6');
+	});
+
+	it('reveals all advanced configuration fields when Advanced is clicked', async () => {
+		const onOpenWizard = vi.fn();
+		render(
+			<NewInstanceModal
+				isOpen={true}
+				onClose={onClose}
+				onCreate={onCreate}
+				theme={theme}
+				existingSessions={[]}
+				onOpenWizard={onOpenWizard}
+				wizardAvailable={true}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('toggle-advanced-button')).toBeInTheDocument();
+		});
+
+		expect(screen.queryByLabelText('Agent Name')).not.toBeInTheDocument();
+		fireEvent.click(screen.getByTestId('toggle-advanced-button'));
+		expect(screen.getByTestId('toggle-advanced-button')).toHaveAttribute('aria-expanded', 'true');
+		expect(screen.getByLabelText('Agent Name')).toBeInTheDocument();
+		expect(screen.getByPlaceholderText('Select directory...')).toBeInTheDocument();
+
+		fireEvent.click(screen.getByTestId('open-guided-setup-button'));
+		expect(onOpenWizard).toHaveBeenCalledTimes(1);
+	});
+});

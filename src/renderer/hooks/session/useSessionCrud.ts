@@ -49,6 +49,14 @@ export interface UseSessionCrudDeps {
 	inputRef: React.RefObject<HTMLTextAreaElement | null>;
 	/** Open the create-group modal (from group modal state) */
 	setCreateGroupModalOpen: (open: boolean) => void;
+	/** Ref to processInput for dispatching an initial prompt on a newly created session */
+	processInputRef?: React.MutableRefObject<
+		| ((
+				overrideInputValue?: string,
+				options?: { sessionId?: string; tabId?: string }
+		  ) => void | Promise<void>)
+		| null
+	>;
 }
 
 // ============================================================================
@@ -87,7 +95,9 @@ export interface UseSessionCrudReturn {
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -124,6 +134,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 		showConfirmation,
 		inputRef,
 		setCreateGroupModalOpen,
+		processInputRef,
 	} = deps;
 
 	// --- Store actions (stable via getState) ---
@@ -146,10 +157,10 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	);
 
 	// ========================================================================
-	// addNewSession - opens the new agent choice modal (Manual vs Wizard)
+	// addNewSession - opens the streamlined Create New Agent modal directly
 	// ========================================================================
 	const addNewSession = useCallback(() => {
-		useModalStore.getState().openModal('newAgentChoice');
+		useModalStore.getState().openModal('newInstance');
 	}, []);
 
 	// ========================================================================
@@ -184,7 +195,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 			codexAutoResetOnExhaustion?: boolean,
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
-			cyberAccessProgram?: CodexCyberAccessProgram
+			cyberAccessProgram?: CodexCyberAccessProgram,
+			/** Optional initial prompt dispatched immediately after the agent is created. */
+			initialPrompt?: string
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -222,6 +235,19 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				let gitRefsCacheTime: number | undefined;
 
 				if (!isRemoteSession) {
+					// Ensure auto-created local working directories exist on disk before
+					// probing git state or launching the agent.
+					if (workingDir && (window as any).maestro?.fs?.mkdir) {
+						try {
+							await (window as any).maestro.fs.mkdir(workingDir);
+						} catch (mkdirErr) {
+							logger.warn(
+								`Failed to auto-create working directory ${workingDir}:`,
+								undefined,
+								mkdirErr
+							);
+						}
+					}
 					isGitRepo = await gitService.isRepo(workingDir);
 					if (isGitRepo) {
 						[gitBranches, gitTags] = await Promise.all([
@@ -350,12 +376,22 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 				});
 
 				setActiveFocus('main');
-				setTimeout(() => inputRef.current?.focus(), 50);
+				const trimmedInitialPrompt = initialPrompt?.trim();
+				if (trimmedInitialPrompt && processInputRef) {
+					setTimeout(() => {
+						void processInputRef.current?.(trimmedInitialPrompt, {
+							sessionId: newId,
+							tabId: initialTabId,
+						});
+					}, 60);
+				} else {
+					setTimeout(() => inputRef.current?.focus(), 50);
+				}
 			} catch (error) {
 				logger.error('Failed to create session:', undefined, error);
 			}
 		},
-		[setSessions, setActiveSessionId, setActiveFocus, inputRef, registerNewSession]
+		[setSessions, setActiveSessionId, setActiveFocus, inputRef, registerNewSession, processInputRef]
 	);
 
 	// ========================================================================

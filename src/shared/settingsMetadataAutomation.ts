@@ -37,6 +37,25 @@ export const AUTOMATION_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: true,
 		category: 'advanced',
 	},
+	defaultWorkingFolder: {
+		description:
+			'Base directory where new agents automatically create their workspace folder when started from the quick Create New Agent dialog.',
+		type: 'string',
+		default: '~/Maestro',
+		category: 'advanced',
+	},
+	lastUsedAgentId: {
+		description: 'Last agent provider selected when creating a new agent.',
+		type: 'null',
+		default: null,
+		category: 'internal',
+	},
+	lastUsedAgentModel: {
+		description: 'Last model selected per agent provider when creating a new agent.',
+		type: 'object',
+		default: {},
+		category: 'internal',
+	},
 	autoRunDisabled: {
 		description:
 			'Globally disable Auto Run. When true, prevents all Auto Run operations from starting.',

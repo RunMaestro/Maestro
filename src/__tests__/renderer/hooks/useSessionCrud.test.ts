@@ -197,7 +197,7 @@ describe('useSessionCrud', () => {
 	// addNewSession
 	// ========================================================================
 	describe('addNewSession', () => {
-		it('opens the new agent choice modal', () => {
+		it('opens the Create New Agent modal directly', () => {
 			const deps = createDeps();
 			const { result } = renderHook(() => useSessionCrud(deps));
 
@@ -205,7 +205,7 @@ describe('useSessionCrud', () => {
 				result.current.addNewSession();
 			});
 
-			expect(useModalStore.getState().isOpen('newAgentChoice')).toBe(true);
+			expect(useModalStore.getState().isOpen('newInstance')).toBe(true);
 		});
 	});
 
@@ -257,6 +257,58 @@ describe('useSessionCrud', () => {
 					isRemote: false,
 				})
 			);
+		});
+
+		it('auto-creates local working directory and dispatches initial prompt when provided', async () => {
+			vi.useFakeTimers();
+			try {
+				const mkdirMock = vi.fn().mockResolvedValue({ success: true });
+				(window as any).maestro.fs = { ...(window as any).maestro.fs, mkdir: mkdirMock };
+				const processInputMock = vi.fn().mockResolvedValue(undefined);
+				const deps = {
+					...createDeps(),
+					processInputRef: { current: processInputMock },
+				};
+				const { result } = renderHook(() => useSessionCrud(deps));
+
+				await act(async () => {
+					await result.current.createNewSession(
+						'claude-code',
+						'/Users/alice/Maestro/build-app',
+						'Build app',
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'Build a counter app'
+					);
+				});
+
+				expect(mkdirMock).toHaveBeenCalledWith('/Users/alice/Maestro/build-app');
+				vi.advanceTimersByTime(100);
+				const session = useSessionStore.getState().sessions[0];
+				expect(processInputMock).toHaveBeenCalledWith('Build a counter app', {
+					sessionId: session.id,
+					tabId: session.activeTabId,
+				});
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('checks git repo status for local sessions', async () => {

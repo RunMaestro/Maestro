@@ -121,7 +121,13 @@ export interface AppModalsProps {
 		groupId?: string,
 		enableMaestroP?: boolean,
 		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic'
+		maestroPMode?: 'interactive' | 'dynamic',
+		retryOnAvailabilityErrors?: boolean,
+		retryOnTokenExhaustion?: boolean,
+		additionalDirectories?: AdditionalDirectory[],
+		codexAutoResetOnExhaustion?: boolean,
+		cyberAccessProgram?: import('../../../shared/codexCyberAccess').CodexCyberAccessProgram,
+		initialPrompt?: string
 	) => void;
 	duplicatingSessionId?: string | null; // Session ID to duplicate from
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in

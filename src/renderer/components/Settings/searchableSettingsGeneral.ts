@@ -132,6 +132,25 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-default-working-folder',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Default Working Folder',
+		description:
+			'Base directory where new agents automatically create their workspace folder when started quickly',
+		keywords: [
+			'working folder',
+			'working directory',
+			'default folder',
+			'projects',
+			'workspace',
+			'new agent',
+			'auto create',
+			'directory',
+			'path',
+		],
+	},
+	{
 		id: 'general-input-behavior',
 		tab: 'general',
 		tabLabel: 'General',

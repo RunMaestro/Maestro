@@ -4,6 +4,7 @@ export { AutoResumeSection } from './AutoResumeSection';
 export { BrowserSection } from './BrowserSection';
 export { ConductorProfileSection } from './ConductorProfileSection';
 export { CrossAgentMentionsSection } from './CrossAgentMentionsSection';
+export { DefaultWorkingFolderSection } from './DefaultWorkingFolderSection';
 export { GitHubCliSection } from './GitHubCliSection';
 export { GlobalHotkeySection } from './GlobalHotkeySection';
 export { HistorySection } from './HistorySection';

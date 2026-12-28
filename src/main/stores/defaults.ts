@@ -11,6 +11,7 @@ import { MAESTRO_FONT_STACK } from '../../shared/fontStack';
 import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
 import { DEFAULT_CUE_AUTO_GRANT_PRIVILEGES } from '../../shared/cue/auto-privilege';
+import { DEFAULT_WORKING_FOLDER } from '../../shared/quickAgentDefaults';
 
 import type {
 	MaestroSettings,
@@ -168,6 +169,9 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	groupCueEntries: true,
 	cueAutoGrantPrivileges: DEFAULT_CUE_AUTO_GRANT_PRIVILEGES,
+	defaultWorkingFolder: DEFAULT_WORKING_FOLDER,
+	lastUsedAgentId: null,
+	lastUsedAgentModel: {},
 };
 
 export const SESSIONS_DEFAULTS: SessionsData = {

@@ -13,6 +13,7 @@ import {
 	BrowserSection,
 	ConductorProfileSection,
 	CrossAgentMentionsSection,
+	DefaultWorkingFolderSection,
 	GitHubCliSection,
 	GlobalHotkeySection,
 	HistorySection,
@@ -117,6 +118,17 @@ function AutoPrivilegeCue({ theme }: SettingsSectionProps) {
 			theme={theme}
 			cueAutoGrantPrivileges={settings.cueAutoGrantPrivileges}
 			setCueAutoGrantPrivileges={settings.setCueAutoGrantPrivileges}
+		/>
+	);
+}
+
+function DefaultWorkingFolder({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<DefaultWorkingFolderSection
+			theme={theme}
+			defaultWorkingFolder={settings.defaultWorkingFolder}
+			setDefaultWorkingFolder={settings.setDefaultWorkingFolder}
 		/>
 	);
 }
@@ -371,6 +383,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'autoPrivilegeCue',
 		settingIds: ['general-cue-auto-grant-privileges'],
 		Component: AutoPrivilegeCue,
+	},
+	{
+		key: 'defaultWorkingFolder',
+		settingIds: ['general-default-working-folder'],
+		Component: DefaultWorkingFolder,
 	},
 	{
 		key: 'inputBehavior',

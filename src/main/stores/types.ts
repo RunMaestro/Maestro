@@ -161,6 +161,12 @@ export interface MaestroSettings {
 	// cues when a model stops to ask for approval. Defaults to true; read-only tabs
 	// are always respected.
 	cueAutoGrantPrivileges: boolean;
+	// Base folder where new agents auto-create their workspace directory (default ~/Maestro).
+	defaultWorkingFolder: string;
+	// Last agent provider id selected when creating a new agent.
+	lastUsedAgentId: string | null;
+	// Last model id chosen per agent provider when creating a new agent.
+	lastUsedAgentModel: Record<string, string>;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

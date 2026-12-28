@@ -63,13 +63,21 @@ export interface NewInstanceModalProps {
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
 		codexAutoResetOnExhaustion?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** Optional initial prompt dispatched immediately after the agent is created. */
+		initialPrompt?: string
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
 	sourceSession?: Session; // Optional session to duplicate from
 	presetGroupId?: string | null; // Group to place the new agent in (ignored when duplicating - duplicate inherits source's group)
 	presetWorkingDir?: string | null; // Working directory to seed, plus a default name from its basename (ignored when duplicating - duplicate inherits source's cwd)
+	/** Optional callback to switch to the Guided Setup wizard. */
+	onOpenWizard?: () => void;
+	/** Whether the Guided Setup wizard is available. */
+	wizardAvailable?: boolean;
+	/** Start with the Advanced configuration panel expanded (defaults false; true when duplicating). */
+	defaultShowAdvanced?: boolean;
 }
 
 export interface EditAgentModalProps {
