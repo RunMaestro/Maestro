@@ -436,6 +436,8 @@ export interface SettingsStoreState
 	persistentWebLink: boolean;
 	webInterfaceAutoStart: boolean;
 	cueAutoGrantPrivileges: boolean;
+	selfImproveMode: import('../../shared/selfImprove').SelfImproveMode;
+	selfImproveMaxRefinements: number;
 	defaultWorkingFolder: string;
 	lastUsedAgentId: string | null;
 	lastUsedAgentModel: Record<string, string>;
@@ -564,6 +566,8 @@ export interface SettingsStoreActions
 	setPersistentWebLink: (value: boolean) => Promise<void>;
 	setWebInterfaceAutoStart: (value: boolean) => void;
 	setCueAutoGrantPrivileges: (value: boolean) => void;
+	setSelfImproveMode: (value: import('../../shared/selfImprove').SelfImproveMode) => void;
+	setSelfImproveMaxRefinements: (value: number) => void;
 	setDefaultWorkingFolder: (value: string) => void;
 	setLastUsedAgentId: (value: string | null) => void;
 	setLastUsedAgentModel: (agentId: string, model: string) => void;
@@ -816,6 +820,8 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		persistentWebLink: true,
 		webInterfaceAutoStart: true,
 		cueAutoGrantPrivileges: true,
+		selfImproveMode: 'verify-and-learn',
+		selfImproveMaxRefinements: 2,
 		defaultWorkingFolder: '~/Maestro',
 		lastUsedAgentId: null,
 		lastUsedAgentModel: {},
@@ -1265,6 +1271,17 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setCueAutoGrantPrivileges: (value) => {
 			set({ cueAutoGrantPrivileges: value });
 			window.maestro.settings.set('cueAutoGrantPrivileges', value);
+		},
+
+		setSelfImproveMode: (value) => {
+			set({ selfImproveMode: value });
+			window.maestro.settings.set('selfImproveMode', value);
+		},
+
+		setSelfImproveMaxRefinements: (value) => {
+			const clamped = Math.max(0, Math.min(5, Math.round(value)));
+			set({ selfImproveMaxRefinements: clamped });
+			window.maestro.settings.set('selfImproveMaxRefinements', clamped);
 		},
 
 		setDefaultWorkingFolder: (value) => {
@@ -2501,6 +2518,21 @@ export async function loadAllSettings(): Promise<void> {
 			patch.cueAutoGrantPrivileges = allSettings['cueAutoGrantPrivileges'];
 
 		if (
+			allSettings['selfImproveMode'] === 'off' ||
+			allSettings['selfImproveMode'] === 'learn' ||
+			allSettings['selfImproveMode'] === 'verify-and-learn'
+		) {
+			patch.selfImproveMode = allSettings['selfImproveMode'];
+		}
+
+		if (typeof allSettings['selfImproveMaxRefinements'] === 'number') {
+			patch.selfImproveMaxRefinements = Math.max(
+				0,
+				Math.min(5, Math.round(allSettings['selfImproveMaxRefinements']))
+			);
+		}
+
+		if (
 			typeof allSettings['defaultWorkingFolder'] === 'string' &&
 			allSettings['defaultWorkingFolder'].trim()
 		) {
@@ -2965,6 +2997,8 @@ export function getSettingsActions() {
 		setPersistentWebLink: state.setPersistentWebLink,
 		setWebInterfaceAutoStart: state.setWebInterfaceAutoStart,
 		setCueAutoGrantPrivileges: state.setCueAutoGrantPrivileges,
+		setSelfImproveMode: state.setSelfImproveMode,
+		setSelfImproveMaxRefinements: state.setSelfImproveMaxRefinements,
 		setWebInterfaceUseCustomPort: state.setWebInterfaceUseCustomPort,
 		setWebInterfaceCustomPort: state.setWebInterfaceCustomPort,
 		setContextManagementSettings: state.setContextManagementSettings,

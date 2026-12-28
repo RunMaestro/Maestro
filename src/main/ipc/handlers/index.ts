@@ -61,6 +61,7 @@ import {
 } from './web';
 import { registerWebLoginHandlers } from './webLogin';
 import { registerDevServerHandlers, DevServerHandlerDependencies } from './devServer';
+import { registerSelfImproveHandlers } from './selfImprove';
 import { registerPromptLinkHandlers } from './promptLinks';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
 import { registerNotificationHistoryHandlers } from './notification-history';
@@ -419,6 +420,18 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 	registerBrowserSessionHandlers();
 	// Register Dev Server handlers (auto-detect, start, expose, and proxy dev servers)
 	registerDevServerHandlers({
+		safeSend: createSafeSend(deps.getMainWindow),
+	});
+	// Register Auto-Optimize Recursive Self-Improvement Loop handlers
+	registerSelfImproveHandlers({
+		app: deps.app,
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		settingsStore: deps.settingsStore,
+		agentConfigsStore: deps.agentConfigsStore,
+		sessionsStore: deps.sessionsStore,
+		getMainWindow: deps.getMainWindow,
+		getWindowRegistry: deps.getWindowRegistry,
 		safeSend: createSafeSend(deps.getMainWindow),
 	});
 	// Register multi-window handlers (windows:* channel surface). The registry

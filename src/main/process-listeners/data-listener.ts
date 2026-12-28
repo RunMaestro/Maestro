@@ -9,6 +9,7 @@ import { groupChatEmitters } from '../ipc/handlers/groupChat';
 import { MODERATOR_LIVE_OUTPUT_NAME } from '../../shared/group-chat-types';
 import { devServerManager } from '../dev-server';
 import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
+import { selfImproveService } from '../self-improve';
 
 /**
  * Maximum buffer size per session (10MB).
@@ -256,10 +257,11 @@ export function setupDataListener(
 					: undefined;
 			devServerManager.observeProcessOutput(observedBaseSessionId, data, undefined, processCwd);
 
-			// Retain the ending tail of AI turns so the automatic privilege cue can
-			// detect when the model stops and asks for privileges or approval.
+			// Retain the ending tail of AI turns so the automatic privilege cue and
+			// self-improvement evaluator can inspect completed turn output.
 			if (sessionId.includes('-ai-')) {
 				cueAutoPrivilegeService.appendTurnOutput(sessionId, data);
+				selfImproveService.appendTurnOutput(sessionId, data);
 			}
 		}
 

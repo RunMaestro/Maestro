@@ -17,6 +17,7 @@ import { HoverTooltip } from '../ui/HoverTooltip';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
 import { NotificationCenter } from '../NotificationCenter';
+import { SelfImprovePill } from './SelfImprovePill';
 import { useHoverTooltip } from '../../hooks';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -949,6 +950,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							)}
 						</div>
 					)}
+
+				{/* Built-in Auto-Optimize Recursive Self-Improvement Loop pill & inspector */}
+				<SelfImprovePill
+					cwd={activeSession.cwd}
+					agentType={activeSession.toolType}
+					theme={theme}
+					isRemote={Boolean(sshRemoteName)}
+				/>
 
 				{/* Notification center - every toast, kept after it leaves the screen */}
 				<NotificationCenter theme={theme} />

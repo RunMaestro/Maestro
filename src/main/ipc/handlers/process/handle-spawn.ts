@@ -9,6 +9,7 @@ import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober'
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
 import { cueAutoPrivilegeService } from '../../../cue/cue-auto-privilege';
+import { selfImproveService } from '../../../self-improve';
 import {
 	getActivePluginManager,
 	isPluginsFeatureEnabled,
@@ -513,7 +514,18 @@ export async function handleProcessSpawn(
 	let systemPromptTempFile: string | undefined;
 	const isSshSession = config.sessionSshRemoteConfig?.enabled;
 	const isResume = !!config.agentSessionId;
-	if (config.appendSystemPrompt) {
+	const selfImproveAddition =
+		!isSshSession && config.toolType !== 'terminal' && config.cwd
+			? selfImproveService.getSystemPromptAddition({
+					compoundSessionId: config.sessionId,
+					cwd: config.cwd,
+					toolType: config.toolType,
+				})
+			: null;
+	const combinedAppendSystemPrompt = [config.appendSystemPrompt, selfImproveAddition]
+		.filter((part): part is string => Boolean(part && part.trim()))
+		.join('\n\n');
+	if (combinedAppendSystemPrompt) {
 		if (agent?.capabilities?.supportsAppendSystemPrompt) {
 			if (isWindows() && !isSshSession) {
 				// Windows local: write to temp file to avoid CLI length limits
@@ -522,7 +534,7 @@ export async function handleProcessSpawn(
 					tmpDir,
 					`maestro-sysprompt-${config.sessionId}-${Date.now()}.txt`
 				);
-				await fsp.writeFile(systemPromptTempFile, config.appendSystemPrompt, 'utf-8');
+				await fsp.writeFile(systemPromptTempFile, combinedAppendSystemPrompt, 'utf-8');
 				// Schedule cleanup early so the file is removed even if spawn fails.
 				// 30s gives the agent plenty of time to read it after spawning.
 				// Fire-and-forget unlink mirrors process-manager/utils/imageUtils.cleanupTempFiles:
@@ -547,16 +559,16 @@ export async function handleProcessSpawn(
 					LOG_CONTEXT,
 					{
 						agentId: agent?.id,
-						systemPromptLength: config.appendSystemPrompt.length,
+						systemPromptLength: combinedAppendSystemPrompt.length,
 						tempFile: systemPromptTempFile,
 					}
 				);
 			} else {
 				// Non-Windows or SSH: pass inline (no command-line length concern)
-				finalArgs = [...finalArgs, '--append-system-prompt', config.appendSystemPrompt];
+				finalArgs = [...finalArgs, '--append-system-prompt', combinedAppendSystemPrompt];
 				logger.debug('Using --append-system-prompt for system prompt delivery', LOG_CONTEXT, {
 					agentId: agent?.id,
-					systemPromptLength: config.appendSystemPrompt.length,
+					systemPromptLength: combinedAppendSystemPrompt.length,
 				});
 			}
 		} else if (isResume) {
@@ -569,7 +581,7 @@ export async function handleProcessSpawn(
 				LOG_CONTEXT,
 				{
 					agentId: agent?.id,
-					systemPromptLength: config.appendSystemPrompt.length,
+					systemPromptLength: combinedAppendSystemPrompt.length,
 				}
 			);
 		} else if (effectivePrompt) {
@@ -577,20 +589,20 @@ export async function handleProcessSpawn(
 			// built by the shared helper because the transcript renderer has
 			// to take it back apart again when a tab is hydrated from disk
 			// (see src/shared/embeddedSystemPrompt.ts).
-			effectivePrompt = embedSystemPromptInPrompt(config.appendSystemPrompt, effectivePrompt);
+			effectivePrompt = embedSystemPromptInPrompt(combinedAppendSystemPrompt, effectivePrompt);
 			logger.debug('Embedding system prompt in user message (fallback)', LOG_CONTEXT, {
 				agentId: agent?.id,
-				systemPromptLength: config.appendSystemPrompt.length,
+				systemPromptLength: combinedAppendSystemPrompt.length,
 			});
 		} else {
 			// No user message to embed into - send system prompt as sole content
-			effectivePrompt = config.appendSystemPrompt;
+			effectivePrompt = combinedAppendSystemPrompt;
 			logger.warn(
 				'appendSystemPrompt provided without a user prompt; using as sole prompt',
 				LOG_CONTEXT,
 				{
 					agentId: agent?.id,
-					systemPromptLength: config.appendSystemPrompt.length,
+					systemPromptLength: combinedAppendSystemPrompt.length,
 				}
 			);
 		}
@@ -731,6 +743,17 @@ export async function handleProcessSpawn(
 	// Reset the per-tab consecutive auto-privilege counter whenever a human
 	// sends a fresh prompt (ignored for our own continuation prompt).
 	cueAutoPrivilegeService.notePromptDispatched(config.sessionId, config.prompt);
+
+	// Track interactive local turns for the Auto-Optimize Recursive Self-Improvement Loop.
+	if (!isSshSession && config.cwd) {
+		selfImproveService.noteTurnStarted({
+			compoundSessionId: config.sessionId,
+			cwd: config.cwd,
+			toolType: config.toolType,
+			prompt: config.prompt,
+			readOnly: config.readOnlyMode || config.permissionMode === 'readonly',
+		});
+	}
 
 	// Add breadcrumb for crash diagnostics (MAESTRO-5A/4Y)
 	await addBreadcrumb('agent', `Spawn: ${config.toolType}`, {

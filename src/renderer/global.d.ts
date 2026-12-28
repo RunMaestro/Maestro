@@ -2359,6 +2359,40 @@ interface MaestroAPI {
 			handler: (servers: import('../shared/devServer').DevServerEntry[]) => void
 		) => () => void;
 	};
+	selfImprove: {
+		getState: (cwd: string) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		setPaused: (
+			cwd: string,
+			paused: boolean
+		) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		addRule: (params: {
+			cwd: string;
+			text: string;
+			scope: import('../shared/selfImprove').PlaybookRuleScope;
+			category?: import('../shared/selfImprove').PlaybookRuleCategory;
+			pinned?: boolean;
+		}) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		deleteRule: (
+			cwd: string,
+			ruleId: string
+		) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		togglePinRule: (
+			cwd: string,
+			ruleId: string
+		) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		rollback: (
+			cwd: string,
+			version: number
+		) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		distillNow: (
+			cwd: string,
+			agentType?: string
+		) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		clearHistory: (cwd: string) => Promise<import('../shared/selfImprove').SelfImproveState>;
+		onChanged: (
+			handler: (state: import('../shared/selfImprove').SelfImproveState) => void
+		) => () => void;
+	};
 	sshRemote: {
 		saveConfig: (config: {
 			id?: string;

@@ -1,3 +1,4 @@
+export { AutoOptimizeSection } from './AutoOptimizeSection';
 export { AutoPrivilegeCueSection } from './AutoPrivilegeCueSection';
 export { AutoRunInactivitySection } from './AutoRunInactivitySection';
 export { AutoResumeSection } from './AutoResumeSection';

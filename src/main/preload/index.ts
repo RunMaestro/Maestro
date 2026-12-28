@@ -19,6 +19,7 @@ import {
 import { createContextApi } from './context';
 import { createWebApi, createWebserverApi, createLiveApi } from './web';
 import { createDevServerApi } from './devServer';
+import { createSelfImproveApi } from './selfImprove';
 import { createWebLoginApi } from './webLogin';
 import { createPromptLinksApi } from './promptLinks';
 import {
@@ -153,6 +154,9 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// Dev Server API (auto-setup + tunnel proxy)
 	devServer: createDevServerApi(),
+
+	// Recursive Self-Improvement Loop (Auto-Optimize) API
+	selfImprove: createSelfImproveApi(),
 
 	// SSH Remote API
 	sshRemote: createSshRemoteApi(),
@@ -716,3 +720,7 @@ export type {
 	// From devServer
 	DevServerApi,
 } from './devServer';
+export type {
+	// From selfImprove
+	SelfImproveApi,
+} from './selfImprove';

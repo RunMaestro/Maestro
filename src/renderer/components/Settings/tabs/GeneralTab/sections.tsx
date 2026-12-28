@@ -7,6 +7,7 @@
 import { useSettingsValues } from '../../../../hooks';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
+	AutoOptimizeSection,
 	AutoPrivilegeCueSection,
 	AutoRunInactivitySection,
 	AutoResumeSection,
@@ -118,6 +119,19 @@ function AutoPrivilegeCue({ theme }: SettingsSectionProps) {
 			theme={theme}
 			cueAutoGrantPrivileges={settings.cueAutoGrantPrivileges}
 			setCueAutoGrantPrivileges={settings.setCueAutoGrantPrivileges}
+		/>
+	);
+}
+
+function AutoOptimize({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<AutoOptimizeSection
+			theme={theme}
+			selfImproveMode={settings.selfImproveMode}
+			setSelfImproveMode={settings.setSelfImproveMode}
+			selfImproveMaxRefinements={settings.selfImproveMaxRefinements}
+			setSelfImproveMaxRefinements={settings.setSelfImproveMaxRefinements}
 		/>
 	);
 }
@@ -383,6 +397,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'autoPrivilegeCue',
 		settingIds: ['general-cue-auto-grant-privileges'],
 		Component: AutoPrivilegeCue,
+	},
+	{
+		key: 'autoOptimize',
+		settingIds: ['general-self-improve-loop'],
+		Component: AutoOptimize,
 	},
 	{
 		key: 'defaultWorkingFolder',

@@ -132,6 +132,27 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-self-improve-loop',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Recursive Self-Improvement Loop',
+		description:
+			'Automatically verify code changes, auto-fix failed checks, score completed turns, and distill reusable playbook rules across tasks',
+		keywords: [
+			'self improve',
+			'recursive',
+			'loop',
+			'auto optimize',
+			'karpathy',
+			'playbook',
+			'verify',
+			'refine',
+			'learn',
+			'eval',
+			'rollback',
+		],
+	},
+	{
 		id: 'general-default-working-folder',
 		tab: 'general',
 		tabLabel: 'General',

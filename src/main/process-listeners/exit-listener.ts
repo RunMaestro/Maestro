@@ -9,6 +9,7 @@ import { captureException } from '../utils/sentry';
 import { GROUP_CHAT_PREFIX, type ProcessListenerDependencies } from './types';
 import { cueAutoPrivilegeService } from '../cue/cue-auto-privilege';
 import { devServerManager } from '../dev-server';
+import { selfImproveService } from '../self-improve';
 import { extractCopilotUsageFromDisk } from '../group-chat/copilot-usage-extractor';
 
 /**
@@ -627,10 +628,26 @@ export function setupExitListener(
 			!sessionId.startsWith(GROUP_CHAT_PREFIX) &&
 			!/-batch-\d+$|-synopsis-\d+$/.test(sessionId)
 		) {
-			cueAutoPrivilegeService.handleInteractiveTurnExit({
+			const privilegeResult = cueAutoPrivilegeService.handleInteractiveTurnExit({
 				compoundSessionId: sessionId,
 				exitCode: code,
 			});
+			void selfImproveService
+				.handleInteractiveTurnExit({
+					compoundSessionId: sessionId,
+					exitCode: code,
+					skippedForAutoPrivilege: privilegeResult.triggered,
+				})
+				.catch((err: unknown) => {
+					logger.warn(
+						'Auto-optimize loop evaluation failed after AI turn exit',
+						'ProcessListener',
+						{
+							error: String(err),
+							sessionId,
+						}
+					);
+				});
 			const baseSessionId = sessionId.replace(/-ai-.+$/, '');
 			void devServerManager.handleSessionTurnExit(baseSessionId, code).catch((err: unknown) => {
 				logger.warn('Auto-start dev server check failed after AI turn exit', 'ProcessListener', {

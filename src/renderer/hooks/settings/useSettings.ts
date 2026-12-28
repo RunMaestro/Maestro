@@ -325,6 +325,10 @@ export interface UseSettingsReturn {
 	setWebInterfaceAutoStart: (value: boolean) => void;
 	cueAutoGrantPrivileges: boolean;
 	setCueAutoGrantPrivileges: (value: boolean) => void;
+	selfImproveMode: import('../../../shared/selfImprove').SelfImproveMode;
+	setSelfImproveMode: (value: import('../../../shared/selfImprove').SelfImproveMode) => void;
+	selfImproveMaxRefinements: number;
+	setSelfImproveMaxRefinements: (value: number) => void;
 	defaultWorkingFolder: string;
 	setDefaultWorkingFolder: (value: string) => void;
 	lastUsedAgentId: string | null;
