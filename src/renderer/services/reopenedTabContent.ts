@@ -30,6 +30,7 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { hostedTargetOf } from './hostedTurns';
 import {
+	liveTabBinding,
 	loadResumableSession,
 	matchesNativeSessionBinding,
 	resumeSelectionKey,
@@ -88,7 +89,8 @@ async function loadAiTranscript(
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) return 'skipped';
 
-	const binding = tab.nativeSessionBinding;
+	// A tab moved between providers carries an `unknown` stamp, which a scoped read always refuses.
+	const binding = liveTabBinding(session, tab);
 	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
 		...(binding !== undefined ? { ownerAgentId: sessionId, nativeSessionBinding: binding } : {}),
@@ -105,7 +107,10 @@ async function loadAiTranscript(
 		(!current ||
 			resumeSelectionKey(current) !== selectionKey ||
 			!matchesNativeSessionBinding(
-				current.aiTabs.find((item) => item.id === tabId)?.nativeSessionBinding,
+				liveTabBinding(
+					current,
+					current.aiTabs.find((item) => item.id === tabId)
+				),
 				binding
 			))
 	)

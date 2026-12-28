@@ -146,6 +146,23 @@ describe('reopenedTabContent', () => {
 		}
 	);
 
+	it('reads a tab moved between providers, whose ownership stamp is unknown, as an unscoped one', async () => {
+		const session = strippedAiSession();
+		session.aiTabs[0] = {
+			...session.aiTabs[0],
+			nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
+		};
+		seed(session);
+		loadResumableSession.mockResolvedValue({ messages: transcript, name: null, starred: false });
+
+		await expect(loadReopenedTabContent(session.id, { type: 'ai', id: 'ai-1' })).resolves.toBe(
+			'loaded'
+		);
+		// The real loader refuses any binding that is not `bound`, so none may be passed.
+		expect(loadResumableSession.mock.calls[0][0]).not.toHaveProperty('nativeSessionBinding');
+		expect(current().aiTabs[0].logs).toEqual(transcript);
+	});
+
 	it("adopts the origin record's pins only when the reopened tab carries none", async () => {
 		const pin = (id: string) => ({
 			id,

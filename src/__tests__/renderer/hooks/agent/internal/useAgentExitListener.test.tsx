@@ -521,6 +521,14 @@ describe('useAgentExitListener', () => {
 			expect(tab.logs).toEqual([question]);
 		});
 
+		it('keeps its messages in a browser client, which cannot read an entry without logs', async () => {
+			mockIsWebDesktop = true;
+			const { tab } = await closeExitReopen({});
+
+			expect(tab.state).toBe('idle');
+			expect(tab.logs).toEqual([question]);
+		});
+
 		it('keeps its messages on an SSH agent, whose transcript is not read back', async () => {
 			const { tab } = await closeExitReopen(
 				{},

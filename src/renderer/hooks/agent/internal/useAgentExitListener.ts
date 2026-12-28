@@ -480,9 +480,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				// Update state (pure function - no side effects)
 				updateSessionWith(actualSessionId, (current) => {
 					// A failed turn may have left the provider nothing to read back, so only a
-					// finished one settles the closed tab's history entry.
+					// finished one settles the closed tab's history entry. A browser client keeps its
+					// copy whole: it has no reader for an entry without logs.
 					const closedTab =
-						isFromAi && tabIdFromSession && turnSucceeded
+						ownsSideEffects && isFromAi && tabIdFromSession && turnSucceeded
 							? current.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
 							: undefined;
 					const s = closedTab ? settleClosedTabCopy(current, closedTab) : current;
