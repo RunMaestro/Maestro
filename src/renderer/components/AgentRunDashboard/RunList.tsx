@@ -31,7 +31,7 @@ export function RunList({
 						key={run.id}
 						type="button"
 						onClick={() => onSelectRun(run.id)}
-						className="block w-full border-b p-4 text-left transition-colors hover:bg-white/5"
+						className="block w-full break-words border-b p-4 text-left transition-colors hover:bg-white/5"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<div className="flex items-center justify-between gap-2">

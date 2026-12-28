@@ -288,7 +288,7 @@ export function ShortcutsHelpModal({
 									</span>
 								)}
 								<span
-									className="truncate"
+									className="truncate phone:whitespace-normal"
 									style={{ color: isUsed ? theme.colors.textMain : theme.colors.textDim }}
 								>
 									{sc.label}

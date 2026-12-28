@@ -289,18 +289,23 @@ export function CueYamlEditor({
 	// Custom header with nav buttons when opened directly (not from CueModal)
 	const directNavHeader = openedDirectly ? (
 		<div
-			className="p-4 border-b flex items-center justify-between shrink-0"
+			className="p-4 border-b flex phone:flex-wrap items-center justify-between gap-2 shrink-0"
 			style={{ borderColor: theme.colors.border }}
 		>
-			<div className="flex items-center gap-2">
+			{/* `contents` on a phone, so the nav buttons take a row of their own
+			    and the close button stays beside the title. */}
+			<div className="flex phone:contents items-center gap-2 min-w-0">
 				<Zap className="w-4 h-4" style={{ color: CUE_COLOR }} />
-				<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+				<h2
+					className="text-sm font-bold phone:flex-1 phone:min-w-0 phone:truncate"
+					style={{ color: theme.colors.textMain }}
+				>
 					{modalTitle}
 				</h2>
 
 				{/* Nav buttons to jump to CueModal views */}
 				<div
-					className="flex items-center gap-1 ml-3 rounded-md p-0.5"
+					className="flex items-center gap-1 ml-3 phone:ml-0 phone:order-last phone:basis-full rounded-md p-0.5 whitespace-nowrap"
 					style={{ backgroundColor: theme.colors.bgActivity }}
 				>
 					<button
@@ -336,12 +341,13 @@ export function CueYamlEditor({
 				onClose={handleClose}
 				width={1200}
 				maxHeight="85vh"
+				resizeKey="cue-yaml-editor"
 				closeOnBackdropClick={false}
 				headerIcon={<Zap className="w-4 h-4" style={{ color: CUE_COLOR }} />}
 				customHeader={directNavHeader}
 				testId="cue-yaml-editor"
 				footer={
-					<div className="flex items-center justify-between w-full">
+					<div className="flex phone:flex-wrap items-center justify-between gap-2 w-full">
 						<div className="flex items-center gap-2 text-xs">
 							{readFailed ? (
 								<>
@@ -364,14 +370,16 @@ export function CueYamlEditor({
 								</>
 							)}
 						</div>
-						<ModalFooter
-							theme={theme}
-							onCancel={handleClose}
-							cancelLabel="Exit"
-							onConfirm={handleSave}
-							confirmLabel="Save"
-							confirmDisabled={!isValid || readFailed || !isDirty || chatBusy}
-						/>
+						<div className="flex items-center gap-2 shrink-0 ml-auto">
+							<ModalFooter
+								theme={theme}
+								onCancel={handleClose}
+								cancelLabel="Exit"
+								onConfirm={handleSave}
+								confirmLabel="Save"
+								confirmDisabled={!isValid || readFailed || !isDirty || chatBusy}
+							/>
+						</div>
 					</div>
 				}
 			>
@@ -380,9 +388,17 @@ export function CueYamlEditor({
 						Loading YAML...
 					</div>
 				) : (
-					<div className="flex gap-4" style={{ height: 'calc(85vh - 140px)', maxHeight: 600 }}>
+					// Two columns on a desktop. A phone stacks them and lets the modal scroll,
+					// so neither the chat nor the YAML is squeezed into a third of the width.
+					<div
+						className="flex gap-4 phone:flex-col phone:!h-auto phone:!max-h-none"
+						style={{ height: 'calc(85vh - 140px)', maxHeight: 600 }}
+					>
 						{/* Left side: Patterns + AI Chat (35%) */}
-						<div className="flex flex-col gap-3 overflow-hidden" style={{ width: '35%' }}>
+						<div
+							className="flex flex-col gap-3 overflow-hidden phone:!w-full phone:h-[60vh] phone:shrink-0"
+							style={{ width: '35%' }}
+						>
 							<h3
 								className="text-xs font-bold uppercase tracking-wider shrink-0"
 								style={{ color: theme.colors.textDim }}
@@ -414,7 +430,7 @@ export function CueYamlEditor({
 
 						{/* Divider */}
 						<div
-							className="w-px self-stretch shrink-0"
+							className="w-px self-stretch shrink-0 phone:w-full phone:h-px"
 							style={{ backgroundColor: theme.colors.border }}
 						/>
 

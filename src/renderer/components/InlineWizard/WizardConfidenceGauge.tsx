@@ -46,7 +46,10 @@ export function WizardConfidenceGauge({
 			title={`Project Understanding Confidence: ${clampedConfidence}%${isReady ? ' - Ready to proceed' : ''}`}
 		>
 			{/* Label */}
-			<span className="text-2xs uppercase tracking-wide" style={{ color: theme.colors.textDim }}>
+			<span
+				className="text-2xs uppercase tracking-wide phone:sr-only"
+				style={{ color: theme.colors.textDim }}
+			>
 				Project Understanding Confidence
 			</span>
 

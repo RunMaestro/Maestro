@@ -72,6 +72,27 @@ describe('HeaderActionButton', () => {
 		expect(wrapper?.className).toContain('[&>svg]:w-3.5');
 	});
 
+	it('keeps the label as the accessible name when a phone shows only the icon', () => {
+		render(
+			<HeaderActionButton theme={mockTheme} onClick={vi.fn()} icon={<svg />} iconOnlyOnPhone>
+				New Memory
+			</HeaderActionButton>
+		);
+
+		expect(screen.getByRole('button', { name: 'New Memory' })).toBeInTheDocument();
+		expect(screen.getByText('New Memory')).toHaveClass('phone:sr-only');
+	});
+
+	it('ignores iconOnlyOnPhone without an icon, so the button is never blank', () => {
+		render(
+			<HeaderActionButton theme={mockTheme} onClick={vi.fn()} iconOnlyOnPhone>
+				New Memory
+			</HeaderActionButton>
+		);
+
+		expect(screen.getByText('New Memory')).not.toHaveClass('phone:sr-only');
+	});
+
 	it('does not fire while disabled', () => {
 		const onClick = vi.fn();
 		render(

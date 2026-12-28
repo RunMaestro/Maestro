@@ -60,7 +60,7 @@ export function InputBehaviorSection({
 					<div className="text-sm font-medium">AI Interaction Mode</div>
 					<button
 						onClick={() => setEnterToSendAI(!enterToSendAI)}
-						className="px-3 py-1.5 rounded text-xs font-mono transition-all"
+						className="px-3 py-1.5 rounded text-xs font-mono whitespace-nowrap shrink-0 transition-all"
 						style={{
 							backgroundColor: enterToSendAI ? theme.colors.accentDim : theme.colors.bgActivity,
 							color: theme.colors.textMain,
@@ -89,7 +89,7 @@ export function InputBehaviorSection({
 					<div className="text-sm font-medium">Expanded AI Interaction Mode</div>
 					<button
 						onClick={() => setEnterToSendAIExpanded(!enterToSendAIExpanded)}
-						className="px-3 py-1.5 rounded text-xs font-mono transition-all"
+						className="px-3 py-1.5 rounded text-xs font-mono whitespace-nowrap shrink-0 transition-all"
 						style={{
 							backgroundColor: enterToSendAIExpanded
 								? theme.colors.accentDim

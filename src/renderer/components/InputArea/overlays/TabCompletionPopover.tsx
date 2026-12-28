@@ -93,14 +93,14 @@ export const TabCompletionPopover = memo(function TabCompletionPopover({
 			style={elevatedSurfaceStyle(theme)}
 		>
 			<div
-				className="px-3 py-2 border-b flex items-center justify-between"
+				className="px-3 py-2 border-b flex phone:flex-wrap items-center justify-between gap-x-2 gap-y-1.5"
 				style={{ borderColor: theme.colors.border }}
 			>
 				<span className="text-xs opacity-60" style={{ color: theme.colors.textDim }}>
 					Tab Completion
 				</span>
 				{isGitRepo && setFilter && (
-					<div className="flex gap-1">
+					<div className="flex phone:flex-wrap gap-1">
 						{TAB_COMPLETION_FILTERS.map((filterType) => {
 							const isActive = filter === filterType;
 							const Icon = getFilterIcon(filterType);

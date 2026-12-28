@@ -299,11 +299,11 @@ export function AICommandsPanel({
 				)}
 			</div>
 
-			<div className="flex items-center justify-between gap-2">
+			<div className="flex items-center justify-between gap-2 phone:flex-wrap">
 				{!isCreating ? (
 					<button
 						onClick={() => setIsCreating(true)}
-						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium transition-all"
+						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium whitespace-nowrap transition-all"
 						style={{
 							backgroundColor: theme.colors.accent,
 							color: theme.colors.accentForeground,
@@ -326,6 +326,7 @@ export function AICommandsPanel({
 							activeQuery ? `${visibleCommands.length} of ${customAICommands.length}` : undefined
 						}
 						width={260}
+						className="phone:basis-full"
 					/>
 				)}
 			</div>
@@ -552,7 +553,7 @@ export function AICommandsPanel({
 							<>
 								<button
 									onClick={() => toggleExpanded(cmd.id)}
-									className="w-full px-3 py-2.5 flex items-center justify-between hover:bg-white/5 transition-colors"
+									className="w-full px-3 py-2.5 flex phone:flex-wrap items-center justify-between gap-x-2 hover:bg-white/5 transition-colors"
 								>
 									<div className="flex items-center gap-2">
 										{expandedCommands.has(cmd.id) ? (
@@ -567,14 +568,14 @@ export function AICommandsPanel({
 											/>
 										)}
 										<span
-											className="font-mono font-bold text-sm"
+											className="font-mono font-bold text-sm whitespace-nowrap"
 											style={{ color: theme.colors.accent }}
 										>
 											{highlightSlashCommand(cmd.command, activeQuery)}
 										</span>
 										{cmd.isBuiltIn && (
 											<span
-												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
+												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium whitespace-nowrap"
 												style={{
 													backgroundColor: theme.colors.bgActivity,
 													color: theme.colors.textDim,
@@ -586,7 +587,7 @@ export function AICommandsPanel({
 										)}
 									</div>
 									<span
-										className="text-xs truncate max-w-[300px]"
+										className="text-xs text-left truncate max-w-[300px] phone:pl-5"
 										style={{ color: theme.colors.textDim }}
 									>
 										{activeQuery

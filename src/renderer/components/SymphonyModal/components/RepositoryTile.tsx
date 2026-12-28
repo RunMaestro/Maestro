@@ -70,7 +70,7 @@ export const RepositoryTile = memo(function RepositoryTile({
 		>
 			<div className="flex items-center justify-between mb-2">
 				<span
-					className="px-2 py-0.5 rounded text-xs flex items-center gap-1"
+					className="px-2 py-0.5 rounded text-xs flex items-center gap-1 whitespace-nowrap"
 					style={{ backgroundColor: `${theme.colors.accent}20`, color: theme.colors.accent }}
 				>
 					<span>{categoryInfo.emoji}</span>

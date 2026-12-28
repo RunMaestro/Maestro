@@ -37,6 +37,11 @@ export interface HeaderActionButtonProps {
 	 * wash, for a secondary action sitting beside a primary one.
 	 */
 	variant?: 'primary' | 'ghost';
+	/**
+	 * Draw only the icon on a phone, where the label would push the title out of
+	 * the header. The label stays the button's accessible name. Needs an `icon`.
+	 */
+	iconOnlyOnPhone?: boolean;
 	title?: string;
 	ariaLabel?: string;
 	disabled?: boolean;
@@ -50,6 +55,7 @@ export function HeaderActionButton({
 	icon,
 	children,
 	variant = 'primary',
+	iconOnlyOnPhone = false,
 	title,
 	ariaLabel,
 	disabled,
@@ -64,7 +70,7 @@ export function HeaderActionButton({
 			title={title}
 			aria-label={ariaLabel}
 			data-testid={testId}
-			className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+			className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
 				isPrimary ? 'hover:opacity-80' : 'hover:bg-white/10'
 			}${className ? ` ${className}` : ''}`}
 			style={
@@ -74,7 +80,7 @@ export function HeaderActionButton({
 			}
 		>
 			{icon && <span className="shrink-0 [&>svg]:w-3.5 [&>svg]:h-3.5">{icon}</span>}
-			{children}
+			{iconOnlyOnPhone && icon ? <span className="phone:sr-only">{children}</span> : children}
 		</button>
 	);
 }

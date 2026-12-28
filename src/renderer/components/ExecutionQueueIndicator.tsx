@@ -140,7 +140,7 @@ export function ExecutionQueueIndicator({
 	return (
 		<div
 			ref={containerRef}
-			className="w-full mb-2 px-3 py-2 rounded-lg border flex items-center gap-2 text-sm"
+			className="w-full mb-2 px-3 py-2 rounded-lg border flex items-center gap-2 text-sm overflow-hidden"
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				borderColor: theme.colors.border,
@@ -231,7 +231,7 @@ export function ExecutionQueueIndicator({
 			<button
 				type="button"
 				onClick={onClick}
-				className="text-xs opacity-50 flex-shrink-0 whitespace-nowrap transition-all hover:opacity-80"
+				className="phone:hidden text-xs opacity-50 flex-shrink-0 whitespace-nowrap transition-all hover:opacity-80"
 				title={openQueueTitle}
 			>
 				Click to view

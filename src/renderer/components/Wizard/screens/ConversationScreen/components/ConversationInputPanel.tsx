@@ -147,7 +147,7 @@ export function ConversationInputPanel({
 
 	return (
 		<div
-			className="px-6 py-4 border-t"
+			className="px-6 phone:px-3 py-4 border-t"
 			style={{
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,
@@ -284,7 +284,7 @@ export function ConversationInputPanel({
 				</button>
 			</div>
 
-			<div className="mt-4 flex justify-center gap-6 items-center">
+			<div className="mt-4 flex justify-center gap-6 phone:gap-3 items-center">
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
 					<ShortcutKeys theme={theme} keys={['Meta', 'Shift', 'k']} size="sm" />
 					<button
@@ -305,17 +305,29 @@ export function ConversationInputPanel({
 						<span>Thinking</span>
 					</button>
 				</span>
-				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
+				<span
+					data-shortcut-hint=""
+					className="text-xs flex items-center gap-1"
+					style={{ color: theme.colors.textDim }}
+				>
 					<ShortcutKeys theme={theme} keys={['Meta', 'Enter']} size="sm" />
 					Send
 				</span>
-				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
+				<span
+					data-shortcut-hint=""
+					className="text-xs flex items-center gap-1"
+					style={{ color: theme.colors.textDim }}
+				>
 					<Keycap theme={theme} size="sm">
 						Enter
 					</Keycap>
 					New line
 				</span>
-				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
+				<span
+					data-shortcut-hint=""
+					className="text-xs flex items-center gap-1"
+					style={{ color: theme.colors.textDim }}
+				>
 					<Keycap theme={theme} size="sm">
 						Esc
 					</Keycap>

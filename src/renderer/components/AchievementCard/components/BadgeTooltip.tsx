@@ -38,7 +38,7 @@ export function BadgeTooltip({ badge, theme, isUnlocked, position }: BadgeToolti
 
 	return (
 		<div
-			className="absolute bottom-full mb-2 p-3 rounded-lg z-[100] w-64"
+			className="absolute bottom-full mb-2 p-3 rounded-lg z-[100] w-64 phone:fixed phone:!left-3 phone:!right-3 phone:bottom-6 phone:mb-0 phone:w-auto phone:!transform-none"
 			style={{
 				...elevatedSurfaceStyle(theme),
 				...getPositionStyles(),
@@ -94,7 +94,7 @@ export function BadgeTooltip({ badge, theme, isUnlocked, position }: BadgeToolti
 			</button>
 
 			<div
-				className="absolute top-full w-0 h-0"
+				className="phone:hidden absolute top-full w-0 h-0"
 				style={{
 					borderLeft: '6px solid transparent',
 					borderRight: '6px solid transparent',

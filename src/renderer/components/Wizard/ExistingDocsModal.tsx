@@ -185,14 +185,14 @@ export function ExistingDocsModal({
 								opacity: isDeleting ? 0.6 : 1,
 							}}
 						>
-							<div className="flex items-start gap-3">
+							<div className="flex phone:flex-wrap items-start gap-3">
 								<div
 									className="p-2 rounded-lg shrink-0 mt-0.5"
 									style={{ backgroundColor: `${theme.colors.success}20` }}
 								>
 									<ArrowRight className="w-4 h-4" style={{ color: theme.colors.success }} />
 								</div>
-								<div className="flex-1">
+								<div className="flex-1 min-w-0">
 									<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
 										Continue Building on Existing Plan
 									</div>
@@ -202,7 +202,7 @@ export function ExistingDocsModal({
 									</div>
 								</div>
 								<div
-									className="text-xs px-2 py-1 rounded shrink-0"
+									className="text-xs px-2 py-1 rounded shrink-0 phone:ml-11"
 									style={{
 										backgroundColor: `${theme.colors.success}15`,
 										color: theme.colors.success,
@@ -264,7 +264,11 @@ export function ExistingDocsModal({
 					</div>
 
 					{/* Keyboard hints */}
-					<div className="mt-4 text-xs text-center" style={{ color: theme.colors.textDim }}>
+					<div
+						data-shortcut-hint=""
+						className="mt-4 text-xs text-center"
+						style={{ color: theme.colors.textDim }}
+					>
 						<kbd
 							className="px-1.5 py-0.5 rounded border"
 							style={{ borderColor: theme.colors.border }}

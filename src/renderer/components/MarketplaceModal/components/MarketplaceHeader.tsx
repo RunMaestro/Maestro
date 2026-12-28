@@ -24,19 +24,21 @@ export const MarketplaceHeader = forwardRef<HTMLButtonElement, MarketplaceHeader
 	) {
 		return (
 			<div
-				className="flex items-center justify-between px-4 py-3 border-b"
+				className="relative flex items-center justify-between px-4 py-3 border-b"
 				style={{ borderColor: theme.colors.border }}
 			>
-				<div className="flex items-center gap-2">
-					<LayoutGrid className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<div className="flex items-center gap-2 min-w-0">
+					<LayoutGrid className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
 					<h2
 						id="marketplace-title"
-						className="text-lg font-semibold"
+						className="text-lg font-semibold truncate phone:text-base"
 						style={{ color: theme.colors.textMain }}
 					>
 						Playbook Exchange
 					</h2>
-					<div className="relative">
+					{/* Phone: anchored to the header row, not the icon, so it cannot hang
+					    off the right edge. */}
+					<div className="relative phone:static shrink-0">
 						<button
 							ref={helpButtonRef}
 							onClick={onToggleHelp}
@@ -48,7 +50,7 @@ export const MarketplaceHeader = forwardRef<HTMLButtonElement, MarketplaceHeader
 						</button>
 						{showHelp && (
 							<div
-								className="absolute top-full left-0 mt-2 w-96 p-4 rounded-lg z-50"
+								className="absolute top-full left-0 mt-2 w-96 p-4 rounded-lg z-50 phone:left-3 phone:right-3 phone:w-auto"
 								style={{
 									...elevatedSurfaceStyle(theme),
 								}}
@@ -112,16 +114,19 @@ export const MarketplaceHeader = forwardRef<HTMLButtonElement, MarketplaceHeader
 						onClick={() => {
 							openUrl('https://github.com/RunMaestro/Maestro-Playbooks');
 						}}
-						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs"
+						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0"
 						title="Submit your playbook to the community"
 						style={{ color: theme.colors.textDim }}
 					>
 						<Github className="w-3.5 h-3.5" />
-						<span>Submit Playbook via GitHub</span>
+						<span className="phone:sr-only">Submit Playbook via GitHub</span>
 					</button>
 				</div>
-				<div className="flex items-center gap-3">
-					<span className="text-xs" style={{ color: theme.colors.textDim }}>
+				<div className="flex items-center gap-3 shrink-0">
+					<span
+						className="text-xs whitespace-nowrap phone:hidden"
+						style={{ color: theme.colors.textDim }}
+					>
 						{fromCache ? `Cached ${formatCacheAge(cacheAge)}` : 'Live'}
 					</span>
 					<button

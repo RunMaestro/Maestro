@@ -150,6 +150,25 @@ describe('TourStep navigation row', () => {
 		dots.forEach((dot) => expect(dot.className).toContain('shrink-0'));
 	});
 
+	it('keeps the whole card on a phone screen, whatever side the step asks for', () => {
+		const original = window.innerWidth;
+		window.innerWidth = 390;
+		try {
+			for (const position of ['left', 'right', 'center-overlay']) {
+				const container = renderStep({
+					step: { id: 's', title: 'T', description: 'D', selector: null, position, wide: true },
+					spotlight: { rect: new DOMRect(200, 90, 180, 300), padding: 8 },
+				});
+				const card = container.querySelector('[style*="width"]') as HTMLElement;
+				expect(card.style.left).toBe('16px');
+				expect(card.style.width).toBe('358px');
+				cleanup();
+			}
+		} finally {
+			window.innerWidth = original;
+		}
+	});
+
 	it('reserves for the widest label, so the last step does not reflow', () => {
 		// "Continue" becomes "Finish Tour" on the final step; the layout should
 		// not jump when it does.

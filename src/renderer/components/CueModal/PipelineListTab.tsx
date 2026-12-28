@@ -622,7 +622,7 @@ export function PipelineListTab({
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
 							placeholder="Search pipelines..."
-							className="flex-1 bg-transparent outline-none text-xs"
+							className="flex-1 min-w-0 bg-transparent outline-none text-xs"
 							style={{ color: theme.colors.textMain }}
 							disabled={pipelines.length === 0}
 						/>
@@ -881,7 +881,7 @@ function PipelineSectionBlock({
 	const count = section.rows.length;
 	const plural = (n: number) => `${n} pipeline${n === 1 ? '' : 's'}`;
 	const actionClass =
-		'flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default';
+		'flex items-center gap-1 whitespace-nowrap shrink-0 px-2 py-0.5 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default';
 
 	return (
 		<section
@@ -1140,8 +1140,9 @@ function PipelineListRow({
 				className="px-3 py-2.5 cursor-pointer outline-none focus-visible:ring-1"
 				style={{ ...({ '--tw-ring-color': theme.colors.accent } as React.CSSProperties) }}
 			>
-				{/* Heading: name, health badge, actions */}
-				<div className="flex items-center gap-2">
+				{/* Heading: name, health badge, actions. On a phone the actions drop to
+				    their own row; on one line they left the name no width at all. */}
+				<div className="flex items-center gap-2 phone:flex-wrap">
 					{expanded ? (
 						<ChevronDown
 							className="w-3.5 h-3.5 flex-shrink-0"
@@ -1165,7 +1166,7 @@ function PipelineListRow({
 					) : (
 						<>
 							<span
-								className="text-sm font-semibold truncate"
+								className="text-sm font-semibold truncate phone:flex-1"
 								style={{ color: theme.colors.textMain }}
 								title={pipeline.name}
 							>
@@ -1191,54 +1192,60 @@ function PipelineListRow({
 					>
 						{health.label}
 					</span>
-					<span className="flex-1" />
-					{suspension && (
+					<span className="flex-1 phone:hidden" />
+					<div className="flex items-center gap-2 shrink-0 phone:basis-full phone:justify-end">
+						{suspension && (
+							<button
+								onClick={(e) => {
+									e.stopPropagation();
+									onSetEnabled([pipeline.name], resumable);
+								}}
+								disabled={suspendPending}
+								className="flex items-center gap-1 px-2 py-1 rounded text-xs whitespace-nowrap hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default"
+								style={{ color: resumable ? theme.colors.success : theme.colors.textDim }}
+								title={
+									resumable
+										? `Switch every subscription of "${pipeline.name}" back on`
+										: suspension.state === 'partial'
+											? `Switch off the ${suspension.enabledCount} of ${suspension.subscriptionCount} subscriptions still on`
+											: `Switch off every subscription of "${pipeline.name}" without deleting it`
+								}
+							>
+								{resumable ? (
+									<PlayCircle className="w-3 h-3" />
+								) : (
+									<PauseCircle className="w-3 h-3" />
+								)}
+								{resumable ? 'Resume' : 'Suspend'}
+							</button>
+						)}
+						{singleRunSub && (
+							<button
+								onClick={(e) => {
+									e.stopPropagation();
+									onTriggerSubscription(singleRunSub);
+								}}
+								className="flex items-center gap-1 px-2 py-1 rounded text-xs whitespace-nowrap hover:opacity-80 transition-opacity"
+								style={{ color: theme.colors.textDim }}
+								title={`Run "${singleRunSub}" now`}
+							>
+								<Play className="w-3 h-3" />
+								Run now
+							</button>
+						)}
 						<button
 							onClick={(e) => {
 								e.stopPropagation();
-								onSetEnabled([pipeline.name], resumable);
+								onViewInGraph(pipeline.id);
 							}}
-							disabled={suspendPending}
-							className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default"
-							style={{ color: resumable ? theme.colors.success : theme.colors.textDim }}
-							title={
-								resumable
-									? `Switch every subscription of "${pipeline.name}" back on`
-									: suspension.state === 'partial'
-										? `Switch off the ${suspension.enabledCount} of ${suspension.subscriptionCount} subscriptions still on`
-										: `Switch off every subscription of "${pipeline.name}" without deleting it`
-							}
-						>
-							{resumable ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
-							{resumable ? 'Resume' : 'Suspend'}
-						</button>
-					)}
-					{singleRunSub && (
-						<button
-							onClick={(e) => {
-								e.stopPropagation();
-								onTriggerSubscription(singleRunSub);
-							}}
-							className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity"
+							className="flex items-center gap-1 px-2 py-1 rounded text-xs whitespace-nowrap hover:opacity-80 transition-opacity"
 							style={{ color: theme.colors.textDim }}
-							title={`Run "${singleRunSub}" now`}
+							title="Open this pipeline on the Pipeline Graph tab"
 						>
-							<Play className="w-3 h-3" />
-							Run now
+							<GitFork className="w-3 h-3" />
+							Graph
 						</button>
-					)}
-					<button
-						onClick={(e) => {
-							e.stopPropagation();
-							onViewInGraph(pipeline.id);
-						}}
-						className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.textDim }}
-						title="Open this pipeline on the Pipeline Graph tab"
-					>
-						<GitFork className="w-3 h-3" />
-						Graph
-					</button>
+					</div>
 				</div>
 
 				{/* What it does, at a glance */}

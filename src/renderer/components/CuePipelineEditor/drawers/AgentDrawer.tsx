@@ -110,6 +110,7 @@ export const AgentDrawer = memo(function AgentDrawer({
 		<div
 			style={{
 				position: 'absolute',
+				maxWidth: '100%',
 				right: 0,
 				top: 0,
 				bottom: 0,

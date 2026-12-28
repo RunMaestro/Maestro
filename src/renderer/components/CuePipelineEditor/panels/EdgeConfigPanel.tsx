@@ -72,6 +72,7 @@ function EdgeConfigPanelInner({
 
 	return (
 		<div
+			className="phone:!left-0 phone:!right-0"
 			style={{
 				position: 'absolute',
 				bottom: 0,
@@ -108,7 +109,7 @@ function EdgeConfigPanelInner({
 					flexShrink: 0,
 				}}
 			>
-				<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+				<div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8 }}>
 					<span style={{ color: theme.colors.textMain, fontSize: 13, fontWeight: 600 }}>
 						Connection Settings
 					</span>
@@ -141,7 +142,7 @@ function EdgeConfigPanelInner({
 			{/* Content */}
 			<div style={{ flex: 1, overflow: 'auto', padding: '12px 16px' }}>
 				{/* Mode selector */}
-				<div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+				<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
 					{MODES.map(({ mode, label, icon: Icon, comingSoon }) => {
 						const isActive = currentMode === mode;
 						return (
@@ -160,6 +161,7 @@ function EdgeConfigPanelInner({
 									alignItems: 'center',
 									gap: 6,
 									padding: '6px 14px',
+									whiteSpace: 'nowrap',
 									fontSize: 12,
 									fontWeight: 500,
 									color: isActive ? pipelineColor : theme.colors.textDim,

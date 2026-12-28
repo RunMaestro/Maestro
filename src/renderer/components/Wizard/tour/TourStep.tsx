@@ -163,11 +163,22 @@ function calculateTooltipPosition(
 				)
 			: 0;
 	const baseWidth = Math.max(MIN_TOOLTIP_WIDTH_REM * rootPx, minWidthForDots);
-	const tooltipWidth = hasExtraContent
+	const idealWidth = hasExtraContent
 		? Math.max(WIDE_TOOLTIP_WIDTH_REM * rootPx, minWidthForDots)
 		: baseWidth;
 	const tooltipHeight = hasExtraContent ? 360 : 240; // Estimated max height
 	const margin = 16;
+	const viewportWidth = window.innerWidth;
+	const viewportHeight = window.innerHeight;
+	// On a phone the card is as wide as the screen allows, so there is no "beside"
+	// the spotlight and centering on it would push an edge (and the Continue
+	// button) off the screen. It goes above or below instead, whichever side has
+	// more room, and scrolls when it is taller than the screen.
+	const fillsViewport = idealWidth + margin * 2 >= viewportWidth;
+	const tooltipWidth = fillsViewport ? viewportWidth - margin * 2 : idealWidth;
+	const scrollStyle: React.CSSProperties = fillsViewport
+		? { maxHeight: viewportHeight - margin * 2, overflowY: 'auto' }
+		: {};
 
 	// If no spotlight, center the tooltip on screen
 	if (!spotlight?.rect) {
@@ -179,17 +190,16 @@ function calculateTooltipPosition(
 				left: '50%',
 				transform: 'translate(-50%, -50%)',
 				width: tooltipWidth,
+				...scrollStyle,
 			},
 		};
 	}
 
 	const { x, y, width, height } = spotlight.rect;
 	const padding = spotlight.padding || 8;
-	const viewportWidth = window.innerWidth;
-	const viewportHeight = window.innerHeight;
 
 	// If center-overlay is requested, center the tooltip over the spotlight element
-	if (preferredPosition === 'center-overlay') {
+	if (preferredPosition === 'center-overlay' && !fillsViewport) {
 		const centerX = x + width / 2;
 		const centerY = y + height / 2;
 		return {
@@ -207,6 +217,31 @@ function calculateTooltipPosition(
 	// Calculate available space in each direction
 	const spaceTop = y - padding;
 	const spaceBottom = viewportHeight - (y + height + padding);
+
+	if (fillsViewport) {
+		const edge = spaceBottom >= spaceTop ? 'top' : 'bottom';
+		const inset = Math.max(
+			margin,
+			Math.min(
+				(edge === 'top' ? y + height : viewportHeight - y) + padding + margin,
+				viewportHeight - tooltipHeight - margin
+			)
+		);
+		// No arrow ("center"): the card may have to slide over the spotlight to
+		// stay on screen, and an arrow would then point at nothing.
+		return {
+			position: 'center',
+			style: {
+				position: 'fixed',
+				left: margin,
+				width: tooltipWidth,
+				[edge]: inset,
+				...scrollStyle,
+				maxHeight: viewportHeight - inset - margin,
+			},
+		};
+	}
+
 	const spaceLeft = x - padding;
 	const spaceRight = viewportWidth - (x + width + padding);
 
@@ -528,6 +563,7 @@ export function TourStep({
 
 			{/* Keyboard hint */}
 			<div
+				data-shortcut-hint=""
 				className="px-5 py-2 border-t text-center"
 				style={{
 					borderColor: theme.colors.border,

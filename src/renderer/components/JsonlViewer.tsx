@@ -349,7 +349,7 @@ const JsonlTable = memo(({ lines, columns, theme, onRowClick, expandedLine }: Js
 	}, []);
 
 	return (
-		<div style={{ padding: '16px' }}>
+		<div className="p-4 phone:p-0">
 			{/* Sized to the table, not clipped to it: the content area above is
 			    the scroller, so the border has to grow with a wide table. */}
 			<div
@@ -709,7 +709,7 @@ export function JsonlViewer({
 		<div className="flex flex-col flex-1 min-h-0">
 			{/* Toolbar */}
 			<div
-				className="flex-shrink-0 flex items-center gap-3 px-4 py-1.5"
+				className="flex-shrink-0 flex phone:flex-wrap items-center gap-3 phone:gap-x-2 phone:gap-y-1 px-4 phone:px-2 py-1.5 whitespace-nowrap"
 				style={{ borderBottom: `1px solid ${theme.colors.border}` }}
 			>
 				<span className="text-xs" style={{ color: theme.colors.textDim }}>

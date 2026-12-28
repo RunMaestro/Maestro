@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bell, Volume2, Coffee, MessageSquare, type LucideIcon } from 'lucide-react';
 import type { Theme } from '../types';
 import { ToggleSwitch } from './ui/ToggleSwitch';
+import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { useClickOutside } from '../hooks/ui/useClickOutside';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -53,15 +54,18 @@ export const NotificationPopover = memo(function NotificationPopover({
 		{ target: document }
 	);
 
-	// Position relative to anchor
-	const anchorRect = anchorRef.current?.getBoundingClientRect();
-	if (!anchorRect) return null;
+	// To the left of the button, kept on screen: the group chat's button sits at
+	// the bottom of the window, where a menu growing down from it would run off.
+	const { left, top, ready } = useAnchoredMenuPosition(popoverRef, anchorRef, {
+		placement: 'left',
+		gap: 8,
+	});
 
 	const style: React.CSSProperties = {
 		position: 'fixed',
-		// Appear to the left of the button, vertically centered
-		top: anchorRect.top - 4,
-		right: window.innerWidth - anchorRect.left + 8,
+		left,
+		top,
+		opacity: ready ? 1 : 0,
 		zIndex: 9999,
 		backgroundColor: theme.colors.bgMain,
 		borderColor: theme.colors.border,

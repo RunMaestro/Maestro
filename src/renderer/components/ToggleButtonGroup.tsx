@@ -36,7 +36,7 @@ function ToggleButtonGroupInner<T extends string | number>({
 	disabled = false,
 }: ToggleButtonGroupProps<T>) {
 	return (
-		<div className="flex gap-2">
+		<div className="flex gap-2 phone:flex-wrap">
 			{options.map((opt) => {
 				// Normalize option to object form
 				const option: ToggleButtonOption<T> =
@@ -68,7 +68,7 @@ function ToggleButtonGroupInner<T extends string | number>({
 							if (!disabled) onChange(optValue);
 						}}
 						disabled={disabled}
-						className={`flex-1 py-2 px-3 rounded border transition-all ${
+						className={`flex-1 py-2 px-3 rounded border transition-all phone:whitespace-nowrap ${
 							isActive ? 'ring-2' : ''
 						} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
 						style={

@@ -19,7 +19,7 @@ export function PlaybookMetadataSidebar({
 }: PlaybookMetadataSidebarProps) {
 	return (
 		<div
-			className="w-64 shrink-0 p-4 border-r overflow-y-auto"
+			className="w-64 shrink-0 p-4 border-r overflow-y-auto phone:w-full phone:border-r-0 phone:border-b phone:overflow-visible"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<div className="mb-4">

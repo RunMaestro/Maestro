@@ -260,6 +260,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 						theme={theme}
 						onClick={handleJump}
 						icon={<LogIn />}
+						iconOnlyOnPhone
 						title={`Switch to ${session.name}`}
 						testId="agent-detail-jump"
 					>
@@ -270,6 +271,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 						onClick={handleOpenSettings}
 						variant="ghost"
 						icon={<Settings />}
+						iconOnlyOnPhone
 						title={`Edit ${session.name}`}
 						testId="agent-detail-settings"
 					>

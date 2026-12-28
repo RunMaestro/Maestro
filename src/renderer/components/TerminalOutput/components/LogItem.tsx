@@ -737,9 +737,9 @@ export const LogItem = memo(
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<div className="flex items-start gap-2">
+							<div className="flex phone:flex-wrap items-start gap-2">
 								<span
-									className="px-1.5 py-0.5 rounded shrink-0"
+									className="px-1.5 py-0.5 rounded shrink-0 max-w-full truncate"
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
 										color: theme.colors.accent,
@@ -767,7 +767,7 @@ export const LogItem = memo(
 									</span>
 								)}
 								<span
-									className="break-words whitespace-pre-wrap opacity-80"
+									className="min-w-0 break-words whitespace-pre-wrap opacity-80"
 									style={{ color: theme.colors.textMain }}
 								>
 									{log.text}
@@ -1050,6 +1050,7 @@ export const LogItem = memo(
 										});
 										return (
 											<span
+												data-turn-setting-pill=""
 												className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
 												style={{
 													backgroundColor: `${theme.colors.accent}20`,

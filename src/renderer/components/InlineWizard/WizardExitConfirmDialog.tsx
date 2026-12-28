@@ -156,7 +156,11 @@ export function WizardExitConfirmDialog({
 					</div>
 
 					{/* Keyboard hints */}
-					<div className="mt-4 text-xs text-center" style={{ color: theme.colors.textDim }}>
+					<div
+						data-shortcut-hint=""
+						className="mt-4 text-xs text-center"
+						style={{ color: theme.colors.textDim }}
+					>
 						<kbd
 							className="px-1.5 py-0.5 rounded border"
 							style={{ borderColor: theme.colors.border }}

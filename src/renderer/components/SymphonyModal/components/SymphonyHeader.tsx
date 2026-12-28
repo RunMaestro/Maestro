@@ -49,20 +49,22 @@ export const SymphonyHeader = forwardRef<HTMLButtonElement, SymphonyHeaderProps>
 
 		return (
 			<div
-				className="flex items-center justify-between px-4 py-3 border-b"
+				className="relative flex items-center justify-between px-4 py-3 border-b"
 				style={{ borderColor: theme.colors.border }}
 			>
-				<div className="flex items-center gap-2">
-					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<div className="flex items-center gap-2 min-w-0">
+					<Music className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
 					<h2
 						id="symphony-modal-title"
-						className="text-lg font-semibold"
+						className="text-lg font-semibold truncate phone:text-base"
 						style={{ color: theme.colors.textMain }}
 					>
 						Maestro Symphony
 					</h2>
 					{/* Help button */}
-					<div className="relative">
+					{/* Phone: anchored to the header row, not the icon, so it cannot hang
+					    off the right edge. */}
+					<div className="relative phone:static shrink-0">
 						<button
 							ref={helpButtonRef}
 							onClick={onToggleHelp}
@@ -77,7 +79,7 @@ export const SymphonyHeader = forwardRef<HTMLButtonElement, SymphonyHeaderProps>
 						{showHelp && (
 							<div
 								id={helpPopoverId}
-								className="absolute top-full left-0 mt-2 w-80 p-4 rounded-lg z-50"
+								className="absolute top-full left-0 mt-2 w-80 p-4 rounded-lg z-50 phone:left-3 phone:right-3 phone:w-auto"
 								style={{
 									...elevatedSurfaceStyle(theme),
 								}}
@@ -130,17 +132,20 @@ export const SymphonyHeader = forwardRef<HTMLButtonElement, SymphonyHeaderProps>
 						onClick={() => {
 							openUrl(buildMaestroUrl('https://docs.runmaestro.ai/symphony'));
 						}}
-						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs"
+						className="px-2 py-1 rounded hover:bg-white/10 transition-colors flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0"
 						title="Register your project for Symphony contributions"
 						style={{ color: theme.colors.textDim }}
 					>
 						<Github className="w-3.5 h-3.5" />
-						<span>Register Your Project</span>
+						<span className="phone:sr-only">Register Your Project</span>
 					</button>
 				</div>
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 shrink-0">
 					{showCacheStatus && (
-						<span className="text-xs" style={{ color: theme.colors.textDim }}>
+						<span
+							className="text-xs whitespace-nowrap phone:hidden"
+							style={{ color: theme.colors.textDim }}
+						>
 							{fromCache ? `Cached ${formatCacheAge(cacheAge)}` : 'Live'}
 						</span>
 					)}

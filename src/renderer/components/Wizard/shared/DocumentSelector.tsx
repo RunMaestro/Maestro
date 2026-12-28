@@ -119,7 +119,11 @@ export function DocumentSelector({
 	}, [longestFilename]);
 
 	return (
-		<div ref={dropdownRef} className={`relative ${className}`} style={{ width: dropdownWidth }}>
+		<div
+			ref={dropdownRef}
+			className={`relative max-w-full phone:!w-full ${className}`}
+			style={{ width: dropdownWidth }}
+		>
 			<button
 				ref={buttonRef}
 				onClick={() => !disabled && setIsOpen(!isOpen)}

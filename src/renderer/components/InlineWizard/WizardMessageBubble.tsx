@@ -77,7 +77,7 @@ export const WizardMessageBubble = React.memo(function WizardMessageBubble({
 			data-testid={`wizard-message-bubble-${message.role}`}
 		>
 			<div
-				className={`max-w-[80%] rounded-lg px-4 py-3 ${
+				className={`max-w-[80%] phone:max-w-[92%] rounded-lg px-4 py-3 ${
 					isUser ? 'rounded-br-none' : 'rounded-bl-none'
 				}`}
 				style={{

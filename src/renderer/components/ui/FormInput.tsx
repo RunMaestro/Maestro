@@ -151,7 +151,7 @@ export const FormInput = forwardRef<HTMLInputElement, FormInputProps>(
 						disabled={disabled}
 						autoFocus={autoFocus}
 						className={`
-              ${addon ? 'flex-1' : 'w-full'}
+              ${addon ? 'flex-1 min-w-0' : 'w-full'}
               p-3 rounded border bg-transparent outline-none
               ${monospace ? 'font-mono text-sm' : ''}
               ${heightClass}

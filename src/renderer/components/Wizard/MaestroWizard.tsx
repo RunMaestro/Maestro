@@ -472,16 +472,16 @@ export function MaestroWizard({
 
 				{/* Header */}
 				<div
-					className="flex items-center justify-between px-6 py-4 border-b wizard-header"
+					className="flex items-center justify-between gap-2 px-6 phone:px-3 py-4 border-b wizard-header"
 					style={{
 						borderColor: theme.colors.border,
 						backgroundColor: theme.colors.bgSidebar,
 					}}
 				>
 					{/* Step indicator and title */}
-					<div className="flex items-center gap-4">
+					<div className="flex items-center gap-4 phone:gap-2 min-w-0">
 						<div
-							className="flex items-center justify-center w-8 h-8 rounded-full text-sm font-semibold"
+							className="flex items-center justify-center shrink-0 w-8 h-8 rounded-full text-sm font-semibold"
 							style={{
 								backgroundColor: theme.colors.accent,
 								color: theme.colors.accentForeground,
@@ -489,10 +489,10 @@ export function MaestroWizard({
 						>
 							{currentStepNumber}
 						</div>
-						<div>
+						<div className="min-w-0">
 							<h2
 								id="wizard-title"
-								className="text-lg font-semibold"
+								className="text-lg font-semibold phone:truncate"
 								style={{ color: theme.colors.textMain }}
 							>
 								{stepTitle}
@@ -504,7 +504,7 @@ export function MaestroWizard({
 					</div>
 
 					{/* Progress dots - clickable for completed steps */}
-					<div className="flex items-center gap-2">
+					<div className="flex phone:hidden items-center gap-2">
 						{Array.from({ length: WIZARD_TOTAL_STEPS }, (_, i) => {
 							const stepNum = i + 1;
 							const isActive = stepNum === currentStepNumber;
@@ -542,7 +542,7 @@ export function MaestroWizard({
 					</div>
 
 					{/* Back and Close buttons */}
-					<div className="flex items-center gap-2">
+					<div className="flex items-center gap-2 shrink-0">
 						{/* Back button - only show when past step 1 */}
 						{currentStepNumber > 1 && (
 							<button

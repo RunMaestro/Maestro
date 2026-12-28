@@ -148,20 +148,20 @@ export function StreamingDocumentPreview({
 		<div className="relative flex flex-col h-full streaming-preview">
 			{/* Header with filename, progress, and view toggle */}
 			<div
-				className="flex items-center justify-between px-4 py-2 border-b"
+				className="flex phone:flex-wrap items-center justify-between gap-2 px-4 py-2 border-b"
 				style={{
 					borderColor: theme.colors.border,
 					backgroundColor: theme.colors.bgActivity,
 				}}
 			>
-				<div className="flex items-center gap-2">
-					<FileText className="w-4 h-4" style={{ color: theme.colors.accent }} />
-					<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+				<div className="flex items-center gap-2 min-w-0">
+					<FileText className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
+					<span className="text-sm font-medium truncate" style={{ color: theme.colors.textMain }}>
 						{filename || 'Generating...'}
 					</span>
 				</div>
 
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 shrink-0 whitespace-nowrap">
 					{/* Progress indicator */}
 					{currentPhase !== undefined && totalPhases !== undefined && totalPhases > 1 && (
 						<span className="text-xs" style={{ color: theme.colors.textDim }}>

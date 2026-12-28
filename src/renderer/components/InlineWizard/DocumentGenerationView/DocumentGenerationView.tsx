@@ -37,10 +37,10 @@ export function DocumentGenerationView({
 
 	return (
 		<div
-			className="flex flex-col h-full items-center justify-center p-6 overflow-y-auto"
+			className="flex flex-col h-full items-center p-6 phone:p-4 overflow-y-auto"
 			style={{ backgroundColor: theme.colors.bgMain }}
 		>
-			<div className="flex flex-col items-center">
+			<div className="flex flex-col items-center w-full my-auto">
 				<GenerationStatus
 					theme={theme}
 					isComplete={isComplete}

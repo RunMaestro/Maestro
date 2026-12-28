@@ -254,7 +254,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 			role="region"
 			aria-label={title}
 		>
-			<div className="flex items-center justify-between gap-2 px-6 py-2">
+			<div className="flex phone:flex-wrap items-center justify-between gap-2 px-6 phone:px-3 py-2">
 				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
 					{title}: {count}
 					{outdatedCount > 0 && (
@@ -264,7 +264,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						</span>
 					)}
 				</span>
-				<div className="flex items-center gap-2">
+				<div className="flex phone:flex-wrap phone:justify-end items-center gap-2">
 					<HeaderActionButton
 						theme={theme}
 						variant="ghost"

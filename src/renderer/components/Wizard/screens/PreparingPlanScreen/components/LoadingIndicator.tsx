@@ -38,8 +38,8 @@ export function LoadingIndicator({
 	}, [startTime]);
 
 	return (
-		<div className="flex-1 flex flex-col p-6 items-center justify-center">
-			<div className="flex flex-col items-center">
+		<div className="flex-1 min-h-0 flex flex-col p-6 phone:p-4 items-center overflow-y-auto">
+			<div className="flex flex-col items-center w-full my-auto">
 				<div className="relative mb-4">
 					<div
 						className="w-14 h-14 rounded-full border-4 border-t-transparent animate-spin"

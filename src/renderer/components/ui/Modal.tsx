@@ -406,7 +406,7 @@ export function Modal({
 				{showHeader &&
 					(customHeader || (
 						<div
-							className={`p-4 border-b flex items-center justify-between shrink-0 ${
+							className={`p-4 border-b flex items-center justify-between gap-2 shrink-0 ${
 								isFloating ? 'cursor-grab active:cursor-grabbing select-none' : ''
 							}`}
 							style={{ borderColor: theme.colors.border }}
@@ -415,12 +415,15 @@ export function Modal({
 						>
 							<div className="flex items-center gap-2 min-w-0">
 								{headerIcon}
-								<h2 className="text-sm font-bold shrink-0" style={{ color: theme.colors.textMain }}>
+								<h2
+									className="text-sm font-bold shrink-0 phone:shrink phone:truncate"
+									style={{ color: theme.colors.textMain }}
+								>
 									{title}
 								</h2>
 								<ModalSubtitle theme={theme} subtitle={subtitle} />
 							</div>
-							<div className="flex items-center gap-2">
+							<div className="flex items-center gap-2 shrink-0">
 								{headerActions}
 								{showCloseButton && (
 									<GhostIconButton

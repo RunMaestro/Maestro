@@ -292,12 +292,12 @@ export function PipelineSelector({
 	);
 
 	return (
-		<div className="relative" style={{ zIndex: 20 }}>
+		<div className="relative min-w-0" style={{ zIndex: 20 }}>
 			{/* Trigger button */}
 			<button
 				ref={buttonRef}
 				onClick={handleToggle}
-				className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium"
+				className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium max-w-full"
 				style={{
 					backgroundColor: theme?.colors.bgActivity ?? 'rgba(255,255,255,0.05)',
 					border: `1px solid ${resolvedBorderColor}`,
@@ -321,7 +321,7 @@ export function PipelineSelector({
 				) : (
 					<MultiColorIcon />
 				)}
-				<span>
+				<span className="truncate">
 					{selectedPipeline
 						? selectedPipeline.name
 						: activeAgent
@@ -334,7 +334,7 @@ export function PipelineSelector({
 						{activeAgent.pipelineIds.length === 1 ? '' : 's'}
 					</span>
 				)}
-				<ChevronDown size={10} style={{ opacity: 0.5 }} />
+				<ChevronDown size={10} style={{ opacity: 0.5, flexShrink: 0 }} />
 			</button>
 
 			{/* Dropdown menu */}
@@ -343,7 +343,7 @@ export function PipelineSelector({
 				<div
 					ref={dropdownRef}
 					data-testid="pipeline-selector-menu"
-					className="absolute top-full left-0 mt-1 rounded-md shadow-lg flex flex-col overflow-hidden"
+					className="absolute phone:max-w-[calc(100vw-1.5rem)] top-full left-0 mt-1 rounded-md shadow-lg flex flex-col overflow-hidden"
 					style={{
 						backgroundColor: theme?.colors.bgSidebar ?? '#1e1e2e',
 						border: `1px solid ${theme?.colors.border ?? 'rgba(255,255,255,0.12)'}`,

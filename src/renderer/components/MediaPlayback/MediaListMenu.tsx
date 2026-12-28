@@ -100,7 +100,7 @@ export const MediaListMenu = memo(function MediaListMenu({
 			onKeyDown={handleKeyDown}
 			// Above the player (60), far below modals (9999) so it can never cover
 			// an overlay.
-			className="fixed z-[100] py-1 rounded overflow-y-auto select-none outline-none min-w-[16rem] max-w-[24rem]"
+			className="fixed z-[100] py-1 rounded overflow-y-auto select-none outline-none min-w-[16rem] max-w-[min(24rem,calc(100vw-16px))]"
 			style={{
 				left,
 				top,

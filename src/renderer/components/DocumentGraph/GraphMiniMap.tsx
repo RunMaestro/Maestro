@@ -211,7 +211,7 @@ export function GraphMiniMap({
 
 	return (
 		<div
-			className="absolute z-20 rounded-lg overflow-hidden shadow-lg select-none"
+			className="absolute z-20 rounded-lg overflow-hidden shadow-lg select-none phone:hidden"
 			style={{
 				left: legendExpanded ? LEGEND_WIDTH + EDGE_MARGIN : EDGE_MARGIN,
 				bottom: EDGE_MARGIN,

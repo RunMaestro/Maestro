@@ -87,7 +87,7 @@ export function GroupContextMenu({
 	return (
 		<div
 			ref={menuRef}
-			className="fixed z-50 py-1 rounded-md whitespace-nowrap"
+			className="fixed z-50 py-1 rounded-md whitespace-nowrap max-w-[calc(100vw-16px)]"
 			style={{
 				left,
 				top,

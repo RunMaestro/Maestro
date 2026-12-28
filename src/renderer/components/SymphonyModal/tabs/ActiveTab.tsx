@@ -108,7 +108,7 @@ export const ActiveTab = memo(function ActiveTab({
 						</button>
 					</div>
 				) : (
-					<div className="grid grid-cols-2 gap-4">
+					<div className="grid grid-cols-2 phone:grid-cols-1 gap-4">
 						{activeContributions.map((contribution) => {
 							const sessionName = sessionNames.get(contribution.sessionId) ?? null;
 							const hasSession = sessionNames.has(contribution.sessionId);

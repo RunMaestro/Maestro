@@ -310,7 +310,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 			)}
 
 			<div className="flex gap-3">
-				<div className="flex-1 flex flex-col">
+				<div className="flex-1 min-w-0 flex flex-col">
 					<div
 						className="flex-1 relative border rounded-lg bg-opacity-50 flex flex-col"
 						style={{
@@ -320,7 +320,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 					>
 						{/* Wizard indicator row */}
 						<div
-							className="flex items-center justify-between px-3 py-2 border-b"
+							className="flex phone:flex-wrap items-center justify-between gap-2 px-3 py-2 border-b"
 							style={{ borderColor: `${theme.colors.accent}30` }}
 						>
 							<WizardPill
@@ -426,6 +426,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 									</button>
 								)}
 								<button
+									data-shortcut-hint=""
 									onClick={() => setEnterToSend(!enterToSend)}
 									className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
 									title={formatEnterToSendTooltip(enterToSend)}

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { Gauge, RefreshCw, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
@@ -68,6 +68,44 @@ interface ModelEffortPillsProps {
 	effortMenuRef: React.RefObject<HTMLDivElement>;
 }
 
+/** Closest a menu may come to the window's edge. */
+const MENU_EDGE_GAP_PX = 8;
+
+/**
+ * A pill's drop menu. It opens from the pill's left edge and slides left by
+ * whatever would run past the window: the pills sit at the right of their row,
+ * so on a phone most of the menu was off the screen.
+ */
+function PillMenu({
+	theme,
+	className,
+	children,
+}: {
+	theme: Theme;
+	className: string;
+	children: React.ReactNode;
+}) {
+	const ref = useRef<HTMLDivElement>(null);
+	const [shift, setShift] = useState(0);
+
+	useLayoutEffect(() => {
+		const rect = ref.current?.getBoundingClientRect();
+		if (!rect) return;
+		const overflow = rect.right - (window.innerWidth - MENU_EDGE_GAP_PX);
+		if (overflow > 0) setShift(Math.min(overflow, Math.max(0, rect.left - MENU_EDGE_GAP_PX)));
+	}, []);
+
+	return (
+		<div
+			ref={ref}
+			className={`absolute left-0 rounded z-50 max-w-[calc(100vw-16px)] ${className}`}
+			style={{ ...elevatedSurfaceStyle(theme), marginLeft: -shift }}
+		>
+			{children}
+		</div>
+	);
+}
+
 export const ModelEffortPills = memo(function ModelEffortPills({
 	isVisible,
 	theme,
@@ -122,11 +160,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						<span>{currentModel || 'default'}</span>
 					</button>
 					{modelMenuOpen && (
-						<div
-							className={`absolute ${menuPositionClass} left-0 rounded z-50 ${hiddenModelsNote || daybreak ? 'min-w-[16rem]' : ''}`}
-							style={{
-								...elevatedSurfaceStyle(theme),
-							}}
+						<PillMenu
+							theme={theme}
+							className={`${menuPositionClass} ${hiddenModelsNote || daybreak ? 'min-w-[16rem]' : ''}`}
 						>
 							<ShortcutHint
 								theme={theme}
@@ -246,7 +282,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									style={{ color: theme.colors.textMain }}
 								/>
 							</div>
-						</div>
+						</PillMenu>
 					)}
 				</div>
 			)}
@@ -269,12 +305,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						<span>{currentEffort || 'default'}</span>
 					</button>
 					{effortMenuOpen && (
-						<div
-							className={`absolute ${menuPositionClass} left-0 rounded z-50`}
-							style={{
-								...elevatedSurfaceStyle(theme),
-							}}
-						>
+						<PillMenu theme={theme} className={menuPositionClass}>
 							<ShortcutHint theme={theme} keys={shortcutKeys ?? []} label="Try:" variant="row" />
 							<div className="max-h-48 overflow-y-auto scrollbar-thin">
 								{availableEfforts.map((effort) => (
@@ -296,7 +327,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									</button>
 								))}
 							</div>
-						</div>
+						</PillMenu>
 					)}
 				</div>
 			)}

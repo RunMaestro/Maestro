@@ -1992,14 +1992,44 @@ html[data-runtime='web-desktop'][data-bp='xs'] textarea,
 html[data-runtime='web-desktop'][data-bp='xs'] input[type='text'],
 html[data-runtime='web-desktop'][data-bp='xs'] input[type='search'],
 html[data-runtime='web-desktop'][data-bp='xs'] input:not([type]),
+html[data-runtime='web-desktop'][data-bp='xs']
+	input:is(
+		[type='datetime-local'],
+		[type='time'],
+		[type='number'],
+		[type='password'],
+		[type='url'],
+		[type='email']
+	),
 html[data-runtime='web-desktop'][data-bp='xs'] select,
 html[data-runtime='web-desktop'][data-bp='sm'] textarea,
 html[data-runtime='web-desktop'][data-bp='sm'] input[type='text'],
 html[data-runtime='web-desktop'][data-bp='sm'] input[type='search'],
 html[data-runtime='web-desktop'][data-bp='sm'] input:not([type]),
+html[data-runtime='web-desktop'][data-bp='sm']
+	input:is(
+		[type='datetime-local'],
+		[type='time'],
+		[type='number'],
+		[type='password'],
+		[type='url'],
+		[type='email']
+	),
 html[data-runtime='web-desktop'][data-bp='sm'] select {
 	font-size: 16px !important;
 	line-height: 1.4;
+}
+
+/*
+ * A form control is as wide as its content by default (about 200px for a text
+ * input at the 16px above, the longest option for a <select>) and a flex row
+ * cannot shrink it past that. On a phone that pushes the buttons beside it off
+ * the screen. `:where()` keeps the specificity at zero, so any min-width a
+ * component asks for still wins.
+ */
+:where(html[data-runtime='web-desktop'][data-bp='xs'])
+	:where(input:not([type='checkbox'], [type='radio']), select, textarea) {
+	min-width: 0;
 }
 
 html[data-runtime='web-desktop'][data-bp='xs'] .maestro-input-text-overlay,
@@ -2035,6 +2065,12 @@ html[data-runtime='web-desktop'][data-bp='sm'] .maestro-input-text-overlay {
 @media (pointer: coarse) {
 	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
+	}
+
+	/* The quieter form of the same pattern: message footer actions (copy, replay,
+	   fork, delete) rest at half strength under a mouse. */
+	[class*='group-hover:opacity-50']:not([class*='pointer-events-none']) {
+		opacity: 0.6 !important;
 	}
 }
 

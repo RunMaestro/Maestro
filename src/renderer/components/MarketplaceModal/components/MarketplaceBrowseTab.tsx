@@ -201,6 +201,7 @@ export function MarketplaceBrowseTab({
 
 			<div
 				className="px-4 py-2 border-t text-xs flex items-center justify-between"
+				data-shortcut-hint
 				style={{
 					borderColor: theme.colors.border,
 					color: theme.colors.textDim,

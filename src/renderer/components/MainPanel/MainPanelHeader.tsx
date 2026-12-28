@@ -1,21 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-// Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
-// Actions button, neither of which exists on main's header.
-import {
-	Wand2,
-	Columns,
-	GitBranch,
-	List,
-	Server,
-	Bookmark,
-	Brain,
-	Menu,
-	Command,
-} from 'lucide-react';
+import { Wand2, Columns, GitBranch, List, Server, Bookmark, Brain, Command } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
+import { SidebarOpenerButton, useShowSidebarOpener } from '../ui/SidebarOpenerButton';
 import { NotificationCenter } from '../NotificationCenter';
 import { useHoverTooltip } from '../../hooks';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
@@ -24,7 +13,6 @@ import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
 import { getModalActions } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { isWebDesktop } from '../../utils/runtimeContext';
 import {
 	useContextTimelineStore,
 	CONTEXT_SURFACE_CLOSE_DELAY_MS,
@@ -140,16 +128,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const showSessionIdPill = useSettingsStore((s) => s.showSessionIdPill);
 	const showSessionCostPill = useSettingsStore((s) => s.showSessionCostPill);
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
-	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
-	const { isXs, isNarrow } = useViewportBreakpoint();
+	const { isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
-	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
-	// index.css), so the collapsed sidebar has no visible affordance to reopen
-	// it. Surface the inline hamburger in that case too - not just when the
-	// sidebar is fully hidden. On the Electron desktop app isWebDesktop() is
-	// false, so this reduces to the original leftSidebarHidden-only behavior.
-	const showSidebarOpener = leftSidebarHidden || (isWebDesktop() && isXs && !leftSidebarOpen);
+	const showSidebarOpener = useShowSidebarOpener();
 
 	// Claude Max plan usage (5-hour / weekly windows). Shown for any Claude
 	// Code session - the source account is always derivable from session env
@@ -356,27 +337,13 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			}}
 			data-tour="header-controls"
 		>
-			<div className="flex items-center gap-4 min-w-0 overflow-hidden">
+			<div className="flex items-center gap-4 phone:gap-2 min-w-0 overflow-hidden">
 				{/* Inline hamburger - appears when the left sidebar is fully hidden,
 				    or (on web-desktop phones) when it is collapsed, since the 64px
 				    collapsed strip is hidden there. Renders INSIDE the header row
 				    so it shifts content rightward instead of floating over the
 				    session name. */}
-				{showSidebarOpener && (
-					<button
-						type="button"
-						onClick={() => {
-							useUIStore.getState().setLeftSidebarHidden(false);
-							useUIStore.getState().setLeftSidebarOpen(true);
-						}}
-						className="shrink-0 p-1 rounded hover:bg-white/5 transition-colors"
-						style={{ color: theme.colors.textDim }}
-						aria-label="Show agents sidebar"
-						title="Show sidebar"
-					>
-						<Menu className="w-4 h-4" />
-					</button>
-				)}
+				<SidebarOpenerButton theme={theme} />
 				{/* The minimized player's last resort.
 				    With the Left Bar hidden there is no header to park it in, so
 				    minimizing took the widget off screen and left nothing behind -

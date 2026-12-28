@@ -142,7 +142,7 @@ export const HeadingPalette = React.memo(function HeadingPalette({
 						onKeyDown={onInputKeyDown}
 						placeholder="Jump to heading..."
 						spellCheck={false}
-						className="flex-1 bg-transparent border-none outline-none text-sm"
+						className="flex-1 min-w-0 bg-transparent border-none outline-none text-sm"
 						style={{ color: theme.colors.textMain }}
 						data-testid="heading-palette-input"
 					/>
@@ -208,6 +208,7 @@ export const HeadingPalette = React.memo(function HeadingPalette({
 
 				{/* Hints */}
 				<div
+					data-shortcut-hint=""
 					className="px-3 py-1.5 border-t flex items-center gap-3 text-2xs flex-shrink-0"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 				>

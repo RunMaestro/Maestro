@@ -133,6 +133,7 @@ function NodeConfigPanelInner({
 
 	return (
 		<div
+			className="phone:!left-0 phone:!right-0"
 			style={{
 				position: 'absolute',
 				bottom: 0,

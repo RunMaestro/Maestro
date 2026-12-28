@@ -47,6 +47,7 @@ import { formatCount, formatSize } from '../../../shared/formatters';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { notifyToast } from '../../stores/notificationStore';
 import { ProgressBar } from '../ui/ProgressBar';
 import { RecordDetailModal, type RecordDetailField } from '../ui/RecordDetailModal';
@@ -115,7 +116,13 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 		 * pulled across. Null for a local file, which is opened in place.
 		 */
 		const [fetchProgress, setFetchProgress] = useState<ParquetFetchProgress | null>(null);
-		const schemaPanel = usePersistedToggle('parquet-schema-panel', true);
+		// A phone has room for the rail or the grid, not both: the rail lies over the
+		// grid there, starts closed, and keeps its own remembered state.
+		const isPhone = usePhoneLayout();
+		const schemaPanel = usePersistedToggle(
+			isPhone ? 'parquet-schema-panel-phone' : 'parquet-schema-panel',
+			!isPhone
+		);
 
 		// Typing a filter must not fire a scan per keystroke. 250ms is long enough
 		// to swallow a burst and short enough that the grid feels reactive.
@@ -501,7 +508,7 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 					theme={theme}
 				/>
 
-				<div className="flex flex-1 min-h-0">
+				<div className="relative flex flex-1 min-h-0">
 					{schemaPanel.value && (
 						<ParquetSchemaPanel
 							info={info}

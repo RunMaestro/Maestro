@@ -725,7 +725,7 @@ export function AchievementShareButton({
 			: { color: theme.colors.textDim };
 
 	return (
-		<div className="relative" ref={shareMenuRef}>
+		<div className="relative shrink-0" ref={shareMenuRef}>
 			<button
 				onClick={() => setShareMenuOpen(!shareMenuOpen)}
 				className={buttonClass}

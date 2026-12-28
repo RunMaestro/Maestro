@@ -7,6 +7,13 @@ import {
 	PipelineToolbarProps,
 } from '../../../../renderer/components/CuePipelineEditor/PipelineToolbar';
 
+import { isPhoneLayout } from '../../../../renderer/hooks/ui/useViewportBreakpoint';
+
+vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/hooks/ui/useViewportBreakpoint')>()),
+	isPhoneLayout: vi.fn(() => false),
+}));
+
 const selectorProps = vi.fn();
 vi.mock('../../../../renderer/components/CuePipelineEditor/PipelineSelector', () => ({
 	PipelineSelector: (props: any) => {
@@ -73,6 +80,20 @@ describe('PipelineToolbar', () => {
 		fireEvent.click(screen.getByRole('button', { name: /agents/i }));
 		expect(setAgentDrawerOpen).toHaveBeenCalledTimes(1);
 		expect(typeof setAgentDrawerOpen.mock.calls[0][0]).toBe('function');
+	});
+
+	it.each([
+		{ phone: true, closes: 1 },
+		{ phone: false, closes: 0 },
+	])('opening one drawer closes the other only on a phone (phone=$phone)', ({ phone, closes }) => {
+		vi.mocked(isPhoneLayout).mockReturnValue(phone);
+		const setTriggerDrawerOpen = vi.fn();
+		const props = buildProps({ triggerDrawerOpen: true, setTriggerDrawerOpen });
+		render(<PipelineToolbar {...props} />);
+		fireEvent.click(screen.getByRole('button', { name: /agents/i }));
+		expect(setTriggerDrawerOpen).toHaveBeenCalledTimes(closes);
+		if (phone) expect(setTriggerDrawerOpen).toHaveBeenCalledWith(false);
+		vi.mocked(isPhoneLayout).mockReturnValue(false);
 	});
 
 	it('does not render a Settings gear button (moved to Settings → Encore Features → Maestro Cue)', () => {

@@ -346,10 +346,15 @@ export function WhenItRunsPanel({
 						{futureBars.map(renderBar)}
 					</div>
 				</div>
-				<div className="flex text-2xs -mt-[14px]" style={{ color: theme.colors.textDim }}>
-					<div style={{ flex: `${pastBars.length} 1 0` }} />
+				{/* Under the future bars, level with the hour labels. A phone's bars are too
+				    narrow for the caption, so there it takes a line of its own. */}
+				<div
+					className="flex text-2xs -mt-[14px] phone:mt-0 phone:justify-end"
+					style={{ color: theme.colors.textDim }}
+				>
+					<div className="phone:hidden" style={{ flex: `${pastBars.length} 1 0` }} />
 					<div
-						className="text-center whitespace-nowrap"
+						className="text-center whitespace-nowrap phone:!flex-none"
 						style={{ flex: `${futureBars.length} 1 0`, paddingLeft: 8 }}
 					>
 						{!summary.engineEnabled

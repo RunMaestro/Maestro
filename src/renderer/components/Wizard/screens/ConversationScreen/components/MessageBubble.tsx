@@ -23,7 +23,7 @@ export function MessageBubble({
 	return (
 		<div className={`flex ${isUser ? 'justify-end' : 'justify-start'} mb-4`}>
 			<div
-				className={`max-w-[80%] rounded-lg px-4 py-3 ${
+				className={`max-w-[80%] phone:max-w-[92%] rounded-lg px-4 py-3 ${
 					isUser ? 'rounded-br-none' : 'rounded-bl-none'
 				}`}
 				style={{

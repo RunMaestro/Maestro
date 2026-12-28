@@ -547,7 +547,7 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 	return (
 		<div
 			ref={toastAvoidRef}
-			className="relative p-4 border-t"
+			className="relative p-4 phone:p-2.5 border-t"
 			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 		>
 			{/* Paused banner. A paused queue sends nothing, so it has to say so and

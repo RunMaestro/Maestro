@@ -149,6 +149,7 @@ export const TriggerDrawer = memo(function TriggerDrawer({
 		<div
 			style={{
 				position: 'absolute',
+				maxWidth: '100%',
 				left: 0,
 				top: 0,
 				bottom: 0,

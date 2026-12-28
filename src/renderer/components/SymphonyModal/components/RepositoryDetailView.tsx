@@ -121,17 +121,17 @@ export function RepositoryDetailView({
 		<div className="flex flex-col h-full overflow-hidden">
 			{/* Header */}
 			<div
-				className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+				className="flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0"
 				style={{ borderColor: theme.colors.border }}
 			>
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 min-w-0">
 					<GhostIconButton onClick={onBack} padding="p-1.5" title="Back (Esc)">
 						<ArrowLeft className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 					</GhostIconButton>
-					<div className="flex items-center gap-2">
-						<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
-							Maestro Symphony:{' '}
+					<div className="flex items-center gap-2 min-w-0">
+						<Music className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
+						<h2 className="text-lg font-semibold truncate" style={{ color: theme.colors.textMain }}>
+							<span className="phone:hidden">Maestro Symphony: </span>
 							<button
 								type="button"
 								className="hover:underline inline-flex items-center gap-1"
@@ -145,9 +145,9 @@ export function RepositoryDetailView({
 						</h2>
 					</div>
 				</div>
-				<div className="flex items-center gap-3">
+				<div className="flex items-center gap-3 shrink-0">
 					<span
-						className="px-2 py-0.5 rounded text-xs flex items-center gap-1"
+						className="px-2 py-0.5 rounded text-xs flex items-center gap-1 whitespace-nowrap"
 						style={{ backgroundColor: `${theme.colors.accent}20`, color: theme.colors.accent }}
 					>
 						<span>{categoryInfo.emoji}</span>
@@ -163,11 +163,12 @@ export function RepositoryDetailView({
 				</div>
 			</div>
 
-			{/* Content */}
-			<div className="flex-1 flex min-h-0 overflow-hidden">
+			{/* Content. Two panes that scroll on their own; on a phone one column that
+			    scrolls as a whole, the preview under the issue list. */}
+			<div className="flex-1 flex min-h-0 overflow-hidden phone:flex-col phone:overflow-y-auto">
 				{/* Left: Repository info + Issue list */}
 				<div
-					className="w-80 shrink-0 p-4 border-r overflow-y-auto"
+					className="w-80 shrink-0 p-4 border-r overflow-y-auto phone:w-full phone:border-r-0 phone:border-b phone:overflow-visible"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<div className="mb-4">
@@ -323,14 +324,14 @@ export function RepositoryDetailView({
 				</div>
 
 				{/* Right: Issue preview */}
-				<div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+				<div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden phone:flex-none phone:overflow-visible">
 					{selectedIssue ? (
 						<>
 							<div
 								className="px-4 py-3 border-b shrink-0"
 								style={{ borderColor: theme.colors.border }}
 							>
-								<div className="flex items-center justify-between mb-1">
+								<div className="flex items-center justify-between gap-2 mb-1">
 									<div className="flex items-center gap-2">
 										<span className="text-sm" style={{ color: theme.colors.textDim }}>
 											#{selectedIssue.number}
@@ -341,7 +342,7 @@ export function RepositoryDetailView({
 									</div>
 									<button
 										type="button"
-										className="text-xs hover:underline flex items-center gap-1"
+										className="text-xs hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
 										style={{ color: theme.colors.accent }}
 										onClick={() => handleOpenExternal(selectedIssue.htmlUrl)}
 										title="View issue on GitHub"
@@ -481,7 +482,7 @@ export function RepositoryDetailView({
 			{/* Footer */}
 			{selectedIssue && selectedIssue.status === 'available' && (
 				<div
-					className="shrink-0 px-4 py-3 border-t flex items-center justify-between"
+					className="shrink-0 px-4 py-3 border-t flex items-center justify-between gap-2"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
 				>
 					<div className="flex items-center gap-2 text-sm" style={{ color: theme.colors.textDim }}>
@@ -502,7 +503,7 @@ export function RepositoryDetailView({
 					<button
 						onClick={isIssueBlocked(selectedIssue) ? undefined : onStartContribution}
 						disabled={isStarting || isIssueBlocked(selectedIssue)}
-						className="px-4 py-2 rounded font-semibold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+						className="px-4 py-2 rounded font-semibold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 whitespace-nowrap shrink-0"
 						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						{isStarting ? (

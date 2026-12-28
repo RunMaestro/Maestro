@@ -1776,14 +1776,18 @@ export function DocumentGraphView({
 
 				{/* Header */}
 				<div
-					className="px-6 py-4 border-b flex items-center justify-between flex-shrink-0"
+					className="px-6 py-4 border-b flex items-center justify-between flex-shrink-0 phone:relative phone:flex-wrap phone:justify-start phone:gap-2 phone:px-3 phone:py-2"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* The title yields first. This row neither wraps nor scrolls, and
 					    the modal clips at its right edge, so something has to give when
 					    it gets tight - and a truncated heading costs the user nothing
-					    next to a close button pushed out of the window. */}
-					<div className="flex items-center gap-3 min-w-0 shrink">
+					    next to a close button pushed out of the window.
+
+					    A phone has no room for one row at any title length, so there it
+					    wraps: title, Refresh and Close on the first row, then search,
+					    then the controls. */}
+					<div className="flex items-center gap-3 min-w-0 shrink phone:order-[-2] phone:flex-1">
 						<Network className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
 						<h2 className="text-lg font-semibold truncate" style={{ color: theme.colors.textMain }}>
 							{title}
@@ -1799,9 +1803,9 @@ export function DocumentGraphView({
 						</span>
 					</div>
 
-					<div className="flex items-center gap-3 shrink-0">
+					<div className="flex items-center gap-3 shrink-0 phone:contents">
 						{/* Search Input */}
-						<div className="relative shrink-0">
+						<div className="relative shrink-0 phone:basis-full">
 							<Search
 								className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none"
 								style={{ color: theme.colors.textDim }}
@@ -1816,7 +1820,7 @@ export function DocumentGraphView({
 								// than adding one when a query appears: a padding that
 								// changes with the value reflows the text under the caret on
 								// the first keystroke.
-								className="pl-8 pr-8 py-1.5 rounded text-sm outline-none transition-colors"
+								className="pl-8 pr-8 py-1.5 rounded text-sm outline-none transition-colors phone:!w-full"
 								style={{
 									backgroundColor: `${theme.colors.accent}10`,
 									color: theme.colors.textMain,
@@ -1852,11 +1856,12 @@ export function DocumentGraphView({
 							)}
 						</div>
 
-						{/* Layout Algorithm Selector */}
-						<div className="relative">
+						{/* Layout Algorithm Selector. On a phone these menus open against
+						    the header, full width, so none can hang off the screen. */}
+						<div className="relative phone:static">
 							<button
 								onClick={() => openDropdown('layout')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 								style={{
 									backgroundColor: `${theme.colors.accent}10`,
 									color: theme.colors.textDim,
@@ -1876,7 +1881,7 @@ export function DocumentGraphView({
 
 							{showLayoutDropdown && (
 								<div
-									className="absolute top-full left-0 mt-2 py-1 rounded-lg z-50"
+									className="absolute top-full left-0 mt-2 py-1 rounded-lg z-50 phone:left-3 phone:right-3"
 									style={{
 										...elevatedSurfaceStyle(theme),
 										minWidth: 200,
@@ -1914,10 +1919,10 @@ export function DocumentGraphView({
 						</div>
 
 						{/* Neighbor Depth Slider */}
-						<div className="relative">
+						<div className="relative phone:static">
 							<button
 								onClick={() => openDropdown('depth')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 								style={{
 									backgroundColor:
 										neighborDepth > 0 ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
@@ -1942,7 +1947,7 @@ export function DocumentGraphView({
 
 							{showDepthSlider && (
 								<div
-									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60]"
+									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60] phone:left-3 phone:right-3"
 									style={{
 										...elevatedSurfaceStyle(theme),
 										minWidth: 200,
@@ -1986,10 +1991,10 @@ export function DocumentGraphView({
 						</div>
 
 						{/* Preview Character Limit Slider */}
-						<div className="relative">
+						<div className="relative phone:static">
 							<button
 								onClick={() => openDropdown('preview')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 								style={{
 									backgroundColor: previewNonDefault
 										? `${theme.colors.accent}25`
@@ -2016,7 +2021,7 @@ export function DocumentGraphView({
 
 							{showPreviewSlider && (
 								<div
-									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60]"
+									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60] phone:left-3 phone:right-3"
 									style={{
 										...elevatedSurfaceStyle(theme),
 										minWidth: 220,
@@ -2066,7 +2071,7 @@ export function DocumentGraphView({
 						    right now, not what clicking would change it to. */}
 						<button
 							onClick={toggleScrollMode}
-							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 							style={{
 								backgroundColor:
 									scrollMode === 'pan' ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
@@ -2090,7 +2095,7 @@ export function DocumentGraphView({
 						{/* External Links Toggle */}
 						<button
 							onClick={handleExternalLinksToggle}
-							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 							style={{
 								backgroundColor: includeExternalLinks
 									? `${theme.colors.accent}25`
@@ -2117,7 +2122,7 @@ export function DocumentGraphView({
 						{orphanFiles.length > 0 && (
 							<button
 								onClick={() => setShowOrphans((v) => !v)}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 								style={{
 									backgroundColor: showOrphans
 										? `${theme.colors.warning}25`
@@ -2140,7 +2145,7 @@ export function DocumentGraphView({
 						{nodePositions.size > 0 && (
 							<button
 								onClick={handleResetLayout}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
+								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm whitespace-nowrap transition-colors"
 								style={{
 									backgroundColor: `${theme.colors.warning}20`,
 									color: theme.colors.warning,
@@ -2161,7 +2166,7 @@ export function DocumentGraphView({
 						{/* Refresh Button */}
 						<button
 							onClick={() => loadGraphData()}
-							className="p-1.5 rounded transition-colors"
+							className="p-1.5 rounded transition-colors phone:order-[-1]"
 							style={{ color: theme.colors.textDim }}
 							onMouseEnter={(e) =>
 								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
@@ -2176,7 +2181,7 @@ export function DocumentGraphView({
 						{/* Close Button */}
 						<button
 							onClick={handleEscapeRequest}
-							className="p-1.5 rounded transition-colors"
+							className="p-1.5 rounded transition-colors phone:order-[-1]"
 							style={{ color: theme.colors.textDim }}
 							onMouseEnter={(e) =>
 								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
@@ -2192,7 +2197,7 @@ export function DocumentGraphView({
 				{/* Selected Node Info Bar */}
 				{selectedNode && (
 					<div
-						className="px-6 py-2 border-b flex items-center justify-between text-sm"
+						className="px-6 py-2 border-b flex items-center justify-between text-sm phone:flex-wrap phone:gap-x-3 phone:px-3"
 						style={{
 							borderColor: theme.colors.border,
 							backgroundColor: `${theme.colors.accent}10`,
@@ -2217,7 +2222,9 @@ export function DocumentGraphView({
 										)}
 								</div>
 								{/* Right side: file path */}
-								<span style={{ color: theme.colors.textDim }}>{selectedNode.filePath}</span>
+								<span className="min-w-0 truncate" style={{ color: theme.colors.textDim }}>
+									{selectedNode.filePath}
+								</span>
 							</>
 						) : (
 							<>
@@ -2384,7 +2391,7 @@ export function DocumentGraphView({
 					{(previewFile || previewLoading || previewError) && (
 						<div
 							ref={previewPanelRef}
-							className="absolute top-4 right-4 bottom-4 rounded-lg shadow-2xl border flex flex-col z-50 outline-none"
+							className="absolute top-4 right-4 bottom-4 phone:inset-0 phone:!w-full phone:!max-w-none phone:rounded-none phone:border-0 rounded-lg shadow-2xl border flex flex-col z-50 outline-none"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
@@ -2545,18 +2552,18 @@ export function DocumentGraphView({
 				    tracks are always equal, so the Snapshot button sits at the
 				    true center whether or not a selected node fills the right. */}
 				<div
-					className="px-6 py-4 border-t grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 text-xs flex-shrink-0"
+					className="px-6 py-4 border-t grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] phone:flex phone:flex-wrap phone:px-3 phone:py-2 phone:gap-x-3 phone:gap-y-1 items-center gap-4 text-xs flex-shrink-0"
 					style={{
 						borderColor: theme.colors.border,
 						color: theme.colors.textDim,
 						minHeight: 52,
 					}}
 				>
-					<div className="flex items-center gap-3 min-w-0">
+					<div className="flex items-center gap-3 min-w-0 phone:flex-wrap phone:gap-y-1">
 						{/* Help Button */}
 						<button
 							onClick={() => setLegendExpanded(!legendExpanded)}
-							className="flex items-center gap-1.5 px-2 py-1 rounded text-xs transition-colors"
+							className="flex items-center gap-1.5 px-2 py-1 rounded text-xs whitespace-nowrap transition-colors"
 							style={{
 								backgroundColor: legendExpanded
 									? `${theme.colors.accent}25`
@@ -2690,7 +2697,10 @@ export function DocumentGraphView({
 					    right track exists even with nothing selected. */}
 					<div className="flex items-center justify-end min-w-0">
 						{selectedNode?.nodeType === 'document' && (selectedNodeStats || selectedNodeTasks) && (
-							<div className="flex items-center gap-4" style={{ color: theme.colors.textDim }}>
+							<div
+								className="flex items-center gap-4 phone:flex-wrap phone:gap-x-3 phone:gap-y-1"
+								style={{ color: theme.colors.textDim }}
+							>
 								{/* Task counts */}
 								{selectedNodeTasks && (
 									<div className="flex items-center gap-1.5" title="Markdown tasks">

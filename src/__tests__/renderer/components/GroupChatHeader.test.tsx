@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { GroupChatHeader } from '../../../renderer/components/GroupChatHeader';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Theme, Shortcut } from '../../../renderer/types';
 
 import { mockTheme } from '../../helpers/mockTheme';
@@ -25,6 +26,9 @@ vi.mock('lucide-react', () => ({
 		<span data-testid="dollar-icon" className={className}>
 			$
 		</span>
+	),
+	Menu: ({ className }: { className?: string }) => (
+		<span data-testid="menu-icon" className={className} />
 	),
 	StopCircle: ({ className }: { className?: string }) => (
 		<span data-testid="stop-circle-icon" className={className}>
@@ -56,12 +60,30 @@ describe('GroupChatHeader', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		useSettingsStore.setState({ showSessionCostPill: true });
+		useUIStore.setState({ leftSidebarHidden: false, leftSidebarOpen: true });
 	});
 
 	it('renders group chat name and participant count', () => {
 		render(<GroupChatHeader {...defaultProps} />);
-		expect(screen.getByText('Group Chat: Test Chat')).toBeTruthy();
+		expect(screen.getByTitle('Click to rename')).toHaveTextContent('Group Chat: Test Chat');
 		expect(screen.getByText('3 participants')).toBeTruthy();
+	});
+
+	it('drops the "Group Chat:" prefix and the Stop All label on a phone, not their meaning', () => {
+		render(<GroupChatHeader {...defaultProps} state="moderator-thinking" />);
+		expect(screen.getByText('Group Chat:')).toHaveClass('phone:hidden');
+		expect(screen.getByText('Stop All')).toHaveClass('phone:hidden');
+		expect(screen.getByRole('button', { name: 'Stop All' })).toBeInTheDocument();
+	});
+
+	it('offers the Left Bar opener only while the Left Bar is hidden', () => {
+		const { unmount } = render(<GroupChatHeader {...defaultProps} />);
+		expect(screen.queryByLabelText('Show agents sidebar')).not.toBeInTheDocument();
+		unmount();
+
+		useUIStore.setState({ leftSidebarHidden: true });
+		render(<GroupChatHeader {...defaultProps} />);
+		expect(screen.getByLabelText('Show agents sidebar')).toBeInTheDocument();
 	});
 
 	// The name is rendered whole or dropped, never clipped, so it must not carry
@@ -69,7 +91,7 @@ describe('GroupChatHeader', () => {
 	// keeps the name up here and the layout contract is what these assert.
 	it('lays the name out so it can be dropped rather than truncated', () => {
 		render(<GroupChatHeader {...defaultProps} />);
-		const title = screen.getByText('Group Chat: Test Chat');
+		const title = screen.getByTitle('Click to rename');
 		expect(title).toHaveClass('shrink-0', 'whitespace-nowrap');
 		expect(title).not.toHaveClass('truncate');
 	});
@@ -98,7 +120,7 @@ describe('GroupChatHeader', () => {
 
 	it('calls onRename when the title is clicked', () => {
 		render(<GroupChatHeader {...defaultProps} />);
-		fireEvent.click(screen.getByText('Group Chat: Test Chat'));
+		fireEvent.click(screen.getByTitle('Click to rename'));
 		expect(defaultProps.onRename).toHaveBeenCalled();
 	});
 

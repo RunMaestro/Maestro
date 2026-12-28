@@ -232,8 +232,11 @@ export function ScheduledTaskForm({
 
 	return (
 		<div className="flex flex-col gap-4 select-text">
-			<div className="flex items-center justify-between">
-				<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
+			<div className="flex items-center justify-between gap-2">
+				<h3
+					className="min-w-0 truncate text-sm font-semibold"
+					style={{ color: theme.colors.textMain }}
+				>
 					{isEdit ? `Edit "${task?.name}"` : 'New scheduled task'}
 				</h3>
 				<button
@@ -442,7 +445,7 @@ export function ScheduledTaskForm({
 				)}
 			</div>
 
-			<div className="grid grid-cols-2 gap-3">
+			<div className="grid grid-cols-2 phone:grid-cols-1 gap-3">
 				<FormInput
 					theme={theme}
 					label="Label (optional)"

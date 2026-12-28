@@ -447,13 +447,13 @@ export function WorktreeConfigModal({
 
 				{/* Footer */}
 				<div
-					className="flex items-center justify-end gap-2 px-4 py-3 border-t shrink-0"
+					className="flex phone:flex-wrap items-center justify-end gap-2 px-4 py-3 border-t shrink-0"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<button
 						onClick={handleDisable}
 						disabled={!canDisable || isCreating || isValidating}
-						className={`px-4 py-2 rounded text-sm font-medium border transition-colors ${
+						className={`px-4 phone:px-3 py-2 rounded text-sm font-medium border transition-colors ${
 							canDisable && !isCreating && !isValidating
 								? 'hover:opacity-90'
 								: 'opacity-50 cursor-not-allowed'
@@ -475,7 +475,7 @@ export function WorktreeConfigModal({
 					<button
 						onClick={handleSave}
 						disabled={isValidating || isCreating}
-						className={`px-4 py-2 rounded text-sm font-medium transition-colors flex items-center gap-2 ${
+						className={`px-4 py-2 rounded text-sm font-medium whitespace-nowrap transition-colors flex items-center gap-2 ${
 							isValidating || isCreating ? 'opacity-70' : 'hover:opacity-90'
 						}`}
 						style={{

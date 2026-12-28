@@ -13,6 +13,7 @@ import type { Theme, Shortcut, GroupChatState } from '../types';
 import type { GroupChatViewMode } from '../../shared/groupChatModeratorView';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { SegmentedControl } from './ui/SegmentedControl';
+import { SidebarOpenerButton } from './ui/SidebarOpenerButton';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
 
@@ -69,7 +70,7 @@ export function GroupChatHeader({
 	return (
 		<div
 			ref={rowRef}
-			className={`group-chat-header-container flex items-center justify-between gap-3 px-6 h-16 border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
+			className={`group-chat-header-container flex items-center justify-between gap-3 px-6 phone:px-3 h-16 border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
 			style={{
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,
@@ -84,7 +85,8 @@ export function GroupChatHeader({
 			  dropped the name is still on the rename button's tooltip and is the
 			  info overlay's title.
 			*/}
-			<div className="flex items-center gap-3 shrink-0">
+			<div className="flex items-center gap-3 phone:gap-1 shrink-0">
+				<SidebarOpenerButton theme={theme} />
 				{nameFits && (
 					<h1
 						className="text-lg font-semibold cursor-pointer hover:opacity-80 shrink-0 whitespace-nowrap"
@@ -100,7 +102,8 @@ export function GroupChatHeader({
 						role="button"
 						title="Click to rename"
 					>
-						Group Chat: {name}
+						<span className="phone:hidden">Group Chat: </span>
+						{name}
 					</h1>
 				)}
 				<button
@@ -119,7 +122,7 @@ export function GroupChatHeader({
 			  a centered third zone between two `flex-1` sides, which reserved half
 			  the free space just to keep it centered.
 			*/}
-			<div className="flex items-center gap-2 shrink-0">
+			<div className="flex items-center gap-2 phone:gap-1 shrink-0">
 				<SegmentedControl<GroupChatViewMode>
 					value={moderatorOnly ? 'moderator' : 'team'}
 					onChange={(next) => {
@@ -156,9 +159,10 @@ export function GroupChatHeader({
 							border: `1px solid ${theme.colors.error}40`,
 						}}
 						title="Stop all moderator and participant activity"
+						aria-label="Stop All"
 					>
 						<StopCircle className="w-3.5 h-3.5" />
-						Stop All
+						<span className="phone:hidden">Stop All</span>
 					</button>
 				)}
 				<span
@@ -173,7 +177,7 @@ export function GroupChatHeader({
 				{/* Total cost pill - only show when enabled and there's a cost */}
 				{showSessionCostPill && totalCost !== undefined && totalCost > 0 && (
 					<span
-						className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0"
+						className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 phone:hidden"
 						style={{
 							backgroundColor: `${theme.colors.success}20`,
 							color: theme.colors.success,

@@ -282,7 +282,7 @@ export const ParquetFilterBar = forwardRef<ParquetFilterBarHandle, ParquetFilter
 				{/* Column completion */}
 				{suggestions.length > 0 && suggestionIndex >= 0 && (
 					<div
-						className="absolute left-9 top-full z-20 rounded overflow-hidden"
+						className="absolute left-9 top-full z-20 rounded overflow-hidden phone:left-3 phone:right-3"
 						style={{
 							...elevatedSurfaceStyle(theme),
 							minWidth: 260,
@@ -313,7 +313,7 @@ export const ParquetFilterBar = forwardRef<ParquetFilterBarHandle, ParquetFilter
 
 				{showHelp && (
 					<div
-						className="absolute right-3 top-full z-20 rounded p-3 max-w-md"
+						className="absolute right-3 top-full z-20 rounded p-3 max-w-md phone:left-3 phone:max-w-none"
 						style={{
 							...elevatedSurfaceStyle(theme),
 						}}
@@ -331,7 +331,7 @@ export const ParquetFilterBar = forwardRef<ParquetFilterBarHandle, ParquetFilter
 										setShowHelp(false);
 										inputRef.current?.focus();
 									}}
-									className="flex items-baseline gap-3 text-left rounded px-1 py-0.5 hover:brightness-125"
+									className="flex phone:flex-col items-baseline gap-3 phone:gap-0 text-left rounded px-1 py-0.5 hover:brightness-125"
 								>
 									<code
 										className="text-xs-plus shrink-0 font-mono"
@@ -339,7 +339,10 @@ export const ParquetFilterBar = forwardRef<ParquetFilterBarHandle, ParquetFilter
 									>
 										{expression}
 									</code>
-									<span className="text-xs-plus truncate" style={{ color: theme.colors.textDim }}>
+									<span
+										className="text-xs-plus truncate phone:whitespace-normal"
+										style={{ color: theme.colors.textDim }}
+									>
 										{description}
 									</span>
 								</button>

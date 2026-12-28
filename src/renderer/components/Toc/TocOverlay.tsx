@@ -223,7 +223,7 @@ export const TocOverlay = React.memo(function TocOverlay({
 			{open && (
 				<div
 					ref={overlayRef}
-					className="absolute bottom-16 right-4 rounded-lg overflow-hidden z-20 animate-in fade-in slide-in-from-bottom-2 duration-200 flex flex-col"
+					className="absolute bottom-16 right-4 max-w-[calc(100%-2rem)] rounded-lg overflow-hidden z-20 animate-in fade-in slide-in-from-bottom-2 duration-200 flex flex-col"
 					style={{
 						...elevatedSurfaceStyle(theme),
 						maxHeight: 'calc(70vh - 80px)',

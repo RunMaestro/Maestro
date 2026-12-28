@@ -431,7 +431,11 @@ export function WizardResumeModal({
 					</button>
 
 					{/* Keyboard hints */}
-					<p className="text-center text-xs pt-2" style={{ color: theme.colors.textDim }}>
+					<p
+						data-shortcut-hint=""
+						className="text-center text-xs pt-2"
+						style={{ color: theme.colors.textDim }}
+					>
 						Press{' '}
 						<kbd
 							className="px-1.5 py-0.5 rounded text-2xs font-mono"

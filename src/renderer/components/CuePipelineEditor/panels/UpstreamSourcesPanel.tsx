@@ -107,6 +107,7 @@ export function UpstreamSourcesPanel({
 						key={edge.edgeId}
 						style={{
 							display: 'flex',
+							flexWrap: 'wrap',
 							alignItems: 'center',
 							gap: 10,
 							padding: '6px 8px',

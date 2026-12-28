@@ -403,7 +403,7 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 												}
 											>
 												<td
-													className="py-2 px-2 border-b max-w-[260px]"
+													className="py-2 px-2 border-b max-w-[260px] phone:max-w-[140px]"
 													style={{ ...cellStyle, color: theme.colors.textMain }}
 												>
 													{isClickable ? (

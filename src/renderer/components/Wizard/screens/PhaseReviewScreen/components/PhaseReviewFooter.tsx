@@ -29,7 +29,7 @@ export function PhaseReviewFooter({
 }): JSX.Element {
 	return (
 		<div
-			className="px-6 py-4 border-t"
+			className="px-6 phone:px-3 py-4 phone:py-2 border-t"
 			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 		>
 			<div className="mb-3">
@@ -64,12 +64,12 @@ export function PhaseReviewFooter({
 				/>
 			</div>
 
-			<div className="flex flex-col sm:flex-row gap-3">
+			<div className="flex flex-col sm:flex-row gap-3 phone:gap-2">
 				<button
 					ref={readyButtonRef}
 					onClick={() => onLaunch(false)}
 					disabled={launchingButton !== null}
-					className={`flex-1 flex items-center justify-center gap-2 px-6 py-3.5 rounded-lg font-semibold text-base transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+					className={`flex-1 flex items-center justify-center gap-2 px-6 py-3.5 phone:py-2 rounded-lg font-semibold text-base transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 ${
 						launchingButton !== null ? 'opacity-70 cursor-not-allowed' : 'hover:scale-[1.02]'
 					}`}
 					style={{
@@ -88,7 +88,7 @@ export function PhaseReviewFooter({
 					ref={tourButtonRef}
 					onClick={() => onLaunch(true)}
 					disabled={launchingButton !== null}
-					className={`flex-1 flex items-center justify-center gap-2 px-6 py-3.5 rounded-lg font-medium text-base transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+					className={`flex-1 flex items-center justify-center gap-2 px-6 py-3.5 phone:py-2 rounded-lg font-medium text-base transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 ${
 						launchingButton !== null ? 'opacity-70 cursor-not-allowed' : 'hover:scale-[1.02]'
 					}`}
 					style={{
@@ -104,7 +104,7 @@ export function PhaseReviewFooter({
 				</button>
 			</div>
 
-			<div className="mt-4 flex justify-center gap-6 flex-wrap">
+			<div data-shortcut-hint="" className="mt-4 flex justify-center gap-6 flex-wrap">
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
 					<ShortcutKeys theme={theme} keys={['Meta', 'e']} size="sm" />
 					Toggle Edit/Preview

@@ -24,6 +24,7 @@ import {
 	resolveCueHistoryRetentionDays,
 } from '../../../shared/cue/retention';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { PipelineDot } from './StatusDot';
 import { ActivityLogDetail } from './ActivityLogDetail';
 import { cleanStderrForDisplay, formatDuration, getPipelineForSubscription } from './cueModalUtils';
@@ -93,6 +94,7 @@ export function ActivityLog({
 	setSearchQuery,
 	searchInputRef,
 }: ActivityLogProps) {
+	const phone = usePhoneLayout();
 	const [visibleCount, setVisibleCount] = useState(100);
 	const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set());
 
@@ -167,9 +169,9 @@ export function ActivityLog({
 	return (
 		<div className="flex flex-col h-full">
 			{/* Header - title left; search + expand-all right */}
-			<div className="flex items-center justify-between gap-3 mb-3">
+			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-3">
 				<h3
-					className="text-xs font-bold uppercase tracking-wider"
+					className="text-xs font-bold uppercase tracking-wider whitespace-nowrap"
 					style={{ color: theme.colors.textDim }}
 				>
 					Activity Log
@@ -184,10 +186,10 @@ export function ActivityLog({
 						</span>
 					)}
 				</h3>
-				<div className="flex items-center gap-2">
+				<div className="flex items-center gap-2 phone:basis-full phone:min-w-0">
 					<div
-						className="flex items-center gap-1.5 px-2 py-1 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, minWidth: 220 }}
+						className="flex items-center gap-1.5 px-2 py-1 rounded min-w-[220px] phone:flex-1 phone:min-w-0"
+						style={{ backgroundColor: theme.colors.bgActivity }}
 					>
 						<Search className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
 						<input
@@ -196,7 +198,7 @@ export function ActivityLog({
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
 							placeholder="Search activity..."
-							className="flex-1 bg-transparent outline-none text-xs"
+							className="flex-1 min-w-0 bg-transparent outline-none text-xs"
 							style={{ color: theme.colors.textMain }}
 							disabled={log.length === 0}
 						/>
@@ -214,25 +216,26 @@ export function ActivityLog({
 					<button
 						onClick={toggleAll}
 						disabled={visible.length === 0}
-						className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
+						className="flex items-center gap-1 px-2 py-1 rounded text-xs whitespace-nowrap shrink-0 hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
 						style={{
 							backgroundColor: theme.colors.bgActivity,
 							color: theme.colors.textDim,
 						}}
 						title={allVisibleExpanded ? 'Collapse all' : 'Expand all'}
+						aria-label={allVisibleExpanded ? 'Collapse all' : 'Expand all'}
 					>
 						{allVisibleExpanded ? (
 							<ChevronsDownUp className="w-3.5 h-3.5" />
 						) : (
 							<ChevronsUpDown className="w-3.5 h-3.5" />
 						)}
-						{allVisibleExpanded ? 'Collapse all' : 'Expand all'}
+						{!phone && (allVisibleExpanded ? 'Collapse all' : 'Expand all')}
 					</button>
 					{/* Retention window. Lives here because the Cue modal has no settings
 					    surface of its own, and this is the view whose contents it governs. */}
 					<div
 						data-setting-id="cue-history-retention"
-						className="flex items-center gap-1.5 pl-2 pr-1 py-1 rounded"
+						className="flex items-center gap-1.5 pl-2 pr-1 py-1 rounded shrink-0"
 						style={{ backgroundColor: theme.colors.bgActivity }}
 						title="Cue runs older than this are deleted when the Cue engine starts. Their daily totals stay in the Usage Dashboard."
 					>
@@ -288,7 +291,7 @@ export function ActivityLog({
 							<col style={{ width: 1 }} />
 							<col style={{ width: 24 }} />
 							<col style={{ width: 1 }} />
-							<col />
+							{!phone && <col />}
 							<col style={{ width: 1 }} />
 						</colgroup>
 						<tbody>
@@ -357,9 +360,14 @@ export function ActivityLog({
 													<Zap className="w-3 h-3" style={{ color: CUE_COLOR }} />
 												)}
 											</td>
+											{/* Phone: the name takes the flexible column. Unbounded, a long
+											    one pushed the run's outcome past the clipped right edge. */}
 											<td
-												className="py-1.5 pr-2 whitespace-nowrap"
-												style={{ color: theme.colors.textMain }}
+												className={`py-1.5 pr-2 whitespace-nowrap ${phone ? 'truncate' : ''}`}
+												style={{
+													color: theme.colors.textMain,
+													...(phone ? { maxWidth: 0, width: '100%' } : null),
+												}}
 											>
 												"{entry.subscriptionName}"
 												{isReconciled && (
@@ -374,17 +382,19 @@ export function ActivityLog({
 													</span>
 												)}
 											</td>
-											<td
-												className="py-1.5 pr-2"
-												style={{ color: theme.colors.textDim, maxWidth: 0, width: '100%' }}
-											>
-												<div className="truncate">
-													triggered ({eventType}){filePayload}
-													{taskPayload}
-													{githubPayload}
-													{githubLabelPayload}
-												</div>
-											</td>
+											{!phone && (
+												<td
+													className="py-1.5 pr-2"
+													style={{ color: theme.colors.textDim, maxWidth: 0, width: '100%' }}
+												>
+													<div className="truncate">
+														triggered ({eventType}){filePayload}
+														{taskPayload}
+														{githubPayload}
+														{githubLabelPayload}
+													</div>
+												</td>
+											)}
 											<td className="py-1.5 pr-2 whitespace-nowrap text-right">
 												<span className="inline-flex items-center gap-1.5 justify-end">
 													{hasStderr && !isFailed && (
@@ -402,7 +412,8 @@ export function ActivityLog({
 														<span style={{ color: theme.colors.warning }}>stopped</span>
 													) : (
 														<span style={{ color: theme.colors.success }}>
-															completed in {formatDuration(entry.durationMs)} ✓
+															{phone ? '' : 'completed in '}
+															{formatDuration(entry.durationMs)} ✓
 														</span>
 													)}
 												</span>

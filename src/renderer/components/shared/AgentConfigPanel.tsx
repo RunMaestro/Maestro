@@ -775,7 +775,7 @@ export function AgentConfigPanel({
 						</p>
 					</div>
 				)}
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					{isSshEnabled
 						? `Remote command/binary for ${agent.binaryName}. Leave empty to use default.`
 						: `Path to the ${agent.binaryName} binary. Edit to override the auto-detected path.`}
@@ -827,7 +827,7 @@ export function AgentConfigPanel({
 						}}
 						theme={theme}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						{CLAUDE_TOKEN_MODE_HINTS[displayClaudeTokenMode]}
 						{isSshEnabled && displayClaudeTokenMode === 'interactive'
 							? ' Runs maestro-p on the remote host (must be on its PATH).'
@@ -873,7 +873,7 @@ export function AgentConfigPanel({
 								className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							/>
-							<p className="text-xs opacity-50 mt-2">
+							<p className="text-xs opacity-50 mt-2 break-words">
 								{detectedMaestroPPath
 									? `Auto-detected: ${detectedMaestroPPath}. Override only if you want a different build.`
 									: 'No bundled maestro-p found. Point this at a built copy or rebuild Maestro.'}
@@ -910,7 +910,7 @@ export function AgentConfigPanel({
 						className="w-full p-2 rounded border bg-transparent outline-none text-xs font-mono"
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Runs as <span className="font-mono">opencode run --agent &lt;name&gt;</span> so this
 						Maestro agent keeps that OpenCode agent&apos;s persona, model, and instructions. Accepts
 						plugin-provided agents (oh-my-opencode and friends), which OpenCode resolves at run time
@@ -944,7 +944,7 @@ export function AgentConfigPanel({
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					/>
 				</div>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					Additional CLI arguments appended to all calls to this agent
 				</p>
 			</div>
@@ -974,7 +974,7 @@ export function AgentConfigPanel({
 						BUILT_IN_ENV_VARS.map((envVar) => (
 							<div
 								key={envVar.key}
-								className="flex gap-2 items-center rounded px-2 py-1.5"
+								className="flex phone:flex-wrap gap-2 items-center rounded px-2 py-1.5"
 								style={{ backgroundColor: theme.colors.bgActivity }}
 							>
 								<div
@@ -1107,7 +1107,7 @@ export function AgentConfigPanel({
 						</button>
 					)}
 				</div>
-				<p className="text-xs opacity-50 mt-2">
+				<p className="text-xs opacity-50 mt-2 break-words">
 					Agent-specific environment variables (overrides global environment variables from
 					Settings). These are passed to all calls to this agent.
 				</p>
@@ -1247,7 +1247,7 @@ export function AgentConfigPanel({
 								{codexModelIssue}
 							</p>
 						)}
-						<p className="text-xs opacity-50 mt-2">{option.description}</p>
+						<p className="text-xs opacity-50 mt-2 break-words">{option.description}</p>
 					</div>
 				))}
 
@@ -1358,7 +1358,7 @@ export function AgentConfigPanel({
 							Redeem a reset credit when this agent hits its usage limit
 						</span>
 					</label>
-					<p className="text-xs opacity-50 mt-2">
+					<p className="text-xs opacity-50 mt-2 break-words">
 						Off by default. Reset credits are granted by OpenAI, are limited, expire, and cannot be
 						refunded - so Maestro only spends one when the account is actually blocked and the reset
 						would take effect. Manage them under Usage Dashboard - OpenAI Usage.

@@ -174,7 +174,7 @@ function ContextMenuFlyout({
 			data-testid="session-context-flyout"
 			// Above the z-50 context menu it hangs off: portaled to body, it no
 			// longer inherits that menu's stacking position.
-			className="fixed z-[60] py-1 rounded-md whitespace-nowrap"
+			className="fixed z-[60] py-1 rounded-md whitespace-nowrap max-w-[calc(100vw-16px)]"
 			style={{
 				left,
 				top,
@@ -308,7 +308,7 @@ export function SessionContextMenu({
 		<div
 			ref={menuRef}
 			data-testid="session-context-menu"
-			className="fixed z-50 py-1 rounded-md whitespace-nowrap"
+			className="fixed z-50 py-1 rounded-md whitespace-nowrap max-w-[calc(100vw-16px)]"
 			style={{
 				left,
 				top,

@@ -35,8 +35,8 @@ export function OutputSearchBar({
 			className="sticky top-0 z-10 px-3 pt-3 pb-4"
 			style={{ backgroundColor: theme.colors.bgMain }}
 		>
-			<div className="flex items-center gap-2">
-				<div className="relative flex-1">
+			<div className="flex phone:flex-wrap items-center gap-2">
+				<div className="relative flex-1 min-w-0 phone:basis-full">
 					<input
 						type="text"
 						data-output-search-input
@@ -77,7 +77,7 @@ export function OutputSearchBar({
 				</div>
 				<button
 					onClick={() => setOutputSearchRegex(!outputSearchRegex)}
-					className="flex items-center justify-center gap-1.5 pl-1 pr-2 rounded border text-xs font-medium whitespace-nowrap transition-colors self-stretch min-w-[7rem]"
+					className="flex items-center justify-center gap-1.5 pl-1 pr-2 rounded border text-xs font-medium whitespace-nowrap transition-colors self-stretch min-w-[7rem] phone:py-1.5 phone:mr-auto"
 					style={{
 						borderColor: regexError ? theme.colors.error : theme.colors.accent,
 						backgroundColor: theme.colors.accent + '20',

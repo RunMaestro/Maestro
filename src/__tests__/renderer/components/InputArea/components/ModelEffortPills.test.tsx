@@ -50,6 +50,18 @@ describe('ModelEffortPills', () => {
 		expect(setEffortMenuOpen).toHaveBeenCalledWith(false);
 	});
 
+	it('shifts an open menu left when it would cross the right edge of the window', () => {
+		const rect = vi
+			.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+			.mockReturnValue(new DOMRect(window.innerWidth - 100, 0, 200, 80));
+		renderPills({ modelMenuOpen: true });
+		rect.mockRestore();
+
+		// 100px past the edge, plus the 8px gap it keeps from it.
+		const menu = screen.getByText('gpt-5-mini').closest('.absolute');
+		expect(menu).toHaveStyle({ marginLeft: '-108px' });
+	});
+
 	describe('Daybreak', () => {
 		const access = {
 			models: [

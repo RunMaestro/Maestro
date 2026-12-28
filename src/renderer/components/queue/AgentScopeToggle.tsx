@@ -62,7 +62,7 @@ export function AgentScopeToggle({
 
 	return (
 		<div
-			className="px-4 py-2 border-b flex items-center gap-2"
+			className="px-4 py-2 border-b flex phone:flex-wrap items-center gap-2 whitespace-nowrap"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<button onClick={() => onScopeChange('current')} {...pill('current')}>

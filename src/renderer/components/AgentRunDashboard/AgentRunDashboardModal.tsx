@@ -159,9 +159,9 @@ function AgentRunDashboardBody({
 	);
 
 	return createPortal(
-		<div className="fixed inset-0 z-[542] flex items-center justify-center bg-black/60 p-4">
+		<div className="fixed inset-0 z-[542] flex items-center justify-center bg-black/60 p-4 phone:p-0">
 			<div
-				className="flex h-[86vh] w-[min(1500px,96vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
+				className="flex h-[86vh] w-[min(1500px,96vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl phone:h-full phone:w-full phone:rounded-none phone:border-0"
 				style={{
 					backgroundColor: theme.colors.bgMain,
 					borderColor: theme.colors.border,
@@ -169,15 +169,17 @@ function AgentRunDashboardBody({
 				}}
 			>
 				<header
-					className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"
+					className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4 phone:flex-nowrap phone:px-3 phone:py-2"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<div>
 						<div className="flex items-center gap-2">
 							<ListChecks className="h-5 w-5" style={{ color: theme.colors.accent }} />
-							<h2 className="text-lg font-semibold">AgentRun Dashboard</h2>
+							<h2 className="text-lg font-semibold whitespace-nowrap phone:text-base">
+								AgentRun Dashboard
+							</h2>
 						</div>
-						<p className="mt-1 text-sm" style={{ color: theme.colors.textDim }}>
+						<p className="mt-1 text-sm phone:hidden" style={{ color: theme.colors.textDim }}>
 							Neutral ledger for agent work, campaigns, reviews, files, and Pianola-linked tasks.
 						</p>
 					</div>
@@ -185,11 +187,12 @@ function AgentRunDashboardBody({
 						<button
 							type="button"
 							onClick={refreshAll}
-							className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm"
+							className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm phone:p-2"
+							aria-label="Refresh"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
 							<RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-							Refresh
+							<span className="phone:hidden">Refresh</span>
 						</button>
 						<button
 							type="button"
@@ -202,7 +205,7 @@ function AgentRunDashboardBody({
 					</div>
 				</header>
 
-				<div className="border-b px-5 py-3" style={{ borderColor: theme.colors.border }}>
+				<div className="border-b px-5 py-3 phone:px-3" style={{ borderColor: theme.colors.border }}>
 					<div className="flex flex-wrap items-center gap-2">
 						<ToolbarButton
 							theme={theme}
@@ -219,7 +222,7 @@ function AgentRunDashboardBody({
 							Campaigns ({filteredCampaigns.length})
 						</ToolbarButton>
 						<div
-							className="ml-auto flex min-w-[260px] items-center gap-2 rounded-md border px-2 py-1"
+							className="ml-auto flex min-w-[260px] items-center gap-2 rounded-md border px-2 py-1 phone:basis-full"
 							style={{ borderColor: theme.colors.border }}
 						>
 							<Search className="h-4 w-4" style={{ color: theme.colors.textDim }} />
@@ -238,7 +241,7 @@ function AgentRunDashboardBody({
 							aria-label="Run status filter"
 							value={statusFilter}
 							onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
-							className="rounded-md border bg-transparent px-2 py-1"
+							className="max-w-full phone:flex-1 phone:min-w-[8rem] rounded-md border bg-transparent px-2 py-1"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
 							<option value="all">all statuses</option>
@@ -252,7 +255,7 @@ function AgentRunDashboardBody({
 							aria-label="Provider filter"
 							value={providerFilter}
 							onChange={(event) => setProviderFilter(event.target.value)}
-							className="rounded-md border bg-transparent px-2 py-1"
+							className="max-w-full phone:flex-1 phone:min-w-[8rem] rounded-md border bg-transparent px-2 py-1"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
 							{providerOptions.map((provider) => (
@@ -265,7 +268,7 @@ function AgentRunDashboardBody({
 							aria-label="Campaign filter"
 							value={campaignFilter}
 							onChange={(event) => setCampaignFilter(event.target.value)}
-							className="rounded-md border bg-transparent px-2 py-1"
+							className="max-w-full phone:flex-1 phone:min-w-[8rem] rounded-md border bg-transparent px-2 py-1"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
 							<option value="all">all campaigns</option>
@@ -290,9 +293,10 @@ function AgentRunDashboardBody({
 					</div>
 				</div>
 
-				<main className="grid min-h-0 flex-1 grid-cols-[minmax(300px,390px)_1fr] gap-0 overflow-hidden">
+				{/* List beside details; a phone stacks the list above them. */}
+				<main className="grid min-h-0 flex-1 grid-cols-[minmax(300px,390px)_1fr] gap-0 overflow-hidden phone:grid-cols-1 phone:grid-rows-[2fr_3fr]">
 					<aside
-						className="min-h-0 overflow-y-auto border-r"
+						className="min-h-0 overflow-y-auto border-r phone:border-r-0 phone:border-b"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<RunList theme={theme} runs={filteredRuns} onSelectRun={(id) => void selectRun(id)} />
@@ -303,7 +307,7 @@ function AgentRunDashboardBody({
 						/>
 					</aside>
 
-					<section className="min-h-0 overflow-y-auto p-5">
+					<section className="min-h-0 min-w-0 overflow-y-auto p-5 phone:p-3">
 						{viewMode === 'runs' ? (
 							<RunDetail
 								theme={theme}
