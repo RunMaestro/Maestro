@@ -255,25 +255,7 @@ These files name enough providers to match the scan below, and a new provider ow
 - `src/shared/agentMemory.ts`: a comment only.
 - `src/renderer/components/Settings/searchableSettingsEncore.ts`: search keywords.
 
-**Find the tables you missed.** This lists every source file that names three or more providers as object keys, or four or more as strings. Each one must be in a table or in the list above:
-
-```bash
-node -e '
-const fs = require("fs"), path = require("path");
-const read = (f) => fs.readFileSync(f, "utf8");
-const ids = [...read("src/shared/agentIds.ts").match(/AGENT_IDS = \[([^\]]*)/)[1].matchAll(/\x27([^\x27]+)\x27/g)]
-  .map((m) => m[1]).filter((id) => id !== "terminal");
-const doc = read("PROVIDER-SUPPORT.md");
-const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
-  e.name === "__tests__" ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
-for (const f of walk("src").filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
-  const text = read(f), name = f.split(path.sep).join("/");
-  const count = (re) => ids.filter((id) => new RegExp(re(id), "m").test(text)).length;
-  const keys = count((id) => `(^|[{,\\s])([\x27"]?)${id}\\2\\s*:(?!:)`);
-  const strings = count((id) => `([\x27"\x60])${id}\\1`);
-  if ((keys >= 3 || strings >= 4) && !doc.includes(name)) console.log(name);
-}'
-```
+**Find the tables you missed.** `npm run docs:verify` finds every source file that names three or more providers as object keys, or four or more as strings, and fails when one is in neither a table above nor this list. It also fails when a field of `AgentCapabilities` has no row in the [Capability Reference](#capability-reference). The rule is in `scripts/lib/provider-blueprint.mjs`, and CI runs it through `src/__tests__/scripts/provider-blueprint.test.ts`.
 
 It cannot see a table that holds fewer providers, or one keyed by an installer or a parser. When you add a provider, also read each file that names a provider close to yours and never yours:
 
