@@ -7,6 +7,7 @@
 import {
 	forwardRef,
 	useImperativeHandle,
+	useMemo,
 	useRef,
 	useState,
 	type KeyboardEvent,
@@ -15,6 +16,7 @@ import {
 import { ChevronRight } from 'lucide-react';
 import type { AITab, Session, Theme } from '../../types';
 import { formatDurationHuman } from '../../../shared/duration';
+import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import { formatModelDisplayName } from '../../utils/modelFamily';
 import type { SubagentNode, SubagentTree } from '../../../shared/subagents/types';
 import { useActiveTabSubagents } from '../../hooks/subagents/useSubagents';
@@ -24,6 +26,8 @@ import { TranscriptLoadNotice } from '../TerminalOutput/components/TranscriptLoa
 import { ElapsedTimeDisplay } from '../ui/ElapsedTimeDisplay';
 import { SubagentDetailView } from './SubagentDetailView';
 import { SubagentStatusIcon } from './SubagentStatusIcon';
+
+const PROSE_SCOPE = 'subagents-panel';
 
 export interface SubagentsPanelHandle {
 	focus: () => void;
@@ -199,10 +203,15 @@ export const SubagentsPanel = forwardRef<SubagentsPanelHandle, SubagentsPanelPro
 		useImperativeHandle(ref, () => ({
 			focus: () => rootRef.current?.querySelector<HTMLElement>(ROW_SELECTOR)?.focus(),
 		}));
+		const proseStyles = useMemo(
+			() => generateTerminalProseStyles(theme, `.${PROSE_SCOPE}`),
+			[theme]
+		);
 		const active = useActiveTabSubagents();
 		if (!active) return null;
 		return (
-			<div ref={rootRef}>
+			<div ref={rootRef} className={PROSE_SCOPE}>
+				<style>{proseStyles}</style>
 				<SubagentList
 					key={`${active.tab.id}:${active.tab.agentSessionId}`}
 					theme={theme}

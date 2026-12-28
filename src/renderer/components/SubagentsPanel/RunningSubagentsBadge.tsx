@@ -19,7 +19,8 @@ function RunningCount({ theme, sessionId, tabId, className }: RunningSubagentsBa
 			max={99}
 			theme={theme}
 			label="running subagent"
-			className={className}
+			// The badge comes and goes: the negative margin keeps it from resizing its row.
+			className={`-my-1 ${className ?? ''}`}
 			style={{
 				color: theme.colors.warning,
 				backgroundColor: `${theme.colors.warning}20`,
