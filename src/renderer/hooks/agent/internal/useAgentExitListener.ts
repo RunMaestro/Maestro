@@ -526,7 +526,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								};
 								// Record the queued user message on the orphan's own log so a
 								// later restore shows the background conversation. The streamed
-								// response follows it there (see useBatchedSessionUpdates).
+								// response follows it there (see updateChatTabs).
 								if (nextItem.type === 'message' && nextItem.text) {
 									const logEntry: LogEntry = {
 										id: generateId(),

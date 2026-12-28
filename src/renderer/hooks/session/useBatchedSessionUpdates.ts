@@ -14,9 +14,10 @@
  */
 
 import { useRef, useCallback, useEffect, useMemo } from 'react';
-import type { AITab, Session, SessionState, UsageStats, LogEntry } from '../../types';
+import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
+import { updateChatTabs } from '../../utils/tabHelpers';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
@@ -140,26 +141,6 @@ export interface BatchedUpdater {
 export interface UseBatchedSessionUpdatesReturn extends BatchedUpdater {
 	/** Whether there are pending updates waiting to be flushed */
 	hasPending: boolean;
-}
-
-/**
- * Apply `update` to the tabs in `tabIds`, open or closed mid-turn. A tab closed mid-turn is parked
- * in `orphanedThinkingTabs` until its turn ends, and its output must land there: that is the only
- * copy a reopen can show (see `settleClosedTabCopy`).
- */
-function updateChatTabs(
-	session: Session,
-	tabIds: { has: (tabId: string) => boolean },
-	update: (tab: AITab) => AITab
-): Session {
-	const apply = (tab: AITab) => (tabIds.has(tab.id) ? update(tab) : tab);
-	return {
-		...session,
-		aiTabs: session.aiTabs.map(apply),
-		...(session.orphanedThinkingTabs?.some((tab) => tabIds.has(tab.id)) && {
-			orphanedThinkingTabs: session.orphanedThinkingTabs.map(apply),
-		}),
-	};
 }
 
 /**

@@ -23,6 +23,8 @@ import {
 	reopenUnifiedClosedTab,
 } from '../../../../../renderer/utils/tabHelpers';
 import { loadReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
+import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
+import { useAgentToolExecutionListener } from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
 import { useBatchedSessionUpdates } from '../../../../../renderer/hooks/session/useBatchedSessionUpdates';
 
 let mockIsWebDesktop = false;
@@ -475,11 +477,13 @@ describe('useAgentExitListener', () => {
 			agent = {},
 			exitCode = 0,
 			reply = 'At noon.',
+			beforeReply,
 		}: {
 			tab?: Record<string, unknown>;
 			agent?: Record<string, unknown>;
 			exitCode?: number;
 			reply?: string;
+			beforeReply?: () => void;
 		} = {}) {
 			const running = createMockAITab({
 				id: 'tab-A',
@@ -511,6 +515,7 @@ describe('useAgentExitListener', () => {
 				useAgentExitListener({ ...makeDeps(), batchedUpdater: updater.current } as any)
 			);
 			await act(async () => {
+				beforeReply?.();
 				// Still in the batch when the exit arrives, as a `--print` reply is.
 				updater.current.appendLog('sess-1', 'tab-A', true, reply);
 				updater.current.markDelivered('sess-1', 'tab-A');
@@ -561,6 +566,40 @@ describe('useAgentExitListener', () => {
 			});
 
 			expect(texts(tab)).toEqual(['when?', 'At noon.']);
+		});
+
+		it('keeps sticky thinking and the real result of a tool that ended after the close', async () => {
+			const tool = {
+				id: 'tool-c1',
+				timestamp: 4,
+				source: 'tool' as const,
+				text: 'Read',
+				metadata: { toolState: { status: 'running' as const } },
+			};
+			let onThinking: any;
+			let onTool: any;
+			const process = window.maestro.process as any;
+			process.onThinkingChunk = vi.fn((h: any) => ((onThinking = h), vi.fn()));
+			process.onToolExecution = vi.fn((h: any) => ((onTool = h), vi.fn()));
+			renderHook(() => useAgentThinkingListener());
+			renderHook(() => useAgentToolExecutionListener());
+
+			const { tab } = await closeExitReopen({
+				tab: { logs: [question, tool], showThinking: 'sticky' },
+				beforeReply: () => {
+					onTool('sess-1-ai-tab-A', {
+						toolCallId: 'c1',
+						toolName: 'Read',
+						state: { status: 'completed' },
+						timestamp: 5,
+					});
+					onThinking('sess-1-ai-tab-A', 'It is lunch.');
+				},
+			});
+
+			expect(texts(tab)).toEqual(['when?', 'Read', 'It is lunch.', 'At noon.']);
+			expect(tab.logs[1].metadata?.toolState?.status).toBe('completed');
+			expect(tab.logs[1].metadata?.toolState?.interrupted).toBeUndefined();
 		});
 
 		it.each([

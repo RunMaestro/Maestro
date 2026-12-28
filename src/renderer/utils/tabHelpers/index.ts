@@ -1816,11 +1816,40 @@ function restoreTabAs(tab: AITab, id: string): AITab {
 }
 
 /**
+ * The tab a turn writes to: an open one, or one closed mid-turn and still parked in
+ * `orphanedThinkingTabs`. Pairs with {@link updateChatTabs}.
+ */
+export function findChatTab(session: Session, tabId: string): AITab | undefined {
+	const isTab = (tab: AITab) => tab.id === tabId;
+	return session.aiTabs.find(isTab) ?? session.orphanedThinkingTabs?.find(isTab);
+}
+
+/**
+ * Apply `update` to the tabs in `tabIds`, open or closed mid-turn. A tab closed mid-turn is parked
+ * in `orphanedThinkingTabs` until its turn ends, and whatever the turn writes (text, thinking, tool
+ * results) must land there: that is the only copy a reopen can show (see `settleClosedTabCopy`).
+ */
+export function updateChatTabs(
+	session: Session,
+	tabIds: { has: (tabId: string) => boolean },
+	update: (tab: AITab) => AITab
+): Session {
+	const apply = (tab: AITab) => (tabIds.has(tab.id) ? update(tab) : tab);
+	return {
+		...session,
+		aiTabs: session.aiTabs.map(apply),
+		...(session.orphanedThinkingTabs?.some((tab) => tabIds.has(tab.id)) && {
+			orphanedThinkingTabs: session.orphanedThinkingTabs.map(apply),
+		}),
+	};
+}
+
+/**
  * Bring the closed-tab history up to date when a turn on a closed tab ends.
  *
  * The history entry is a copy made at the close, so it is still busy and lacks everything the
  * turn wrote after it. The parked tab in `orphanedThinkingTabs` kept receiving the output (see
- * `useBatchedSessionUpdates`), so the entry takes its messages over: the ones it had, local rows
+ * {@link updateChatTabs}), so the entry takes its messages over: the ones it had, local rows
  * the provider never saw (`!` output, system notes) included, plus the reply. Nothing is read
  * back from the provider, so nothing can fail or come twice. Call it BEFORE the parked tab is
  * retired. `endLogs` is the caller's turn-end cleanup, applied to the parked tab as well.
