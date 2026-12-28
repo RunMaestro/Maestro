@@ -14,6 +14,7 @@ import { captureException } from '../../utils/sentry';
 import {
 	readDirRemote,
 	readFileRemote,
+	readManyFilesRemote,
 	writeFileRemote,
 	existsRemote,
 	mkdirRemote,
@@ -24,11 +25,7 @@ import {
 import { PLAYBOOKS_DIR, LEGACY_PLAYBOOKS_DIR, STATUS_PATH } from '../../../shared/maestro-paths';
 import { capAutoRunDocumentTree } from '../../../shared/autoRunDocumentLimit';
 import { countMarkdownTasks } from '../../../shared/markdownTaskScan';
-import {
-	mapWithConcurrency,
-	LOCAL_SESSION_READ_CONCURRENCY,
-	REMOTE_SESSION_READ_CONCURRENCY,
-} from '../../utils/concurrency';
+import { mapWithConcurrency, LOCAL_SESSION_READ_CONCURRENCY } from '../../utils/concurrency';
 
 const LOG_CONTEXT = '[AutoRun]';
 
@@ -342,25 +339,24 @@ interface DocumentTaskCount {
 	total: number;
 }
 
+/** `docPath` as a filename with its extension, or null when it leaves the folder. */
+function countableFilename(docPath: string): string | null {
+	if (docPath.includes('..')) return null;
+	return docPath.endsWith('.md') ? docPath : `${docPath}.md`;
+}
+
 /**
- * Read one Auto Run document for task counting. Returns null when it cannot be
- * read; a local document that does not exist reads as empty, the same as
+ * Read one local Auto Run document for task counting. Returns null when it
+ * cannot be read; a document that does not exist reads as empty, the same as
  * `autorun:readDoc` (deleted and renamed documents are expected).
  */
-async function readDocumentForCount(
+async function readLocalDocumentForCount(
 	folderPath: string,
-	docPath: string,
-	sshRemote: SshRemoteConfig | null
+	docPath: string
 ): Promise<string | null> {
-	if (docPath.includes('..')) return null;
-	const fullFilename = docPath.endsWith('.md') ? docPath : `${docPath}.md`;
-
-	if (sshRemote) {
-		const result = await readFileRemote(`${folderPath}/${fullFilename}`, sshRemote);
-		return result.success && result.data !== undefined ? result.data : null;
-	}
-
-	const filePath = path.join(folderPath, fullFilename);
+	const filename = countableFilename(docPath);
+	if (!filename) return null;
+	const filePath = path.join(folderPath, filename);
 	if (!validatePathWithinFolder(filePath, folderPath)) return null;
 	try {
 		return await fs.readFile(filePath, 'utf-8');
@@ -368,6 +364,29 @@ async function readDocumentForCount(
 		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
 		return null;
 	}
+}
+
+/**
+ * Read many remote Auto Run documents for task counting, in one batched SSH
+ * read. Returns one entry per document, null when it cannot be read.
+ */
+async function readRemoteDocumentsForCount(
+	folderPath: string,
+	documents: string[],
+	sshRemote: SshRemoteConfig
+): Promise<Array<string | null>> {
+	const filenames = documents.map(countableFilename);
+	const readable = filenames.filter((name): name is string => name !== null);
+	const reads = await readManyFilesRemote(
+		readable.map((name) => `${folderPath}/${name}`),
+		sshRemote
+	);
+	let next = 0;
+	return filenames.map((name) => {
+		if (name === null) return null;
+		const read = reads[next++];
+		return read.success && read.data !== undefined ? read.data : null;
+	});
 }
 
 /**
@@ -480,9 +499,10 @@ export function registerAutorunHandlers(
 	// used to call `autorun:readDoc` once per document and count in the renderer,
 	// which for a big folder meant thousands of IPC calls, every file's content
 	// crossing to the renderer, and two log lines per read, all repeated on each
-	// refresh. Reads here run with bounded concurrency and only the counts come
-	// back, plus the content of the one document the caller has open
-	// (`captureContentFor`) so it does not need a second read.
+	// refresh. Local reads here run with bounded concurrency, remote ones go in one
+	// batched SSH read, and only the counts come back, plus the content of the
+	// one document the caller has open (`captureContentFor`) so it does not need
+	// a second read.
 	ipcMain.handle(
 		'autorun:countTasks',
 		createIpcHandler(
@@ -505,27 +525,26 @@ export function registerAutorunHandlers(
 				const unreadable: string[] = [];
 				let capturedContent: string | undefined;
 
-				await mapWithConcurrency(
-					documents,
-					sshConfig ? REMOTE_SESSION_READ_CONCURRENCY : LOCAL_SESSION_READ_CONCURRENCY,
-					async (docPath) => {
-						let content: string | null;
-						try {
-							content = await readDocumentForCount(folderPath, docPath, sshConfig);
-						} catch {
-							content = null;
-						}
-						if (content === null) {
-							unreadable.push(docPath);
-							return;
-						}
-						const taskCount = countMarkdownTasks(content);
-						counts[docPath] = { completed: taskCount.checked, total: taskCount.total };
-						if (captureContentFor !== undefined && docPath === captureContentFor) {
-							capturedContent = content;
-						}
+				const tally = (docPath: string, content: string | null) => {
+					if (content === null) {
+						unreadable.push(docPath);
+						return;
 					}
-				);
+					const taskCount = countMarkdownTasks(content);
+					counts[docPath] = { completed: taskCount.checked, total: taskCount.total };
+					if (captureContentFor !== undefined && docPath === captureContentFor) {
+						capturedContent = content;
+					}
+				};
+
+				if (sshConfig) {
+					const contents = await readRemoteDocumentsForCount(folderPath, documents, sshConfig);
+					documents.forEach((docPath, i) => tally(docPath, contents[i]));
+				} else {
+					await mapWithConcurrency(documents, LOCAL_SESSION_READ_CONCURRENCY, async (docPath) => {
+						tally(docPath, await readLocalDocumentForCount(folderPath, docPath).catch(() => null));
+					});
+				}
 
 				return { counts, unreadable, capturedContent };
 			}

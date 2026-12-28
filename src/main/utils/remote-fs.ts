@@ -10,6 +10,7 @@
  */
 
 import { spawn } from 'child_process';
+import { randomUUID } from 'crypto';
 import { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, ExecResult } from './execFile';
 import { shellEscape, shellEscapeRemotePath } from './shell-escape';
@@ -18,6 +19,7 @@ import { logger } from './logger';
 import { resolveSshPath } from './cliDetection';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
 import { noteSshExit } from '../ssh-reachability';
+import { getSshHostLimiter } from './ssh-host-limiter';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -128,76 +130,6 @@ const DEFAULT_RETRY_CONFIG = {
 const SSH_COMMAND_TIMEOUT_MS = 30000;
 
 /**
- * Maximum concurrent SSH commands per remote host.
- *
- * SSH-via-cloudflared (and similar tunneled transports) rate-limit aggressive
- * connection bursts. A naive recursive file walk over a large tree can spawn
- * hundreds of fresh SSH connections in seconds, saturating the tunnel and
- * starving unrelated SSH traffic - agent spawn, terminal start, git ops.
- *
- * 4 in-flight per host steady-state is well below cloudflared's burst threshold
- * while still keeping a multi-thousand-directory walk progressing acceptably
- * (each ls call is short). Excess calls queue rather than spawn new processes.
- */
-const MAX_CONCURRENT_SSH_PER_HOST = 4;
-
-/**
- * Per-host async semaphore. Caps in-flight SSH commands so a runaway scan on
- * one host can't exhaust the SSH transport for unrelated callers (agents,
- * terminals, git).
- */
-class HostLimiter {
-	private inFlight = 0;
-	private readonly waiters: Array<() => void> = [];
-
-	constructor(private readonly max: number) {}
-
-	async acquire(): Promise<void> {
-		if (this.inFlight < this.max) {
-			this.inFlight++;
-			return;
-		}
-		await new Promise<void>((resolve) => {
-			this.waiters.push(resolve);
-		});
-		this.inFlight++;
-	}
-
-	release(): void {
-		this.inFlight--;
-		const next = this.waiters.shift();
-		if (next) next();
-	}
-}
-
-/** Limiters keyed by stable host identifier - see {@link sshHostKey}. */
-const hostLimiters = new Map<string, HostLimiter>();
-
-/** Stable key for per-host limiting. Different users/ports on the same host get separate limiters. */
-function sshHostKey(config: SshRemoteConfig): string {
-	const user = config.username?.trim() || '';
-	return `${user}@${config.host}:${config.port}`;
-}
-
-function getHostLimiter(config: SshRemoteConfig): HostLimiter {
-	const key = sshHostKey(config);
-	let limiter = hostLimiters.get(key);
-	if (!limiter) {
-		limiter = new HostLimiter(MAX_CONCURRENT_SSH_PER_HOST);
-		hostLimiters.set(key, limiter);
-	}
-	return limiter;
-}
-
-/**
- * Test-only: reset the per-host limiter map. Avoids cross-test state leakage
- * when tests exercise the limiter behavior with custom hosts.
- */
-export function __resetHostLimitersForTest(): void {
-	hostLimiters.clear();
-}
-
-/**
  * Sleep for a specified duration with jitter.
  */
 function sleep(ms: number): Promise<void> {
@@ -255,7 +187,7 @@ async function execRemoteCommand(
 	// a recursive file scan from starving unrelated SSH consumers (agent spawn,
 	// terminal, git). Acquired once for the whole retry loop so retries don't
 	// double-count against the cap.
-	const limiter = getHostLimiter(config);
+	const limiter = getSshHostLimiter(config);
 	await limiter.acquire();
 
 	try {
@@ -620,6 +552,78 @@ export async function readFileRemote(
 }
 
 /**
+ * Most files one {@link readManyFilesRemote} command reads. All of them share
+ * one command timeout and one output buffer, so a chunk is kept to a size that
+ * fits both with room to spare for text documents.
+ */
+const REMOTE_READ_MAX_FILES_PER_COMMAND = 100;
+
+/**
+ * Read many text files from a remote host in as few commands as possible.
+ *
+ * {@link readFileRemote} runs one ssh command per file, so a folder of 70
+ * documents took 70 commands on every refresh. This passes the whole set to one
+ * `cat` loop per chunk.
+ *
+ * After each file the remote prints a line with a random marker and `cat`'s
+ * exit status, so contents come back exactly as stored (with or without a final
+ * newline) and an unreadable file fails alone. When the connection itself
+ * fails, the files left in that chunk fail with it: retrying them one by one
+ * would be the burst this exists to prevent.
+ *
+ * @param filePaths Paths to read
+ * @param sshRemote SSH remote configuration
+ * @param deps Optional dependencies for testing
+ * @returns One result per input path, in input order
+ */
+export async function readManyFilesRemote(
+	filePaths: string[],
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<string>[]> {
+	const marker = `__MAESTRO_EOF_${randomUUID()}__`;
+	// `sh -c` with the paths as arguments, because the login shell that parses
+	// this line may not be a POSIX one.
+	const script = `for f do cat "$f" 2>/dev/null; printf "\\n${marker}%s\\n" "$?"; done`;
+	const commandPrefix = `sh -c '${script}' sh `;
+	const chunks = chunkEscapedPaths(
+		filePaths.map((p) => shellEscapeRemotePath(p)),
+		Buffer.byteLength(commandPrefix, 'utf8'),
+		REMOTE_READ_MAX_FILES_PER_COMMAND
+	);
+
+	const results: RemoteFsResult<string>[] = [];
+	for (const chunk of chunks) {
+		const { stdout, stderr, exitCode } = await execRemoteCommand(
+			sshRemote,
+			commandPrefix + chunk.join(' '),
+			deps
+		);
+
+		let cursor = 0;
+		for (let i = 0; i < chunk.length; i++) {
+			const failure = `Failed to read file: ${filePaths[results.length]}`;
+			const contentEnd = stdout.indexOf(`\n${marker}`, cursor);
+			const statusStart = contentEnd + 1 + marker.length;
+			const statusEnd = contentEnd < 0 ? -1 : stdout.indexOf('\n', statusStart);
+			if (statusEnd < 0) {
+				// The command ended before it got to this file.
+				cursor = stdout.length;
+				results.push({ success: false, error: (exitCode !== 0 && stderr) || failure });
+				continue;
+			}
+			results.push(
+				stdout.slice(statusStart, statusEnd) === '0'
+					? { success: true, data: stdout.slice(cursor, contentEnd) }
+					: { success: false, error: failure }
+			);
+			cursor = statusEnd + 1;
+		}
+	}
+	return results;
+}
+
+/**
  * Read a remote binary file (image, PDF, archive, etc.) as base64 via SSH.
  *
  * {@link readFileRemote} runs `cat` and returns stdout decoded as TEXT, so any
@@ -814,7 +818,7 @@ export async function readFileRemoteAbortable(
 	const sshArgs = sshRemoteManager.buildSshArgs(sshRemote);
 	sshArgs.push(remoteCommand);
 
-	const limiter = getHostLimiter(sshRemote);
+	const limiter = getSshHostLimiter(sshRemote);
 	await limiter.acquire();
 
 	try {
@@ -1225,7 +1229,8 @@ export async function deleteRemote(
 }
 
 /**
- * Conservative cap on the byte length of a single batched `rm` command line.
+ * Conservative cap on the byte length of a single batched `rm` or `cat` command
+ * line.
  *
  * The command is executed by the remote login shell, so what actually bounds it
  * is the remote host's `ARG_MAX` (256 KB on macOS, typically 2 MB on Linux),
@@ -1233,15 +1238,19 @@ export async function deleteRemote(
  * we might land on, and still fits well over a thousand ordinary paths per
  * round trip, so the chunking never becomes the bottleneck.
  */
-const REMOTE_DELETE_COMMAND_MAX_BYTES = 32 * 1024;
+const REMOTE_BATCH_COMMAND_MAX_BYTES = 32 * 1024;
 
 /**
- * Split escaped paths into chunks whose joined command line stays under
- * `REMOTE_DELETE_COMMAND_MAX_BYTES`. A single path longer than the cap still
+ * Split escaped paths into chunks of at most `maxPaths` whose joined command
+ * line stays under `REMOTE_BATCH_COMMAND_MAX_BYTES`. A single path longer than the cap still
  * gets its own chunk rather than being dropped: the remote shell is then the
  * one to reject it, with a real error, instead of us silently skipping it.
  */
-function chunkEscapedPaths(escapedPaths: string[], prefixBytes: number): string[][] {
+function chunkEscapedPaths(
+	escapedPaths: string[],
+	prefixBytes: number,
+	maxPaths = Infinity
+): string[][] {
 	const chunks: string[][] = [];
 	let current: string[] = [];
 	let currentBytes = prefixBytes;
@@ -1249,7 +1258,8 @@ function chunkEscapedPaths(escapedPaths: string[], prefixBytes: number): string[
 	for (const escaped of escapedPaths) {
 		// +1 for the space separating this argument from the previous one.
 		const cost = Buffer.byteLength(escaped, 'utf8') + 1;
-		if (current.length > 0 && currentBytes + cost > REMOTE_DELETE_COMMAND_MAX_BYTES) {
+		const full = current.length >= maxPaths || currentBytes + cost > REMOTE_BATCH_COMMAND_MAX_BYTES;
+		if (current.length > 0 && full) {
 			chunks.push(current);
 			current = [];
 			currentBytes = prefixBytes;

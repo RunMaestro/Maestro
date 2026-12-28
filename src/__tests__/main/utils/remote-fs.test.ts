@@ -15,9 +15,10 @@ import {
 	bulkStatFileInSubdirsRemote,
 	listTreeRemote,
 	deleteManyRemote,
-	__resetHostLimitersForTest,
+	readManyFilesRemote,
 	type RemoteFsDeps,
 } from '../../../main/utils/remote-fs';
+import { __resetSshHostLimitersForTest } from '../../../main/utils/ssh-host-limiter';
 import type { SshRemoteConfig } from '../../../shared/types';
 import type { ExecResult } from '../../../main/utils/execFile';
 
@@ -1476,7 +1477,7 @@ describe('remote-fs', () => {
 	// (agent spawn, terminal, git) until cloudflared rate-limits.
 	describe('per-host SSH concurrency limit', () => {
 		beforeEach(() => {
-			__resetHostLimitersForTest();
+			__resetSshHostLimitersForTest();
 		});
 
 		/** execSsh stub whose resolution is deferred until release() is called. */
@@ -1574,6 +1575,85 @@ describe('remote-fs', () => {
 			);
 
 			expect(results.every((r) => r.status === 'rejected')).toBe(true);
+		});
+	});
+
+	describe('readManyFilesRemote', () => {
+		/** Answer a batched read the way the remote loop does, from `files`. */
+		function remoteWith(files: Record<string, string>): { deps: RemoteFsDeps; commands: string[] } {
+			const commands: string[] = [];
+			const deps: RemoteFsDeps = {
+				execSsh: vi.fn().mockImplementation(async (_cmd: string, args: string[]) => {
+					const command = args[args.length - 1];
+					commands.push(command);
+					const marker = /__MAESTRO_EOF_[0-9a-f-]+__/.exec(command)![0];
+					const paths = [...command.split("' sh ")[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
+					const stdout = paths
+						.map((p) => `${files[p] ?? ''}\n${marker}${p in files ? 0 : 1}\n`)
+						.join('');
+					return { stdout, stderr: '', exitCode: 0 } satisfies ExecResult;
+				}),
+				buildSshArgs: vi.fn().mockReturnValue(['testuser@dev.example.com']),
+			};
+			return { deps, commands };
+		}
+
+		it('reads every file in one command and returns contents exactly as stored', async () => {
+			const files = {
+				'/docs/a.md': '# A\n\n- [ ] one\n',
+				'/docs/b.md': 'no final newline',
+				'/docs/empty.md': '',
+			};
+			const { deps, commands } = remoteWith(files);
+
+			const results = await readManyFilesRemote(Object.keys(files), baseConfig, deps);
+
+			expect(commands).toHaveLength(1);
+			expect(results).toEqual(Object.values(files).map((data) => ({ success: true, data })));
+		});
+
+		it('fails only the file that cannot be read', async () => {
+			const { deps } = remoteWith({ '/docs/a.md': 'a', '/docs/c.md': 'c' });
+
+			const results = await readManyFilesRemote(
+				['/docs/a.md', '/docs/gone.md', '/docs/c.md'],
+				baseConfig,
+				deps
+			);
+
+			expect(results).toEqual([
+				{ success: true, data: 'a' },
+				{ success: false, error: 'Failed to read file: /docs/gone.md' },
+				{ success: true, data: 'c' },
+			]);
+		});
+
+		it('splits a large set into chunks and keeps input order', async () => {
+			const files = Object.fromEntries(
+				Array.from({ length: 250 }, (_, i) => [`/docs/${i}.md`, `doc ${i}`])
+			);
+			const { deps, commands } = remoteWith(files);
+
+			const results = await readManyFilesRemote(Object.keys(files), baseConfig, deps);
+
+			expect(commands).toHaveLength(3);
+			expect(results.map((r) => r.data)).toEqual(Object.values(files));
+		});
+
+		it('fails the whole chunk on a lost connection without retrying file by file', async () => {
+			const deps = createMockDeps({ stdout: '', stderr: 'Host key failed', exitCode: 255 });
+
+			const results = await readManyFilesRemote(['/a.md', '/b.md'], baseConfig, deps);
+
+			expect(deps.execSsh).toHaveBeenCalledTimes(1);
+			expect(results.map((r) => r.success)).toEqual([false, false]);
+			expect(results[0].error).toContain('Host key failed');
+		});
+
+		it('sends no command for an empty list', async () => {
+			const { deps, commands } = remoteWith({});
+			expect(await readManyFilesRemote([], baseConfig, deps)).toEqual([]);
+			expect(commands).toHaveLength(0);
 		});
 	});
 
