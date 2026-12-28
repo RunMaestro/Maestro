@@ -26,6 +26,10 @@ import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
 import { getTerminalSessionId } from '../../utils/terminalTabHelpers';
 import { gitService } from '../../services/git';
+import {
+	requestQuickAgentAutoNaming,
+	type QuickWorkspaceAutoNameOptions,
+} from '../../services/quickAgentAutoNaming';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
 import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -97,7 +101,9 @@ export interface UseSessionCrudReturn {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** Optional initial prompt dispatched immediately after the agent is created. */
-		initialPrompt?: string
+		initialPrompt?: string,
+		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+		quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -197,7 +203,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
 			cyberAccessProgram?: CodexCyberAccessProgram,
 			/** Optional initial prompt dispatched immediately after the agent is created. */
-			initialPrompt?: string
+			initialPrompt?: string,
+			/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+			quickWorkspaceAutoName?: QuickWorkspaceAutoNameOptions
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -386,6 +394,26 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					}, 60);
 				} else {
 					setTimeout(() => inputRef.current?.focus(), 50);
+				}
+
+				// Fire-and-forget background AI naming & safe folder rename so the
+				// agent starts running immediately without blocking the modal.
+				if (
+					!isRemoteSession &&
+					trimmedInitialPrompt &&
+					quickWorkspaceAutoName &&
+					(quickWorkspaceAutoName.autoName || quickWorkspaceAutoName.autoFolder)
+				) {
+					requestQuickAgentAutoNaming({
+						sessionId: newId,
+						initialName: name,
+						initialWorkingDir: workingDir,
+						prompt: trimmedInitialPrompt,
+						agentType: agentId,
+						baseWorkingFolder: quickWorkspaceAutoName.baseWorkingFolder,
+						autoName: quickWorkspaceAutoName.autoName,
+						autoFolder: quickWorkspaceAutoName.autoFolder,
+					});
 				}
 			} catch (error) {
 				logger.error('Failed to create session:', undefined, error);

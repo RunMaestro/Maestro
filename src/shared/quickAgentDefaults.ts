@@ -163,6 +163,48 @@ export interface AgentWorkspaceSuggestionResult {
 	source: 'ai' | 'fallback';
 }
 
+export interface ExistingWorkspaceMatchRequest {
+	prompt: string;
+	baseWorkingFolder: string;
+	existingSessions: Array<{ name: string; cwd?: string }>;
+}
+
+/**
+ * Synchronously match a prompt against known local folder paths in <1ms.
+ * Normalizes folder basenames (e.g. `corva-web-frontend` -> `corva web frontend`)
+ * and checks for whole-word matches in the prompt, preferring the longest match.
+ */
+export function matchExistingFolderFromPrompt(
+	prompt: string,
+	candidateFolders: readonly string[]
+): string | null {
+	const normalizedPrompt = ` ${prompt
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim()} `;
+	if (normalizedPrompt.trim().length < 3) return null;
+
+	let bestPath: string | null = null;
+	let bestLen = 0;
+
+	for (const folderPath of candidateFolders) {
+		const trimmed = folderPath.replace(/[/\\]+$/, '');
+		const basename = trimmed.split(/[/\\]/).pop() ?? '';
+		const normalizedBase = basename
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
+		// Skip tiny/generic names (e.g. "app", "src", "api", "ui") to avoid false positives.
+		if (normalizedBase.length < 4) continue;
+		if (normalizedPrompt.includes(` ${normalizedBase} `) && normalizedBase.length > bestLen) {
+			bestLen = normalizedBase.length;
+			bestPath = folderPath;
+		}
+	}
+
+	return bestPath;
+}
+
 const MAX_AI_NAME_CHARS = 48;
 
 /**

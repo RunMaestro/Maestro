@@ -47,9 +47,11 @@ import { truncateAtWordBoundary } from '../../../shared/formatters';
 import {
 	buildWorkspaceSuggestionPrompt,
 	deriveQuickAgentDefaults,
+	matchExistingFolderFromPrompt,
 	parseAgentWorkspaceSuggestion,
 	type AgentWorkspaceSuggestionRequest,
 	type AgentWorkspaceSuggestionResult,
+	type ExistingWorkspaceMatchRequest,
 } from '../../../shared/quickAgentDefaults';
 import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
@@ -683,6 +685,34 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 		)
 	);
 
+	// Fast (~1ms, no AI spawn) local matcher that checks if the user's prompt
+	// directly names an existing folder in the base working directory, session
+	// roots, or common developer roots so the agent can start immediately inside it.
+	ipcMain.handle(
+		'tabNaming:matchExistingWorkspace',
+		withIpcErrorLogging(
+			handlerOpts('matchExistingWorkspace'),
+			async (config: ExistingWorkspaceMatchRequest): Promise<string | null> => {
+				const trimmedPrompt = (config.prompt ?? '').trim();
+				if (!trimmedPrompt) return null;
+				const homeDir = os.homedir();
+				const expandLocalTilde = (raw: string): string => {
+					const trimmed = raw.trim();
+					if (trimmed === '~') return homeDir;
+					if (trimmed.startsWith('~/')) return path.join(homeDir, trimmed.slice(2));
+					return trimmed;
+				};
+				const expandedBaseDir = expandLocalTilde(config.baseWorkingFolder || '~/Maestro');
+				const candidateFolders = collectCandidateWorkspaceFolders(
+					expandedBaseDir,
+					config.existingSessions,
+					homeDir
+				);
+				return matchExistingFolderFromPrompt(trimmedPrompt, candidateFolders);
+			}
+		)
+	);
+
 	// Suggest a clean agent name and working directory (matching existing local
 	// project folders when relevant, or generating a concise slug inside the
 	// user's base working folder) using a fast ephemeral AI turn.
@@ -869,11 +899,23 @@ export function registerTabNamingHandlers(deps: TabNamingHandlerDependencies): v
 							const onData = (dataSessionId: string, data: string) => {
 								if (dataSessionId !== sessionId) return;
 								output += data;
+								if (!resolved && output.trim()) {
+									const early = tryParse();
+									if (early) {
+										resolveWith(early);
+									}
+								}
 							};
 
 							const onRawStdout = (dataSessionId: string, data: string) => {
 								if (dataSessionId !== sessionId) return;
 								rawOutput += data;
+								if (!resolved && rawOutput.trim()) {
+									const early = tryParse();
+									if (early) {
+										resolveWith(early);
+									}
+								}
 							};
 
 							const onExit = (exitSessionId: string, code?: number) => {

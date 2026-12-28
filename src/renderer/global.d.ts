@@ -4605,6 +4605,9 @@ interface MaestroAPI {
 			maestroPMode?: 'interactive' | 'dynamic';
 			maestroPPath?: string;
 		}) => Promise<string | null>;
+		matchExistingWorkspace: (
+			config: import('../shared/quickAgentDefaults').ExistingWorkspaceMatchRequest
+		) => Promise<string | null>;
 		suggestAgentWorkspace: (
 			config: import('../shared/quickAgentDefaults').AgentWorkspaceSuggestionRequest
 		) => Promise<import('../shared/quickAgentDefaults').AgentWorkspaceSuggestionResult>;

@@ -79,8 +79,6 @@ export function NewInstanceModal({
 	const [refreshingAgent, setRefreshingAgent] = useState<string | null>(null);
 	const [installingAgent, setInstallingAgent] = useState<string | null>(null);
 	const [installError, setInstallError] = useState<string | null>(null);
-	const [isResolvingWorkspace, setIsResolvingWorkspace] = useState(false);
-	const resolvingWorkspaceRef = useRef(false);
 	const [debugInfo, setDebugInfo] = useState<AgentDebugInfo | null>(null);
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [customAgentPaths, setCustomAgentPaths] = useState<Record<string, string>>({});
@@ -637,8 +635,7 @@ export function NewInstanceModal({
 	);
 
 	const handleCreate = React.useCallback(async () => {
-		if (resolvingWorkspaceRef.current) return;
-		let name = effectiveInstanceName;
+		const name = effectiveInstanceName;
 		if (!name) return; // Name is required
 
 		const sshConfig = agentSshRemoteConfigs[selectedAgent] || agentSshRemoteConfigs['_pending_'];
@@ -654,36 +651,30 @@ export function NewInstanceModal({
 			: expandTilde(effectiveRawWorkingDir);
 
 		const trimmedInitialPrompt = initialPrompt.trim();
-		const shouldAskAiForWorkspace =
+		let matchedExistingLocalDir = false;
+
+		// Instant (~1ms, no AI spawn) local check: if the prompt directly names an
+		// existing folder in the user's working folder / session roots / dev roots,
+		// land straight inside that folder immediately before starting the query.
+		if (
 			!sourceSession &&
 			!sshRemoteId &&
 			trimmedInitialPrompt.length > 0 &&
-			(!instanceName.trim() || !workingDir.trim()) &&
-			typeof window.maestro.tabNaming?.suggestAgentWorkspace === 'function';
-
-		if (shouldAskAiForWorkspace) {
-			resolvingWorkspaceRef.current = true;
-			setIsResolvingWorkspace(true);
+			!workingDir.trim() &&
+			typeof window.maestro.tabNaming?.matchExistingWorkspace === 'function'
+		) {
 			try {
-				const suggestion = await window.maestro.tabNaming.suggestAgentWorkspace({
+				const matched = await window.maestro.tabNaming.matchExistingWorkspace({
 					prompt: trimmedInitialPrompt,
-					agentType: selectedAgent,
 					baseWorkingFolder: defaultWorkingFolder,
 					existingSessions: existingSessions.map((s) => ({ name: s.name, cwd: s.cwd })),
 				});
-				if (suggestion) {
-					if (!instanceName.trim() && suggestion.name?.trim()) {
-						name = suggestion.name.trim();
-					}
-					if (!workingDir.trim() && suggestion.workingDir?.trim()) {
-						effectiveWorkingDir = expandTilde(suggestion.workingDir.trim());
-					}
+				if (matched) {
+					effectiveWorkingDir = matched;
+					matchedExistingLocalDir = true;
 				}
-			} catch (error) {
-				logger.warn('AI workspace suggestion failed; using local defaults', undefined, error);
-			} finally {
-				resolvingWorkspaceRef.current = false;
-				setIsResolvingWorkspace(false);
+			} catch {
+				// Non-fatal: continue with the auto-created folder path.
 			}
 		}
 
@@ -771,6 +762,18 @@ export function NewInstanceModal({
 			setLastUsedAgentModel(selectedAgent, agentCustomModel);
 		}
 
+		const quickAutoNameOpts =
+			!sourceSession &&
+			!sshRemoteId &&
+			trimmedInitialPrompt &&
+			(!instanceName.trim() || (!workingDir.trim() && !matchedExistingLocalDir))
+				? {
+						baseWorkingFolder: defaultWorkingFolder,
+						autoName: !instanceName.trim(),
+						autoFolder: !workingDir.trim() && !matchedExistingLocalDir,
+					}
+				: undefined;
+
 		if (trimmedInitialPrompt) {
 			onCreate(
 				selectedAgent,
@@ -795,7 +798,8 @@ export function NewInstanceModal({
 				normalizeAdditionalDirectories(additionalDirectories, homeDir),
 				codexAutoResetByAgent[selectedAgent] ?? false,
 				cyberAccessProgramByAgent[selectedAgent] || undefined,
-				trimmedInitialPrompt
+				trimmedInitialPrompt,
+				quickAutoNameOpts
 			);
 		} else {
 			onCreate(
@@ -1209,14 +1213,8 @@ export function NewInstanceModal({
 					theme={theme}
 					onCancel={onClose}
 					onConfirm={handleCreate}
-					confirmLabel={
-						isResolvingWorkspace
-							? 'Naming workspace...'
-							: initialPrompt.trim()
-								? 'Start Agent'
-								: 'Create Agent'
-					}
-					confirmDisabled={!isFormValid || isResolvingWorkspace}
+					confirmLabel={initialPrompt.trim() ? 'Start Agent' : 'Create Agent'}
+					confirmDisabled={!isFormValid}
 				/>
 			}
 		>

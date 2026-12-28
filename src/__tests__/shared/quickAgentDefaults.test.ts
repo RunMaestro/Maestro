@@ -4,6 +4,7 @@ import {
 	buildWorkspaceSuggestionPrompt,
 	deriveAgentNameFromPrompt,
 	deriveQuickAgentDefaults,
+	matchExistingFolderFromPrompt,
 	parseAgentWorkspaceSuggestion,
 	slugifyAgentFolder,
 } from '../../shared/quickAgentDefaults';
@@ -131,6 +132,23 @@ describe('quickAgentDefaults', () => {
 			expect(prompt).toContain('/Users/alice/dev/corva-web-frontend');
 			expect(prompt).toContain('/Users/alice/Maestro');
 			expect(prompt).toContain('In Corva Web Frontend create a test');
+		});
+	});
+
+	describe('matchExistingFolderFromPrompt', () => {
+		it('synchronously matches an existing folder mentioned in the prompt', () => {
+			const match = matchExistingFolderFromPrompt(
+				'In Corva Web Frontend create a test PR that uses auto-ship',
+				['/Users/alice/dev/api', '/Users/alice/dev/corva-web-frontend', '/Users/alice/Maestro/test']
+			);
+			expect(match).toBe('/Users/alice/dev/corva-web-frontend');
+		});
+
+		it('returns null when no candidate folder matches', () => {
+			const match = matchExistingFolderFromPrompt('Build a brand new budget tracker', [
+				'/Users/alice/dev/corva-web-frontend',
+			]);
+			expect(match).toBeNull();
 		});
 	});
 });

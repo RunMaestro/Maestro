@@ -65,7 +65,9 @@ export interface NewInstanceModalProps {
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
 		/** Optional initial prompt dispatched immediately after the agent is created. */
-		initialPrompt?: string
+		initialPrompt?: string,
+		/** Optional background AI workspace naming/folder-rename instructions for quick start. */
+		quickWorkspaceAutoName?: import('../../services/quickAgentAutoNaming').QuickWorkspaceAutoNameOptions
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];

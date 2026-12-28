@@ -118,16 +118,11 @@ describe('NewInstanceModal Quick Start mode', () => {
 		expect(onClose).toHaveBeenCalled();
 	});
 
-	it('uses AI workspace suggestion for name and folder when suggestAgentWorkspace is available', async () => {
-		const suggestMock = vi.fn().mockResolvedValue({
-			name: 'Corva Web Frontend Test',
-			workingDir: '/Users/testuser/dev/corva-web-frontend',
-			matchedExisting: true,
-			source: 'ai',
-		});
+	it('matches an existing local project folder immediately and requests non-blocking AI naming', async () => {
+		const matchMock = vi.fn().mockResolvedValue('/Users/testuser/dev/corva-web-frontend');
 		(window.maestro as any).tabNaming = {
 			...(window.maestro as any).tabNaming,
-			suggestAgentWorkspace: suggestMock,
+			matchExistingWorkspace: matchMock,
 		};
 
 		try {
@@ -153,19 +148,24 @@ describe('NewInstanceModal Quick Start mode', () => {
 				fireEvent.click(screen.getByText('Start Agent'));
 			});
 
-			expect(suggestMock).toHaveBeenCalledWith({
+			expect(matchMock).toHaveBeenCalledWith({
 				prompt: 'In Corva Web Frontend create a test for the dashboard',
-				agentType: 'codex',
 				baseWorkingFolder: '~/Maestro',
 				existingSessions: [],
 			});
 			expect(onCreate).toHaveBeenCalledTimes(1);
 			const args = onCreate.mock.calls[0];
 			expect(args[1]).toBe('/Users/testuser/dev/corva-web-frontend');
-			expect(args[2]).toBe('Corva Web Frontend Test');
 			expect(args[22]).toBe('In Corva Web Frontend create a test for the dashboard');
+			// Folder matched immediately -> only agent name needs background AI refinement.
+			expect(args[23]).toEqual({
+				baseWorkingFolder: '~/Maestro',
+				autoName: true,
+				autoFolder: false,
+			});
+			expect(onClose).toHaveBeenCalled();
 		} finally {
-			delete (window.maestro as any).tabNaming.suggestAgentWorkspace;
+			delete (window.maestro as any).tabNaming.matchExistingWorkspace;
 		}
 	});
 
