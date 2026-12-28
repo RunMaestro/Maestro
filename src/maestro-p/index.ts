@@ -77,6 +77,7 @@ import {
 } from './timeout-report';
 import { PROMPT_TAB_SPACES, TuiDriver } from './tui-driver';
 import { OpenToolCalls, skipsPermissionPrompts, withPermissionBypass } from './open-tool-calls';
+import { withReadOnlyRefusals } from './read-only-dialogs';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
 	addToCostState,
@@ -376,7 +377,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	const driver = new TuiDriver({
 		binPath,
-		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
+		args: withReadOnlyRefusals(withEnvApiKeyHelper(passThroughArgs, childEnv), cwd),
 		cwd,
 		env: childEnv,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
