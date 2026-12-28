@@ -217,8 +217,8 @@ export interface UseInlineWizardReturn {
 	 * Every tab currently running the inline wizard, keyed by tab id, carrying the
 	 * agent that owns it and whether it's in the Auto Run doc generation phase.
 	 *
-	 * This is the authoritative record of wizard activity - `AITab.wizardState` is a
-	 * render mirror kept only for the active tab. Consumers that show an indicator
+	 * This is the authoritative record of the wizards THIS renderer runs - `AITab.wizardState`
+	 * is the drawn copy of it, and on the web interface also of the desktop's. Consumers that show an indicator
 	 * against an AGENT must roll this up through `rollUpWizardActivityToSessions()`
 	 * so the indicator can only light for a tab that's actually open.
 	 */
@@ -282,12 +282,12 @@ export interface UseInlineWizardReturn {
 	setExistingDocuments: (docs: ExistingDocument[]) => void;
 	/** Set error message */
 	setError: (error: string | null) => void;
-	/** Clear the current error */
-	clearError: () => void;
+	/** Clear the error of the specified (or active) tab */
+	clearError: (explicitTabId?: string) => void;
 	/**
 	 * Retry sending the last user message that failed.
 	 */
-	retryLastMessage: (callbacks?: ConversationCallbacks) => Promise<void>;
+	retryLastMessage: (callbacks?: ConversationCallbacks, explicitTabId?: string) => Promise<void>;
 	/** Add an assistant response to the conversation */
 	addAssistantMessage: (content: string, confidence?: number, ready?: boolean) => void;
 	/** Clear conversation history */

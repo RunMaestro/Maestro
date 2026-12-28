@@ -19,7 +19,7 @@ import {
 import { getExtensionColor } from '../utils/extensionColors';
 import { aiTabRowStatus, getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { useWizardActiveTabs } from '../contexts/InlineWizardContext';
-import { isWizardTab } from '../utils/wizardActivity';
+import { wizardActivityOf } from '../utils/wizardActivity';
 import { WizardIndicator } from './SessionList/WizardIndicator';
 import { getBrowserTabLabel } from '../utils/browserTabPersistence';
 import { logger } from '../utils/logger';
@@ -358,8 +358,8 @@ export function TabSwitcherModal({
 
 	// A tab running `/wizard` looks like any other row here, and its wizard is the one
 	// thing about it the user can't see from the tab strip once the strip overflows.
-	// Read the live map rather than `tab.wizardState`, which is only mirrored onto the
-	// active tab and so is missing on exactly the background tabs this modal exists to find.
+	// Read the live map rather than `tab.wizardState`, which can be stale on exactly the
+	// background tabs this modal exists to find.
 	const wizardActiveTabs = useWizardActiveTabs();
 	// Phone: a full-screen list of open tabs, and nothing else. No mode pills (the
 	// named-session views are a keyboard workflow), no shortcut hints, no per-tab
@@ -613,7 +613,7 @@ export function TabSwitcherModal({
 				// you left running otherwise returns every tab that merely mentions one.
 				searchableId = [
 					item.tab.agentSessionId,
-					isWizardTab(wizardActiveTabs, item.tab.id) && 'wizard',
+					wizardActivityOf(wizardActiveTabs, item.tab) && 'wizard',
 				]
 					.filter(Boolean)
 					.join(' ');
@@ -893,7 +893,7 @@ export function TabSwitcherModal({
 							const uuidPill = getUuidPill(tab.agentSessionId);
 							const contextPct = getContextPercentage(tab, agentId as ToolType);
 							const cost = tab.usageStats?.totalCostUsd || 0;
-							const wizardActivity = wizardActiveTabs.get(tab.id);
+							const wizardActivity = wizardActivityOf(wizardActiveTabs, tab);
 							const lastActivity = getTabLastActivity(tab);
 
 							return (

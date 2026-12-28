@@ -45,6 +45,7 @@ import {
 	getRepairedUnifiedTabOrder,
 	getValidTabSelection,
 } from '../../utils/tabHelpers';
+import { ownWizardState } from '../../utils/wizardMirror';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
@@ -1464,7 +1465,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							const recoveredTabs = [
 								...merged.aiTabs,
 								...current.aiTabs.filter(
-									(tab) => tab.wizardState?.isActive && !hostTabs.has(tab.id)
+									(tab) => ownWizardState(tab)?.isActive && !hostTabs.has(tab.id)
 								),
 							];
 							// The host owns the shared strip. Keep a local editor with unsaved work
@@ -1540,7 +1541,8 @@ export function useSessionRestoration(): SessionRestorationReturn {
 												logs: host.deferredContent?.tabIds.includes(tab.id)
 													? previous.logs
 													: (hostTabs.get(tab.id)?.logs ?? previous.logs),
-												wizardState: previous.wizardState,
+												// A wizard run here is live; a mirrored one is the host's to say.
+												wizardState: ownWizardState(previous) ?? tab.wizardState,
 												scrollTop: previous.scrollTop,
 											}
 										: { ...tab, inputValue: '', stagedImages: [] };

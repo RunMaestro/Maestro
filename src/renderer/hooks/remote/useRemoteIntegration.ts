@@ -36,6 +36,7 @@ import {
 	syncAgentStateToTabs,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
+import { ownWizardState } from '../../utils/wizardMirror';
 import { logger } from '../../utils/logger';
 import {
 	buildQueuedMessageItem,
@@ -1042,7 +1043,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						});
 						const hostTabIds = new Set(remoteTabs.map((tab) => tab.id));
 						aiTabs.push(
-							...s.aiTabs.filter((tab) => tab.wizardState?.isActive && !hostTabIds.has(tab.id))
+							...s.aiTabs.filter((tab) => ownWizardState(tab)?.isActive && !hostTabIds.has(tab.id))
 						);
 						const pendingTabIds = aiTabs
 							.filter((tab) => deferredTabIds.has(tab.id))

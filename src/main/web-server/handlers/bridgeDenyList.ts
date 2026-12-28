@@ -123,7 +123,7 @@ const METHODS: Record<string, string> = {
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
 	// runs (takeOrphanedAutoRuns, abandonAutoRunReclaim) stays desktop-owned.
-	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab startAutoRun',
+	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun controlWizard getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab startAutoRun',
 	windows: 'getForSession getState list',
 	// floatingWidgets:* is absent on purpose: the browser build never opens widget windows.
 };

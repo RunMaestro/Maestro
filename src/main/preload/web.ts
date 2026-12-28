@@ -17,6 +17,7 @@ import type {
 import type { BatchRunConfig } from '../../shared/types';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 
 /**
  * Auto Run state for broadcasting (canonical shape in shared/autoRunBroadcast.ts)
@@ -54,6 +55,14 @@ export function createWebApi() {
 			) as Promise<AutoRunRemoteResult>,
 		controlAutoRun: (sessionId: string, control: AutoRunRemoteControl) =>
 			ipcRenderer.invoke('web:controlAutoRun', sessionId, control) as Promise<AutoRunRemoteResult>,
+		/** Act on an inline wizard that runs in the desktop window owning `sessionId`. */
+		controlWizard: (sessionId: string, tabId: string, action: WizardRemoteAction) =>
+			ipcRenderer.invoke(
+				'web:controlWizard',
+				sessionId,
+				tabId,
+				action
+			) as Promise<WizardRemoteResult>,
 		/** Private host readiness probe; never exposed through the remote bridge. */
 		onLiteReady: (getReady: () => boolean) =>
 			subscribeIpc('remote:liteReady', (responseChannel: string) => {

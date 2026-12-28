@@ -939,7 +939,9 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   `director-notes history`. This includes the New Agent Wizard conversation's
   own controls (attaching files or images to a message, and picking the
   planning model for the rest of the run, #2346): with no CLI surface that
-  drives the wizard at all, there is nothing for those to hang off.
+  drives the wizard at all, there is nothing for those to hang off. The web
+  interface can drive a desktop's inline wizard (`web:controlWizard`); a CLI verb
+  could reach the same `requestControlWizard()`.
 - **Expand a diagram or image to the pan/zoom viewer.** The viewer opens on
   an element already rendered in a transcript or document
   (`openZoomViewer(element)`), and a transcript element has no address the

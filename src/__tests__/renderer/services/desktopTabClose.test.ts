@@ -229,6 +229,26 @@ describe('desktop conversation lifecycle', () => {
 		expect(getSession().unifiedClosedTabHistory).toEqual([]);
 	});
 
+	it('ends a mirrored wizard on the desktop, and only once the desktop closed its tab', async () => {
+		const controlWizard = vi.fn().mockResolvedValue({ success: true });
+		window.maestro.web.controlWizard = controlWizard;
+		setupSession({
+			id: 'session-1',
+			aiTabs: [
+				createMockAITab({ id: 'wiz', wizardState: { isActive: true, mirrored: true } as any }),
+				createMockAITab({ id: 'other' }),
+			],
+		});
+		const endWizard = vi.fn();
+		window.maestro.web.requestCloseTab = vi.fn().mockResolvedValue(false);
+		await requestDesktopTabClose('session-1', 'wiz', endWizard);
+		expect(controlWizard).not.toHaveBeenCalled();
+		window.maestro.web.requestCloseTab = vi.fn().mockResolvedValue(true);
+		await requestDesktopTabClose('session-1', 'wiz', endWizard);
+		expect(controlWizard).toHaveBeenCalledWith('session-1', 'wiz', { action: 'exit' });
+		expect(endWizard).not.toHaveBeenCalled();
+	});
+
 	it("mirrors a closed tab's pins onto its origin record, and skips a tab with none", async () => {
 		const pin = {
 			id: 'pin-1',

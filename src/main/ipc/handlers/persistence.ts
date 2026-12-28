@@ -1720,6 +1720,7 @@ export function registerPersistenceHandlers(
 			const isFederationPeer =
 				isBridgeInvokeEvent(event) &&
 				(event as { federationPeer?: unknown }).federationPeer === true;
+			const drawsWizards = !isFederationPeer && !isCliBridgeInvokeEvent(event);
 			const visible = isFederationPeer
 				? stored.filter((s) => !readLiftedTo(s.liftedTo))
 				: isCliBridgeInvokeEvent(event)
@@ -1792,7 +1793,10 @@ export function registerPersistenceHandlers(
 				for (const tab of session.aiTabs ?? []) storedTabs.set(tab.id, tab);
 				const inventory: Array<
 					Record<string, unknown> & { id: string; clearRuntimeFields?: string[] }
-				> = live.tabInventory ?? session.aiTabs ?? [];
+				> = (live.tabInventory ?? session.aiTabs ?? []).filter(
+					// Only the web interface draws an unfinished wizard; a peer or the CLI cannot act on one.
+					(tab: { wizardState?: unknown }) => drawsWizards || !tab.wizardState
+				);
 				const aiTabs = inventory.map(({ clearRuntimeFields, ...tab }) => {
 					const current: Record<string, unknown> = {
 						...storedTabs.get(tab.id),

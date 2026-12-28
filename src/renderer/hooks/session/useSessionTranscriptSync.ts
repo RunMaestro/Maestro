@@ -17,6 +17,12 @@ import {
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { getRepairedUnifiedTabOrder, settleAgentStateFromTabs } from '../../utils/tabHelpers';
 import { getBaseSessionId } from '../../utils/sessionIdParser';
+import {
+	applyWizardMirrorPatch,
+	buildWizardMirrorPatch,
+	isStreamingWizardPatch,
+	tabMetadataOf,
+} from '../../utils/wizardMirror';
 import type { PendingPermissionSnapshot } from '../../../shared/pendingPermissions';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import {
@@ -191,7 +197,9 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				await whenSessionsLoaded();
 				if (disposed || generation !== useSessionStore.getState().sessionReconciliationGeneration)
 					return;
-				updateSessionWith(patch.sessionId, (session) => {
+				updateSessionWith(patch.sessionId, (stored) => {
+					// Only a web client mirrors a wizard: another desktop window never draws this agent.
+					const session = isWebDesktop() ? applyWizardMirrorPatch(stored, patch) : stored;
 					if (patch.tabId) {
 						return {
 							...session,
@@ -382,28 +390,18 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				snapshot: true,
 				...(metadataOnly &&
 					!tabId && {
-						tabInventory: session.aiTabs
-							.filter((tab) => !tab.wizardState?.isActive)
-							.map((tab) => ({
-								id: tab.id,
-								agentSessionId: tab.agentSessionId,
-								name: tab.name,
-								starred: tab.starred,
-								createdAt: tab.createdAt,
-								state: tab.state,
-								hidden: tab.hidden,
-								readOnlyMode: tab.readOnlyMode,
-								permissionMode: tab.permissionMode,
-								saveToHistory: tab.saveToHistory,
-								showThinking: tab.showThinking,
-								customModel: tab.customModel,
-								customEffort: tab.customEffort,
-								cyberAccessProgram: tab.cyberAccessProgram,
-								...runtimeOf(tab),
-								clearRuntimeFields: fieldsFor(tab).filter(
-									(key) => Reflect.get(tab, key) === undefined
-								),
-							})),
+						tabInventory: session.aiTabs.map((tab) => ({
+							...tabMetadataOf(tab),
+							agentSessionId: tab.agentSessionId,
+							state: tab.state,
+							...runtimeOf(tab),
+							...(tab.wizardState && {
+								wizardState: { ...tab.wizardState, mirrored: true },
+							}),
+							clearRuntimeFields: fieldsFor(tab).filter(
+								(key) => Reflect.get(tab, key) === undefined
+							),
+						})),
 					}),
 				...(runtime && {
 					runtime,
@@ -444,7 +442,10 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 						(row as unknown as Record<string, unknown>)[field] !==
 						(previous as unknown as Record<string, unknown> | undefined)?.[field]
 				);
-			if (logs === previousLogs && !runtimeChanged && !forceBinding) return;
+			const wizard = tabId
+				? buildWizardMirrorPatch(row as AITab, previous as AITab | undefined)
+				: undefined;
+			if (logs === previousLogs && !runtimeChanged && !wizard && !forceBinding) return;
 			const previousById = new Map(previousLogs.map((log) => [log.id, log]));
 			const ids = new Set(logs.map((log) => log.id));
 			const patch: SessionTranscriptPatch<LogEntry> = {
@@ -471,6 +472,7 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 					runtime,
 					clearRuntimeFields: fieldsFor(row).filter((key) => !(key in runtime)),
 				}),
+				...(wizard && { wizard }),
 			};
 			if (patch.observation) sequences.set(tabId!, patch.observation.sequence);
 			const ack = api.publishTranscript(patch);
@@ -518,7 +520,10 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 						(row as unknown as Record<string, unknown>)[runtimeField] !==
 						(previous as unknown as Record<string, unknown> | undefined)?.[runtimeField]
 				);
-			if (logs === previousLogs && !runtimeChanged && !forceBinding) return;
+			const wizard = tabId
+				? buildWizardMirrorPatch(row as AITab, previous as AITab | undefined)
+				: undefined;
+			if (logs === previousLogs && !runtimeChanged && !wizard && !forceBinding) return;
 			// Flush immediately on initial snapshots, provider bindings, and user-row boundaries.
 			// Flush any prior coalesced streaming patch first so user-row boundaries land cleanly,
 			// and reset the streaming throttle window so the new turn's first output ships promptly.
@@ -528,8 +533,12 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				publishNow(session, row, previous, field, tabId, undefined, false, forceBinding);
 				return;
 			}
-			// Flush immediately on discrete lifecycle/runtime transitions (idle/busy, session ID, etc.).
-			if (hasImmediateRuntimeTransition(row, previous)) {
+			// Flush immediately on discrete lifecycle/runtime transitions (idle/busy, session ID, etc.),
+			// and on every wizard step that is not streamed text.
+			if (
+				hasImmediateRuntimeTransition(row, previous) ||
+				(wizard && !isStreamingWizardPatch(wizard))
+			) {
 				const existing = pendingPublishes.get(key);
 				if (existing) {
 					clearTimeout(existing.timer);

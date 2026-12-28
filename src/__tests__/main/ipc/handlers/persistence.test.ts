@@ -6703,6 +6703,42 @@ describe('persistence IPC handlers', () => {
 			).toThrow('Only the owning host renderer');
 		});
 
+		it('sends an unfinished wizard tab to the web interface, and not to the CLI or a peer', async () => {
+			mockSessionsStore.get.mockReturnValue([stored, { ...stored, id: 'second' }]);
+			const win = makeWindow(1, (channel: string, payload: any) => {
+				if (channel !== 'sessions:transcriptBatchRequest') return;
+				void invokeWith(
+					'sessions:transcriptBatchResponse',
+					{ sender: win.webContents },
+					payload.requestId,
+					payload.sessionIds.map((sessionId: string) => ({
+						sessionId,
+						field: 'shellLogs',
+						upserts: [],
+						removedIds: [],
+						orderIds: [],
+						snapshot: true,
+						tabInventory: [
+							{ id: 't1' },
+							{ id: 'wiz', wizardState: { isActive: true, mirrored: true } },
+						],
+					}))
+				);
+			});
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
+			try {
+				const tabsFor = async (caller: object) => {
+					const reply = await invokeWith('sessions:getBootstrap', { type: 'bridge', ...caller });
+					return (reply as any[])[0].aiTabs.map((tab: { id: string }) => tab.id);
+				};
+				expect(await tabsFor({})).toEqual(['t1', 'wiz']);
+				expect(await tabsFor({ cli: true })).toEqual(['t1']);
+				expect(await tabsFor({ cli: true, federationPeer: true })).toEqual(['t1']);
+			} finally {
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
 		it('sends metadata first and reads one conversation on demand', async () => {
 			mockSessionsStore.get.mockReturnValue([stored]);
 			const [thin] = (await invoke('sessions:getBootstrap')) as any[];

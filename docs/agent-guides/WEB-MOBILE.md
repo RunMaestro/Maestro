@@ -269,8 +269,8 @@ These rules keep the clients in sync:
   without host drafts, attachments or transcript payloads. Missing owners mark
   cached inventory unavailable; authoritative recovery then retains the current
   workflow and waits rather than interpreting stale absence as deletion. Active
-  client-only wizard tabs survive reconciliation and subsequent queued tab
-  inventories. Canonical AI and shell rows replace pre-outage rows, including
+  wizard tabs that this browser runs itself survive reconciliation and subsequent
+  queued tab inventories; a mirrored one follows the desktop's inventory. Canonical AI and shell rows replace pre-outage rows, including
   same-ID completions and host removals.
 - **Slow-client output is bounded per connection.** Live broadcasts, replay,
   snapshots, control frames, and bridge replies share an 8 MiB pending-output
@@ -330,6 +330,14 @@ These rules keep the clients in sync:
   refuses remote consumption: queued work must survive the client disconnecting.
   Auto Run starts and controls route through `web:startAutoRun` /
   `web:controlAutoRun` to the owning renderer, not a second client-side loop.
+- **A desktop wizard is mirrored, and driven through the desktop.** An inline
+  wizard lives in the renderer that started it and never reaches the session
+  store. The desktop publishes `AITab.wizardState` on the transcript channel
+  (`SessionTranscriptPatch.wizard`) and in the tab inventory; a browser keeps it
+  with `mirrored: true` (`src/renderer/utils/wizardMirror.ts`). Every action on a
+  mirrored tab goes through `web:controlWizard` to the owning window. A browser's
+  save never adds or removes that tab's stored row. The reverse does not exist: a
+  wizard started in a browser runs in that browser only.
 - **A tab the browser creates is minted by the DESKTOP, and the browser draws it
   from the answer.** `createNewAITab` (`src/renderer/hooks/tabs/internal/useAITabHandlers.ts`)
   calls `window.maestro.web.requestNewTab` rather than `createTab`, because the
@@ -785,6 +793,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Phone and touch (web-desktop)
 
+- **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
 - **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)

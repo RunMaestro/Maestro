@@ -1924,12 +1924,7 @@ function MaestroConsoleInner() {
 
 	// Inline wizard context - hook needs the full context, App.tsx retains pass-through refs
 	const inlineWizardContext = useInlineWizardContext();
-	const {
-		clearError: clearInlineWizardError,
-		retryLastMessage: retryInlineWizardMessage,
-		cancelTurn: cancelInlineWizardTurn,
-		isWizardActiveForTab,
-	} = inlineWizardContext;
+	const { isWizardActiveForTab } = inlineWizardContext;
 
 	// --- WIZARD HANDLERS (extracted hook) ---
 	// Refs for circular deps - set after useInputHandlers/useAutoRunHandlers
@@ -1949,6 +1944,9 @@ function MaestroConsoleInner() {
 		handleWizardCompleteAndStartAutoRun,
 		handleWizardLetsGo,
 		handleToggleWizardShowThinking,
+		handleStopWizardTurn,
+		handleWizardRetry,
+		handleWizardClearError,
 		handleWizardLaunchSession,
 		handleWizardResume,
 		handleWizardStartFresh,
@@ -3247,12 +3245,12 @@ function MaestroConsoleInner() {
 		setGistPublishModalOpen,
 		handleOpenBrowserTabAt,
 		handleExitWizard,
-		cancelInlineWizardTurn,
+		cancelInlineWizardTurn: handleStopWizardTurn,
 		onWizardComplete: handleWizardComplete,
 		onWizardCompleteAndStartAutoRun: handleWizardCompleteAndStartAutoRun,
 		onWizardLetsGo: handleWizardLetsGo,
-		onWizardRetry: retryInlineWizardMessage,
-		onWizardClearError: clearInlineWizardError,
+		onWizardRetry: handleWizardRetry,
+		onWizardClearError: handleWizardClearError,
 		onToggleWizardShowThinking: handleToggleWizardShowThinking,
 		refreshFileTree,
 		onOpenSavedFileInTab: handleOpenFileTab,

@@ -149,6 +149,7 @@ import type {
 	GetHostedSessionHistoryCallback,
 } from '../types';
 import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
+import type { ControlWizardCallback } from '../../../shared/wizardRemote';
 
 const DEFAULT_WEB_SETTINGS: Omit<WebSettings, 'shortcuts'> = {
 	theme: 'dracula',
@@ -252,6 +253,7 @@ export interface WebServerCallbacks {
 	stopAutoRun: StopAutoRunCallback | null;
 	startAutoRun: StartAutoRunCallback | null;
 	controlAutoRun: ControlAutoRunCallback | null;
+	controlWizard: ControlWizardCallback | null;
 	resetAutoRunDocTasks: ResetAutoRunDocTasksCallback | null;
 	resumeAutoRunError: ResumeAutoRunErrorCallback | null;
 	skipAutoRunDocument: SkipAutoRunDocumentCallback | null;
@@ -355,6 +357,7 @@ const NON_MESSAGE_HANDLER_KEYS: Record<NonMessageHandlerCallbackKey, true> = {
 	getHistory: true,
 	startAutoRun: true,
 	controlAutoRun: true,
+	controlWizard: true,
 };
 
 /** Callbacks with custom argument handling, dynamic fallbacks, or throw-on-missing semantics. */
@@ -495,6 +498,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	stopAutoRun: () => false,
 	startAutoRun: () => notConfigured('Host Auto Run is unavailable'),
 	controlAutoRun: () => notConfigured('Host Auto Run is unavailable'),
+	controlWizard: () => notConfigured('The desktop wizard is unavailable'),
 	resetAutoRunDocTasks: () => false,
 	resumeAutoRunError: () => false,
 	skipAutoRunDocument: () => false,

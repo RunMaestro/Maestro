@@ -67,6 +67,7 @@ import {
 	mergeSessionPersistenceChanges,
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
+import { withHostWizardRows } from '../../utils/wizardMirror';
 import { useEventListener } from './useEventListener';
 
 /**
@@ -798,8 +799,11 @@ export function useDebouncedPersistence(
 			startupBaselineNeedsFullFlushRef.current = false;
 			return;
 		}
-		const dirtyForPersistence = sessionsToPersist.map(getPreparedSession);
 		const baselines = observedBaselines(previouslyPersistedRef.current, sessionsToPersist);
+		const observedById = new Map(baselines.map((session) => [session.id, session]));
+		const dirtyForPersistence = sessionsToPersist.map((session) =>
+			withHostWizardRows(getPreparedSession(session), session, observedById.get(session.id))
+		);
 		let wireUpdates = dirtyForPersistence;
 		let wireBaselines = baselines;
 		if (isWebDesktop()) {

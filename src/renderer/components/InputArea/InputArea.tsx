@@ -19,7 +19,7 @@ import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
 import type { WizardInputPanelProps } from '../InlineWizard/WizardInputPanel';
-import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
@@ -300,20 +300,8 @@ const NO_OPTIONS: string[] = [];
 function InlineWizardInputPanelHost(
 	props: Omit<WizardInputPanelProps, 'crewCompatible' | 'onToggleCrewCompatible'>
 ) {
-	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
-	const tabId = props.session.activeTabId;
-	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
-	const handleToggleCrewCompatible = useCallback(() => {
-		setCrewCompatible(!crewCompatible, tabId);
-	}, [crewCompatible, setCrewCompatible, tabId]);
-
-	return (
-		<WizardInputPanel
-			{...props}
-			crewCompatible={crewCompatible}
-			onToggleCrewCompatible={handleToggleCrewCompatible}
-		/>
-	);
+	const crew = useWizardCrewToggle(props.session.id, props.session.activeTabId);
+	return <WizardInputPanel {...props} {...crew} />;
 }
 
 /** One shared "no chips", so a tab without any never hands the strip a fresh []. */

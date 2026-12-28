@@ -44,7 +44,7 @@ import { getStagedDesignPicks, removeStagedDesignPicks } from '../../services/st
 import { expandDesignPicks, withoutDesignPickPageText } from '../../utils/designModePicker';
 import {
 	requestTabAutoNameForMessage,
-	requestWizardTabAutoName,
+	requestWizardTabAutoNameForMessage,
 } from '../../services/tabAutoNaming';
 import { getAiCommandEntry } from '../../stores/aiCommandStore';
 import { askSideQuestion } from '../../services/sideQuestion';
@@ -1331,14 +1331,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const imagesToSend = effectiveImages.length > 0 ? [...effectiveImages] : undefined;
 				const wizardTab = getActiveTab(activeSession);
 				if (wizardTab) {
-					requestWizardTabAutoName(
-						activeSession,
-						wizardTab.id,
-						namingText,
-						(wizardTab.wizardState?.conversationHistory ?? [])
-							.filter((message) => message.role === 'user')
-							.map((message) => message.content)
-					);
+					requestWizardTabAutoNameForMessage(activeSession, wizardTab, namingText);
 				}
 
 				clearComposer();

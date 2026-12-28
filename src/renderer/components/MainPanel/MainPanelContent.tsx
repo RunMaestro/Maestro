@@ -13,7 +13,7 @@ import {
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
 import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
-import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+import { useWizardCrewToggle } from '../../hooks/wizard/useWizardCrewToggle';
 const WizardConversationView = React.lazy(() =>
 	import('../InlineWizard/WizardConversationView').then((m) => ({
 		default: m.WizardConversationView,
@@ -94,24 +94,14 @@ import type { FileLinkClickOptions } from '../../utils/fileLinks/clickOptions';
  * without subscribing normal terminal renders to inline wizard context updates.
  */
 function InlineWizardConversationHost({
+	sessionId,
 	tabId,
 	...props
 }: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	sessionId: string;
 	tabId?: string;
 }) {
-	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
-	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
-	const handleToggleCrewCompatible = React.useCallback(() => {
-		setCrewCompatible(!crewCompatible, tabId);
-	}, [crewCompatible, setCrewCompatible, tabId]);
-
-	return (
-		<WizardConversationView
-			{...props}
-			crewCompatible={crewCompatible}
-			onToggleCrewCompatible={handleToggleCrewCompatible}
-		/>
-	);
+	return <WizardConversationView {...props} {...useWizardCrewToggle(sessionId, tabId)} />;
 }
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
@@ -1171,6 +1161,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							<React.Suspense fallback={null}>
 								<InlineWizardConversationHost
 									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									sessionId={activeSession.id}
 									tabId={activeSession.activeTabId}
 									theme={theme}
 									conversationHistory={activeTab.wizardState.conversationHistory}

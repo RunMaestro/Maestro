@@ -461,6 +461,43 @@ describe('owning host transcript identities', () => {
 		owner.unmount();
 	});
 
+	it('carries a wizard from the desktop to a web client, by event and by inventory', async () => {
+		const wizardState = { isActive: true, mode: 'new', confidence: 10, conversationHistory: [] };
+		const chat = createMockAITab({ id: 'chat', logs: [] });
+		const wiz = createMockAITab({ id: 'wiz', logs: [] });
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat, wiz] })] });
+		const owner = renderHook(() => useSessionTranscriptSync(ready));
+		published = [];
+		const setWizard = (state: object | undefined) =>
+			act(() => updateAiTab('s', 'wiz', (tab) => ({ ...tab, wizardState: state as never })));
+		setWizard(wizardState);
+		setWizard({ ...wizardState, confidence: 70 });
+		expect(published.map((patch) => patch.wizard?.state)).toEqual([
+			expect.objectContaining({ isActive: true, confidence: 10 }),
+			{ confidence: 70 },
+		]);
+		await act(async () => {
+			request({ sessionId: 's', tabId: '', requestId: 'inventory', metadataOnly: true });
+		});
+		const inventory = published.find((patch) => patch.snapshot)!.tabInventory!;
+		expect(inventory[1].wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		setWizard(undefined);
+		const patches = published.filter((patch) => patch.wizard);
+		expect(patches.at(-1)!.wizard!.state).toBeNull();
+		owner.unmount();
+
+		web = true;
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's', aiTabs: [chat] })] });
+		const mirror = renderHook(() => useSessionTranscriptSync(ready));
+		const drawn = () =>
+			useSessionStore.getState().sessions[0].aiTabs.find((tab) => tab.id === 'wiz');
+		await act(async () => patches.slice(0, 2).forEach((patch) => receive(patch)));
+		expect(drawn()?.wizardState).toMatchObject({ confidence: 70, mirrored: true });
+		await act(async () => receive(patches.at(-1)!));
+		expect(drawn()?.wizardState).toBeUndefined();
+		mirror.unmount();
+	});
+
 	it('drops pre-recovery transcript work without delaying fresh host output', async () => {
 		web = true;
 		let release!: () => void;

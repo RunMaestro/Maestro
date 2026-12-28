@@ -90,6 +90,7 @@ import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
+import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
@@ -631,6 +632,14 @@ export class WebServer {
 		control: AutoRunRemoteControl
 	): Promise<AutoRunRemoteResult> {
 		return this.callbackRegistry.call('controlAutoRun', sessionId, control);
+	}
+
+	requestControlWizard(
+		sessionId: string,
+		tabId: string,
+		action: WizardRemoteAction
+	): Promise<WizardRemoteResult> {
+		return this.callbackRegistry.call('controlWizard', sessionId, tabId, action);
 	}
 
 	// ============ Rate Limiting ============

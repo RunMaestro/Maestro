@@ -518,6 +518,7 @@ export function createMockMaestro() {
 			onLiteReady: vi.fn(() => () => {}),
 			startAutoRun: vi.fn().mockResolvedValue({ success: true }),
 			controlAutoRun: vi.fn().mockResolvedValue({ success: true }),
+			controlWizard: vi.fn().mockResolvedValue({ success: true }),
 			requestNewTab: vi.fn().mockResolvedValue(null),
 			claimAutoRunStart: vi.fn().mockResolvedValue(true),
 			releaseAutoRunStartClaim: vi.fn().mockResolvedValue(true),

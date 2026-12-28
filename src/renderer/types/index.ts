@@ -178,6 +178,8 @@ export interface WizardGeneratedDocument {
 export interface SessionWizardState {
 	/** Whether wizard is currently active */
 	isActive: boolean;
+	/** A web client's copy of a wizard that runs on the desktop. Set only by the receiving side. */
+	mirrored?: boolean;
 	/** Whether the wizard is performing first-load initialization (fetching docs, parsing intent) */
 	isInitializing?: boolean;
 	/** Whether waiting for AI response */
@@ -224,6 +226,8 @@ export interface SessionWizardState {
 	agentSessionId?: string;
 	/** Subfolder name where documents were saved (e.g., "Maestro-Marketing") - used for tab naming */
 	subfolderName?: string;
+	/** Whether the documents are written as a Crew-compatible playbook */
+	crewCompatible?: boolean;
 
 	// Thinking display state
 	/** Whether to show AI thinking content instead of filler phrases */
