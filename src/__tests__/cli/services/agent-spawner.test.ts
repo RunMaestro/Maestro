@@ -151,6 +151,7 @@ vi.mock('os', async () => {
 const mockGetAgentCustomPath = vi.fn();
 const mockReadAgentConfig = vi.fn<(toolType: string) => Record<string, unknown>>(() => ({}));
 const mockReadSshRemotes = vi.fn<() => unknown[]>(() => []);
+const mockReadSettingValue = vi.fn<(key: string) => unknown>(() => undefined);
 // The user's OpenCode deny rules come from their real config files; keep the
 // developer's own ~/.config/opencode out of these tests (#2265).
 vi.mock('../../../main/agents/opencode-config', () => ({
@@ -160,7 +161,7 @@ vi.mock('../../../main/agents/opencode-config', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
-	readSettingValue: () => undefined,
+	readSettingValue: (key: string) => mockReadSettingValue(key),
 	readSshRemotes: () => mockReadSshRemotes(),
 }));
 
@@ -197,6 +198,7 @@ import {
 import { getEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
 import { resolveEffortLevel } from '../../../shared/modelTiers';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import { ACP_SSH_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 import * as remoteSignal from '../../../shared/maestro-lib/control/ssh-remote-signal';
 
 vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
@@ -213,6 +215,7 @@ describe('agent-spawner', () => {
 		const result = await spawnAgent('acp', '/project', 'prompt');
 		expect(result).toMatchObject({ success: false });
 		expect(result.error).toContain('ACP Agents is turned off');
+		expect(mockSpawnNativeSdkAgent).not.toHaveBeenCalled();
 		expect(mockSpawn).not.toHaveBeenCalled();
 	});
 
@@ -3156,6 +3159,36 @@ describe('agent-spawner', () => {
 	describe('spawnAgent: regression', () => {
 		beforeEach(() => {
 			mockSpawn.mockReturnValue(mockChild);
+		});
+
+		it('runs an ACP agent over its protocol without being asked for native control', async () => {
+			mockReadSettingValue.mockReturnValue({ acpAgents: true });
+			mockSpawnNativeSdkAgent.mockResolvedValue({ success: true, response: 'ok' });
+			try {
+				const images = ['data:image/png;base64,aGk='];
+				await expect(
+					spawnAgent('acp', '/p', 'hi', 'earlier', { sessionCustomPath: 'opencode', images })
+				).resolves.toMatchObject({ success: true });
+				expect(mockSpawnNativeSdkAgent).toHaveBeenCalledExactlyOnceWith(
+					'acp',
+					'/p',
+					'hi',
+					'earlier',
+					expect.objectContaining({ images }),
+					'/usr/local/bin/opencode'
+				);
+
+				mockSpawnNativeSdkAgent.mockClear();
+				const remote = await spawnAgent('acp', '/p', 'hi', undefined, {
+					sessionCustomPath: 'opencode',
+					sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				});
+				expect(remote).toMatchObject({ success: false, error: ACP_SSH_MESSAGE });
+				expect(mockSpawnNativeSdkAgent).not.toHaveBeenCalled();
+				expect(mockSpawn).not.toHaveBeenCalled();
+			} finally {
+				mockReadSettingValue.mockReturnValue(undefined);
+			}
 		});
 
 		it('uses the current transport for a stale native value on an unsupported provider', async () => {

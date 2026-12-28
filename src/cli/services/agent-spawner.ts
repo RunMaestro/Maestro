@@ -113,6 +113,7 @@ import {
 	createStandaloneClaudeSpawnCoreDeps,
 	type ClaudeSpawnCoreDeps,
 } from '../../shared/maestro-lib/launch/interactive-mode';
+import { ACP_SSH_MESSAGE } from '../../shared/maestro-lib/harness/acp/failure';
 import {
 	isNativeOnlyProvider,
 	resolveHarnessControlMode,
@@ -832,7 +833,7 @@ export interface AgentResult {
 	/**
 	 * The classified provider failure (auth, rate limit, quota, context, model,
 	 * network) behind a failed turn, so the Auto Run engine can pause on it and
-	 * tell a limit from a crash. Set only for Grok today (`grokCliFailure`).
+	 * tell a limit from a crash. Set for Grok (`grokCliFailure`) and for an `acp` agent.
 	 */
 	agentError?: AgentError;
 	/**
@@ -2102,7 +2103,11 @@ async function spawnAgentOnce(
 			'native'
 	) {
 		if (options.sshRemoteConfig?.enabled) {
-			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
+			return spawnFailureResult(
+				isNativeOnlyProvider(toolType)
+					? ACP_SSH_MESSAGE
+					: 'Native CLI control is local-only; use the current SSH transport'
+			);
 		}
 		// An `acp` agent takes them as content blocks, and says itself when it cannot.
 		if (options.images?.length && !isNativeOnlyProvider(toolType)) {

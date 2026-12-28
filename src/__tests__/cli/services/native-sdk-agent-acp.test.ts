@@ -72,6 +72,8 @@ describe('a failed acp turn in the CLI', () => {
 		await expect(run(agent)).resolves.toMatchObject({
 			success: false,
 			error: expect.stringContaining('Run `gemini` in a terminal and sign in.'),
+			// An Auto Run pauses on this instead of failing every task that is left.
+			agentError: { type: 'auth_expired', agentId: 'acp' },
 		});
 		expect(stopProcessMock).toHaveBeenCalledWith(
 			expect.objectContaining({ child: agent }),
@@ -201,6 +203,54 @@ describe('the permission mode of an acp turn in the CLI', () => {
 			error: expect.stringContaining('cannot run in Read-Only'),
 		});
 		expect(unable.sentCalls().map((call) => call.method)).not.toContain('session/prompt');
+	});
+});
+
+describe('the model and effort of an acp turn in the CLI', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+	const option = (id: string, category: string, values: string[]) => ({
+		id,
+		name: id,
+		category,
+		type: 'select',
+		currentValue: values[0],
+		options: values.map((value) => ({ value, name: value })),
+	});
+	const configOptions = [
+		option('llm', 'model', ['fast', 'smart']),
+		option('think', 'thought_level', ['low', 'high']),
+	];
+
+	it('sets both before the prompt', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = { configOptions };
+		await expect(
+			run(agent, undefined, undefined, { customModel: 'smart', customEffort: 'high' })
+		).resolves.toMatchObject({ success: true });
+		expect(agent.sentCalls().map(({ method, params }) => [method, params?.value])).toEqual([
+			['initialize', undefined],
+			['session/new', undefined],
+			['session/set_config_option', 'smart'],
+			['session/set_config_option', 'high'],
+			['session/prompt', undefined],
+		]);
+	});
+
+	it('goes on without an effort level that is not offered, and says so on stderr', async () => {
+		const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const agent = new FakeAcpAgent(false);
+			agent.sessionFields = { configOptions };
+			await expect(
+				run(agent, undefined, undefined, { customEffort: 'max' })
+			).resolves.toMatchObject({ success: true });
+			expect(stderr).toHaveBeenCalledWith(
+				expect.stringMatching(/effort level "max".*choose another effort level for this agent/)
+			);
+		} finally {
+			stderr.mockRestore();
+		}
 	});
 });
 

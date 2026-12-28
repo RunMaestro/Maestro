@@ -3,6 +3,7 @@
  * how the turn ended and not only what it said (a Cue run). `planAcpBackgroundTurn()` plans it.
  */
 
+import { acpTimeoutMessage } from '../../shared/maestro-lib/harness/acp/failure';
 import { addUsageStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { AdditionalDirectory, AgentError, UsageStats } from '../../shared/types';
 import type { ProcessManager } from '../process-manager';
@@ -91,7 +92,7 @@ export async function runAcpBackgroundTurn(
 			() =>
 				end({
 					status: 'timeout',
-					error: `The ACP agent did not finish in ${timeoutMs} ms, so it was stopped.`,
+					error: acpTimeoutMessage(timeoutMs),
 					started: true,
 				}),
 			timeoutMs

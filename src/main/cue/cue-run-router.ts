@@ -41,6 +41,7 @@ import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { resolveCueTurnSettings } from '../../shared/cue/turn-settings';
 import { tierNeedsOfferedModels } from '../../shared/modelTiers';
 import { describeTurnSettings } from '../../shared/autorunTurnSettings';
@@ -423,6 +424,9 @@ export async function executeCueRunAction(
 			getDetectedPath: async () => undefined,
 		});
 		if (isLaunchCancelled(signal)) return stoppedResult();
+	} else if (isNativeOnlyProvider(storedSession.toolType)) {
+		// The agent names its own command, which can be a bare name. The turn looks it up.
+		resolvedAgentPath = storedSession.customPath;
 	} else if (deps.resolveAgentBinary) {
 		resolvedAgentPath = await deps.resolveAgentBinary({
 			session: storedSession,

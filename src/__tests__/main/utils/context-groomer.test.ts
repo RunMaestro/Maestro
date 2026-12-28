@@ -74,7 +74,7 @@ import {
 	applyAgentConfigOverrides,
 } from '../../../shared/maestro-lib/launch/agent-args';
 import { isWindows } from '../../../shared/platformDetection';
-import { ACP_BACKGROUND_SSH_MESSAGE } from '../../../main/agents/acp-background-turn';
+import { ACP_SSH_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 import { ACP_NO_COMMAND_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -1836,7 +1836,7 @@ describe('groomContext for an ACP Agent', () => {
 				sessionSshRemoteConfig: { enabled: true, remoteId: 'my-remote' },
 				sshStore: createSshStore(),
 			},
-			ACP_BACKGROUND_SSH_MESSAGE,
+			ACP_SSH_MESSAGE,
 		],
 	] as const)('refuses %s and starts nothing', async (_label, overrides, message) => {
 		const spawn = vi.spyOn(mockPM, 'spawn');

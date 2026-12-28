@@ -147,6 +147,9 @@ function loadExecutors() {
 	return executorsPromise;
 }
 
+/** The ACP turns now running. Their processes are not in the registry that holds every Cue child. */
+const liveAcpTurns = new Set<Promise<unknown>>();
+
 /** Minimal structured logger - every onLog caller in the engine and its executors speaks this shape. */
 export type StandaloneCueLog = (level: string, message: string, data?: unknown) => void;
 
@@ -360,6 +363,15 @@ function buildOnCueRun(
 			getConductorProfile: () =>
 				(readSettings() as { conductorProfile?: string }).conductorProfile || undefined,
 			getEncoreFeatures: () => readSettingValue('encoreFeatures'),
+			runAcpTurn: async (run) => {
+				const turn = import('./cue-acp-run').then(({ runCueAcpTurn }) => runCueAcpTurn(run));
+				liveAcpTurns.add(turn);
+				try {
+					return await turn;
+				} finally {
+					liveAcpTurns.delete(turn);
+				}
+			},
 			// No window in a headless runner - executeCueNotify already
 			// degrades gracefully for this (see module doc, point 2).
 			onNotify: async (notifyParams) => {
@@ -567,7 +579,8 @@ export async function createStandaloneCueEngine(
 const CUE_PROCESS_EXIT_WAIT_MS = 10_000;
 
 /**
- * Wait until every Cue child process (agent, shell, maestro-cli) has exited.
+ * Wait until every Cue child process (agent, shell, maestro-cli) has exited, and every ACP
+ * turn has ended.
  *
  * Stopping a run only signals its child and records the run as stopped; the
  * child may still be on its way out. A process that exits before it is gone
@@ -586,17 +599,20 @@ export async function waitForStandaloneCueProcesses(
 	const alive = (child: (typeof children)[number]): boolean =>
 		child.exitCode === null && child.signalCode === null;
 	const waiting = children.filter(alive);
-	if (waiting.length === 0) return 0;
+	if (waiting.length === 0 && liveAcpTurns.size === 0) return 0;
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	await Promise.race([
-		Promise.all(
-			waiting.map((child) => new Promise<void>((resolve) => child.once('exit', () => resolve())))
-		),
+		Promise.all([
+			...waiting.map(
+				(child) => new Promise<void>((resolve) => child.once('exit', () => resolve()))
+			),
+			Promise.allSettled(liveAcpTurns),
+		]),
 		new Promise<void>((resolve) => {
 			timer = setTimeout(resolve, timeoutMs);
 		}),
 	]);
 	if (timer) clearTimeout(timer);
-	return waiting.filter(alive).length;
+	return waiting.filter(alive).length + liveAcpTurns.size;
 }

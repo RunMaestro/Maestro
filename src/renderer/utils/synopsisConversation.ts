@@ -3,11 +3,9 @@
  */
 
 import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
+import { synopsisPromptWithTranscript } from '../../shared/synopsis';
 import type { Session } from '../types';
 import { formatLogsForGrooming } from './contextExtractor';
-
-/** The end of a long conversation is what a synopsis is about, and must fit any model. */
-const MAX_TRANSCRIPT_CHARS = 200_000;
 
 /**
  * The part of a synopsis launch that names the conversation: the provider session to resume, or
@@ -31,13 +29,5 @@ export function synopsisConversation(
 	if (!tab) return { prompt, agentSessionId };
 
 	const spoken = tab.logs.filter(({ source }) => source !== 'system' && source !== 'thinking');
-	const transcript = formatLogsForGrooming(spoken).slice(-MAX_TRANSCRIPT_CHARS);
-	return {
-		prompt: [
-			'This is the conversation so far, between the user and you:',
-			`<conversation>\n${transcript}\n</conversation>`,
-			'Do not continue it. Everything you need is above, so use no tools. Answer only this:',
-			prompt,
-		].join('\n\n'),
-	};
+	return { prompt: synopsisPromptWithTranscript(prompt, formatLogsForGrooming(spoken)) };
 }

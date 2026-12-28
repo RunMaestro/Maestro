@@ -20,13 +20,15 @@ const mockRecord = vi.hoisted(() => vi.fn());
 vi.mock('../../../main/agents/acp-capabilities', () => ({ recordAcpCapabilities: mockRecord }));
 
 import {
-	ACP_BACKGROUND_SSH_MESSAGE,
 	acpSpawnAudience,
 	planAcpBackgroundTurn,
 	type AcpBackgroundTurnInput,
 } from '../../../main/agents/acp-background-turn';
 import { ACP_PRESETS } from '../../../shared/acp/presets';
-import { ACP_NO_COMMAND_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
+import {
+	ACP_NO_COMMAND_MESSAGE,
+	ACP_SSH_MESSAGE,
+} from '../../../shared/maestro-lib/harness/acp/failure';
 
 // Absent on purpose: a command that is not found is passed on as typed.
 const COMMAND = path.join(path.sep, 'no-such-dir', 'agent');
@@ -126,7 +128,7 @@ describe('planAcpBackgroundTurn', () => {
 	});
 
 	it.each([
-		['an SSH remote', { sshRemoteConfig: { enabled: true } }, ACP_BACKGROUND_SSH_MESSAGE],
+		['an SSH remote', { sshRemoteConfig: { enabled: true } }, ACP_SSH_MESSAGE],
 		['no command', { command: '  ' }, ACP_NO_COMMAND_MESSAGE],
 	] as const)('refuses a turn with %s', async (_label, overrides, error) => {
 		await expect(planAcpBackgroundTurn(input(overrides))).resolves.toEqual({ ok: false, error });

@@ -19,6 +19,22 @@ import type { ThinkingMode, ToolType } from './types';
  */
 export const NOTHING_TO_REPORT = 'NOTHING_TO_REPORT';
 
+/** The end of a long conversation is what a synopsis is about, and must fit any model. */
+const MAX_TRANSCRIPT_CHARS = 200_000;
+
+/**
+ * A synopsis prompt that carries the conversation, for a turn that cannot resume it. An ACP
+ * agent has no fork, so a resume would write into the user's own conversation.
+ */
+export function synopsisPromptWithTranscript(prompt: string, transcript: string): string {
+	return [
+		'This is the conversation so far, between the user and you:',
+		`<conversation>\n${transcript.slice(-MAX_TRANSCRIPT_CHARS)}\n</conversation>`,
+		'Do not continue it. Everything you need is above, so use no tools. Answer only this:',
+		prompt,
+	].join('\n\n');
+}
+
 interface ParsedSynopsis {
 	shortSummary: string;
 	fullSynopsis: string;

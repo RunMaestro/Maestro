@@ -15,7 +15,7 @@ import { buildChildProcessEnv } from '../../shared/maestro-lib/launch/env';
 import { encodeQuestionAnswer } from '../../shared/questionAnswer';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
 import type { AgentResult, SpawnAgentOptions } from './agent-spawner';
-import type { ToolType } from '../../shared/types';
+import type { AgentError, ToolType } from '../../shared/types';
 import type { AgentOutputParser, ParsedEvent } from '../../main/parsers/agent-output-parser';
 import type { HarnessInteractionOption } from '../../shared/harness-control/types';
 import {
@@ -47,6 +47,7 @@ import {
 	AcpEventTranslator,
 } from '../../shared/maestro-lib/harness/acp/events';
 import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
+import { applyAcpTurnSelection } from '../../shared/maestro-lib/harness/acp/session-selection';
 import { acpImageBlocks } from '../../shared/maestro-lib/harness/acp/prompt';
 import {
 	acpMcpRefusedNotice,
@@ -121,19 +122,19 @@ function prepareNativeLaunch(
 	options: SpawnAgentOptions,
 	command: string
 ): NativePreparation | { error: string } {
-	const stored = readAgentConfig(toolType);
+	const agentConfigValues = options.agentConfigValues ?? readAgentConfig(toolType);
 	const definition = getAgentDefinition(toolType);
 	if (!definition) return { error: `Native CLI control is not available for ${toolType}` };
 	const configResolution = applyAgentConfigOverrides(launchDefinition(definition), [], {
-		agentConfigValues: options.agentConfigValues ?? stored,
+		agentConfigValues,
 		sessionCustomModel: options.customModel,
 		sessionCustomEffort: options.customEffort,
 		sessionCustomArgs: options.customArgs,
 	});
 	const effort = configResolution.effort ?? options.customEffort;
 	const agentCustomEnvVars =
-		stored.customEnvVars && typeof stored.customEnvVars === 'object'
-			? (stored.customEnvVars as Record<string, string>)
+		agentConfigValues.customEnvVars && typeof agentConfigValues.customEnvVars === 'object'
+			? (agentConfigValues.customEnvVars as Record<string, string>)
 			: undefined;
 	const result = buildAgentLaunchPlan({
 		surface: 'cli',
@@ -813,6 +814,7 @@ async function spawnAcpNative(
 	);
 	const launch = new AcpLaunchRecord();
 	launch.observe(turn);
+	if (nativeOnly) options.onProcessStarted?.(turn.child.pid);
 	const parser = new AcpOutputParser(toolType, fallback);
 	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
@@ -824,6 +826,8 @@ async function spawnAcpNative(
 	let promptSent = false;
 	let exitCode = 0;
 	let failure: unknown;
+	/** A failure with a known cause, such as a sign-in, which an Auto Run can pause on. */
+	let agentError: AgentError | undefined;
 	/** The turn ended, but its answer is not a finished one. */
 	let problem: string | undefined;
 	const sdk = await import('@agentclientprotocol/sdk');
@@ -912,6 +916,18 @@ async function spawnAcpNative(
 				presetId: options.acpPresetId,
 				limitMs: ACP_SESSION_TIMEOUT_MS,
 			}));
+		if (record) {
+			const notices = await applyAcpTurnSelection(sdk, connection, {
+				sessionId: opened.sessionId,
+				record,
+				modelId: options.customModel,
+				effort: options.customEffort,
+				presetId: options.acpPresetId,
+				limitMs: ACP_SESSION_TIMEOUT_MS,
+				settingsOf: 'agent',
+			});
+			for (const notice of notices) console.error(`[maestro-cli] ${notice}`);
+		}
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		promptSent = true;
@@ -931,10 +947,14 @@ async function spawnAcpNative(
 		if (nativeOnly && !options.signal?.aborted) {
 			// Before the stop below: that would hide how a dying process ended.
 			await launch.awaitExit(error);
-			failure = describeAcpFailure(error, launch, {
+			const { type, message, recoverable } = describeAcpFailure(error, launch, {
 				command,
 				presetId: options.acpPresetId,
-			}).message;
+			});
+			failure = message;
+			if (type !== 'agent_crashed' && type !== 'unknown') {
+				agentError = { type, message, recoverable, agentId: toolType, timestamp: Date.now() };
+			}
 		}
 	} finally {
 		options.signal?.removeEventListener('abort', abort);
@@ -960,13 +980,14 @@ async function spawnAcpNative(
 		// A script or an Auto Run reads the result, not a notice. Never call this one done.
 		return settleNativeResult(toolType, parser, capture, 1, problem);
 	}
-	return settleNativeResult(
+	const result = settleNativeResult(
 		toolType,
 		parser,
 		capture,
 		failure ? exitCode : (exit.exitCode ?? exitCode),
 		failure ?? exit.spawnError
 	);
+	return agentError ? { ...result, agentError } : result;
 }
 
 async function spawnRpcNative(

@@ -159,6 +159,8 @@ export async function applyAcpTurnSelection(
 		effort?: string;
 		presetId?: unknown;
 		limitMs?: number;
+		/** Where the user changes these settings. */
+		settingsOf?: 'tab' | 'agent';
 	}
 ): Promise<string[]> {
 	const { record, sessionId, limitMs } = turn;
@@ -194,7 +196,7 @@ export async function applyAcpTurnSelection(
 			}
 		}
 		if (!problem) continue;
-		const notice = selectionNotice(setting, wanted, problem, selection, turn.presetId);
+		const notice = selectionNotice(setting, wanted, problem, selection, turn);
 		if (selection.tell(notice)) notices.push(notice);
 	}
 	record.seeSelection();
@@ -206,11 +208,11 @@ function selectionNotice(
 	wanted: string,
 	problem: string,
 	selection: AcpSessionSelection,
-	presetId: unknown
+	{ presetId, settingsOf = 'tab' }: { presetId?: unknown; settingsOf?: 'tab' | 'agent' }
 ): string {
 	const name = getAcpPreset(presetId)?.label ?? 'This ACP agent';
 	const { current } = selection.offer(setting);
 	const label = setting === 'model' ? 'model' : 'effort level';
 	const used = current ? `the ${label} "${plainText(current)}"` : `its own ${label}`;
-	return `${name} ${problem} the ${label} "${plainText(wanted)}", so this message runs with ${used}. To change it, choose another ${label} for this tab.`;
+	return `${name} ${problem} the ${label} "${plainText(wanted)}", so this message runs with ${used}. To change it, choose another ${label} for this ${settingsOf}.`;
 }

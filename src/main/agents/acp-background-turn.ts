@@ -7,16 +7,16 @@
  * with the turn (`AcpTurn`). It gets no MCP servers: it has no tab for them to act on.
  */
 
-import { ACP_NO_COMMAND_MESSAGE } from '../../shared/maestro-lib/harness/acp/failure';
+import {
+	ACP_NO_COMMAND_MESSAGE,
+	ACP_SSH_MESSAGE,
+} from '../../shared/maestro-lib/harness/acp/failure';
 import { resolveAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
 import { acpPresetIdFor } from '../../shared/acp/presets';
 import type { CapabilityAgent } from '../../shared/acp/capabilities';
 import type { AcpTurnAudience, ProcessConfig, SpawnPermissionMode } from '../process-manager/types';
 import { getSessionsStore, getSettingsStore } from '../stores';
 import { recordAcpCapabilities } from './acp-capabilities';
-
-export const ACP_BACKGROUND_SSH_MESSAGE =
-	'ACP agents run only on this computer for now, and this one is set to run on an SSH remote. Nothing was started.';
 
 /** The saved agent a turn runs for, as far as its launch needs it. */
 export type SavedAcpAgent = CapabilityAgent & {
@@ -98,7 +98,7 @@ export type AcpBackgroundTurnPlan =
 export async function planAcpBackgroundTurn(
 	input: AcpBackgroundTurnInput
 ): Promise<AcpBackgroundTurnPlan> {
-	if (input.sshRemoteConfig?.enabled) return { ok: false, error: ACP_BACKGROUND_SSH_MESSAGE };
+	if (input.sshRemoteConfig?.enabled) return { ok: false, error: ACP_SSH_MESSAGE };
 
 	const savedAgent = savedAcpAgent(input.ownerAgentId);
 	const command = await resolveAgentOwnCommand(

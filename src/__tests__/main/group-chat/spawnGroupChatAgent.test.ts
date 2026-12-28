@@ -84,7 +84,7 @@ import { getSshRemoteConfig } from '../../../shared/maestro-lib/launch/ssh-remot
 import { logger } from '../../../shared/maestro-lib/host';
 import type { SpawnGroupChatAgentConfig } from '../../../main/group-chat/spawnGroupChatAgent';
 import { spawnGroupChatAgent } from '../../../main/group-chat/spawnGroupChatAgent';
-import { ACP_BACKGROUND_SSH_MESSAGE } from '../../../main/agents/acp-background-turn';
+import { ACP_SSH_MESSAGE } from '../../../shared/maestro-lib/harness/acp/failure';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import type { AgentConfig } from '../../../main/agents/definitions';
 import type { IProcessManager } from '../../../main/group-chat/group-chat-moderator';
@@ -1056,7 +1056,7 @@ describe('spawnGroupChatAgent for an ACP Agent', () => {
 		const beforeSpawn = vi.fn();
 		await expect(
 			launch({ beforeSpawn, sshRemoteConfig: { enabled: true, remoteId: 'r' } })
-		).rejects.toThrow(ACP_BACKGROUND_SSH_MESSAGE);
+		).rejects.toThrow(ACP_SSH_MESSAGE);
 		expect(beforeSpawn).not.toHaveBeenCalled();
 		expect(spawn).not.toHaveBeenCalled();
 	});

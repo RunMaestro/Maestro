@@ -10,7 +10,12 @@ import { captureCliRun, settlementFromAgentResult } from './agent-run-capture';
 import { getCliPrompt } from './prompt-loader';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { cheapResumeTurnSettings } from '../../shared/modelTiers';
-import { isFailedSynopsisResponse, parseSynopsis } from '../../shared/synopsis';
+import {
+	isFailedSynopsisResponse,
+	parseSynopsis,
+	synopsisPromptWithTranscript,
+} from '../../shared/synopsis';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 
 export interface CliSynopsisRequest {
 	/** Label for the agent-run ledger, e.g. `cli:send-synopsis`. */
@@ -25,6 +30,11 @@ export interface CliSynopsisRequest {
 	readOnlyMode?: boolean;
 	/** Stops the synopsis turn, e.g. on Ctrl+C. */
 	signal?: AbortSignal;
+	/**
+	 * The turn itself, when it went into a conversation the user already had. A provider that
+	 * can only resume by writing into that conversation then reads this in a new session.
+	 */
+	exchange?: { message: string; response: string };
 }
 
 export interface CliSynopsis {
@@ -55,6 +65,9 @@ export async function requestCliSynopsis(
 		effort: request.effort ?? session.customEffort,
 	});
 
+	const exchange = isNativeOnlyProvider(session.toolType) ? request.exchange : undefined;
+	const prompt = await getCliPrompt(PROMPT_IDS.AUTORUN_SYNOPSIS);
+
 	const result = await captureCliRun(
 		{
 			sessionId: agentSessionId,
@@ -66,8 +79,13 @@ export async function requestCliSynopsis(
 			spawnAgent(
 				session.toolType,
 				session.cwd,
-				await getCliPrompt(PROMPT_IDS.AUTORUN_SYNOPSIS),
-				agentSessionId,
+				exchange
+					? synopsisPromptWithTranscript(
+							prompt,
+							`User: ${exchange.message}\n\nAssistant: ${exchange.response}`
+						)
+					: prompt,
+				exchange ? undefined : agentSessionId,
 				{
 					// A read-only turn stays read-only. The synopsis resumes the same
 					// session, so without this a read-only turn is followed by one that

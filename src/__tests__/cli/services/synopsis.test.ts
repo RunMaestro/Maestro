@@ -70,6 +70,15 @@ describe('requestCliSynopsis', () => {
 		});
 	});
 
+	it('still resumes when the provider can, whatever exchange it is given', async () => {
+		await requestCliSynopsis(mockSession(), 'session-xyz', {
+			source: 'cli:send-synopsis',
+			exchange: { message: 'Fix it', response: 'Fixed it' },
+		});
+		const call = vi.mocked(spawnAgent).mock.calls[0];
+		expect([call[2], call[3]]).toEqual(['SYNOPSIS PROMPT', 'session-xyz']);
+	});
+
 	it('runs at the bottom of both ladders and is never marked as a typed turn', async () => {
 		await requestCliSynopsis(mockSession({ customModel: 'opus', customEffort: 'max' }), 's', {
 			source: 'cli:send-synopsis',

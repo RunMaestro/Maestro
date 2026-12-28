@@ -37,6 +37,13 @@ const NO_COMMAND =
 	'This ACP agent has no command. Edit the agent, set the command that starts it, then';
 export const ACP_NO_COMMAND_MESSAGE = `${NO_COMMAND} send the message again.`;
 export const ACP_NO_COMMAND_HISTORY_MESSAGE = `${NO_COMMAND} open its sessions again.`;
+export const ACP_SSH_MESSAGE =
+	'ACP agents run only on this computer for now, and this one is set to run on an SSH remote. Nothing was started.';
+
+/** For a turn that its caller gave a time limit. */
+export function acpTimeoutMessage(timeoutMs: number): string {
+	return `The ACP agent did not finish in ${timeoutMs} ms, so it was stopped.`;
+}
 
 /** What the process was started for: a message, or only to read old conversations. */
 export type AcpPurpose = 'turn' | 'history';

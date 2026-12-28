@@ -2,7 +2,8 @@
 // Requires a Maestro agent ID. Optionally resumes an existing agent session.
 
 import * as os from 'os';
-import { spawnAgent, detectAgent, type AgentResult } from '../services/agent-spawner';
+import { spawnAgent, type AgentResult } from '../services/agent-spawner';
+import { localProviderProblem } from '../services/local-provider';
 import { captureCliRun, settlementFromAgentResult } from '../services/agent-run-capture';
 import {
 	resolveAgentId,
@@ -188,6 +189,7 @@ async function recordSendHistory(
 						source: 'cli:send-synopsis',
 						readOnlyMode: options.readOnly,
 						signal,
+						...(options.session ? { exchange: { message, response } } : {}),
 					});
 					if (synopsis) {
 						summary = synopsis.shortSummary;
@@ -420,12 +422,9 @@ export async function send(
 		);
 	}
 
-	// Verify agent CLI is available
-	const detection = await detectAgent(agent.toolType);
-	if (!detection.available) {
-		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-		return emitCodedError(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
-	}
+	// Verify that the agent can start here
+	const problem = await localProviderProblem(agent, def.name);
+	if (problem) return emitCodedError(problem.message, problem.code);
 
 	// Only resume a session when explicitly requested via --session flag.
 	// Without -s, always create a fresh session to prevent session leakage
