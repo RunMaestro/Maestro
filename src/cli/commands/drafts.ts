@@ -1,6 +1,6 @@
 // Draft commands - list, edit, send and delete the unsent drafts in AI tab
 // composers across every agent, mirroring the Draft Messages review (Cmd+K ->
-// "Send All Draft Messages"). Every verb rides the one `draft_command` message;
+// "Review All Draft Messages"). Every verb rides the one `draft_command` message;
 // the desktop renderer owns the drafts, so these fail with the usual "not
 // running" error when the app is down.
 //

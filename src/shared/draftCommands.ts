@@ -1,6 +1,6 @@
 /**
  * Wire shape for the `draft_command` message - the CLI half of the Draft
- * Messages review modal (Cmd+K -> "Send All Draft Messages").
+ * Messages review modal (Cmd+K -> "Review All Draft Messages").
  *
  * A draft is an AI tab's unsent composer text, with any staged images and
  * Design Mode chips. The modal lists them across agents and lets the user edit,

@@ -3,7 +3,7 @@
  * tab composers across every agent.
  *
  * One service for both callers: the Draft Messages review modal (Cmd+K ->
- * "Send All Draft Messages") and `maestro-cli drafts`, so the two cannot
+ * "Review All Draft Messages") and `maestro-cli drafts`, so the two cannot
  * disagree on what counts as a draft or on what sending one does.
  *
  * What counts as a draft is `hasDraft()` (text, staged images, or Design Mode
