@@ -76,6 +76,7 @@ import {
 	type CodexCyberAccessProgram,
 	type CodexDaybreakControl,
 } from '../../../shared/codexCyberAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * The Federation field a provider config option is saved to on a hosted agent. The model, effort
@@ -1310,12 +1311,10 @@ export function AgentConfigPanel({
 						className="flex items-center gap-2 cursor-pointer"
 						onClick={(e) => e.stopPropagation()}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={codexKeepAlive}
-							onChange={(e) => onCodexKeepAliveChange(e.target.checked)}
-							className="w-4 h-4"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onCodexKeepAliveChange}
 							aria-label="Keep this agent's Codex login alive while it is idle"
 						/>
 						<span className="text-xs" style={{ color: theme.colors.textMain }}>
@@ -1349,12 +1348,10 @@ export function AgentConfigPanel({
 						className="flex items-center gap-2 cursor-pointer"
 						onClick={(e) => e.stopPropagation()}
 					>
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={codexAutoResetOnExhaustion}
-							onChange={(e) => onCodexAutoResetChange(e.target.checked)}
-							className="w-4 h-4"
-							style={{ accentColor: theme.colors.accent }}
+							onChange={onCodexAutoResetChange}
 							aria-label="Automatically redeem a reset credit when usage limits are hit"
 						/>
 						<span className="text-xs" style={{ color: theme.colors.textMain }}>
@@ -1574,16 +1571,14 @@ export function AgentConfigOptions({
 								className="flex items-center gap-2 cursor-pointer"
 								onClick={(e) => e.stopPropagation()}
 							>
-								<input
-									type="checkbox"
+								<Checkbox
+									theme={theme}
 									checked={agentConfig[option.key] ?? option.default}
-									onChange={(e) => {
-										onConfigChange(option.key, e.target.checked);
+									onChange={(on) => {
+										onConfigChange(option.key, on);
 										// Immediately persist checkbox changes
-										callOnConfigBlurSafely(option.key, e.target.checked);
+										callOnConfigBlurSafely(option.key, on);
 									}}
-									className="w-4 h-4"
-									style={{ accentColor: theme.colors.accent }}
 								/>
 								<span className="text-xs" style={{ color: theme.colors.textMain }}>
 									Enabled

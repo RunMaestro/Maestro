@@ -1037,13 +1037,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     CLI runners when the desktop is up (a WS route to
     `cue:notifyAutoRunCompleted`), and deciding what a headless engine does
     with it.
-14. **Open the Run Book, and set "Follow active task".** The Run Book is the
-    expanded Auto Run scoped to the running run's documents; the Auto Run card's
-    **Run Book** button is the only way in, and `open` reaches only the plain
-    expanded view. The Follow toggle has no CLI path (no verb reads or writes
+14. **Open the Playbook view, and set "Follow active task".** The Playbook view
+    is the expanded Auto Run scoped to the running run (its documents, or the
+    goal and exit criteria of a goal run); the Auto Run card's **Playbook**
+    button is the only way in, and `open` reaches only the plain expanded view.
+    The Follow toggle has no CLI path (no verb reads or writes
     `autoFollowEnabled`). Lives in `src/renderer/components/RightPanel.tsx`
-    (`handleOpenRunBook`) and `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx`
-    (`runBook`).
+    (`handleOpenPlaybookView`) and
+    `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx` (`playbookView`).
 
 ### Interactive shell code blocks
 
@@ -1453,9 +1454,10 @@ CLI call and still requires the protected consent window.
 
 ### Pianola turn reader, headless host driving, and usage stats
 
-| UI action                                                                                                               | CLI path                                                                                                                                 | Shared implementation / read-back                                                                                                                        |
-| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pianola: inspect or change the turn reader model (strong, small, custom CLI, local Ollama / OpenAI-compatible loopback) | `maestro-cli pianola reader --json`, `maestro-cli pianola set-reader <strong\|small\|custom\|local> [--provider] [--model] [--endpoint]` | Both route through `pianola:get-reader` / `pianola:set-reader` and `src/shared/pianola/reader-setting.ts`; CLI changes require owner approval in the app |
-| Keep an SSH or Federation hosted agent moving with Pianola (Edit Agent / right-click)                                   | `maestro-cli pianola keep-moving --agent <agent>`                                                                                        | Same `pianola:keep-agent` handler and `resolvePianolaScopeOwnership`                                                                                     |
-| Headless host Pianola turn driving                                                                                      | `maestro-cli host pianola [on\|off\|status]`                                                                                             | Writes `hostPianolaEnabled` in host settings; `createRuntimePianola` follows live and stamps `AgentRecord.hostPianolaDrives`                             |
-| Usage Dashboard Activity -> Pianola panel                                                                               | Read from `pianola_events` via `stats:get-pianola` (`PianolaStats.tsx` and `summarizePianolaEvents`)                                     | Same `pianola_events` SQLite table populated by `pianola-driver-host.ts`                                                                                 |
+| UI action                                                                                                                      | CLI path                                                                                                                                          | Shared implementation / read-back                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pianola: inspect, test, or change the turn reader model (strong, small, custom CLI, local Ollama / OpenAI-compatible loopback) | `maestro-cli pianola reader [--test] --json`, `maestro-cli pianola set-reader <strong\|small\|custom\|local> [--provider] [--model] [--endpoint]` | Routes through `pianola:get-reader`, `pianola:test-reader`, and `pianola:set-reader` (`src/shared/pianola/reader-setting.ts`); `set-reader` requires owner approval in the app |
+| Pianola: list or apply plain-English instruction presets (StartPage and Instructions page preset chips)                        | `maestro-cli pianola presets --json`, `maestro-cli pianola instructions --preset <balanced\|overnight\|cautious\|read-only>`                      | Same `PIANOLA_INSTRUCTION_PRESETS` and `pianola:set-instructions` owner-approval path                                                                                          |
+| Keep an SSH or Federation hosted agent moving with Pianola (Edit Agent / right-click)                                          | `maestro-cli pianola keep-moving --agent <agent>`                                                                                                 | Same `pianola:keep-agent` handler and `resolvePianolaScopeOwnership`                                                                                                           |
+| Headless host Pianola turn driving                                                                                             | `maestro-cli host pianola [on\|off\|status]`                                                                                                      | Writes `hostPianolaEnabled` in host settings; `createRuntimePianola` follows live, sends only to read-only turns, and stamps `AgentRecord.hostPianolaDrives`                   |
+| Usage Dashboard Activity -> Pianola panel                                                                                      | `maestro-cli pianola stats [--range day\|week\|month\|year\|all] --json`                                                                          | Both read `pianola_events` via `stats:get-pianola` and summarize with `summarizePianolaEvents`                                                                                 |

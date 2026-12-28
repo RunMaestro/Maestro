@@ -176,6 +176,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 					</div>
 				)}
 				<MemorySetup
+					theme={theme}
 					state={state}
 					sources={sources}
 					config={config}

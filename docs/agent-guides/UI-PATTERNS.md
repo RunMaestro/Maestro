@@ -1873,6 +1873,27 @@ Renders `role="switch"` with `aria-checked`, so tests select it with
 `getByRole('switch', { name: ... })`. For a full labeled settings row with icon,
 section label, and description, use `<SettingCheckbox>` below instead.
 
+### `<Checkbox>` (`src/renderer/components/ui/Checkbox.tsx`)
+
+The themed check box for selecting items. Use it instead of a bare
+`<input type="checkbox">`, whose unchecked box is white on every dark theme:
+
+```tsx
+<Checkbox
+	theme={theme}
+	checked={allSelected}
+	indeterminate={someSelected}
+	onChange={toggleAll}
+	aria-label="Select all drafts"
+/>
+```
+
+It is still a native input, so `<label>`, Space, and `getByRole('checkbox')` work.
+`onChange` receives the new boolean, not an event. When the whole row is already a
+`<button>` (which cannot hold an input), draw `<CheckboxMark>` instead. Task boxes
+in rendered markdown are separate: `src/renderer/utils/markdownConfig.ts` styles
+them and sizes them with the document text.
+
 ### `<CollapsedCommandsNotice>` (`src/renderer/components/ui/CollapsedCommandsNotice.tsx`)
 
 Placeholder shown in place of a disabled command section's list (Spec Kit,
@@ -2861,7 +2882,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### UI components and widgets
 
 - **A slow decorative loop that must not keep the GPU awake:** `useMotionClock(ref, active)` in `src/renderer/hooks/ui/useMotionClock.ts`, over `followMotionClock()` in `src/renderer/utils/motionClock.ts`
-- **A painting on an empty state:** `art` on `<EmptyStatePlaceholder>`, `<EmptyStateArt>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`; `PATRON_ART` in `src/renderer/constants/patronArt.ts`
+- **An empty state on a work surface (icon, never a painting):** `<EmptyStatePlaceholder>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`
 - **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
 - **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
 - **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
@@ -2909,6 +2930,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Cmd+D / Cmd+Shift+D multi-occurrence editing:** `findOccurrence()`, `planMultiRangeEdit()`, `wordRangeAt()` in `src/renderer/utils/occurrenceSelection.ts`; `installTextFieldMultiSelection()` in `src/renderer/services/textFieldMultiSelection.ts`; `matchesModChord()` in `src/renderer/utils/modChord.ts`
 - **The summary strip above a data preview:** `<DataSummaryStrip>`, `<DataSummaryCount>`, `<DataSummaryFacts>` in `src/renderer/components/ui/DataSummaryStrip.tsx`
 - **A text box that narrows a list:** `<FilterInput>` in `src/renderer/components/ui/FilterInput.tsx`
+- **A themed check box (with a mixed state):** `<Checkbox>` in `src/renderer/components/ui/Checkbox.tsx`
 - **Radio or checkbox rows with a description:** `<RadioGroup>`, `<CheckboxGroup>` in `src/renderer/components/ui/RadioGroup.tsx`
 - **Segmented toolbar (sort/filter pill bar):** `<SegmentedControl>` in `src/renderer/components/ui/SegmentedControl.tsx`
 - **Paginating a list already in memory:** `usePagination()` in `src/renderer/hooks/ui/usePagination.ts`, `<Pager>` in `src/renderer/components/ui/Pager.tsx` (not `useHistoryPagination`)

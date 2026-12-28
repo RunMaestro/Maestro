@@ -12,6 +12,7 @@
 import React from 'react';
 
 import type { Theme } from '../../types';
+import { Checkbox } from '../ui/Checkbox';
 
 export interface AgentResilienceSectionProps {
 	theme: Theme;
@@ -46,12 +47,11 @@ export function AgentResilienceSection({
 					className="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
 					style={{ backgroundColor: theme.colors.bgActivity }}
 				>
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={retryOnAvailabilityErrors}
-						onChange={(e) => onChangeAvailability(e.target.checked)}
-						className="mt-0.5 accent-current"
-						style={{ accentColor: theme.colors.accent }}
+						onChange={onChangeAvailability}
+						className="mt-0.5"
 						aria-label="Retry on availability errors"
 					/>
 					<div className="flex flex-col min-w-0">
@@ -68,12 +68,11 @@ export function AgentResilienceSection({
 					className="flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
 					style={{ backgroundColor: theme.colors.bgActivity }}
 				>
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={retryOnTokenExhaustion}
-						onChange={(e) => onChangeTokenExhaustion(e.target.checked)}
-						className="mt-0.5 accent-current"
-						style={{ accentColor: theme.colors.accent }}
+						onChange={onChangeTokenExhaustion}
+						className="mt-0.5"
 						aria-label="Retry on token exhaustion"
 					/>
 					<div className="flex flex-col min-w-0">

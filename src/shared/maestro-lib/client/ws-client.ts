@@ -2500,6 +2500,9 @@ class WsMaestroClient implements MaestroClient {
 		}
 		const entryId = readTurnEntryId(input.entryId);
 		if (entryId) message.entryId = entryId;
+		if (typeof input.expectedLastMessageId === 'string' && input.expectedLastMessageId) {
+			message.expectedLastMessageId = input.expectedLastMessageId;
+		}
 
 		const turnEndSeqAtSend = this.turnEndSeq;
 		const sent = await this.send('turns.send', message, 'enqueue_command_result');

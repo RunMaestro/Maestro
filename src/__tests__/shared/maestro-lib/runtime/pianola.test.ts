@@ -103,7 +103,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -233,6 +233,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Start task' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I proceed?' },
@@ -241,7 +242,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -284,7 +285,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 		};
 		const bus = createEventBus('[test]');
@@ -365,6 +366,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Check tests' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I continue?' },
@@ -373,7 +375,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -435,6 +437,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Fix the flaky test' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Still failing.' },
@@ -443,7 +446,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -523,6 +526,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Run checks' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I run checks?' },
@@ -531,7 +535,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -567,6 +571,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-2',
 			name: 'Work 2',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u2', timestamp: 1000, source: 'user', text: 'Run checks 2' },
 				{ id: 'a2', timestamp: 1500, source: 'stdout', text: 'Continue 2?' },
@@ -621,6 +626,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Start task' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I proceed?' },
@@ -629,7 +635,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -715,6 +721,7 @@ describe('runtime/pianola', () => {
 			id: 'tab-1',
 			name: 'Work',
 			createdAt: 1000,
+			readOnlyMode: true,
 			logs: [
 				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Finish the build' },
 				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Ready. Shall I run `make ship`?' },
@@ -723,7 +730,7 @@ describe('runtime/pianola', () => {
 		const agent: AgentRecord = {
 			id: 'agent-1',
 			name: 'Worker',
-			toolType: 'claude-code',
+			toolType: 'codex',
 			cwd: tmpDir,
 			aiTabs: [tab],
 		};
@@ -761,5 +768,256 @@ describe('runtime/pianola', () => {
 		expect(store.readDecisions()[0].drive?.outcome).toBe('person');
 
 		pianola.dispose();
+	});
+
+	it('retains a newer completion event that arrives during an active read and evaluates it next', async () => {
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			readOnlyMode: true,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'First request' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'First reply?' },
+			],
+		};
+		const agent: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'codex',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		let releaseFirstRead!: () => void;
+		const firstReadStarted = new Promise<void>((resolve) => {
+			// resolved inside readTurn call #1
+			releaseFirstRead = resolve;
+		});
+		let finishFirstRead!: (reading: TurnReading) => void;
+		const readTurn = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise<TurnReading>((resolve) => {
+						releaseFirstRead();
+						finishFirstRead = resolve;
+					})
+			)
+			.mockResolvedValueOnce(makeReading({ message: 'Continue with turn B.' }));
+
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: (id) => (id === 'agent-1' ? agent : undefined),
+				getTab: (agentId, tabId) => (agentId === 'agent-1' && tabId === 'tab-1' ? tab : undefined),
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn },
+		});
+
+		// Turn A completes and starts reading
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+		});
+		await firstReadStarted;
+
+		// While Turn A is still in flight, user sends Turn B and Turn B completes
+		tab.logs!.push(
+			{ id: 'u2', timestamp: 2500, source: 'user', text: 'Second request' },
+			{ id: 'a2', timestamp: 3000, source: 'stdout', text: 'Second reply?' }
+		);
+		bus.emit({
+			type: 'turn',
+			agentId: 'agent-1',
+			tabId: 'tab-1',
+			event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 3000 },
+		});
+		// Let the setImmediate for Turn B hit the inFlight guard
+		await new Promise((r) => setTimeout(r, 15));
+
+		// Finish Turn A's read: Turn A is discarded (tab moved on), and Turn B is immediately evaluated
+		finishFirstRead(makeReading({ message: 'Stale reply for turn A.' }));
+
+		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+		expect(readTurn).toHaveBeenCalledTimes(2);
+		expect(send).toHaveBeenCalledWith(
+			'agent-1',
+			'tab-1',
+			expect.objectContaining({
+				text: 'Continue with turn B.',
+				expectedLastMessageId: 'a2',
+			})
+		);
+
+		pianola.dispose();
+	});
+
+	describe('what the host may send with nobody watching', () => {
+		/** Let one turn of `agent-1` finish, and say what the host sent and recorded. */
+		async function finish(over: {
+			agent?: Partial<AgentRecord>;
+			tab?: Partial<AITabRecord>;
+			request?: Record<string, unknown>;
+			reply?: string;
+			reading?: Partial<TurnReading>;
+		}) {
+			const tab: AITabRecord = {
+				id: 'tab-1',
+				name: 'Work',
+				createdAt: 1000,
+				logs: [
+					{ id: 'u1', timestamp: 1000, source: 'user', text: 'Fix the header', ...over.request },
+					{ id: 'a1', timestamp: 1500, source: 'stdout', text: over.reply ?? 'Shall I go on?' },
+				],
+				...over.tab,
+			};
+			const agent: AgentRecord = {
+				id: 'agent-1',
+				name: 'Worker',
+				toolType: 'codex',
+				cwd: tmpDir,
+				aiTabs: [tab],
+				...over.agent,
+			};
+			const bus = createEventBus('[test]');
+			const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+			const pianola = createRuntimePianola({
+				paths,
+				repository: { getAgent: () => agent, getTab: () => tab, listAgents: () => [agent] },
+				bus,
+				turns: { send },
+				isTabBusy: () => false,
+				deps: { readTurn: vi.fn().mockResolvedValue(makeReading(over.reading)) },
+			});
+			bus.emit({
+				type: 'turn',
+				agentId: 'agent-1',
+				tabId: 'tab-1',
+				event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+			});
+			const store = createPianolaFsStore({
+				resolveDir: () => paths.userDataDir,
+				indent: '\t',
+				trailingNewline: false,
+			});
+			await vi.waitFor(() => expect(store.readDecisions()).toHaveLength(1), { interval: 5 });
+			pianola.dispose();
+			return { send, decision: store.readDecisions()[0] };
+		}
+
+		it.each([
+			['full access by default', {}, {}],
+			['full access by choice', {}, { permissionMode: 'full' }],
+			['standard, with nobody to approve', {}, { permissionMode: 'standard' }],
+			['full access over an old chip', {}, { permissionMode: 'full', readOnlyMode: false }],
+			[
+				'a provider that only asks for read-only in words',
+				{ toolType: 'gemini-cli' },
+				{ readOnlyMode: true },
+			],
+			[
+				'Claude Code, whose plan mode still runs commands',
+				{ toolType: 'claude-code' },
+				{ readOnlyMode: true },
+			],
+			['OpenCode, whose tools stay allowed', { toolType: 'opencode' }, { readOnlyMode: true }],
+			['Kilo, whose tools stay allowed', { toolType: 'kilo' }, { readOnlyMode: true }],
+			[
+				'arguments of its own that lift read-only',
+				{ customArgs: '--dangerously-bypass-approvals-and-sandbox' },
+				{ readOnlyMode: true },
+			],
+			[
+				'arguments of its own under another spelling',
+				{ customArgs: '-c sandbox_mode=danger-full-access' },
+				{ readOnlyMode: true },
+			],
+		] as [string, Partial<AgentRecord>, Partial<AITabRecord>][])(
+			'leaves the answer to the person: %s',
+			async (_name, agent, tab) => {
+				const { send, decision } = await finish({ agent, tab });
+				expect(send).not.toHaveBeenCalled();
+				expect(decision).toMatchObject({
+					dispatched: false,
+					decision: { action: 'escalate' },
+					drive: { outcome: 'person', reason: expect.stringContaining('read-only') },
+				});
+			}
+		);
+
+		it('leaves the answer to the person when the provider settings hold custom arguments', async () => {
+			fs.writeFileSync(
+				paths.agentConfigsFile,
+				JSON.stringify({ configs: { codex: { customArgs: '--search' } } }),
+				'utf-8'
+			);
+			const { send, decision } = await finish({ tab: { readOnlyMode: true } });
+			expect(send).not.toHaveBeenCalled();
+			expect(decision.drive?.outcome).toBe('person');
+		});
+
+		it.each([
+			['the message', { request: { readOnly: true } }],
+			['the chip', { tab: { readOnlyMode: true } }],
+			['the permission mode', { tab: { permissionMode: 'readonly' } }],
+		])('answers a turn made read-only by %s, and keeps the next one so', async (_name, over) => {
+			const { send, decision } = await finish(over);
+			expect(send).toHaveBeenCalledWith(
+				'agent-1',
+				'tab-1',
+				expect.objectContaining({ overrides: { readOnly: true } })
+			);
+			expect(decision.drive?.outcome).toBe('send');
+		});
+
+		const push = {
+			tab: { readOnlyMode: true },
+			reply: 'Fixed. Shall I push the branch?',
+			reading: { message: 'Yes, push the branch.', parts: [] },
+		};
+
+		it('holds a limit from a message that carries no typed mark', async () => {
+			const { send, decision } = await finish({
+				...push,
+				request: { text: 'Fix the header. Never push the branch.' },
+			});
+			expect(send).not.toHaveBeenCalled();
+			expect(decision.drive).toMatchObject({
+				outcome: 'person',
+				reason: expect.stringContaining('You ruled this out'),
+			});
+		});
+
+		it('takes no permission from a message that carries no typed mark', async () => {
+			const words = 'Publish the package when it is ready.';
+			const publish = {
+				tab: { readOnlyMode: true },
+				reply: 'Ready. Shall I run `npm publish`?',
+				reading: {
+					message: 'Yes, publish it.',
+					parts: [
+						{
+							does: 'run npm publish',
+							effect: 'release' as const,
+							undo: false,
+							words,
+							condition: '',
+							met: 'yes' as const,
+						},
+					],
+				},
+			};
+			const unmarked = await finish({ ...publish, request: { text: words } });
+			expect(unmarked.send).not.toHaveBeenCalled();
+			expect(unmarked.decision.drive?.outcome).toBe('person');
+		});
 	});
 });

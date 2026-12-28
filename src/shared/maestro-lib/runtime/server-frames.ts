@@ -211,6 +211,8 @@ export function progressToWire(progress: AutoRunProgress): AutoRunBroadcastState
 		...(goal
 			? {
 					goalMode: true,
+					...(goal.text ? { goalText: goal.text } : {}),
+					...(goal.exitCriteria ? { goalExitCriteria: goal.exitCriteria } : {}),
 					...(goal.percent !== undefined ? { goalProgress: goal.percent } : {}),
 					...(goal.rationale ? { goalRationale: goal.rationale } : {}),
 					...(goal.iteration !== undefined ? { goalIteration: goal.iteration } : {}),

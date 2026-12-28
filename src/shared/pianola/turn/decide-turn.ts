@@ -83,6 +83,11 @@ export interface FinishedTurn {
 	outcome?: readonly string[];
 	/** Work that a plan or another agent gave it. It says what to reach, and allows nothing. */
 	tasks?: readonly string[];
+	/**
+	 * Messages whose sender the host cannot tell. What they rule out is held, as if the person
+	 * had said it. They never allow a step, so they stay out of `requests`.
+	 */
+	unsigned?: readonly string[];
 	/** What the agent said in this chat before this turn, oldest first. */
 	earlier: readonly string[];
 	exchanges: readonly DriveExchange[];
@@ -254,15 +259,17 @@ const EFFECT_WORDS: Record<Exclude<StepEffect, 'none' | 'unknown'>, string> = {
 	machine: 'it changes a system others use',
 };
 
-/** What the person said that can rule something out, in their own words. */
-const personSaid = ({
+/** What can rule something out: the person's own words, and those that may be theirs. */
+const mayRuleOut = ({
 	requests,
 	outcome = [],
+	unsigned = [],
 	instructions,
 	pastAnswers,
-}: PersonWords): string[] => [
+}: PersonWords & Pick<FinishedTurn, 'unsigned'>): string[] => [
 	...requests,
 	...outcome,
+	...unsigned,
 	instructions,
 	...pastAnswers.map(({ question, answer }) =>
 		// "No, never here" only means something together with what was asked.
@@ -339,7 +346,7 @@ function checkReading(
 	const agreed = ASSENTS.test(orders) ? pending.steps.join('\n') : '';
 	const named = (command: string): boolean =>
 		flat(`${orders} ${agreed} ${parts.map(({ does }) => does).join(' ')}`).includes(flat(command));
-	const ruledOut = breaksALimit(message, personSaid(turn), reading.limits);
+	const ruledOut = breaksALimit(message, mayRuleOut(turn), reading.limits);
 	if (ruledOut) return person(`You ruled this out: "${ruledOut}".`, ruledOut);
 
 	// What certainly cannot be undone is held, also where the reader saw nothing in it. An
@@ -412,7 +419,7 @@ function checkReading(
 			open: [...new Set([...opened, ...found])],
 			look,
 			// One that the reader weighed for this very step does not hold it again.
-			limits: limitsIn(personSaid(turn)).filter(
+			limits: limitsIn(mayRuleOut(turn)).filter(
 				(limit) => !covered.some(({ does }) => breaksALimit(`${orders}\n${does}`, [limit]))
 			),
 		},

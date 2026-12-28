@@ -776,6 +776,9 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		const running = result.current.getBatchState(SESSION_ID);
 		expect(running.isRunning).toBe(true);
 		expect(running.goalMode).toBe(true);
+		// The Playbook view and every mirror read the goal from the run state.
+		expect(running.goalText).toBe('Lifecycle goal');
+		expect(running.goalExitCriteria).toBe('Done');
 
 		// Complete the run.
 		await act(async () => {

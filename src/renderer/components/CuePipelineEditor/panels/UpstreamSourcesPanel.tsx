@@ -19,6 +19,7 @@ import {
 	type PipelineEdge,
 } from '../../../../shared/cue-pipeline-types';
 import { computeTransitiveUpstream, type TransitiveUpstream } from '../utils/transitiveUpstream';
+import { Checkbox } from '../../ui/Checkbox';
 
 interface UpstreamSourcesPanelProps {
 	theme: Theme;
@@ -139,16 +140,16 @@ export function UpstreamSourcesPanel({
 								flex: '0 0 auto',
 							}}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={edge.includeUpstreamOutput}
 								disabled={!editable}
-								onChange={(e) => {
+								onChange={(on) => {
 									onUpdateEdge!(edge.edgeId, {
-										includeUpstreamOutput: e.target.checked,
+										includeUpstreamOutput: on,
 									});
 								}}
-								style={{ accentColor: CUE_COLOR }}
+								color={CUE_COLOR}
 							/>
 							Include
 						</label>
@@ -165,16 +166,16 @@ export function UpstreamSourcesPanel({
 								flex: '0 0 auto',
 							}}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={edge.forwardOutput}
 								disabled={!editable}
-								onChange={(e) => {
+								onChange={(on) => {
 									onUpdateEdge!(edge.edgeId, {
-										forwardOutput: e.target.checked,
+										forwardOutput: on,
 									});
 								}}
-								style={{ accentColor: CUE_COLOR }}
+								color={CUE_COLOR}
 							/>
 							Forward
 						</label>

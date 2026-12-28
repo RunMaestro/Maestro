@@ -73,6 +73,7 @@ import {
 	type FeedbackIssueMatch,
 } from '../../shared/feedback';
 import { fileTimestampSlug } from '../../shared/formatters';
+import { Checkbox } from './ui/Checkbox';
 
 // ============================================================================
 // Constants
@@ -1838,12 +1839,10 @@ export function FeedbackChatView({
 							className="flex items-center gap-1.5 cursor-pointer select-none shrink-0"
 							title="Attaches diagnostics to the public issue. No conversations, secrets, file paths, project names, username, or computer name are included."
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={includeDebugPackage}
-								onChange={(e) => setIncludeDebugPackage(e.target.checked)}
-								className="rounded"
-								style={{ accentColor: theme.colors.accent }}
+								onChange={setIncludeDebugPackage}
 							/>
 							<Package className="w-3 h-3" style={{ color: theme.colors.textDim }} />
 							<span className="text-2xs" style={{ color: theme.colors.textDim }}>

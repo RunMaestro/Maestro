@@ -11,6 +11,7 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import type { OmpBackgroundJob, OmpSubagentPreview } from '../../../shared/ompWorkbench';
+import { Checkbox } from '../ui/Checkbox';
 
 interface OmpBackgroundJobsModalProps {
 	theme: Theme;
@@ -237,14 +238,10 @@ export function OmpBackgroundJobsModal({
 							className="flex items-center gap-1.5 text-xs cursor-pointer"
 							style={{ color: theme.colors.textDim }}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={onlyCurrentSession}
-								onChange={(e) => setOnlyCurrentSession(e.target.checked)}
-								style={{
-									accentColor: theme.colors.accent,
-									colorScheme: theme.mode === 'light' ? 'light' : 'dark',
-								}}
+								onChange={setOnlyCurrentSession}
 							/>
 							Current agent only
 						</label>

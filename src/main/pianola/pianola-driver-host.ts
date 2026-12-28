@@ -43,7 +43,9 @@ import {
 	createTurnReader,
 	readerState,
 	readReaderSetting,
+	testTurnReader,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 	type TurnReaderDeps,
 } from './pianola-turn-reader';
 
@@ -67,6 +69,19 @@ export function configurePianolaDriver(deps: TurnReaderDeps): void {
 /** What reads finished turns, for the page to name and to warn about. */
 export const driverReaderState = (setting: unknown): PianolaReaderState =>
 	readerState(readerDeps?.choice() ?? null, readReaderSetting(setting));
+
+/** Verify the configured turn reader responds with valid JSON without affecting any agent. */
+export async function testDriverReader(): Promise<PianolaReaderTestResult> {
+	if (!readerDeps) {
+		return {
+			ok: false,
+			readerName: null,
+			latencyMs: 0,
+			error: 'Turn reader is not configured yet.',
+		};
+	}
+	return testTurnReader(readerDeps);
+}
 
 let checking: Promise<PianolaInstructions> | null = null;
 

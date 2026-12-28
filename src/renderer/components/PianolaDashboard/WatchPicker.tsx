@@ -26,16 +26,19 @@ import {
 	toggleAgent,
 	watchRefusal,
 } from './watch';
+import { Checkbox } from '../ui/Checkbox';
 
 /** Below this the whole list is visible at once and a filter is noise. */
 const FILTER_FROM = 10;
 
 function AgentCheck({
+	theme,
 	agent,
 	selection,
 	disabled,
 	onToggle,
 }: {
+	theme: Theme;
 	agent: Session;
 	selection: PianolaAgentGroupSelection;
 	disabled: boolean;
@@ -44,8 +47,8 @@ function AgentCheck({
 	const refusal = watchRefusal(agent);
 	return (
 		<label className="pnl-check">
-			<input
-				type="checkbox"
+			<Checkbox
+				theme={theme}
 				checked={!refusal && isAgentSelected(selection, agent)}
 				disabled={disabled || !!refusal}
 				onChange={onToggle}
@@ -226,13 +229,11 @@ export function WatchPicker({
 						return (
 							<div key={group.id} className="pnl-group-row">
 								<label className="pnl-check">
-									<input
-										type="checkbox"
+									<Checkbox
+										theme={theme}
 										checked={whole}
 										disabled={saving || everyone.length === 0}
-										ref={(node) => {
-											if (node) node.indeterminate = !whole && ticked > 0;
-										}}
+										indeterminate={!whole && ticked > 0}
 										onChange={() =>
 											setSelection((current) => setMembers(current, everyone, !whole))
 										}
@@ -242,6 +243,7 @@ export function WatchPicker({
 								<div className="pnl-group-members">
 									{members.map((agent) => (
 										<AgentCheck
+											theme={theme}
 											key={agent.id}
 											agent={agent}
 											selection={selection}
@@ -250,15 +252,12 @@ export function WatchPicker({
 										/>
 									))}
 									<label className="pnl-check pnl-soft">
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={selection.groupIds.includes(group.id)}
 											disabled={saving}
-											onChange={(event) => {
-												const { checked } = event.target;
-												setSelection((current) =>
-													setGroupJoins(current, group.id, everyone, checked)
-												);
+											onChange={(on) => {
+												setSelection((current) => setGroupJoins(current, group.id, everyone, on));
 											}}
 										/>
 										<span>Also agents added to {group.name} later</span>
@@ -271,6 +270,7 @@ export function WatchPicker({
 						<div className="pnl-group-row">
 							{loose.map((agent) => (
 								<AgentCheck
+									theme={theme}
 									key={agent.id}
 									agent={agent}
 									selection={selection}
@@ -285,13 +285,13 @@ export function WatchPicker({
 			</div>
 
 			<label className="pnl-check pnl-group-row">
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={selection.futureLocalAgents === true}
 					disabled={saving}
-					onChange={(event) =>
+					onChange={(on) =>
 						setSelection(({ futureAgentBaselineIds: _stamp, futureLocalAgents: _on, ...rest }) =>
-							event.target.checked ? { ...rest, futureLocalAgents: true } : rest
+							on ? { ...rest, futureLocalAgents: true } : rest
 						)
 					}
 				/>

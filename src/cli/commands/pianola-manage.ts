@@ -15,14 +15,20 @@ import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import {
 	hasInvalidLocalEndpoint,
 	isMemoryCliProvider,
+	READER_PROBE_TIMEOUT_MS,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 } from '../../shared/pianola/reader-setting';
 import { everythingSelection } from '../../shared/pianola/pianola-everything';
+import { summarizePianolaEvents } from '../../shared/pianola/pianola-stats';
 import {
+	findInstructionPreset,
+	PIANOLA_INSTRUCTION_PRESETS,
 	STARTER_INSTRUCTIONS,
 	type PianolaInstructions,
 } from '../../shared/pianola/turn/instructions';
+import type { PianolaEvent, StatsTimeRange } from '../../shared/stats-types';
 import { withMaestroClient } from '../services/maestro-client';
 import { exitIfMaestroNotRunning, failBare as fail } from '../services/session-command';
 import { readGroups, readLiveSessions } from '../services/storage';
@@ -31,14 +37,25 @@ import { ensurePianolaEnabled } from './pianola';
 
 /** Longer than the minute the owner has to answer the dialog. */
 const OWNER_WAIT_MS = 70_000;
+/** Covers the bounded reader probe timeout plus CLI/IPC overhead so the CLI never times out early. */
+const READER_TEST_WAIT_MS = READER_PROBE_TIMEOUT_MS + 15_000;
 
 async function invoke<T>(options: CliJsonOption, channel: string, ...args: unknown[]): Promise<T> {
+	return invokeWithTimeout<T>(options, OWNER_WAIT_MS, channel, ...args);
+}
+
+async function invokeWithTimeout<T>(
+	options: CliJsonOption,
+	timeoutMs: number,
+	channel: string,
+	...args: unknown[]
+): Promise<T> {
 	try {
 		const response = await withMaestroClient((client) =>
 			client.sendCommand<{ ok: boolean; error?: string; result: T }>(
 				{ type: 'bridge.invoke', channel, args },
 				'bridge.response',
-				OWNER_WAIT_MS
+				timeoutMs
 			)
 		);
 		if (response.ok) return response.result;
@@ -91,21 +108,35 @@ export async function pianolaDrive(mode: string, options: CliJsonOption): Promis
 	});
 }
 
-/** Show the instructions, or replace them with a text the owner approves in the app. */
+/** Show the instructions, or replace them with text or a preset the owner approves in the app. */
 export async function pianolaInstructions(
 	text: string | undefined,
-	options: SubjectOptions
+	options: SubjectOptions & { preset?: string }
 ): Promise<void> {
 	ensurePianolaEnabled(options.json);
+	if (text !== undefined && options.preset !== undefined) {
+		return fail('Pass either instruction text or --preset, not both', options.json);
+	}
+	let nextText = text;
+	let presetId: string | undefined;
+	if (options.preset !== undefined) {
+		const preset = findInstructionPreset(options.preset);
+		if (!preset) {
+			const ids = PIANOLA_INSTRUCTION_PRESETS.map((entry) => entry.id).join(', ');
+			return fail(`Unknown preset "${options.preset}". Choose one of: ${ids}`, options.json);
+		}
+		nextText = preset.text;
+		presetId = preset.id;
+	}
 	const named = subjectOf(options);
 	const saved =
-		text === undefined
+		nextText === undefined
 			? await invoke<PianolaInstructions>(options, 'pianola:get-instructions')
 			: await invoke<PianolaInstructions>(
 					options,
 					'pianola:set-instructions',
 					named?.subject ?? 'everything',
-					text
+					nextText
 				);
 	const { subject } = named ?? { subject: null };
 	const shown = !subject
@@ -115,7 +146,26 @@ export async function pianolaInstructions(
 			: (saved.groups[subject.groupId] ?? '');
 	report(options, shown || 'None of its own. The general instructions apply.', {
 		instructions: shown,
+		...(presetId ? { preset: presetId } : {}),
 	});
+}
+
+/** List built-in instruction presets for quick automation setup. */
+export function pianolaPresets(options: CliJsonOption): void {
+	ensurePianolaEnabled(options.json);
+	const presets = PIANOLA_INSTRUCTION_PRESETS.map(({ id, label, summary, text }) => ({
+		id,
+		label,
+		summary,
+		text,
+	}));
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, presets }));
+		return;
+	}
+	for (const preset of presets) {
+		console.log(`${preset.id}: ${preset.label} - ${preset.summary}`);
+	}
 }
 
 export async function pianolaLeaveOut(options: SubjectOptions, out: boolean): Promise<void> {
@@ -164,9 +214,31 @@ export async function pianolaWatchAll(
 	);
 }
 
-/** Show which model currently reads finished turns for Pianola. */
-export async function pianolaReader(options: CliJsonOption): Promise<void> {
+/** Show or health-test which model currently reads finished turns for Pianola. */
+export async function pianolaReader(options: CliJsonOption & { test?: boolean }): Promise<void> {
 	ensurePianolaEnabled(options.json);
+	if (options.test) {
+		const result = await invokeWithTimeout<PianolaReaderTestResult>(
+			options,
+			READER_TEST_WAIT_MS,
+			'pianola:test-reader'
+		);
+		if (!result.ok) {
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, ...result }));
+			} else {
+				console.error(`Reader test failed: ${result.error ?? 'No response from reader.'}`);
+			}
+			process.exitCode = 1;
+			return;
+		}
+		report(
+			options,
+			`${result.readerName ?? 'Reader'} responded in ${(result.latencyMs / 1000).toFixed(1)}s.`,
+			{ ...result }
+		);
+		return;
+	}
 	const reader = await invoke<PianolaReaderState>(options, 'pianola:get-reader');
 	const lines = [
 		`Reader: ${reader.name ?? 'none'}`,
@@ -186,6 +258,31 @@ export async function pianolaReader(options: CliJsonOption): Promise<void> {
 		...(reader.problem ? [`Problem: ${reader.problem}`] : []),
 	];
 	report(options, lines.join('\n'), { reader });
+}
+
+const VALID_STATS_RANGES: readonly StatsTimeRange[] = ['day', 'week', 'month', 'year', 'all'];
+
+/** Show Pianola turn automation statistics for a time range. */
+export async function pianolaStats(options: CliJsonOption & { range?: string }): Promise<void> {
+	ensurePianolaEnabled(options.json);
+	const rawRange = (options.range ?? 'week').trim().toLowerCase() as StatsTimeRange;
+	if (!VALID_STATS_RANGES.includes(rawRange)) {
+		return fail(
+			`Invalid range "${options.range}". Choose one of: ${VALID_STATS_RANGES.join(', ')}`,
+			options.json
+		);
+	}
+	const events = await invoke<PianolaEvent[]>(options, 'stats:get-pianola', rawRange);
+	const summary = summarizePianolaEvents(events);
+	const lines = [
+		`Pianola stats (${rawRange}):`,
+		`  Replies sent: ${summary.sent} (across ${summary.agentsAnswered} agent(s))`,
+		`  Answer rate:  ${summary.answerRate}% (${summary.sent} of ${summary.needed} actionable turn(s))`,
+		`  Left for you: ${summary.leftForUser} (${summary.held} held, ${summary.superseded} superseded)`,
+		`  Marked done:  ${summary.done} of ${summary.turns} finished turn(s)`,
+		`  Not checked:  ${summary.unavailable}`,
+	];
+	report(options, lines.join('\n'), { range: rawRange, summary, eventCount: events.length });
 }
 
 interface SetReaderOptions extends CliJsonOption {

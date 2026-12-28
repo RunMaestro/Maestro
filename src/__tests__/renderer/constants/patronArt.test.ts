@@ -1,6 +1,6 @@
 /**
  * Each patron painting is wired to its own file: a swapped import would paint
- * the wrong patron on an empty state or a celebration, with nothing failing.
+ * the wrong patron on a celebration, with nothing failing.
  */
 
 import { describe, expect, it } from 'vitest';

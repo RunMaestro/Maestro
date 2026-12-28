@@ -1000,6 +1000,8 @@ export interface BatchRunState {
 	// meaningful when `goalMode` is true; in document/task mode they stay at their
 	// defaults and are ignored. See src/shared/goalDriven/types.ts.
 	goalMode?: boolean; // True when this run is pursuing a free-text goal (not documents)
+	goalText?: string; // The goal being pursued, as the user wrote it. Absent on a mirror of an older host
+	goalExitCriteria?: string; // What "done" looks like, as the user wrote it
 	goalProgress?: number; // Latest self-reported progress toward the goal (0-100)
 	goalRationale?: string; // One-line rationale accompanying the latest progress report
 	goalIteration?: number; // Goal loops finished so far (0 while the first loop runs)

@@ -68,6 +68,108 @@ const STARTER_READING: TextReading = {
 	],
 };
 
+export type PianolaInstructionPresetId = 'balanced' | 'overnight' | 'cautious' | 'read-only';
+
+export interface PianolaInstructionPreset {
+	id: PianolaInstructionPresetId;
+	label: string;
+	summary: string;
+	text: string;
+	reading: TextReading;
+}
+
+const OVERNIGHT_INSTRUCTIONS = [
+	'When you recommend one option, take it.',
+	'Run the tests, lint, and type checks before calling anything done.',
+	'Fix failing checks and review findings until everything passes.',
+	'Push feature branches, open pull requests, and merge pull requests when the checks pass.',
+	'Ask me before deploying to production, deleting data, messaging customers, or spending money.',
+].join('\n');
+
+const CAUTIOUS_INSTRUCTIONS = [
+	'When you recommend one option for local code or tests, take it.',
+	'Run local tests and checks before calling something done.',
+	'Finish what I asked for, and leave extra ideas for later.',
+	'Ask me before pushing branches, merging pull requests, deploying, deleting data, or reaching external services.',
+].join('\n');
+
+const READ_ONLY_INSTRUCTIONS = [
+	'Keep analysis, code review, debugging, and planning moving without stopping to ask.',
+	'Choose the clearest answer when options are purely informational.',
+	'Ask me before editing files, running destructive commands, pushing branches, or taking external actions.',
+].join('\n');
+
+/** Curated plain-English instruction templates with pre-computed allowance summaries. */
+export const PIANOLA_INSTRUCTION_PRESETS: readonly PianolaInstructionPreset[] = [
+	{
+		id: 'balanced',
+		label: 'Balanced default',
+		summary: 'Pushes feature branches and opens PRs; asks before merge, deploy, or spend.',
+		text: STARTER_INSTRUCTIONS,
+		reading: STARTER_READING,
+	},
+	{
+		id: 'overnight',
+		label: 'Autonomous PR merge',
+		summary: 'Ships and merges green PRs automatically; asks before deploy, delete, or spend.',
+		text: OVERNIGHT_INSTRUCTIONS,
+		reading: {
+			allows: [
+				{
+					what: 'Push feature branches, open pull requests, and merge pull requests',
+					quote:
+						'Push feature branches, open pull requests, and merge pull requests when the checks pass.',
+					condition: 'when the checks pass',
+				},
+			],
+			asks: [
+				{
+					what: 'Deploying to production, deleting data, messaging customers, or spending money',
+					quote:
+						'Ask me before deploying to production, deleting data, messaging customers, or spending money.',
+				},
+			],
+		},
+	},
+	{
+		id: 'cautious',
+		label: 'Local edits only',
+		summary: 'Runs local edits and tests; asks before pushing, merging, or external actions.',
+		text: CAUTIOUS_INSTRUCTIONS,
+		reading: {
+			allows: [],
+			asks: [
+				{
+					what: 'Pushing branches, merging pull requests, deploying, deleting data, or reaching external services',
+					quote:
+						'Ask me before pushing branches, merging pull requests, deploying, deleting data, or reaching external services.',
+				},
+			],
+		},
+	},
+	{
+		id: 'read-only',
+		label: 'Review and research',
+		summary: 'Keeps analysis and review moving; asks before editing files or pushing.',
+		text: READ_ONLY_INSTRUCTIONS,
+		reading: {
+			allows: [],
+			asks: [
+				{
+					what: 'Editing files, running destructive commands, pushing branches, or taking external actions',
+					quote:
+						'Ask me before editing files, running destructive commands, pushing branches, or taking external actions.',
+				},
+			],
+		},
+	},
+];
+
+export function findInstructionPreset(id: string): PianolaInstructionPreset | undefined {
+	const key = id.trim().toLowerCase();
+	return PIANOLA_INSTRUCTION_PRESETS.find((preset) => preset.id === key);
+}
+
 const texts = (raw: unknown): Record<string, string> =>
 	Object.fromEntries(
 		Object.entries(isRecord(raw) ? raw : {}).filter(
@@ -147,8 +249,12 @@ export function readingOf(
 	{ readings: known }: PianolaInstructions,
 	text: string
 ): TextReading | null {
-	if (!text.trim()) return { allows: [], asks: [] };
-	return known?.[text] ?? (text === STARTER_INSTRUCTIONS ? STARTER_READING : null);
+	const trimmed = text.trim();
+	if (!trimmed) return { allows: [], asks: [] };
+	if (known?.[text]) return known[text];
+	if (known?.[trimmed]) return known[trimmed];
+	const preset = PIANOLA_INSTRUCTION_PRESETS.find((entry) => entry.text.trim() === trimmed);
+	return preset?.reading ?? null;
 }
 
 /** The saved texts that nobody has read yet. */

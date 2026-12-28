@@ -57,6 +57,7 @@ import {
 	getCrewSemanticTextColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { Checkbox } from '../ui/Checkbox';
 
 const CREW_SETUP_PRESET_LABELS: Record<CrewSetupPreset, { label: string; shortLabel?: string }> = {
 	all: { label: 'All 15 Personas (Default)', shortLabel: 'All 15' },
@@ -1018,8 +1019,8 @@ export function CrewSetupCard({
 											color: theme.colors.textMain,
 										}}
 									>
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={checked}
 											onChange={() => toggleCustomPersona(persona.id)}
 										/>
@@ -1051,8 +1052,8 @@ export function CrewSetupCard({
 											color: theme.colors.textMain,
 										}}
 									>
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={checked}
 											onChange={() => toggleHarness(harnessId)}
 										/>
@@ -1069,12 +1070,12 @@ export function CrewSetupCard({
 							className="inline-flex items-center gap-2 text-xs cursor-pointer"
 							style={{ color: theme.colors.textMain }}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={antigravityMode === 'skills'}
-								onChange={(e) => {
+								onChange={(on) => {
 									setAntigravityModeTouched(true);
-									setAntigravityMode(e.target.checked ? 'skills' : 'agents');
+									setAntigravityMode(on ? 'skills' : 'agents');
 								}}
 								data-testid="crew-setup-antigravity-1x-toggle"
 							/>

@@ -157,6 +157,8 @@ export function buildMirroredBatchState(
 			: undefined,
 
 		goalMode: incoming.goalMode,
+		goalText: incoming.goalText,
+		goalExitCriteria: incoming.goalExitCriteria,
 		goalProgress: incoming.goalProgress,
 		goalRationale: incoming.goalRationale,
 		goalIteration: incoming.goalIteration,

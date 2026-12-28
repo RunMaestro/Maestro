@@ -15,6 +15,7 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { isImeComposing } from '../utils/ime';
 import { fileOpRemoteId, pickDirectory } from '../services/pathPicker';
+import { Checkbox } from './ui/Checkbox';
 
 export interface SaveMarkdownModalProps {
 	theme: Theme;
@@ -145,13 +146,7 @@ export function SaveMarkdownModal({
 							className="flex items-center gap-2 cursor-pointer select-none"
 							style={{ color: theme.colors.textDim }}
 						>
-							<input
-								type="checkbox"
-								checked={openInTab}
-								onChange={(e) => setOpenInTab(e.target.checked)}
-								className="rounded"
-								style={{ accentColor: theme.colors.accent }}
-							/>
+							<Checkbox theme={theme} checked={openInTab} onChange={setOpenInTab} />
 							<span className="text-xs">Open in Tab</span>
 						</label>
 					) : (

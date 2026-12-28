@@ -17,6 +17,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { FilterInput } from '../ui/FilterInput';
 import { FailureNotice, PnlButton, Section } from './controls';
 import { projectName } from './memoryText';
+import { Checkbox } from '../ui/Checkbox';
 
 type RecallMode = MemoryRecallIntent['mode'] | 'infer';
 
@@ -345,12 +346,12 @@ export function MemoryBank({
 						</div>
 						<div>
 							<label className="pnl-check">
-								<input
-									type="checkbox"
+								<Checkbox
+									theme={theme}
 									checked={review}
-									onChange={(event) => {
-										setReview(event.target.checked);
-										if (!event.target.checked && mode === 'infer') setMode('current');
+									onChange={(on) => {
+										setReview(on);
+										if (!on && mode === 'infer') setMode('current');
 									}}
 								/>
 								<span>
@@ -363,11 +364,7 @@ export function MemoryBank({
 								</span>
 							</label>
 							<label className="pnl-check">
-								<input
-									type="checkbox"
-									checked={rerank}
-									onChange={(event) => setRerank(event.target.checked)}
-								/>
+								<Checkbox theme={theme} checked={rerank} onChange={setRerank} />
 								<span>
 									Sort results with the hosted API
 									<span className="block pnl-meta">Sends your question and the results to it.</span>

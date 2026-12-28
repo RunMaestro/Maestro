@@ -49,12 +49,17 @@ import {
 	type PianolaAttention,
 } from '../../../shared/pianola/pianola-attention';
 import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
-import { driverReaderState, readInstructionTexts } from '../../pianola/pianola-driver-host';
+import {
+	driverReaderState,
+	readInstructionTexts,
+	testDriverReader,
+} from '../../pianola/pianola-driver-host';
 import {
 	hasInvalidLocalEndpoint,
 	PIANOLA_READER_SETTING,
 	readReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 } from '../../pianola/pianola-turn-reader';
 import { changeAttention, readAttention } from '../../pianola/pianola-attention-store';
 import { getGroupsStore, getLiveSessions } from '../../stores/getters';
@@ -1387,6 +1392,16 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 	ipcMain.handle('pianola:get-reader', async (): Promise<PianolaReaderState> => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		return driverReaderState(settingsStore.get(PIANOLA_READER_SETTING));
+	});
+
+	/** Probe the currently configured turn reader without touching any agent. */
+	ipcMain.handle('pianola:test-reader', async (event): Promise<PianolaReaderTestResult> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const mods = await loadPianolaModules();
+		if (!isOwnerCaller(event, mods) && !isActiveCli(event)) {
+			throw new Error('Only the owner or the local CLI can test the turn reader.');
+		}
+		return testDriverReader();
 	});
 
 	/** Which model gets to read chats is the owner's to say. */

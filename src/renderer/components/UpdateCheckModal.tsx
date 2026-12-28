@@ -43,6 +43,7 @@ import {
 	willUpdateRestartResumeAutoRuns,
 	type RollbackTargetsResult,
 } from '../../shared/updateRollback';
+import { Checkbox } from './ui/Checkbox';
 
 interface Release {
 	tag_name: string;
@@ -1029,33 +1030,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							backgroundColor: enableBetaUpdates ? `${theme.colors.accent}10` : theme.colors.bgMain,
 						}}
 					>
-						<div
-							className="relative flex items-center justify-center w-5 h-5 rounded border-2 transition-colors"
-							style={{
-								borderColor: enableBetaUpdates ? theme.colors.accent : theme.colors.border,
-								backgroundColor: enableBetaUpdates ? theme.colors.accent : 'transparent',
-							}}
-						>
-							{enableBetaUpdates && (
-								<svg
-									className="w-3 h-3"
-									viewBox="0 0 12 12"
-									fill="none"
-									stroke={theme.colors.bgMain}
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								>
-									<path d="M2 6l3 3 5-6" />
-								</svg>
-							)}
-							<input
-								type="checkbox"
-								checked={enableBetaUpdates}
-								onChange={(e) => setEnableBetaUpdates(e.target.checked)}
-								className="absolute inset-0 opacity-0 cursor-pointer"
-							/>
-						</div>
+						<Checkbox theme={theme} checked={enableBetaUpdates} onChange={setEnableBetaUpdates} />
 						<FlaskConical
 							className="w-4 h-4"
 							style={{ color: enableBetaUpdates ? theme.colors.accent : theme.colors.textDim }}

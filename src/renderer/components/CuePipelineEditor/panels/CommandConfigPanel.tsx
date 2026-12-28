@@ -30,6 +30,7 @@ import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
 import { useDebouncedNodeField } from './useDebouncedNodeField';
+import { Checkbox } from '../../ui/Checkbox';
 
 const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
 
@@ -486,11 +487,11 @@ export function CommandConfigPanel({
 								fontSize: 11,
 							}}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={data.cliNewTab ?? false}
-								onChange={(e) => onUpdateNode(node.id, { cliNewTab: e.target.checked })}
-								style={{ accentColor: CUE_COLOR }}
+								onChange={(on) => onUpdateNode(node.id, { cliNewTab: on })}
+								color={CUE_COLOR}
 							/>
 							Run in a new agent tab
 						</label>

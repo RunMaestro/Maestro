@@ -26,6 +26,7 @@ import {
 import type { CueBundleValidationIssue } from '../../../main/cue/bundle/cue-bundle-validator';
 import type { CueBundleImportPlan } from '../../../main/cue/bundle/cue-bundle-importer';
 import type { Theme } from '../../types';
+import { Checkbox } from '../ui/Checkbox';
 
 export interface BundleConsentState {
 	/** When true (default), refuses shell commands (`allowShellCommands = !refuseShellCommands`). */
@@ -185,11 +186,11 @@ function BundleConsentChecklistInner({
 				>
 					<div className="flex items-start justify-between gap-2">
 						<label className="flex items-start gap-2 cursor-pointer flex-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={!consent.refuseShellCommands}
 								disabled={disabled}
-								onChange={(e) => onChange({ ...consent, refuseShellCommands: !e.target.checked })}
+								onChange={(on) => onChange({ ...consent, refuseShellCommands: !on })}
 								className="mt-0.5"
 								data-testid="bundle-opt-in-shell"
 							/>
@@ -254,11 +255,11 @@ function BundleConsentChecklistInner({
 				>
 					<div className="flex items-start justify-between gap-2">
 						<label className="flex items-start gap-2 cursor-pointer flex-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={consent.allowMcpCommands}
 								disabled={disabled}
-								onChange={(e) => onChange({ ...consent, allowMcpCommands: e.target.checked })}
+								onChange={(on) => onChange({ ...consent, allowMcpCommands: on })}
 								className="mt-0.5"
 								data-testid="bundle-opt-in-mcp"
 							/>
@@ -325,11 +326,11 @@ function BundleConsentChecklistInner({
 				>
 					<div className="flex items-start justify-between gap-2">
 						<label className="flex items-start gap-2 cursor-pointer flex-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={consent.allowExecutables}
 								disabled={disabled}
-								onChange={(e) => onChange({ ...consent, allowExecutables: e.target.checked })}
+								onChange={(on) => onChange({ ...consent, allowExecutables: on })}
 								className="mt-0.5"
 								data-testid="bundle-opt-in-executables"
 							/>
@@ -394,11 +395,11 @@ function BundleConsentChecklistInner({
 				>
 					<div className="flex items-start justify-between gap-2">
 						<label className="flex items-start gap-2 cursor-pointer flex-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={consent.useLocal}
 								disabled={disabled}
-								onChange={(e) => onChange({ ...consent, useLocal: e.target.checked })}
+								onChange={(on) => onChange({ ...consent, useLocal: on })}
 								className="mt-0.5"
 								data-testid="bundle-opt-in-local"
 							/>
@@ -451,11 +452,11 @@ function BundleConsentChecklistInner({
 				>
 					<div className="flex items-start justify-between gap-2">
 						<label className="flex items-start gap-2 cursor-pointer flex-1">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={!consent.startPaused}
 								disabled={disabled}
-								onChange={(e) => onChange({ ...consent, startPaused: !e.target.checked })}
+								onChange={(on) => onChange({ ...consent, startPaused: !on })}
 								className="mt-0.5"
 								data-testid="bundle-opt-in-start-active"
 							/>

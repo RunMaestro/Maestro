@@ -1414,6 +1414,49 @@ describe('Dataview over the bridge', () => {
 	});
 });
 
+describe('Pianola settings over the bridge', () => {
+	it.each(['pianolaReader', 'hostPianolaEnabled'])(
+		'refuses a generic write of %s, from a browser and from the CLI',
+		async (key) => {
+			const handler = vi.fn(async () => true);
+			invokeHandlers.set('settings:set', handler);
+			for (const cli of [false, true]) {
+				const send = vi.fn();
+				await handleBridgeInvoke(
+					{ ...makeClient(), cli },
+					{
+						type: 'bridge.invoke',
+						requestId: 21,
+						channel: 'settings:set',
+						args: [key, true],
+					},
+					send
+				);
+				expect(send.mock.calls[0][1]).toMatchObject({ requestId: 21, ok: false });
+			}
+			expect(handler).not.toHaveBeenCalled();
+		}
+	);
+
+	it('still lets the CLI ask the owner for another reader', async () => {
+		const handler = vi.fn(async () => ({}));
+		invokeHandlers.set('pianola:set-reader', handler);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), cli: true },
+			{
+				type: 'bridge.invoke',
+				requestId: 23,
+				channel: 'pianola:set-reader',
+				args: [{ mode: 'small' }],
+			},
+			send
+		);
+		expect(handler).toHaveBeenCalledOnce();
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 23, ok: true });
+	});
+});
+
 describe('Pianola memory over the bridge', () => {
 	it('allows CLI memory requests to reach the desktop IPC handler', async () => {
 		const status = { config: { enabled: false }, progress: {} };

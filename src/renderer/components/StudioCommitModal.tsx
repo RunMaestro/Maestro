@@ -4,6 +4,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal, ModalFooter } from './ui/Modal';
 import { isImeComposing } from '../utils/ime';
 import { projectFolderDisplayName } from '../utils/studioThreads';
+import { Checkbox } from './ui/Checkbox';
 
 export interface CommitFile {
 	path: string;
@@ -128,12 +129,11 @@ export function StudioCommitModal({
 								{group.files.map((file) => (
 									<li key={file.path}>
 										<label>
-											<input
-												type="checkbox"
+											<Checkbox
+												theme={theme}
 												disabled={busy}
 												checked={selected.has(file.path)}
 												onChange={() => toggle(file.path)}
-												style={{ accentColor: theme.colors.accent }}
 											/>
 											<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.path}</span>
 											{file.notes.length > 0 && (

@@ -16,6 +16,7 @@ import type { SshRemoteConfig, AgentSshRemoteConfig } from '../../../shared/type
 import { formatSshTarget } from '../../../shared/formatters';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { sharesHistoryInProject, withHistorySharedInProject } from '../../../shared/historySharing';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * The config after the user picks where the agent runs: `remoteId`, or null for local. The sibling
@@ -194,15 +195,13 @@ function SshRemoteDropdown({
 				className="flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer transition-colors hover:bg-white/5"
 				style={{ backgroundColor: theme.colors.bgActivity }}
 			>
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={sharesHistoryInProject(sshRemoteConfig)}
-					onChange={(e) => {
-						onSshRemoteConfigChange(withHistorySharedInProject(sshRemoteConfig, e.target.checked));
+					onChange={(on) => {
+						onSshRemoteConfigChange(withHistorySharedInProject(sshRemoteConfig, on));
 					}}
 					onClick={(e) => e.stopPropagation()}
-					className="accent-current"
-					style={{ accentColor: theme.colors.accent }}
 				/>
 				<History className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
 				<div className="flex flex-col">

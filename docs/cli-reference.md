@@ -6517,11 +6517,12 @@ Let Pianola keep the watched agents going, or only watch them
 
 ## `maestro-cli pianola reader`
 
-Show which model reads finished turns for Pianola
+Show or test which model reads finished turns for Pianola
 
-| Option   | Description    | Default |
-| -------- | -------------- | ------- |
-| `--json` | Output as JSON | -       |
+| Option   | Description                                                          | Default |
+| -------- | -------------------------------------------------------------------- | ------- |
+| `--test` | Run a tool-less health probe against the currently configured reader | -       |
+| `--json` | Output as JSON                                                       | -       |
 
 ## `maestro-cli pianola set-reader <mode>`
 
@@ -6534,15 +6535,33 @@ Choose which model reads finished turns (strong | small | custom | local; the ow
 | `--endpoint <url>`      | Loopback Ollama or OpenAI-compatible URL when mode is local | -       |
 | `--json`                | Output as JSON                                              | -       |
 
+## `maestro-cli pianola presets`
+
+List built-in plain-English instruction presets for Pianola
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
 ## `maestro-cli pianola instructions [text]`
 
 Show how Pianola should decide, or replace it (the owner approves the text in the app)
 
-| Option            | Description                      | Default |
-| ----------------- | -------------------------------- | ------- |
-| `--agent <agent>` | Only for this agent (name or id) | -       |
-| `--group <group>` | Only for this group (name or id) | -       |
-| `--json`          | Output as JSON                   | -       |
+| Option            | Description                                                              | Default |
+| ----------------- | ------------------------------------------------------------------------ | ------- |
+| `--preset <id>`   | Apply a built-in preset (balanced \| overnight \| cautious \| read-only) | -       |
+| `--agent <agent>` | Only for this agent (name or id)                                         | -       |
+| `--group <group>` | Only for this group (name or id)                                         | -       |
+| `--json`          | Output as JSON                                                           | -       |
+
+## `maestro-cli pianola stats`
+
+Show Pianola turn automation statistics (replies sent, answer rate, held, done)
+
+| Option            | Description                                                     | Default |
+| ----------------- | --------------------------------------------------------------- | ------- |
+| `--range <range>` | Time range: day \| week \| month \| year \| all (default: week) | -       |
+| `--json`          | Output as JSON                                                  | -       |
 
 ## `maestro-cli pianola leave-out`
 
@@ -9014,6 +9033,14 @@ Render all of a note's Dataview blocks again in the app, whatever is cached (scr
 ```bash
 maestro-cli dataview refresh <file> --json
 ```
+
+## `maestro-cli dataview open <file>`
+
+Open a file of an Obsidian vault in the Obsidian app on this computer
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli dataview tasks`
 

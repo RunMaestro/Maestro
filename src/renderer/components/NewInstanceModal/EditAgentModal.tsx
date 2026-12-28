@@ -150,6 +150,7 @@ import {
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
+import { Checkbox } from '../ui/Checkbox';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -1735,10 +1736,10 @@ export function EditAgentModal({
 							<div className="mr-auto text-xs" style={{ color: theme.colors.textDim }}>
 								{needsTranslationAcceptance ? (
 									<label className="flex items-center gap-2">
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={acceptTranslationLimitations}
-											onChange={(e) => setAcceptTranslationLimitations(e.target.checked)}
+											onChange={setAcceptTranslationLimitations}
 										/>
 										Allow experimental carry-over
 									</label>
@@ -1942,13 +1943,11 @@ export function EditAgentModal({
 													</div>
 													{canConvertProvider && (
 														<label className="flex items-center gap-2">
-															<input
-																type="checkbox"
+															<Checkbox
+																theme={theme}
 																checked={convertProviderHistory}
 																disabled={migrationSaving}
-																onChange={(event) =>
-																	setConvertProviderHistory(event.target.checked)
-																}
+																onChange={setConvertProviderHistory}
 															/>
 															Convert memory and session history
 														</label>

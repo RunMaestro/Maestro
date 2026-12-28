@@ -18,9 +18,11 @@ import {
 	withMemoryProvider,
 	type MemoryProviderId,
 } from '../../../shared/pianola/memory-providers';
+import type { Theme } from '../../types';
 import { PnlButton } from './controls';
 import { MemoryAdvanced, historyProviderName } from './MemoryAdvanced';
 import { excerptRecipient, historyContents } from './memoryText';
+import { Checkbox } from '../ui/Checkbox';
 
 type Reader = 'device' | 'cli' | 'api';
 
@@ -71,12 +73,14 @@ export function historyTitles(
 }
 
 function HistoryRow({
+	theme,
 	title,
 	contents,
 	root,
 	mine,
 	onChange,
 }: {
+	theme: Theme;
 	/** The project, or the CLI when it holds everything. */
 	title: string;
 	/** What was found in it; empty before the first read. */
@@ -88,16 +92,16 @@ function HistoryRow({
 	return (
 		<li className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1">
 			<label className="pnl-check min-w-0 flex-1 basis-60">
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={mine}
-					onChange={(event) =>
+					onChange={(on) =>
 						onChange(
 							{
-								enabled: event.target.checked,
-								authorship: event.target.checked ? 'human' : 'unknown',
+								enabled: on,
+								authorship: on ? 'human' : 'unknown',
 							},
-							event.target.checked
+							on
 						)
 					}
 				/>
@@ -174,6 +178,7 @@ function ReaderChoice({
 }
 
 export function MemorySetup({
+	theme,
 	state,
 	sources,
 	config,
@@ -184,6 +189,7 @@ export function MemorySetup({
 	onTurnOff,
 	onClose,
 }: {
+	theme: Theme;
 	state: MemoryState;
 	sources: readonly MemorySource[];
 	config: MemoryConfig;
@@ -227,6 +233,7 @@ export function MemorySetup({
 	);
 	const renderRow = ({ root, index, mine }: (typeof rows)[number]) => (
 		<HistoryRow
+			theme={theme}
 			key={root.provider + root.path}
 			title={titles[index]}
 			contents={
@@ -357,10 +364,10 @@ export function MemorySetup({
 				)}
 				{reader !== 'device' && readerReady && (
 					<label className="pnl-check pnl-card mt-2">
-						<input
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={config.hostedConsent}
-							onChange={(event) => onChange({ ...config, hostedConsent: event.target.checked })}
+							onChange={(on) => onChange({ ...config, hostedConsent: on })}
 						/>
 						<span>
 							Allow excerpts of the ticked history to be sent to {excerptRecipient(config)}
@@ -372,7 +379,7 @@ export function MemorySetup({
 				)}
 			</section>
 
-			<MemoryAdvanced config={config} onChange={onChange} />
+			<MemoryAdvanced theme={theme} config={config} onChange={onChange} />
 
 			<div className="pnl-actions">
 				<PnlButton type="submit" kind="primary" disabled={busy || !!missing}>

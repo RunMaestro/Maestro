@@ -14,6 +14,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useBatchStore } from '../stores/batchStore';
 import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
 import { Modal } from './ui/Modal';
+import { Checkbox } from './ui/Checkbox';
 
 /** What the user chose in the quit dialog. */
 export interface QuitConfirmOptions {
@@ -300,12 +301,11 @@ export function QuitConfirmModal({
 					className="mt-5 flex items-start gap-2 cursor-pointer select-none"
 					style={{ color: theme.colors.textMain }}
 				>
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={quitWhenIdle}
-						onChange={(e) => setQuitWhenIdle(e.target.checked)}
-						className="mt-0.5 cursor-pointer"
-						style={{ accentColor: theme.colors.accent }}
+						onChange={setQuitWhenIdle}
+						className="mt-0.5"
 					/>
 					<span className="text-xs leading-relaxed">
 						<span className="font-medium inline-flex items-center gap-1">
@@ -329,12 +329,11 @@ export function QuitConfirmModal({
 					style={{ color: theme.colors.textMain }}
 					data-testid="quit-autorun-resume-option"
 				>
-					<input
-						type="checkbox"
+					<Checkbox
+						theme={theme}
 						checked={resumeAutoRuns}
-						onChange={(e) => setResumeAutoRuns(e.target.checked)}
-						className="mt-0.5 cursor-pointer"
-						style={{ accentColor: theme.colors.accent }}
+						onChange={setResumeAutoRuns}
+						className="mt-0.5"
 					/>
 					<span className="text-xs leading-relaxed">
 						<span className="font-medium inline-flex items-center gap-1">

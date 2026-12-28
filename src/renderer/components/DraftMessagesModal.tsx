@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../types';
 import type { DraftMessageSummary } from '../../shared/draftCommands';
+import { Checkbox } from './ui/Checkbox';
 import { Modal } from './ui/Modal';
 import { ConfirmModal } from './ConfirmModal';
 import { AgentScopeToggle, type AgentScope } from './queue/AgentScopeToggle';
@@ -23,6 +24,7 @@ import { useWindowContextOptional } from '../contexts/WindowContext';
 import { scopeSessionsToOwningWindow } from '../utils/windowTargets';
 import { jumpToAgent } from '../services/agentNavigation';
 import { isImeComposing } from '../utils/ime';
+import { isTextEntryTarget } from '../utils/messageScrollNavigation';
 import {
 	collectDraftMessages,
 	deleteDraftMessages,
@@ -80,7 +82,6 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	const [editing, setEditing] = useState<{ tabId: string; text: string } | null>(null);
 	const [pending, setPending] = useState<PendingAction | null>(null);
 	const listRef = useRef<HTMLDivElement>(null);
-	const selectAllRef = useRef<HTMLInputElement>(null);
 
 	// Only this window's agents: another window's drafts are typed into ITS store,
 	// and the copy here is stale.
@@ -126,10 +127,6 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	);
 	const allVisibleSelected = visible.length > 0 && visibleSelected.length === visible.length;
 	const someVisibleSelected = visibleSelected.length > 0 && !allVisibleSelected;
-
-	useEffect(() => {
-		if (selectAllRef.current) selectAllRef.current.indeterminate = someVisibleSelected;
-	}, [someVisibleSelected]);
 
 	// Clamp at read time: a draft sent from under the cursor must not leave it past the end.
 	const activeIndex = visible.length === 0 ? -1 : Math.min(cursor, visible.length - 1);
@@ -222,17 +219,19 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 		else onClose();
 	};
 
-	// Row keys live on the list, not `window`: Modal stops keydown at its overlay.
+	// Row keys live on the list and Select all, not `window`: Modal stops keydown at
+	// its overlay. A check box is not a text field, so the keys still work from one.
 	const handleListKeyDown = (e: React.KeyboardEvent) => {
 		const target = e.target as HTMLElement | null;
-		if (target?.closest('input, textarea, [contenteditable="true"]')) return;
+		if (isTextEntryTarget(target)) return;
 		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
 			e.preventDefault();
 			toggleAll();
 			return;
 		}
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
-		// Enter and Space on a focused button press that button.
+		// Space ticks the box that has focus. Enter and Space press a focused button.
+		if (e.key === ' ' && target?.closest('input')) return;
 		if ((e.key === 'Enter' || e.key === ' ') && target?.closest('button')) return;
 		const draft = activeIndex >= 0 ? visible[activeIndex] : undefined;
 		switch (e.key) {
@@ -240,6 +239,8 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 			case 'ArrowUp':
 				if (visible.length === 0) return;
 				e.preventDefault();
+				// Focus leaves the box or button behind, or Space would still act on it.
+				listRef.current?.focus({ preventScroll: true });
 				setCursor(
 					activeIndex < 0
 						? 0
@@ -306,14 +307,14 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 					<label
 						className="flex items-center gap-2 text-xs cursor-pointer"
 						style={{ color: theme.colors.textDim }}
+						onKeyDown={handleListKeyDown}
 					>
-						<input
-							ref={selectAllRef}
-							type="checkbox"
+						<Checkbox
+							theme={theme}
 							checked={allVisibleSelected}
+							indeterminate={someVisibleSelected}
 							onChange={toggleAll}
 							disabled={visible.length === 0}
-							style={{ accentColor: theme.colors.accent }}
 							aria-label="Select all drafts"
 						/>
 						Select all
@@ -544,15 +545,14 @@ function DraftRow({
 			role="option"
 			aria-selected={isChecked}
 			onClick={onFocusRow}
+			onFocus={onFocusRow}
 			data-testid={`draft-row-${draft.tabId}`}
 		>
-			<input
-				type="checkbox"
+			<Checkbox
+				theme={theme}
 				checked={isChecked}
 				onChange={onToggle}
-				onClick={(e) => e.stopPropagation()}
-				className="mt-1"
-				style={{ accentColor: theme.colors.accent }}
+				className="mt-0.5"
 				aria-label={`Select draft in ${draft.tabName}`}
 			/>
 			<MessageSquare className="w-4 h-4 mt-0.5 shrink-0" style={{ color: theme.colors.accent }} />

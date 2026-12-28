@@ -75,9 +75,15 @@ describe('progressToWire', () => {
 			completedTasks: 0,
 			currentTaskIndex: 0,
 			goalMode: true,
+			goalText: 'Refresh the receipts',
+			goalExitCriteria: 'Every receipt matches its source',
 			goalProgress: 40,
 			goalRationale: 'half way',
 			goalIteration: 2,
+		});
+		expect(progress!.goal).toMatchObject({
+			text: 'Refresh the receipts',
+			exitCriteria: 'Every receipt matches its source',
 		});
 		expect(parseAutoRunProgress(progressToWire(progress!))).toEqual(progress);
 	});

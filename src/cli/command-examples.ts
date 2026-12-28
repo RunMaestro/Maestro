@@ -44,6 +44,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'pianola instructions': [
 		'maestro-cli pianola instructions',
 		'maestro-cli pianola instructions "Approve test and lint fixes" --agent <agent-id>',
+		'maestro-cli pianola instructions --preset cautious --agent <agent-id>',
 	],
 	'pianola leave-out': ['maestro-cli pianola leave-out --agent <agent-id>'],
 	'pianola take-back': ['maestro-cli pianola take-back --agent <agent-id>'],
@@ -795,7 +796,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'pianola supervise orchestrate': [
 		'maestro-cli pianola supervise orchestrate <plan-id> --concurrency 2',
 	],
-	'pianola reader': ['maestro-cli pianola reader --json'],
+	'pianola presets': ['maestro-cli pianola presets'],
+	'pianola reader': ['maestro-cli pianola reader --json', 'maestro-cli pianola reader --test'],
+	'pianola stats': ['maestro-cli pianola stats --range week --json'],
 	'pianola set-reader': [
 		'maestro-cli pianola set-reader small',
 		'maestro-cli pianola set-reader custom --provider codex --model <model-id>',

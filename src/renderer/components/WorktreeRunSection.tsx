@@ -5,6 +5,7 @@ import { gitService } from '../services/git';
 import { getStatusColor } from '../utils/theme';
 import { captureException } from '../utils/sentry';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
+import { Checkbox } from './ui/Checkbox';
 
 interface WorktreeRunSectionProps {
 	theme: Theme;
@@ -454,43 +455,8 @@ export function WorktreeRunSection({
 
 						{/* PR Checkbox */}
 						<label className="flex items-center gap-2 cursor-pointer">
-							<div
-								className="w-4 h-4 rounded border flex items-center justify-center shrink-0 outline-none"
-								role="checkbox"
-								aria-checked={createPROnCompletion}
-								tabIndex={0}
-								style={{
-									borderColor: createPROnCompletion ? theme.colors.accent : theme.colors.border,
-									backgroundColor: createPROnCompletion ? theme.colors.accent : 'transparent',
-								}}
-								onClick={(e) => {
-									e.preventDefault();
-									handlePRChange(!createPROnCompletion);
-								}}
-								onKeyDown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										handlePRChange(!createPROnCompletion);
-									}
-								}}
-							>
-								{createPROnCompletion && (
-									<svg className="w-3 h-3 text-white" viewBox="0 0 12 12" fill="none">
-										<path
-											d="M2 6L5 9L10 3"
-											stroke="currentColor"
-											strokeWidth="2"
-											strokeLinecap="round"
-											strokeLinejoin="round"
-										/>
-									</svg>
-								)}
-							</div>
-							<span
-								className="text-xs"
-								style={{ color: theme.colors.textDim }}
-								onClick={() => handlePRChange(!createPROnCompletion)}
-							>
+							<Checkbox theme={theme} checked={createPROnCompletion} onChange={handlePRChange} />
+							<span className="text-xs" style={{ color: theme.colors.textDim }}>
 								Automatically create PR when complete
 							</span>
 						</label>

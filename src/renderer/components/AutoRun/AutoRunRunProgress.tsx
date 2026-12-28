@@ -1,6 +1,6 @@
 /**
  * The progress pieces of a running Auto Run, shared by the Auto Run card at the
- * bottom of the Right Bar and the Run Book (the expanded Auto Run view scoped
+ * bottom of the Right Bar and the Playbook view (the expanded Auto Run view scoped
  * to the run's own documents). One component per piece so each surface can
  * slot its own rows between them (the card puts the playbook STATUS.json block
  * between the overall bar and the document line).
@@ -12,6 +12,7 @@ import { autoRunProgressPercent } from '../../../shared/autorunProgress';
 import { StartTruncatedText } from '../ui/StartTruncatedText';
 import { useAutoRunElapsedMs } from '../../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRunProgressStats';
+import { Checkbox } from '../ui/Checkbox';
 
 interface AutoRunOverallProgressProps {
 	theme: Theme;
@@ -27,7 +28,7 @@ interface AutoRunOverallProgressProps {
 /**
  * Progress / Elapsed / Remaining strip plus the overall bar under it. It owns
  * the 1s Elapsed tick, so ticking re-renders only this strip, never the Right
- * Bar or the Run Book around it.
+ * Bar or the Playbook view around it.
  */
 export const AutoRunOverallProgress = memo(function AutoRunOverallProgress({
 	theme,
@@ -131,13 +132,7 @@ interface AutoFollowToggleProps {
 export function AutoFollowToggle({ theme, checked, onChange }: AutoFollowToggleProps) {
 	return (
 		<label className="flex items-center gap-1.5 cursor-pointer shrink-0">
-			<input
-				type="checkbox"
-				checked={checked}
-				onChange={(e) => onChange(e.target.checked)}
-				className="w-3 h-3 rounded cursor-pointer accent-current"
-				style={{ accentColor: theme.colors.accent }}
-			/>
+			<Checkbox theme={theme} checked={checked} onChange={onChange} size="sm" />
 			<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 				Follow active task
 			</span>

@@ -409,12 +409,8 @@ textarea.pnl-field {
 	cursor: pointer;
 }
 
-.pnl-check input {
-	flex: none;
-	width: 1rem;
-	height: 1rem;
+.pnl-check > [data-checkbox] {
 	margin-top: 0.15rem;
-	accent-color: var(--accent-color);
 }
 
 .pnl-check:has(:disabled) {

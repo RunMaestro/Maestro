@@ -41,6 +41,7 @@ import { Modal } from '../ui/Modal';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StatCardGrid, type StatCardDatum } from '../widgets';
+import { Checkbox } from '../ui/Checkbox';
 
 export type CrewYearbookMode = 'review' | 'yearbook';
 
@@ -843,10 +844,10 @@ export function CrewYearbookModal({
 				>
 					<div className="flex flex-wrap items-center gap-4 text-xs">
 						<label className="inline-flex items-center gap-2 cursor-pointer">
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={sanitized}
-								onChange={(e) => setSanitized(e.target.checked)}
+								onChange={setSanitized}
 								data-testid="crew-yearbook-sanitized-checkbox"
 							/>
 							<EyeOff className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
@@ -855,10 +856,10 @@ export function CrewYearbookModal({
 
 						{banterEnabled && mode === 'yearbook' && (
 							<label className="inline-flex items-center gap-2 cursor-pointer">
-								<input
-									type="checkbox"
+								<Checkbox
+									theme={theme}
 									checked={includeBlooper}
-									onChange={(e) => setIncludeBlooper(e.target.checked)}
+									onChange={setIncludeBlooper}
 									data-testid="crew-yearbook-blooper-checkbox"
 								/>
 								<Compass className="w-3.5 h-3.5" style={{ color: warningColor }} />

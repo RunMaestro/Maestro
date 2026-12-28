@@ -9,7 +9,13 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { FailureNotice, PnlButton } from './controls';
-import { AllowsNote, InstructionField, THE_RULE, type InstructionsState } from './Instructions';
+import {
+	AllowsNote,
+	InstructionField,
+	PresetChips,
+	THE_RULE,
+	type InstructionsState,
+} from './Instructions';
 import type { PianolaStatus } from './usePianolaFeed';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 import { useKeepMoving } from './useKeepMoving';
@@ -95,6 +101,7 @@ export function StartPage({
 					<label className="pnl-label" htmlFor="pnl-words">
 						Pianola answers and continues them for you, by these words
 					</label>
+					<PresetChips value={words} disabled={busy} onSelect={setWords} />
 					<InstructionField
 						label="How Pianola should decide"
 						value={words}

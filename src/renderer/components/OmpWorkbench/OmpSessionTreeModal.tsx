@@ -9,6 +9,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useBridgeRecoverableQuery } from './useBridgeRecoverableQuery';
+import { Checkbox } from '../ui/Checkbox';
 
 interface OmpSessionTreeModalProps {
 	theme: Theme;
@@ -259,15 +260,7 @@ export function OmpSessionTreeModal({
 							className="flex items-center gap-1.5 text-xs cursor-pointer shrink-0"
 							style={{ color: theme.colors.textDim }}
 						>
-							<input
-								type="checkbox"
-								checked={showMetadata}
-								onChange={(e) => setShowMetadata(e.target.checked)}
-								style={{
-									accentColor: theme.colors.accent,
-									colorScheme: theme.mode === 'light' ? 'light' : 'dark',
-								}}
-							/>
+							<Checkbox theme={theme} checked={showMetadata} onChange={setShowMetadata} />
 							Model/effort nodes
 						</label>
 						<button

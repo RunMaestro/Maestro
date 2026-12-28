@@ -22,11 +22,13 @@ import {
 	hasInvalidLocalEndpoint,
 	normalizeLocalEndpoint,
 	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
 	readReaderSetting,
 	resolveReaderChoice,
 	type PianolaReaderChoice,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 } from '../../shared/pianola/reader-setting';
 import {
 	describeTurn,
@@ -51,11 +53,13 @@ export {
 	hasInvalidLocalEndpoint,
 	normalizeLocalEndpoint,
 	PIANOLA_READER_SETTING,
+	READER_PROBE_TIMEOUT_MS,
 	readReaderSetting,
 	resolveReaderChoice,
 	type PianolaReaderChoice,
 	type PianolaReaderSetting,
 	type PianolaReaderState,
+	type PianolaReaderTestResult,
 };
 
 export interface TurnReaderDeps {
@@ -73,7 +77,8 @@ const isSilence = (error: unknown): boolean =>
 async function askCli(
 	choice: Extract<PianolaReaderChoice, { mode: 'cli' }>,
 	input: MemoryCliInput,
-	deps: TurnReaderDeps
+	deps: TurnReaderDeps,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost?: number }> {
 	const found = choice.path
 		? { path: choice.path, model: '' }
@@ -97,9 +102,9 @@ async function askCli(
 				env: { ...deps.environment(choice.provider), ...invocation.env },
 			},
 			workspace,
-			READ_TIMEOUT_MS
+			timeoutMs
 		);
-		if (result.exitCode !== 0 && Date.now() - startedAt >= READ_TIMEOUT_MS)
+		if (result.exitCode !== 0 && Date.now() - startedAt >= timeoutMs)
 			throw new SilentReader(`${getAgentDisplayName(choice.provider)} did not answer in time`);
 		if (result.exitCode !== 0)
 			throw new Error(`${getAgentDisplayName(choice.provider)} stopped with ${result.exitCode}`);
@@ -112,9 +117,10 @@ async function askCli(
 
 async function askLocal(
 	choice: Extract<PianolaReaderChoice, { mode: 'local' }>,
-	input: MemoryCliInput
+	input: MemoryCliInput,
+	timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ content: string; cost: number }> {
-	return askLocalEndpoint(choice.endpoint, choice.model, input, READ_TIMEOUT_MS);
+	return askLocalEndpoint(choice.endpoint, choice.model, input, timeoutMs);
 }
 
 let lastProblem: string | undefined;
@@ -133,10 +139,13 @@ export async function askReader(
 	deps: TurnReaderDeps,
 	system: string,
 	user: string,
-	schema: Record<string, unknown>
+	schema: Record<string, unknown>,
+	options?: { timeoutMs?: number; retryOnSilence?: boolean }
 ): Promise<{ content: string; cost?: number } | null> {
 	const choice = deps.choice();
 	if (!choice) return null;
+	const timeoutMs = options?.timeoutMs ?? READ_TIMEOUT_MS;
+	const retryOnSilence = options?.retryOnSilence ?? true;
 	const input: MemoryCliInput = {
 		system,
 		user,
@@ -146,15 +155,15 @@ export async function askReader(
 	};
 	const ask = (): Promise<{ content: string; cost?: number }> =>
 		choice.mode === 'local'
-			? askLocal(choice, input)
-			: askCli(choice, input, deps).catch((error: unknown) => {
+			? askLocal(choice, input, timeoutMs)
+			: askCli(choice, input, deps, timeoutMs).catch((error: unknown) => {
 					if (choice.fallback === undefined || isSilence(error)) throw error;
-					return askCli({ ...choice, model: choice.fallback }, input, deps);
+					return askCli({ ...choice, model: choice.fallback }, input, deps, timeoutMs);
 				});
 	const startedAt = Date.now();
 	try {
 		const answer = await ask().catch((error: unknown) => {
-			if (!isSilence(error)) throw error;
+			if (!retryOnSilence || !isSilence(error)) throw error;
 			return ask();
 		});
 		lastProblem = undefined;
@@ -186,4 +195,52 @@ export function createTurnReader(deps: TurnReaderDeps): TurnReader {
 		});
 		return reading && answer.cost !== undefined ? { ...reading, cost: answer.cost } : reading;
 	};
+}
+
+const READER_PROBE_SYSTEM =
+	'You are verifying a Maestro turn-reader connection. Return one JSON object matching the schema with outcome "done", reason "Reader check passed.", empty strings for unused string fields, empty parts array, repairable false, and repeats false.';
+const READER_PROBE_USER = JSON.stringify({
+	person: { requests: ['Ping check'] },
+	agent: { reply: 'Done.' },
+});
+
+/** Run a single tool-less health probe against the currently configured turn reader. */
+export async function testTurnReader(deps: TurnReaderDeps): Promise<PianolaReaderTestResult> {
+	const choice = deps.choice();
+	const readerName = formatReaderName(choice);
+	if (!choice || !readerName) {
+		return {
+			ok: false,
+			readerName: null,
+			latencyMs: 0,
+			error: "Pianola's agent runs on a CLI that cannot read turns.",
+		};
+	}
+	const startedAt = Date.now();
+	const answer = await askReader(
+		deps,
+		READER_PROBE_SYSTEM,
+		READER_PROBE_USER,
+		TURN_READING_SCHEMA,
+		{ timeoutMs: READER_PROBE_TIMEOUT_MS, retryOnSilence: false }
+	);
+	const latencyMs = Date.now() - startedAt;
+	if (!answer) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: lastProblem ?? `${readerName} did not respond.`,
+		};
+	}
+	const parsed = parseTurnReading(answer.content);
+	if (!parsed) {
+		return {
+			ok: false,
+			readerName,
+			latencyMs,
+			error: `${readerName} responded, but did not return valid turn-reading JSON.`,
+		};
+	}
+	return { ok: true, readerName, latencyMs };
 }

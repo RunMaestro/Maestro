@@ -21,6 +21,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { StudioDiffMenu } from './StudioDiffMenu';
 import { StudioFileDiff } from './StudioFileDiff';
 import { StudioCommitModal } from './StudioCommitModal';
+import { Checkbox } from './ui/Checkbox';
 
 export interface StudioDiffReviewProps {
 	getWidgets: (file: ParsedFileDiff) => Record<string, ReactNode>;
@@ -352,12 +353,11 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 							return (
 								<li key={path}>
 									<label title="Viewed">
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={isViewed(file)}
-											onChange={(e) => markViewed(file, e.target.checked)}
+											onChange={(on) => markViewed(file, on)}
 											aria-label={`Viewed ${path}`}
-											style={{ accentColor: theme.colors.accent }}
 										/>
 									</label>
 									<button type="button" onClick={() => jumpTo(path)} title={path}>
@@ -423,12 +423,11 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 										</button>
 									)}
 									<label data-studio-diff-viewed>
-										<input
-											type="checkbox"
+										<Checkbox
+											theme={theme}
 											checked={isViewed(file)}
-											onChange={(e) => markViewed(file, e.target.checked)}
+											onChange={(on) => markViewed(file, on)}
 											aria-label={`Viewed ${path}`}
-											style={{ accentColor: theme.colors.accent }}
 										/>
 										<span>Viewed</span>
 									</label>

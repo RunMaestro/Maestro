@@ -54,6 +54,7 @@ import {
 	autoRunSourceWords,
 	parseAgentList,
 } from './autoRunSource';
+import { Checkbox } from '../../../ui/Checkbox';
 
 /** Sentinel value matching `cue-github-poller.UNLIMITED_NOTIFICATIONS`. */
 const UNLIMITED_NOTIFICATIONS = 0;
@@ -441,17 +442,17 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 					cursor: 'pointer',
 				}}
 			>
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={githubWebhookOpen}
-					onChange={(e) => {
-						setGithubWebhookOpen(e.target.checked);
-						if (!e.target.checked) clearWebhookConfig();
+					onChange={(on) => {
+						setGithubWebhookOpen(on);
+						if (!on) clearWebhookConfig();
 						else if (!localConfig.webhook_path) {
 							updateConfig('webhook_path', githubWebhookPath || 'github');
 						}
 					}}
-					style={{ accentColor: CUE_COLOR }}
+					color={CUE_COLOR}
 				/>
 				<span>Also take GitHub webhooks</span>
 			</label>
@@ -678,20 +679,20 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 								cursor: 'pointer',
 							}}
 						>
-							<input
-								type="checkbox"
+							<Checkbox
+								theme={theme}
 								checked={retriggerEnabled}
-								onChange={(e) => {
+								onChange={(on) => {
 									const next = {
 										...localConfig,
-										retrigger_on_comments: e.target.checked,
+										retrigger_on_comments: on,
 									};
 									// Drop max_notifications when the toggle goes off so the
 									// YAML stays clean - the cap is meaningless without it.
-									if (!e.target.checked) delete next.max_notifications;
+									if (!on) delete next.max_notifications;
 									commitConfig(next);
 								}}
-								style={{ accentColor: CUE_COLOR }}
+								color={CUE_COLOR}
 							/>
 							<span>Re-trigger on new activity (comments, edits, reviews)</span>
 						</label>
@@ -1038,11 +1039,11 @@ function MaxNotificationsControl({
 					color: theme.colors.textDim,
 				}}
 			>
-				<input
-					type="checkbox"
+				<Checkbox
+					theme={theme}
 					checked={isInfinite}
-					onChange={(e) => onChange(e.target.checked ? UNLIMITED_NOTIFICATIONS : lastFinite)}
-					style={{ accentColor: CUE_COLOR }}
+					onChange={(on) => onChange(on ? UNLIMITED_NOTIFICATIONS : lastFinite)}
+					color={CUE_COLOR}
 				/>
 				<span>Infinite</span>
 			</label>

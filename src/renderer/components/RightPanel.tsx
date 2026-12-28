@@ -446,14 +446,15 @@ export const RightPanel = memo(
 
 		// Expanded modal state for Auto Run
 		const [autoRunExpanded, setAutoRunExpanded] = useState(false);
-		// Run Book: the expanded view scoped to the running Auto Run's documents.
+		// Playbook view: the expanded view scoped to the running Auto Run (its
+		// documents, or its goal).
 		// Opened only from the Auto Run card; any other way in opens the plain view.
-		const [autoRunRunBook, setAutoRunRunBook] = useState(false);
+		const [autoRunPlaybookView, setAutoRunPlaybookView] = useState(false);
 		const handleExpandAutoRun = useCallback(() => {
-			setAutoRunRunBook(false);
+			setAutoRunPlaybookView(false);
 			setAutoRunExpanded(true);
 		}, []);
-		const handleOpenRunBook = useCallback(() => {
+		const handleOpenPlaybookView = useCallback(() => {
 			// Land on the document the run is working, not whatever the panel last
 			// showed: that document may not be in the run at all.
 			const runDocs = currentSessionBatchState?.documents ?? [];
@@ -462,19 +463,19 @@ export const RightPanel = memo(
 			if (activeDoc && (!selected || !runDocs.includes(selected))) {
 				onAutoRunSelectDocument(activeDoc);
 			}
-			setAutoRunRunBook(true);
+			setAutoRunPlaybookView(true);
 			setAutoRunExpanded(true);
 		}, [currentSessionBatchState, session?.autoRunSelectedFile, onAutoRunSelectDocument]);
 		const handleCollapseAutoRun = useCallback(() => {
 			setAutoRunExpanded(false);
-			setAutoRunRunBook(false);
+			setAutoRunPlaybookView(false);
 			// Refocus the AutoRun panel after modal closes
 			requestAnimationFrame(() => {
 				autoRunRef.current?.focus();
 			});
 		}, []);
 		const toggleAutoRunExpanded = useCallback(() => {
-			setAutoRunRunBook(false);
+			setAutoRunPlaybookView(false);
 			setAutoRunExpanded((prev) => {
 				const newValue = !prev;
 				// If collapsing, refocus the AutoRun panel
@@ -968,8 +969,8 @@ export const RightPanel = memo(
 						<AutoRunExpandedModal
 							{...autoRunSharedProps}
 							onClose={handleCollapseAutoRun}
-							runBook={
-								autoRunRunBook && currentSessionBatchState?.isRunning
+							playbookView={
+								autoRunPlaybookView && currentSessionBatchState?.isRunning
 									? { errorPaused, onAutoFollowChange: setAutoFollowEnabled }
 									: undefined
 							}
@@ -1145,7 +1146,7 @@ export const RightPanel = memo(
 							</div>
 						)}
 
-						{/* Action row - left: Run Book and the (spec-only) follow-task toggle;
+						{/* Action row - left: Playbook and the (spec-only) follow-task toggle;
 						    right: the action links + Stop, all on one plane to keep the card
 						    compact.
 						    Kept off the status-line row so a long rationale can't clip it.
@@ -1156,21 +1157,25 @@ export const RightPanel = memo(
 						    own right-aligned line once they no longer fit beside it. */}
 						<div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
 							<div className="mr-auto flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
-								{/* Run Book: the expanded Auto Run view scoped to this run's
-								    documents. This card is its only way in. */}
+								{/* Playbook: the expanded Auto Run view scoped to this run.
+								    This card is its only way in. */}
 								{!autoRunDisabled && (
 									<button
-										onClick={handleOpenRunBook}
+										onClick={handleOpenPlaybookView}
 										className="flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium whitespace-nowrap transition-colors hover:opacity-80"
 										style={{
 											color: theme.colors.accent,
 											border: `1px solid ${theme.colors.accent}40`,
 											backgroundColor: `${theme.colors.accent}15`,
 										}}
-										title="Open the Run Book: this run's documents, progress, and active task"
+										title={
+											currentSessionBatchState.goalMode
+												? "Open this run's goal, exit criteria, and progress"
+												: "Open this run's documents, progress, and active task"
+										}
 									>
 										<BookOpen className="w-3 h-3" />
-										Run Book
+										Playbook
 									</button>
 								)}
 								{/* "Follow active task" only applies to task-based runs that step

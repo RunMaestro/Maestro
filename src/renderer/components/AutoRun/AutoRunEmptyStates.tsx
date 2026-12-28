@@ -2,8 +2,6 @@ import { memo } from 'react';
 import { FileText, CheckSquare, Play, FolderOpen, RefreshCw } from 'lucide-react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
-import { EmptyStateArt } from '../ui/EmptyStatePlaceholder';
-import { PATRON_ART } from '../../constants/patronArt';
 
 export interface NoFolderStateProps {
 	theme: Theme;
@@ -24,7 +22,6 @@ export const NoFolderState = memo(function NoFolderState({
 	return (
 		<div className="flex-1 flex flex-col items-center justify-center px-4">
 			<div className="max-w-sm space-y-4">
-				<EmptyStateArt src={PATRON_ART.autorun} className="mx-auto" />
 				{/* Explanation */}
 				<p className="text-sm leading-relaxed text-center" style={{ color: theme.colors.textMain }}>
 					Auto Run lets you manage and execute Markdown documents containing open tasks. Select a
@@ -109,7 +106,12 @@ export const EmptyFolderState = memo(function EmptyFolderState({
 			className="min-h-full flex flex-col items-center justify-center text-center px-3 py-2"
 			style={{ color: theme.colors.textDim }}
 		>
-			<EmptyStateArt src={PATRON_ART.autorun} className="mb-4" />
+			<div
+				className="w-16 h-16 rounded-full flex items-center justify-center mb-4"
+				style={{ backgroundColor: theme.colors.bgActivity }}
+			>
+				<FileText className="w-8 h-8" style={{ color: theme.colors.textDim }} />
+			</div>
 			<h3 className="text-lg font-semibold mb-2" style={{ color: theme.colors.textMain }}>
 				No Documents Found
 			</h3>

@@ -858,6 +858,9 @@ export function createRequestHandler(
 					...turnOverridesOf(message),
 					// Queue Held (`dispatch --queue --held`): queued paused, even on an idle agent.
 					...(message.held === true ? { held: true } : {}),
+					...(typeof message.expectedLastMessageId === 'string' && message.expectedLastMessageId
+						? { expectedLastMessageId: message.expectedLastMessageId }
+						: {}),
 					...turnAgentTextOf(message),
 				});
 				if (!result.ok) return sendFailure(type, agentId, target.tabId, result);

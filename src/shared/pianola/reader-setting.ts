@@ -47,6 +47,16 @@ export interface PianolaReaderState {
 	problem?: string;
 }
 
+/** Maximum duration of a single `pianola:test-reader` health probe (no retry). */
+export const READER_PROBE_TIMEOUT_MS = 45_000;
+
+export interface PianolaReaderTestResult {
+	ok: boolean;
+	readerName: string | null;
+	latencyMs: number;
+	error?: string;
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 export const isMemoryCliProvider = (value: unknown): value is MemoryCliProvider =>

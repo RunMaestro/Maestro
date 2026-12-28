@@ -26,6 +26,7 @@ import { Spinner } from './ui/Spinner';
 import { ThemedSelect } from './shared/ThemedSelect';
 
 import type { PairedStationConfig } from '../../shared/federationCommands';
+import { Checkbox } from './ui/Checkbox';
 
 export type { PairedStationConfig };
 
@@ -830,13 +831,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							className="flex items-center gap-2 cursor-pointer text-sm"
 							style={{ color: theme.colors.textMain }}
 						>
-							<input
-								type="checkbox"
-								checked={includeLan}
-								onChange={(e) => setIncludeLan(e.target.checked)}
-								className="w-4 h-4 rounded"
-								style={{ accentColor: theme.colors.accent }}
-							/>
+							<Checkbox theme={theme} checked={includeLan} onChange={setIncludeLan} />
 							<span>Also search local network (LAN)</span>
 						</label>
 						<p className="text-xs pl-6" style={{ color: theme.colors.warning }}>
