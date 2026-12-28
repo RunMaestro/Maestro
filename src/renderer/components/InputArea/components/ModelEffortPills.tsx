@@ -38,6 +38,10 @@ import { ModelChoices } from './ModelChoices';
 /** Remembered size of the composer's model menu (Settings > modal sizes). */
 const MODEL_MENU_RESIZE_KEY = 'composer-model-picker';
 const MODEL_MENU_MIN_SIZE = { width: 260, height: 180 };
+/** The model menu's width, and how far it widens to show long model names in full. */
+const MODEL_MENU_WIDTH = 340;
+const STUDIO_MODEL_MENU_WIDTH = 404;
+const MODEL_MENU_MAX_GROWTH = 1.15;
 const MENU_GAP = 6;
 /** Room kept between a menu and the window edge, as the position clamp keeps. */
 const MENU_VIEWPORT_PADDING = 8;
@@ -61,11 +65,12 @@ function AnchoredDropdownPortal({
 	className,
 	alignOverride,
 	resizableDefaultSize,
+	width,
 	children,
 }: {
 	theme: Theme;
 	anchorRef: RefObject<HTMLElement>;
-	contentKey: number;
+	contentKey: number | string;
 	ariaLabel: string;
 	portalAttr: 'model' | 'effort';
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
@@ -80,6 +85,8 @@ function AnchoredDropdownPortal({
 	 * it, and remember the size. Only the model menu passes it.
 	 */
 	resizableDefaultSize?: { width: number; height: number };
+	/** A fixed width, capped at the window. Omit it when `className` or a resize sets one. */
+	width?: number;
 	children: ReactNode;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
@@ -157,6 +164,7 @@ function AnchoredDropdownPortal({
 				: { 'data-effort-menu-portal': '' })}
 			className={`fixed rounded-lg z-[100] flex flex-col overflow-hidden ${className ?? ''}`}
 			style={{
+				...(width !== undefined ? { width, maxWidth: 'calc(100vw - 24px)' } : null),
 				...(resizable && !pinned ? resize.style : null),
 				...position,
 				opacity: ready && (!resizable || pinned) ? 1 : 0,
@@ -306,6 +314,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
 	const [listedModels, setListedModels] = useState(availableModels.length);
+	const [fullNameWidth, setFullNameWidth] = useState(0);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
@@ -325,6 +334,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
+	const baseMenuWidth = studio ? STUDIO_MODEL_MENU_WIDTH : MODEL_MENU_WIDTH;
+	const modelMenuWidth = Math.max(
+		baseMenuWidth,
+		Math.min(fullNameWidth, Math.round(baseMenuWidth * MODEL_MENU_MAX_GROWTH))
+	);
 	const styles = turnPillStyles(theme.colors);
 	const clearOf = studio ? COMPOSER_CARD : undefined;
 	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
@@ -414,7 +428,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							theme={theme}
 							anchorRef={modelTriggerRef}
 							alignOverride={menuAlign}
-							contentKey={listedModels}
+							contentKey={`${listedModels}:${modelMenuWidth}`}
 							ariaLabel="Choose model"
 							portalAttr="model"
 							placement={menuPlacement}
@@ -422,15 +436,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							// A resize grows the menu away from its pill and pins the edge
 							// beside it, which only works for a menu that opens above.
 							resizableDefaultSize={
-								menuPlacement === 'above' ? { width: studio ? 404 : 340, height: 320 } : undefined
+								menuPlacement === 'above' ? { width: modelMenuWidth, height: 320 } : undefined
 							}
-							className={
-								menuPlacement === 'above'
-									? undefined
-									: studio
-										? 'w-[min(404px,calc(100vw-24px))]'
-										: 'w-[min(340px,calc(100vw-24px))]'
-							}
+							width={menuPlacement === 'above' ? undefined : modelMenuWidth}
 						>
 							<ShortcutHint
 								theme={theme}
@@ -486,6 +494,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 								modelSources={modelSources}
 								fill={menuPlacement === 'above'}
 								onListedChange={setListedModels}
+								onFullNameWidthChange={setFullNameWidth}
 								onPick={onModelChange}
 								onPicked={closeModelMenu}
 								onKeyboardClose={closeModelMenu}
