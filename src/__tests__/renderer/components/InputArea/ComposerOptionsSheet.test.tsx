@@ -8,6 +8,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { ComposerOptionsSheet } from '../../../../renderer/components/InputArea/components/ComposerOptionsSheet';
+import { NEXT_UNREAD_TAB_EVENT } from '../../../../renderer/services/unreadNavigation';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 function renderSheet(overrides: Partial<React.ComponentProps<typeof ComposerOptionsSheet>> = {}) {
@@ -42,11 +44,38 @@ describe('ComposerOptionsSheet', () => {
 		expect(screen.queryByTestId('composer-options-sheet')).not.toBeInTheDocument();
 	});
 
-	it('opens at half the viewport height', () => {
-		// Half a screen, so an expanded model list is usable without the sheet
-		// swallowing the conversation behind it.
+	it('leaves part of the conversation in view', () => {
 		renderSheet();
-		expect(screen.getByRole('dialog').style.maxHeight).toBe('50dvh');
+		expect(screen.getByRole('dialog').style.maxHeight).toBe('60dvh');
+	});
+
+	it('closes and opens the agent switcher', () => {
+		const { onClose } = renderSheet();
+		fireEvent.click(screen.getByRole('button', { name: 'Switch Agent' }));
+
+		expect(onClose).toHaveBeenCalledTimes(1);
+		const quickAction = useModalStore.getState().modals.get('quickAction');
+		expect(quickAction?.open).toBe(true);
+		expect(quickAction?.data).toEqual({ initialMode: 'agents' });
+		useModalStore.getState().closeModal('quickAction');
+	});
+
+	it('closes and asks the app for the next unread tab', () => {
+		const onNextUnread = vi.fn();
+		window.addEventListener(NEXT_UNREAD_TAB_EVENT, onNextUnread);
+		const { onClose } = renderSheet();
+		fireEvent.click(screen.getByRole('button', { name: 'Next Unread' }));
+		window.removeEventListener(NEXT_UNREAD_TAB_EVENT, onNextUnread);
+
+		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(onNextUnread).toHaveBeenCalledTimes(1);
+	});
+
+	it('puts the two jumps above the settings', () => {
+		renderSheet();
+		const jump = screen.getByTestId('composer-options-switch-agent');
+		const history = screen.getByTestId('composer-options-history');
+		expect(jump.compareDocumentPosition(history)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 	});
 
 	it('lists every setting collapsed by default', () => {

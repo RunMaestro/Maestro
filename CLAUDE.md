@@ -162,6 +162,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Opening a modal / dashboard by name:** `UI_SURFACES` + `resolveUiSurface()` / `resolveUiSurfaceTab()` / `describeSurfaceAccess()` in `src/shared/uiSurfaces.ts`, dispatched by `openUiSurface()` in `src/renderer/utils/openUiSurface.ts`.
 - **Whether a modal takes the window over:** `DESTINATION_MODALS` + `DESTINATION_SHORTCUT_IDS` + `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`.
 - **Toggling the unread filters:** `toggleAllUnreadFilters()` / `toggleTabUnreadFilter()` in `src/renderer/services/unreadFilters.ts`, with `areUnreadFiltersActive()` beside them.
+- **Jumping to the next unread / draft tab from anywhere in the tree:** `requestNextUnreadTab()` in `src/renderer/services/unreadNavigation.ts`, answered by `App.tsx`.
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`.
 - **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
 - **Cue statistics past the history retention (daily rollup):** `getCueDailyStats()`, `getCueDailyProfiles()`, `getCueStatsSince()` in `src/main/cue/cue-db.ts`, built by `src/main/cue/stats/cue-daily-rollup.ts` with the counting rules in `src/main/cue/stats/cue-run-totals.ts`; the "Cue stats start ..." line is `cueStatsStartNote()` in `src/shared/cue/stats-since.ts`.
@@ -386,7 +387,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **The `src` of a conversation image:** `displayImageSrc(src)` in `src/renderer/utils/sessionImageSrc.ts`, over the reference grammar in `src/shared/sessionImageRefs.ts`.
 - **A tab chip's action menu shell:** `<TabOverlayPortal>` in `src/renderer/components/TabBar/TabOverlayPortal.tsx`.
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`.
-- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`, with `PHONE_SHEET_ROW_HEIGHT` (52) and `PHONE_SHEET_OPTION_HEIGHT` (44).
+- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`, with `PHONE_SHEET_ROW_HEIGHT` (52) and `PHONE_SHEET_OPTION_HEIGHT` (44).
 - **The file preview toolbar on a phone:** `<FilePreviewActionsSheet>` in `src/renderer/components/FilePreview/FilePreviewActionsSheet.tsx`, fed by the `FilePreviewHeaderAction` / `FilePreviewHeaderStat` lists `FilePreviewHeader` builds.
 - **Every composer setting on a phone:** `<ComposerOptionsSheet>` in `src/renderer/components/InputArea/components/ComposerOptionsSheet.tsx`, opened by the `...` in `ToolbarControls`' phone branch.
 - **A keyboard-only hint (chord badge, keycap, arrow-key legend):** put `data-shortcut-hint` on it; one rule in the "Phone layout" block of `src/renderer/index.css` hides every element carrying it on a phone.

@@ -16,18 +16,22 @@
  * be picked is the same information in a form a finger can use. History is a
  * plain boolean, so it stays a switch.
  *
+ * Two jumps sit above the settings: the agent switcher and the next unread tab.
+ * Both are keyboard shortcuts on the desktop, and a phone has no keyboard for them.
+ *
  * The rows themselves are the shared `PhoneSheetRows` vocabulary, so this sheet
  * and the file-preview actions sheet cannot drift on tap-target heights.
  */
 
 import { memo, useState } from 'react';
-import { Brain, Eye, Gauge, History, Sparkles } from 'lucide-react';
+import { Brain, Eye, Gauge, History, Mail, Sparkles, Wand2 } from 'lucide-react';
 import type { Theme, ThinkingMode } from '../../../types';
 import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { THINKING_MODES } from '../../../../shared/types';
 import { PhoneBottomSheet } from '../../ui/PhoneBottomSheet';
 import {
 	PHONE_SHEET_ROW_HEIGHT,
+	PhoneSheetButtonRow,
 	PhoneSheetOptionRow,
 	PhoneSheetSection,
 } from '../../ui/PhoneSheetRows';
@@ -37,6 +41,8 @@ import {
 	daybreakNameOpacity,
 } from '../../shared/CodexDaybreak';
 import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import { requestNextUnreadTab } from '../../../services/unreadNavigation';
+import { getModalActions } from '../../../stores/modalStore';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
@@ -116,14 +122,38 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 			onClose={onClose}
 			theme={theme}
 			ariaLabel="Composer options"
-			// Half the screen, per the brief: enough that an expanded model list is
-			// usable without the sheet swallowing the conversation behind it.
-			maxHeight="50dvh"
+			// Tall enough for the jump buttons and every collapsed setting without a
+			// scroll, and still short enough to leave the conversation in view.
+			maxHeight="60dvh"
 			// Opened by a plain tap, so no synthesized click trails the gesture and
 			// the scrim can be live immediately.
 			scrimArmMs={0}
 			testId="composer-options-sheet"
 		>
+			<PhoneSheetButtonRow
+				theme={theme}
+				buttons={[
+					{
+						icon: Wand2,
+						label: 'Switch Agent',
+						onSelect: () => {
+							onClose();
+							getModalActions().setQuickActionOpen(true, 'agents');
+						},
+						testId: 'composer-options-switch-agent',
+					},
+					{
+						icon: Mail,
+						label: 'Next Unread',
+						onSelect: () => {
+							onClose();
+							requestNextUnreadTab();
+						},
+						testId: 'composer-options-next-unread',
+					},
+				]}
+			/>
+
 			{onToggleTabSaveToHistory && (
 				<button
 					type="button"
