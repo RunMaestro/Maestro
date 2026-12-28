@@ -55,7 +55,7 @@ describe('GroupChatRightPanel peek', () => {
 
 	it("shows the moderator's live output as it streams", async () => {
 		await renderPanel([]);
-		fireEvent.click(screen.getByTitle('Peek at live output'));
+		fireEvent.click(screen.getByRole('button', { name: 'Peek at live output' }));
 		expect(screen.getByText(NO_OUTPUT)).toBeInTheDocument();
 
 		act(() =>
@@ -80,7 +80,9 @@ describe('GroupChatRightPanel peek', () => {
 		]);
 
 		// The moderator card is always first.
-		const [moderatorPeek, participantPeek] = screen.getAllByTitle('Peek at live output');
+		const [moderatorPeek, participantPeek] = screen.getAllByRole('button', {
+			name: 'Peek at live output',
+		});
 		fireEvent.click(moderatorPeek);
 		expect(screen.getByText(NO_OUTPUT)).toBeInTheDocument();
 		expect(screen.queryByText(/participant work/)).not.toBeInTheDocument();
