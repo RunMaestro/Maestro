@@ -1248,6 +1248,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			codexAutoResetOnExhaustion: settings.codexAutoResetOnExhaustion,
 			codexTransport: settings.codexTransport,
 			harnessControlMode: settings.harnessControlMode,
+			acpPresetId: settings.acpPresetId,
 			fileTreeAutoRefreshInterval: settings.fileTreeAutoRefreshInterval,
 			documentGraphLayout: settings.documentGraphLayout,
 			customEnvVars,

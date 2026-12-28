@@ -256,6 +256,7 @@ These files name enough providers to match the scan below, and a new provider ow
 - `src/main/crew/analytics-engine.ts`: names of model families, not providers.
 - `src/shared/agentMemory.ts`: a comment only.
 - `src/renderer/components/Settings/searchableSettingsEncore.ts`: search keywords.
+- `src/shared/acp/presets.ts`: known ACP agents. Four presets point at the Maestro provider for the same agent. A new provider for an agent that has a preset sets that preset's `maestroProvider`.
 
 **Find the tables you missed.** `npm run docs:verify` finds every source file that names three or more providers as object keys, or four or more as strings, and fails when one is in neither a table above nor this list. It also fails when a field of `AgentCapabilities` has no row in the [Capability Reference](#capability-reference). The rule is in `scripts/lib/provider-blueprint.mjs`, and CI runs it through `src/__tests__/scripts/provider-blueprint.test.ts`.
 
@@ -444,7 +445,7 @@ Turn a capability on only after you implement and verify it. Before you ship, re
 A protocol provider is one id that runs many agents through one shared protocol. The protocol here is the Agent Client Protocol (ACP), v1 over stdio.
 
 > [!NOTE]
-> **Registered, not usable yet.** The generic provider (id `acp`, display name "ACP Agent") is in every required table, behind the `acpAgents` Encore Feature (off by default). Its settings, its presets, its turns and its negotiated capabilities do not exist yet. Everything marked "planned" below describes the design.
+> **Registered, not usable yet.** The generic provider (id `acp`, display name "ACP Agent") is in every required table, behind the `acpAgents` Encore Feature (off by default). Its presets exist as data in `src/shared/acp/presets.ts`, and an agent can store one as `acpPresetId`. Its settings UI, its turns and its negotiated capabilities do not exist yet. Everything marked "planned" below describes the design.
 
 ### Own Provider or ACP Preset?
 

@@ -181,6 +181,14 @@ describe('buildDuplicateAgentInput', () => {
 		});
 	});
 
+	it('keeps the ACP preset of an ACP agent and drops a stray one on another provider', () => {
+		const acp = buildDuplicateAgentInput({ ...source, toolType: 'acp', acpPresetId: 'goose' });
+		expect(acp.acpPresetId).toBe('goose');
+		expect('acpPresetId' in buildDuplicateAgentInput({ ...source, acpPresetId: 'goose' })).toBe(
+			false
+		);
+	});
+
 	it('keeps an explicit Adaptive Mode off and drops its refinements', () => {
 		const input = buildDuplicateAgentInput({
 			...source,

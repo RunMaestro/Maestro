@@ -153,6 +153,16 @@ describe('names and validation', () => {
 describe('building an agent', () => {
 	const input = { name: 'Docs', provider: 'claude-code', cwd: '/p/docs' };
 
+	it('stores the ACP preset of a new ACP agent, and refuses one for another provider', () => {
+		const acp = { ...input, provider: 'acp', acpPresetId: 'goose' as const };
+		const checked = checkAgentCreateInput(acp);
+		if (!checked.ok) throw new Error('unreachable');
+		expect(
+			buildAgentRecord(acp, checked.value, makeContext(), DEFAULT_TAB_DEFAULTS).agent.acpPresetId
+		).toBe('goose');
+		expect(checkAgentCreateInput({ ...input, acpPresetId: 'goose' })).toMatchObject({ ok: false });
+	});
+
 	it('writes the record the desktop would: one fresh tab, every path the directory', () => {
 		const checked = checkAgentCreateInput(input);
 		if (!checked.ok) throw new Error('unreachable');
@@ -772,6 +782,25 @@ describe('agent config and location', () => {
 		expect(
 			buildAgentConfigPatch({ contextWindow: 9, contextWindowSource: 'provider' }).patch
 		).toEqual({ customContextWindow: 9, contextWindowSource: 'provider' });
+	});
+
+	it('writes an ACP preset on an ACP agent, and refuses an unknown one or another provider', () => {
+		const source = agent({ toolType: 'acp' });
+		const set = applyAgentConfigPatch(source, { acpPresetId: 'goose' });
+		if (!set.ok) throw new Error('unreachable');
+		expect(set.value.acpPresetId).toBe('goose');
+
+		const cleared = applyAgentConfigPatch(set.value, { acpPresetId: null });
+		if (!cleared.ok) throw new Error('unreachable');
+		expect('acpPresetId' in cleared.value).toBe(false);
+
+		expect(applyAgentConfigPatch(source, { acpPresetId: 'nope', customModel: 'm' })).toMatchObject({
+			ok: false,
+			message: expect.stringContaining("Unknown ACP preset 'nope'"),
+		});
+		expect(
+			applyAgentConfigPatch(agent({ toolType: 'codex' }), { acpPresetId: 'goose' })
+		).toMatchObject({ ok: false, message: 'An ACP preset only applies to ACP agents' });
 	});
 
 	it('writes a known Codex transport, stores exec as unset, and refuses any other value', () => {

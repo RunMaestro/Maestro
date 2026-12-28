@@ -475,6 +475,21 @@ describe('show-agent command', () => {
 		});
 
 		it.each([
+			[{ toolType: 'acp', acpPresetId: 'goose' }, 'goose'],
+			// An ACP agent on a custom command has no preset.
+			[{ toolType: 'acp', customPath: '/opt/agent' }, null],
+		])('should report the ACP preset of %o as %s', (fields, expected) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(fields as never));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.acpPresetId).toBe(expected);
+		});
+
+		it.each([
 			[{ toolType: 'hermes', harnessControlMode: 'native' }, 'native'],
 			[{ toolType: 'claude-code' }, 'current'],
 			// A provider without native control reads null, even with a stale stored value.

@@ -53,6 +53,9 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		harnessControlMode: supportsNativeControl(agent.toolType)
 			? resolveHarnessControlMode(agent)
 			: null,
+		// The ACP preset the agent was set up from. Null for a custom command and for
+		// every other provider.
+		acpPresetId: agent.acpPresetId ?? null,
 		// Full SSH execution config so onboarding/verification can confirm the
 		// agent's remote, working-dir override, and history-sync state without
 		// reading raw store files.
@@ -108,6 +111,11 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	harnessControlMode: {
 		description:
 			'Control Mode (current, native). Only for providers with native control; current is the default.',
+		type: 'string',
+	},
+	acpPresetId: {
+		description:
+			'ACP preset the agent was set up from. ACP agents only; unset means a custom command.',
 		type: 'string',
 	},
 	sessionSshRemoteConfig: { description: 'SSH remote execution config.', type: 'object' },

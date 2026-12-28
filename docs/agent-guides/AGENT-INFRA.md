@@ -962,6 +962,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Providers, accounts, and auth
 
 - **A provider that belongs to an Encore Feature (`acp`):** `enabledProviderIds()`, `enabledProviders()`, `isProviderEnabled()`, `providerDisabledReason()` in `src/shared/providerEncoreGate.ts`; `usePickableProviderIds()` in `src/renderer/hooks/agent/usePickableProviderIds.ts`
+- **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
 - **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`

@@ -40,6 +40,7 @@ import { parseWireClosedTabs } from '../../closedTabHistory';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import { AGENT_RUN_SETTINGS, isRunSettingValue } from '../agents/run-settings';
 import { parseNativeSessionBinding } from '../agents/providerSwap';
+import { isAcpPresetId } from '../../acp/presets';
 import { isCodexTransport } from '../../codexTransport';
 import {
 	autoResumeFields,
@@ -1019,6 +1020,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
+	acpPresetId: orNull(isAcpPresetId),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),

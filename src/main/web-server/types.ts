@@ -85,6 +85,7 @@ import type { BrowserViewportPreset } from '../../shared/browserViewport';
 import type { AdditionalDirectory, TaskSelectionMode, UsageStats } from '../../shared/types';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../shared/acp/presets';
 import type { RemoteGroupChatMessage, RemoteGroupChatState } from '../../shared/groupChatRemote';
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
@@ -1579,6 +1580,8 @@ export interface CreateSessionConfig {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Absent means current. */
 	harnessControlMode?: HarnessControlMode;
+	/** ACP agents only: the preset the agent was set up from. */
+	acpPresetId?: AcpPresetId;
 	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight thread. */
 	sessionKind?: 'agent' | 'conversation';
 }

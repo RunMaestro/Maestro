@@ -29,6 +29,7 @@ import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../shared/acp/presets';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
 import type { DesignPickKind } from '../../shared/designPickCommands';
@@ -1901,6 +1902,8 @@ export interface Session {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol control mode. Absent means the current transport. */
 	harnessControlMode?: HarnessControlMode;
+	/** ACP agents only: the preset that supplies the label and hints (`shared/acp/presets.ts`). */
+	acpPresetId?: AcpPresetId;
 	/**
 	 * Parked agent-level overrides (the per-session fields above that belong to
 	 * one provider: path, args, env, model, effort, context window, token

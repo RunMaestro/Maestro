@@ -119,6 +119,7 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		aiTabs: [initialTab],
 		customPath: params.parentSession.customPath,
 		customArgs: params.parentSession.customArgs,
+		acpPresetId: params.parentSession.acpPresetId,
 		customEnvVars: params.parentSession.customEnvVars
 			? { ...params.parentSession.customEnvVars }
 			: undefined,

@@ -390,6 +390,7 @@ function agentWireFields(
 		['autoRunFolderPath', input.autoRunFolderPath],
 		['sessionKind', input.sessionKind],
 		['harnessControlMode', input.harnessControlMode],
+		['acpPresetId', input.acpPresetId],
 	];
 	for (const [key, value] of optional) if (value !== undefined && value !== '') fields[key] = value;
 	if (input.contextWindow !== undefined) fields.contextWindowSource = 'user-edited';

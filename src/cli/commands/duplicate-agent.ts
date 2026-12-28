@@ -102,6 +102,7 @@ export async function duplicateAgent(
 		codexTransport: input.codexTransport,
 		// Duplicate in the New Agent dialog keeps the source's Control Mode.
 		harnessControlMode: input.harnessControlMode,
+		acpPresetId: input.acpPresetId,
 	};
 
 	// Only the bridge call sits inside the try, so a failCommand exit below is

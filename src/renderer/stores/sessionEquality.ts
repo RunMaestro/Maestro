@@ -544,6 +544,7 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.maestroPMode !== b.maestroPMode ||
 		a.codexTransport !== b.codexTransport ||
 		a.harnessControlMode !== b.harnessControlMode ||
+		a.acpPresetId !== b.acpPresetId ||
 		a.claudeInteractive?.mode !== b.claudeInteractive?.mode ||
 		a.claudeInteractive?.lastUsageSnapshotKey !== b.claudeInteractive?.lastUsageSnapshotKey
 	) {

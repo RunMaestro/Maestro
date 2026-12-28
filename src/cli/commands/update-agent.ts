@@ -270,6 +270,7 @@ const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	maestroPMode: 'maestroPMode',
 	codexTransport: 'codexTransport',
 	harnessControlMode: 'harnessControlMode',
+	acpPresetId: 'acpPresetId',
 	bookmarked: 'bookmarked',
 	cyberAccessProgram: 'cyberAccessProgram',
 };
@@ -453,6 +454,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		codexTransport: 'Codex transport',
 		archived: 'Archived',
 		harnessControlMode: 'Control mode',
+		acpPresetId: 'ACP preset',
 	};
 	for (const [key, value] of Object.entries(config)) {
 		// Derived marker, not something the caller typed - it is implied by

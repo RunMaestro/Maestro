@@ -7,6 +7,7 @@ export type { AgentId } from './agentIds';
 import type { LiftedToPointer } from './maestro-lib/agents/lift-pointer';
 import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+import type { AcpPresetId } from './acp/presets';
 import type { NativeSessionBinding } from './maestro-lib/agents/providerSwap';
 import type { AutoRunProgrammeRecord } from './autoRunProgramme';
 import type { CodexCyberAccessProgram } from './codexCyberAccess';
@@ -425,6 +426,8 @@ export interface SessionInfo {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol control mode. Absent means the current transport. */
 	harnessControlMode?: HarnessControlMode;
+	/** ACP agents only: the preset that supplies the label and hints (`shared/acp/presets.ts`). */
+	acpPresetId?: AcpPresetId;
 	/**
 	 * Agent Resilience: auto-resend the failed prompt on transient upstream
 	 * availability errors (Overloaded / 529 / 5xx / throttling) using exponential

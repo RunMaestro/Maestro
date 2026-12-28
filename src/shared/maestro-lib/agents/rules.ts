@@ -19,6 +19,7 @@ import { isEnvKeepList, stripBlankEnvVars, withKeptEnvVars } from '../../agentEn
 import { isValidAgentId } from '../../agentIds';
 import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory';
 import { canonicalJson } from '../../canonicalJson';
+import { acpPresetProblem } from '../../acp/presets';
 import { isCodexTransport } from '../../codexTransport';
 import { isHarnessControlMode, supportsNativeControl } from '../providers/native-control';
 import { validateGroupAppearance } from '../../groupAppearance';
@@ -290,6 +291,8 @@ export function checkAgentCreateInput(input: AgentCreateInput): RuleResult<Check
 	}
 	const cwd = input.cwd?.trim();
 	if (!cwd) return invalid('The agent needs a working directory.');
+	const presetProblem = acpPresetProblem(input.acpPresetId, provider);
+	if (presetProblem) return invalid(presetProblem);
 	return { ok: true, value: { name: name.value, provider: provider as ToolType, cwd } };
 }
 
@@ -1518,6 +1521,7 @@ export function buildAgentRecord(
 	if (input.harnessControlMode === 'native' && supportsNativeControl(provider)) {
 		agent.harnessControlMode = 'native';
 	}
+	if (input.acpPresetId) agent.acpPresetId = input.acpPresetId;
 	if (provider === 'claude-code') {
 		agent.claudeInteractive = { mode: 'api', modeReason: 'auto' };
 	}
@@ -1639,6 +1643,8 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	// Validated in `applyAgentConfigPatch`: an unknown transport must never reach the spawner.
 	'codexTransport',
 	'harnessControlMode',
+	// Validated by `acpPresetProblem()`.
+	'acpPresetId',
 	'bookmarked',
 	'sessionKind',
 	// Validated by `runSettingsProblem()`.
@@ -1688,6 +1694,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	}
 	if (patch.harnessControlMode !== undefined)
 		put('harnessControlMode', 'harnessControlMode', patch.harnessControlMode);
+	if (patch.acpPresetId !== undefined) put('acpPresetId', 'acpPresetId', patch.acpPresetId);
 	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
 	for (const key of runSettingsIn(patch)) put(key, key, patch[key]);
 	return { fields, patch: out };
@@ -1729,6 +1736,8 @@ export function applyAgentConfigPatch(
 	}
 	const runProblem = runSettingsProblem(patch, agent.toolType);
 	if (runProblem) return invalid(runProblem);
+	const presetProblem = acpPresetProblem(patch.acpPresetId, agent.toolType);
+	if (presetProblem) return invalid(presetProblem);
 	const keepEnv = patch.customEnvVarsKeep;
 	if (keepEnv !== undefined && !isEnvKeepList(keepEnv)) {
 		return invalid("Invalid value for field 'customEnvVarsKeep'");

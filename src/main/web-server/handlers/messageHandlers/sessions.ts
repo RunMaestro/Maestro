@@ -35,6 +35,7 @@ import type {
 } from './types';
 import { resumeHandedTurns } from '../../../pianola/pianola-driver-host';
 import { getSettingsStore } from '../../../stores/getters';
+import { acpPresetProblem } from '../../../../shared/acp/presets';
 
 /**
  * Known agent types for validation - derived from the canonical AGENT_IDS list.
@@ -115,6 +116,11 @@ export function handleCreateSession(
 		ctx.sendError(client, 'Missing or invalid cwd');
 		return;
 	}
+	const presetProblem = acpPresetProblem(message.acpPresetId, toolType);
+	if (presetProblem) {
+		ctx.sendError(client, presetProblem);
+		return;
+	}
 
 	if (!ctx.callbacks.createSession) {
 		ctx.sendError(client, 'Session creation not configured');
@@ -176,6 +182,9 @@ export function handleCreateSession(
 	}
 	if (message.harnessControlMode === 'native' || message.harnessControlMode === 'current') {
 		config.harnessControlMode = message.harnessControlMode;
+	}
+	if (message.acpPresetId) {
+		config.acpPresetId = message.acpPresetId as CreateSessionConfig['acpPresetId'];
 	}
 	if (message.sessionKind === 'agent' || message.sessionKind === 'conversation') {
 		config.sessionKind = message.sessionKind;

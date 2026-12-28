@@ -7390,6 +7390,28 @@ describe('Grok through the web message routes', () => {
 		});
 	});
 
+	it('passes a known ACP preset on, and refuses an unknown one before anything is created', async () => {
+		storedSettings.value = { encoreFeatures: { acpAgents: true } };
+		const create = {
+			type: 'create_session',
+			name: 'My ACP',
+			toolType: 'acp',
+			cwd: '/home/user/project',
+		};
+		handler.handleMessage(client, { ...create, acpPresetId: 'nope' });
+		expect(callbacks.createSession).not.toHaveBeenCalled();
+		expect(replies()[0]).toMatchObject({
+			type: 'error',
+			message: expect.stringContaining("Unknown ACP preset 'nope'"),
+		});
+
+		handler.handleMessage(client, { ...create, acpPresetId: 'goose' });
+		await vi.waitFor(() => expect(callbacks.createSession).toHaveBeenCalledTimes(1), {
+			interval: 5,
+		});
+		expect(vi.mocked(callbacks.createSession!).mock.calls[0][4]).toEqual({ acpPresetId: 'goose' });
+	});
+
 	it('creates a Grok agent under the stable id with model, effort, profile env, SSH and background intact', async () => {
 		const sessionSshRemoteConfig = {
 			enabled: true,

@@ -24,6 +24,7 @@ import { PLAYBOOKS_DIR } from './maestro-paths';
 import { isAdaptiveModeDefaultOn, resilienceEnabled } from './agentConstants';
 import { isCodexTransport, type CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+import { acpPresetIdFor, type AcpPresetId } from './acp/presets';
 import type { AdditionalDirectory, ThinkingMode } from './types';
 
 export interface NewAgentRecordInput {
@@ -163,6 +164,7 @@ export interface DuplicateAgentSource {
 	codexAutoResetOnExhaustion?: boolean;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
+	acpPresetId?: AcpPresetId;
 	sessionSshRemoteConfig?: {
 		enabled?: boolean;
 		remoteId?: string | null;
@@ -208,6 +210,7 @@ export interface DuplicateAgentInput {
 	codexAutoResetOnExhaustion: boolean;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
+	acpPresetId?: AcpPresetId;
 	sessionSshRemoteConfig:
 		| { enabled: true; remoteId: string; workingDirOverride?: string }
 		| { enabled: false; remoteId: null };
@@ -258,6 +261,8 @@ export function buildDuplicateAgentInput(
 			? { ...source.customEnvVars }
 			: undefined;
 
+	const acpPresetId = acpPresetIdFor(source.toolType, source.acpPresetId);
+
 	return {
 		toolType: source.toolType,
 		name: (overrides.name ?? defaultDuplicateAgentName(source.name)).trim(),
@@ -285,6 +290,7 @@ export function buildDuplicateAgentInput(
 		// A stored choice is carried; an unset one stays unset, which is the default for a Codex copy.
 		codexTransport: isCodexTransport(source.codexTransport) ? source.codexTransport : undefined,
 		...(source.harnessControlMode === 'native' ? { harnessControlMode: 'native' as const } : {}),
+		...(acpPresetId ? { acpPresetId } : {}),
 		// The override is always the copy's own directory, never the source's
 		// stored one: carrying that pinned the copy's terminals, git and file
 		// tree to the OLD remote directory. History-sync flags are not carried.

@@ -47,6 +47,7 @@ import {
 } from '../../additionalDirectories';
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+import { acpPresetIdFor, isAcpPresetId } from '../../acp/presets';
 import { isCodexTransport } from '../../codexTransport';
 import type { AdditionalDirectory } from '../../types';
 import type { PeerAgentAction } from '../client/peer-actions';
@@ -293,6 +294,14 @@ const AGENT_FIELDS: readonly AgentFieldSpec[] = [
 		isHarnessControlMode(value) && value !== 'current' ? value : undefined
 	),
 	{
+		key: 'acpPresetId',
+		field: 'acpPresetId',
+		label: 'ACP preset',
+		// A host refuses one on any other provider, and with it the whole update.
+		read: (record) => acpPresetIdFor(String(record.toolType), record.acpPresetId),
+		toPatch: (value) => ({ acpPresetId: isAcpPresetId(value) ? value : null }),
+	},
+	{
 		key: ADDITIONAL_DIRECTORIES,
 		field: 'additionalDirectories',
 		label: 'Additional directories',
@@ -391,6 +400,7 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 	maestroPPath: { scope: 'machine', why: 'A binary path on one machine.' },
 	codexTransport: { scope: 'shared', why: 'How the host runs Codex turns.' },
 	harnessControlMode: { scope: 'shared', why: 'How the host drives the provider.' },
+	acpPresetId: { scope: 'shared', why: 'Names the ACP agent the host runs.' },
 	sessionKind: {
 		scope: 'machine',
 		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
@@ -479,6 +489,7 @@ const IMPORT_GAP_KEYS: ReadonlySet<string> = new Set([
 	'maestroPMode',
 	'codexTransport',
 	'harnessControlMode',
+	'acpPresetId',
 	'contextWindowSource',
 	...AGENT_RUN_SETTINGS,
 ]);

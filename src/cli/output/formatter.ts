@@ -562,6 +562,7 @@ export interface AgentDetailDisplay {
 	codexTransport?: string | null;
 	/** Control Mode (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
+	acpPresetId?: string | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
 	peer?: string;
 	/** Federation: the host's tabs, so a turn started from here can be found again. */
@@ -694,6 +695,7 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	if (agent.harnessControlMode === 'native') {
 		addConfig('Control mode', 'native');
 	}
+	addConfig('ACP preset', agent.acpPresetId);
 	if (configRows.length > 0) {
 		lines.push('');
 		lines.push(bold(c('cyan', 'CONFIGURATION')));
