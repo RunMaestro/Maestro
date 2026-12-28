@@ -111,12 +111,12 @@ const HISTORY_SEMANTIC_SOURCES: readonly EmbeddingSourceType[] = ['history'];
 /** Most entries a semantic search lists. Past this a match is too loose to be useful. */
 const HISTORY_SEMANTIC_LIMIT = 30;
 
-/** Lines of matched text shown above a semantic hit's row. */
+/** Lines of matched text shown inside a semantic hit's card. */
 const SEMANTIC_MATCH_LINES = 3;
 
 /**
  * Height the match line adds to a row's estimate: its clamped lines plus the
- * gap under them. An upper bound, like the row estimate itself, so measuring
+ * gap above them. An upper bound, like the row estimate itself, so measuring
  * only ever shrinks a row.
  */
 const SEMANTIC_MATCH_LINE_HEIGHT = SEMANTIC_MATCH_LINES * 20 + 8;
@@ -250,7 +250,7 @@ export const HistoryPanel = React.memo(
 			() => new Set()
 		);
 		// The hits as History entries, best match first, and each entry's hit for
-		// the score and snippet drawn above its row.
+		// the score and snippet drawn inside its card.
 		const { semanticEntries, semanticHitById } = useMemo(() => {
 			const entries: HistoryEntry[] = [];
 			const byId = new Map<string, WorkSearchHit>();
@@ -716,7 +716,7 @@ export const HistoryPanel = React.memo(
 			[session.id]
 		);
 
-		// A semantic hit draws its matched text above the row; reserve that
+		// A semantic hit draws its matched text inside its card; reserve that
 		// height in the estimate so measuring only ever shrinks the row.
 		const semanticExtraRowHeight = useCallback(
 			(entry: HistoryEntry) =>
@@ -1149,16 +1149,6 @@ export const HistoryPanel = React.memo(
 											transform: `translateY(${virtualItem.start}px)`,
 										}}
 									>
-										{semanticActive && semanticHitById.has(entry.id) && (
-											<SemanticMatchLine
-												theme={theme}
-												score={semanticHitById.get(entry.id)!.score}
-												snippet={semanticHitById.get(entry.id)!.snippet}
-												query={semantic.searchedQuery}
-												maxLines={SEMANTIC_MATCH_LINES}
-												className="px-1 pb-1"
-											/>
-										)}
 										<HistoryEntryItem
 											entry={entry}
 											index={virtualItem.index}
@@ -1173,6 +1163,17 @@ export const HistoryPanel = React.memo(
 											onOpenAboutModal={onOpenAboutModal}
 											cueGroupExpansion={cueGroupExpansion}
 											isCueGroupExpanded={expandedCueGroupIds.has(entry.id)}
+											matchContent={
+												semanticActive && semanticHitById.has(entry.id) ? (
+													<SemanticMatchLine
+														theme={theme}
+														score={semanticHitById.get(entry.id)!.score}
+														snippet={semanticHitById.get(entry.id)!.snippet}
+														query={semantic.searchedQuery}
+														maxLines={SEMANTIC_MATCH_LINES}
+													/>
+												) : undefined
+											}
 										/>
 									</div>
 								);

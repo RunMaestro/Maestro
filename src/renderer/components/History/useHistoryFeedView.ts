@@ -61,7 +61,7 @@ export interface UseHistoryFeedViewOptions<T extends HistoryEntry> {
 	refreshGraphData: () => Promise<void> | void;
 	/**
 	 * Optional height a row adds beyond its own estimate (e.g. a semantic match
-	 * line drawn above it). Must be an upper bound, like the estimate itself.
+	 * line drawn inside its card). Must be an upper bound, like the estimate itself.
 	 */
 	extraRowHeight?: (entry: T) => number;
 	/**

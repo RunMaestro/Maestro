@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import { ExternalLink, Check, X, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Theme, HistoryEntry } from '../../types';
 import { getStatusForeground } from '../../../shared/colorContrast';
@@ -36,6 +36,12 @@ export interface HistoryEntryItemProps {
 	cueGroupExpansion?: CueGroupExpansionApi;
 	/** Whether THIS row's group is currently open. */
 	isCueGroupExpanded?: boolean;
+	/**
+	 * Why this row is in a search's results, drawn inside the card under the
+	 * summary. Leave it undefined on other rows: a new node each render defeats
+	 * the memo.
+	 */
+	matchContent?: ReactNode;
 }
 
 export const HistoryEntryItem = memo(function HistoryEntryItem({
@@ -49,6 +55,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 	showAgentName,
 	cueGroupExpansion,
 	isCueGroupExpanded = false,
+	matchContent,
 }: HistoryEntryItemProps) {
 	const colors = getPillColor(entry.type, theme);
 	const Icon = getEntryIcon(entry.type);
@@ -302,6 +309,8 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 					</p>
 				)
 			)}
+
+			{matchContent && <div className="mt-2">{matchContent}</div>}
 
 			<HistoryEntryFooter entry={entry} theme={theme} onOpenAboutModal={onOpenAboutModal} />
 
