@@ -437,6 +437,17 @@ describe('maestro-cli cue run show', () => {
 		expect(stdoutJson()).toMatchObject({ ok: true, run: { runId: 'run-123' }, story });
 	});
 
+	it('prints an escape sequence the agent quoted as harmless text', async () => {
+		const hostile = structuredClone(story);
+		hostile.chapters[0].text = 'Reading \x1b]0;owned\x07the page';
+		hostile.chapters[0].steps[0].code = 'cat x\x1b[2J';
+		answer({ run: { ...run, sessionName: 'Al\x1b[31mpha' }, progress, story: hostile });
+
+		await cueRunShow('run-123', {});
+		expect(stdoutText()).not.toMatch(/[\x1b\x07]/);
+		expect(stdoutText()).toContain('Reading the page');
+	});
+
 	it('fails when the run is not active', async () => {
 		answer(null);
 		await expectExitCode(() => cueRunShow('gone', { json: true }), ExitCode.GeneralError);

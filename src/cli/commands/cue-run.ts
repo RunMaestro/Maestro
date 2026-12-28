@@ -16,7 +16,7 @@ import {
 } from '../../shared/cue/run-story';
 import { formatDurationHuman } from '../../shared/duration';
 import { ExitCode } from '../exit-codes';
-import { formatTextTable } from '../output/formatter';
+import { formatTextTable, terminalSafeLine } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
 import { callCueBridge } from '../services/cue-policy-cli';
 import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
@@ -118,7 +118,7 @@ export async function cueRunShow(runId: string, options: CueRunCommandOptions): 
 		return;
 	}
 	const { run, progress, story } = shown;
-	console.log(`${run.sessionName || run.sessionId} - ${run.subscriptionName}`);
+	console.log(terminalSafeLine(`${run.sessionName || run.sessionId} - ${run.subscriptionName}`));
 	console.log(`Running ${runTime(run, progress)}`);
 	if (!story || story.chapters.length === 0) {
 		console.log('\nThis run has reported nothing yet.');
@@ -129,11 +129,11 @@ export async function cueRunShow(runId: string, options: CueRunCommandOptions): 
 	}
 	for (const chapter of story.chapters) {
 		const at = new Date(chapter.startedAt).toLocaleTimeString();
-		console.log(`\n${at}  ${cueRunHeadline(chapter.text) || 'Getting started'}`);
+		console.log(`\n${at}  ${terminalSafeLine(cueRunHeadline(chapter.text)) || 'Getting started'}`);
 		const hidden = chapter.stepCount - chapter.steps.length;
 		if (hidden > 0) console.log(`    (${hidden} earlier steps not kept)`);
 		for (const step of chapter.steps) {
-			console.log(`    ${STEP_MARKS[step.status]} ${stepLine(step)}`);
+			console.log(`    ${STEP_MARKS[step.status]} ${terminalSafeLine(stepLine(step))}`);
 		}
 	}
 }
