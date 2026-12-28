@@ -39,7 +39,7 @@ export function useStudioSessionTools(session: Session): {
 } {
 	const { hasCapability } = useAgentCapabilities(
 		session.toolType,
-		session.providerTranslationKnowledgeDirectory
+		session.projectKnowledge?.memoryDirectory
 	);
 	const phone = usePhoneLayout();
 	const shortcuts = useSettingsStore((s) => s.shortcuts);

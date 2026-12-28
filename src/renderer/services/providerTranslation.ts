@@ -71,7 +71,7 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.destination.provider,
 			report.plan!.id,
 			result.mappings,
-			stored?.providerTranslationKnowledgeDirectory,
+			stored?.projectKnowledge,
 			report.plan!.source.provider
 		);
 		return {

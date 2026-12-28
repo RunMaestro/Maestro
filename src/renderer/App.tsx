@@ -1628,7 +1628,7 @@ function MaestroConsoleInner() {
 	// Get capabilities for the active session's agent type
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(
 		activeSession?.toolType,
-		activeSession?.providerTranslationKnowledgeDirectory
+		activeSession?.projectKnowledge?.memoryDirectory
 	);
 
 	// Merge & Transfer handlers (Phase 2.5)

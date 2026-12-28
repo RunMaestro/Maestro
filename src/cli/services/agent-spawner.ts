@@ -42,6 +42,7 @@ import {
 } from '../../shared/maestro-lib/launch/image-delivery';
 import { buildStreamJsonMessage } from '../../shared/maestro-lib/launch/stream-json-message';
 import { removeTempFiles } from '../../shared/maestro-lib/run/pipe-spawn';
+import type { ProjectKnowledge } from '../../shared/maestro-lib/translation/types';
 import {
 	encodeStdinPrompt,
 	resolveSystemPromptDelivery,
@@ -191,6 +192,7 @@ type SpawnOverrides = Pick<
 	| 'customArgs'
 	| 'customEnvVars'
 	| 'requiredSecrets'
+	| 'projectKnowledge'
 	| 'globalEnvVars'
 	| 'agentConfigValues'
 	| 'agentCommand'
@@ -631,6 +633,7 @@ function planCliLaunch(
 		querySource?: SpawnOverrides['querySource'];
 		sshRemoteConfig?: AgentSshRemoteConfig;
 		requiredSecrets?: string[];
+		projectKnowledge?: ProjectKnowledge;
 	}
 ): AgentLaunchPlanResult {
 	const result = buildAgentLaunchPlan({
@@ -661,6 +664,7 @@ function planCliLaunch(
 		sshRemoteConfig: input.sshRemoteConfig,
 		sshStore: { getSshRemotes: () => readSshRemotes() },
 		requiredSecrets: input.requiredSecrets,
+		projectKnowledge: input.projectKnowledge,
 	});
 	// Names only, on stderr: stdout is the command's result. The turn still
 	// runs, and the agent reports its own auth error if it needed the secret.
@@ -1247,6 +1251,7 @@ async function prepareCliLaunch(input: {
 		querySource: overrides.querySource,
 		sshRemoteConfig,
 		requiredSecrets: overrides.requiredSecrets,
+		projectKnowledge: overrides.projectKnowledge,
 	});
 	if (!planResult.ok) return { ok: false, result: spawnFailureResult(planResult.error) };
 	const withImages = overrides.images?.length
@@ -1943,6 +1948,8 @@ export interface SpawnAgentOptions {
 	 * environment and put in this agent's environment only.
 	 */
 	requiredSecrets?: string[];
+	/** The agent record's `projectKnowledge`: live project files its provider must be told about. */
+	projectKnowledge?: ProjectKnowledge;
 	/**
 	 * Per-session Additional Directories. Providers that declare
 	 * `supportsAdditionalDirectories` translate these into native grant flags via
@@ -2149,6 +2156,7 @@ async function spawnAgentOnce(
 		customArgs: options?.customArgs,
 		customEnvVars: options?.customEnvVars,
 		requiredSecrets: options?.requiredSecrets,
+		projectKnowledge: options?.projectKnowledge,
 		globalEnvVars: options?.globalEnvVars,
 		agentConfigValues: options?.agentConfigValues,
 		agentCommand,

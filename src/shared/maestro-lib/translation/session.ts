@@ -2,6 +2,7 @@ import type { ToolType } from '../../types';
 import type { NativeSessionBinding } from '../agents/providerSwap';
 import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
+	ProjectKnowledge,
 	ProviderMigrationState,
 	TranslationTabMapping,
 	HistoryTranslationMapping,
@@ -87,6 +88,7 @@ export interface TranslatableSession {
 	snoozedTabs?: Array<{ type: string; tab?: any; members?: any[] }>;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
+	projectKnowledge?: ProjectKnowledge;
 	[key: string]: any;
 }
 
@@ -164,7 +166,7 @@ export function commitTranslationSession<T extends TranslatableSession>(
 	destination: ToolType,
 	operationId: string,
 	mappings: TranslationTabMapping[],
-	knowledgeDirectory?: string,
+	projectKnowledge?: ProjectKnowledge,
 	sourceProvider: ToolType = session.toolType
 ): T {
 	const map = new Map(mappings.map((m) => [m.tabId, m]));
@@ -239,7 +241,7 @@ export function commitTranslationSession<T extends TranslatableSession>(
 		),
 		...mapAgentAiTabs(session, translate),
 		providerMigration: { operationId, destination, state: 'committed', verification: 'unverified' },
-		providerTranslationKnowledgeDirectory: knowledgeDirectory,
+		projectKnowledge,
 		providerTranslationHistoryMappings: [...historyMappings.values()],
 		providerTranslationTabInventory: translationSessionTabs(session)
 			.map(translate)

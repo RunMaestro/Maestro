@@ -977,6 +977,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
+- **Project memory and files a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
 - **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
 - **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
 - **Saving an agent's resolved Claude mode (`claudeInteractive`) from a process id:** `writeClaudeInteractiveState()` in `src/main/ipc/handlers/process/persist-claude-interactive-mode.ts`; `agentIdFromProcessSessionId()` in `src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`

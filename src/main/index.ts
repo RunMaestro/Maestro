@@ -1281,6 +1281,12 @@ app
 		// before synchronous core-service and IPC handler module loads run.
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
+		// Before any window, Cue run or CLI turn reads an agent: agents an older
+		// build pointed at a copied memory folder go back to the real one.
+		const { migrateProviderKnowledgeBindings } =
+			require('./stores/migrations/provider-knowledge-binding') as typeof import('./stores/migrations/provider-knowledge-binding');
+		await migrateProviderKnowledgeBindings();
+
 		// ================================================================
 		// Phase 2: Quit handler, core services, and boot-critical IPC
 		// ================================================================

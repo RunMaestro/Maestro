@@ -5117,6 +5117,30 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.sshStdinScript).toContain('Hello via SSH');
 		});
 
+		it('names the shared project memory in every local turn of a switched agent', async () => {
+			const memoryDirectory = path.resolve('/account/projects/-project/memory');
+			const withAgent = (toolType: string) =>
+				setSessions([{ id: 'session-1', toolType, projectKnowledge: { memoryDirectory } }]);
+			const turn = {
+				toolType: 'codex',
+				cwd: '/home/user/project',
+				command: 'codex',
+				prompt: 'Follow-up question',
+			};
+			withAgent('codex');
+			const resumed = await spawnAndCapture(codexNoSysPromptAgent, {
+				...turn,
+				agentSessionId: 'prior-session-uuid',
+			});
+			expect(resumed.prompt).toContain(memoryDirectory);
+			expect(resumed.prompt).toContain('Follow-up question');
+			// A turn on another provider is a utility turn, not the agent's own.
+			withAgent('claude-code');
+			mockProcessManager.spawn.mockClear();
+			const utility = await spawnAndCapture(codexNoSysPromptAgent, turn);
+			expect(utility.prompt).toBe('Follow-up question');
+		});
+
 		it('should embed system prompt in SSH stdin for unsupported agents', async () => {
 			setSettings({ sshRemotes: [mockSshRemote] });
 			const spawnCall = await spawnAndCapture(

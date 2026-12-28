@@ -132,7 +132,7 @@ export async function planResourceProjections(
 					code: 'skill-discovery-path',
 					severity: 'warning',
 					artifactId: artifact.id,
-					message: `${artifact.relativePath} has no native skill-directory identity; it remains accessible through the knowledge binding.`,
+					message: `${artifact.relativePath} has no native skill-directory identity; the destination is given its path instead.`,
 				});
 				continue;
 			}

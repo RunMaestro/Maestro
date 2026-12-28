@@ -39,6 +39,7 @@ import {
 import { queuedCyberAccessProgram } from '../../queuedTurnSettings';
 import type { QueuedTurnSettingsWire } from '../client/types';
 import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
+import type { ProjectKnowledge } from '../translation/types';
 import type { QuerySource } from '../../querySource';
 
 /** The environment variable that names the data directory a process should use. */
@@ -70,6 +71,8 @@ export interface TurnAgent {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/** Live project files this provider does not load by itself, set by a provider switch. */
+	projectKnowledge?: ProjectKnowledge;
 	customModel?: string;
 	customEffort?: string;
 	cyberAccessProgram?: CodexCyberAccessProgram;
@@ -442,6 +445,7 @@ export function assembleTurn(
 				cwd: agent.cwd,
 				// Keep the selected grants with this turn even if the session is edited later.
 				additionalDirectories: agent.additionalDirectories?.map((directory) => ({ ...directory })),
+				projectKnowledge: agent.projectKnowledge,
 				prompt: finalPrompt,
 				hasImages,
 				globalShellEnvVars: context.globalEnvVars ? { ...context.globalEnvVars } : undefined,

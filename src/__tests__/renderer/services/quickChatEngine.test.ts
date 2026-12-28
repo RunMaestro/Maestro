@@ -327,17 +327,15 @@ describe('send', () => {
 		vi.mocked(routeQuickChatMessage).mockResolvedValueOnce({ kind: 'open', tabId: 'b-main' });
 		await send('first');
 		// A held message's translation commits: the tab gets a native session and the
-		// unknown ownership stamp, and the agent gets the knowledge variable.
+		// unknown ownership stamp, and the agent gets the shared project knowledge.
 		patchTab('b', 'b-main', () => ({
 			agentSessionId: 'translated',
 			nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
 		}));
 		updateSessionWith('b', (s) => ({
 			...s,
-			customEnvVars: {
-				CLAUDE_CONFIG_DIR: '/fixture/other-account',
-				MAESTRO_TRANSLATION_KNOWLEDGE: '/fixture/knowledge',
-			},
+			customEnvVars: { CLAUDE_CONFIG_DIR: '/fixture/other-account' },
+			projectKnowledge: { memoryDirectory: '/fixture/knowledge' },
 		}));
 		reply('b', 'b-main', 'answer');
 		expect(buildQuickChatSnapshot().messages.map((m) => m.text)).toContain('answer');

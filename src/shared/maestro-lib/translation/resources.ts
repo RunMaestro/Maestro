@@ -1,4 +1,5 @@
 import { canonicalJson } from '../../canonicalJson';
+import { realpathThroughAncestorStrict } from '../../pathUtils';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
 import { lenientFrontmatterFields } from '../../frontmatterFields';
 import * as fs from 'node:fs/promises';
@@ -6,7 +7,7 @@ import * as path from 'node:path';
 import yaml from 'js-yaml';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { translationArtifact, translationHash } from './identity';
-import { discoverClaudeMemoryRoot } from './memory';
+import { discoverClaudeMemoryRoot, resolveClaudeMemoryPath } from './memory';
 import type {
 	TranslationArtifact,
 	TranslationIdentity,
@@ -80,13 +81,94 @@ async function unpinnedGrokProjectResources(projectRoot: string): Promise<Transl
 	return limitations;
 }
 
-/** Capture only project knowledge and explicitly selected resources, never whole provider homes. */
+/**
+ * Claude's project memory folder for this project, whether or not it exists yet.
+ * It is the one store every provider the agent runs on uses: a switch names it
+ * and never copies it. The path comes back with every link resolved, so a later
+ * reader can tell that nothing redirected it. No directory comes back when the
+ * folder is not this project's to share: account-wide memory, another project's
+ * memory, or a link that leaves both the project and the account.
+ */
+export async function resolveProjectMemory(claude: TranslationIdentity): Promise<{
+	directory?: string;
+	/** Folders Claude's subagents keep their own memory in, inside the project. */
+	subagentDirectories: string[];
+	limitations: TranslationLimitation[];
+}> {
+	const subagentDirectories: string[] = [];
+	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local']) {
+		const directory = path.join(claude.projectRoot, name);
+		const stat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+			throw error;
+		});
+		if (stat?.isDirectory()) subagentDirectories.push(directory);
+	}
+	const memory = await discoverClaudeMemoryRoot(
+		claude.projectRoot,
+		claude.accountRoot,
+		claude.memoryProjectRoot
+	);
+	const limitations: TranslationLimitation[] = memory.ignored.map((ignored) => ({
+		code: 'project-memory-directory-ignored',
+		severity: 'warning',
+		message: `${path.relative(claude.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
+	}));
+	if (memory.source === 'account') {
+		limitations.push({
+			code: 'account-memory-scope',
+			severity: 'warning',
+			message:
+				'Account-level autoMemoryDirectory is shared knowledge. Select individual user resources to include it; account-wide memory is excluded by default.',
+		});
+		return { subagentDirectories, limitations };
+	}
+	const comparable = (value: string) =>
+		process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
+	const real = (file: string) => {
+		const resolved = realpathThroughAncestorStrict(file);
+		return resolved === null ? null : comparable(resolved);
+	};
+	const directory = realpathThroughAncestorStrict(memory.path);
+	const under = (file: string, root: string | null) => !!root && isPathAtOrUnderRoot(file, root);
+	// Profiles often share one `projects` folder through a link, and Claude keeps the
+	// project's memory inside it, so the folder counts as the account wherever it is.
+	const account = [
+		real(claude.accountRoot),
+		real(claude.nativeSessionRoot ?? path.join(claude.accountRoot, 'projects')),
+	];
+	const own = real(
+		resolveClaudeMemoryPath(claude.memoryProjectRoot ?? claude.projectRoot, claude.accountRoot)
+	);
+	// A repository can name any folder of the account in its settings. Only this
+	// project's own memory folder is its to share, never the account or a folder above it.
+	const shareable =
+		directory !== null &&
+		!account.some((root) => root !== null && under(root, comparable(directory))) &&
+		(account.some((root) => under(comparable(directory), root))
+			? comparable(directory) === own
+			: under(comparable(directory), real(claude.projectRoot)));
+	if (!shareable) {
+		limitations.push({
+			code: 'unsafe-resource-scope',
+			severity: 'warning',
+			message:
+				'The project memory folder does not resolve to a folder in the project or to the memory folder this project has in the account, so it is not shared with the destination provider. It stays where it is.',
+		});
+		return { subagentDirectories, limitations };
+	}
+	return { directory, subagentDirectories, limitations };
+}
+
+/**
+ * Capture only project resources and explicitly selected ones, never whole
+ * provider homes. Project memory is not captured: see `resolveProjectMemory()`.
+ */
 export async function collectTranslationResources(
 	identity: TranslationIdentity,
-	scope: TranslationScope,
-	managedDirectory?: string
+	scope: TranslationScope
 ): Promise<TranslationResources> {
-	const projectRoot = managedDirectory ?? identity.projectRoot;
+	const projectRoot = identity.projectRoot;
 	const realProjectRoot = await resolveResourceRoot(projectRoot);
 	const realAccountRoot = await resolveResourceRoot(identity.accountRoot);
 	const artifacts: TranslationArtifact[] = [];
@@ -120,54 +202,10 @@ export async function collectTranslationResources(
 			prefix: name,
 		})),
 	];
-	if (!managedDirectory) limitations.push(...(await unpinnedGrokProjectResources(projectRoot)));
-	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local'])
-		roots.push({
-			file: path.join(projectRoot, name),
-			kind: 'memory',
-			scope: 'project',
-			prefix: name,
-		});
-	if (managedDirectory) {
-		roots.push({
-			file: path.join(managedDirectory, 'memory'),
-			kind: 'memory',
-			scope: 'project',
-			prefix: 'memory',
-		});
-		for (const [prefix, kind] of [
-			['selected-user/skills', 'skill'],
-			['selected-user/agents', 'subagent'],
-			['selected-user/memories', 'memory'],
-		] as const)
-			roots.push({
-				file: path.join(managedDirectory, prefix),
-				kind,
-				scope: 'selected-user',
-				prefix,
-			});
-	} else if (identity.provider === 'claude-code') {
-		const memory = await discoverClaudeMemoryRoot(
-			identity.projectRoot,
-			identity.accountRoot,
-			identity.memoryProjectRoot
-		);
-		for (const ignored of memory.ignored)
-			limitations.push({
-				code: 'project-memory-directory-ignored',
-				severity: 'warning',
-				message: `${path.relative(identity.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
-			});
-		if (memory.source === 'account')
-			limitations.push({
-				code: 'account-memory-scope',
-				severity: 'warning',
-				message:
-					'Account-level autoMemoryDirectory is shared knowledge. Select individual user resources to include it; account-wide memory is excluded by default.',
-			});
-		else roots.push({ file: memory.path, kind: 'memory', scope: 'project', prefix: 'memory' });
-	}
-	for (const file of managedDirectory ? [] : scope.selectedUserResources) {
+	limitations.push(...(await unpinnedGrokProjectResources(projectRoot)));
+	if (identity.provider === 'claude-code')
+		limitations.push(...(await resolveProjectMemory(identity)).limitations);
+	for (const file of scope.selectedUserResources) {
 		const relative = path.relative(identity.accountRoot, file).replace(/\\/g, '/');
 		const approved = identity.userResourceRoots?.find(
 			(root) =>
@@ -268,27 +306,7 @@ export async function collectTranslationResources(
 			continue;
 		}
 		if (
-			!managedDirectory &&
 			root.scope === 'project' &&
-			root.kind === 'memory' &&
-			!isPathAtOrUnderRoot(
-				process.platform === 'win32' ? realRoot.replace(/\\/g, '/') : realRoot,
-				process.platform === 'win32' ? realProjectRoot.replace(/\\/g, '/') : realProjectRoot
-			) &&
-			!isPathAtOrUnderRoot(
-				process.platform === 'win32' ? realRoot.replace(/\\/g, '/') : realRoot,
-				process.platform === 'win32' ? realAccountRoot.replace(/\\/g, '/') : realAccountRoot
-			)
-		) {
-			limitations.push({
-				code: 'unsafe-resource-scope',
-				severity: 'block',
-				message: `Project memory directory ${root.prefix} resolves outside both the project and account config roots.`,
-			});
-			continue;
-		}
-		if (
-			((root.scope === 'project' && root.kind !== 'memory') || managedDirectory) &&
 			!isPathAtOrUnderRoot(realRoot.replace(/\\/g, '/'), realProjectRoot.replace(/\\/g, '/'))
 		) {
 			const link = await fs.lstat(root.file);
@@ -340,10 +358,7 @@ export async function collectTranslationResources(
 			if (directoryLink) directoryLinks.push(file);
 			const outsideScope = !isPathAtOrUnderRoot(
 				real.replace(/\\/g, '/'),
-				((root.scope === 'project' && root.kind !== 'memory') || managedDirectory
-					? realProjectRoot
-					: realRoot
-				).replace(/\\/g, '/')
+				(root.scope === 'project' ? realProjectRoot : realRoot).replace(/\\/g, '/')
 			);
 			const archiveOnlyLink = lst.isSymbolicLink() && (directoryLink || outsideScope);
 			const data = archiveOnlyLink ? Buffer.from(await fs.readlink(file)) : await fs.readFile(real);
@@ -490,31 +505,6 @@ export function projectResourceDefinition(
 			message: `${artifact.relativePath}: scripts, tools and native invocation bindings must be verified before capability continuity is certified.`,
 		});
 	return { body, instructions, metadata, limitations };
-}
-
-/** Managed resource tree is loaded through the same launch binding for both providers. */
-export function translationKnowledgePrompt(
-	directory: string,
-	artifacts: TranslationArtifact[],
-	projectRoot?: string
-): string {
-	if (!artifacts.length) return '';
-	const entries = artifacts
-		.filter(
-			(a) =>
-				a.kind !== 'instruction' ||
-				(!a.metadata?.aliasOf && !a.metadata?.directoryLink && !a.metadata?.originalDirectoryLink)
-		)
-		.map((artifact) => {
-			// Project entry points retain their authored location so relative references
-			// still resolve against the project, rather than the archived snapshot.
-			const root =
-				artifact.kind === 'instruction' && artifact.scope === 'project'
-					? (projectRoot ?? directory)
-					: directory;
-			return `${artifact.kind}: ${path.join(root, artifact.relativePath)}`;
-		});
-	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Do not reload instructions already loaded by native discovery or a linked entry point. Resolve relative references from each instruction file's directory. These files retain their authored rules; this index does not merge them or assign precedence. If applicable rules conflict without an authored resolution, report the specific conflict before taking the affected action. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
 }
 
 export function resourceBindingHash(artifacts: TranslationArtifact[]): string {

@@ -116,6 +116,11 @@ import { getDefaultShell } from '../../../stores/defaults';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
 import { findOwningSessionRecord, resolveClaudeSpawnContext } from './resolve-claude-spawn-context';
 import { resolveCodexSpawnTransport } from './resolve-codex-spawn-transport';
+import {
+	bindProjectKnowledge,
+	projectKnowledgePrompt,
+	readProjectKnowledge,
+} from '../../../../shared/maestro-lib/translation/knowledge-binding';
 import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
 	buildNativeAcpBaseArgs,
@@ -485,6 +490,8 @@ async function handleProcessSpawnImpl(
 	const getStoredSessions = () =>
 		deps.sessionsStore.get('sessions', []) as Array<{
 			id?: string;
+			toolType?: string;
+			projectKnowledge?: unknown;
 			isPianola?: boolean;
 			providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
 			aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
@@ -625,6 +632,13 @@ async function handleProcessSpawnImpl(
 		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
+	// Read from the saved record, like the Codex transport below. A utility turn
+	// on another provider is not the agent, so it gets none.
+	const knowledgeAgent = getStoredSessions().find((session) => session?.id === baseSessionId);
+	const projectKnowledge =
+		knowledgeAgent?.toolType === config.toolType && !isSshEnabled
+			? readProjectKnowledge(knowledgeAgent.projectKnowledge)
+			: undefined;
 	const codexTransport = resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore);
 	const ompWorkbenchEnabled = isEncoreFeatureEnabled(deps.settingsStore, 'ompWorkbench');
 	const ompWorkbenchSettings = ompWorkbenchEnabled
@@ -791,6 +805,7 @@ async function handleProcessSpawnImpl(
 			// Keep typed grants for planner validation even without a native arg builder.
 			// The final file replan below retains them through this captured input.
 			additionalDirectories: config.sessionAdditionalDirectories,
+			projectKnowledge,
 			prompt: placed
 				? applyCopilotPreamble(agent?.id ?? config.toolType, placed.prompt, copilotPreamble)
 				: config.prompt,
@@ -1222,9 +1237,17 @@ async function handleProcessSpawnImpl(
 	// The rules live in applySystemPromptDelivery so Cue and Group Chat spawns
 	// deliver the prompt exactly the way an interactive tab does.
 	// ========================================================================
+	const systemPrompt = ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt;
+	// A provider with a system-prompt flag takes the project knowledge there; the
+	// others carry it in the prompt. A prompt-file launch gets it from its plan.
+	const knowledgeInSystemPrompt =
+		!!agent?.capabilities?.supportsAppendSystemPrompt && !agent.promptFile;
 	const systemPromptInput = {
 		prompt: config.prompt,
-		systemPrompt: ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt,
+		systemPrompt: knowledgeInSystemPrompt
+			? [systemPrompt, projectKnowledgePrompt(projectKnowledge)].filter(Boolean).join('\n\n') ||
+				undefined
+			: systemPrompt,
 		supportsAppendSystemPrompt: !!agent?.capabilities?.supportsAppendSystemPrompt,
 		isSshSession: !!config.sessionSshRemoteConfig?.enabled,
 		sessionId: config.sessionId,
@@ -1238,7 +1261,10 @@ async function handleProcessSpawnImpl(
 	});
 	signal.throwIfAborted();
 	finalArgs = delivered.args;
-	let effectivePrompt = delivered.prompt;
+	let effectivePrompt =
+		knowledgeInSystemPrompt || agent?.promptFile
+			? delivered.prompt
+			: bindProjectKnowledge(delivered.prompt, projectKnowledge);
 	const systemPromptTempFile = delivered.tempFile;
 
 	// Copilot-CLI batch-mode preamble.

@@ -610,6 +610,7 @@ export async function send(
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
 					requiredSecrets: agent.requiredSecrets,
+					projectKnowledge: agent.projectKnowledge,
 					sshRemoteConfig: agent.sessionSshRemoteConfig,
 					// Honor the agent's Claude token source for every CLI transport.
 					enableMaestroP: agent.enableMaestroP,

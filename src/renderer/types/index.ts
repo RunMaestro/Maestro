@@ -3,6 +3,7 @@ import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConf
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
+	ProjectKnowledge,
 } from '../../shared/maestro-lib/translation/types';
 import type { ParkedTranscript } from '../../shared/parkedTranscript';
 import type { BrowserTab } from '../../shared/browserPage';
@@ -1562,7 +1563,7 @@ export interface Session {
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
-	providerTranslationKnowledgeDirectory?: string;
+	projectKnowledge?: ProjectKnowledge;
 	providerTranslationTabInventory?: Array<
 		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;

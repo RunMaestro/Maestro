@@ -121,6 +121,7 @@ function prepareNativeLaunch(
 		isResuming: !!agentSessionId,
 		querySource: options.querySource,
 		requiredSecrets: options.requiredSecrets,
+		projectKnowledge: options.projectKnowledge,
 	});
 	if (
 		!supportsAcpNativeControl(toolType) &&

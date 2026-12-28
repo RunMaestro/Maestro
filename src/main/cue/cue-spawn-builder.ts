@@ -723,6 +723,7 @@ export async function buildSpawnSpec(
 		cwd: projectRoot,
 		// Preserve grants for planner refusal when the provider has no native builder.
 		additionalDirectories: session?.additionalDirectories,
+		projectKnowledge: session?.projectKnowledge,
 		prompt: promptToSend,
 		...(agentDef.promptFile && fileTarget?.kind === 'remote'
 			? {

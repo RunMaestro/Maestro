@@ -402,6 +402,12 @@ export interface SessionInfo {
 	 * and never reads it; bundle export writes it back into `env.required`.
 	 */
 	requiredSecrets?: string[];
+	/**
+	 * Live project files the agent's provider does not load by itself, chiefly
+	 * Claude's project memory for a Codex agent. Written by a provider switch and
+	 * named in the prompt of a local launch; the paths are this machine's.
+	 */
+	projectKnowledge?: import('./maestro-lib/translation/types').ProjectKnowledge;
 	/** Prefixed to the first message of every new session (not shown in chat). */
 	newSessionMessage?: string;
 	/** Appended to every message sent to the agent (not shown in chat). */
