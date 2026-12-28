@@ -9,6 +9,7 @@ import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/new
 import { joinPath } from '../../shared/formatters';
 import { findBrowsableDirectory } from '../../shared/fileTreeRoot';
 import { isSameDirectory } from '../../shared/sameDirectory';
+import { MEMORY_CLI_PROVIDER_IDS } from '../../shared/pianola/memory';
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore, type PianolaPage } from '../stores/uiStore';
@@ -51,30 +52,39 @@ async function showOwnFolder(pianola: Session): Promise<void> {
 }
 
 /**
- * Create the pinned Pianola agent unless one exists. It is an ordinary
- * claude-code agent (`isPianola: true`), so its chat works like any other.
+ * Create the pinned Pianola agent unless one exists. It is an ordinary agent
+ * (`isPianola: true`), so its chat works like any other. It runs on Claude Code, or on
+ * the provider and model of `like`, the agent it is switched on for: its provider also
+ * reads the finished turns, and may be the only one that is signed in.
  * Never selects it: enabling Pianola must not steal the user's place.
  */
-export async function ensurePianolaAgent(): Promise<void> {
+export async function ensurePianolaAgent(like?: Session): Promise<void> {
 	const existing = useSessionStore.getState().sessions.find((session) => session.isPianola);
 	if (existing) return showOwnFolder(existing);
 	const cwd = await ownFolder();
 	const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
+	const own =
+		like && (MEMORY_CLI_PROVIDER_IDS as readonly string[]).includes(like.toolType)
+			? like
+			: undefined;
+	const toolType = own?.toolType ?? 'claude-code';
 	const pianola: Session = {
 		...buildNewAgentRecord(
 			{
 				id: generateId(),
 				name: 'Pianola',
-				toolType: 'claude-code',
+				toolType,
 				cwd,
 				saveToHistory: defaultSaveToHistory,
 				showThinking: defaultShowThinking,
 			},
 			{ generateId }
 		),
-		toolType: 'claude-code',
+		toolType,
 		isGitRepo: false,
-		claudeInteractive: newAgentClaudeInteractive('claude-code'),
+		claudeInteractive: newAgentClaudeInteractive(toolType),
+		...(own?.customModel ? { customModel: own.customModel } : {}),
+		...(own?.customPath ? { customPath: own.customPath } : {}),
 		isPianola: true,
 	};
 	// Checked again inside the update: two near-simultaneous calls add one agent.

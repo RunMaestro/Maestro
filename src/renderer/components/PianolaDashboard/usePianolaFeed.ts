@@ -355,6 +355,7 @@ function publishStatus(): void {
 	const { mode, seen, seenOnly, leftOut } = status.coverage;
 	const elsewhere = new Set(seenOnly.map(({ agentId }) => agentId));
 	notePianolaReach({
+		on: true,
 		driven: new Set(status.driving ? [...seen].filter((id) => !elsewhere.has(id)) : []),
 		covered: mode === 'everything' ? seen : null,
 		leftOut: new Set(
