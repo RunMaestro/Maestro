@@ -44,7 +44,7 @@ function sshHostKey(config: SshRemoteConfig): string {
 }
 
 /** The limiter every one-shot command to this host shares. */
-export function getSshHostLimiter(config: SshRemoteConfig): ConcurrencyLimiter {
+function getSshHostLimiter(config: SshRemoteConfig): ConcurrencyLimiter {
 	const key = sshHostKey(config);
 	let limiter = hostLimiters.get(key);
 	if (!limiter) {

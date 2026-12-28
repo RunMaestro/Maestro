@@ -367,26 +367,27 @@ async function readLocalDocumentForCount(
 }
 
 /**
- * Read many remote Auto Run documents for task counting, in one batched SSH
- * read. Returns one entry per document, null when it cannot be read.
+ * Read many remote Auto Run documents for task counting, in batched SSH reads.
+ * `tally` gets each document as it arrives, with null when it cannot be read,
+ * so the contents of a whole folder are never held at once.
  */
-async function readRemoteDocumentsForCount(
+async function tallyRemoteDocuments(
 	folderPath: string,
 	documents: string[],
-	sshRemote: SshRemoteConfig
-): Promise<Array<string | null>> {
-	const filenames = documents.map(countableFilename);
-	const readable = filenames.filter((name): name is string => name !== null);
-	const reads = await readManyFilesRemote(
-		readable.map((name) => `${folderPath}/${name}`),
-		sshRemote
+	sshRemote: SshRemoteConfig,
+	tally: (docPath: string, content: string | null) => void
+): Promise<void> {
+	const readable: Array<{ docPath: string; remotePath: string }> = [];
+	for (const docPath of documents) {
+		const filename = countableFilename(docPath);
+		if (filename === null) tally(docPath, null);
+		else readable.push({ docPath, remotePath: `${folderPath}/${filename}` });
+	}
+	await readManyFilesRemote(
+		readable.map((doc) => doc.remotePath),
+		sshRemote,
+		(read, i) => tally(readable[i].docPath, read.success ? (read.data ?? null) : null)
 	);
-	let next = 0;
-	return filenames.map((name) => {
-		if (name === null) return null;
-		const read = reads[next++];
-		return read.success && read.data !== undefined ? read.data : null;
-	});
 }
 
 /**
@@ -538,8 +539,7 @@ export function registerAutorunHandlers(
 				};
 
 				if (sshConfig) {
-					const contents = await readRemoteDocumentsForCount(folderPath, documents, sshConfig);
-					documents.forEach((docPath, i) => tally(docPath, contents[i]));
+					await tallyRemoteDocuments(folderPath, documents, sshConfig, tally);
 				} else {
 					await mapWithConcurrency(documents, LOCAL_SESSION_READ_CONCURRENCY, async (docPath) => {
 						tally(docPath, await readLocalDocumentForCount(folderPath, docPath).catch(() => null));

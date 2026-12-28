@@ -1,6 +1,11 @@
+import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { execFileNoThrow } = vi.hoisted(() => ({ execFileNoThrow: vi.fn() }));
+const { execFileNoThrow, spawn } = vi.hoisted(() => ({ execFileNoThrow: vi.fn(), spawn: vi.fn() }));
+vi.mock('child_process', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('child_process')>();
+	return { ...actual, default: { ...actual, spawn }, spawn };
+});
 vi.mock('../../../main/utils/execFile', () => ({ execFileNoThrow }));
 // The real lookup does file I/O, which fake timers cannot flush.
 vi.mock('../../../main/utils/cliDetection', async (importOriginal) => ({
@@ -8,7 +13,7 @@ vi.mock('../../../main/utils/cliDetection', async (importOriginal) => ({
 	resolveSshPath: async () => 'ssh',
 }));
 
-import { readFileRemote } from '../../../main/utils/remote-fs';
+import { readFileRemote, readFileRemoteAbortable } from '../../../main/utils/remote-fs';
 import { execSshCommand, execSshProbe } from '../../../main/utils/ssh-command-builder';
 import {
 	MAX_CONCURRENT_SSH_PER_HOST,
@@ -114,5 +119,71 @@ describe('per-host SSH slots', () => {
 		expect(execFileNoThrow).toHaveBeenCalledWith('ssh', command.args, undefined, {
 			timeout: 5000,
 		});
+	});
+
+	it('gives the slots of stalled previews back when their lease ends', async () => {
+		// Processes that never print and never exit until they are killed.
+		spawn.mockReset().mockImplementation(() => {
+			const child = new EventEmitter() as EventEmitter & { kill: () => void };
+			child.kill = () => child.emit('close', 255);
+			return child;
+		});
+		const controller = new AbortController();
+		const stalled = Array.from({ length: MAX_CONCURRENT_SSH_PER_HOST }, (_, i) =>
+			readFileRemoteAbortable(`/file-${i}`, remote, controller.signal)
+		);
+		await flush();
+		expect(spawn).toHaveBeenCalledTimes(MAX_CONCURRENT_SSH_PER_HOST);
+
+		const git = execSshCommand(remote, command);
+		await vi.advanceTimersByTimeAsync(SSH_SLOT_LEASE_MS - 1);
+		expect(running).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(running).toHaveLength(1);
+		running.shift()!();
+		await expect(git).resolves.toMatchObject({ exitCode: 0 });
+
+		// The reads themselves are still running and can still be cancelled.
+		controller.abort();
+		await expect(Promise.all(stalled)).resolves.toEqual(
+			stalled.map(() => ({ success: false, error: 'Aborted' }))
+		);
+	});
+
+	it('does not start a preview that was cancelled while it waited for a slot', async () => {
+		spawn.mockReset();
+		const busy = Array.from({ length: MAX_CONCURRENT_SSH_PER_HOST }, () =>
+			execSshCommand(remote, command)
+		);
+		await flush();
+		const controller = new AbortController();
+		const read = readFileRemoteAbortable('/file', remote, controller.signal);
+		await flush();
+		controller.abort();
+		running.splice(0).forEach((finish) => finish());
+
+		await expect(read).resolves.toEqual({ success: false, error: 'Aborted' });
+		expect(spawn).not.toHaveBeenCalled();
+		await Promise.all(busy);
+	});
+
+	it('holds no slot while a failed file operation waits to retry', async () => {
+		execFileNoThrow.mockImplementation(async () => ({
+			stdout: '',
+			stderr: 'Connection reset by peer',
+			exitCode: 255,
+		}));
+		const reads = Array.from({ length: MAX_CONCURRENT_SSH_PER_HOST }, (_, i) =>
+			readFileRemote(`/file-${i}`, remote)
+		);
+		await flush();
+		expect(execFileNoThrow).toHaveBeenCalledTimes(MAX_CONCURRENT_SSH_PER_HOST);
+
+		execFileNoThrow.mockImplementation(async () => ok);
+		await expect(execSshCommand(remote, command)).resolves.toMatchObject({ exitCode: 0 });
+		expect(execFileNoThrow).toHaveBeenCalledTimes(MAX_CONCURRENT_SSH_PER_HOST + 1);
+
+		await vi.runAllTimersAsync();
+		await Promise.all(reads);
 	});
 });

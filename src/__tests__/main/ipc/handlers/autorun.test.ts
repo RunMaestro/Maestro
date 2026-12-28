@@ -900,12 +900,20 @@ describe('autorun IPC handlers', () => {
 		});
 
 		it('reads all remote documents in one batched SSH read', async () => {
-			mockReadManyFilesRemote.mockImplementation(async (remotePaths: string[]) =>
-				remotePaths.map((remotePath) =>
-					remotePath === '/remote/folder/doc.md'
-						? { success: true, data: '- [x] done\n- [ ] todo' }
-						: { success: false, error: 'No such file' }
-				)
+			mockReadManyFilesRemote.mockImplementation(
+				async (
+					remotePaths: string[],
+					_remote: unknown,
+					onFile: (result: unknown, index: number) => void
+				) =>
+					remotePaths.forEach((remotePath, i) =>
+						onFile(
+							remotePath === '/remote/folder/doc.md'
+								? { success: true, data: '- [x] done\n- [ ] todo' }
+								: { success: false, error: 'No such file' },
+							i
+						)
+					)
 			);
 
 			const handler = handlers.get('autorun:countTasks');
@@ -923,7 +931,8 @@ describe('autorun IPC handlers', () => {
 			expect(mockReadManyFilesRemote).toHaveBeenCalledTimes(1);
 			expect(mockReadManyFilesRemote).toHaveBeenCalledWith(
 				['/remote/folder/doc.md', '/remote/folder/missing.md'],
-				sampleSshRemote
+				sampleSshRemote,
+				expect.any(Function)
 			);
 			expect(mockReadFileRemote).not.toHaveBeenCalled();
 			expect(fs.readFile).not.toHaveBeenCalled();
