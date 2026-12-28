@@ -67,8 +67,9 @@ describe('NoteEmbed', () => {
 		answers.Note = note('Sub/Note.md', '[[Other]]');
 		vi.mocked(window.maestro.dataview.queryInline).mockRejectedValue(new Error('no index'));
 		renderEmbed('Note');
+		const link = await screen.findByText('Other');
 		await act(async () => {
-			fireEvent.click(await screen.findByText('Other'));
+			fireEvent.click(link);
 		});
 		expect(window.maestro.dataview.queryInline).toHaveBeenCalledWith(
 			expect.objectContaining({ filePath: '/vault/Sub/Note.md' })
