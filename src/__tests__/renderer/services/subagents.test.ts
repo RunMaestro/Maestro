@@ -380,6 +380,30 @@ describe('subagents service', () => {
 			expect(result.subagents![0]).not.toHaveProperty('steps');
 		});
 
+		it('answers for the conversation the tab is in when the read ends', async () => {
+			seed({ state: 'idle' });
+			listSubagents.mockImplementationOnce(async () => {
+				seed({ state: 'idle', agentSessionId: 'prov-2' });
+				return [record('old')];
+			});
+			listSubagents.mockResolvedValueOnce([record('new', { ended: 'completed' })]);
+			expect(await runRemoteSubagentsCommand({ action: 'list', ...target })).toMatchObject({
+				success: true,
+				subagents: [{ id: 'new' }],
+				readError: undefined,
+			});
+
+			// It never settles, so the short list says why.
+			let session = 2;
+			listSubagents.mockImplementation(async () => {
+				seed({ state: 'idle', agentSessionId: `prov-${++session}` });
+				return [record('old')];
+			});
+			const result = await runRemoteSubagentsCommand({ action: 'list', ...target });
+			expect(result).toMatchObject({ success: true, subagents: [] });
+			expect(result.readError).toContain('changed');
+		});
+
 		it('shows one by a prefix of its id, from the transcript when it can be read', async () => {
 			seed({ logs: [spawnRow('toolu_9', { status: 'completed', output: 'cut' })], state: 'idle' });
 			readSubagent.mockResolvedValueOnce({
@@ -415,10 +439,9 @@ describe('subagents service', () => {
 
 			setPlugin(false);
 			listSubagents.mockClear();
-			expect(await runRemoteSubagentsCommand({ action: 'list', ...target })).toEqual({
-				success: false,
-				error: 'The Subagents plugin is off',
-			});
+			const off = await runRemoteSubagentsCommand({ action: 'list', ...target });
+			expect(off.success).toBe(false);
+			expect(off.error).toContain('maestro-cli encore enable subagents');
 			expect(listSubagents).not.toHaveBeenCalled();
 		});
 	});
