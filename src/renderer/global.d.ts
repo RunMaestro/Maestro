@@ -1938,6 +1938,7 @@ interface MaestroAPI {
 				error: string | null;
 			} | null;
 		}>;
+		installCli: (agentId: string) => Promise<import('../shared/types').AgentCliInstallResult>;
 		get: (agentId: string, sshRemoteId?: string) => Promise<AgentConfig | null>;
 		getCapabilities: (agentId: string) => Promise<AgentCapabilities>;
 		getAllCapabilities: () => Promise<Record<string, AgentCapabilities>>;

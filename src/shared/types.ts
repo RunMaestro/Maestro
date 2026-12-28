@@ -729,12 +729,32 @@ export interface AgentConfig {
 	fullAccessArgs?: string[]; // Same as yoloModeArgs - preferred name. Args added in 'full' permission mode.
 	readOnlyCliEnforced?: boolean;
 	/**
+	 * Name of a companion desktop app or tool detected locally when the CLI
+	 * binary itself is not yet installed (e.g. "Claude Desktop", "Google Antigravity").
+	 */
+	detectedApp?: string;
+	/**
+	 * Verified platform install command for this agent's CLI when it is missing
+	 * locally (sourced strictly from `shared/agentInstall.ts`).
+	 */
+	installCommand?: string;
+	/**
 	 * Latest persisted capability snapshot for this agent in the requested
 	 * environment (local or per-SSH-remote). Attached by the IPC handlers
 	 * after stripping non-serializable agent fields. May be absent on first
 	 * boot before any detection has run.
 	 */
 	snapshot?: import('./agentCapabilities').AgentCapabilitiesSnapshot;
+}
+
+/** Result returned by `agents:installCli` after running a provider CLI installer. */
+export interface AgentCliInstallResult {
+	success: boolean;
+	agentId: string;
+	agents: AgentConfig[];
+	path?: string | null;
+	output?: string;
+	error?: string;
 }
 
 // ============================================================================

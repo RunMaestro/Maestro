@@ -175,6 +175,8 @@ export interface AgentPickerGridProps {
 	onAgentSelect: (agentId: string) => void;
 	onAgentExpand: (agentId: string | null) => void;
 	onRefreshAgent: (agentId: string) => void;
+	installingAgent?: string | null;
+	onInstallAgentCli?: (agentId: string) => void;
 	onDismissDebug: () => void;
 	onCustomPathChange: (agentId: string, value: string) => void;
 	onCustomArgsChange: (agentId: string, value: string) => void;

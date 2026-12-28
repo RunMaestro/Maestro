@@ -1,5 +1,5 @@
 import React from 'react';
-import { RefreshCw, ChevronRight, AlertTriangle } from 'lucide-react';
+import { RefreshCw, ChevronRight, AlertTriangle, Download } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { ProviderAvailabilityBar } from '../ui/ProviderAvailabilityBar';
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
@@ -37,6 +37,8 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	onAgentSelect,
 	onAgentExpand,
 	onRefreshAgent,
+	installingAgent,
+	onInstallAgentCli,
 	onDismissDebug,
 	onCustomPathChange,
 	onCustomArgsChange,
@@ -201,15 +203,48 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 														Available
 													</span>
 												) : (
-													<span
-														className="text-xs px-2 py-0.5 rounded"
-														style={{
-															backgroundColor: theme.colors.error + '20',
-															color: theme.colors.error,
-														}}
-													>
-														Not Found
-													</span>
+													<>
+														{agent.detectedApp && (
+															<span
+																className="text-3xs px-1.5 py-0.5 rounded"
+																style={{
+																	backgroundColor: theme.colors.accent + '20',
+																	color: theme.colors.accent,
+																}}
+																title={`${agent.detectedApp} is installed on this machine`}
+															>
+																App detected
+															</span>
+														)}
+														{agent.installCommand && onInstallAgentCli && (
+															<button
+																type="button"
+																onClick={(e) => {
+																	e.stopPropagation();
+																	onInstallAgentCli(agent.id);
+																}}
+																disabled={Boolean(installingAgent)}
+																className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded border transition-colors hover:bg-white/10 disabled:opacity-50"
+																style={{
+																	borderColor: theme.colors.accent,
+																	color: theme.colors.accent,
+																}}
+																title={`Run: ${agent.installCommand}`}
+															>
+																<Download className="w-3 h-3" />
+																{installingAgent === agent.id ? 'Installing...' : 'Install CLI'}
+															</button>
+														)}
+														<span
+															className="text-xs px-2 py-0.5 rounded"
+															style={{
+																backgroundColor: theme.colors.error + '20',
+																color: theme.colors.error,
+															}}
+														>
+															Not Found
+														</span>
+													</>
 												)}
 												<GhostIconButton
 													onClick={(e) => {

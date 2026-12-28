@@ -189,4 +189,56 @@ describe('NewInstanceModal Quick Start mode', () => {
 		fireEvent.click(screen.getByTestId('open-guided-setup-button'));
 		expect(onOpenWizard).toHaveBeenCalledTimes(1);
 	});
+
+	it('shows companion app install banner and installs missing CLIs in one click', async () => {
+		const claudeMissing = makeAgent({
+			id: 'claude-code',
+			name: 'Claude Code',
+			binaryName: 'claude',
+			available: false,
+			path: undefined,
+			detectedApp: 'Claude Desktop',
+			installCommand: "bash -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'",
+		});
+		const claudeInstalled = {
+			...claudeMissing,
+			available: true,
+			path: '/Users/testuser/.local/bin/claude',
+			detectedApp: undefined,
+			installCommand: undefined,
+		};
+
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([makeAgent(), claudeMissing]);
+		(window.maestro.agents as any).installCli = vi.fn().mockResolvedValue({
+			success: true,
+			agentId: 'claude-code',
+			agents: [makeAgent(), claudeInstalled],
+			path: '/Users/testuser/.local/bin/claude',
+		});
+
+		render(
+			<NewInstanceModal
+				isOpen={true}
+				onClose={onClose}
+				onCreate={onCreate}
+				theme={theme}
+				existingSessions={[]}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('companion-cli-install-banner')).toHaveTextContent(
+				'Detected Claude Desktop'
+			);
+		});
+
+		await act(async () => {
+			fireEvent.click(screen.getByTestId('install-detected-clis-button'));
+		});
+
+		expect((window.maestro.agents as any).installCli).toHaveBeenCalledWith('claude-code');
+		await waitFor(() => {
+			expect(screen.queryByTestId('companion-cli-install-banner')).not.toBeInTheDocument();
+		});
+	});
 });

@@ -4,6 +4,7 @@ import {
 	AlertTriangle,
 	ChevronDown,
 	ChevronRight,
+	Download,
 	SlidersHorizontal,
 	Wand2,
 } from 'lucide-react';
@@ -76,6 +77,8 @@ export function NewInstanceModal({
 	const [newSessionMessage, setNewSessionMessage] = useState('');
 	const [loading, setLoading] = useState(true);
 	const [refreshingAgent, setRefreshingAgent] = useState<string | null>(null);
+	const [installingAgent, setInstallingAgent] = useState<string | null>(null);
+	const [installError, setInstallError] = useState<string | null>(null);
 	const [debugInfo, setDebugInfo] = useState<AgentDebugInfo | null>(null);
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [customAgentPaths, setCustomAgentPaths] = useState<Record<string, string>>({});
@@ -544,6 +547,30 @@ export function NewInstanceModal({
 		}
 	}, []);
 
+	const handleInstallAgentCli = React.useCallback(async (agentId: string) => {
+		if (!window.maestro.agents.installCli) return false;
+		setInstallingAgent(agentId);
+		setInstallError(null);
+		try {
+			const result = await window.maestro.agents.installCli(agentId);
+			if (Array.isArray(result.agents)) {
+				setAgents(result.agents);
+			}
+			if (result.success) {
+				setSelectedAgent((prev) => prev || agentId);
+				return true;
+			}
+			setInstallError(result.error || `Failed to install ${agentId} CLI.`);
+			return false;
+		} catch (error) {
+			logger.error(`Failed to install CLI for ${agentId}:`, undefined, error);
+			setInstallError(error instanceof Error ? error.message : `Failed to install ${agentId} CLI.`);
+			return false;
+		} finally {
+			setInstallingAgent(null);
+		}
+	}, []);
+
 	// Load available models for an agent that supports model selection
 	const loadModelsForAgent = React.useCallback(
 		async (agentId: string, forceRefresh = false) => {
@@ -980,6 +1007,26 @@ export function NewInstanceModal({
 		[sortedAgents]
 	);
 
+	const installableCompanionAgents = useMemo(
+		() =>
+			isSshEnabled
+				? []
+				: sortedAgents.filter(
+						(a) =>
+							SUPPORTED_AGENTS.includes(a.id) &&
+							!a.available &&
+							Boolean(a.detectedApp) &&
+							Boolean(a.installCommand)
+					),
+		[sortedAgents, isSshEnabled]
+	);
+
+	const handleInstallDetectedCompanionClis = React.useCallback(async () => {
+		for (const agent of installableCompanionAgents) {
+			await handleInstallAgentCli(agent.id);
+		}
+	}, [installableCompanionAgents, handleInstallAgentCli]);
+
 	const selectedAgentObj = useMemo(
 		() => agents.find((a) => a.id === selectedAgent),
 		[agents, selectedAgent]
@@ -1246,6 +1293,53 @@ export function NewInstanceModal({
 							</div>
 						)}
 
+						{/* Companion desktop apps detected with missing CLIs */}
+						{!loading && !isSshEnabled && installableCompanionAgents.length > 0 && (
+							<div
+								className="flex flex-col gap-1.5 px-3 py-2 rounded-lg border text-xs"
+								style={{
+									borderColor: theme.colors.accent + '50',
+									backgroundColor: theme.colors.accent + '10',
+								}}
+								data-testid="companion-cli-install-banner"
+							>
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex items-center gap-2 min-w-0">
+										<Download
+											className="w-3.5 h-3.5 shrink-0"
+											style={{ color: theme.colors.accent }}
+										/>
+										<span className="truncate" style={{ color: theme.colors.textMain }}>
+											Detected {installableCompanionAgents.map((a) => a.detectedApp).join(', ')}{' '}
+											(CLI not installed)
+										</span>
+									</div>
+									<button
+										type="button"
+										onClick={handleInstallDetectedCompanionClis}
+										disabled={Boolean(installingAgent)}
+										data-testid="install-detected-clis-button"
+										className="shrink-0 px-2.5 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.accent,
+											color: theme.colors.accentForeground,
+										}}
+									>
+										{installingAgent
+											? `Installing ${agents.find((a) => a.id === installingAgent)?.name ?? installingAgent}...`
+											: installableCompanionAgents.length === 1
+												? `Install ${installableCompanionAgents[0].name}`
+												: `Install ${installableCompanionAgents.length} CLIs`}
+									</button>
+								</div>
+								{installError && (
+									<div className="text-2xs" style={{ color: theme.colors.error }}>
+										{installError}
+									</div>
+								)}
+							</div>
+						)}
+
 						{/* Advanced toggle + Guided Setup link */}
 						<div className="flex items-center justify-between pt-1">
 							<button
@@ -1356,6 +1450,8 @@ export function NewInstanceModal({
 							onAgentSelect={(agentId) => setSelectedAgent(agentId)}
 							onAgentExpand={(agentId) => setExpandedAgent(agentId)}
 							onRefreshAgent={handleRefreshAgent}
+							installingAgent={installingAgent}
+							onInstallAgentCli={isSshEnabled ? undefined : handleInstallAgentCli}
 							onDismissDebug={() => setDebugInfo(null)}
 							onCustomPathChange={(agentId, value) => {
 								setCustomAgentPaths((prev) => ({ ...prev, [agentId]: value }));

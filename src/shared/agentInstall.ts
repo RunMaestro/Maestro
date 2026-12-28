@@ -97,10 +97,20 @@ const AGENT_INSTALL_INFO: Record<AgentId, AgentInstallInfo | null> = {
 		},
 		docsUrl: 'https://github.com/github/copilot-cli#installation',
 	},
+	antigravity: {
+		commands: {
+			darwin:
+				"bash -c 'set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash'",
+			linux:
+				"bash -c 'set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash'",
+			win32:
+				'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm -ErrorAction Stop https://antigravity.google/cli/install.ps1 | iex"',
+		},
+		docsUrl: 'https://antigravity.google/docs/getting-started',
+	},
 	// No verified one-line install yet. The error still says "not installed";
 	// it just names no command, because a guessed install line runs in the
 	// user's shell. Add an entry once the provider's install path is confirmed.
-	antigravity: null,
 	hermes: null,
 	pi: null,
 	omp: null,
