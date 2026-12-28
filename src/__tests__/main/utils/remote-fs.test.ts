@@ -2219,10 +2219,12 @@ finally:
 			const deps = depsOk('\x1eagent-a\x1f{"id":1}\n\x1ft1\nt2\nend\n\x1eagent-b\x1f{}\x1f');
 			expect(await readMetaFilesRemote('~/s/subagents', baseConfig, options, deps)).toEqual({
 				success: true,
-				data: [
-					{ stem: 'agent-a', meta: '{"id":1}\n', matches: ['t1', 't2', 'end'] },
-					{ stem: 'agent-b', meta: '{}', matches: [] },
-				],
+				data: {
+					files: [
+						{ stem: 'agent-a', meta: '{"id":1}\n', matches: ['t1', 't2', 'end'] },
+						{ stem: 'agent-b', meta: '{}', matches: [] },
+					],
+				},
 			});
 			expect(deps.execSsh).toHaveBeenCalledTimes(1);
 			// A quoted `~` would name a folder called `~`.
@@ -2231,7 +2233,51 @@ finally:
 
 		it('answers an empty list for a folder that does not exist', async () => {
 			const result = await readMetaFilesRemote('/s', baseConfig, options, depsOk(''));
-			expect(result).toEqual({ success: true, data: [] });
+			expect(result).toEqual({ success: true, data: { files: [] } });
+		});
+
+		describe('the remote clock', () => {
+			afterEach(() => vi.useRealTimers());
+
+			/** One read of `host` that takes `tookMs`, whose script prints `stdout`. */
+			const clockOf = async (host: string, stdout: string, tookMs: number) => {
+				const deps = depsOk(stdout);
+				const answer = deps.execSsh;
+				deps.execSsh = vi.fn(async (...args: Parameters<typeof answer>) => {
+					vi.setSystemTime(Date.now() + tookMs);
+					return answer(...args);
+				});
+				const config = { ...baseConfig, host };
+				return (await readMetaFilesRemote('/s', config, options, deps)).data?.clock;
+			};
+
+			it('measures it by the call that read the files, greeting or not', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				vi.setSystemTime(1_800_000_010_000);
+				// Between 1.4 s and 2.8 s behind: a whole second is known, and a 400 ms call.
+				const clock = { offsetMs: 1_700, errorMs: 700 };
+				expect(await clockOf('plain', '1800000008\n\x1ea\x1f{}\x1f', 400)).toEqual(clock);
+				vi.setSystemTime(1_800_000_010_000);
+				expect(await clockOf('greets', 'Welcome 7\n1800000008\n', 400)).toEqual(clock);
+			});
+
+			it('says nothing of a clock that was not printed', async () => {
+				for (const stdout of ['', '%s\n', 'Welcome 7\n%s\n\x1ea\x1f{}\x1f']) {
+					expect(await clockOf('silent', stdout, 0)).toBeUndefined();
+				}
+			});
+
+			it('keeps the sharpest measure until a later one contradicts it', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				vi.setSystemTime(1_800_000_010_000);
+				const first = await clockOf('steady', '1800000008\n', 1_000);
+				const sharper = await clockOf('steady', '1800000009\n', 200);
+				expect(sharper).not.toEqual(first);
+				expect(sharper?.errorMs).toBe(600);
+				expect(await clockOf('steady', '1800000009\n', 900)).toEqual(sharper);
+				// The remote's clock was set an hour ahead.
+				expect((await clockOf('steady', '1800003610\n', 900))?.offsetMs).toBeLessThan(-3_590_000);
+			});
 		});
 
 		it.each([
@@ -2278,29 +2324,31 @@ finally:
 				write('agent-b.meta.json', '{}');
 				write('agent-c.meta.json', '{}');
 				write('agent-c.jsonl', '{"nothing":"to match"}\n');
-				expect(await run(root)).toEqual({
-					success: true,
-					data: [
-						{
-							stem: 'agent-a',
-							meta: '{"id":1}',
-							matches: [
-								'"timestamp":"2026-01-01T00:00:01Z"',
-								'"timestamp":"2026-01-01T00:00:03Z"',
-								'"stop_reason":"pause_turn"',
-								'"stop_reason":"end_turn"',
-							],
-						},
-						{ stem: 'agent-b', meta: '{}', matches: [] },
-						{ stem: 'agent-c', meta: '{}', matches: [] },
-					],
-				});
+				const result = await run(root);
+				expect(result.success).toBe(true);
+				expect(result.data?.files).toEqual([
+					{
+						stem: 'agent-a',
+						meta: '{"id":1}',
+						matches: [
+							'"timestamp":"2026-01-01T00:00:01Z"',
+							'"timestamp":"2026-01-01T00:00:03Z"',
+							'"stop_reason":"pause_turn"',
+							'"stop_reason":"end_turn"',
+						],
+					},
+					{ stem: 'agent-b', meta: '{}', matches: [] },
+					{ stem: 'agent-c', meta: '{}', matches: [] },
+				]);
+				// The script ran on this machine, so there is nothing to correct.
+				const { offsetMs, errorMs } = result.data!.clock!;
+				expect(Math.abs(offsetMs)).toBeLessThanOrEqual(errorMs);
 			});
 
 			it('answers an empty list for a folder with no such file, and for no folder', async () => {
-				const none = { success: true, data: [] };
-				expect(await run(root)).toEqual(none);
-				expect(await run(path.join(root, 'not', 'there'))).toEqual(none);
+				const none = { success: true, data: { files: [] } };
+				expect(await run(root)).toMatchObject(none);
+				expect(await run(path.join(root, 'not', 'there'))).toMatchObject(none);
 			});
 
 			// Root reads everything, so a refusal cannot be staged for it.

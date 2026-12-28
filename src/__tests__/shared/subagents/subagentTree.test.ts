@@ -263,6 +263,27 @@ describe('buildSubagentTree', () => {
 			expect(statusOf([said(), next], options)).toEqual(['stopped', 'running']);
 		});
 
+		it('runs only what surely started in this turn, by a time that may be off', () => {
+			const rows = [
+				said({ turnEnded: true, turnEndedAt: 10_000 }),
+				said({ id: 'next', source: 'user', timestamp: 11_000 }),
+			];
+			const recordsRead = { at: 15_000, duringTurn: true };
+			for (const [startedAt, status] of [
+				[9_000, 'stopped'],
+				[9_500, 'stopped'],
+				[10_500, 'unknown'],
+				[11_500, 'unknown'],
+				[11_700, 'running'],
+				[undefined, 'unknown'],
+			] as const) {
+				const records = [record('deep', { startedAt, timeErrorMs: 700 })];
+				const tree = buildSubagentTree(rows, { turnActive: true, records, recordsRead });
+				expect(tree.nodes[0].status, String(startedAt)).toBe(status);
+				expect(tree.runningCount).toBe(status === 'running' ? 1 : 0);
+			}
+		});
+
 		it('takes the end of a retry from its message, above the attempt it came after', () => {
 			// The retry started a subagent and left no text, so its end is stamped on the message.
 			const logs = markTurnEnded(

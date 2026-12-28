@@ -5,6 +5,9 @@
  *
  * A session with no subagent folder has none. A folder or a host that cannot be
  * read rejects, so the view says so instead of showing an empty list.
+ *
+ * Every time that leaves this file is on this machine's clock, which is the one the tab's
+ * turns are timed by.
  */
 
 import fs from 'fs/promises';
@@ -19,7 +22,7 @@ import {
 import type { SubagentDetail, SubagentRecord } from '../../shared/subagents/types';
 import type { SshRemoteConfig } from '../../shared/types';
 import { LOCAL_SESSION_READ_CONCURRENCY, mapWithConcurrency } from '../utils/concurrency';
-import { readMetaFilesRemote } from '../utils/remote-fs';
+import { readMetaFilesRemote, type RemoteClockOffset } from '../utils/remote-fs';
 import {
 	forEachLocalTranscriptLine,
 	isMissingFileError,
@@ -35,6 +38,15 @@ const MAX_CACHED_TRANSCRIPTS = 500;
 
 const factPattern = new RegExp(`${SUBAGENT_TIME_PATTERN}|${SUBAGENT_END_PATTERN}`, 'g');
 const factCache = new Map<string, { stamp: string; matches: string[] }>();
+
+const OWN_CLOCK: RemoteClockOffset = { offsetMs: 0, errorMs: 0 };
+
+/** Subagents as their files state them, and the clock those files were written by. */
+interface SubagentListing {
+	records: (SubagentRecord | null)[];
+	/** Undefined when the clock could not be read: the times then say nothing here. */
+	clock?: RemoteClockOffset;
+}
 
 const agentIdOf = (stem: string): string =>
 	stem.startsWith(FILE_PREFIX) ? stem.slice(FILE_PREFIX.length) : stem;
@@ -93,7 +105,7 @@ async function listLocal(sessionFile: string): Promise<(SubagentRecord | null)[]
 async function listRemote(
 	sessionFile: string,
 	sshConfig: SshRemoteConfig
-): Promise<(SubagentRecord | null)[]> {
+): Promise<SubagentListing> {
 	const result = await readMetaFilesRemote(remoteSubagentDir(sessionFile), sshConfig, {
 		metaSuffix: META_SUFFIX,
 		dataSuffix: TRANSCRIPT_SUFFIX,
@@ -103,9 +115,34 @@ async function listRemote(
 	if (!result.success || !result.data) {
 		throw new Error(result.error || 'The remote subagent folder could not be read');
 	}
-	return result.data.map(({ stem, meta, matches }) =>
-		parseClaudeSubagentRecord(agentIdOf(stem), meta, matches)
-	);
+	const { files, clock } = result.data;
+	return {
+		records: files.map(({ stem, meta, matches }) =>
+			parseClaudeSubagentRecord(agentIdOf(stem), meta, matches)
+		),
+		clock,
+	};
+}
+
+/** A session's subagents, oldest first, and what puts another time of their files on this clock. */
+async function listOnOwnClock(sessionFile: string, sshConfig?: SshRemoteConfig) {
+	const { records, clock }: SubagentListing = sshConfig
+		? await listRemote(sessionFile, sshConfig)
+		: { records: await listLocal(sessionFile), clock: OWN_CLOCK };
+	const toOwnClock = (time: number | undefined): number | undefined =>
+		time === undefined || !clock ? undefined : time + clock.offsetMs;
+	return {
+		toOwnClock,
+		records: records
+			.filter((record): record is SubagentRecord => record !== null)
+			.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
+			.map((record) => ({
+				...record,
+				startedAt: toOwnClock(record.startedAt),
+				lastActivityAt: toOwnClock(record.lastActivityAt),
+				...(clock?.errorMs ? { timeErrorMs: clock.errorMs } : {}),
+			})),
+	};
 }
 
 /** Every subagent of a session, oldest first. */
@@ -113,10 +150,7 @@ export async function listClaudeSubagents(
 	sessionFile: string,
 	sshConfig?: SshRemoteConfig
 ): Promise<SubagentRecord[]> {
-	const records = await (sshConfig ? listRemote(sessionFile, sshConfig) : listLocal(sessionFile));
-	return records
-		.filter((record): record is SubagentRecord => record !== null)
-		.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+	return (await listOnOwnClock(sessionFile, sshConfig)).records;
 }
 
 /** One subagent's prompt, steps and answer, or null when no file names that tool call. */
@@ -125,9 +159,8 @@ export async function readClaudeSubagent(
 	toolCallId: string,
 	sshConfig?: SshRemoteConfig
 ): Promise<SubagentDetail | null> {
-	const record = (await listClaudeSubagents(sessionFile, sshConfig)).find(
-		(candidate) => candidate.toolCallId === toolCallId
-	);
+	const { records, toOwnClock } = await listOnOwnClock(sessionFile, sshConfig);
+	const record = records.find((candidate) => candidate.toolCallId === toolCallId);
 	if (!record) return null;
 
 	const reader = createClaudeSubagentReader();
@@ -141,5 +174,9 @@ export async function readClaudeSubagent(
 			reader.push(line)
 		);
 	}
-	return reader.finish(record);
+	const detail = reader.finish(record);
+	return {
+		...detail,
+		steps: detail.steps.map((step) => ({ ...step, timestamp: toOwnClock(step.timestamp) })),
+	};
 }

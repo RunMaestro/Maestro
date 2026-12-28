@@ -10,7 +10,8 @@
 /**
  * `stopped`: its process ended before it did (Stop, a quit, a killed task, or a turn
  * that ended while it worked in the background).
- * `unknown`: its turn is over, and the files were not read since.
+ * `unknown`: its turn is over and the files were not read since, or its start cannot be
+ * placed in a turn.
  */
 export type SubagentStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
 
@@ -51,6 +52,11 @@ export interface SubagentRecord {
 	startedAt?: number;
 	/** When its transcript last grew; the end time once `ended` is set. */
 	lastActivityAt?: number;
+	/**
+	 * How far off the two times may be, either way, when another machine wrote them. They
+	 * are on this machine's clock, and absent when that machine's could not be read.
+	 */
+	timeErrorMs?: number;
 }
 
 /** When a read of a tab's subagent files began, and whether the tab was working then. */

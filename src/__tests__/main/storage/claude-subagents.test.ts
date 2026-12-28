@@ -11,7 +11,11 @@ vi.mock('../../../main/utils/remote-fs', () => ({
 	readMetaFilesRemote: vi.fn(),
 }));
 
-import { readFileRemote, readMetaFilesRemote } from '../../../main/utils/remote-fs';
+import {
+	readFileRemote,
+	readMetaFilesRemote,
+	type RemoteClockOffset,
+} from '../../../main/utils/remote-fs';
 import { listClaudeSubagents, readClaudeSubagent } from '../../../main/storage/claude-subagents';
 import type { SshRemoteConfig } from '../../../shared/types';
 
@@ -96,21 +100,26 @@ describe('claude-subagents', () => {
 
 	describe('over SSH', () => {
 		const remoteFile = '~/.claude/projects/p/sess-1.jsonl';
-		const remoteList = () =>
+		const remoteList = (clock?: RemoteClockOffset, stopReason = 'end_turn') =>
 			vi.mocked(readMetaFilesRemote).mockResolvedValue({
 				success: true,
-				data: [
-					{
-						stem: 'agent-a',
-						meta: meta('t1'),
-						matches: [`"timestamp":"${at(1)}"`, '"stop_reason":"end_turn"'],
-					},
-				],
+				data: {
+					files: [
+						{
+							stem: 'agent-a',
+							meta: meta('t1'),
+							matches: [`"timestamp":"${at(3)}"`, `"stop_reason":"${stopReason}"`],
+						},
+						{ stem: 'agent-b', meta: meta('t0'), matches: [`"timestamp":"${at(1)}"`] },
+					],
+					clock,
+				},
 			});
 
 		it('reads the remote folder, with POSIX paths', async () => {
-			remoteList();
+			remoteList({ offsetMs: 0, errorMs: 500 });
 			expect(await listClaudeSubagents(remoteFile, ssh)).toMatchObject([
+				{ toolCallId: 't0', agentId: 'b', ended: null },
 				{ toolCallId: 't1', agentId: 'a', ended: 'completed' },
 			]);
 			expect(vi.mocked(readMetaFilesRemote).mock.calls[0][0]).toBe(
@@ -124,6 +133,32 @@ describe('claude-subagents', () => {
 			expect(vi.mocked(readFileRemote).mock.calls[0][0]).toBe(
 				'~/.claude/projects/p/sess-1/subagents/agent-a.jsonl'
 			);
+		});
+
+		it("puts the remote's times on this machine's clock, and says how far off they may be", async () => {
+			remoteList({ offsetMs: 2_000, errorMs: 700 }, 'tool_use');
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript(3) });
+			const time = Date.parse(at(5));
+			const moved = { startedAt: time, lastActivityAt: time, timeErrorMs: 700 };
+			expect((await listClaudeSubagents(remoteFile, ssh))[1]).toMatchObject(moved);
+			// The steps too: a call still running shows how long it has run.
+			expect(await readClaudeSubagent(remoteFile, 't1', ssh)).toMatchObject({
+				record: moved,
+				steps: [{ text: 'the answer', timestamp: Date.parse(at(10)) }],
+			});
+		});
+
+		it("gives no times when the remote's clock could not be read, and keeps the order", async () => {
+			remoteList(undefined, 'tool_use');
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: transcript(3) });
+			const records = await listClaudeSubagents(remoteFile, ssh);
+			expect(records.map((record) => record.toolCallId)).toEqual(['t0', 't1']);
+			for (const record of records) {
+				expect(record.startedAt).toBeUndefined();
+				expect(record.lastActivityAt).toBeUndefined();
+			}
+			const detail = await readClaudeSubagent(remoteFile, 't1', ssh);
+			expect(detail?.steps.map((step) => step.timestamp)).toEqual([undefined]);
 		});
 
 		it('rejects with the reason when the host cannot be read, never an empty list', async () => {

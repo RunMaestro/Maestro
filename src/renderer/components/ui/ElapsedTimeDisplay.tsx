@@ -7,6 +7,9 @@ export interface ElapsedTimeDisplayProps {
 	className?: string;
 }
 
+/** Never negative: a start read from another machine's clock can be a moment ahead of this one. */
+const elapsedSince = (startTime: number): number => Math.max(0, Date.now() - startTime);
+
 /**
  * Elapsed time display component with auto-updating 1-second timer.
  */
@@ -15,12 +18,12 @@ export const ElapsedTimeDisplay = memo(function ElapsedTimeDisplay({
 	textColor,
 	className = 'font-mono text-xs',
 }: ElapsedTimeDisplayProps) {
-	const [elapsedMs, setElapsedMs] = useState(() => Date.now() - startTime);
+	const [elapsedMs, setElapsedMs] = useState(() => elapsedSince(startTime));
 
 	useEffect(() => {
-		setElapsedMs(Date.now() - startTime);
+		setElapsedMs(elapsedSince(startTime));
 		const interval = setInterval(() => {
-			setElapsedMs(Date.now() - startTime);
+			setElapsedMs(elapsedSince(startTime));
 		}, 1000);
 		return () => clearInterval(interval);
 	}, [startTime]);

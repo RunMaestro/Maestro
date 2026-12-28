@@ -620,6 +620,56 @@ export async function listDirWithStatsRemote(
 	return { success: true, data: entries };
 }
 
+/** What to add to a time of a remote's clock to have it on this machine's. */
+export interface RemoteClockOffset {
+	offsetMs: number;
+	/** How far off that may be, either way. */
+	errorMs: number;
+}
+
+/** The sharpest measure of each host's clock, by {@link sshHostKey}. */
+const remoteClocks = new Map<string, RemoteClockOffset>();
+
+/**
+ * A remote's clock against this machine's, from the whole second it printed at some
+ * moment of a call that began at `askedAt` and is over now. Undefined when it printed none.
+ *
+ * Each call measures a little differently, so the sharpest measure stays in use while new
+ * ones agree with it: a time read twice must not change.
+ */
+function measureRemoteClock(
+	config: SshRemoteConfig,
+	askedAt: number,
+	printed: string
+): RemoteClockOffset | undefined {
+	const answeredAt = Date.now();
+	// The last line: a login shell can print a greeting before the script does.
+	const seconds = printed.match(/(?:^|\n)(\d+)\s*$/)?.[1];
+	if (!seconds || answeredAt < askedAt) return undefined;
+	const measured: RemoteClockOffset = {
+		offsetMs: Math.round((askedAt + answeredAt) / 2 - (Number(seconds) * 1000 + 500)),
+		errorMs: Math.ceil((answeredAt - askedAt) / 2) + 500,
+	};
+	const key = sshHostKey(config);
+	const known = remoteClocks.get(key);
+	if (
+		known &&
+		known.errorMs <= measured.errorMs &&
+		Math.abs(known.offsetMs - measured.offsetMs) <= known.errorMs + measured.errorMs
+	) {
+		return known;
+	}
+	remoteClocks.set(key, measured);
+	return measured;
+}
+
+/** What {@link readMetaFilesRemote} read. */
+export interface RemoteMetaFiles {
+	files: RemoteMetaFile[];
+	/** For the times in the files. Undefined when the remote's clock could not be read. */
+	clock?: RemoteClockOffset;
+}
+
 /** One file pair read by {@link readMetaFilesRemote}. */
 export interface RemoteMetaFile {
 	/** The meta file's name without its suffix. */
@@ -638,8 +688,11 @@ export interface RemoteMetaFile {
  * Only what is really absent reads as absent: a folder is missing when the nearest
  * folder above it can be searched, a companion when nothing has its name. `grep` exits
  * 1 for no match and higher for a file it could not read.
+ *
+ * Its first line is the remote's clock, in the whole seconds every `date` prints.
  */
 const META_FILES_SCRIPT = `
+date +%s 2>/dev/null
 if [ ! -e "$1" ] && [ ! -L "$1" ]; then
 	up=$1
 	while [ ! -d "$up" ]; do up=$(dirname "$up"); done
@@ -673,7 +726,9 @@ exit 0`;
  * Read every small `<stem><metaSuffix>` file of a remote folder, with a few pattern
  * matches out of its large companion `<stem><dataSuffix>`, in ONE SSH call. The
  * companions can be megabytes each, so `grep` runs on the remote and only the first
- * and last match of `edgePattern` and the last two of `tailPattern` come back.
+ * and last match of `edgePattern` and the last two of `tailPattern` come back. The same
+ * call measures the remote's clock, for a caller that compares a time in the files with
+ * one of this machine.
  *
  * A folder that does not exist answers an empty list. A folder or a file in it that
  * cannot be read, or a host that cannot be reached, is a failure and never a short list.
@@ -683,26 +738,28 @@ export async function readMetaFilesRemote(
 	sshRemote: SshRemoteConfig,
 	options: { metaSuffix: string; dataSuffix: string; edgePattern: string; tailPattern: string },
 	deps: RemoteFsDeps = defaultDeps
-): Promise<RemoteFsResult<RemoteMetaFile[]>> {
+): Promise<RemoteFsResult<RemoteMetaFiles>> {
 	const args = [options.metaSuffix, options.dataSuffix, options.edgePattern, options.tailPattern];
 	const remoteCommand =
 		`sh -c ${shellEscape(META_FILES_SCRIPT)} _ ${shellEscapeRemotePath(dirPath)} ` +
 		args.map(shellEscape).join(' ');
 
+	const askedAt = Date.now();
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
 		retryOnStale: true,
 	});
 	if (result.exitCode !== 0) {
 		return { success: false, error: result.stderr || `Failed to read directory: ${dirPath}` };
 	}
-	const files = result.stdout
-		.split('\x1e')
-		.slice(1)
-		.map((block) => {
-			const [stem, meta = '', matches = ''] = block.split('\x1f');
-			return { stem, meta, matches: matches.split('\n').filter(Boolean) };
-		});
-	return { success: true, data: files };
+	const [printed, ...blocks] = result.stdout.split('\x1e');
+	const files = blocks.map((block) => {
+		const [stem, meta = '', matches = ''] = block.split('\x1f');
+		return { stem, meta, matches: matches.split('\n').filter(Boolean) };
+	});
+	return {
+		success: true,
+		data: { files, clock: measureRemoteClock(sshRemote, askedAt, printed) },
+	};
 }
 
 /**

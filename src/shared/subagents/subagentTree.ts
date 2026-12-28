@@ -185,8 +185,13 @@ function turnFinder(rows: readonly SubagentLogRow[], turnActive: boolean) {
 			);
 			return end ? { running: false, endedAt: end.at } : open;
 		},
-		ofTime(startedAt: number | undefined): OwningTurn {
-			return startedAt === undefined ? { running: false } : atTime(startedAt);
+		ofRecord({ startedAt, timeErrorMs = 0 }: SubagentRecord): OwningTurn {
+			if (startedAt === undefined) return { running: false };
+			const earliest = atTime(startedAt - timeErrorMs);
+			const latest = atTime(startedAt + timeErrorMs);
+			// Too near a boundary to tell the turn that runs from the one before it.
+			if (latest.running && !earliest.running) return { running: false };
+			return latest;
 		},
 	};
 }
@@ -327,7 +332,7 @@ export function buildSubagentTree(
 			const parent =
 				parentRecord && !placing.has(parentRecord.toolCallId) ? place(parentRecord) : undefined;
 			placing.delete(id);
-			const turn = (parent && turnById.get(parent.id)) ?? turns.ofTime(record.startedAt);
+			const turn = (parent && turnById.get(parent.id)) ?? turns.ofRecord(record);
 			let status = record.ended ?? unfinishedStatus(turn, recordsRead);
 			if (status === 'running' && !record.background && parent && parent.status !== 'running') {
 				// A parent waits for a foreground child, so one that is over has none at work. Its
