@@ -4189,10 +4189,11 @@ What Pianola's page shows now: what needs you, what is ready to send, what finis
 
 Keep all agents moving until their work is done (the owner approves it in the app)
 
-| Option         | Description                                                   | Default |
-| -------------- | ------------------------------------------------------------- | ------- |
-| `--only-watch` | Watch all of Maestro without answering or continuing anything | -       |
-| `--json`       | Output as JSON                                                | -       |
+| Option            | Description                                                           | Default |
+| ----------------- | --------------------------------------------------------------------- | ------- |
+| `--only-watch`    | Watch all of Maestro without answering or continuing anything         | -       |
+| `--agent <agent>` | Only this agent (name or id), beside the ones it already keeps moving | -       |
+| `--json`          | Output as JSON                                                        | -       |
 
 ## `maestro-cli pianola drive <on|off>`
 

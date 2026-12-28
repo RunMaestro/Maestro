@@ -74,6 +74,30 @@ export function foldIntoEverything(
 	};
 }
 
+/**
+ * One agent alone. Whoever was left out `before` stays named, so that a later watch over all of
+ * Maestro leaves them out again.
+ */
+export function selectionOfOne(
+	agentId: string,
+	before: PianolaWatchSelection | undefined,
+	agents: readonly { id: string; groupId?: string | null }[]
+): PianolaWatchSelection {
+	const groups = before?.mode === 'everything' ? before.excludedGroupIds : [];
+	const leftOut = new Set([
+		...(before?.excludedAgentIds ?? []),
+		...agents.filter(({ groupId }) => groupId && groups.includes(groupId)).map(({ id }) => id),
+	]);
+	leftOut.delete(agentId);
+	return {
+		label: 'Watched agents',
+		mode: 'agents-and-groups',
+		agentIds: [agentId],
+		groupIds: [],
+		excludedAgentIds: [...leftOut],
+	};
+}
+
 /** Leave one agent or group out of a watch, or take it back in. */
 export function withLeftOut(
 	selection: PianolaWatchSelection,

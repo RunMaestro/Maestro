@@ -111,6 +111,14 @@ export function createPianolaApi() {
 			subject: { agentId: string } | { groupId: string },
 			out: boolean
 		): Promise<PianolaSupervisorSnapshot> => ipcRenderer.invoke('pianola:leave-out', subject, out),
+		/** Keep one agent moving, beside the ones Pianola already keeps moving. */
+		keepAgent: (agentId: string): Promise<PianolaSupervisorSnapshot> =>
+			ipcRenderer.invoke('pianola:keep-agent', { agentId }),
+		/** The saved instructions, also while Pianola is off. */
+		savedInstructions: (): Promise<PianolaInstructions> =>
+			ipcRenderer.invoke('pianola:saved-instructions'),
+		/** Before Pianola is switched on for one agent: nothing saved for others may start again. */
+		holdSavedWork: (): Promise<void> => ipcRenderer.invoke('pianola:hold-saved-work'),
 		/** Say what the person wants instead of an answer Pianola gave. It learns from it. */
 		changeDecided: (decisionId: string, answer: string): Promise<void> =>
 			ipcRenderer.invoke('pianola:change-decided', decisionId, answer),

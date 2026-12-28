@@ -38,6 +38,7 @@ import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSec
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { useHomeDir } from '../../hooks/utils/useHomeDir';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
+import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { HostedAgentSection } from './HostedAgentSection';
 import { getEffortConfigKey } from '../../utils/agentEffort';
@@ -45,6 +46,7 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
 import { NudgeMessageField } from './NudgeMessageField';
+import { PianolaField } from './PianolaField';
 import { RemotePathStatus } from './RemotePathStatus';
 import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
@@ -110,6 +112,8 @@ export function EditAgentModal({
 	const [workingDir, setWorkingDir] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
+	const pianola = useAgentPianola(session, isOpen);
+	const savePianola = pianola.save;
 	const [additionalDirectories, setAdditionalDirectories] = useState<AdditionalDirectory[]>([]);
 	const homeDir = useHomeDir();
 	const [agent, setAgent] = useState<AgentConfig | null>(null);
@@ -920,6 +924,8 @@ export function EditAgentModal({
 			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
+			// Last, with its own message: everything else is saved by now.
+			if (!(await savePianola())) return;
 			onClose();
 		} catch (error) {
 			setMigrationError(error instanceof Error ? error.message : String(error));
@@ -928,6 +934,7 @@ export function EditAgentModal({
 		}
 	}, [
 		migrationSaving,
+		savePianola,
 		convertingProvider,
 		conversionRunnable,
 		parkedOverrides,
@@ -1359,6 +1366,15 @@ export function EditAgentModal({
 
 				{/* Nudge Message */}
 				<NudgeMessageField theme={theme} value={nudgeMessage} onChange={setNudgeMessage} />
+
+				{pianola.offered && (
+					<PianolaField
+						theme={theme}
+						value={pianola.value}
+						onChange={pianola.setValue}
+						error={pianola.error}
+					/>
+				)}
 
 				{/* Agent Configuration (custom path, args, env vars, agent-specific settings) */}
 				{/* Per-session config (path, args, env vars) saved on modal save, not on blur */}

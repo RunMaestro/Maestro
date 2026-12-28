@@ -665,6 +665,8 @@ let pianolaSupervisor: PianolaSupervisor | null = null;
 let pianolaRelearnScheduler: PianolaRelearnScheduler | null = null;
 let pianolaMemoryHost: PianolaMemoryHost | null = null;
 let ensurePianolaLifecycle: (() => void) | null = null;
+/** Set once startup has registered its handlers: Pianola's are missing when it was off then. */
+let registerLatePianolaIpc: (() => void) | null = null;
 let pluginRuntime: BootstrappedPluginsRuntime | null = null;
 let pluginBootstrapPromise: Promise<BootstrappedPluginsRuntime> | null = null;
 let pluginsShuttingDown = false;
@@ -2223,6 +2225,7 @@ app
 			pianolaSupervisor = pianolaLifecycle.supervisor;
 			pianolaRelearnScheduler = pianolaLifecycle.relearnScheduler;
 			pianolaMemoryHost = pianolaLifecycle.memoryHost;
+			registerLatePianolaIpc?.();
 		};
 		// Resume a configured durable queue at boot without waiting for the Memory UI.
 		if (isEncoreFeatureEnabled(store, 'pianola')) {
@@ -3104,9 +3107,10 @@ app
 			getAgentConfigForAgent,
 			getCustomEnvVarsForAgent,
 		};
-		const { setupCriticalIpcHandlers, setupDeferredIpcHandlers } =
+		const { registerPianolaIpc, setupCriticalIpcHandlers, setupDeferredIpcHandlers } =
 			require('./ipc/bootstrap') as typeof import('./ipc/bootstrap');
 		setupCriticalIpcHandlers(ipcBootstrapDeps);
+		registerLatePianolaIpc = () => registerPianolaIpc(ipcBootstrapDeps);
 
 		// Register lightweight lazy plugin IPC handlers before loading windows:
 		// when `encoreFeatures.plugins` is off, community channels throw
