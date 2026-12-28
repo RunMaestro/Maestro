@@ -116,6 +116,7 @@ import type {
 	AutoRunState,
 	CliActivity,
 	SessionBroadcastData,
+	SteerQueueItemResult,
 	WebClient,
 	WebClientMessage,
 	WebSettings,
@@ -1290,6 +1291,11 @@ export class WebServer {
 	/** Reopen a browser-selected history entry using the desktop's tab identity. */
 	requestReopenTab(sessionId: string, tabId: string): Promise<{ tabId: string } | null> {
 		return this.callbackRegistry.call('reopenTab', sessionId, tabId);
+	}
+
+	/** Steer a browser's queued message through the desktop, which owns the running turn. */
+	requestSteerQueueItem(sessionId: string, itemId: string): Promise<SteerQueueItemResult> {
+		return this.callbackRegistry.call('steerQueueItem', sessionId, itemId);
 	}
 
 	broadcastThemeChange(theme: Theme): void {

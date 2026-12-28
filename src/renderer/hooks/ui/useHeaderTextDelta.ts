@@ -1,11 +1,10 @@
 /**
  * Correct the Left Bar header's width thresholds for the current interface font.
  *
- * Those thresholds ("show the wordmark at >= 232px", "show the OFFLINE label at
- * >= 256px") are pixel literals, measured when Maestro was always Roboto Mono at
+ * Those thresholds ("show the wordmark at >= 232px") are pixel literals, measured when Maestro was always Roboto Mono at
  * a 14px root. The interface font is a user setting now, so a proportional face
  * at a larger root renders the same strings wider and the header's own labels
- * collide - which is what put the OFFLINE pill underneath the hamburger.
+ * collide - which is what once put the LIVE pill underneath the hamburger.
  *
  * Rather than re-deriving each threshold from scratch (which would need every
  * constant split into its icon/padding share and its text share, and would rot
@@ -35,9 +34,8 @@ const BASELINE_ROOT_PX = 14;
 const WORDMARK_WIDTH_REM = 1.125 * layoutWordmark().widthEm;
 
 /**
- * The LIVE toggle's label. Measured with the wider of the two strings it can
- * hold: a threshold that only fits "LIVE" would let "OFFLINE" collide, and
- * OFFLINE is the state the app spends most of its time in.
+ * The LIVE toggle's label, which only Studio's header still draws. Measured with
+ * the longest string it has held, so "Live" and "Web" always fit.
  */
 const LIVE_LABEL_TEXT = 'OFFLINE';
 const LIVE_LABEL_SIZE_PX = 10; // text-2xs
@@ -45,7 +43,7 @@ const LIVE_LABEL_SIZE_PX = 10; // text-2xs
 export interface HeaderTextDelta {
 	/** Extra px the wordmark needs versus the baseline font. >= 0. */
 	wordmark: number;
-	/** Extra px the LIVE/OFFLINE label needs versus the baseline font. >= 0. */
+	/** Extra px Studio's LIVE label needs versus the baseline font. >= 0. */
 	liveLabel: number;
 	/**
 	 * How much larger the root is than the baseline 14px, as a multiplier. >= 1.

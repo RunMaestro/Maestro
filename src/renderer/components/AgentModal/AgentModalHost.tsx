@@ -5,7 +5,7 @@
  * user is typing or dictating. One that has to wait (or that was opened with
  * `--background`) is announced with a notice, until the user opens it or
  * dismisses the notice. After that, and for a modal set aside, the count in the
- * Left Bar header (`AgentModalPill`) is what holds it. Also draws the list of open and recent ones. Mounted once per
+ * Left Bar (`AgentModalButton`) is what holds it. Also draws the list of open and recent ones. Mounted once per
  * window in AppShell.
  */
 

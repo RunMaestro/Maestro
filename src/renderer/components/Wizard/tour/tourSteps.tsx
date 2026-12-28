@@ -114,7 +114,7 @@ const tabSearchIconContent = (
  * 3) Files tab - show file explorer
  * 4) History tab - explain auto vs manual entries
  * 5) Left panel hamburger menu - show menu options
- * 6) Remote control - LIVE/OFFLINE toggle, QR code, Cloudflare tunnel
+ * 6) Remote control - radio icon, QR code, Cloudflare tunnel
  * 7) Left panel agent list - explain agents and groups
  * 8) Main terminal area + tabs - explain AI Terminal and tab usage
  * 9) Agent Sessions button - browse previous conversations
@@ -187,9 +187,9 @@ export const tourSteps: TourStepConfig[] = [
 		id: 'remote-control',
 		title: 'Remote Control',
 		description:
-			'The LIVE/OFFLINE indicator controls a built-in web interface for remote control. Toggle it on to generate a local URL and QR code - scan it with your phone to control Maestro from the couch, the kitchen, or anywhere on your network.\n\nIf you have Cloudflare Tunnel (cloudflared) installed, one click opens a secure tunnel - no API keys, no login, no configuration. Access Maestro from anywhere, even outside your home network.',
+			'The radio icon controls a built-in web interface for remote control. Toggle it on to generate a local URL and QR code - scan it with your phone to control Maestro from the couch, the kitchen, or anywhere on your network.\n\nIf you have Cloudflare Tunnel (cloudflared) installed, one click opens a secure tunnel - no API keys, no login, no configuration. Access Maestro from anywhere, even outside your home network.',
 		descriptionGeneric:
-			'The LIVE/OFFLINE indicator controls a built-in web interface for remote control. Toggle it on to generate a local URL and QR code - scan it with your phone to control Maestro from anywhere on your network.\n\nIf you have Cloudflare Tunnel (cloudflared) installed, one click opens a secure tunnel - no API keys, no login, no configuration. Access Maestro from anywhere, even outside your home network.',
+			'The radio icon controls a built-in web interface for remote control. Toggle it on to generate a local URL and QR code - scan it with your phone to control Maestro from anywhere on your network.\n\nIf you have Cloudflare Tunnel (cloudflared) installed, one click opens a secure tunnel - no API keys, no login, no configuration. Access Maestro from anywhere, even outside your home network.',
 		wide: true,
 		selector: '[data-tour="remote-control"]',
 		position: 'right',

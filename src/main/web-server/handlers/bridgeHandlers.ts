@@ -39,7 +39,7 @@ import {
 	sanitizeRemoteResult,
 	withConductorEnv,
 } from './bridgeDenyList';
-import { withHostAgentEnv } from './remoteSpawnEnv';
+import { withHostAgentEnv, withHostHelperTurnEnv } from './remoteSpawnEnv';
 import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { AGENT_ENV_CHANNEL } from '../../../shared/maestro-lib/client/bridge-frames';
@@ -612,6 +612,7 @@ export async function handleBridgeInvoke<
 				// reply), so restore them from the host record (#2088).
 				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
 			}
+			args = withHostHelperTurnEnv(channel, args);
 			if (channel === 'agents:setConfig') {
 				const incoming = args[1];
 				const sanitizedIncoming =
@@ -795,6 +796,7 @@ export async function handleBridgeSend<
 				}
 				args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
 			}
+			args = withHostHelperTurnEnv(channel, args);
 			if (channel === 'agents:setConfig') {
 				const incoming = args[1];
 				const sanitizedIncoming =

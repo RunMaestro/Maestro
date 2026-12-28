@@ -1203,10 +1203,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 	const handleQuickActionsToggleRemoteControl = useCallback(async () => {
 		await toggleGlobalLive();
 		if (isLiveMode) {
-			setSuccessFlashNotification('Remote Control: OFFLINE - See indicator at top of left panel');
+			setSuccessFlashNotification(
+				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - See LIVE indicator at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

@@ -163,6 +163,9 @@ describe('web handlers', () => {
 			requestNewTab: vi.fn().mockResolvedValue({ tabId: 'tab-2' }),
 			requestCloseTab: vi.fn().mockResolvedValue(true),
 			requestReopenTab: vi.fn().mockResolvedValue({ tabId: 'restored' }),
+			requestSteerQueueItem: vi
+				.fn()
+				.mockResolvedValue({ success: true, result: { outcome: 'delivered' } }),
 			broadcastSessionStateChange: vi.fn(),
 			getWebClientCount: vi.fn().mockReturnValue(1),
 			getSecurityToken: vi.fn().mockReturnValue('mock-security-token'),
@@ -372,6 +375,20 @@ describe('web handlers', () => {
 		expect(mockWebServer.requestReopenTab).toHaveBeenCalledWith('session-1', 'closed-tab');
 		webServerRef.current = null;
 		expect(await handler({}, 'session-1', 'closed-tab')).toBeNull();
+	});
+
+	it('steers a queued message through its desktop owner', async () => {
+		const handler = registeredHandlers.get('web:requestSteerQueueItem')!;
+		expect(await handler({}, 'session-1', 'item-1')).toEqual({
+			success: true,
+			result: { outcome: 'delivered' },
+		});
+		expect(mockWebServer.requestSteerQueueItem).toHaveBeenCalledWith('session-1', 'item-1');
+		mockWebServer.requestSteerQueueItem.mockClear();
+		expect(await handler({}, 'session-1', 42)).toMatchObject({ success: false });
+		expect(mockWebServer.requestSteerQueueItem).not.toHaveBeenCalled();
+		webServerRef.current = null;
+		expect(await handler({}, 'session-1', 'item-1')).toMatchObject({ success: false });
 	});
 
 	describe('web:broadcastUserInput', () => {

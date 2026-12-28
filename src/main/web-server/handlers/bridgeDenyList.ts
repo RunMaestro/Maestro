@@ -19,7 +19,7 @@ const METHODS: Record<string, string> = {
 	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
 	// A browser client draws an agent's modal and answers it like any window.
 	agentModals: 'list recent reopen respond',
-	app: 'getDiagnostics getHostName',
+	app: 'getDiagnostics getHostName getStartedAt',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -41,13 +41,13 @@ const METHODS: Record<string, string> = {
 	// (`model-profile-update`, `model-profile-reset`, `flashmob-config-set`) stay desktop-only.
 	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight resolve-workspace-hash roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
 	'cross-agent': 'cancel send',
-	'cue-stats': 'get-aggregation get-historical-conductor-credit',
+	'cue-stats': 'get-aggregation get-historical-conductor-credit get-source-totals',
 	// A browser client closes and raises the curtains with every other window.
 	curtains: 'getState setClosed toggle',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
-	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
+	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings setPipelinesEnabled stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
 	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
 	// batch grants, preset changes, escalation approvals, and revoke-all stay
@@ -74,7 +74,7 @@ const METHODS: Record<string, string> = {
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
 	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRemovalStatus worktreeRunSetup worktreeSetup',
 	groupChat:
-		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
+		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update workflowAction',
 	groups: 'getAll setAll',
 	harnessControl: 'listPending respond',
 	history:
@@ -100,7 +100,7 @@ const METHODS: Record<string, string> = {
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:
-		'broadcast-transcript-changed broadcast-user-input cancelCommand getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
+		'broadcast-transcript-changed broadcast-user-input cancelCommand closeAgent getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	// getEnvVars answers with names, not values; editEnvVars changes them one by one (#2432).
@@ -109,6 +109,8 @@ const METHODS: Record<string, string> = {
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
+	// A /btw question: a read-only fork of the conversation with its tools off.
+	sideQuestion: 'ask',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
 		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
@@ -124,7 +126,7 @@ const METHODS: Record<string, string> = {
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
 	// runs (takeOrphanedAutoRuns, abandonAutoRunReclaim) stays desktop-owned.
-	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun controlWizard getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab startAutoRun',
+	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun controlWizard getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab requestSteerQueueItem startAutoRun',
 	windows: 'getForSession getState list',
 	// floatingWidgets:* is absent on purpose: the browser build never opens widget windows.
 };
@@ -150,7 +152,7 @@ const EVENTS: Record<string, string> = {
 	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:
-		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
+		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange workflowRunChanged',
 	history: 'entryAdded externalChange',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',

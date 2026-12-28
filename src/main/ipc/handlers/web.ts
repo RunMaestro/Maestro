@@ -457,6 +457,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		return getWebServer()?.requestReopenTab(sessionId, tabId) ?? null;
 	});
 
+	ipcMain.handle('web:requestSteerQueueItem', async (_, sessionId: string, itemId: string) => {
+		if (typeof sessionId !== 'string' || !sessionId || typeof itemId !== 'string' || !itemId)
+			return { success: false, error: 'A steer needs an agent id and a queued message id' };
+		return (
+			getWebServer()?.requestSteerQueueItem(sessionId, itemId) ?? {
+				success: false,
+				error: 'Desktop unavailable',
+			}
+		);
+	});
+
 	ipcMain.handle(
 		'web:broadcastTabsChange',
 		async (
