@@ -112,6 +112,8 @@ import { canExportAgent } from '../../utils/agentBundles';
 import { WizardIndicator } from './WizardIndicator';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { BusyWand } from './BusyWand';
+import { AgentModalPill } from '../AgentModal/AgentModalPill';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
 import {
@@ -225,6 +227,7 @@ const NOW_PLAYING_LABEL_MIN_WIDTH = 401;
 /**
  * Room the achievements badge takes when the conductor has one, pushing both
  * label thresholds out by the same amount. Shared so the two cannot drift.
+ * The agent modal pill is the same box and is charged the same.
  */
 const HEADER_BADGE_WIDTH = 39;
 /**
@@ -514,8 +517,10 @@ function SessionListInner(props: SessionListProps) {
 	// is showing. Their boxes are rem-built, so they grow with the root size.
 	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
 	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
+	const agentModalWaiting = useAgentModalStore((s) => selectWaitingAgentModals(s).length > 0);
 	const headerBadgeWidth =
 		(hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
+		(agentModalWaiting ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
 		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0) +
 		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0);
 	// Whether the now-playing pill is on screen, and in which form. Read from the
@@ -2569,6 +2574,8 @@ function SessionListInner(props: SessionListProps) {
 						>
 							{/* Badge Level Indicator */}
 							<AchievementBadgeButton theme={theme} />
+							{/* Agent modals that wait for the user. Self-gating. */}
+							<AgentModalPill theme={theme} />
 							{/* Now playing - only while the floating player is hidden, so the
 							    user can always see that audio is coming from Maestro and get
 							    the widget back with one click. Sheds its label on a narrow

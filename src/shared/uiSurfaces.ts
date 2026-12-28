@@ -502,7 +502,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
 		commandPalette: 'Agent Modals',
-		click: 'Agent Modals in the Left Bar hamburger menu',
+		click: 'Agent Modals in the Left Bar hamburger menu, or the robot count in the Left Bar header',
 	},
 	{
 		id: 'auto-run-programme',
