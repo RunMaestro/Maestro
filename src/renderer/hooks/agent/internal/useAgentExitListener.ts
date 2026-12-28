@@ -479,14 +479,13 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 				// Update state (pure function - no side effects)
 				updateSessionWith(actualSessionId, (current) => {
-					// A failed turn may have left the provider nothing to read back, so only a
-					// finished one settles the closed tab's history entry. A browser client keeps its
-					// copy whole: it has no reader for an entry without logs.
-					const closedTab =
-						ownsSideEffects && isFromAi && tabIdFromSession && turnSucceeded
-							? current.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
-							: undefined;
-					const s = closedTab ? settleClosedTabCopy(current, closedTab) : current;
+					// A tab closed mid-turn: its history entry takes over what the turn wrote.
+					const s =
+						isFromAi && tabIdFromSession
+							? settleClosedTabCopy(current, tabIdFromSession, (tab) =>
+									cleanupExitedTabLogs(endedLogs(tab.logs), tab.id, tab)
+								)
+							: current;
 					// If this exit belongs to a tab the user already closed while it was
 					// still thinking, the tab is no longer in s.aiTabs - it lives in
 					// s.orphanedThinkingTabs purely so the thinking pill can keep
@@ -526,8 +525,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									thinkingStartTime: Date.now(),
 								};
 								// Record the queued user message on the orphan's own log so a
-								// later restore shows the background conversation. (The streamed
-								// response only routes back to the UI once the tab is restored.)
+								// later restore shows the background conversation. The streamed
+								// response follows it there (see useBatchedSessionUpdates).
 								if (nextItem.type === 'message' && nextItem.text) {
 									const logEntry: LogEntry = {
 										id: generateId(),

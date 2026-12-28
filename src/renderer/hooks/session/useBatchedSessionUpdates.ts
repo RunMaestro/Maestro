@@ -14,7 +14,7 @@
  */
 
 import { useRef, useCallback, useEffect, useMemo } from 'react';
-import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
+import type { AITab, Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
@@ -143,6 +143,26 @@ export interface UseBatchedSessionUpdatesReturn extends BatchedUpdater {
 }
 
 /**
+ * Apply `update` to the tabs in `tabIds`, open or closed mid-turn. A tab closed mid-turn is parked
+ * in `orphanedThinkingTabs` until its turn ends, and its output must land there: that is the only
+ * copy a reopen can show (see `settleClosedTabCopy`).
+ */
+function updateChatTabs(
+	session: Session,
+	tabIds: { has: (tabId: string) => boolean },
+	update: (tab: AITab) => AITab
+): Session {
+	const apply = (tab: AITab) => (tabIds.has(tab.id) ? update(tab) : tab);
+	return {
+		...session,
+		aiTabs: session.aiTabs.map(apply),
+		...(session.orphanedThinkingTabs?.some((tab) => tabIds.has(tab.id)) && {
+			orphanedThinkingTabs: session.orphanedThinkingTabs.map(apply),
+		}),
+	};
+}
+
+/**
  * Hook that batches session updates to reduce React re-renders.
  *
  * Uses sessionStore.setSessions() directly instead of requiring a React setState
@@ -264,82 +284,79 @@ export function useBatchedSessionUpdates(
 						// stderr stays untagged - error frames aren't interactive output.
 						const isInteractive = updatedSession.claudeInteractive?.mode === 'interactive';
 
-						updatedSession = {
-							...updatedSession,
-							aiTabs: updatedSession.aiTabs.map((tab) => {
-								const logChannels = aiTabLogs.get(tab.id);
-								if (!logChannels) return tab;
+						updatedSession = updateChatTabs(updatedSession, aiTabLogs, (tab) => {
+							const logChannels = aiTabLogs.get(tab.id);
+							if (!logChannels) return tab;
 
-								// ThinkingMode contract - inline clear point.
-								// When new assistant text arrives, drop transient thinking entries
-								// from prior reasoning unless sticky mode is on. Tool entries stay
-								// retained independently so Show Tool Calls works regardless of
-								// ThinkingMode. The matching exit-time clear lives in
-								// useAgentListeners -> cleanupExitedTabLogs.
-								const hasStdout = logChannels.some((log) => !log.isStderr);
-								const shouldDropThinking =
-									hasStdout &&
-									tab.showThinking !== 'sticky' &&
-									tab.logs.some((log) => log.source === 'thinking');
-								const updatedLogs = shouldDropThinking
-									? tab.logs.filter((log) => log.source !== 'thinking')
-									: tab.logs.slice();
-								for (const logData of logChannels) {
-									const lastLog = updatedLogs[updatedLogs.length - 1];
+							// ThinkingMode contract - inline clear point.
+							// When new assistant text arrives, drop transient thinking entries
+							// from prior reasoning unless sticky mode is on. Tool entries stay
+							// retained independently so Show Tool Calls works regardless of
+							// ThinkingMode. The matching exit-time clear lives in
+							// useAgentListeners -> cleanupExitedTabLogs.
+							const hasStdout = logChannels.some((log) => !log.isStderr);
+							const shouldDropThinking =
+								hasStdout &&
+								tab.showThinking !== 'sticky' &&
+								tab.logs.some((log) => log.source === 'thinking');
+							const updatedLogs = shouldDropThinking
+								? tab.logs.filter((log) => log.source !== 'thinking')
+								: tab.logs.slice();
+							for (const logData of logChannels) {
+								const lastLog = updatedLogs[updatedLogs.length - 1];
 
-									// Determine the source based on stderr flag
-									const logSource = logData.isStderr ? 'stderr' : 'stdout';
+								// Determine the source based on stderr flag
+								const logSource = logData.isStderr ? 'stderr' : 'stdout';
 
-									// Time-based grouping for AI output (500ms window). canAppendToLogEntry
-									// answers both halves of "may this be appended to": same source, AND not
-									// a self-contained card. Source alone is not enough - a `!` command's
-									// output card is `source: 'stdout'` but owns its own text, so streamed
-									// agent output used to land inside it. See utils/logEntries.ts.
-									//
-									// (A `logger.warn` for "refusing to coalesce into a non-stream entry"
-									// used to sit here. It was unreachable: it required lastLog.source to
-									// equal logSource while NOT being stdout/stderr, but logSource is always
-									// one of those two. It never fired for the bug it was meant to catch.)
-									const shouldGroup =
-										canAppendToLogEntry(lastLog, logSource) &&
-										logData.timestamp - lastLog.timestamp < 500;
+								// Time-based grouping for AI output (500ms window). canAppendToLogEntry
+								// answers both halves of "may this be appended to": same source, AND not
+								// a self-contained card. Source alone is not enough - a `!` command's
+								// output card is `source: 'stdout'` but owns its own text, so streamed
+								// agent output used to land inside it. See utils/logEntries.ts.
+								//
+								// (A `logger.warn` for "refusing to coalesce into a non-stream entry"
+								// used to sit here. It was unreachable: it required lastLog.source to
+								// equal logSource while NOT being stdout/stderr, but logSource is always
+								// one of those two. It never fired for the bug it was meant to catch.)
+								const shouldGroup =
+									canAppendToLogEntry(lastLog, logSource) &&
+									logData.timestamp - lastLog.timestamp < 500;
 
-									const shouldTagInteractive = isInteractive && !logData.isStderr;
+								const shouldTagInteractive = isInteractive && !logData.isStderr;
 
-									// Stamp the turn's codified model/effort onto the entry so the
-									// transcript records which configuration produced this response
-									// (rendered as footer pills next to the token-source pill). Read
-									// from the tab's send-time stamp, never the live tab/agent values:
-									// a model change made while this turn streams applies to the NEXT
-									// message, not to the one already running.
-									const turnSettings = {
-										...(tab.turnModel ? { turnModel: tab.turnModel } : {}),
-										...(tab.turnEffort ? { turnEffort: tab.turnEffort } : {}),
+								// Stamp the turn's codified model/effort onto the entry so the
+								// transcript records which configuration produced this response
+								// (rendered as footer pills next to the token-source pill). Read
+								// from the tab's send-time stamp, never the live tab/agent values:
+								// a model change made while this turn streams applies to the NEXT
+								// message, not to the one already running.
+								const turnSettings = {
+									...(tab.turnModel ? { turnModel: tab.turnModel } : {}),
+									...(tab.turnEffort ? { turnEffort: tab.turnEffort } : {}),
+								};
+
+								if (shouldGroup) {
+									updatedLogs[updatedLogs.length - 1] = {
+										...lastLog,
+										text: lastLog.text + logData.data,
+										...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
+										...turnSettings,
 									};
-
-									if (shouldGroup) {
-										updatedLogs[updatedLogs.length - 1] = {
-											...lastLog,
-											text: lastLog.text + logData.data,
-											...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
-											...turnSettings,
-										};
-									} else {
-										const newLog: LogEntry = {
-											id: generateId(),
-											timestamp: logData.timestamp,
-											source: logSource,
-											text: logData.data,
-											...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
-											...turnSettings,
-										};
-										updatedLogs.push(newLog);
-									}
+								} else {
+									const newLog: LogEntry = {
+										id: generateId(),
+										timestamp: logData.timestamp,
+										source: logSource,
+										text: logData.data,
+										...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
+										...turnSettings,
+									};
+									updatedLogs.push(newLog);
 								}
+							}
 
-								return { ...tab, logs: updatedLogs };
-							}),
-						};
+							return { ...tab, logs: updatedLogs };
+						});
 					}
 
 					// Apply shell logs (legacy fallback - only when no terminal tabs present)
@@ -523,31 +540,26 @@ export function useBatchedSessionUpdates(
 
 				// Apply delivered markers
 				if (acc.deliveredTabs && acc.deliveredTabs.size > 0 && updatedSession.aiTabs) {
-					updatedSession = {
-						...updatedSession,
-						aiTabs: updatedSession.aiTabs.map((tab) => {
-							if (!acc.deliveredTabs?.has(tab.id)) return tab;
-
-							// Find the last undelivered user message and mark it delivered
-							let lastUserIndex = -1;
-							for (let i = tab.logs.length - 1; i >= 0; i--) {
-								const log = tab.logs[i];
-								if (log.source === 'user' && !log.delivered) {
-									lastUserIndex = i;
-									break;
-								}
+					updatedSession = updateChatTabs(updatedSession, acc.deliveredTabs, (tab) => {
+						// Find the last undelivered user message and mark it delivered
+						let lastUserIndex = -1;
+						for (let i = tab.logs.length - 1; i >= 0; i--) {
+							const log = tab.logs[i];
+							if (log.source === 'user' && !log.delivered) {
+								lastUserIndex = i;
+								break;
 							}
+						}
 
-							if (lastUserIndex === -1) return tab;
+						if (lastUserIndex === -1) return tab;
 
-							const nextLogs = tab.logs.slice();
-							nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
-							return {
-								...tab,
-								logs: nextLogs,
-							};
-						}),
-					};
+						const nextLogs = tab.logs.slice();
+						nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
+						return {
+							...tab,
+							logs: nextLogs,
+						};
+					});
 				}
 
 				// Apply cycle bytes

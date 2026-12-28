@@ -22,7 +22,8 @@ import {
 	closeTab,
 	reopenUnifiedClosedTab,
 } from '../../../../../renderer/utils/tabHelpers';
-import { needsReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
+import { loadReopenedTabContent } from '../../../../../renderer/services/reopenedTabContent';
+import { useBatchedSessionUpdates } from '../../../../../renderer/hooks/session/useBatchedSessionUpdates';
 
 let mockIsWebDesktop = false;
 vi.mock('../../../../../renderer/utils/runtimeContext', () => ({
@@ -459,14 +460,33 @@ describe('useAgentExitListener', () => {
 
 	describe('a tab closed mid-turn, reopened after the turn ended', () => {
 		const question = { id: 'q', timestamp: 1, source: 'user' as const, text: 'when?' };
+		const shellOutput = {
+			id: 'sh',
+			timestamp: 2,
+			source: 'stdout' as const,
+			text: 'file-a',
+			shellCommand: { command: 'ls', cwd: '/repo', status: 'finished' as const, exitCode: 0 },
+		};
+		const note = { id: 'n', timestamp: 3, source: 'system' as const, text: 'Model changed' };
 
-		async function closeExitReopen(tab: Record<string, unknown>, agent = {}, exitCode = 0) {
+		/** Close the tab mid-turn, let the turn print `reply` and exit, then reopen the tab. */
+		async function closeExitReopen({
+			tab = {},
+			agent = {},
+			exitCode = 0,
+			reply = 'At noon.',
+		}: {
+			tab?: Record<string, unknown>;
+			agent?: Record<string, unknown>;
+			exitCode?: number;
+			reply?: string;
+		} = {}) {
 			const running = createMockAITab({
 				id: 'tab-A',
 				state: 'busy',
 				thinkingStartTime: 5,
 				agentSessionId: 'conv-1',
-				logs: [question],
+				logs: [question, shellOutput, note],
 				...tab,
 			});
 			const open = createMockSession({
@@ -486,57 +506,76 @@ describe('useAgentExitListener', () => {
 			const closed = addAiTabToUnifiedHistory(closeTab(open, 'tab-A')!.session, running, 0);
 			useSessionStore.setState({ sessions: [closed] } as any);
 
-			renderHook(() => useAgentExitListener(makeDeps()));
+			const { result: updater } = renderHook(() => useBatchedSessionUpdates());
+			renderHook(() =>
+				useAgentExitListener({ ...makeDeps(), batchedUpdater: updater.current } as any)
+			);
 			await act(async () => {
+				// Still in the batch when the exit arrives, as a `--print` reply is.
+				updater.current.appendLog('sess-1', 'tab-A', true, reply);
+				updater.current.markDelivered('sess-1', 'tab-A');
 				await handler!('sess-1-ai-tab-A', exitCode);
-				await new Promise((r) => setTimeout(r, 0));
 			});
 
-			const result = reopenUnifiedClosedTab(useSessionStore.getState().sessions[0])!;
-			return {
-				session: result.session,
-				tab: result.session.aiTabs.find((entry) => entry.id === result.tabId)!,
-			};
+			const { session, tabId } = reopenUnifiedClosedTab(useSessionStore.getState().sessions[0])!;
+			useSessionStore.setState({ sessions: [session] } as any);
+			return { session, tab: session.aiTabs.find((entry) => entry.id === tabId)! };
 		}
 
-		it('comes back idle and reads the reply it missed from the provider', async () => {
-			const { session, tab } = await closeExitReopen({});
+		const texts = (tab: { logs: { text: string }[] }) => tab.logs.map((entry) => entry.text);
+
+		it('shows the reply once, after every message it already had', async () => {
+			const { session, tab } = await closeExitReopen();
 
 			expect(session.state).toBe('idle');
-			expect(tab).toMatchObject({ state: 'idle', agentSessionId: 'conv-1', logs: [] });
-			expect(needsReopenedTabContent(session, { type: 'ai', id: tab.id })).toBe(true);
+			expect(tab).toMatchObject({ state: 'idle', agentSessionId: 'conv-1' });
+			expect(tab.logs[0]).toMatchObject({ ...question, delivered: true });
+			expect(tab.logs.slice(1, 3)).toEqual([shellOutput, note]);
+			expect(texts(tab)).toEqual(['when?', 'file-a', 'Model changed', 'At noon.']);
 		});
 
-		it('keeps its messages when the provider cannot give the conversation back', async () => {
-			const { tab } = await closeExitReopen({ agentSessionId: null });
+		it('keeps every message when the provider transcript cannot be read', async () => {
+			const read = vi.mocked(window.maestro.agentSessions.read);
+			read.mockRejectedValue(new Error('unreadable'));
+			const { session, tab } = await closeExitReopen();
 
-			expect(tab.state).toBe('idle');
-			expect(tab.logs).toEqual([question]);
+			await loadReopenedTabContent(session.id, { type: 'ai', id: tab.id });
+
+			const after = useSessionStore
+				.getState()
+				.sessions[0].aiTabs.find((entry) => entry.id === tab.id)!;
+			expect(texts(after)).toEqual(['when?', 'file-a', 'Model changed', 'At noon.']);
 		});
 
-		it('keeps its messages when the turn failed, as the provider may not have them', async () => {
-			const { tab } = await closeExitReopen({}, {}, 1);
+		it('keeps what a failed turn wrote before it stopped', async () => {
+			const { tab } = await closeExitReopen({ exitCode: 1, reply: 'At no' });
 
 			expect(tab.state).toBe('idle');
-			expect(tab.logs).toEqual([question]);
+			expect(texts(tab)).toEqual(['when?', 'file-a', 'Model changed', 'At no']);
 		});
 
-		it('keeps its messages in a browser client, which cannot read an entry without logs', async () => {
-			mockIsWebDesktop = true;
-			const { tab } = await closeExitReopen({});
+		it('drops the thinking of the turn, as an open tab does', async () => {
+			const thinking = { id: 't', timestamp: 4, source: 'thinking' as const, text: 'hmm' };
+			const { tab } = await closeExitReopen({
+				tab: { logs: [question, thinking], showThinking: 'on' },
+			});
 
-			expect(tab.state).toBe('idle');
-			expect(tab.logs).toEqual([question]);
+			expect(texts(tab)).toEqual(['when?', 'At noon.']);
 		});
 
-		it('keeps its messages on an SSH agent, whose transcript is not read back', async () => {
-			const { tab } = await closeExitReopen(
-				{},
-				{ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }
-			);
+		it.each([
+			{ where: 'before the provider named the conversation', tab: { agentSessionId: null } },
+			{
+				where: 'on an SSH agent',
+				agent: { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } },
+			},
+			{ where: 'in a browser client', browser: true },
+		])('shows the reply $where', async ({ tab: overrides, agent, browser }) => {
+			mockIsWebDesktop = !!browser;
+			const { tab } = await closeExitReopen({ tab: overrides, agent });
 
 			expect(tab.state).toBe('idle');
-			expect(tab.logs).toEqual([question]);
+			expect(texts(tab)).toEqual(['when?', 'file-a', 'Model changed', 'At noon.']);
 		});
 	});
 

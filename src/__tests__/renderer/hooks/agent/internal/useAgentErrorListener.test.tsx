@@ -5,6 +5,7 @@ import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/inter
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
+import { addAiTabToUnifiedHistory } from '../../../../../renderer/utils/tabHelpers';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
 import { DEFAULT_BATCH_STATE } from '../../../../../renderer/hooks/batch/batchReducer';
@@ -269,6 +270,32 @@ describe('useAgentErrorListener', () => {
 
 	// An expired token downs every agent and pipeline on the provider at once,
 	// so it skips the generic error modal and goes straight to the login flow.
+	it('keeps what a tab closed mid-turn wrote before its turn failed', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const closed = createMockAITab({ id: 'closed', state: 'busy', logs: [row('before')] });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				id: 'sess-1',
+				aiTabs: [createMockAITab({ id: 'tab-1' })],
+				activeTabId: 'tab-1',
+				orphanedThinkingTabs: [{ ...closed, logs: [row('before'), row('after')] }],
+			}),
+			closed,
+			0
+		);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-1-ai-closed', { ...baseError, type: 'agent_crashed' });
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.orphanedThinkingTabs).toBeUndefined();
+		expect(updated.unifiedClosedTabHistory[0].tab).toMatchObject({
+			state: 'idle',
+			logs: [{ id: 'before' }, { id: 'after' }],
+		});
+	});
+
 	it('routes auth_expired to the reauth modal instead of the agentError modal', () => {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });

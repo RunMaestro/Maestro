@@ -6549,6 +6549,29 @@ describe('settleTabThinkingState', () => {
 		expect(result.busySource).toBeUndefined();
 	});
 
+	it('leaves what the retired tab wrote after the close in its closed-tab entry', () => {
+		const row = (id: string) => ({ id, timestamp: 1, source: 'stdout' as const, text: id });
+		const closed = createMockTab({ id: 'gone', state: 'busy', logs: [row('before')] });
+		const session = addAiTabToUnifiedHistory(
+			createMockSession({
+				state: 'busy',
+				busySource: 'ai',
+				aiTabs: [createMockTab({ id: 't1', state: 'idle' })],
+				orphanedThinkingTabs: [{ ...closed, logs: [row('before'), row('after')] }],
+			}),
+			closed,
+			0
+		);
+
+		const result = settleTabThinkingState(session, 'gone');
+
+		expect(result.orphanedThinkingTabs).toBeUndefined();
+		expect(result.unifiedClosedTabHistory[0].tab).toMatchObject({
+			state: 'idle',
+			logs: [{ id: 'before' }, { id: 'after' }],
+		});
+	});
+
 	it('keeps the agent busy for an orphan that is not the one being settled', () => {
 		const session = createMockSession({
 			state: 'busy',

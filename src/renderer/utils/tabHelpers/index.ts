@@ -26,11 +26,7 @@ import {
 import { generateId } from '../ids';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
-import {
-	closedTabHistoryContext,
-	isClosedAiTabReloadable,
-	MAX_CLOSED_TAB_HISTORY,
-} from '../../../shared/closedTabHistory';
+import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
 import { collectGroupMemberTabKeys } from '../../../shared/tabStripMembership';
@@ -1210,9 +1206,11 @@ export function markTabRunningTurn(tab: AITab, item: QueuedItem, session: Sessio
  * it (see `cancelRetry` - a cancelled auto-retry whose resend never spawned).
  *
  * Keep a closed tab as an idle queue target while it still has queued work.
- * Once its queue is empty, settling the turn retires the orphan.
+ * Once its queue is empty, settling the turn retires the orphan, whose messages
+ * its closed-tab history entry keeps (`settleClosedTabCopy`).
  */
-export function settleTabThinkingState(session: Session, tabId: string): Session {
+export function settleTabThinkingState(current: Session, tabId: string): Session {
+	const session = settleClosedTabCopy(current, tabId);
 	const settle = (tab: AITab): AITab =>
 		tab.id === tabId ? { ...tab, state: 'idle', thinkingStartTime: undefined } : tab;
 	const aiTabs = session.aiTabs.map(settle);
@@ -1818,36 +1816,43 @@ function restoreTabAs(tab: AITab, id: string): AITab {
 }
 
 /**
- * Bring the closed-tab history up to date once a turn on a closed tab has finished.
+ * Bring the closed-tab history up to date when a turn on a closed tab ends.
  *
  * The history entry is a copy made at the close, so it is still busy and lacks everything the
- * turn wrote after it. It becomes idle, and when the provider can give the conversation back it
- * drops its logs: reopening then reads the whole conversation, reply included (see
- * `reopenedTabContent.ts`). Otherwise the logs it has are the only copy, and they stay.
+ * turn wrote after it. The parked tab in `orphanedThinkingTabs` kept receiving the output (see
+ * `useBatchedSessionUpdates`), so the entry takes its messages over: the ones it had, local rows
+ * the provider never saw (`!` output, system notes) included, plus the reply. Nothing is read
+ * back from the provider, so nothing can fail or come twice. Call it BEFORE the parked tab is
+ * retired. `endLogs` is the caller's turn-end cleanup, applied to the parked tab as well.
+ *
+ * Returns the session itself when no parked tab has this id.
  */
-export function settleClosedTabCopy(session: Session, closedTab: AITab): Session {
-	const context = closedTabHistoryContext(session);
-	const settle = (tab: AITab): AITab => {
-		const settled: AITab = {
-			...tab,
-			// The provider can name the conversation after the close.
-			agentSessionId: tab.agentSessionId ?? closedTab.agentSessionId,
-			state: 'idle',
-			thinkingStartTime: undefined,
-		};
-		// A hosted agent's conversation is on its host, so nothing here can read it back.
-		const reloadable = !readLiftedTo(session.liftedTo) && isClosedAiTabReloadable(settled, context);
-		return reloadable ? { ...settled, logs: [] } : settled;
-	};
+export function settleClosedTabCopy(
+	session: Session,
+	tabId: string,
+	endLogs: (tab: AITab) => LogEntry[] = (tab) => tab.logs
+): Session {
+	const parked = session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+	if (!parked) return session;
+	const logs = endLogs(parked);
+	const settle = (tab: AITab): AITab => ({
+		...tab,
+		logs,
+		// The provider can name the conversation after the close.
+		agentSessionId: tab.agentSessionId ?? parked.agentSessionId,
+		state: 'idle',
+		thinkingStartTime: undefined,
+	});
 	return {
 		...session,
+		orphanedThinkingTabs: session.orphanedThinkingTabs?.map((tab) =>
+			tab.id === tabId ? { ...tab, logs } : tab
+		),
 		closedTabHistory: session.closedTabHistory?.map((entry) =>
-			entry.tab.id === closedTab.id ? { ...entry, tab: settle(entry.tab) } : entry
+			entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
 		),
 		unifiedClosedTabHistory: session.unifiedClosedTabHistory?.map((entry) =>
-			entry.type === 'ai' && entry.tab.id === closedTab.id
-				? { ...entry, tab: settle(entry.tab) }
-				: entry
+			entry.type === 'ai' && entry.tab.id === tabId ? { ...entry, tab: settle(entry.tab) } : entry
 		),
 	};
 }
