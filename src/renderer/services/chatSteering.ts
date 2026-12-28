@@ -45,6 +45,9 @@ import {
 	recoverQueuedItem,
 } from '../utils/executionQueue';
 import { sentFromFields } from './thisComputer';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { isWebDesktop } from '../utils/runtimeContext';
+import { ipcErrorMessage } from '../../shared/serializeError';
 
 /**
  * Steers whose socket answer has not come back yet, keyed `sessionId:itemId`. The
@@ -299,14 +302,6 @@ export async function steerQueuedItem(
 	// A hosted agent's message waits on its host, which runs this same steer on its own queue.
 	if (item.hostQueued) return steerHostQueuedItem(session, item, flightKey);
 
-	const steer = window.maestro?.process?.steer;
-	if (!steer) {
-		// Web renderer, or a build without the bridge. Say so rather than leaving
-		// the click silent.
-		notifySteeringUnavailable();
-		return { outcome: 'unavailable', detail: 'this client cannot steer a running turn' };
-	}
-
 	// Guarded by getSteerEligibility before the button renders; re-checked against
 	// the LIVE item because the card can be stale by the click (a consult hold
 	// landed, the turn ended), and this is reachable from surfaces that never
@@ -320,6 +315,14 @@ export async function steerQueuedItem(
 			blockedReason: eligibility.blockedReason ?? 'no-target-tab',
 			detail: 'the message stays queued and sends when the current turn ends',
 		};
+	}
+	if (isWebDesktop()) return steerDesktopQueuedItem(session, target.tabId, itemId, flightKey);
+
+	const steer = window.maestro?.process?.steer;
+	if (!steer) {
+		// A build without the bridge. Say so rather than leaving the click silent.
+		notifySteeringUnavailable();
+		return { outcome: 'unavailable', detail: 'this client cannot steer a running turn' };
 	}
 	const processKey = `${sessionId}-ai-${target.tabId}`;
 	const name = agentLabel(session);
@@ -478,16 +481,24 @@ async function runHostSteer(
 	// The host could not be reached or refused the call: already a red toast, and the message
 	// still waits on the host.
 	if (!result) return { outcome: 'unavailable', detail: 'the host did not take the steer' };
-	const name = agentLabel(session);
+	reportRelayedSteer(session, tabId, result);
+	return result;
+}
+
+/**
+ * Show the outcome of a steer another process ran for this client, with the toasts a local steer
+ * shows.
+ */
+function reportRelayedSteer(session: Session, tabId: string, result: QueueSteerResult): void {
 	switch (result.outcome) {
 		case 'delivered':
 			// No toast: the steer bubble in the transcript already shows it was sent.
 			break;
 		case 'refused':
-			notifyRefused(session.id, tabId, name, result);
+			notifyRefused(session.id, tabId, agentLabel(session), result);
 			break;
 		case 'unconfirmed':
-			// The host paused it rather than send it twice, as a local steer does.
+			// The owner paused it rather than send it twice, as a local steer does.
 			notifyUnconfirmed(session.id, tabId);
 			break;
 		case 'unavailable':
@@ -497,6 +508,43 @@ async function runHostSteer(
 			// `settled` needs no word, and `not-steerable` / `not-found` are the caller's to explain.
 			break;
 	}
+}
+
+/** How often, and how many times, a browser asks again while the desktop has yet to see the item. */
+const DESKTOP_QUEUE_SYNC_RETRY_MS = 250;
+const DESKTOP_QUEUE_SYNC_RETRIES = 8;
+
+/**
+ * Steer from a browser client. The desktop owns the running turn, so it runs {@link
+ * steerQueuedItem} on its own queue and this client parks nothing: the desktop's queue and
+ * transcript updates take the card away or bring it back. A message queued a moment ago is pushed
+ * to the desktop first, and asked for again while the desktop is still applying it.
+ */
+async function steerDesktopQueuedItem(
+	session: Session,
+	tabId: string,
+	itemId: string,
+	flightKey: string
+): Promise<QueueSteerResult> {
+	steersInFlight.add(flightKey);
+	let result: QueueSteerResult;
+	try {
+		await flushSessionPersistenceNow();
+		for (let attempt = 0; ; attempt++) {
+			const reply = await window.maestro.web.requestSteerQueueItem(session.id, itemId);
+			result = reply.result ?? {
+				outcome: 'unavailable',
+				detail: `The desktop did not answer the steer: ${reply.error ?? 'no result'}`,
+			};
+			if (result.outcome !== 'not-found' || attempt >= DESKTOP_QUEUE_SYNC_RETRIES) break;
+			await new Promise((resolve) => setTimeout(resolve, DESKTOP_QUEUE_SYNC_RETRY_MS));
+		}
+	} catch (error) {
+		result = { outcome: 'unavailable', detail: ipcErrorMessage(error) };
+	} finally {
+		steersInFlight.delete(flightKey);
+	}
+	reportRelayedSteer(session, tabId, result);
 	return result;
 }
 

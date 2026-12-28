@@ -16,6 +16,12 @@ vi.mock('../../../renderer/stores/centerFlashStore', () => ({
 	notifyCenterFlash: vi.fn(),
 }));
 
+const web = vi.hoisted(() => ({ isWebDesktop: false }));
+vi.mock('../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/utils/runtimeContext')>()),
+	isWebDesktop: () => web.isWebDesktop,
+}));
+
 import {
 	applySteeringVerdict,
 	pendingSteerCount,
@@ -1102,5 +1108,67 @@ describe('steering a hosted agent', () => {
 			expect(outcome).toEqual(local);
 			expect(outcome.toasts).toHaveLength(toastCount);
 		});
+	});
+});
+
+describe('steerQueuedItem in a browser client', () => {
+	const requestSteerQueueItem = vi.fn();
+	const maestroWeb = (window as unknown as { maestro: { web: Record<string, unknown> } }).maestro
+		.web;
+
+	beforeEach(() => {
+		web.isWebDesktop = true;
+		requestSteerQueueItem.mockReset();
+		maestroWeb.requestSteerQueueItem = requestSteerQueueItem;
+		useSessionStore.setState({ sessions: [steerableSession([item()])] });
+	});
+	afterEach(() => {
+		web.isWebDesktop = false;
+		delete maestroWeb.requestSteerQueueItem;
+		vi.useRealTimers();
+	});
+
+	it('asks the desktop to steer and parks nothing here', async () => {
+		requestSteerQueueItem.mockResolvedValue({
+			success: true,
+			result: { outcome: 'delivered', verdict: 'delivered' },
+		});
+
+		expect(await steerQueuedItem('sess-1', 'item-a')).toMatchObject({ outcome: 'delivered' });
+
+		expect(requestSteerQueueItem).toHaveBeenCalledWith('sess-1', 'item-a');
+		expect(steer).not.toHaveBeenCalled();
+		// The desktop's own update takes the card away.
+		expect(queue()).toHaveLength(1);
+		expect(queue()[0].paused).toBeUndefined();
+		expect(pendingSteerCount()).toBe(0);
+		expect(tabLogs()).toEqual([]);
+	});
+
+	it('asks again while the desktop has yet to see a message queued just now', async () => {
+		vi.useFakeTimers();
+		requestSteerQueueItem
+			.mockResolvedValueOnce({ success: true, result: { outcome: 'not-found' } })
+			.mockResolvedValue({ success: true, result: { outcome: 'delivered' } });
+
+		const pending = steerQueuedItem('sess-1', 'item-a');
+		await vi.runAllTimersAsync();
+
+		expect(await pending).toMatchObject({ outcome: 'delivered' });
+		expect(requestSteerQueueItem).toHaveBeenCalledTimes(2);
+	});
+
+	it('says so, and leaves the message queued and live, when the desktop cannot be reached', async () => {
+		requestSteerQueueItem.mockRejectedValue(new Error('socket closed'));
+
+		expect(await steerQueuedItem('sess-1', 'item-a')).toEqual({
+			outcome: 'unavailable',
+			detail: 'socket closed',
+		});
+
+		expect(queue()[0].paused).toBeUndefined();
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ title: 'Steering unavailable', message: 'socket closed' })
+		);
 	});
 });

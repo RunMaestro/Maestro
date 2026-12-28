@@ -607,8 +607,8 @@ runtime reports 0 for the insets and the same value for `100%` and `100dvh`:
 ### A dead button on the phone is usually the bridge, not the button
 
 Every `window.maestro.*` call in the browser is a `bridge.invoke` frame over one
-WebSocket (`src/web-desktop/electron-shim.ts`). Two properties of that path make
-a working control look broken, and both are fixed in the bridge rather than per
+WebSocket (`src/web-desktop/electron-shim.ts`). These properties of that path make
+a working control look broken, and each is fixed in the bridge rather than per
 caller:
 
 - **A suspended socket does not reliably fire `close`.** iOS freezes the
@@ -629,8 +629,23 @@ caller:
   now falls back to `ipcMain.emit` when a channel has `on` listeners. This was
   per-DIRECTION, not per-channel: any `send` API added later was born broken.
 
+- **The bridge is an allowlist.** A channel that `METHODS` / `EVENTS` in
+  `src/main/web-server/handlers/bridgeDenyList.ts` does not name is refused, so a
+  new IPC channel behind a control the browser draws is born dead there. Add the
+  name in the same change, or do not draw the control. `/btw`, Steer, a group
+  chat's workflow strip, and Suspend in the Cue modal all shipped without it.
+- **A browser never holds an agent's env vars**, so any turn it asks main to run
+  as an agent needs them put back on the host: `withHostAgentEnv()` for
+  `process:spawn`, and one row in `HELPER_TURN_ENV`
+  (`src/main/web-server/handlers/remoteSpawnEnv.ts`) for a one-shot helper turn.
+  Without it the turn runs on the default provider account.
+- **A steer runs on the desktop.** `process:steer` stays off the bridge: the turn,
+  its queue, and the transcript verdict belong to the desktop, so a browser's
+  `steerQueuedItem()` asks through `web:requestSteerQueueItem`, the callback
+  behind `maestro-cli queue steer`, and parks nothing itself.
+
 When a control genuinely does nothing on the phone but works on the desktop,
-check for a third shape before hunting the component: a handler that `await`s an
+check for one more shape before hunting the component: a handler that `await`s an
 IPC call **before** it renders anything. `probeSessionAiProcesses` did, so a slow
 or hung round trip meant Enter produced no bubble, no queued card, and no error.
 Draw the optimistic state first, or bound the call.

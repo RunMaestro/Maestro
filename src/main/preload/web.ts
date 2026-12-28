@@ -15,6 +15,7 @@ import type {
 	OrphanedAutoRun,
 } from '../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../shared/types';
+import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
@@ -100,6 +101,14 @@ export function createWebApi() {
 			ipcRenderer.invoke('web:requestReopenTab', sessionId, tabId) as Promise<{
 				tabId: string;
 			} | null>,
+
+		/** Steer a queued message into the running turn, from the desktop that owns the turn. */
+		requestSteerQueueItem: (sessionId: string, itemId: string) =>
+			ipcRenderer.invoke('web:requestSteerQueueItem', sessionId, itemId) as Promise<{
+				success: boolean;
+				result?: QueueSteerResult;
+				error?: string;
+			}>,
 
 		// Broadcast user input to web clients (for keeping web interface in sync)
 		broadcastUserInput: (sessionId: string, command: string, inputMode: 'ai' | 'terminal') =>

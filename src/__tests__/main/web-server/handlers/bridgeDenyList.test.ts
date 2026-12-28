@@ -71,6 +71,23 @@ describe('remote method inventory', () => {
 		}
 		expect(isRemoteEventAllowed('agentModals:changed')).toBe(true);
 	});
+	it.each([
+		'sideQuestion:ask',
+		'web:requestSteerQueueItem',
+		'process:closeAgent',
+		'groupChat:workflowAction',
+		'cue:setPipelinesEnabled',
+		'cue-stats:get-source-totals',
+		'app:getStartedAt',
+	])('lets a browser client use %s, which backs a control it draws', (channel) => {
+		expect(isRemoteMethodAllowed(channel)).toBe(true);
+	});
+	it("pushes a group chat's workflow changes to browser clients", () => {
+		expect(isRemoteEventAllowed('groupChat:workflowRunChanged')).toBe(true);
+	});
+	it('keeps the raw steering channel off the bridge: a browser steers through the desktop', () => {
+		expect(isRemoteMethodAllowed('process:steer')).toBe(false);
+	});
 	it.each(['updates:rollback', 'webLogin:createUser', 'promptLinks:create'])(
 		'refuses %s',
 		(channel) => {

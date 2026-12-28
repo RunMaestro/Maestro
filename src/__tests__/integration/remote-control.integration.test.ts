@@ -271,19 +271,33 @@ describe('Remote Control Integration Tests', () => {
 			const client = await createWebClient();
 			await waitForConnection(client);
 
-			// When callback throws, server sends 'error' message, not 'command_result'
-			const responsePromise = waitForMessage(client, 'error');
+			const errorFrames: unknown[] = [];
+			client.on('message', (data) => {
+				const frame = JSON.parse(data.toString());
+				if (frame.type === 'error') errorFrames.push(frame);
+			});
+
+			// A thrown callback answers once, as the typed command_result.
+			const responsePromise = waitForMessage(client, 'command_result');
 
 			sendFromWeb(client, {
 				type: 'send_command',
 				sessionId: 'session-1',
 				command: 'This will fail',
 				inputMode: 'ai',
+				requestId: 'failing-send',
 			});
 
 			const response = await responsePromise;
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('Desktop error');
+			expect(response.success).toBe(false);
+			expect(response.error).toContain('Desktop error');
+			expect(response.requestId).toBe('failing-send');
+
+			// Frames arrive in order, so a pong proves no error frame followed the reply.
+			const pongPromise = waitForMessage(client, 'pong');
+			sendFromWeb(client, { type: 'ping' });
+			await pongPromise;
+			expect(errorFrames).toEqual([]);
 
 			client.close();
 		});

@@ -6684,6 +6684,15 @@ describe('syncAgentStateToTabs', () => {
 		expect(syncAgentStateToTabs(shell)).toBe(shell);
 		expect(syncAgentStateToTabs(playbook)).toBe(playbook);
 	});
+
+	it('keeps an agent that waits for an answer waiting while its tab is busy', () => {
+		const asking = createMockSession({
+			state: 'waiting_input',
+			aiTabs: [createMockTab({ id: 't1', state: 'busy' })],
+		});
+
+		expect(syncAgentStateToTabs(asking)).toBe(asking);
+	});
 });
 
 /**
