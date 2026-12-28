@@ -18,6 +18,7 @@ import type {
 	TranslationFallback,
 	TranslationPlan,
 } from '../../../shared/maestro-lib/translation/types';
+import { boundTranslationHoldReason } from '../../../shared/maestro-lib/translation/limitations';
 import type { Theme } from '../../types';
 import { RadioGroup, type RadioOption } from '../ui/RadioGroup';
 import { Spinner } from '../ui/Spinner';
@@ -215,8 +216,11 @@ export function ContextTranslationReview({
 					<summary className="cursor-pointer select-none" style={{ color: theme.colors.textDim }}>
 						Why it was held
 					</summary>
-					<p className="mt-1 break-words select-text" style={{ color: theme.colors.textDim }}>
-						{reason}
+					<p
+						className="mt-1 whitespace-pre-line break-words select-text"
+						style={{ color: theme.colors.textDim }}
+					>
+						{boundTranslationHoldReason(reason)}
 					</p>
 				</details>
 			)}

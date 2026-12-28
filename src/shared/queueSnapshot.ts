@@ -8,6 +8,7 @@
 import { canonicalJson } from './canonicalJson';
 import type { MentionRouting } from './crossAgentContext';
 import type { QueueExit, QueuedTurnSettingsWire } from './maestro-lib/client/types';
+import { boundTranslationHoldReason } from './maestro-lib/translation/limitations';
 
 /**
  * A single queued item, mirrored from the renderer's executionQueue. Tracks the renderer
@@ -78,7 +79,7 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 			? {
 					translationHold: {
 						provider: item.translationHold.provider,
-						reason: item.translationHold.reason,
+						reason: boundTranslationHoldReason(item.translationHold.reason),
 						...(item.translationHold.unsupported ? { unsupported: true as const } : {}),
 					},
 				}

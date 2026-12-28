@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { formatCount } from '../../../shared/formatters';
+import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
 import {
 	migrationHoldsTab,
 	pendingTranslationSource,
@@ -186,6 +188,18 @@ describe('translate at send', () => {
 				'Update Claude Code.'
 			);
 		});
+		it('keeps the choice at the end of an oversized reason', async () => {
+			const { host, plan } = unsupported();
+			for (let i = 0; i < 500; i++)
+				plan.limitations.push({
+					code: `code-${i}`,
+					severity: 'block',
+					message: 'word '.repeat(500),
+				});
+			const held = await prepareTabForSend('tab', 'antigravity', host).catch((e: unknown) => e);
+			expect((held as Error).message.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
+			expect((held as Error).message).toMatch(/or start fresh\.$/);
+		});
 		it('sends fresh, planning nothing, once the user chose to continue there', async () => {
 			const { host, session } = unsupported();
 			session.aiTabs[0].translationDeclinedFor = 'antigravity';
@@ -226,6 +240,42 @@ describe('translate at send', () => {
 		expect(session.providerMigration).toBeUndefined();
 		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
 		expect(host.translate).toHaveBeenCalledTimes(2);
+	});
+	it('groups a limitation repeated for every record into one counted line', async () => {
+		// Bench Lab, 2026-12: 10,063 unreadable records made a 925,190-character queued card.
+		const { host, plan } = scenario();
+		plan.status = 'blocked';
+		plan.limitations = [
+			...Array.from({ length: 10_063 }, (_, i) => ({
+				code: 'malformed-native-record',
+				severity: 'block' as const,
+				message: `Native record ${i + 1} cannot be parsed.`,
+			})),
+			{ code: 'uncertified-payload', severity: 'warning', message: 'Uncovered payload.' },
+		];
+		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
+		expect((held as Error).message.split('\n')).toEqual([
+			'Review context translation before sending this message.',
+			`malformed-native-record (${formatCount(10_063)}): Native record 1 cannot be parsed.`,
+			'uncertified-payload: Uncovered payload.',
+		]);
+		// The review still gets every one of them.
+		expect((held as TranslationSendHeldError).report?.plan?.limitations).toHaveLength(10_064);
+	});
+	it('bounds a hold with many codes or one endless error', async () => {
+		const { host, plan } = scenario();
+		plan.status = 'blocked';
+		plan.limitations = Array.from({ length: 500 }, (_, i) => ({
+			code: `code-${i}`,
+			severity: 'block' as const,
+			message: 'word '.repeat(500),
+		}));
+		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
+		expect((held as Error).message.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
+		expect((held as Error).message).toContain('code-1: ');
+		expect(new TranslationSendHeldError('x'.repeat(900_000)).message.length).toBe(
+			TRANSLATION_HOLD_REASON_MAX_CHARS
+		);
 	});
 	it('names only the limitations that hold a send, not the advisory ones beside them', async () => {
 		const { host, plan } = scenario();

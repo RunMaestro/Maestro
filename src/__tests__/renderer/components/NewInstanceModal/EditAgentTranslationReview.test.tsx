@@ -17,6 +17,7 @@ import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../../../../shared/maestro-lib/translation/types';
+import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../../shared/maestro-lib/translation/limitations';
 import { createMockSessionWithTab } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { resetStores } from '../../../helpers/resetStores';
@@ -151,6 +152,18 @@ describe('Edit Agent as the context translation review', () => {
 		expect(screen.getByText('Ready to translate.')).toBeInTheDocument();
 		expect(translateProvider).toHaveBeenCalledWith(
 			expect.objectContaining({ action: 'plan', destination: 'claude-code', tabId: 'tab-1' })
+		);
+	});
+
+	it('bounds an oversized reason an older build stored', async () => {
+		const stored = {
+			...heldItem,
+			translationHold: { provider: 'claude-code', reason: 'unreadable '.repeat(80_000) },
+		} as QueuedItem;
+		useSessionStore.setState({ sessions: [{ ...agent, executionQueue: [stored] }] });
+		renderReview();
+		expect((await screen.findByText(/^unreadable /)).textContent?.length).toBeLessThanOrEqual(
+			TRANSLATION_HOLD_REASON_MAX_CHARS
 		);
 	});
 

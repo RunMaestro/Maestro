@@ -28,9 +28,11 @@ import {
 	findQueuedMergeTarget,
 	mergeQueuedItemIntoPrevious,
 	applyReplayDispatch,
+	boundStoredTranslationHolds,
 	releaseTranslationHolds,
 } from '../../../renderer/utils/executionQueue';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../../shared/maestro-lib/translation/limitations';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
 import { createMockSession, createModeSession } from '../../helpers/mockSession';
@@ -1810,5 +1812,32 @@ describe('releaseTranslationHolds', () => {
 	it('returns the same queue when nothing on those tabs is held', () => {
 		const queue = [tabItem('a', 'tab-1')];
 		expect(releaseTranslationHolds(queue, new Set(['tab-1']), 'codex')).toBe(queue);
+	});
+});
+
+describe('boundStoredTranslationHolds', () => {
+	const held = (id: string, reason: string): QueuedItem => ({
+		...tabItem(id, 'tab-1'),
+		paused: true,
+		translationHold: { provider: 'codex', reason },
+	});
+
+	it('cuts only an oversized stored reason, and keeps the hold and its message', () => {
+		const oversized = held(
+			'a',
+			'malformed-native-record: Native record 1 cannot be parsed. '.repeat(10_063)
+		);
+		const queue = [oversized, held('b', 'Review it first.'), tabItem('c', 'tab-1')];
+		const bounded = boundStoredTranslationHolds(queue);
+		const reason = bounded[0].translationHold?.reason ?? '';
+		expect(reason.length).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
+		expect(bounded[0]).toEqual({ ...oversized, translationHold: { provider: 'codex', reason } });
+		expect(bounded[1]).toBe(queue[1]);
+		expect(bounded[2]).toBe(queue[2]);
+	});
+
+	it('returns the same queue when every reason already fits', () => {
+		const queue = [held('a', 'Review it first.')];
+		expect(boundStoredTranslationHolds(queue)).toBe(queue);
 	});
 });

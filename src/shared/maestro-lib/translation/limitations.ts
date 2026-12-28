@@ -1,4 +1,5 @@
 import { canonicalJson } from '../../canonicalJson';
+import { formatCount, truncateAtWordBoundary } from '../../formatters';
 import type { ProviderMigrationState, TranslationPlan, TranslationLimitation } from './types';
 
 /**
@@ -53,6 +54,36 @@ export function limitationsNeedingAcceptance(
 		(limitation) =>
 			limitation.severity === 'warning' && !ADVISORY_LIMITATION_CODES.has(limitation.code)
 	);
+}
+
+/** The most text a hold reason carries. The plan behind the review holds every limitation. */
+export const TRANSLATION_HOLD_REASON_MAX_CHARS = 1000;
+
+/** One limitation's share of a hold reason, so a long message cannot crowd out the other codes. */
+const LIMITATION_SUMMARY_MAX_CHARS = 200;
+
+/** A hold reason cut to a readable size, whoever built it and whenever it was stored. */
+export function boundTranslationHoldReason(reason: string): string {
+	return truncateAtWordBoundary(reason, TRANSLATION_HOLD_REASON_MAX_CHARS);
+}
+
+/**
+ * Limitations as one line per code: its first message, and how many there are when it repeats.
+ * A plan can carry one limitation per native record, so never join them into a message whole.
+ */
+export function summarizeLimitations(limitations: readonly TranslationLimitation[]): string {
+	const byCode = new Map<string, { message: string; count: number }>();
+	for (const { code, message } of limitations) {
+		const group = byCode.get(code);
+		if (group) group.count += 1;
+		else byCode.set(code, { message, count: 1 });
+	}
+	return [...byCode]
+		.map(
+			([code, { message, count }]) =>
+				`${code}${count > 1 ? ` (${formatCount(count)})` : ''}: ${truncateAtWordBoundary(message, LIMITATION_SUMMARY_MAX_CHARS)}`
+		)
+		.join('\n');
 }
 
 /** Consent never carries to a different direction, CLI version or changed warning. */

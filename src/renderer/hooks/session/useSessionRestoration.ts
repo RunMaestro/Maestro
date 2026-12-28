@@ -82,7 +82,10 @@ import {
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
-import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
+import {
+	boundStoredTranslationHolds,
+	releaseConnectionHeldQueueItems,
+} from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 import { getSessionActivityTimestamp } from '../../utils/studioThreads';
@@ -1326,9 +1329,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						// waiting on one would hold its tab forever: release it with an
 						// "interrupted" reply. A web-desktop reload is different - main kept
 						// running and the consult with it, so the hold settles normally.
-						executionQueue: isWebDesktop()
-							? correctedSession.executionQueue || []
-							: interruptConsultHolds(correctedSession.executionQueue || []),
+						executionQueue: boundStoredTranslationHolds(
+							isWebDesktop()
+								? correctedSession.executionQueue || []
+								: interruptConsultHolds(correctedSession.executionQueue || [])
+						),
 						activeTimeMs: correctedSession.activeTimeMs || 0,
 						// Keep a limit pause live so auto-resume re-attaches; clear anything else.
 						// `agentErrorTabId` rides through the spread above (persistence only keeps

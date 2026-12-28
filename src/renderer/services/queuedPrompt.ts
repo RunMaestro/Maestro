@@ -71,6 +71,7 @@ import { generateId } from '../utils/ids';
 import type { ConsultChain } from '../../shared/consultBudget';
 import { logger } from '../utils/logger';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { resumeSelectionKey, matchesNativeSessionBinding } from './resumableSession';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -1073,14 +1074,15 @@ function refuseTranslationHeldSend(
 	tabId: string,
 	hold: NonNullable<QueuedItem['translationHold']>
 ): false {
+	const reason = boundTranslationHoldReason(hold.reason);
 	notifyToast({
 		color: 'yellow',
 		title: hold.unsupported
 			? 'Choose how this tab continues first'
 			: 'Review the context translation first',
 		message: hold.unsupported
-			? hold.reason
-			: `This message waits on a context translation review, and Force Send cannot skip it. ${hold.reason}`,
+			? reason
+			: `This message waits on a context translation review, and Force Send cannot skip it. ${reason}`,
 		sessionId,
 		tabId,
 		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },

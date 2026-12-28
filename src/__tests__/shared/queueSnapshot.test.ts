@@ -11,6 +11,7 @@ import {
 	toQueuedItemSnapshot,
 	type QueueDiffAgent,
 } from '../../shared/queueSnapshot';
+import { TRANSLATION_HOLD_REASON_MAX_CHARS } from '../../shared/maestro-lib/translation/limitations';
 
 const message = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
 	id,
@@ -52,6 +53,12 @@ describe('toQueuedItemSnapshot', () => {
 		expect(
 			toQueuedItemSnapshot(message('q1', 'hi', { translationHold: unsupported })).translationHold
 		).toEqual(unsupported);
+		// A hold an older build stored reaches a client or `queue list` cut to size.
+		const oversized = { provider: 'codex', reason: 'word '.repeat(200_000) };
+		expect(
+			toQueuedItemSnapshot(message('q1', 'hi', { translationHold: oversized })).translationHold
+				?.reason.length
+		).toBeLessThanOrEqual(TRANSLATION_HOLD_REASON_MAX_CHARS);
 	});
 
 	it("carries the sender's own read-only choice, either way, and nothing when it made none (#2203)", () => {

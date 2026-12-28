@@ -32,6 +32,7 @@ import {
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
 import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
+import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
 import {
 	findQueueMergeTarget,
@@ -457,6 +458,24 @@ export function applyQueuedItemDispatchFailure(
 function withTranslationHold(item: QueuedItem, hold?: QueuedTranslationHold): QueuedItem {
 	const { translationHold: _previous, ...rest } = item;
 	return hold ? { ...rest, translationHold: hold } : rest;
+}
+
+/**
+ * A loaded queue with every translation hold reason cut to size: older builds stored one line per
+ * native record. The hold and its message stay. The same array when nothing was oversized.
+ */
+export function boundStoredTranslationHolds(queue: QueuedItem[]): QueuedItem[] {
+	let changed = false;
+	const next = queue.map((item) => {
+		const hold = item.translationHold;
+		// Stored data: a row saved without a reason has nothing to cut.
+		if (typeof hold?.reason !== 'string') return item;
+		const reason = boundTranslationHoldReason(hold.reason);
+		if (reason === hold.reason) return item;
+		changed = true;
+		return { ...item, translationHold: { ...hold, reason } };
+	});
+	return changed ? next : queue;
 }
 
 /**

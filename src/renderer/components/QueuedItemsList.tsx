@@ -32,6 +32,7 @@ import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { formatNumber } from '../../shared/formatters';
+import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
@@ -698,6 +699,8 @@ function QueuedItemRow({
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
 	const translationHold = item.translationHold;
+	// Bounded here too: a hold stored by an older build, or sent by an older host, can be huge.
+	const holdReason = boundTranslationHoldReason(translationHold?.reason ?? '');
 
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	// A dispatch callback that reached a busy tab waits here like any message, but
@@ -734,7 +737,7 @@ function QueuedItemRow({
 						backgroundColor: theme.colors.warning + '33',
 						color: theme.colors.warning,
 					}}
-					title={`${translationHold?.reason ?? ''} ${
+					title={`${holdReason} ${
 						translationHold?.unsupported
 							? 'Opens the choice; your answer sends this message.'
 							: 'Opens the review; accepting it sends this message.'
@@ -842,7 +845,7 @@ function QueuedItemRow({
 								label="NEEDS TRANSLATION REVIEW"
 								theme={theme}
 								color={theme.colors.warning}
-								title={translationHold.reason}
+								title={holdReason}
 							/>
 						)}
 						{isWaitingForConnection && (
@@ -866,11 +869,11 @@ function QueuedItemRow({
 				{/* Why it is held, in words: with toasts off, this card is the only place it shows. */}
 				{translationHold && (
 					<div
-						className={`text-xs mb-1.5 select-text ${canDrag ? 'pl-4' : ''}`}
+						className={`text-xs mb-1.5 select-text whitespace-pre-line break-words line-clamp-3 ${canDrag ? 'pl-4' : ''}`}
 						style={{ color: theme.colors.textDim }}
 						data-testid="queued-translation-hold-reason"
 					>
-						{translationHold.reason}
+						{holdReason}
 					</div>
 				)}
 

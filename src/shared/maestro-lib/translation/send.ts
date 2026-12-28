@@ -1,9 +1,13 @@
 import { getAgentDisplayName } from '../../agentMetadata';
+import { truncateAtWordBoundary } from '../../formatters';
 import type { ToolType } from '../../types';
 import { resolveTabProvider } from '../agents/providerSwap';
 import {
 	blocksBesideNoConverter,
+	boundTranslationHoldReason,
 	limitationsNeedingAcceptance,
+	summarizeLimitations,
+	TRANSLATION_HOLD_REASON_MAX_CHARS,
 	translationHasNoConverter,
 	translationWarningsAccepted,
 } from './limitations';
@@ -84,7 +88,10 @@ export function migrationHoldsTab(
 	}
 }
 
-/** A launch refusal: the owner must keep the message and its captured settings. */
+/**
+ * A launch refusal: the owner must keep the message and its captured settings. Its message is
+ * stored on the queued item and drawn on its card, so it is bounded here for every refusal.
+ */
 export class TranslationSendHeldError extends Error {
 	constructor(
 		message: string,
@@ -93,14 +100,19 @@ export class TranslationSendHeldError extends Error {
 		/** Nothing converts this context, so no review can release it: the user picks a fallback. */
 		readonly unsupported = false
 	) {
-		super(message);
+		super(boundTranslationHoldReason(message));
 		this.name = 'TranslationSendHeldError';
 	}
 }
 
+const UNSUPPORTED_HOLD_CHOICE =
+	'Choose how this tab continues: carry its transcript as plain text, or start fresh.';
+
 function unsupportedHold(reason: string, report?: TranslationReport): TranslationSendHeldError {
+	// The choice is what the user acts on, so a long reason gives way to it.
+	const room = TRANSLATION_HOLD_REASON_MAX_CHARS - UNSUPPORTED_HOLD_CHOICE.length - 1;
 	return new TranslationSendHeldError(
-		`${reason} Choose how this tab continues: carry its transcript as plain text, or start fresh.`,
+		`${truncateAtWordBoundary(reason, room)}\n${UNSUPPORTED_HOLD_CHOICE}`,
 		false,
 		report,
 		true
@@ -180,8 +192,10 @@ export async function prepareTabForSend(
 			throw unsupportedHold(
 				[
 					`${getAgentDisplayName(source)} conversations cannot be converted for ${getAgentDisplayName(provider)}.`,
-					...blocksBesideNoConverter(plan).map((limitation) => limitation.message),
-				].join(' '),
+					summarizeLimitations(blocksBesideNoConverter(plan)),
+				]
+					.filter(Boolean)
+					.join('\n'),
 				preflight
 			);
 		}
@@ -197,12 +211,10 @@ export async function prepareTabForSend(
 			!translationWarningsAccepted(plan, host.getSession().providerMigration)
 		)
 			throw new TranslationSendHeldError(
-				`Review context translation before sending this message. ${[
+				`Review context translation before sending this message.\n${summarizeLimitations([
 					...plan.limitations.filter((limitation) => limitation.severity === 'block'),
 					...limitationsNeedingAcceptance(plan.limitations),
-				]
-					.map((limitation) => `${limitation.code}: ${limitation.message}`)
-					.join(' ')}`.trim(),
+				])}`.trim(),
 				false,
 				preflight
 			);
